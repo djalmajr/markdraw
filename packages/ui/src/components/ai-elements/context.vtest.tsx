@@ -26,6 +26,31 @@ describe("Context", () => {
     expect(getByRole("button").textContent).toBe("50% context")
   })
 
+  it("applies labels.triggerAriaLabel as the trigger's accessible name", () => {
+    const { getByRole } = render(() => (
+      <div class="style-mira">
+        <Context
+          usedTokens={64000}
+          maxTokens={128000}
+          labels={{ triggerAriaLabel: "Context usage" }}
+        />
+      </div>
+    ))
+    const trigger = getByRole("button", { name: "Context usage" })
+    expect(trigger.getAttribute("aria-label")).toBe("Context usage")
+    // Visible text is unchanged — only the accessible name names the control.
+    expect(trigger.textContent).toBe("50% context")
+  })
+
+  it("leaves the trigger without an aria-label when no trigger label is given", () => {
+    const { getByRole } = render(() => (
+      <div class="style-mira">
+        <Context usedTokens={64000} maxTokens={128000} />
+      </div>
+    ))
+    expect(getByRole("button").getAttribute("aria-label")).toBeNull()
+  })
+
   it("shows used/max, the progress bar and token rows in the hover card", () => {
     const { baseElement, getByRole } = render(() => (
       <div class="style-mira">

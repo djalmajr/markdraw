@@ -1367,7 +1367,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             </div>
             <InputGroupTextarea
               ref={(el) => (textarea = el)}
-              class="ai-composer-input relative w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-0.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-normal [overflow-wrap:break-word] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              class="ai-composer-input min-h-0 relative w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-0.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-normal [overflow-wrap:break-word] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               rows={2}
               placeholder={(useLocale(), m.ai_composer_placeholder())}
               value={input()}
@@ -1503,8 +1503,9 @@ const estTokens = (chars: number): number => Math.ceil(chars / 4);
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 
 function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX.Element {
-  // System prompt + tool definitions are loaded async (and refreshed on hover,
-  // since MCP servers can connect mid-session); the conversation estimate is
+  // System prompt + tool definitions are loaded async (and refreshed whenever
+  // the card opens, by pointer or keyboard focus, since MCP servers can
+  // connect mid-session); the conversation estimate is
   // reactive so usage fills live as messages stream in.
   const [base, setBase] = createSignal({ system: 0, tools: 0, toolCount: 0 });
 
@@ -1542,18 +1543,20 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
   });
 
   return (
-    <span onMouseEnter={() => void loadBase()}>
-      <Context
-        usedTokens={total()}
-        maxTokens={windowSize()}
-        rows={rows()}
-        labels={{
-          title: (useLocale(), m.ai_context_usage()),
-          contextUsed: (useLocale(), m.ai_context_usage()),
-          trigger: (percent) => (useLocale(), m.ai_panel_context_percent({ percent })),
-        }}
-      />
-    </span>
+    <Context
+      usedTokens={total()}
+      maxTokens={windowSize()}
+      rows={rows()}
+      onOpenChange={(open) => {
+        if (open) void loadBase();
+      }}
+      labels={{
+        title: (useLocale(), m.ai_context_usage()),
+        contextUsed: (useLocale(), m.ai_context_usage()),
+        triggerAriaLabel: (useLocale(), m.ai_context_usage()),
+        trigger: (percent) => (useLocale(), m.ai_panel_context_percent({ percent })),
+      }}
+    />
   );
 }
 

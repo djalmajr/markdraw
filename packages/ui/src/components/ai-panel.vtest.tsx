@@ -402,7 +402,7 @@ describe("AiPanel", () => {
   it("opens the context-usage card with an estimated breakdown", async () => {
     const store = readyStore();
     render(() => <AiPanel store={store} providerLabel="Mock" />);
-    const trigger = screen.getByRole("button", { name: /% context/ });
+    const trigger = screen.getByRole("button", { name: /context usage/i });
     fire.keyDown(document, { key: "Tab" });
     trigger.focus();
     fire.focus(trigger);
@@ -415,6 +415,50 @@ describe("AiPanel", () => {
       expect(screen.getByText("Total (estimated)")).not.toBeNull();
       expect(screen.getByText("System prompt")).not.toBeNull();
     });
+  });
+
+  it("refreshes the context base when the card opens by keyboard focus", async () => {
+    const tool = (name: string) => ({
+      name,
+      inputSchema: {},
+      execute: async () => null,
+    });
+    let currentTools = [tool("alpha")];
+    const getTools = vi.fn(async () => currentTools);
+    const store = createAiChatStore({
+      getProvider: () => createMockProvider({ reply: () => "", chunkDelayMs: 0 }),
+      getTools,
+    });
+    render(() => <AiPanel store={store} providerLabel="Mock" />);
+    await waitFor(() => {
+      expect(getTools.mock.calls.length).toBeGreaterThan(0);
+    });
+    const callsBefore = getTools.mock.calls.length;
+    // An MCP server connects mid-session: the tool set grows after mount.
+    currentTools = [tool("alpha"), tool("beta"), tool("gamma")];
+    const trigger = screen.getByRole("button", { name: /context usage/i });
+    // Keyboard focus ONLY — no pointer/mouse events reach the trigger.
+    fire.keyDown(document, { key: "Tab" });
+    trigger.focus();
+    fire.focus(trigger);
+    fire.focusIn(trigger);
+    flush();
+    await waitFor(() => {
+      expect(getTools.mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Tool definitions (3)")).not.toBeNull();
+    });
+  });
+
+  it("composer textarea drops the inherited min-h-16", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} providerLabel="Mock" />
+    ));
+    const textarea = baseElement.querySelector(".ai-composer-input")!;
+    expect(textarea.classList.contains("min-h-0")).toBe(true);
+    expect(textarea.classList.contains("min-h-16")).toBe(false);
   });
 
   it("streams a reply on Enter, consolidates it, and hides the empty state", async () => {

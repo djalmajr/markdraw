@@ -11,6 +11,9 @@ import { Progress } from "../ui/progress.tsx"
 export type ContextLabels = {
   title: string
   trigger: string | ((percent: number) => string)
+  /** Accessible name for the trigger button; when omitted the trigger has
+   *  no aria-label and its visible percent text is its name. */
+  triggerAriaLabel?: string
   contextUsed: string
   input: string
   output: string
@@ -35,6 +38,9 @@ export type ContextProps = {
   rows?: ContextRow[]
   delay?: number
   closeDelay?: number
+  /** Fired when the hover card opens or closes, however it was opened
+   *  (pointer or keyboard focus). */
+  onOpenChange?: (open: boolean) => void
   labels?: Partial<ContextLabels>
   class?: string
 }
@@ -108,10 +114,19 @@ export function Context(props: ContextProps) {
 
   return (
     <div class={props.class}>
-      <HoverCard delay={props.delay ?? 10} closeDelay={props.closeDelay ?? 100}>
+      <HoverCard
+        delay={props.delay ?? 10}
+        closeDelay={props.closeDelay ?? 100}
+        onOpenChange={props.onOpenChange}
+      >
         <HoverCardTrigger
           render={(triggerProps) => (
-            <Button {...triggerProps} variant="outline" size="sm">
+            <Button
+              {...triggerProps}
+              variant="outline"
+              size="sm"
+              aria-label={labels().triggerAriaLabel}
+            >
               {triggerText()}
             </Button>
           )}
