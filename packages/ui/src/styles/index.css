@@ -229,13 +229,16 @@
 
 /* Panel message content is content too — selectable by hand, not only via
    the per-message Copy button. The tool/terminal output bodies render as
-   CodeBlock content, so the code-block selector covers them: */
+   CodeBlock content, so the code-block selector covers them; reasoning and
+   stack-trace bodies render inside the Trace collapsible content: */
 .app .ai-panel .ai-markdown,
 .app .ai-panel .ai-markdown *,
 .app .ai-panel [data-slot="bubble-content"],
 .app .ai-panel [data-slot="bubble-content"] *,
 .app .ai-panel [data-slot="code-block-content"],
-.app .ai-panel [data-slot="code-block-content"] * {
+.app .ai-panel [data-slot="code-block-content"] *,
+.app .ai-panel [data-slot="trace-collapsible-content-inner"],
+.app .ai-panel [data-slot="trace-collapsible-content-inner"] * {
   -webkit-user-select: text;
   user-select: text;
 }

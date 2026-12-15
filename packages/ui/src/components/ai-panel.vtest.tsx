@@ -293,7 +293,12 @@ describe("AiPanel", () => {
       ".ai-composer-box { position: relative; z-index: 1; background: hsl(var(--background)); }"
     );
     expect(indexCss).toContain("border-radius: 0 0 var(--radius-md) var(--radius-md);");
-    expect(indexCss).toContain(".app .ai-panel .ai-markdown, .app .ai-panel .ai-markdown *, .app .ai-panel [data-slot=\"bubble-content\"], .app .ai-panel [data-slot=\"bubble-content\"] *, .app .ai-panel [data-slot=\"code-block-content\"], .app .ai-panel [data-slot=\"code-block-content\"] * { -webkit-user-select: text; user-select: text; }");
+    expect(indexCss).toContain(".app .ai-panel .ai-markdown, .app .ai-panel .ai-markdown *, .app .ai-panel [data-slot=\"bubble-content\"], .app .ai-panel [data-slot=\"bubble-content\"] *, .app .ai-panel [data-slot=\"code-block-content\"], .app .ai-panel [data-slot=\"code-block-content\"] *, .app .ai-panel [data-slot=\"trace-collapsible-content-inner\"], .app .ai-panel [data-slot=\"trace-collapsible-content-inner\"] * { -webkit-user-select: text; user-select: text; }");
+    // The standard scrollbar properties stay out of engines with
+    // ::-webkit-scrollbar: once set there, WebKit draws the native (GTK
+    // overlay) bar instead of the thin custom one.
+    expect(indexCss).toContain("@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin;");
+    expect(indexCss).not.toMatch(/(?<!selector\(::-webkit-scrollbar\) \{ )\* \{ scrollbar-width/);
   });
 
   it("passes live reasoning, its start time and live sources to the streaming AiMessage (and streaming to AiPlan)", async () => {
