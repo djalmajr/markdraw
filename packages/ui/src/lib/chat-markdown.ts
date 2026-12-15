@@ -31,19 +31,30 @@ function stripDocumentLocationSuffix(path: string): string {
   ) + fragment;
 }
 
-// A document path is relative: anything carrying a URL scheme before the
-// first `/` (`javascript:…`, `data:…`, any case, possibly padded or split by
-// whitespace/control characters that browsers strip inside a URL) must never
-// become an href — nor may a protocol-relative `//host/…` path. Checked on
-// the compacted value so padding cannot smuggle a scheme past the anchor.
+// Only the declared allowlist may carry a scheme into an href: `http:`,
+// `https:` and `mailto:` (so `https://example.com/x/a.md` in code still
+// links, as it did before) plus a scheme-less relative document path.
+// Anything else carrying a scheme before the first `/` (`javascript:…`,
+// `data:…`, any case, possibly padded or split by whitespace/control
+// characters that browsers strip inside a URL) must never become an href
+// — nor may a protocol-relative `//host/…` path. Backslashes count as
+// slashes here: WHATWG URL parsing with an http(s) base resolves `/\host`,
+// `\/host` and `\\host` as protocol-relative too. Checked on the compacted
+// value so padding cannot smuggle a scheme past the anchor.
+const ALLOWED_URL_SCHEMES = new Set(["http", "https", "mailto"]);
+
 function hasUrlScheme(path: string): boolean {
-  const compact = path.replace(/[\s\u0000-\u001f\u007f]/g, "");
+  const compact = path
+    .replace(/[\s\u0000-\u001f\u007f]/g, "")
+    .replace(/\\/g, "/");
   if (compact.startsWith("//")) return true;
   const colon = compact.indexOf(":");
   if (colon <= 0) return false;
   const slash = compact.indexOf("/");
   if (slash >= 0 && slash < colon) return false;
-  return /^[a-z][a-z0-9+.-]*$/i.test(compact.slice(0, colon));
+  const scheme = compact.slice(0, colon).toLowerCase();
+  if (ALLOWED_URL_SCHEMES.has(scheme)) return false;
+  return /^[a-z][a-z0-9+.-]*$/.test(scheme);
 }
 
 function isDocumentPathCandidate(path: string): boolean {

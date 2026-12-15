@@ -114,6 +114,15 @@ describe("renderChatMarkdown", () => {
     " javascript:alert(1)//x/a.md",
     "vbscript:msgbox(1)//x/a.md",
     "data:text/html;base64,PHNjcmlwdD4//x/a.md",
+    " data:text/html;base64,PHNjcmlwdD4//x/a.md",
+    "file:///x/a.md",
+    // Protocol-relative, including the backslash spellings that WHATWG URL
+    // parsing with an http(s) base resolves as `//host`.
+    "//evil.example/x/a.md",
+    "/\\evil.example/x/a.md",
+    "\\/evil.example/x/a.md",
+    "\\\\evil.example/x/a.md",
+    "/\\\\evil.example/x/a.md",
   ])("F2: scheme-bearing inline code does not become a link: %j", (content) => {
     const balanced = renderChatMarkdown(`Open \`${content}\` done`);
     expect(balanced).not.toMatch(/href="[^"]*:/i);
@@ -125,8 +134,40 @@ describe("renderChatMarkdown", () => {
     expect(streaming).toContain("<code>");
   });
 
+  // F2 allowlist: http/https/mailto carry a scheme into the href (as they
+  // did before); only other schemes and protocol-relative spellings are
+  // kept as plain code. Balanced and still streaming.
+  it.each([
+    "https://example.com/x/a.md",
+    "http://example.com/x/a.md",
+    "HTTPS://example.com/x/a.md",
+    "mailto:ana@example.test/docs/a.md",
+  ])("F2: allowed-scheme document path in code links: %j", (target) => {
+    const balanced = renderChatMarkdown(`Open \`${target}\` done`);
+    expect(balanced).toContain(
+      `<a href="${target}"><code>${target}</code></a>`,
+    );
+    const streaming = renderStreamingChatMarkdown(`Open \`${target}`);
+    expect(streaming).toContain(
+      `<a href="${target}"><code>${target}</code></a>`,
+    );
+  });
+
+  it("F1: balanced emphasis glued to a URL/e-mail renders with no stray marker", () => {
+    for (const source of [
+      "veja **https://example.com/a** depois",
+      "escreva **ana@example.test** hoje",
+      "[rota](https://example.com/a*b) e mais texto",
+    ]) {
+      expect(renderStreamingChatMarkdown(source)).toBe(
+        renderChatMarkdown(source),
+      );
+      expect(renderStreamingChatMarkdown(source)).not.toContain("**");
+    }
+  });
+
   it("F2 control: legitimate relative document paths in code still link", () => {
-    for (const target of ["docs/a.md", "./a.md", "./docs/a.md"]) {
+    for (const target of ["docs/a.md", "./a.md", "./docs/a.md", "/docs/a.md"]) {
       const html = renderChatMarkdown(`Open \`${target}\` done`);
       expect(html).toContain(`href="${target}"`);
       const streaming = renderStreamingChatMarkdown(`Open \`${target}`);
