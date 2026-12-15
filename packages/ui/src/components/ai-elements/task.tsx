@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web"
-import { For, Show } from "solid-js"
+import { createSignal, For, Show } from "solid-js"
 
 import IconCheckRaw from "~icons/lucide/check"
+import IconCircleDashedRaw from "~icons/lucide/circle-dashed"
 import IconCircleXRaw from "~icons/lucide/circle-x"
 import IconLoaderCircleRaw from "~icons/lucide/loader-circle"
 
@@ -22,6 +23,7 @@ import {
 // none here — the style-mira CSS sizes bare trace-icon SVGs.
 type IconComponent = (props: { class?: string }) => JSX.Element
 const IconCheck = IconCheckRaw as unknown as IconComponent
+const IconCircleDashed = IconCircleDashedRaw as unknown as IconComponent
 const IconCircleX = IconCircleXRaw as unknown as IconComponent
 const IconLoaderCircle = IconLoaderCircleRaw as unknown as IconComponent
 export type TaskStepStatus = "done" | "running" | "error" | "pending"
@@ -93,6 +95,7 @@ function aggregateStatus(steps: TaskStep[], streaming: boolean | undefined): Lin
  * caller pins it with `open`/`defaultOpen`.
  */
 export function Task(props: TaskProps): JSX.Element {
+  const [userOpen, setUserOpen] = createSignal<boolean | undefined>(undefined)
   const labels = (): TaskLabels => ({ ...defaultLabels, ...props.labels })
   const status = (): LineStatus => aggregateStatus(props.steps, props.streaming)
   const srStatus = (): string => {
@@ -117,6 +120,8 @@ export function Task(props: TaskProps): JSX.Element {
         )
       case "error":
         return <IconCircleX />
+      case "pending":
+        return <IconCircleDashed />
       default:
         return <IconCheck />
     }
@@ -136,9 +141,11 @@ export function Task(props: TaskProps): JSX.Element {
         fallback={line()}
       >
         <TraceCollapsible
-          open={props.open}
-          onOpenChange={props.onOpenChange}
-          defaultOpen={props.defaultOpen ?? status() === "running"}
+          open={props.open ?? userOpen() ?? (props.defaultOpen ?? status() === "running")}
+          onOpenChange={(open) => {
+            setUserOpen(open)
+            props.onOpenChange?.(open)
+          }}
         >
           <TraceCollapsibleTrigger>{line()}</TraceCollapsibleTrigger>
           <TraceCollapsibleContent>

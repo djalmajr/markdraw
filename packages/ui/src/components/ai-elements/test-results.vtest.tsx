@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 
 import { TestResults } from "./test-results.tsx";
 
@@ -68,6 +68,54 @@ describe("TestResults", () => {
     expect(
       container.querySelector('[data-slot="trace-line"]')!.getAttribute("data-status"),
     ).toBe("running");
+  });
+
+  it("renders errorText below the Failed to run line as plain text", () => {
+    const { container, getByText, queryByText } = render(() => (
+      <div class="style-mira">
+        <TestResults
+          status="error"
+          command="pnpm test checkout"
+          errorText="spawn <b>failed</b>: ENOENT"
+        />
+      </div>
+    ));
+    expect(getByText("Failed to run pnpm test checkout")).toBeTruthy();
+    const error = getByText("spawn <b>failed</b>: ENOENT");
+    expect(error.tagName).toBe("P");
+    expect(container.querySelector("b")).toBeFalsy();
+    expect(queryByText("spawn failed: ENOENT")).toBeFalsy();
+  });
+
+  it("follows status, suites and errorText prop changes after render", () => {
+    const [status, setStatus] = createSignal<"running" | "error" | "available" | undefined>(
+      "running",
+    );
+    const [errorText, setErrorText] = createSignal<string | undefined>(undefined);
+    const [currentSuites, setCurrentSuites] = createSignal<typeof suites | undefined>(undefined);
+    const { getByText, queryByText } = render(() => (
+      <div class="style-mira">
+        <TestResults
+          status={status()}
+          command="pnpm test checkout"
+          errorText={errorText()}
+          suites={currentSuites()}
+        />
+      </div>
+    ));
+    expect(getByText("Running pnpm test checkout")).toBeTruthy();
+    setStatus("error");
+    setErrorText("spawn failed: ENOENT");
+    flush();
+    expect(getByText("Failed to run pnpm test checkout")).toBeTruthy();
+    expect(getByText("spawn failed: ENOENT")).toBeTruthy();
+    expect(queryByText("Running pnpm test checkout")).toBeFalsy();
+    setStatus("available");
+    setErrorText(undefined);
+    setCurrentSuites(suites);
+    flush();
+    expect(getByText("Ran 5 tests, 1 failed, 1 skipped")).toBeTruthy();
+    expect(queryByText("spawn failed: ENOENT")).toBeFalsy();
   });
 
   it("renders no suites as a plain Ran 0 tests line", () => {

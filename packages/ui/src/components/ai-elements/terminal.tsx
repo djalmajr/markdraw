@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web"
-import { For, Show } from "solid-js"
+import { createSignal, For, Show } from "solid-js"
 
 import IconTerminalRaw from "~icons/lucide/terminal"
 
@@ -58,16 +58,21 @@ function commandTitle(
   if (entry.running) {
     return { title: `${labels.running} ${entry.command}`, status: "running" }
   }
-  if (entry.exitCode !== null && entry.exitCode !== undefined) {
-    return entry.exitCode === 0
-      ? { title: `${labels.ran} ${entry.command}`, status: undefined }
-      : {
-          title: `${entry.command} ${labels.exitedWithCode} ${entry.exitCode}`,
-          status: "error",
-        }
+  if (
+    entry.exitCode !== null &&
+    entry.exitCode !== undefined &&
+    entry.exitCode !== 0
+  ) {
+    return {
+      title: `${entry.command} ${labels.exitedWithCode} ${entry.exitCode}`,
+      status: "error",
+    }
   }
   if (entry.errorText !== undefined) {
     return { title: `${labels.failedToRun} ${entry.command}`, status: "error" }
+  }
+  if (entry.exitCode === 0) {
+    return { title: `${labels.ran} ${entry.command}`, status: undefined }
   }
   return { title: `${labels.ran} ${entry.command}`, status: undefined }
 }
@@ -81,9 +86,9 @@ function CommandRow(props: {
   const body = (): string | undefined =>
     props.entry.errorText ?? props.entry.output
   const hasBody = (): boolean => (body()?.length ?? 0) > 0
-  const defaultOpen = (): boolean =>
-    props.entry.defaultOpen ??
-    (props.entry.running === true && hasBody())
+  const [userOpen, setUserOpen] = createSignal<boolean | undefined>(undefined)
+  const open = (): boolean =>
+    userOpen() ?? props.entry.defaultOpen ?? (props.entry.running === true && hasBody())
 
   return (
     <Show
@@ -97,7 +102,7 @@ function CommandRow(props: {
         </TraceLine>
       }
     >
-      <TraceCollapsible defaultOpen={defaultOpen()}>
+      <TraceCollapsible open={open()} onOpenChange={setUserOpen}>
         <TraceCollapsibleTrigger>
           <TraceLine status={title().status}>
             <TraceIcon>

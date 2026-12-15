@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { Tool } from "./tool.tsx";
+import type { ToolState } from "./tool.tsx";
 
 afterEach(cleanup);
 
@@ -58,6 +59,86 @@ describe("Tool", () => {
     ));
     expect(getByText("Recusado rm -rf dist")).toBeTruthy();
     expect(container.querySelector('[data-slot="item"]')).toBeFalsy();
+  });
+
+  it("renders approval-responded approved as a plain running line", () => {
+    const { container, getByText } = renderTool(() => (
+      <Tool state="approval-responded" title="pnpm test" approved />
+    ));
+    expect(getByText("Running pnpm test")).toBeTruthy();
+    expect(
+      container.querySelector('[data-slot="trace-line"]')!.getAttribute("data-status"),
+    ).toBe("running");
+    expect(container.querySelector('[data-slot="item"]')).toBeFalsy();
+    expect(container.querySelector('[data-slot="trace-collapsible-trigger"]')).toBeFalsy();
+  });
+
+  it("renders approval-responded denied as a plain Denied line", () => {
+    const { container, getByText } = renderTool(() => (
+      <Tool state="approval-responded" title="rm -rf dist" approved={false} />
+    ));
+    expect(getByText("Denied rm -rf dist")).toBeTruthy();
+    expect(
+      container.querySelector('[data-slot="trace-line"]')!.getAttribute("data-status"),
+    ).toBeNull();
+    expect(container.querySelector('[data-slot="item"]')).toBeFalsy();
+    expect(container.querySelector('[data-slot="trace-collapsible-trigger"]')).toBeFalsy();
+  });
+
+  it("renders input-available as running while streaming and failed once it stops", () => {
+    const [streaming, setStreaming] = createSignal(true);
+    const { container, getByText } = renderTool(() => (
+      <Tool state="input-available" title="pnpm test" streaming={streaming()} />
+    ));
+    expect(getByText("Running pnpm test")).toBeTruthy();
+    expect(
+      container.querySelector('[data-slot="trace-line"]')!.getAttribute("data-status"),
+    ).toBe("running");
+    expect(container.querySelector('[data-slot="trace-collapsible-trigger"]')).toBeFalsy();
+
+    setStreaming(false);
+    flush();
+    expect(getByText("Failed to run pnpm test")).toBeTruthy();
+    expect(
+      container.querySelector('[data-slot="trace-line"]')!.getAttribute("data-status"),
+    ).toBe("error");
+  });
+
+  it("follows a state signal from input-streaming to output-available", () => {
+    const [state, setState] = createSignal<ToolState>("input-streaming");
+    const { container, getByText, queryByText } = renderTool(() => (
+      <Tool state={state()} title="git status --short" output=" M app.ts" streaming={state() === "input-streaming"} />
+    ));
+    expect(getByText("Running git status --short")).toBeTruthy();
+    expect(container.querySelector('[data-slot="trace-collapsible-trigger"]')).toBeFalsy();
+
+    setState("output-available");
+    flush();
+    expect(getByText("Ran git status --short")).toBeTruthy();
+    const trigger = container.querySelector(
+      '[data-slot="trace-collapsible-trigger"]',
+    )!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(queryByText("M app.ts")).toBeFalsy();
+    fireEvent.click(trigger);
+    flush();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(getByText("M app.ts")).toBeTruthy();
+  });
+
+  it("follows an approved signal from running to denied", () => {
+    const [approved, setApproved] = createSignal(true);
+    const { container, getByText } = renderTool(() => (
+      <Tool state="approval-responded" title="pnpm test" approved={approved()} />
+    ));
+    expect(getByText("Running pnpm test")).toBeTruthy();
+
+    setApproved(false);
+    flush();
+    expect(getByText("Denied pnpm test")).toBeTruthy();
+    expect(
+      container.querySelector('[data-slot="trace-line"]')!.getAttribute("data-status"),
+    ).toBeNull();
   });
 
   it("renders approval-requested as an Item whose buttons call the callbacks", () => {

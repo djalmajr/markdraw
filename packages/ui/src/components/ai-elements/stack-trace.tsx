@@ -37,12 +37,14 @@ export interface StackTraceLabels {
   failed: string
   frameworkFrames: string
   emptyStack: string
+  frameIn: string
 }
 
 const defaultLabels: StackTraceLabels = {
   failed: "Failed:",
   frameworkFrames: "framework frames",
   emptyStack: "No stack trace",
+  frameIn: "in",
 }
 
 export interface StackTraceProps {
@@ -76,18 +78,20 @@ export function parseStackTrace(stack: string): {
         lineNumber: match?.[3],
         column: match?.[4],
         internal:
-          file !== undefined &&
-          (file.includes("node_modules") ||
-            file.startsWith("node:") ||
-            file.includes("node:internal")),
+          line.includes("node_modules") ||
+          line.includes("node:") ||
+          (file !== undefined &&
+            (file.includes("node_modules") ||
+              file.startsWith("node:") ||
+              file.includes("node:internal"))),
       }
     })
   return { error, frames }
 }
 
-function frameTitle(frame: StackTraceFrame): string {
+function frameTitle(frame: StackTraceFrame, frameIn: string): string {
   if (frame.name !== undefined && frame.file !== undefined) {
-    return `${frame.name} in ${frame.file}:${frame.lineNumber ?? ""}`
+    return `${frame.name} ${frameIn} ${frame.file}:${frame.lineNumber ?? ""}`
   }
   return frame.raw
 }
@@ -141,7 +145,7 @@ export function StackTrace(props: StackTraceProps): JSX.Element {
                       <TraceIcon>
                         <IconFileCode />
                       </TraceIcon>
-                      <TraceTitle>{frameTitle(frame)}</TraceTitle>
+                      <TraceTitle>{frameTitle(frame, labels().frameIn)}</TraceTitle>
                     </TraceLine>
                   }
                 >
@@ -154,7 +158,7 @@ export function StackTrace(props: StackTraceProps): JSX.Element {
                       <TraceIcon>
                         <IconFileCode />
                       </TraceIcon>
-                      <TraceTitle>{frameTitle(frame)}</TraceTitle>
+                      <TraceTitle>{frameTitle(frame, labels().frameIn)}</TraceTitle>
                     </TraceLine>
                   </button>
                 </Show>

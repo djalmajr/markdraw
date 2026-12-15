@@ -204,12 +204,19 @@ export function TestResults(props: TestResultsProps): JSX.Element {
       <Show
         when={!pending()}
         fallback={
-          <TraceLine status={props.status === "running" ? "running" : "error"}>
-            <TraceIcon>
-              <IconFlaskConical />
-            </TraceIcon>
-            <TraceTitle>{pendingTitle()}</TraceTitle>
-          </TraceLine>
+          <>
+            <TraceLine status={props.status === "running" ? "running" : "error"}>
+              <TraceIcon>
+                <IconFlaskConical />
+              </TraceIcon>
+              <TraceTitle>{pendingTitle()}</TraceTitle>
+            </TraceLine>
+            <Show when={props.status === "error" && props.errorText?.trim()}>
+              <p class="font-mono text-xs text-destructive whitespace-pre-wrap">
+                {props.errorText}
+              </p>
+            </Show>
+          </>
         }
       >
         <Show
