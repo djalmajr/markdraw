@@ -24,6 +24,7 @@ import {
 } from "./ui/input-group.tsx";
 import { Context } from "./ai-elements/context.tsx";
 import {
+  createMessageScrollerController,
   MessageScroller,
   MessageScrollerButton,
   MessageScrollerContent,
@@ -211,6 +212,11 @@ function normalizeChatDocumentHref(href: string): { path: string; fragment: stri
  * style). Reads everything from `props.store` (the active chat session's store).
  */
 export function AiPanel(props: AiPanelProps): JSX.Element {
+  // Every user-initiated send takes the conversation to the end and sticks
+  // there again (common chat behaviour): relying on stickToEnd alone left
+  // the view stranded when a send followed an animated scroll-to-end or a
+  // previous send, with the new turn below the fold.
+  const scrollerController = createMessageScrollerController();
   const [input, setInput] = createSignal("");
   let textarea: HTMLTextAreaElement | undefined;
   let highlightEl: HTMLDivElement | undefined;
@@ -285,6 +291,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       setSlashQuery(null);
       setSkillQuery(null);
       const editTracked = beginTokenConsumption(text);
+      scrollerController.scrollToEnd();
       settleTokenConsumption(editTracked, props.store.editAndResend(edit.index, text));
       return;
     }
@@ -299,6 +306,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // The sent text keeps the inline tokens VERBATIM — the reorder + consume
     // pair runs before the send so the preamble matches the tokens' order.
     const tracked = beginTokenConsumption(text);
+    scrollerController.scrollToEnd();
     settleTokenConsumption(tracked, props.store.sendMessage(expandIfSlashCommand(text)));
   }
 
@@ -1079,7 +1087,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   return (
     <div class="ai-panel style-mira">
       <div class="ai-messages-wrap">
-        <MessageScroller class="h-full min-h-0">
+        <MessageScroller controller={scrollerController} class="h-full min-h-0">
           <MessageScrollerViewport onClick={onMessagesClick}>
             <MessageScrollerContent class="gap-2.5 p-3">
           <Show when={hasConversation()} fallback={<AiEmptyState store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
@@ -1112,13 +1120,18 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                     msg.role === "assistant" &&
                     i() === props.store.messages().length - 1 &&
                     !props.store.streaming()
-                      ? () => void props.store.retryLast()
+                      ? () => {
+                          scrollerController.scrollToEnd();
+                          void props.store.retryLast();
+                        }
                       : undefined
                   }
-                  // Restore checkpoint: a non-last user turn while idle —
-                  // restoring keeps turns 0..i() and drops the rest.
+                  // Restore checkpoint sits BETWEEN exchanges: offered after
+                  // a non-last assistant reply while idle — restoring keeps
+                  // turns 0..i() (ending on that complete reply) and drops
+                  // the rest, never a bare question with no way forward.
                   onRestoreCheckpoint={
-                    msg.role === "user" &&
+                    msg.role === "assistant" &&
                     i() !== props.store.messages().length - 1 &&
                     !props.store.streaming()
                       ? () => props.store.restoreCheckpoint(i())
@@ -1602,7 +1615,14 @@ function AiEmptyState(
         }
       >
         <EmptyContent>
-          <Suggestions suggestions={suggestions()} onSelect={(text) => props.onSuggestion(text)} />
+          {/* Wrap and centre inside the narrow panel: a single scrolling row
+              centred by EmptyContent overflows both edges and clips the first
+              and last suggestion. */}
+          <Suggestions
+            class="w-full flex-wrap justify-center"
+            suggestions={suggestions()}
+            onSelect={(text) => props.onSuggestion(text)}
+          />
         </EmptyContent>
       </Show>
     </Empty>

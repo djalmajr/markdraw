@@ -28,6 +28,51 @@ vi.mock("./ai-message.tsx", async (importOriginal) => {
   };
   return { ...actual, AiMessage: AiMessageSpy };
 });
+// Fake MessageScroller controllers: records every controller the panel
+// creates and delegates to the real ScrollArea API once the primitive
+// attaches (happy-dom has no layout, so the delegated scroll is inert;
+// the recorded scrollToEnd calls are the proof that a send scrolls).
+type FakeScrollerController = {
+  scrollToEnd: ReturnType<typeof vi.fn>;
+  scrollToStart: ReturnType<typeof vi.fn>;
+  isAtEnd: () => boolean;
+  isAtStart: () => boolean;
+  isSticking: () => boolean;
+};
+const scrollerSpy = vi.hoisted(() => ({ controllers: [] as unknown[] }));
+vi.mock("./ui/message-scroller.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ui/message-scroller.tsx")>();
+  return {
+    ...actual,
+    createMessageScrollerController: () => {
+      let api: Record<string, (...args: never[]) => unknown> | undefined;
+      const controller = {
+        scrollToEnd: vi.fn((options?: unknown) =>
+          (api?.scrollToEnd as ((o?: unknown) => void) | undefined)?.(options),
+        ),
+        scrollToStart: vi.fn((options?: unknown) =>
+          (api?.scrollToStart as ((o?: unknown) => void) | undefined)?.(options),
+        ),
+        isAtEnd: () => (api?.isAtEnd as (() => boolean) | undefined)?.() ?? true,
+        isAtStart: () => (api?.isAtStart as (() => boolean) | undefined)?.() ?? true,
+        isSticking: () => (api?.isSticking as (() => boolean) | undefined)?.() ?? false,
+        subscribe: (listener: () => void) =>
+          (api?.subscribe as ((l: () => void) => (() => void)) | undefined)?.(listener) ?? (() => {}),
+        [Symbol.for("ui-sdk.controller.attach")]: (attached: never) => {
+          api = attached as Record<string, (...args: never[]) => unknown>;
+        },
+        [Symbol.for("ui-sdk.controller.detach")]: (attached: never) => {
+          if (api === (attached as unknown)) api = undefined;
+        },
+      };
+      Object.defineProperty(controller, Symbol.for("ui-sdk.controller.attached"), {
+        get: () => api !== undefined,
+      });
+      scrollerSpy.controllers.push(controller);
+      return controller as never;
+    },
+  };
+});
 vi.mock("./ai-plan.tsx", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ai-plan.tsx")>();
   const AiPlanSpy = (props: CapturedProps) => {
@@ -136,10 +181,52 @@ describe("AiPanel", () => {
     expect(baseElement.textContent).toContain("answer");
   });
 
+  it("scrolls to the end on send, edit-and-resend and regenerate, but not while typing", async () => {
+    scrollerSpy.controllers.length = 0;
+    const store = createAiChatStore({
+      getProvider: () => createMockProvider({ reply: () => "reply", chunkDelayMs: 0 }),
+      initialMessages: [
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+      ],
+    });
+    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    const controller = scrollerSpy.controllers.at(-1) as FakeScrollerController;
+    expect(controller).toBeTruthy();
+    const textarea = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    // Typing without sending never scrolls.
+    fire.input(textarea, { target: { value: "new question" } });
+    expect(controller.scrollToEnd).not.toHaveBeenCalled();
+    // Sending from the composer scrolls to the end exactly once.
+    fire.keyDown(textarea, { key: "Enter" });
+    expect(controller.scrollToEnd).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(store.messages()).toHaveLength(4));
+    // Regenerating the last reply scrolls too.
+    controller.scrollToEnd.mockClear();
+    fire.click(baseElement.querySelector('[aria-label="Regenerate"]')!);
+    expect(controller.scrollToEnd).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(store.messages().at(-1)?.content).toBe("reply"));
+    // Editing-and-resending a past turn scrolls; merely loading/typing the
+    // edit does not.
+    controller.scrollToEnd.mockClear();
+    fire.click(baseElement.querySelectorAll('[aria-label="Edit and resend"]')[0]!);
+    fire.input(textarea, { target: { value: "q1 edited" } });
+    expect(controller.scrollToEnd).not.toHaveBeenCalled();
+    fire.keyDown(textarea, { key: "Enter" });
+    expect(controller.scrollToEnd).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(store.messages().at(-1)?.content).toBe("reply"));
+    expect(store.messages().map((m) => m.content)).toEqual(["q1 edited", "reply"]);
+  });
+
   it("fills the composer from an empty-state suggestion without sending", () => {
     const store = readyStore();
     const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
     expect(baseElement.querySelector('[data-slot="empty"]')).not.toBeNull();
+    // The row wraps across the panel width instead of overflowing both edges
+    // of the centred empty state (happy-dom has no layout; the classes are the proof).
+    const group = screen.getByRole("group", { name: "Suggestions" });
+    expect(group.className).toContain("w-full");
+    expect(group.className).toContain("flex-wrap");
     fire.click(screen.getByRole("button", { name: "Summarize this document" }));
     const textarea = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
     expect(textarea.value).toBe("Summarize this document");
@@ -173,15 +260,19 @@ describe("AiPanel", () => {
     expect(a1.reasoningMs).toBe(1234);
     expect(a1.sources).toEqual([{ id: "s1", url: "https://example.com/a", title: "A" }]);
     expect(a1.incomplete).toBe("pending");
-    // Restore is offered on user turns, not on assistant turns.
-    expect(byContent("a1")!.onRestoreCheckpoint).toBeUndefined();
+    // Restore sits BETWEEN exchanges: offered after a non-last assistant
+    // reply, never on a user turn and never on the last turn.
+    expect(byContent("q1")!.onRestoreCheckpoint).toBeUndefined();
+    expect(byContent("q2")!.onRestoreCheckpoint).toBeUndefined();
     expect(byContent("a2")!.onRestoreCheckpoint).toBeUndefined();
-    const restoreQ1 = byContent("q1")!.onRestoreCheckpoint as () => void;
-    expect(typeof restoreQ1).toBe("function");
-    restoreQ1();
+    const restoreA1 = byContent("a1")!.onRestoreCheckpoint as () => void;
+    expect(typeof restoreA1).toBe("function");
+    restoreA1();
     flush();
-    // Keeping 0..0 (exactly q1) proves restoreCheckpoint(index), not index+1.
-    expect(store.messages()).toEqual([{ role: "user", content: "q1" }]);
+    // Keeping 0..1 (q1 + its complete reply a1) proves
+    // restoreCheckpoint(assistantIndex), not index+1 (which would keep q2).
+    expect(store.messages().map((m) => m.content)).toEqual(["q1", "a1"]);
+    expect(store.messages().at(-1)?.role).toBe("assistant");
   });
 
   it("passes live reasoning, its start time and live sources to the streaming AiMessage (and streaming to AiPlan)", async () => {

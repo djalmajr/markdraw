@@ -816,24 +816,27 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
               </Marker>
             </Show>
             {renderActionsFooter()}
+            {/* Checkpoint lives between exchanges: rendered at the end of a
+                complete assistant reply, never before a user turn (restoring
+                to just before a question would strand it answer-less). */}
+            <Show when={props.onRestoreCheckpoint && !props.streaming}>
+              <Checkpoint
+                label={(useLocale(), m.ai_message_checkpoint())}
+                onRestore={() => props.onRestoreCheckpoint?.()}
+                labels={{
+                  restore: (useLocale(), m.ai_message_checkpoint_restore()),
+                  restoreTo: (label) =>
+                    (useLocale(), m.ai_message_checkpoint_restore_to({ label })),
+                }}
+              />
+            </Show>
           </MessageContent>
         </Message>
       }
     >
       <Message align="end">
         <MessageContent class="gap-2">
-          <Show when={props.onRestoreCheckpoint}>
-            <Checkpoint
-              label={(useLocale(), m.ai_message_checkpoint())}
-              onRestore={() => props.onRestoreCheckpoint?.()}
-              labels={{
-                restore: (useLocale(), m.ai_message_checkpoint_restore()),
-                restoreTo: (label) =>
-                  (useLocale(), m.ai_message_checkpoint_restore_to({ label })),
-              }}
-            />
-          </Show>
-          <Bubble align="end" variant="muted">
+          <Bubble align="end" variant="outline">
             <BubbleContent>{props.content}</BubbleContent>
           </Bubble>
           <Show when={contextItems().length > 0}>

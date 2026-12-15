@@ -38,12 +38,15 @@ function expandAll(container: HTMLElement): void {
 }
 
 describe("AiMessage — user turn", () => {
-  it("renders the text in a muted end-aligned bubble, escaped", () => {
+  it("renders the text in an outline end-aligned bubble, escaped", () => {
     const { container } = render(() => (
       <AiMessage role="user" content="hello <b>world</b>" />
     ));
     const bubble = container.querySelector('[data-slot="bubble"]')!;
     expect(bubble.getAttribute("data-align")).toBe("end");
+    // `muted` matched the panel background in the light theme and the bubble
+    // vanished; `outline` keeps the filled-with-border look in both themes.
+    expect(bubble.getAttribute("data-variant")).toBe("outline");
     expect(bubble.textContent).toContain("hello <b>world</b>");
     expect(bubble.querySelector("b")).toBeNull();
   });
@@ -71,18 +74,42 @@ describe("AiMessage — user turn", () => {
     );
   });
 
-  it("shows a Checkpoint before the turn and restores on click", () => {
+  it("renders no Checkpoint on a user turn, even with a restore handler", () => {
     const onRestoreCheckpoint = vi.fn();
-    const { container, getByText } = render(() => (
+    const { container, queryByText } = render(() => (
       <AiMessage role="user" content="q" onRestoreCheckpoint={onRestoreCheckpoint} />
     ));
+    // The checkpoint sits BETWEEN exchanges, not before a question:
+    // restoring to just before "q" would strand it with no reply.
+    expect(queryByText("Checkpoint")).toBeNull();
+    expect(container.querySelector('[data-slot="marker"]')).toBeNull();
+    expect(container.querySelector('[data-slot="bubble"]')).not.toBeNull();
+    expect(onRestoreCheckpoint).not.toHaveBeenCalled();
+  });
+
+  it("shows a Checkpoint after the assistant reply and restores on click", () => {
+    const onRestoreCheckpoint = vi.fn();
+    const { container, getByText } = render(() => (
+      <AiMessage role="assistant" content="the answer" onRestoreCheckpoint={onRestoreCheckpoint} />
+    ));
     expect(getByText("Checkpoint")).toBeTruthy();
-    const bubble = container.querySelector('[data-slot="bubble"]')!;
     const marker = container.querySelector('[data-slot="marker"]')!;
-    // Checkpoint sits before the bubble in document order.
-    expect(marker.compareDocumentPosition(bubble) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Checkpoint sits AFTER the reply content and its action footer
+    // (copy/edit/regenerate buttons) in document order.
+    const copyButton = container.querySelector('[aria-label="Copy"]')!;
+    expect(copyButton.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(marker.textContent).toContain("Checkpoint");
     fireEvent.click(getByText("Restore"));
     expect(onRestoreCheckpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders no Checkpoint while the assistant reply is streaming", () => {
+    const onRestoreCheckpoint = vi.fn();
+    const { queryByText } = render(() => (
+      <AiMessage role="assistant" content="partial" streaming onRestoreCheckpoint={onRestoreCheckpoint} />
+    ));
+    expect(queryByText("Checkpoint")).toBeNull();
+    expect(queryByText("Restore")).toBeNull();
   });
 
   it("renders no Checkpoint without onRestoreCheckpoint", () => {
