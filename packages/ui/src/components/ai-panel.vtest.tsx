@@ -299,6 +299,15 @@ describe("AiPanel", () => {
     // overlay) bar instead of the thin custom one.
     expect(indexCss).toContain("@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin;");
     expect(indexCss).not.toMatch(/(?<!selector\(::-webkit-scrollbar\) \{ )\* \{ scrollbar-width/);
+    // The input group draws the only focus ring: its control overrides go
+    // through `.cn-input-group` so they outrank the `.cn-input`/`.cn-textarea`
+    // focus ring of ai-elements-forms.css, which is imported later.
+    const formsCss = readStylesheet("ai-elements-forms.css");
+    expect(indexCss.indexOf('"./ai-elements.css"')).toBeLessThan(indexCss.indexOf('"./ai-elements-forms.css"'));
+    expect(formsCss).toMatch(/\.cn-textarea \{ @apply [^}]*focus-visible:ring-2/);
+    expect(aiElementsCss).toMatch(/\.cn-input-group \.cn-input-group-input \{ @apply [^}]*focus-visible:ring-0/);
+    expect(aiElementsCss).toMatch(/\.cn-input-group \.cn-input-group-textarea \{ @apply [^}]*focus-visible:ring-0/);
+    expect(aiElementsCss).not.toMatch(/[{}] \.cn-input-group-(input|textarea) \{/);
   });
 
   it("passes live reasoning, its start time and live sources to the streaming AiMessage (and streaming to AiPlan)", async () => {

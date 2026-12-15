@@ -182,11 +182,15 @@
     @apply gap-2 text-xs/relaxed text-muted-foreground [&_svg:not([class*='size-'])]:size-4;
   }
 
-  .cn-input-group-input {
+  /* The group draws the focus ring for its control. ai-elements-forms.css is
+     imported after this file and gives `.cn-input` and `.cn-textarea` their own
+     focus ring with the same specificity, so these selectors go through
+     `.cn-input-group` to win; otherwise a focused composer shows two rings. */
+  .cn-input-group .cn-input-group-input {
     @apply rounded-none border-0 bg-transparent shadow-none ring-0 focus-visible:ring-0 aria-invalid:ring-0 dark:bg-transparent;
   }
 
-  .cn-input-group-textarea {
+  .cn-input-group .cn-input-group-textarea {
     @apply rounded-none border-0 bg-transparent py-2 shadow-none ring-0 focus-visible:ring-0 aria-invalid:ring-0 dark:bg-transparent;
   }
 
