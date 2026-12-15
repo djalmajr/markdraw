@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush, OBSERVE } from "solid-js";
 import { attribution } from "solid-js/attribution";
@@ -6,6 +8,29 @@ import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import { FrontmatterPanel } from "./frontmatter-panel.tsx";
 
 afterEach(cleanup);
+
+it("preview-modes-and-find: frontmatter values wrap below the key instead of shrinking to zero width", () => {
+  // happy-dom has no layout engine (it does not apply CSS), so the
+  // stylesheet text is the unit-level proof here — the same fs-read
+  // pattern as ai-panel.vtest.tsx. The real-layout proof is the e2e
+  // spec `frontmatter-narrow-pane.webview.test.ts` (orchestrator-run).
+  const cssPath = [
+    resolve(process.cwd(), "src/styles/index.css"),
+    resolve(process.cwd(), "packages/ui/src/styles/index.css"),
+  ].find(existsSync)!;
+  const css = readFileSync(cssPath, "utf8").replace(/\s+/g, " ");
+  const rule = (selector: string) =>
+    new RegExp(`${selector.replaceAll(".", "\\.")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+  // Normal widths keep the side-by-side layout: fixed 140px key column.
+  expect(rule(".frontmatter-key")).toContain("flex: 0 0 140px");
+  // Narrow widths wrap: the row may break, and the value's flex base is
+  // wide enough that it cannot fit beside the key, so it lands on its
+  // own line at full row width instead of shrinking toward 0.
+  expect(rule(".frontmatter-row")).toContain("flex-wrap: wrap");
+  const valueBasis = /flex: 1 1 (\d+)px/.exec(rule(".frontmatter-value"))?.[1];
+  expect(valueBasis).toBeDefined();
+  expect(Number(valueBasis)).toBeGreaterThan(0);
+});
 
 it("retains each property row and renders the latest value for its field", ({ onTestFinished }) => {
   if (!OBSERVE) throw new Error("Solid's diagnostics runtime is required");

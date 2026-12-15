@@ -4273,8 +4273,11 @@ kbd.shortcuts-help-key {
 
 .frontmatter-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 16px;
+  /* Wrapped values sit closer under their key than the 16px column gap. */
+  row-gap: 4px;
   padding: 8px 14px;
 }
 
@@ -4293,7 +4296,10 @@ kbd.shortcuts-help-key {
 }
 
 .frontmatter-value {
-  flex: 1 1 0;
+  /* Basis minimum: below ~300px of card width the value no longer fits
+     beside the 140px key, so the row wraps and the value takes the full
+     row width on its own line instead of shrinking toward zero. */
+  flex: 1 1 120px;
   min-width: 0;
   max-width: 100%;
   /* Long content (URLs, IDs, etc.) gets horizontal scroll instead of being
