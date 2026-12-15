@@ -259,7 +259,29 @@ cleanup() {
       # Root already gone (or its PID reused): descendants reparented to
       # init are no longer identifiable as ours, and signalling a reused
       # PID would hit a stranger. Say so instead of faking a teardown.
-      echo "⚠ e2e root pid $DEV_PID is already gone; any descendants it reparented cannot be identified safely and were NOT signalled." >&2
+      if [ -n "$SNAPSHOT_ENTRIES" ]; then
+        # Hold mode keeps a live snapshot of the tree while it waits, so a
+        # root that died first (a group signal reached it before this
+        # trap) still has identifiable descendants: signal those, guarded
+        # by their recorded starttime so a reused PID is never hit.
+        echo "⚠ e2e root pid $DEV_PID is already gone; signalling the members of its last snapshot." >&2
+        local round
+        signal_snapshot TERM
+        for round in 1 2 3 4 5; do
+          snapshot_alive || break
+          sleep 1
+        done
+        if snapshot_alive; then
+          signal_snapshot KILL
+          sleep 1
+          if snapshot_alive; then
+            echo "✖ e2e processes from the last snapshot survived KILL." >&2
+            teardown_failed=1
+          fi
+        fi
+      else
+        echo "⚠ e2e root pid $DEV_PID is already gone; any descendants it reparented cannot be identified safely and were NOT signalled." >&2
+      fi
     else
       # Snapshot the tree, TERM it deepest first, then a bounded grace
       # that re-walks every round (unioning new members into the snapshot)
@@ -483,8 +505,18 @@ fi
 
 if [ "${E2E_HOLD:-0}" = "1" ]; then
   echo "▶ E2E_HOLD=1: specs skipped; instance held (bridge $BRIDGE_HOST:$BRIDGE_PORT, vite 127.0.0.1:$VITE_PORT). Ctrl-C or SIGTERM to pid $$ tears it down."
-  # `wait` returns when the app exits; a trapped INT/TERM interrupts it and
-  # runs cleanup. Either way the EXIT trap tears down only this tree.
+  # Re-walk the tree every 2s into the teardown snapshot: a group signal
+  # (terminal Ctrl-C, pty teardown) can kill the root before the trap runs,
+  # and cleanup then needs the snapshot to find surviving descendants.
+  # `wait` on the short sleep keeps INT/TERM prompt; the EXIT trap tears
+  # down only this tree either way.
+  while pid_still_ours "$DEV_PID" "$DEV_STARTTIME"; do
+    if entries="$(tree_pids "$DEV_PID")"; then
+      snapshot_add "$entries"
+    fi
+    sleep 2 &
+    wait "$!" || true
+  done
   wait "$DEV_PID" || true
   echo "▶ e2e instance exited"
   exit 0
