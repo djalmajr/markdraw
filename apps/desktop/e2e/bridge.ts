@@ -1,10 +1,12 @@
 // Thin client for the tauri-plugin-mcp-bridge WebSocket protocol.
-// The app actually binds the bridge on 127.0.0.1:9223 (lib.rs `.base_port(9223)`,
-// the plugin default). This client deliberately DEFAULTS to 9233 — a port the
-// app never binds — so that a bare `bun test` (no orchestration) can't reach a
-// bridge and the integration specs skip themselves. The real runs go through
-// `scripts/run-e2e.sh`, which spawns the app and exports TAURI_MCP_BRIDGE_PORT=9223
-// so this client connects to it. Each request is a JSON object
+// A hand-run `bun run dev:app` binds the bridge on 127.0.0.1:9223 (lib.rs
+// default). This client deliberately DEFAULTS to 9233 — a port the app never
+// binds — so that a bare `bun test` (no orchestration) can't reach a bridge
+// and the integration specs skip themselves. The real runs go through
+// `scripts/run-e2e.sh`, which spawns its OWN isolated instance (bridge on
+// 9323 by default, identifier `app.markdraw-e2e`) and exports
+// TAURI_MCP_BRIDGE_PORT so this client connects to that instance — never to
+// a hand-run app on 9223. Each request is a JSON object
 // { id, command, args }; each response is { id, success, data | error }.
 //
 // We need this client because the plugin only routes a fixed set of
@@ -31,12 +33,15 @@ export interface Bridge {
 /**
  * Connect to the MCP bridge on a fixed port and resolve when a handshake
  * round-trip succeeds. Defaults to 127.0.0.1:9233 (an unbound port, so bare
- * test runs skip) — run-e2e.sh overrides it to 9223 via env
+ * test runs skip) — run-e2e.sh overrides it (9323 by default) via env
  * vars TAURI_MCP_BRIDGE_HOST / TAURI_MCP_BRIDGE_PORT.
  *
  * Performs a `list_windows` round-trip during connect so we don't return a
  * Bridge bound to some other process that happens to accept WebSocket
  * connections (e.g., Node's --inspect on 9229).
+ *
+ * run-e2e.sh defaults the port to 9323; a bare `bun test` falls back to
+ * 9233 and skips every spec.
  */
 export async function connectBridge(opts?: {
   host?: string;
@@ -47,6 +52,17 @@ export async function connectBridge(opts?: {
   const port = opts?.port ?? Number(process.env.TAURI_MCP_BRIDGE_PORT ?? 9233);
   const handshakeTimeoutMs = opts?.handshakeTimeoutMs ?? 1500;
   return tryConnect(`ws://${host}:${port}`, handshakeTimeoutMs);
+}
+
+/**
+ * Clear web storage so one spec's localStorage cannot contaminate the next.
+ * Specs run against one shared app instance, so each spec file calls this
+ * in its beforeAll before setting up its own state (e.g. the locale pin).
+ */
+export async function clearWebviewStorage(bridge: Bridge): Promise<void> {
+  await bridge.evalJs(
+    "localStorage.clear(); sessionStorage.clear(); 'cleared'",
+  );
 }
 
 function tryConnect(url: string, handshakeTimeoutMs: number): Promise<Bridge> {

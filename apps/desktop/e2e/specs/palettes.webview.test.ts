@@ -16,7 +16,7 @@
 // environment".
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { resolve } from "node:path";
-import { connectBridge, type Bridge } from "../bridge.ts";
+import { clearWebviewStorage, connectBridge, type Bridge } from "../bridge.ts";
 
 const FIXTURE = resolve(import.meta.dir, "../fixtures/sample-workspace");
 let bridge: Bridge | null = null;
@@ -24,6 +24,8 @@ let bridge: Bridge | null = null;
 beforeAll(async () => {
   try {
     bridge = await connectBridge();
+    // Isolate: a previous spec's storage must not leak into this one.
+    await clearWebviewStorage(bridge);
     // Pin locale to "en" before any spec runs. Specs assert against
     // English placeholders / aria-labels; a leftover `pt-BR` from a
     // previous manual run would silently break them all. The reload

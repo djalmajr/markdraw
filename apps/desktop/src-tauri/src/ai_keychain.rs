@@ -18,12 +18,40 @@ use tauri::{AppHandle, Manager};
 /// same items and re-prompt for a password forever. This mirrors the dev
 /// bundle-identifier split (tauri.dev.conf.json).
 #[cfg(debug_assertions)]
-const SERVICE: &str = "app.markdraw-dev";
+const DEFAULT_SERVICE: &str = "app.markdraw-dev";
 #[cfg(not(debug_assertions))]
-const SERVICE: &str = "app.markdraw";
+const DEFAULT_SERVICE: &str = "app.markdraw";
+
+/// Env override for the keychain service, debug builds only.
+///
+/// A debug binary is not one app to the keychain but several run at once:
+/// the hand-run `bun run dev:app` and the isolated e2e instance
+/// (`scripts/run-e2e.sh`) share the compile-time `-dev` service, so the e2e
+/// instance would read/delete/overwrite the manual dev app's API keys. The
+/// e2e script exports `MARKDRAW_KEYRING_SERVICE=app.markdraw-e2e` for its
+/// instance only; unset (or empty/whitespace) keeps the historical default.
+/// Release builds ignore the variable — a shipped binary must never be
+/// pointed at someone else's keychain namespace by its environment.
+const SERVICE_ENV: &str = "MARKDRAW_KEYRING_SERVICE";
+
+fn service_from(env_value: Option<&str>) -> String {
+    #[cfg(debug_assertions)]
+    {
+        if let Some(value) = env_value.map(str::trim).filter(|v| !v.is_empty()) {
+            return value.to_string();
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = env_value;
+    DEFAULT_SERVICE.to_string()
+}
+
+pub(crate) fn service() -> String {
+    service_from(std::env::var(SERVICE_ENV).ok().as_deref())
+}
 
 fn entry(provider_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, provider_id).map_err(|e| e.to_string())
+    keyring::Entry::new(&service(), provider_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -79,6 +107,22 @@ pub async fn ai_write_config(app: AppHandle, contents: String) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_defaults_without_env_override() {
+        assert_eq!(service_from(None), DEFAULT_SERVICE);
+        // Empty / whitespace-only values fall back to the default .
+        assert_eq!(service_from(Some("")), DEFAULT_SERVICE);
+        assert_eq!(service_from(Some("   ")), DEFAULT_SERVICE);
+    }
+
+    #[test]
+    fn service_honors_env_override_in_debug_only() {
+        #[cfg(debug_assertions)]
+        assert_eq!(service_from(Some("app.markdraw-e2e")), "app.markdraw-e2e");
+        #[cfg(not(debug_assertions))]
+        assert_eq!(service_from(Some("app.markdraw-e2e")), DEFAULT_SERVICE);
+    }
 
     // These hit the real OS keychain (macOS prompts for access; Linux needs a
     // running Secret Service), so they are #[ignore]d in CI and run locally

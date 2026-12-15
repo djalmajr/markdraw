@@ -35,6 +35,7 @@
     "release:check": "bash scripts/release-check.sh",
     "release:smoke": "bash scripts/release-smoke.sh",
     "coverage:snapshot": "bash scripts/coverage-snapshot.sh",
+    "e2e": "bash scripts/run-e2e.sh",
     "test:approve": "APPROVE=1 bun test packages/core/src/__golden__",
     "test:contract": "bash scripts/check-ipc-contract.sh",
     "prepare": "lefthook install"

@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdir, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { connectBridge, type Bridge } from "../bridge.ts";
+import { clearWebviewStorage, connectBridge, type Bridge } from "../bridge.ts";
 
 const FIXTURE = resolve(import.meta.dir, "../fixtures/sample-workspace");
 let bridge: Bridge | null = null;
@@ -33,6 +33,7 @@ beforeAll(async () => {
   }
   try {
     bridge = await connectBridge();
+    await clearWebviewStorage(bridge);
   } catch (err) {
     console.warn(
       `[e2e] tauri-mcp-bridge unreachable — skipping (start \`bun run dev:app\` to enable). Error: ${(err as Error).message}`,

@@ -3,7 +3,7 @@
 // and `invoke` to push state into the app via its own commands.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { resolve } from "node:path";
-import { connectBridge, type Bridge } from "../bridge.ts";
+import { clearWebviewStorage, connectBridge, type Bridge } from "../bridge.ts";
 
 const FIXTURE = resolve(import.meta.dir, "../fixtures/sample-workspace");
 let bridge: Bridge | null = null;
@@ -11,6 +11,7 @@ let bridge: Bridge | null = null;
 beforeAll(async () => {
   try {
     bridge = await connectBridge();
+    await clearWebviewStorage(bridge);
   } catch (err) {
     console.warn(
       `[e2e/webview] tauri-mcp-bridge unreachable — skipping. Start \`bun run dev:app\` first. Error: ${(err as Error).message}`,

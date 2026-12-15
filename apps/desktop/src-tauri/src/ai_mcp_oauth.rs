@@ -17,15 +17,19 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// Keychain service for stored MCP OAuth credentials. Distinct from the AI
-/// provider API-key service (`app.markdraw`) so the two never collide;
-/// the account is the MCP server id. Like that service, the dev build uses a
-/// `-dev` namespace so dev/prod keychain items don't collide across signatures
-/// (see the SERVICE doc in ai_keychain.rs).
-#[cfg(debug_assertions)]
-const OAUTH_SERVICE: &str = "app.markdraw-dev.mcp-oauth";
-#[cfg(not(debug_assertions))]
-const OAUTH_SERVICE: &str = "app.markdraw.mcp-oauth";
+/// Keychain service for stored MCP OAuth credentials: the API-key service
+/// (see the SERVICE doc in ai_keychain.rs) plus `.mcp-oauth`, so the two
+/// never collide; the account is the MCP server id. Deriving it from
+/// `ai_keychain::service()` means the debug-only
+/// `MARKDRAW_KEYRING_SERVICE` override isolates OAuth tokens together
+/// with API keys (e2e instance vs. hand-run dev app).
+fn oauth_service_from(base: &str) -> String {
+    format!("{base}.mcp-oauth")
+}
+
+fn oauth_service() -> String {
+    oauth_service_from(&crate::ai_keychain::service())
+}
 
 /// Persists one MCP server's OAuth credentials (access/refresh tokens + the
 /// DCR-registered client id) in the OS keychain, keyed by the server id.
@@ -41,7 +45,7 @@ impl KeychainCredentialStore {
     }
 
     fn entry(&self) -> Result<Entry, AuthError> {
-        Entry::new(OAUTH_SERVICE, &self.server_id)
+        Entry::new(&oauth_service(), &self.server_id)
             .map_err(|e| AuthError::InternalError(format!("keychain entry: {e}")))
     }
 }
@@ -436,7 +440,21 @@ fn form_decode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_callback_error, parse_callback_query, CallbackParams};
+    use super::{oauth_service_from, parse_callback_error, parse_callback_query, CallbackParams};
+
+    #[test]
+    fn oauth_service_derives_from_the_api_key_service() {
+        // The e2e override and both historical defaults flow through.
+        assert_eq!(
+            oauth_service_from("app.markdraw-e2e"),
+            "app.markdraw-e2e.mcp-oauth"
+        );
+        assert_eq!(
+            oauth_service_from("app.markdraw-dev"),
+            "app.markdraw-dev.mcp-oauth"
+        );
+        assert_eq!(oauth_service_from("app.markdraw"), "app.markdraw.mcp-oauth");
+    }
 
     fn params(code: &str, state: &str, iss: Option<&str>) -> Option<CallbackParams> {
         Some(CallbackParams {
