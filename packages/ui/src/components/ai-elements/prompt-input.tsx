@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web"
-import { For, Show } from "solid-js"
+import { createSignal, For, Show } from "solid-js"
 
 import IconArrowUpRaw from "~icons/lucide/arrow-up"
 import IconFileTextRaw from "~icons/lucide/file-text"
@@ -59,6 +59,7 @@ export type PromptInputLabels = {
 
 export type PromptInputProps = {
   value?: string
+  defaultValue?: string
   status?: PromptInputStatus
   attachments?: readonly PromptInputAttachment[]
   error?: string
@@ -85,7 +86,8 @@ const defaultLabels: PromptInputLabels = {
 
 export function PromptInput(props: PromptInputProps) {
   const labels = () => ({ ...defaultLabels, ...props.labels })
-  const value = () => props.value ?? ""
+  const [internalValue, setInternalValue] = createSignal(props.defaultValue ?? "")
+  const value = () => props.value ?? internalValue()
   const busy = () => props.status === "submitted" || props.status === "streaming"
   const canSend = () => value().trim().length > 0 && !props.disabled && !busy()
   const showAttach = () => !props.disabled && (!!props.onAttachClick || !!props.onFilesSelected)
@@ -168,7 +170,10 @@ export function PromptInput(props: PromptInputProps) {
           value={value()}
           disabled={props.disabled}
           placeholder={props.placeholder ?? labels().placeholder}
-          onInput={(event) => props.onInput?.(event.currentTarget.value)}
+          onInput={(event) => {
+            setInternalValue(event.currentTarget.value)
+            props.onInput?.(event.currentTarget.value)
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault()
@@ -197,7 +202,7 @@ export function PromptInput(props: PromptInputProps) {
                 type="submit"
                 size="icon-sm"
                 variant="default"
-                class="ml-auto rounded-full"
+                class="rounded-full"
                 disabled={!canSend()}
                 aria-label={labels().send}
               >
@@ -208,7 +213,7 @@ export function PromptInput(props: PromptInputProps) {
             <InputGroupButton
               size="icon-sm"
               variant="default"
-              class="ml-auto rounded-full"
+              class="rounded-full"
               disabled={!props.onStop || props.disabled}
               aria-label={labels().stop}
               onClick={() => props.onStop?.()}

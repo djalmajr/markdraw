@@ -6,7 +6,6 @@ import IconChevronDownRaw from "~icons/lucide/chevron-down"
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuGroupLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -78,15 +77,23 @@ export function ModelSelector(props: ModelSelectorProps) {
     props.defaultEffortValue
   )
 
-  const modelId = () => props.value ?? internalModel() ?? allModels()[0]?.id
+  const rawModelId = () => props.value ?? internalModel() ?? allModels()[0]?.id
   const currentModel = createMemo(
-    () => allModels().find((model) => model.id === modelId()) ?? allModels()[0]
+    () => allModels().find((model) => model.id === rawModelId()) ?? allModels()[0]
   )
+  // Displayed/checked id always resolves through the found model, so a stale
+  // controlled value (not in `providers`) shows and checks the fallback.
+  const modelId = () => currentModel()?.id
 
-  const effortId = () => props.effortValue ?? internalEffort() ?? props.efforts?.[1]?.id ?? props.efforts?.[0]?.id
+  const rawEffortId = () =>
+    props.effortValue ?? internalEffort() ?? props.efforts?.[1]?.id ?? props.efforts?.[0]?.id
   const currentEffort = createMemo(
-    () => props.efforts?.find((effort) => effort.id === effortId()) ?? props.efforts?.[1] ?? props.efforts?.[0]
+    () =>
+      props.efforts?.find((effort) => effort.id === rawEffortId()) ??
+      props.efforts?.[1] ??
+      props.efforts?.[0]
   )
+  const effortId = () => currentEffort()?.id
 
   const selectModel = (id: string) => {
     setInternalModel(id)
@@ -132,25 +139,33 @@ export function ModelSelector(props: ModelSelectorProps) {
               )}
             />
             <DropdownMenuContent align="start" class="w-48">
-              <DropdownMenuRadioGroup value={modelId()} onValueChange={selectModel}>
-                <For each={props.providers}>
-                  {(provider, index) => (
-                    <>
-                      <Show when={index() > 0}>
-                        <DropdownMenuSeparator />
-                      </Show>
-                      <DropdownMenuGroup>
-                        <DropdownMenuGroupLabel>{provider.name}</DropdownMenuGroupLabel>
-                        <For each={provider.models}>
-                          {(item) => (
-                            <DropdownMenuRadioItem value={item.id}>{item.name}</DropdownMenuRadioItem>
-                          )}
-                        </For>
-                      </DropdownMenuGroup>
-                    </>
-                  )}
-                </For>
-              </DropdownMenuRadioGroup>
+              <For each={props.providers}>
+                {(provider, index) => (
+                  <>
+                    <Show when={index() > 0}>
+                      <DropdownMenuSeparator />
+                    </Show>
+                    {/* One radio group per provider, label inside it (the
+                        ui-sdk radio-group pattern): a label takes its radio
+                        group's key, so labels in a shared group collide. */}
+                    <DropdownMenuRadioGroup
+                      value={
+                        provider.models.some((item) => item.id === modelId())
+                          ? modelId()
+                          : null
+                      }
+                      onValueChange={selectModel}
+                    >
+                      <DropdownMenuGroupLabel>{provider.name}</DropdownMenuGroupLabel>
+                      <For each={provider.models}>
+                        {(item) => (
+                          <DropdownMenuRadioItem value={item.id}>{item.name}</DropdownMenuRadioItem>
+                        )}
+                      </For>
+                    </DropdownMenuRadioGroup>
+                  </>
+                )}
+              </For>
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -174,16 +189,14 @@ export function ModelSelector(props: ModelSelectorProps) {
               )}
             />
             <DropdownMenuContent align="start" class="w-36">
-              <DropdownMenuGroup>
+              <DropdownMenuRadioGroup value={effortId()} onValueChange={selectEffort}>
                 <DropdownMenuGroupLabel>{labels().effort}</DropdownMenuGroupLabel>
-                <DropdownMenuRadioGroup value={effortId()} onValueChange={selectEffort}>
-                  <For each={props.efforts}>
-                    {(item) => (
-                      <DropdownMenuRadioItem value={item.id}>{item.name}</DropdownMenuRadioItem>
-                    )}
-                  </For>
-                </DropdownMenuRadioGroup>
-              </DropdownMenuGroup>
+                <For each={props.efforts}>
+                  {(item) => (
+                    <DropdownMenuRadioItem value={item.id}>{item.name}</DropdownMenuRadioItem>
+                  )}
+                </For>
+              </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
         )}

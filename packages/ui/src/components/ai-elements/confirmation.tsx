@@ -30,12 +30,12 @@ const asIcon = (icon: unknown) => icon as (props: LucideIconProps) => JSX.Elemen
 const IconLoaderCircle = asIcon(IconLoaderCircleRaw)
 const IconTerminal = asIcon(IconTerminalRaw)
 
-export type ConfirmationState = "pending" | "approved" | "denied" | "running" | "error"
+export type ConfirmationState = "pending" | "running" | "completed" | "denied" | "error"
 
 export type ConfirmationLabels = {
   approve: string
   deny: string
-  approved: string
+  completed: string
   denied: string
   running: string
   error: string
@@ -57,7 +57,7 @@ export type ConfirmationProps = {
 const defaultLabels: ConfirmationLabels = {
   approve: "Approve",
   deny: "Deny",
-  approved: "Approved",
+  completed: "Ran",
   denied: "Denied",
   running: "Running",
   error: "Error",
@@ -67,10 +67,19 @@ const defaultLabels: ConfirmationLabels = {
 const formatArgs = (args: unknown): string | undefined => {
   if (args === undefined || args === null) return undefined
   if (typeof args === "string") return args.length > 0 ? args : undefined
+  const seen = new WeakSet<object>()
+  const replacer = (_key: string, val: unknown): unknown => {
+    if (typeof val === "bigint") return `${val}n`
+    if (val !== null && typeof val === "object") {
+      if (seen.has(val)) return "[Circular]"
+      seen.add(val)
+    }
+    return val
+  }
   try {
-    return JSON.stringify(args, null, 2)
+    return JSON.stringify(args, replacer, 2)
   } catch {
-    return String(args)
+    return undefined
   }
 }
 
@@ -103,8 +112,8 @@ export function Confirmation(props: ConfirmationProps) {
         : undefined
 
   const traceVerb = () =>
-    state() === "approved"
-      ? labels().approved
+    state() === "completed"
+      ? labels().completed
       : state() === "denied"
         ? labels().denied
         : state() === "running"
@@ -148,7 +157,7 @@ export function Confirmation(props: ConfirmationProps) {
           </Show>
           <Show when={formatArgs(props.args)}>
             {(formatted) => (
-              <CodeBlock size="sm" class="mt-1" aria-label={labels().arguments}>
+              <CodeBlock size="sm" class="mt-1" role="group" aria-label={labels().arguments}>
                 <CodeBlockContent>{formatted()}</CodeBlockContent>
               </CodeBlock>
             )}
