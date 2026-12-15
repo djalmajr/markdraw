@@ -1,0 +1,30 @@
+---
+id: ai-attachments-and-context
+name: Anexar arquivos, seleções e skills
+persona: power-user
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
+  - Instância e2e com configuração de IA vazia (mock de DEV)
+  - Um chat aberto
+walkable: partial
+coverage:
+  - `packages/ui/src/components/ai-panel.vtest.tsx:398`
+  - `packages/ui/src/components/ai-panel.vtest.tsx:422`
+  - `packages/ui/src/components/ai-panel.vtest.tsx:1304-2291`
+---
+
+## Objetivo do usuário
+Dar ao chat exatamente o contexto certo.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. No composer, **digitar `@`** → a lista de menções aparece (arquivos, pastas e a raiz "workspace"); **selecionar um arquivo** → o token é inserido e um chip de contexto aparece.
+2. **Selecionar texto no editor e pressionar `Ctrl+L`** (ou "Add to chat" no menu da árvore) → um chip com a seleção é anexado.
+3. **Digitar `/`** → a lista de comandos e skills aparece; **digitar `$`** → a lista de skills aparece.
+4. **Soltar um arquivo sobre o composer** → um chip é adicionado (as regras de aceite do arrastar ainda não foram totalmente conferidas).
+5. **Clicar no × do chip** ("Remove from context") → o item é desanexado; apagar o token `@` do texto remove o item correspondente.
+6. No anel de contexto ("{percent}% context"), **abrir o popover** → a distribuição mostra "System prompt", "Tool definitions", "Conversation" e "Total (estimated)".
+7. Variações: rótulos gêmeos são deduplicados com sufixo numérico; enviar durante o streaming enfileira a mensagem com o selo "Queued" e um × para cancelar; os chips só se desanexam depois que o envio resolve.
+
+## Resultado esperado
+Menções, seleção, comandos e skills entram como chips de contexto, na ordem textual, e saem só quando o envio termina. O arrastar-e-soltar sobre o composer é a parte ainda não confirmada.

@@ -1,0 +1,27 @@
+---
+id: outline-and-references-panel
+name: Painel de outline e referências
+persona: novice
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
+  - `notes.md` aberto
+walkable: yes
+coverage:
+  - `packages/ui/src/components/toc-panel.vtest.tsx`
+  - `packages/ui/src/components/backlinks-list.vtest.tsx`
+  - `packages/ui/src/components/preview.vtest.tsx:281`
+---
+
+## Objetivo do usuário
+Navegar pela estrutura do documento e ver quem aponta para ele.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. Na barra de ferramentas, **alternar o painel direito** ("Toggle table of contents") → a aba "Outline" aparece no painel.
+2. **Clicar num título do outline** → a prévia salta para esse título.
+3. **Clicar na aba "References"** → a lista "Backlinks" mostra os documentos que linkam para o atual; sem referências, aparece "No other documents reference this file.".
+4. No menu de níveis ("Show {n} Level"), **escolher outra profundidade** → a árvore de títulos se ajusta.
+5. Variação: documento sem títulos mostra "No headings found in this document.".
+
+## Resultado esperado
+O outline dirige a rolagem e a lista de referências mostra quem linka para o documento.

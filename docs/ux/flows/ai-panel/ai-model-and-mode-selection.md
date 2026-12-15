@@ -1,0 +1,27 @@
+---
+id: ai-model-and-mode-selection
+name: Escolher modelo, modo e raciocínio
+persona: power-user
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
+  - Instância e2e com configuração de IA vazia (mock de DEV)
+walkable: partial
+coverage:
+  - `packages/ui/src/components/ai-panel.vtest.tsx:349`
+  - `packages/ui/src/components/ai-panel.vtest.tsx:365`
+  - `packages/ui/src/components/ai-elements/model-selector.vtest.tsx`
+---
+
+## Objetivo do usuário
+Escolher o que responde e quanto ele pode fazer.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. No rodapé do composer, **clicar no botão de modelo** → o seletor abre ("Search models…"), agrupado por provedor, com as etiquetas de origem "API" e "Subscription".
+2. **Clicar no modo** ("Chat mode") → "Ask", "Build" e "Plan" ficam disponíveis para escolha.
+3. **Clicar no raciocínio** ("Reasoning effort") → os níveis que o modelo ativo expõe aparecem; para modelos de CLI, o seletor é ocultado.
+4. Sem modelo resolvido, o placeholder "Select…" aparece; em DEV, o rodapé mostra "Mock (dev)".
+5. Variação: atualizar a lista de modelos exige rede e não é caminhável offline — na instância e2e não há provedores conectados, só o modo é caminhável de ponta a ponta, por isso o fluxo é parcial.
+
+## Resultado esperado
+A seleção persiste nas preferências de IA e o rótulo do botão reflete a escolha.

@@ -1,0 +1,26 @@
+---
+id: ai-send-and-reply
+name: Enviar uma mensagem e receber a resposta do mock
+persona: novice
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
+  - Instância e2e com configuração de IA vazia (mock de DEV)
+walkable: yes
+coverage:
+  - `apps/desktop/e2e/specs/ai-panel.webview.test.ts:199`
+  - `packages/ui-races/tests/ai-panel-scroll.tear.tsx`
+---
+
+## Objetivo do usuário
+Perguntar algo sobre o documento aberto.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. **Pressionar `Ctrl+L`** → o painel direito mostra um chat; vazio, ele exibe "Ask anything about this document" e as sugestões "Summarize this document", "Outline the main sections" e "Find open TODOs in the workspace".
+2. **Clicar numa sugestão** → o texto preenche o composer sem enviar.
+3. **Digitar uma pergunta e pressionar Enter** (ou clicar em "Send") → a bolha do usuário aparece, surge o estado "Thinking" e a resposta do mock chega em fluxo.
+4. **Rolar para cima durante o streaming e deixar a resposta crescer** → a vista mantém a posição.
+5. Variação: `Shift+Enter` quebra a linha sem enviar; com o composer vazio, "Send" fica desativado; a resposta só acompanha a rolagem quando a vista está colada no fim.
+
+## Resultado esperado
+A pergunta é ecoada e a resposta do mock chega até o fim sem nenhum empurrão manual.

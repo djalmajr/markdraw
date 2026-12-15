@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "ux": {
+    "catalogRoot": "docs/ux",
+    "walkthrough": {
+      "tool": "session-browser",
+      "requirement": "required"
+    },
+    "exploration": {
+      "tool": "e2e",
+      "requirement": "disabled"
+    },
+    "regression": {
+      "tool": "e2e",
+      "root": "apps/desktop/e2e",
+      "heavyRuns": "local"
+    },
+    "races": {
+      "tool": "tear",
+      "requirement": "optional",
+      "heavyRuns": "local"
+    },
+    "requirements": [
+      {
+        "file": "scripts/run-e2e.sh",
+        "requirement": "required"
+      }
+    ]
+  }
+}

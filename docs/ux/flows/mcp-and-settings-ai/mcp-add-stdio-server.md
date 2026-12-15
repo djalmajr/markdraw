@@ -1,0 +1,27 @@
+---
+id: mcp-add-stdio-server
+name: Conectar um servidor MCP local
+persona: power-user
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `node` disponível na máquina
+  - Fixture `apps/desktop/e2e/fixtures/mcp-echo-server.mjs` presente (ferramentas echo e add)
+walkable: yes
+coverage:
+  - `apps/desktop/e2e/specs/mcp.webview.test.ts:62-132`
+  - `packages/ui/src/components/settings-dialog.vtest.tsx`
+  - `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`
+  - `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47`
+---
+
+## Objetivo do usuário
+Dar ao assistente ferramentas extras de um servidor local.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. Em Configurações → "MCP servers", **clicar em "Add server"** → o formulário pede "ID", "Name (optional)", "Transport", "Command" e "Arguments (space-separated)".
+2. **Preencher ID `echo-e2e`, Command `node` e Arguments com o caminho da fixture, e clicar em "Save"** → a linha do servidor aparece como "Connected", com os chips das ferramentas.
+3. **Usar "Remove" ou "Edit" numa linha** → o servidor é removido ou editado.
+4. Variação: a importação de servidores do OpenCode ("Import MCP servers from OpenCode") está presente na interface, mas seu efeito fora desta máquina não é caminhável aqui.
+
+## Resultado esperado
+O servidor aparece conectado, com suas duas ferramentas listadas, tudo local e sem rede.

@@ -1,0 +1,28 @@
+---
+id: ai-history-threads
+name: Chats paralelos, arquivar, restaurar e exportar
+persona: power-user
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
+  - Instância e2e com configuração de IA vazia (mock de DEV)
+  - Dois chats criados
+walkable: partial
+coverage:
+  - `packages/ui/src/components/chat-history-menu.vtest.tsx:51-119`
+  - `packages/core/src/ai-chat-sessions.test.ts`
+---
+
+## Objetivo do usuário
+Manter conversas separadas e reencontrar as antigas.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. No painel direito, **clicar no +** ("New chat") → uma nova aba de chat abre; os chats fazem streaming de forma independente.
+2. **Clicar em "Chat history"** → o popover agrupa por "Today", "Earlier" e "Archived"; **digitar em "Search chats…"** → a lista filtra.
+3. No ⋯ de uma linha, **clicar em "Archive"** → o chat vai para Archived; **"Restore" traz de volta**; **"Delete" remove**; **"Duplicate chat" bifurca** a conversa.
+4. No menu de contexto da aba do chat, **usar "Pin"**, **"Rename"** (renomeação inline), **"Export…"**, **"Archive"** ou **"Delete"**; Exportar abre o diálogo nativo Salvar Como — trecho nativo, por isso o fluxo é parcial.
+5. **Alternar de chat no meio de um rascunho** → o rascunho de cada composer é mantido por conversa.
+6. Variações: renomear para vazio; apagar o chat ativo desloca o foco para a aba vizinha.
+
+## Resultado esperado
+As conversas persistem entre sessões; arquivar, restaurar, duplicar e apagar refletem no histórico. A exportação depende do diálogo nativo do sistema.

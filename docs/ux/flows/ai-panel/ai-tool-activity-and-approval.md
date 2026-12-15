@@ -1,0 +1,31 @@
+---
+id: ai-tool-activity-and-approval
+name: Acompanhar ferramentas e aprovar no modo Ask
+persona: skeptical
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
+  - Instância e2e com configuração de IA vazia (mock de DEV)
+  - scripted mock markers (see apps/desktop/e2e/README.md)
+  - Modo do chat em "Ask"
+walkable: yes
+coverage:
+  - `packages/ui/src/components/ai-tool-approval.vtest.tsx:24`
+  - `packages/ui/src/components/ai-tool-approval.vtest.tsx:42`
+  - `packages/ui/src/components/ai-tool-approval.vtest.tsx:53`
+  - `packages/ui/src/components/ai-tool-approval.vtest.tsx:70`
+  - `packages/ui/src/components/ai-tool-approval.vtest.tsx:79`
+---
+
+## Objetivo do usuário
+Deixar o assistente ler o workspace mantendo o controle sobre as ações.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. No modo "Ask", **fazer uma pergunta que exija ler um arquivo** → as linhas de ferramenta aparecem ("Reading active document", "Read file{target}", "Searching with {name}", "Listed files"), passando do estado em execução para o concluído, com o bloco de raciocínio "Thinking".
+2. Para uma ferramenta que exige confirmação, **conferir o cartão inline** "Allow this tool to run?" com "Details" → **"Accept" executa** a ferramenta; **"Reject" nega**.
+3. No seletor de modo, **alternar para "Build"** → nenhum cartão de aprovação aparece.
+4. Alternar para "Plan" → o cartão de plano mostra "{done} of {total} done".
+5. Variações: cartões simultâneos de ferramentas internas e de MCP aparecem lado a lado, cada um decidindo uma vez; argumentos hostis são renderizados escapados; desmontar ou parar não conta como recusa.
+
+## Resultado esperado
+A atividade de cada ferramenta fica visível e a aprovação decide exatamente uma vez, seja aceitando, seja negando.

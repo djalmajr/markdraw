@@ -1,0 +1,27 @@
+---
+id: open-folder-first-run
+name: Abrir uma pasta na primeira execução
+persona: novice
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - Dados do aplicativo vazios
+  - Nenhuma raiz (workspace) aberta
+walkable: partial
+coverage:
+  - `packages/ui/src/components/empty-state.vtest.tsx:8`
+  - `packages/ui/src/components/empty-state.vtest.tsx:20`
+  - `apps/desktop/e2e/specs/golden-path.webview.test.ts:54`
+  - `apps/desktop/e2e/specs/golden-path.webview.test.ts:89`
+---
+
+## Objetivo do usuário
+Começar a usar o Markdraw numa pasta de notas existente.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. Na entrada, **clicar na área de soltar** ("Drop a folder/file here or click to open") → abre o seletor nativo de pastas do sistema.
+2. **Escolher a pasta `apps/desktop/e2e/fixtures/sample-workspace`** → a árvore lista `notes.md`, `guide.adoc`, `diagramas/` e `media/`; o painel mostra "Select a file".
+3. **Clicar em `notes.md` na árvore** → a aba abre e a prévia renderiza o frontmatter e os títulos.
+4. Variação: **cancelar o seletor** → permanece na área de soltar; **soltar a pasta sobre a janela** → mesmo resultado; pasta sem arquivos suportados → "No supported files found".
+
+## Resultado esperado
+Os arquivos da fixture ficam visíveis na árvore e a nota é renderizada. O seletor nativo é o único trecho fora da webview, por isso o fluxo é parcial.
