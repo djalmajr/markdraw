@@ -33,8 +33,12 @@ export interface ReasoningProps {
   text: string;
   /** While true the line reads "Thinking", opens by itself and runs. */
   streaming?: boolean;
-  /** Elapsed thinking time in seconds, shown after the title when done. */
+  /** Elapsed thinking time in seconds, shown after the title when done;
+   *  while streaming only when `showDurationWhileStreaming` is set. */
   durationSeconds?: number;
+  /** Also show `durationSeconds` while `streaming` (the caller ticks it
+   *  live). Off by default, so existing callers keep the done-only duration. */
+  showDurationWhileStreaming?: boolean;
   /** Controlled open state; wins over the internal/user state. */
   open?: boolean;
   /** Initial open state when neither `open` nor `streaming` decides. */
@@ -76,7 +80,8 @@ export function Reasoning(props: ReasoningProps) {
       </TraceTitle>
       <Show
         when={
-          !props.streaming && props.durationSeconds !== undefined
+          props.durationSeconds !== undefined &&
+          (!props.streaming || props.showDurationWhileStreaming)
             ? props.durationSeconds
             : undefined
         }

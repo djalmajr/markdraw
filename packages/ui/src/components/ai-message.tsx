@@ -391,11 +391,25 @@ function partitionTools(tools: ToolActivity[]): ToolSegment[] {
   return segments;
 }
 
-/** Files created/edited in the turn, deduped by path (first wins). */
+/** Canonical spelling of a target path for FileTree dedupe: backslashes
+ *  become `/` and empty/`.` segments drop, so `./docs/a.md`, `docs//a.md`
+ *  and `docs\a.md` are the same file as `docs/a.md`. */
+function normalizeFileTreePath(path: string): string {
+  return path
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((segment) => segment !== "" && segment !== ".")
+    .join("/");
+}
+
+/** Files created/edited in the turn, deduped by normalized path (first
+ *  wins). Only `done` calls count: a running or failed create/edit never
+ *  touched the file, so it must not show up as added/modified. */
 function changedFiles(tools: ToolActivity[]): FileTreeEntry[] {
   const seen = new Set<string>();
   const files: FileTreeEntry[] = [];
   for (const tool of tools) {
+    if (tool.status !== "done") continue;
     const name = toolDisplayName(tool.toolName).toLowerCase();
     const status =
       name === "create_file" || name === "create_folder"
@@ -404,7 +418,7 @@ function changedFiles(tools: ToolActivity[]): FileTreeEntry[] {
           ? "modified"
           : undefined;
     if (!status) continue;
-    const path = toolTargetPath(tool);
+    const path = normalizeFileTreePath(toolTargetPath(tool));
     if (!path || seen.has(path)) continue;
     seen.add(path);
     files.push({ path, status });
@@ -540,6 +554,9 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       ? undefined
       : Math.max(0, (now() - startedAt) / 1000);
   };
+  // Memoized so each clock tick publishes a fresh duration value to
+  // Reasoning as a reactive read of the `now` signal.
+  const liveReasoningSeconds = createMemo(() => reasoningDurationSeconds());
 
   const toolLabels = () => {
     useLocale();
@@ -581,8 +598,9 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
 
   function renderToolSegment(segment: ToolSegment): JSX.Element {
     if (segment.kind === "cot") {
-      const steps = segment.tools.map((tool): ChainOfThoughtStep => {
-        const raw = display(toolRawText(tool));
+      const raws = segment.tools.map((tool) => display(toolRawText(tool)));
+      const steps = segment.tools.map((tool, index): ChainOfThoughtStep => {
+        const raw = raws[index]!;
         const base: ChainOfThoughtStep = {
           title: toolStepTitle(tool),
           status:
@@ -597,29 +615,43 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
           ? { ...base, output: { kind: "text", text: raw } }
           : base;
       });
+      // Framed errors also get a parsed StackTrace sibling below the COT,
+      // like the Tool/Terminal branches: the step's own slot only shows
+      // the raw error text, collapsed.
+      const stacks = segment.tools.flatMap((tool, index) =>
+        tool.status === "error" && hasStackFrames(raws[index]!)
+          ? [raws[index]!]
+          : [],
+      );
       return (
-        <ChainOfThought
-          steps={steps}
-          streaming={!!props.streaming}
-          answering={hasContent()}
-          labels={cotLabels()}
-        />
+        <div>
+          <ChainOfThought
+            steps={steps}
+            streaming={!!props.streaming}
+            answering={hasContent()}
+            labels={cotLabels()}
+          />
+          <For each={stacks}>
+            {(text) => <StackTrace stack={text} labels={stackLabels()} />}
+          </For>
+        </div>
       );
     }
     const tool = segment.tool;
     const raw = display(toolRawText(tool));
     const stack = tool.status === "error" && hasStackFrames(raw) ? raw : undefined;
     if (segment.kind === "terminal") {
+      const command = display(segment.command);
       const entry: TerminalCommand =
         tool.status === "running"
           ? {
-              command: segment.command,
+              command,
               running: true,
               output: formatToolValue(tool.result) ? raw : undefined,
             }
           : tool.status === "error"
-            ? { command: segment.command, errorText: raw }
-            : { command: segment.command, exitCode: 0, output: raw };
+            ? { command, errorText: raw }
+            : { command, exitCode: 0, output: raw };
       return (
         <div>
           <Terminal commands={[entry]} labels={terminalLabels()} />
@@ -710,7 +742,8 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
                 <Reasoning
                   text={text()}
                   streaming={!!props.streaming}
-                  durationSeconds={reasoningDurationSeconds()}
+                  durationSeconds={liveReasoningSeconds()}
+                  showDurationWhileStreaming
                   labels={{
                     thinking: (useLocale(), m.ai_message_reasoning_thinking()),
                     thought: (useLocale(), m.ai_message_reasoning_thought()),

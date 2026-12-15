@@ -18,6 +18,15 @@ function readTool(id: string, path: string, status: ToolActivity["status"] = "do
   };
 }
 
+function fileTool(
+  id: string,
+  name: string,
+  path: string,
+  status: ToolActivity["status"],
+): ToolActivity {
+  return { toolCallId: id, toolName: `app__${name}`, source: "app", status, args: { path } };
+}
+
 /** Click every trace-collapsible trigger (bodies mount only when opened). */
 function expandAll(container: HTMLElement): void {
   for (const el of [...container.querySelectorAll('[data-slot="trace-collapsible-trigger"]')]) {
@@ -109,6 +118,38 @@ describe("AiMessage — reasoning", () => {
     expect(getByText("Thought")).toBeTruthy();
     expect(getByText("2.5s")).toBeTruthy();
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("shows the live reasoning duration advancing while streaming (fake timers)", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000);
+      const startedAt = Date.now() - 2000;
+      const { container, getByText, queryByText } = render(() => (
+        <AiMessage
+          role="assistant"
+          content=""
+          streaming
+          reasoning="weighing the options"
+          reasoningStartedAt={startedAt}
+        />
+      ));
+      expect(getByText("Thinking")).toBeTruthy();
+      expect(getByText("2s")).toBeTruthy();
+      // Let the clock effect mount its interval before advancing time.
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+
+      await vi.advanceTimersByTimeAsync(1200);
+      flush();
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(getByText("3.2s")).toBeTruthy();
+      expect(queryByText("2s")).toBeNull();
+      expect(container.textContent).toContain("Thinking");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -360,6 +401,146 @@ describe("AiMessage — tools", () => {
     // is the bare file name, exactly once after dedupe.
     expect(getAllByText("notes.md")).toHaveLength(1);
     expect(container.textContent).toContain("docs");
+  });
+
+  it("FileTree gains a file when its create goes running -> done, and not when it goes running -> error", () => {
+    const [tools, setTools] = createSignal<ToolActivity[]>([
+      fileTool("t1", "create_file", "docs/created.md", "running"),
+      fileTool("t2", "create_file", "docs/failed.md", "running"),
+    ]);
+    const { container, queryByText } = render(() => (
+      <AiMessage role="assistant" content="done" streaming tools={tools()} />
+    ));
+    // Still running: neither file is in the tree (bare names are tree entries).
+    expect(queryByText("created.md")).toBeNull();
+    expect(queryByText("failed.md")).toBeNull();
+
+    setTools([
+      fileTool("t1", "create_file", "docs/created.md", "done"),
+      fileTool("t2", "create_file", "docs/failed.md", "error"),
+    ]);
+    flush();
+    expect(queryByText("created.md")).not.toBeNull();
+    expect(queryByText("failed.md")).toBeNull();
+    expect(container.textContent).toContain("docs");
+  });
+
+  it("FileTree excludes edit_file and create_folder calls that did not finish done", () => {
+    const { queryByText } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[
+          fileTool("t1", "edit_file", "docs/edited.md", "error"),
+          fileTool("t2", "create_folder", "docs/newfolder", "running"),
+          fileTool("t3", "create_file", "docs/ok.md", "done"),
+        ]}
+      />
+    ));
+    expect(queryByText("edited.md")).toBeNull();
+    expect(queryByText("newfolder")).toBeNull();
+    expect(queryByText("ok.md")).not.toBeNull();
+  });
+
+  it("FileTree dedupes normalized spellings of the same path", () => {
+    const { getAllByText } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[
+          fileTool("t1", "create_file", "./docs/dup.md", "done"),
+          fileTool("t2", "edit_file", "docs/dup.md", "done"),
+          fileTool("t3", "edit_file", "docs//dup.md", "done"),
+          fileTool("t4", "edit_file", "docs\\dup.md", "done"),
+        ]}
+      />
+    ));
+    // One tree entry (bare name) however the path was spelled.
+    expect(getAllByText("dup.md")).toHaveLength(1);
+  });
+
+  it("ChainOfThought header counts failed steps by status (filetree-false-entries variant)", () => {
+    const failed = readTool("t2", "b.md", "error");
+    failed.result = "plain failure";
+    const { container } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[readTool("t1", "a.md"), failed, readTool("t3", "c.md")]}
+      />
+    ));
+    expect(container.textContent).toContain("3 steps, 1 failed");
+  });
+
+  it("shows a StackTrace for a framed ChainOfThought error step, below the steps", () => {
+    const stack = "Error: boom\n    at foo (app.ts:10:5)";
+    const failed = readTool("t2", "b.md", "error");
+    failed.result = stack;
+    const { container } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[readTool("t1", "a.md"), failed, readTool("t3", "c.md")]}
+      />
+    ));
+    expect(container.textContent).toContain("3 steps, 1 failed");
+    // Parsed frames render even with the COT still collapsed: the raw
+    // error text lives inside the collapsed step, this does not.
+    expect(container.textContent).toContain("foo in app.ts:10");
+  });
+
+  it("passes the Terminal command through displayText like its output", () => {
+    const { container } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        displayText={(text) => text.split("[secret-1]").join("sk-realvalue")}
+        tools={[
+          {
+            toolCallId: "t1",
+            toolName: "app__run_command",
+            source: "app",
+            status: "done",
+            args: { command: "echo [secret-1]" },
+            result: "out [secret-1]",
+          },
+        ]}
+      />
+    ));
+    expect(container.textContent).toContain("Ran echo sk-realvalue");
+    expandAll(container);
+    expect(container.textContent).toContain("sk-realvalue");
+    expect(container.textContent).not.toContain("[secret-1]");
+  });
+
+  it("displayText covers ChainOfThought output and a failed Terminal command (displaytext-coverage variant)", () => {
+    const first = readTool("t1", "a.md");
+    first.result = "contents [secret-1]";
+    const { container } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        displayText={(text) => text.split("[secret-1]").join("sk-realvalue")}
+        tools={[
+          first,
+          readTool("t2", "b.md"),
+          readTool("t3", "c.md"),
+          {
+            toolCallId: "t4",
+            toolName: "app__run_command",
+            source: "app",
+            status: "error",
+            args: { command: "deploy [secret-1]" },
+            result: "boom [secret-1]",
+          },
+        ]}
+      />
+    ));
+    expandAll(container);
+    expect(container.textContent).not.toContain("[secret-1]");
+    expect(container.textContent).toContain("sk-realvalue");
+    // The failed terminal's command title carries the restored placeholder.
+    expect(container.textContent).toContain("deploy sk-realvalue");
   });
 });
 

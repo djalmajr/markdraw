@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { Reasoning } from "./reasoning.tsx";
@@ -58,6 +58,35 @@ describe("Reasoning", () => {
     expect(
       container.querySelector('[data-slot="trace-collapsible-content"]'),
     ).toBeFalsy();
+  });
+
+  it("shows the duration while streaming when showDurationWhileStreaming is set", () => {
+    const [duration, setDuration] = createSignal(2);
+    const { container, getByText } = render(
+      wrap(() => (
+        <Reasoning
+          text="Still thinking."
+          streaming
+          durationSeconds={duration()}
+          showDurationWhileStreaming
+        />
+      )),
+    );
+    expect(getByText("Thinking")).toBeTruthy();
+    expect(getByText("2s")).toBeTruthy();
+    setDuration(3.5);
+    flush();
+    expect(getByText("3.5s")).toBeTruthy();
+    expect(container.textContent).not.toContain("2s");
+  });
+
+  it("keeps the duration hidden while streaming by default", () => {
+    const { queryByText } = render(
+      wrap(() => (
+        <Reasoning text="Still thinking." streaming durationSeconds={4} />
+      )),
+    );
+    expect(queryByText("4s")).toBeNull();
   });
 
   it("renders only the status line when there is no text yet", () => {
