@@ -1,5 +1,5 @@
 import type { ComponentProps, JSX } from "@solidjs/web"
-import { Show, omit } from "solid-js"
+import { merge, Show, omit } from "solid-js"
 
 import { Button as ButtonPrimitive } from "@ui-sdk/solid/button"
 import type { VariantProps } from "class-variance-authority"
@@ -58,13 +58,18 @@ const Button = (props: ButtonProps) => {
     "disabled",
     "style",
   ) as Omit<ComponentProps<typeof ButtonPrimitive>, "class" | "disabled" | "children" | "style">
-  return (
-    <ButtonPrimitive
-      class={cn(buttonVariants({ variant: props.variant, size: props.size }), props.class)}
-      disabled={!!(props.loading || props.disabled)}
-      style={props.style as string | JSX.CSSProperties | undefined}
-      {...others}
-    >
+  // The ui-sdk part stamps its own `data-slot="button"` over a spread
+  // `data-slot` (see `slotProps` in @ui-sdk/solid), so a caller slot can
+  // only win through `render`: the part hands us its props and we stamp
+  // the caller's slot onto the element we return. Documented in
+  // @ui-sdk/solid docs `parts-and-composition.md` ("Choose the Element").
+  // Without an explicit slot the default rendering is untouched.
+  const slot = props["data-slot"] as string | undefined
+  const callerRender = (
+    others as { render?: ComponentProps<typeof ButtonPrimitive>["render"] }
+  ).render
+  const content = () => (
+    <>
       <Show when={props.loading}>
         {/* Inline lucide `loader-circle` — keeps this shared primitive consumable
             by builds without unplugin-icons (e.g. the marketing site), matching
@@ -83,6 +88,28 @@ const Button = (props: ButtonProps) => {
         </svg>
       </Show>
       {props.children}
+    </>
+  )
+  return (
+    <ButtonPrimitive
+      class={cn(buttonVariants({ variant: props.variant, size: props.size }), props.class)}
+      disabled={!!(props.loading || props.disabled)}
+      style={props.style as string | JSX.CSSProperties | undefined}
+      {...others}
+      render={
+        slot || callerRender
+          ? (part, state) => {
+              const forwarded = slot ? merge(part, { "data-slot": slot }) : part
+              return callerRender ? (
+                callerRender(forwarded, state)
+              ) : (
+                <button {...forwarded}>{content()}</button>
+              )
+            }
+          : undefined
+      }
+    >
+      {content()}
     </ButtonPrimitive>
   )
 }

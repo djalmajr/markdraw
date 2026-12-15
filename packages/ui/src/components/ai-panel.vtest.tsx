@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRoot, createSignal, flush, OBSERVE } from "solid-js";
 import { attribution } from "solid-js/attribution";
@@ -13,6 +15,74 @@ import {
 } from "../composables/ai-context.ts";
 import { AiPanel, type AiMentionEntry, type AiSkillEntry } from "./ai-panel.tsx";
 import { AiMessage } from "./ai-message.tsx";
+
+// Spy on the props the panel hands each AiMessage/AiPlan (the wrapper still
+// renders the real component): the panel's data wiring is asserted through
+// these captured props, not through AiMessage's own markup.
+type CapturedProps = Record<string, unknown>;
+const messagePropsSpy = vi.hoisted(() => ({ instances: [] as CapturedProps[] }));
+const planPropsSpy = vi.hoisted(() => ({ instances: [] as CapturedProps[] }));
+vi.mock("./ai-message.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ai-message.tsx")>();
+  const AiMessageSpy = (props: CapturedProps) => {
+    messagePropsSpy.instances.push(props);
+    return actual.AiMessage(props as never);
+  };
+  return { ...actual, AiMessage: AiMessageSpy };
+});
+// Fake MessageScroller controllers: records every controller the panel
+// creates and delegates to the real ScrollArea API once the primitive
+// attaches (happy-dom has no layout, so the delegated scroll is inert;
+// the recorded scrollToEnd calls are the proof that a send scrolls).
+type FakeScrollerController = {
+  scrollToEnd: ReturnType<typeof vi.fn>;
+  scrollToStart: ReturnType<typeof vi.fn>;
+  isAtEnd: () => boolean;
+  isAtStart: () => boolean;
+  isSticking: () => boolean;
+};
+const scrollerSpy = vi.hoisted(() => ({ controllers: [] as unknown[] }));
+vi.mock("./ui/message-scroller.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ui/message-scroller.tsx")>();
+  return {
+    ...actual,
+    createMessageScrollerController: () => {
+      let api: Record<string, (...args: never[]) => unknown> | undefined;
+      const controller = {
+        scrollToEnd: vi.fn((options?: unknown) =>
+          (api?.scrollToEnd as ((o?: unknown) => void) | undefined)?.(options),
+        ),
+        scrollToStart: vi.fn((options?: unknown) =>
+          (api?.scrollToStart as ((o?: unknown) => void) | undefined)?.(options),
+        ),
+        isAtEnd: () => (api?.isAtEnd as (() => boolean) | undefined)?.() ?? true,
+        isAtStart: () => (api?.isAtStart as (() => boolean) | undefined)?.() ?? true,
+        isSticking: () => (api?.isSticking as (() => boolean) | undefined)?.() ?? false,
+        subscribe: (listener: () => void) =>
+          (api?.subscribe as ((l: () => void) => (() => void)) | undefined)?.(listener) ?? (() => {}),
+        [Symbol.for("ui-sdk.controller.attach")]: (attached: never) => {
+          api = attached as Record<string, (...args: never[]) => unknown>;
+        },
+        [Symbol.for("ui-sdk.controller.detach")]: (attached: never) => {
+          if (api === (attached as unknown)) api = undefined;
+        },
+      };
+      Object.defineProperty(controller, Symbol.for("ui-sdk.controller.attached"), {
+        get: () => api !== undefined,
+      });
+      scrollerSpy.controllers.push(controller);
+      return controller as never;
+    },
+  };
+});
+vi.mock("./ai-plan.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ai-plan.tsx")>();
+  const AiPlanSpy = (props: CapturedProps) => {
+    planPropsSpy.instances.push(props);
+    return actual.AiPlan(props as never);
+  };
+  return { ...actual, AiPlan: AiPlanSpy };
+});
 
 afterEach(cleanup);
 
@@ -56,34 +126,6 @@ function readyStore(reply = "hello there") {
   });
 }
 
-function installScrollMetrics(
-  viewport: HTMLElement,
-  metrics: { clientHeight: number; scrollHeight: number; scrollTop: number },
-): { scrollTop: () => number; setScrollTop: (value: number) => void } {
-  let top = metrics.scrollTop;
-  Object.defineProperty(viewport, "clientHeight", { configurable: true, get: () => metrics.clientHeight });
-  Object.defineProperty(viewport, "scrollHeight", { configurable: true, get: () => metrics.scrollHeight });
-  Object.defineProperty(viewport, "scrollTop", {
-    configurable: true,
-    get: () => top,
-    set: (value) => {
-      top = Number(value);
-    },
-  });
-  Object.defineProperty(viewport, "scrollTo", {
-    configurable: true,
-    value: vi.fn((options?: ScrollToOptions | number) => {
-      top = typeof options === "number" ? options : Number(options?.top ?? top);
-    }),
-  });
-  return {
-    scrollTop: () => top,
-    setScrollTop: (value: number) => {
-      top = value;
-    },
-  };
-}
-
 describe("AiPanel", () => {
   it("clears a draft on session change without reading inlineRefs in the effect callback", () => {
     const warn = vi.spyOn(console, "warn");
@@ -105,40 +147,203 @@ describe("AiPanel", () => {
   });
   it("shows the empty state with no messages and no provider", () => {
     const store = createAiChatStore({ getProvider: () => null });
-    const { baseElement } = render(() => <AiPanel store={store} providerLabel={null} />);
-    expect(baseElement.querySelector(".ai-empty")).not.toBeNull();
+    const onOpenSettings = vi.fn();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} providerLabel={null} onOpenSettings={onOpenSettings} />
+    ));
+    expect(baseElement.querySelector('[data-slot="empty"]')).not.toBeNull();
     expect(baseElement.querySelector(".ai-message")).toBeNull();
+    // No-provider variant: the Settings CTA stays, and no suggestions render.
+    fire.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Summarize this document" })).toBeNull();
     // no provider/model yet → the model-picker pill shows the placeholder
     expect(baseElement.querySelector(".ai-mp-trigger")?.textContent).toContain("Select…");
   });
 
-  it("follows new chat output until the user scrolls away, then resumes from the bottom chip", async () => {
+  // happy-dom has no layout, so the studio "stick to end" following is not
+  // measurable here (the SDK measures at-end with zero metrics, exactly as in
+  // ui/message-scroller.vtest.tsx). What is provable here: the conversation
+  // renders inside MessageScroller under the style-mira root, and the
+  // scroll-to-end button exists, labelled, inert while at the end.
+  it("renders the conversation in a MessageScroller under style-mira, with an inert scroll-to-end button at the end", async () => {
     const store = readyStore("answer");
     const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
-    const viewport = baseElement.querySelector(".ai-messages > div") as HTMLElement;
-    expect(viewport).not.toBeNull();
-    const scroll = installScrollMetrics(viewport, {
-      clientHeight: 300,
-      scrollHeight: 1000,
-      scrollTop: 700,
-    });
+    expect(baseElement.querySelector(".ai-panel")!.classList.contains("style-mira")).toBe(true);
+    expect(baseElement.querySelector('[data-slot="scroll-area"]')).not.toBeNull();
+    expect(baseElement.querySelector('[data-slot="scroll-area-viewport"]')).not.toBeNull();
+    expect(baseElement.querySelector('[data-slot="scroll-area-content"]')).not.toBeNull();
+    const button = screen.getByRole("button", { name: /scroll to bottom|ir para o fim|ir al final/i });
+    expect(button.getAttribute("data-slot")).toBe("message-scroller-button");
+    expect(button.hasAttribute("data-visible")).toBe(false);
+    expect(button.hasAttribute("inert")).toBe(true);
 
     await store.sendMessage("first");
     await waitFor(() => expect(store.messages()).toHaveLength(2));
-    await waitFor(() => expect(scroll.scrollTop()).toBe(1000));
+    expect(baseElement.textContent).toContain("answer");
+  });
 
-    scroll.setScrollTop(100);
-    fire.scroll(viewport);
-    const chip = screen.getByRole("button", { name: /scroll to bottom|ir para o fim|ir al final/i });
-    expect(chip).not.toBeNull();
-
-    await store.sendMessage("second");
+  it("scrolls to the end on send, edit-and-resend and regenerate, but not while typing", async () => {
+    scrollerSpy.controllers.length = 0;
+    const store = createAiChatStore({
+      getProvider: () => createMockProvider({ reply: () => "reply", chunkDelayMs: 0 }),
+      initialMessages: [
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1" },
+      ],
+    });
+    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    const controller = scrollerSpy.controllers.at(-1) as FakeScrollerController;
+    expect(controller).toBeTruthy();
+    const textarea = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    // Typing without sending never scrolls.
+    fire.input(textarea, { target: { value: "new question" } });
+    expect(controller.scrollToEnd).not.toHaveBeenCalled();
+    // Sending from the composer scrolls to the end exactly once.
+    fire.keyDown(textarea, { key: "Enter" });
+    expect(controller.scrollToEnd).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(store.messages()).toHaveLength(4));
-    expect(scroll.scrollTop()).toBe(100);
+    // Regenerating the last reply scrolls too.
+    controller.scrollToEnd.mockClear();
+    fire.click(baseElement.querySelector('[aria-label="Regenerate"]')!);
+    expect(controller.scrollToEnd).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(store.messages().at(-1)?.content).toBe("reply"));
+    // Editing-and-resending a past turn scrolls; merely loading/typing the
+    // edit does not.
+    controller.scrollToEnd.mockClear();
+    fire.click(baseElement.querySelectorAll('[aria-label="Edit and resend"]')[0]!);
+    fire.input(textarea, { target: { value: "q1 edited" } });
+    expect(controller.scrollToEnd).not.toHaveBeenCalled();
+    fire.keyDown(textarea, { key: "Enter" });
+    expect(controller.scrollToEnd).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(store.messages().at(-1)?.content).toBe("reply"));
+    expect(store.messages().map((m) => m.content)).toEqual(["q1 edited", "reply"]);
+  });
 
-    fire.click(chip);
-    await waitFor(() => expect(scroll.scrollTop()).toBe(1000));
-    expect(screen.queryByRole("button", { name: /scroll to bottom|ir para o fim|ir al final/i })).toBeNull();
+  it("fills the composer from an empty-state suggestion without sending", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    expect(baseElement.querySelector('[data-slot="empty"]')).not.toBeNull();
+    // The row wraps across the panel width instead of overflowing both edges
+    // of the centred empty state (happy-dom has no layout; the classes are the proof).
+    const group = screen.getByRole("group", { name: "Suggestions" });
+    expect(group.className).toContain("w-full");
+    expect(group.className).toContain("flex-wrap");
+    fire.click(screen.getByRole("button", { name: "Summarize this document" }));
+    const textarea = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Summarize this document");
+    // Filling is not sending: nothing reached the store.
+    expect(store.messages()).toHaveLength(0);
+    expect(store.streaming()).toBe(false);
+  });
+
+  it("passes completed-turn reasoning/sources/incomplete to each AiMessage and no checkpoint restore to any turn", () => {
+    messagePropsSpy.instances.length = 0;
+    const store = createAiChatStore({
+      getProvider: () => createMockProvider({ reply: () => "x", chunkDelayMs: 0 }),
+      initialMessages: [
+        { role: "user", content: "q1" },
+        {
+          role: "assistant",
+          content: "a1",
+          reasoning: "thinking hard",
+          reasoningMs: 1234,
+          sources: [{ id: "s1", url: "https://example.com/a", title: "A" }],
+          incomplete: "pending",
+        },
+        { role: "user", content: "q2" },
+        { role: "assistant", content: "a2" },
+      ],
+    });
+    render(() => <AiPanel store={store} providerLabel="Mock" />);
+    const byContent = (content: string) => messagePropsSpy.instances.find((p) => p.content === content);
+    const a1 = byContent("a1")!;
+    expect(a1.reasoning).toBe("thinking hard");
+    expect(a1.reasoningMs).toBe(1234);
+    expect(a1.sources).toEqual([{ id: "s1", url: "https://example.com/a", title: "A" }]);
+    expect(a1.incomplete).toBe("pending");
+    // The panel no longer offers a checkpoint restore on any turn.
+    for (const content of ["q1", "a1", "q2", "a2"]) {
+      expect(byContent(content)!.onRestoreCheckpoint).toBeUndefined();
+    }
+    expect(screen.queryByText("Checkpoint")).toBeNull();
+  });
+
+  it("scopes the mira radius tokens, button radius, composer tuck and selectable panel text in the CSS", () => {
+    // happy-dom does not apply CSS; the stylesheet text is the proof here
+    // (the same fs-read pattern as popover/editor-toolbar tests).
+    const readStylesheet = (name: string): string => {
+      const path = [
+        resolve(process.cwd(), "src/styles", name),
+        resolve(process.cwd(), "packages/ui/src/styles", name),
+      ].find(existsSync)!;
+      return readFileSync(path, "utf8").replace(/\s+/g, " ");
+    };
+    const aiElementsCss = readStylesheet("ai-elements.css");
+    const indexCss = readStylesheet("index.css");
+    // Mira tokens live only inside `.style-mira` (the `.style-mira {` opener
+    // immediately precedes them in ai-elements.css).
+    expect(aiElementsCss).toContain(
+      ".style-mira { /* Mira theme radius tokens (solid-ui `global.css` derivations, without the docs preview overrides): the app tokens pin every derivation to the app `--radius` (2px), which would flatten the mira corners to squares. */ --radius: 0.625rem; --radius-sm: calc(var(--radius) - 4px); --radius-md: calc(var(--radius) - 2px); --radius-lg: var(--radius); --radius-xl: calc(var(--radius) + 4px); --radius-2xl: calc(var(--radius) * 1.8);"
+    );
+    expect(indexCss).toContain(
+      '.style-mira [data-slot="button"]:not(.rounded-full) { border-radius: var(--radius-md); }'
+    );
+    expect(indexCss).toContain(
+      ".ai-composer-box { position: relative; z-index: 1; background: hsl(var(--background)); }"
+    );
+    expect(indexCss).toContain("border-radius: 0 0 var(--radius-md) var(--radius-md);");
+    expect(indexCss).toContain(".app .ai-panel .ai-markdown, .app .ai-panel .ai-markdown *, .app .ai-panel [data-slot=\"bubble-content\"], .app .ai-panel [data-slot=\"bubble-content\"] *, .app .ai-panel [data-slot=\"code-block-content\"], .app .ai-panel [data-slot=\"code-block-content\"] *, .app .ai-panel [data-slot=\"trace-collapsible-content-inner\"], .app .ai-panel [data-slot=\"trace-collapsible-content-inner\"] * { -webkit-user-select: text; user-select: text; }");
+    // The standard scrollbar properties stay out of engines with
+    // ::-webkit-scrollbar: once set there, WebKit draws the native (GTK
+    // overlay) bar instead of the thin custom one.
+    expect(indexCss).toContain("@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin;");
+    expect(indexCss).not.toMatch(/(?<!selector\(::-webkit-scrollbar\) \{ )\* \{ scrollbar-width/);
+    // The input group draws the only focus ring: its control overrides go
+    // through `.cn-input-group` so they outrank the `.cn-input`/`.cn-textarea`
+    // focus ring of ai-elements-forms.css, which is imported later.
+    const formsCss = readStylesheet("ai-elements-forms.css");
+    expect(indexCss.indexOf('"./ai-elements.css"')).toBeLessThan(indexCss.indexOf('"./ai-elements-forms.css"'));
+    expect(formsCss).toMatch(/\.cn-textarea \{ @apply [^}]*focus-visible:ring-2/);
+    expect(aiElementsCss).toMatch(/\.cn-input-group \.cn-input-group-input \{ @apply [^}]*focus-visible:ring-0/);
+    expect(aiElementsCss).toMatch(/\.cn-input-group \.cn-input-group-textarea \{ @apply [^}]*focus-visible:ring-0/);
+    expect(aiElementsCss).not.toMatch(/[{}] \.cn-input-group-(input|textarea) \{/);
+  });
+
+  it("passes live reasoning, its start time and live sources to the streaming AiMessage (and streaming to AiPlan)", async () => {
+    messagePropsSpy.instances.length = 0;
+    planPropsSpy.instances.length = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const provider = {
+      chat: async function* () {
+        yield { type: "reasoning-delta", text: "live thought " };
+        yield { type: "source", id: "s1", url: "https://example.com/live", title: "Live" };
+        await gate;
+        yield { type: "text-delta", text: "answer" };
+        yield { type: "done", usage: { inputTokens: 0, outputTokens: 0 } };
+      },
+      complete: async () => "",
+      embed: async () => new Float32Array(),
+    } as unknown as AIProvider;
+    const store = createAiChatStore({ getProvider: () => provider });
+    render(() => (
+      <AiPanel store={store} providerLabel="Mock" planItems={[{ done: false, text: "step one" }]} />
+    ));
+    const sent = store.sendMessage("hi");
+    await waitFor(() => {
+      const live = messagePropsSpy.instances.find((p) => p.streaming === true);
+      expect(live?.reasoning).toBe("live thought ");
+      expect(typeof live?.reasoningStartedAt).toBe("number");
+      expect(live?.sources).toEqual([{ id: "s1", url: "https://example.com/live", title: "Live" }]);
+    });
+    expect(planPropsSpy.instances[0]?.streaming).toBe(true);
+    release();
+    await sent;
+    await waitFor(() => expect(store.messages()).toHaveLength(2));
+    expect(planPropsSpy.instances[0]?.streaming).toBe(false);
   });
 
   it("shows the neutral select placeholder (never the provider name) when no model is selected", () => {
@@ -153,9 +358,7 @@ describe("AiPanel", () => {
   it("disables the embedded send button while the composer is empty", () => {
     const store = readyStore();
     const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
-    // The send arrow is `.ai-send-btn` (the context button shares the class but
-    // also carries `.ai-context-btn`).
-    const btn = baseElement.querySelector(".ai-send-btn:not(.ai-context-btn)") as HTMLButtonElement;
+    const btn = screen.getByLabelText("Send") as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
   });
 
@@ -322,15 +525,66 @@ describe("AiPanel", () => {
     );
   });
 
-  it("opens the context-usage popover with an estimated breakdown", async () => {
+  it("opens the context-usage card with an estimated breakdown", async () => {
     const store = readyStore();
     render(() => <AiPanel store={store} providerLabel="Mock" />);
-    const trigger = screen.getByLabelText("Context usage");
-    fire.click(trigger);
+    const trigger = screen.getByRole("button", { name: /context usage/i });
+    fire.keyDown(document, { key: "Tab" });
+    trigger.focus();
+    fire.focus(trigger);
+    fire.focusIn(trigger);
+    fire.pointerEnter(trigger);
+    fire.mouseEnter(trigger);
+    flush();
     await waitFor(() => {
       expect(screen.getByText("Conversation")).not.toBeNull();
       expect(screen.getByText("Total (estimated)")).not.toBeNull();
+      expect(screen.getByText("System prompt")).not.toBeNull();
     });
+  });
+
+  it("refreshes the context base when the card opens by keyboard focus", async () => {
+    const tool = (name: string) => ({
+      name,
+      inputSchema: {},
+      execute: async () => null,
+    });
+    let currentTools = [tool("alpha")];
+    const getTools = vi.fn(async () => currentTools);
+    const store = createAiChatStore({
+      getProvider: () => createMockProvider({ reply: () => "", chunkDelayMs: 0 }),
+      getTools,
+    });
+    render(() => <AiPanel store={store} providerLabel="Mock" />);
+    await waitFor(() => {
+      expect(getTools.mock.calls.length).toBeGreaterThan(0);
+    });
+    const callsBefore = getTools.mock.calls.length;
+    // An MCP server connects mid-session: the tool set grows after mount.
+    currentTools = [tool("alpha"), tool("beta"), tool("gamma")];
+    const trigger = screen.getByRole("button", { name: /context usage/i });
+    // Keyboard focus ONLY — no pointer/mouse events reach the trigger.
+    fire.keyDown(document, { key: "Tab" });
+    trigger.focus();
+    fire.focus(trigger);
+    fire.focusIn(trigger);
+    flush();
+    await waitFor(() => {
+      expect(getTools.mock.calls.length).toBeGreaterThan(callsBefore);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Tool definitions (3)")).not.toBeNull();
+    });
+  });
+
+  it("composer textarea drops the inherited min-h-16", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} providerLabel="Mock" />
+    ));
+    const textarea = baseElement.querySelector(".ai-composer-input")!;
+    expect(textarea.classList.contains("min-h-0")).toBe(true);
+    expect(textarea.classList.contains("min-h-16")).toBe(false);
   });
 
   it("streams a reply on Enter, consolidates it, and hides the empty state", async () => {
@@ -343,14 +597,14 @@ describe("AiPanel", () => {
     await waitFor(() => {
       expect(baseElement.textContent).toContain("hello there");
     });
-    expect(baseElement.querySelector(".ai-message-user")).not.toBeNull();
-    expect(baseElement.querySelector(".ai-message-assistant")).not.toBeNull();
-    expect(baseElement.querySelector(".ai-empty")).toBeNull();
+    expect(baseElement.querySelector('[data-slot="message"][data-align="end"]')).not.toBeNull();
+    expect(baseElement.querySelector('[data-slot="message"][data-align="start"]')).not.toBeNull();
+    expect(baseElement.querySelector('[data-slot="empty"]')).toBeNull();
     // composer cleared after send
     expect(textarea.value).toBe("");
   });
 
-  it("renders tool chips (name + source) for a message with tool activity", () => {
+  it("renders a Tool line (name + source) for a message with tool activity", () => {
     const { baseElement } = render(() => (
       <AiMessage
         role="assistant"
@@ -365,11 +619,8 @@ describe("AiPanel", () => {
         ]}
       />
     ));
-    const chip = baseElement.querySelector(".ai-tool-chip");
-    expect(chip).not.toBeNull();
-    expect(chip?.textContent).toContain("search_docs");
-    expect(chip?.textContent).toContain("memory");
-    expect(baseElement.querySelector(".ai-tool-chip-done")).not.toBeNull();
+    expect(baseElement.textContent).toContain("Ran search_docs · memory");
+    expect(baseElement.querySelector(".ai-tool-chip")).toBeNull();
   });
 
   it("de-namespaces app tools and hides the redundant 'app' source", () => {
@@ -380,12 +631,10 @@ describe("AiPanel", () => {
         tools={[{ toolCallId: "t1", toolName: "app__read_active_doc", source: "app", status: "done" }]}
       />
     ));
-    const chip = baseElement.querySelector(".ai-tool-chip")!;
-    expect(chip.querySelector(".ai-tool-chip-name")?.textContent).toBe("Active document");
-    expect(chip.getAttribute("title")).toBe("Read active document");
-    expect(chip.textContent).not.toContain("app__");
-    // The "· app" source chip is hidden for in-process app tools.
-    expect(chip.querySelector(".ai-tool-chip-source")).toBeNull();
+    expect(baseElement.textContent).toContain("Ran Active document");
+    expect(baseElement.textContent).not.toContain("app__");
+    // The "· app" source suffix is hidden for in-process app tools.
+    expect(baseElement.textContent).not.toContain("· app");
   });
 
   it("renders compact activity targets for file tools", () => {
@@ -406,12 +655,12 @@ describe("AiPanel", () => {
       />
     ));
 
-    const chip = baseElement.querySelector(".ai-tool-chip")!;
-    expect(chip.querySelector(".ai-tool-chip-name")?.textContent).toBe("output/playwright/mermaid-example.md");
-    expect(chip.getAttribute("title")).toBe("Creating file output/playwright/mermaid-example.md");
+    expect(baseElement.textContent).toContain(
+      "Running output/playwright/mermaid-example.md",
+    );
   });
 
-  it("expands a tool chip into a terminal block with the result, and collapses on re-click", () => {
+  it("expands a Tool line to show the result, and collapses on re-click", () => {
     const { baseElement } = render(() => (
       <AiMessage
         role="assistant"
@@ -427,17 +676,20 @@ describe("AiPanel", () => {
         ]}
       />
     ));
-    expect(baseElement.querySelector(".ai-tool-output")).toBeNull();
-    const chip = baseElement.querySelector(".ai-tool-chip") as HTMLButtonElement;
-    fire.click(chip);
-    const out = baseElement.querySelector(".ai-tool-output");
-    expect(out?.textContent).toContain("[DIR] diagramas");
-    expect(chip.getAttribute("aria-expanded")).toBe("true");
-    fire.click(chip);
-    expect(baseElement.querySelector(".ai-tool-output")).toBeNull();
+    const trigger = baseElement.querySelector(
+      '[data-slot="trace-collapsible-trigger"]',
+    ) as HTMLButtonElement;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(baseElement.textContent).not.toContain("[DIR] diagramas");
+    fire.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(baseElement.textContent).toContain("[DIR] diagramas");
+    fire.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(baseElement.textContent).not.toContain("[DIR] diagramas");
   });
 
-  it("expands a still-running tool chip showing its args", () => {
+  it("shows a still-running tool as a running Tool line without args body", () => {
     const { baseElement } = render(() => (
       <AiMessage
         role="assistant"
@@ -453,10 +705,10 @@ describe("AiPanel", () => {
         ]}
       />
     ));
-    fire.click(baseElement.querySelector(".ai-tool-chip") as HTMLElement);
-    const out = baseElement.querySelector(".ai-tool-output");
-    expect(out?.textContent).toContain("add");
-    expect(out?.textContent).toContain('"a": 17');
+    expect(baseElement.textContent).toContain("Running add · e2e-echo");
+    // An input-available Tool line has no output body — args stay unshown
+    // until the call settles.
+    expect(baseElement.textContent).not.toContain('"a": 17');
   });
 
   it("intercepts reply links: opens http(s) externally and never navigates the webview", () => {
@@ -537,7 +789,7 @@ describe("AiPanel", () => {
       value: { writeText },
     });
     const { baseElement } = render(() => <AiMessage content="copy me" role="assistant" />);
-    const btn = baseElement.querySelector(".ai-msg-action-btn") as HTMLButtonElement;
+    const btn = baseElement.querySelector('[aria-label="Copy"]') as HTMLButtonElement;
     expect(btn.getAttribute("aria-label")).toBe("Copy");
     fire.click(btn);
     expect(writeText).toHaveBeenCalledWith("copy me");
@@ -550,7 +802,7 @@ describe("AiPanel", () => {
   it("renders the waiting indicator for an empty streaming assistant turn", () => {
     const { baseElement } = render(() => <AiMessage content="" role="assistant" streaming />);
 
-    expect(baseElement.querySelector(".ai-message-role")?.textContent).toBe("Markdraw");
+    expect(baseElement.querySelector('[data-slot="message"]')).not.toBeNull();
     expect(baseElement.querySelector(".ai-message-waiting")).not.toBeNull();
     expect([
       "Asking the cursor for patience",
@@ -561,7 +813,7 @@ describe("AiPanel", () => {
       "Polishing the dots",
     ]).toContain(baseElement.querySelector(".ai-message-waiting-text")?.textContent);
     expect(baseElement.querySelector(".ai-message-waiting-dots")).not.toBeNull();
-    expect(baseElement.querySelector(".ai-msg-action-btn")).toBeNull();
+    expect(baseElement.querySelector('[aria-label="Copy"]')).toBeNull();
   });
 
   it("renders assistant markdown and keeps the waiting indicator while streaming text arrives", async () => {
@@ -573,7 +825,7 @@ describe("AiPanel", () => {
       expect(baseElement.querySelector(".ai-markdown")?.textContent).toContain("partial");
     });
     expect(baseElement.querySelector(".ai-message-waiting")).not.toBeNull();
-    expect(baseElement.querySelector(".ai-msg-action-btn")).toBeNull();
+    expect(baseElement.querySelector('[aria-label="Copy"]')).toBeNull();
   });
 
   it("shows retry only on the last assistant message and regenerates on click", async () => {
@@ -592,7 +844,7 @@ describe("AiPanel", () => {
     expect(baseElement.querySelectorAll('[aria-label="Copy"]')).toHaveLength(4);
     const retries = baseElement.querySelectorAll('[aria-label="Regenerate"]');
     expect(retries).toHaveLength(1);
-    const bubbles = baseElement.querySelectorAll(".ai-message");
+    const bubbles = baseElement.querySelectorAll('[data-slot="message"]');
     expect(bubbles[bubbles.length - 1]!.contains(retries[0]!)).toBe(true);
     // Clicking retry drops "a2" and streams a fresh reply in its place.
     fire.click(retries[0]!);
@@ -776,7 +1028,7 @@ describe("AiPanel", () => {
     expect(baseElement.textContent).not.toContain("secret-1");
   });
 
-  it("expanded tool chip output applies displayText (chip names stay raw)", () => {
+  it("expanded Tool output applies displayText (tool titles stay raw)", () => {
     // Tool args/results carry the placeholders the provider saw — the
     // expanded terminal block must show the restored values too.
     const store = createAiChatStore({
@@ -803,12 +1055,13 @@ describe("AiPanel", () => {
         providerLabel="Mock"
       />
     ));
-    const chip = baseElement.querySelector(".ai-tool-chip") as HTMLButtonElement;
-    expect(chip.querySelector(".ai-tool-chip-name")?.textContent).toBe("File");
-    expect(chip.getAttribute("title")).toBe("Read file");
-    fire.click(chip);
-    const output = baseElement.querySelector(".ai-tool-output");
-    expect(output?.textContent).toBe("key: sk-realvalue");
+    expect(baseElement.textContent).toContain("Ran File");
+    const trigger = baseElement.querySelector(
+      '[data-slot="trace-collapsible-trigger"]',
+    ) as HTMLButtonElement;
+    fire.click(trigger);
+    expect(baseElement.textContent).toContain("key: sk-realvalue");
+    expect(baseElement.textContent).not.toContain("[secret-1]");
   });
 });
 
@@ -970,9 +1223,13 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       messages: () => [],
       providerReady: () => true,
       queued: () => null,
+      reasoningStartedAt: () => null,
+      restoreCheckpoint: () => {},
       retryLast: async () => {},
       sendMessage: async () => {},
       streaming: () => false,
+      streamingReasoning: () => "",
+      streamingSources: () => [],
       streamingText: () => "",
       systemPrompt: () => undefined,
       toolActivity: () => [],
@@ -1323,9 +1580,13 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
       messages: () => [],
       providerReady: () => true,
       queued: () => null,
+      reasoningStartedAt: () => null,
+      restoreCheckpoint: () => {},
       retryLast: async () => {},
       sendMessage: async () => {},
       streaming: () => false,
+      streamingReasoning: () => "",
+      streamingSources: () => [],
       streamingText: () => "",
       systemPrompt: () => undefined,
       toolActivity: () => [],
@@ -1953,7 +2214,7 @@ describe("AiPanel — slash commands (omp#1)", () => {
     expect(baseElement.querySelectorAll(".ai-slash-item")).toHaveLength(1);
     // The send button bypasses the textarea's input event — the popover must
     // not linger over the streaming reply.
-    fire.click(baseElement.querySelector(".ai-send-btn:not(.ai-context-btn)") as HTMLElement);
+    fire.click(screen.getByLabelText("Send"));
     expect(baseElement.querySelectorAll(".ai-slash-item")).toHaveLength(0);
     // "/su" matches no command, so it went through as raw text.
     await waitFor(() => {

@@ -9,8 +9,8 @@ describe("Separator", () => {
     const sep = container.querySelector('[data-orientation="horizontal"]');
     expect(sep).not.toBeNull();
     expect(sep!.getAttribute("role")).toBe("separator");
-    expect(sep!.className).toContain("h-px");
-    expect(sep!.className).toContain("w-full");
+    expect(sep!.classList.contains("h-px")).toBe(true);
+    expect(sep!.classList.contains("w-full")).toBe(true);
   });
 
   it("renders vertical with aria-orientation", () => {
@@ -18,8 +18,8 @@ describe("Separator", () => {
     const sep = container.querySelector('[data-orientation="vertical"]');
     expect(sep).not.toBeNull();
     expect(sep!.getAttribute("aria-orientation")).toBe("vertical");
-    expect(sep!.className).toContain("h-full");
-    expect(sep!.className).toContain("w-px");
+    expect(sep!.classList.contains("h-full")).toBe(true);
+    expect(sep!.classList.contains("w-px")).toBe(true);
   });
 
   it("renders decorative separators as role none", () => {
@@ -28,10 +28,21 @@ describe("Separator", () => {
     expect(sep!.getAttribute("role")).toBe("none");
   });
 
+  it("an explicit data-slot wins over the separator slot", () => {
+    const { container } = render(() => (
+      <Separator data-slot="item-separator" decorative />
+    ));
+    const sep = container.querySelector('[data-slot="item-separator"]');
+    expect(sep).not.toBeNull();
+    expect(sep!.getAttribute("role")).toBe("none");
+    expect(sep!.getAttribute("data-orientation")).toBe("horizontal");
+    expect(container.querySelector('[data-slot="separator"]')).toBeNull();
+  });
+
   it("merges user class with the orientation class", () => {
     const { container } = render(() => <Separator class="my-custom" />);
     const sep = container.querySelector('[data-orientation="horizontal"]');
-    expect(sep!.className).toContain("my-custom");
-    expect(sep!.className).toContain("h-px");
+    expect(sep!.classList.contains("my-custom")).toBe(true);
+    expect(sep!.classList.contains("h-px")).toBe(true);
   });
 });

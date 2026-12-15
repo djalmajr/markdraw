@@ -150,7 +150,6 @@ describe("Popover", () => {
       ".rp-icon-btn",
       ".ai-mp-trigger",
       ".ai-mp-trigger-form",
-      ".ai-context-btn",
     ]) {
       expect(css).toContain(`${cls}[data-open]`);
       expect(css).not.toContain(`${cls}[data-expanded]`);

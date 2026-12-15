@@ -124,3 +124,7 @@ apps/desktop/src-tauri/playwright/
 **/CLAUDE.md
 !/CLAUDE.md
 .soho/
+
+# Paraglide/inlang plugin cache (generated on compile)
+packages/i18n/project.inlang/cache/
+.worktrees/

@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -16,8 +16,29 @@ import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
 import type { AiInlineReferenceHost } from "../composables/create-app-state.ts";
 import { Button } from "./ui/button.tsx";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
-import { ScrollArea } from "./ui/scroll-area.tsx";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "./ui/input-group.tsx";
+import { Context } from "./ai-elements/context.tsx";
+import {
+  createMessageScrollerController,
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerViewport,
+} from "./ui/message-scroller.tsx";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "./ui/empty.tsx";
+import { Suggestions } from "./ai-elements/suggestion.tsx";
 import {
   ModelPicker,
   type ModelCacheStatus,
@@ -149,6 +170,10 @@ export interface AiPanelProps {
   planItems?: AiPlanItemModel[];
   /** Dismiss the plan card entirely. */
   onClearPlan?: () => void;
+  /** Inline tool-approval prompt (the host's MCP approval queue head),
+   *  rendered at the end of the thread so the user answers it in the
+   *  conversation. Undefined when nothing is waiting. */
+  approval?: JSX.Element;
   /** Persist a mode change. */
   onModeChange?: (mode: AIChatMode) => void;
   /** User checked/unchecked a plan item. */
@@ -180,8 +205,6 @@ function normalizeChatDocumentHref(href: string): { path: string; fragment: stri
   return { path, fragment: fragment || null };
 }
 
-const CHAT_BOTTOM_THRESHOLD_PX = 24;
-
 /**
  * The AI sidebar chat. Header-less (the tab already says it's the assistant):
  * a scrollable message list over a composer "box" — the textarea with the
@@ -189,117 +212,16 @@ const CHAT_BOTTOM_THRESHOLD_PX = 24;
  * style). Reads everything from `props.store` (the active chat session's store).
  */
 export function AiPanel(props: AiPanelProps): JSX.Element {
+  // Every user-initiated send takes the conversation to the end and sticks
+  // there again (common chat behaviour): relying on stickToEnd alone left
+  // the view stranded when a send followed an animated scroll-to-end or a
+  // previous send, with the new turn below the fold.
+  const scrollerController = createMessageScrollerController();
   const [input, setInput] = createSignal("");
-  const [followMessages, setFollowMessages] = createSignal(true);
-  const [showScrollBottom, setShowScrollBottom] = createSignal(false);
   let textarea: HTMLTextAreaElement | undefined;
   let highlightEl: HTMLDivElement | undefined;
-  let scroller: HTMLDivElement | undefined;
-  let messagesResizeObserver: ResizeObserver | undefined;
-  let messagesScrollFrame: ReturnType<typeof requestAnimationFrame> | undefined;
-  let messagesViewportCleanup: (() => void) | undefined;
 
   createEffect(() => props.focusTrigger, () => textarea?.focus());
-
-  createEffect(
-    () => {
-      props.store.messages();
-      props.store.streaming();
-      props.store.streamingText();
-      props.store.toolActivity();
-    },
-    () => scheduleMessagesScrollSync(),
-  );
-
-  function isMessagesAtBottom(el: HTMLElement): boolean {
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= CHAT_BOTTOM_THRESHOLD_PX;
-  }
-
-  function setMessagesScrollTop(el: HTMLElement, top: number, behavior: ScrollBehavior): void {
-    if (typeof el.scrollTo === "function") el.scrollTo({ top, behavior });
-    else el.scrollTop = top;
-  }
-
-  function scrollMessagesToBottom(behavior: ScrollBehavior = "auto"): void {
-    const el = scroller;
-    if (!el) return;
-    setMessagesScrollTop(el, el.scrollHeight, behavior);
-  }
-
-  function syncMessagesScrollNow(): void {
-    const el = scroller;
-    if (!el) return;
-    if (followMessages()) {
-      scrollMessagesToBottom("auto");
-      setShowScrollBottom(false);
-      return;
-    }
-    const atBottom = isMessagesAtBottom(el);
-    if (atBottom) setFollowMessages(true);
-    setShowScrollBottom(!atBottom);
-  }
-
-  function scheduleMessagesScrollSync(): void {
-    if (typeof requestAnimationFrame !== "function") {
-      queueMicrotask(syncMessagesScrollNow);
-      return;
-    }
-    if (messagesScrollFrame !== undefined) cancelAnimationFrame(messagesScrollFrame);
-    messagesScrollFrame = requestAnimationFrame(() => {
-      messagesScrollFrame = undefined;
-      syncMessagesScrollNow();
-    });
-  }
-
-  function onMessagesScroll(): void {
-    const el = scroller;
-    if (!el) return;
-    const atBottom = isMessagesAtBottom(el);
-    setFollowMessages(atBottom);
-    setShowScrollBottom(!atBottom);
-  }
-
-  function attachMessagesViewport(el: HTMLDivElement): void {
-    if (scroller === el) return;
-    messagesViewportCleanup?.();
-    messagesResizeObserver?.disconnect();
-    scroller = el;
-    el.addEventListener("click", onMessagesClick);
-    el.addEventListener("scroll", onMessagesScroll, { passive: true });
-    messagesViewportCleanup = () => {
-      el.removeEventListener("click", onMessagesClick);
-      el.removeEventListener("scroll", onMessagesScroll);
-      if (scroller === el) scroller = undefined;
-    };
-    if (typeof ResizeObserver !== "undefined") {
-      messagesResizeObserver = new ResizeObserver(scheduleMessagesScrollSync);
-      messagesResizeObserver.observe(el);
-      const content = el.firstElementChild;
-      if (content instanceof HTMLElement) messagesResizeObserver.observe(content);
-    }
-    scheduleMessagesScrollSync();
-  }
-
-  onCleanup(() => {
-    messagesViewportCleanup?.();
-    messagesResizeObserver?.disconnect();
-    if (messagesScrollFrame !== undefined && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(messagesScrollFrame);
-    }
-  });
-
-  function scrollBottomLabel(): string {
-    const locale = useLocale();
-    if (locale.startsWith("pt")) return "Ir para o fim";
-    if (locale.startsWith("es")) return "Ir al final";
-    return "Scroll to bottom";
-  }
-
-  function handleScrollBottomClick(): void {
-    setFollowMessages(true);
-    setShowScrollBottom(false);
-    scheduleMessagesScrollSync();
-  }
 
   // ── Edit-and-resend (a past user turn loaded into the composer) ─────────
   const [editing, setEditing] = createSignal<{ index: number } | null>(null);
@@ -323,6 +245,17 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // The pending draft's inline tokens die with the draft. The loaded text
     // may contain literal "@..." strings from the original message — those
     // references were consumed at the original send and are NOT re-tracked.
+    clearTrackedTokens();
+    textarea?.focus();
+  }
+
+  // Empty-state suggestion: load the text into the composer WITHOUT sending,
+  // through the same steps startEditing uses to load a turn (set the input,
+  // close the bypassed autocomplete popovers, drop tracked tokens, focus).
+  function fillComposer(text: string): void {
+    setInput(text);
+    setSlashQuery(null);
+    setSkillQuery(null);
     clearTrackedTokens();
     textarea?.focus();
   }
@@ -358,6 +291,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       setSlashQuery(null);
       setSkillQuery(null);
       const editTracked = beginTokenConsumption(text);
+      scrollerController.scrollToEnd();
       settleTokenConsumption(editTracked, props.store.editAndResend(edit.index, text));
       return;
     }
@@ -372,6 +306,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // The sent text keeps the inline tokens VERBATIM — the reorder + consume
     // pair runs before the send so the preamble matches the tokens' order.
     const tracked = beginTokenConsumption(text);
+    scrollerController.scrollToEnd();
     settleTokenConsumption(tracked, props.store.sendMessage(expandIfSlashCommand(text)));
   }
 
@@ -1142,15 +1077,20 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     props.onNavigateDocument?.(target.path, target.fragment);
   }
 
+  function scrollBottomLabel(): string {
+    const locale = useLocale();
+    if (locale.startsWith("pt")) return "Ir para o fim";
+    if (locale.startsWith("es")) return "Ir al final";
+    return "Scroll to bottom";
+  }
+
   return (
-    <div class="ai-panel">
+    <div class="ai-panel style-mira">
       <div class="ai-messages-wrap">
-        <ScrollArea
-          class="ai-messages"
-          contentClass="ai-messages-content"
-          viewportRef={attachMessagesViewport}
-        >
-          <Show when={hasConversation()} fallback={<AiEmptyState store={props.store} onOpenSettings={props.onOpenSettings} />}>
+        <MessageScroller controller={scrollerController} class="h-full min-h-0">
+          <MessageScrollerViewport onClick={onMessagesClick}>
+            <MessageScrollerContent class="gap-2.5 p-3">
+          <Show when={hasConversation()} fallback={<AiEmptyState store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
             <For each={props.store.messages()}>
               {(msg, i) => (
                 <AiMessage
@@ -1160,6 +1100,10 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                   role={msg.role}
                   tools={msg.tools}
                   usage={msg.usage}
+                  reasoning={msg.reasoning}
+                  reasoningMs={msg.reasoningMs}
+                  sources={msg.sources}
+                  incomplete={msg.incomplete}
                   // Any user turn can be edited-and-resent: the click loads its
                   // content into the composer (the store guards re-runs while a
                   // turn streams).
@@ -1176,7 +1120,10 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                     msg.role === "assistant" &&
                     i() === props.store.messages().length - 1 &&
                     !props.store.streaming()
-                      ? () => void props.store.retryLast()
+                      ? () => {
+                          scrollerController.scrollToEnd();
+                          void props.store.retryLast();
+                        }
                       : undefined
                   }
                 />
@@ -1188,10 +1135,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                 displayText={props.displayText}
                 role="assistant"
                 streaming
+                reasoning={props.store.streamingReasoning()}
+                reasoningStartedAt={props.store.reasoningStartedAt()}
+                sources={props.store.streamingSources()}
                 tools={props.store.toolActivity()}
               />
             </Show>
           </Show>
+          <Show when={props.approval}>{(approval) => approval()}</Show>
           <Show when={props.store.error()}>
             {(err) => (
               <div class="ai-error" role="alert">
@@ -1199,29 +1150,23 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               </div>
             )}
           </Show>
-        </ScrollArea>
-        <Show when={showScrollBottom()}>
-          <button
-            type="button"
-            class="ai-scroll-bottom-chip"
-            onClick={handleScrollBottomClick}
-          >
-            {scrollBottomLabel()}
-          </button>
-        </Show>
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <MessageScrollerButton ariaLabel={scrollBottomLabel()} />
+        </MessageScroller>
       </div>
 
       <Show when={(props.planItems?.length ?? 0) > 0}>
         <AiPlan
           items={props.planItems!}
+          streaming={props.store.streaming()}
           onClear={() => props.onClearPlan?.()}
           onToggleItem={(index) => props.onTogglePlanItem?.(index)}
         />
       </Show>
 
       <div
-        class={["ai-composer", { "ai-composer-dragover": dragOver() }]}
-        
+        class="relative mt-2 mb-3 flex min-w-[200px] flex-col mx-3"
         onDragOver={(e) => {
           if (!props.onContextDrop) return;
           e.preventDefault();
@@ -1405,18 +1350,28 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             the backdrop's token text stays hidden behind it). */}
         {/* OpenCode-style: the bordered box holds ONLY the input + send; the
             mode/model/reasoning selects live on a dedicated bar below it. */}
-        <div class="ai-composer-box">
-          <div class="ai-composer-input-wrap">
-            <div aria-hidden="true" class="ai-composer-highlight" ref={(el) => (highlightEl = el)}>
+        <InputGroup
+          class={
+            dragOver()
+              ? "ai-composer-box border-primary shadow-[0_0_0_2px_hsl(var(--primary)/0.3)]"
+              : "ai-composer-box"
+          }
+        >
+          <div class="relative w-full flex-1">
+            <div
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-0 overflow-hidden px-3 pt-2.5 pb-0.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-normal [overflow-wrap:break-word] text-transparent"
+              ref={(el) => (highlightEl = el)}
+            >
               <For each={highlightSegments()}>
                 {(seg) =>
                   seg.token ? <span class="ai-inline-mention">{seg.text}</span> : seg.text
                 }
               </For>
             </div>
-            <textarea
+            <InputGroupTextarea
               ref={(el) => (textarea = el)}
-              class="ai-composer-input"
+              class="ai-composer-input min-h-0 relative w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-0.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-normal [overflow-wrap:break-word] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               rows={2}
               placeholder={(useLocale(), m.ai_composer_placeholder())}
               value={input()}
@@ -1433,35 +1388,39 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               }}
             />
           </div>
-          <div class="ai-composer-tools">
+          <InputGroupAddon align="block-end" class="justify-end">
             <ContextUsage store={props.store} contextLimit={props.contextLimit} />
             <Show
               when={props.store.streaming()}
               fallback={
-                <button
+                <InputGroupButton
                   type="button"
-                  class="ai-send-btn"
+                  size="icon-sm"
+                  variant="default"
+                  class="rounded-full"
                   onClick={submit}
                   disabled={!input().trim()}
                   aria-label={(useLocale(), m.ai_composer_send())}
                   title={(useLocale(), m.ai_composer_send())}
                 >
                   <IconArrowUp width={16} height={16} />
-                </button>
+                </InputGroupButton>
               }
             >
-              <button
+              <InputGroupButton
                 type="button"
-                class="ai-send-btn ai-stop-btn"
+                size="icon-sm"
+                variant="default"
+                class="rounded-full"
                 onClick={() => props.store.cancel()}
                 aria-label={(useLocale(), m.ai_composer_stop())}
                 title={(useLocale(), m.ai_composer_stop())}
               >
                 <IconSquare width={12} height={12} />
-              </button>
+              </InputGroupButton>
             </Show>
-          </div>
-        </div>
+          </InputGroupAddon>
+        </InputGroup>
         <div class="ai-composer-bar">
           <Show when={props.onModeChange}>
             <PillPicker
@@ -1547,37 +1506,11 @@ const estTokens = (chars: number): number => Math.ceil(chars / 4);
 /** Fallback context window when the model config declares no `limit`. */
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 
-/** A small circular progress ring — the context-usage indicator (fills as the
- *  conversation approaches the model's context window). */
-function ProgressRing(props: { pct: number; size?: number }): JSX.Element {
-  const size = props.size ?? 16;
-  const sw = 2.5;
-  const r = (size - sw) / 2;
-  const circ = 2 * Math.PI * r;
-  const center = String(size / 2);
-  return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} class="ai-ctx-ring" aria-hidden="true">
-      <circle class="ai-ctx-ring-track" cx={center} cy={center} r={String(r)} fill="none" stroke-width={String(sw)} />
-      <circle
-        class="ai-ctx-ring-fill"
-        cx={center}
-        cy={center}
-        r={String(r)}
-        fill="none"
-        stroke-width={String(sw)}
-        stroke-linecap="round"
-        stroke-dasharray={String(circ)}
-        stroke-dashoffset={String(circ * (1 - Math.max(0, Math.min(1, props.pct))))}
-        transform={`rotate(-90 ${center} ${center})`}
-      />
-    </svg>
-  );
-}
-
 function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX.Element {
-  // System prompt + tool definitions are loaded async (and refreshed when the
-  // popover opens, since MCP servers can connect mid-session); the conversation
-  // estimate is reactive so the ring fills live as messages stream in.
+  // System prompt + tool definitions are loaded async (and refreshed whenever
+  // the card opens, by pointer or keyboard focus, since MCP servers can
+  // connect mid-session); the conversation estimate is
+  // reactive so usage fills live as messages stream in.
   const [base, setBase] = createSignal({ system: 0, tools: 0, toolCount: 0 });
 
   async function loadBase(): Promise<void> {
@@ -1602,73 +1535,87 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
   const total = (): number => base().system + base().tools + conversation();
   const windowSize = (): number =>
     props.contextLimit && props.contextLimit > 0 ? props.contextLimit : DEFAULT_CONTEXT_WINDOW;
-  const pct = (): number => Math.max(0, Math.min(1, total() / windowSize()));
-  const pctLabel = (): string => `${Math.round(pct() * 100)}%`;
+
+  const rows = createMemo(() => {
+    useLocale();
+    return [
+      { label: m.ai_context_system(), tokens: base().system },
+      { label: `${m.ai_context_tools()} (${base().toolCount})`, tokens: base().tools },
+      { label: m.ai_context_conversation(), tokens: conversation() },
+      { label: m.ai_context_total(), tokens: total() },
+    ];
+  });
 
   return (
-    <Popover
-      placement="top-end"
+    <Context
+      usedTokens={total()}
+      maxTokens={windowSize()}
+      rows={rows()}
       onOpenChange={(open) => {
         if (open) void loadBase();
       }}
-    >
-      <PopoverTrigger
-        as="button"
-        class="ai-send-btn ai-context-btn"
-        title={(useLocale(), m.ai_context_usage())}
-        aria-label={(useLocale(), m.ai_context_usage())}
-      >
-        <ProgressRing pct={pct()} />
-      </PopoverTrigger>
-      <PopoverContent class="ai-context-pop">
-        <div class="ai-context-title">{(useLocale(), m.ai_context_usage())}</div>
-        <div class="ai-context-row">
-          <span>{(useLocale(), m.ai_context_system())}</span>
-          <b>{base().system}</b>
-        </div>
-        <div class="ai-context-row">
-          <span>
-            {(useLocale(), m.ai_context_tools())} ({base().toolCount})
-          </span>
-          <b>{base().tools}</b>
-        </div>
-        <div class="ai-context-row">
-          <span>{(useLocale(), m.ai_context_conversation())}</span>
-          <b>{conversation()}</b>
-        </div>
-        <div class="ai-context-row ai-context-total">
-          <span>{(useLocale(), m.ai_context_total())}</span>
-          <b>
-            {total()} · {pctLabel()}
-          </b>
-        </div>
-        <div class="ai-context-note">{(useLocale(), m.ai_context_note())}</div>
-      </PopoverContent>
-    </Popover>
+      labels={{
+        title: (useLocale(), m.ai_context_usage()),
+        contextUsed: (useLocale(), m.ai_context_usage()),
+        triggerAriaLabel: (useLocale(), m.ai_context_usage()),
+        trigger: (percent) => (useLocale(), m.ai_panel_context_percent({ percent })),
+      }}
+    />
   );
 }
 
-function AiEmptyState(props: Pick<AiPanelProps, "store" | "onOpenSettings">): JSX.Element {
+function AiEmptyState(
+  props: Pick<AiPanelProps, "store" | "onOpenSettings"> & {
+    onSuggestion: (text: string) => void;
+  },
+): JSX.Element {
+  const suggestions = () => [
+    (useLocale(), m.ai_panel_suggestion_summarize()),
+    (useLocale(), m.ai_panel_suggestion_outline()),
+    (useLocale(), m.ai_panel_suggestion_todos()),
+  ];
   return (
-    <div class="ai-empty">
-      <IconSparkles width={28} height={28} class="ai-empty-icon" />
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <IconSparkles width={28} height={28} />
+        </EmptyMedia>
+        <Show
+          when={props.store.providerReady()}
+          fallback={
+            <>
+              <EmptyTitle>{(useLocale(), m.ai_empty_no_provider_title())}</EmptyTitle>
+              <EmptyDescription>{(useLocale(), m.ai_empty_no_provider_body())}</EmptyDescription>
+            </>
+          }
+        >
+          <EmptyTitle>{(useLocale(), m.ai_empty_title())}</EmptyTitle>
+          <EmptyDescription>{(useLocale(), m.ai_empty_body())}</EmptyDescription>
+        </Show>
+      </EmptyHeader>
       <Show
         when={props.store.providerReady()}
         fallback={
-          <>
-            <p class="ai-empty-title">{(useLocale(), m.ai_empty_no_provider_title())}</p>
-            <p class="ai-empty-body">{(useLocale(), m.ai_empty_no_provider_body())}</p>
+          <EmptyContent>
             <Show when={props.onOpenSettings}>
               <Button size="sm" variant="outline" onClick={() => props.onOpenSettings?.()}>
                 {(useLocale(), m.ai_empty_no_provider_cta())}
               </Button>
             </Show>
-          </>
+          </EmptyContent>
         }
       >
-        <p class="ai-empty-title">{(useLocale(), m.ai_empty_title())}</p>
-        <p class="ai-empty-body">{(useLocale(), m.ai_empty_body())}</p>
+        <EmptyContent>
+          {/* Wrap and centre inside the narrow panel: a single scrolling row
+              centred by EmptyContent overflows both edges and clips the first
+              and last suggestion. */}
+          <Suggestions
+            class="w-full flex-wrap justify-center"
+            suggestions={suggestions()}
+            onSelect={(text) => props.onSuggestion(text)}
+          />
+        </EmptyContent>
       </Show>
-    </div>
+    </Empty>
   );
 }

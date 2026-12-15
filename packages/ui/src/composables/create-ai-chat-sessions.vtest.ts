@@ -49,6 +49,38 @@ function gatedProvider(): { provider: AIProvider; release: () => void } {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+/** Poll (bounded) until the gated provider has streamed up to its pause. */
+const until = async (cond: () => boolean) => {
+  for (let i = 0; i < 100 && !cond(); i++) await tick();
+};
+
+/** Yields the given stream parts, then pauses on a manual gate (aborted → error). */
+function gatedParts(parts: Array<Record<string, unknown>>): { provider: AIProvider; release: () => void } {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  return {
+    release: () => release(),
+    provider: {
+      async *chat(_messages, opts) {
+        for (const p of parts) yield p as never;
+        await gate;
+        if (opts?.signal?.aborted) {
+          yield { type: "error", code: "aborted", message: "aborted" };
+          return;
+        }
+        yield { type: "text-delta", text: "done-text" };
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    },
+  };
+}
+
 /** Keep a disposable owner for the manager's signals and per-session effects,
  *  but run the test body (where the lifecycle methods write state) outside that
  *  owned scope — Solid 2 forbids writes from a component/computation body.
@@ -342,6 +374,237 @@ describe("createAiChatSessions — hydrate", () => {
       expect(restored.sessions.every((s) => mgr.storeFor(s.id) !== undefined)).toBe(true);
       expect(mgr.storeFor("closed")).toBeUndefined();
       expect(mgr.storeFor("archived")).toBeUndefined();
+    });
+  });
+});
+
+describe("createAiChatSessions — reasoning/sources/incomplete turns", () => {
+  /** Replays reasoning + source + incomplete, then text. */
+  function richProvider(): AIProvider {
+    return {
+      async *chat() {
+        yield { type: "reasoning-delta", text: "deep thought" };
+        yield { type: "source", id: "s1", url: "https://example.dev/a", title: "A" };
+        yield { type: "incomplete", reason: "pending" };
+        yield { type: "text-delta", text: "answer" };
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+  }
+
+  it("a fork carries reasoning/sources/incomplete/reasoningMs into the new session's store", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => richProvider() }));
+      const a = mgr.createSession();
+      flush();
+      await mgr.storeFor(a)!.sendMessage("hello");
+      flush();
+      const source = mgr.storeFor(a)!.messages().at(-1)!;
+      expect(source.reasoning).toBe("deep thought");
+      expect(typeof source.reasoningMs).toBe("number");
+      expect(source.sources).toEqual([{ id: "s1", url: "https://example.dev/a", title: "A" }]);
+      expect(source.incomplete).toBe("pending");
+      const fork = mgr.forkSession(a)!;
+      flush();
+      const forked = mgr.storeFor(fork)!.messages().at(-1)!;
+      expect(forked.reasoning).toBe("deep thought");
+      expect(forked.reasoningMs).toBe(source.reasoningMs);
+      expect(forked.sources).toEqual(source.sources);
+      expect(forked.incomplete).toBe("pending");
+    });
+  });
+
+  it("reasoning/sources/incomplete survive a real persist → close → reopen round-trip through the core schema", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => richProvider() }));
+      const a = mgr.createSession();
+      flush();
+      await mgr.storeFor(a)!.sendMessage("hello");
+      flush();
+      const before = mgr.storeFor(a)!.messages();
+      expect(before.at(-1)!.reasoning).toBe("deep thought");
+      // Closing flushes messages through setChatMessages (core schema +
+      // capMessages); reopening rehydrates through getChatMessages.
+      mgr.closeSession(a);
+      flush();
+      mgr.openFromHistory(a);
+      flush();
+      expect(mgr.storeFor(a)!.messages()).toEqual(before);
+      const reopened = mgr.storeFor(a)!.messages().at(-1)!;
+      expect(reopened.reasoning).toBe("deep thought");
+      expect(reopened.reasoningMs).toBe(before.at(-1)!.reasoningMs);
+      expect(reopened.sources).toEqual([
+        { id: "s1", url: "https://example.dev/a", title: "A" },
+      ]);
+      expect(reopened.incomplete).toBe("pending");
+    });
+  });
+
+  it("old persisted sessions without the new fields open identically", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider() }));
+      // Raw old-format blob, as written before reasoning/sources existed.
+      localStorage.setItem(
+        "markdraw-ai-chat-msgs-legacy",
+        JSON.stringify([
+          { role: "user", content: "remember me" },
+          { role: "assistant", content: "sure", usage: { inputTokens: 3 } },
+        ]),
+      );
+      mgr.hydrate({
+        sessions: [
+          { id: "legacy", title: "Legacy", createdAt: 1, lastActiveAt: 1, isArchived: false, isOpen: true },
+        ],
+        activeId: "legacy",
+      });
+      flush();
+      expect(mgr.storeFor("legacy")!.messages()).toEqual([
+        { role: "user", content: "remember me" },
+        { role: "assistant", content: "sure", usage: { inputTokens: 3 } },
+      ]);
+    });
+  });
+});
+
+describe("createAiChatSessions — in-flight partial durability", () => {
+  it("a reasoning-only partial survives close and reopen", async () => {
+    await withRoot(async (create) => {
+      const g = gatedParts([{ type: "reasoning-delta", text: "pondering" }]);
+      const mgr = create(() => createAiChatSessions({ getProvider: () => g.provider }));
+      const a = mgr.createSession();
+      flush();
+      const pending = mgr.storeFor(a)!.sendMessage("hi");
+      await until(() => mgr.storeFor(a)!.streamingReasoning() === "pondering");
+      mgr.closeSession(a);
+      flush();
+      g.release();
+      await pending.catch(() => {});
+      mgr.openFromHistory(a);
+      flush();
+      expect(mgr.storeFor(a)!.messages()).toEqual([
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", reasoning: "pondering" },
+      ]);
+    });
+  });
+
+  it("a sources-only partial survives close and reopen", async () => {
+    await withRoot(async (create) => {
+      const g = gatedParts([{ type: "source", id: "s1", url: "https://example.dev/x" }]);
+      const mgr = create(() => createAiChatSessions({ getProvider: () => g.provider }));
+      const a = mgr.createSession();
+      flush();
+      const pending = mgr.storeFor(a)!.sendMessage("hi");
+      await until(() => mgr.storeFor(a)!.streamingSources().length === 1);
+      mgr.closeSession(a);
+      flush();
+      g.release();
+      await pending.catch(() => {});
+      mgr.openFromHistory(a);
+      flush();
+      expect(mgr.storeFor(a)!.messages()).toEqual([
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: "",
+          sources: [{ id: "s1", url: "https://example.dev/x" }],
+        },
+      ]);
+    });
+  });
+
+  it("a reasoning-only partial survives archive and restore", async () => {
+    await withRoot(async (create) => {
+      const g = gatedParts([{ type: "reasoning-delta", text: "pondering" }]);
+      const mgr = create(() => createAiChatSessions({ getProvider: () => g.provider }));
+      const a = mgr.createSession();
+      flush();
+      const pending = mgr.storeFor(a)!.sendMessage("hi");
+      await until(() => mgr.storeFor(a)!.streamingReasoning() === "pondering");
+      mgr.archiveSession(a);
+      flush();
+      g.release();
+      await pending.catch(() => {});
+      mgr.openFromHistory(a);
+      flush();
+      expect(mgr.storeFor(a)!.messages()).toEqual([
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", reasoning: "pondering" },
+      ]);
+    });
+  });
+
+  it("an empty in-flight partial (nothing streamed yet) stays out on close", async () => {
+    await withRoot(async (create) => {
+      const g = gatedParts([]);
+      const mgr = create(() => createAiChatSessions({ getProvider: () => g.provider }));
+      const a = mgr.createSession();
+      flush();
+      const pending = mgr.storeFor(a)!.sendMessage("hi");
+      await until(() => mgr.storeFor(a)!.streaming() === true);
+      mgr.closeSession(a);
+      flush();
+      g.release();
+      await pending.catch(() => {});
+      mgr.openFromHistory(a);
+      flush();
+      expect(mgr.storeFor(a)!.messages()).toEqual([{ role: "user", content: "hi" }]);
+    });
+  });
+
+  it("a fork during a reasoning-only partial carries that reasoning, without duplicating the source turn", async () => {
+    await withRoot(async (create) => {
+      const g = gatedParts([{ type: "reasoning-delta", text: "pondering" }]);
+      const mgr = create(() => createAiChatSessions({ getProvider: () => g.provider }));
+      const a = mgr.createSession();
+      flush();
+      const pending = mgr.storeFor(a)!.sendMessage("hi");
+      await until(() => mgr.storeFor(a)!.streamingReasoning() === "pondering");
+      const fork = mgr.forkSession(a)!;
+      flush();
+      expect(mgr.storeFor(fork)!.messages()).toEqual([
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", reasoning: "pondering" },
+      ]);
+      expect(getChatMessages(fork).at(-1)).toMatchObject({ role: "assistant", reasoning: "pondering" });
+      // The source turn then finishes: exactly one assistant turn, no duplicate.
+      g.release();
+      await pending;
+      flush();
+      const assistants = mgr.storeFor(a)!.messages().filter((m) => m.role === "assistant");
+      expect(assistants).toHaveLength(1);
+      expect(assistants[0]).toMatchObject({ content: "done-text", reasoning: "pondering" });
+      // The fork keeps its own single partial turn, untouched.
+      expect(mgr.storeFor(fork)!.messages()).toHaveLength(2);
+    });
+  });
+
+  it("switching sessions mid-reasoning keeps the in-flight partial in its own store", async () => {
+    await withRoot(async (create) => {
+      const g = gatedParts([{ type: "reasoning-delta", text: "pondering" }]);
+      const mgr = create(() => createAiChatSessions({ getProvider: () => g.provider }));
+      const a = mgr.createSession();
+      flush();
+      const pending = mgr.storeFor(a)!.sendMessage("hi");
+      await until(() => mgr.storeFor(a)!.streamingReasoning() === "pondering");
+      const b = mgr.createSession();
+      flush();
+      mgr.activateSession(a);
+      flush();
+      expect(mgr.storeFor(a)!.streamingReasoning()).toBe("pondering");
+      expect(mgr.storeFor(b)!.streamingReasoning()).toBe("");
+      g.release();
+      await pending;
+      expect(mgr.storeFor(a)!.messages().at(-1)).toMatchObject({
+        content: "done-text",
+        reasoning: "pondering",
+      });
     });
   });
 });

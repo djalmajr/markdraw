@@ -216,6 +216,54 @@ describe("messages round-trip", () => {
     expect(getChatMessages("s1")).toEqual([turn]);
   });
 
+  it("round-trips reasoning/reasoningMs/sources/incomplete (the schema must not strip them)", () => {
+    const turn: PersistedChatMessage = {
+      role: "assistant",
+      content: "answer",
+      reasoning: "deep thought",
+      reasoningMs: 1234,
+      sources: [
+        { id: "s1", url: "https://example.dev/a", title: "A" },
+        { id: "s2", url: "https://example.dev/b" },
+      ],
+      incomplete: "pending",
+    };
+    setChatMessages("s1", [userTurn, turn]);
+    expect(getChatMessages("s1")).toEqual([userTurn, turn]);
+  });
+
+  it("round-trips an old-format turn without the new fields, gaining no keys", () => {
+    const turn: PersistedChatMessage = { role: "assistant", content: "legacy" };
+    setChatMessages("s1", [turn]);
+    const read = getChatMessages("s1");
+    expect(read).toEqual([turn]);
+    expect(read[0]).not.toHaveProperty("reasoning");
+    expect(read[0]).not.toHaveProperty("sources");
+    expect(read[0]).not.toHaveProperty("incomplete");
+  });
+
+  it("persists a javascript: source url as-is (scheme validation is the UI's)", () => {
+    const turn: PersistedChatMessage = {
+      role: "assistant",
+      content: "a",
+      sources: [{ id: "evil", url: "javascript:alert(1)" }],
+    };
+    setChatMessages("s1", [turn]);
+    expect(getChatMessages("s1")).toEqual([turn]);
+  });
+
+  it("filters a message with an invalid incomplete reason, keeping valid ones", () => {
+    localStorage.setItem(
+      msgsKey("s1"),
+      JSON.stringify([
+        userTurn,
+        { role: "assistant", content: "bad", incomplete: "other" },
+        asstTurn,
+      ]),
+    );
+    expect(getChatMessages("s1")).toEqual([userTurn, asstTurn]);
+  });
+
   it("writing an empty list removes the key", () => {
     setChatMessages("s1", [userTurn]);
     setChatMessages("s1", []);
