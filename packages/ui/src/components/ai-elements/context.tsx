@@ -18,6 +18,11 @@ export type ContextLabels = {
   cost: string
 }
 
+export type ContextRow = {
+  label: string
+  tokens: number
+}
+
 export type ContextProps = {
   usedTokens: number
   maxTokens: number
@@ -25,6 +30,9 @@ export type ContextProps = {
   outputTokens?: number
   reasoningTokens?: number
   cost?: number
+  /** Custom detail rows. When present they replace the fixed input/output/
+   *  reasoning/cost rows above; an empty array shows no detail rows. */
+  rows?: ContextRow[]
   delay?: number
   closeDelay?: number
   labels?: Partial<ContextLabels>
@@ -59,7 +67,7 @@ export function Context(props: ContextProps) {
     const value = labels().trigger
     return typeof value === "function" ? value(percent()) : value
   }
-  const rows = () => {
+  const fixedRows = () => {
     const current = labels()
     const result: { label: string; value: string }[] = []
     if (props.inputTokens !== undefined) {
@@ -87,6 +95,15 @@ export function Context(props: ContextProps) {
       })
     }
     return result
+  }
+  const rows = (): { label: string; value: string }[] => {
+    if (props.rows !== undefined) {
+      return props.rows.map((row) => ({
+        label: row.label,
+        value: formatContextTokens(row.tokens),
+      }))
+    }
+    return fixedRows()
   }
 
   return (

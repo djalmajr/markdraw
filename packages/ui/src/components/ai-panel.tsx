@@ -16,7 +16,13 @@ import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
 import type { AiInlineReferenceHost } from "../composables/create-app-state.ts";
 import { Button } from "./ui/button.tsx";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "./ui/input-group.tsx";
+import { Context } from "./ai-elements/context.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 import {
   ModelPicker,
@@ -1225,8 +1231,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       </Show>
 
       <div
-        class={["ai-composer", { "ai-composer-dragover": dragOver() }]}
-        
+        class="relative mt-2 mb-3 flex min-w-[200px] flex-col mx-3"
         onDragOver={(e) => {
           if (!props.onContextDrop) return;
           e.preventDefault();
@@ -1410,18 +1415,26 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             the backdrop's token text stays hidden behind it). */}
         {/* OpenCode-style: the bordered box holds ONLY the input + send; the
             mode/model/reasoning selects live on a dedicated bar below it. */}
-        <div class="ai-composer-box">
-          <div class="ai-composer-input-wrap">
-            <div aria-hidden="true" class="ai-composer-highlight" ref={(el) => (highlightEl = el)}>
+        <InputGroup
+          class={
+            dragOver() ? "border-primary shadow-[0_0_0_2px_hsl(var(--primary)/0.3)]" : undefined
+          }
+        >
+          <div class="relative w-full flex-1">
+            <div
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-0 overflow-hidden px-3 pt-2.5 pb-0.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-normal [overflow-wrap:break-word] text-transparent"
+              ref={(el) => (highlightEl = el)}
+            >
               <For each={highlightSegments()}>
                 {(seg) =>
                   seg.token ? <span class="ai-inline-mention">{seg.text}</span> : seg.text
                 }
               </For>
             </div>
-            <textarea
+            <InputGroupTextarea
               ref={(el) => (textarea = el)}
-              class="ai-composer-input"
+              class="ai-composer-input relative w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-0.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-normal [overflow-wrap:break-word] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               rows={2}
               placeholder={(useLocale(), m.ai_composer_placeholder())}
               value={input()}
@@ -1438,35 +1451,39 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               }}
             />
           </div>
-          <div class="ai-composer-tools">
+          <InputGroupAddon align="block-end" class="justify-end">
             <ContextUsage store={props.store} contextLimit={props.contextLimit} />
             <Show
               when={props.store.streaming()}
               fallback={
-                <button
+                <InputGroupButton
                   type="button"
-                  class="ai-send-btn"
+                  size="icon-sm"
+                  variant="default"
+                  class="rounded-full"
                   onClick={submit}
                   disabled={!input().trim()}
                   aria-label={(useLocale(), m.ai_composer_send())}
                   title={(useLocale(), m.ai_composer_send())}
                 >
                   <IconArrowUp width={16} height={16} />
-                </button>
+                </InputGroupButton>
               }
             >
-              <button
+              <InputGroupButton
                 type="button"
-                class="ai-send-btn ai-stop-btn"
+                size="icon-sm"
+                variant="default"
+                class="rounded-full"
                 onClick={() => props.store.cancel()}
                 aria-label={(useLocale(), m.ai_composer_stop())}
                 title={(useLocale(), m.ai_composer_stop())}
               >
                 <IconSquare width={12} height={12} />
-              </button>
+              </InputGroupButton>
             </Show>
-          </div>
-        </div>
+          </InputGroupAddon>
+        </InputGroup>
         <div class="ai-composer-bar">
           <Show when={props.onModeChange}>
             <PillPicker
@@ -1552,37 +1569,10 @@ const estTokens = (chars: number): number => Math.ceil(chars / 4);
 /** Fallback context window when the model config declares no `limit`. */
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 
-/** A small circular progress ring — the context-usage indicator (fills as the
- *  conversation approaches the model's context window). */
-function ProgressRing(props: { pct: number; size?: number }): JSX.Element {
-  const size = props.size ?? 16;
-  const sw = 2.5;
-  const r = (size - sw) / 2;
-  const circ = 2 * Math.PI * r;
-  const center = String(size / 2);
-  return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} class="ai-ctx-ring" aria-hidden="true">
-      <circle class="ai-ctx-ring-track" cx={center} cy={center} r={String(r)} fill="none" stroke-width={String(sw)} />
-      <circle
-        class="ai-ctx-ring-fill"
-        cx={center}
-        cy={center}
-        r={String(r)}
-        fill="none"
-        stroke-width={String(sw)}
-        stroke-linecap="round"
-        stroke-dasharray={String(circ)}
-        stroke-dashoffset={String(circ * (1 - Math.max(0, Math.min(1, props.pct))))}
-        transform={`rotate(-90 ${center} ${center})`}
-      />
-    </svg>
-  );
-}
-
 function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX.Element {
-  // System prompt + tool definitions are loaded async (and refreshed when the
-  // popover opens, since MCP servers can connect mid-session); the conversation
-  // estimate is reactive so the ring fills live as messages stream in.
+  // System prompt + tool definitions are loaded async (and refreshed on hover,
+  // since MCP servers can connect mid-session); the conversation estimate is
+  // reactive so usage fills live as messages stream in.
   const [base, setBase] = createSignal({ system: 0, tools: 0, toolCount: 0 });
 
   async function loadBase(): Promise<void> {
@@ -1607,49 +1597,30 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
   const total = (): number => base().system + base().tools + conversation();
   const windowSize = (): number =>
     props.contextLimit && props.contextLimit > 0 ? props.contextLimit : DEFAULT_CONTEXT_WINDOW;
-  const pct = (): number => Math.max(0, Math.min(1, total() / windowSize()));
-  const pctLabel = (): string => `${Math.round(pct() * 100)}%`;
+
+  const rows = createMemo(() => {
+    useLocale();
+    return [
+      { label: m.ai_context_system(), tokens: base().system },
+      { label: `${m.ai_context_tools()} (${base().toolCount})`, tokens: base().tools },
+      { label: m.ai_context_conversation(), tokens: conversation() },
+      { label: m.ai_context_total(), tokens: total() },
+    ];
+  });
 
   return (
-    <Popover
-      placement="top-end"
-      onOpenChange={(open) => {
-        if (open) void loadBase();
-      }}
-    >
-      <PopoverTrigger
-        as="button"
-        class="ai-send-btn ai-context-btn"
-        title={(useLocale(), m.ai_context_usage())}
-        aria-label={(useLocale(), m.ai_context_usage())}
-      >
-        <ProgressRing pct={pct()} />
-      </PopoverTrigger>
-      <PopoverContent class="ai-context-pop">
-        <div class="ai-context-title">{(useLocale(), m.ai_context_usage())}</div>
-        <div class="ai-context-row">
-          <span>{(useLocale(), m.ai_context_system())}</span>
-          <b>{base().system}</b>
-        </div>
-        <div class="ai-context-row">
-          <span>
-            {(useLocale(), m.ai_context_tools())} ({base().toolCount})
-          </span>
-          <b>{base().tools}</b>
-        </div>
-        <div class="ai-context-row">
-          <span>{(useLocale(), m.ai_context_conversation())}</span>
-          <b>{conversation()}</b>
-        </div>
-        <div class="ai-context-row ai-context-total">
-          <span>{(useLocale(), m.ai_context_total())}</span>
-          <b>
-            {total()} · {pctLabel()}
-          </b>
-        </div>
-        <div class="ai-context-note">{(useLocale(), m.ai_context_note())}</div>
-      </PopoverContent>
-    </Popover>
+    <span onMouseEnter={() => void loadBase()}>
+      <Context
+        usedTokens={total()}
+        maxTokens={windowSize()}
+        rows={rows()}
+        labels={{
+          title: (useLocale(), m.ai_context_usage()),
+          contextUsed: (useLocale(), m.ai_context_usage()),
+          trigger: (percent) => (useLocale(), m.ai_panel_context_percent({ percent })),
+        }}
+      />
+    </span>
   );
 }
 

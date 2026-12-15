@@ -232,6 +232,7 @@
   "ai_origin_subscription": "Assinatura",
   "ai_origin_api": "API",
   "ai_context_usage": "Uso de contexto",
+  "ai_panel_context_percent": "{percent}% de contexto",
   "ai_context_system": "Prompt do sistema",
   "ai_context_tools": "Definições de ferramentas",
   "ai_context_conversation": "Conversa",

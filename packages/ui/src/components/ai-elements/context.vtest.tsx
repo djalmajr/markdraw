@@ -82,6 +82,66 @@ describe("Context", () => {
     expect(content.textContent).not.toContain("Input")
   })
 
+  it("shows custom rows instead of the fixed input/output/reasoning/cost rows", () => {
+    const { baseElement, getByRole } = render(() => (
+      <div class="style-mira">
+        <Context
+          usedTokens={10660}
+          maxTokens={128000}
+          inputTokens={8420}
+          outputTokens={1260}
+          reasoningTokens={980}
+          cost={0.42}
+          rows={[
+            { label: "System prompt", tokens: 8420 },
+            { label: "Tool definitions (3)", tokens: 1260 },
+            { label: "Conversation", tokens: 980 },
+            { label: "Total (estimated)", tokens: 10660 },
+          ]}
+          delay={0}
+        />
+      </div>
+    ))
+    openCard(getByRole("button"))
+    const content = baseElement.querySelector<HTMLElement>(
+      '[data-slot="hover-card-content"]',
+    )!
+    expect(content.textContent).toContain("System prompt")
+    expect(content.textContent).toContain("8.4k")
+    expect(content.textContent).toContain("Tool definitions (3)")
+    expect(content.textContent).toContain("1.3k")
+    expect(content.textContent).toContain("Conversation")
+    expect(content.textContent).toContain("Total (estimated)")
+    expect(content.textContent).toContain("10.7k")
+    // The fixed rows are replaced, not merged.
+    expect(content.textContent).not.toContain("Input")
+    expect(content.textContent).not.toContain("Output")
+    expect(content.textContent).not.toContain("Reasoning")
+    expect(content.textContent).not.toContain("Cost")
+    expect(content.textContent).not.toContain("$0.42")
+  })
+
+  it("shows no detail rows when rows is an empty array", () => {
+    const { baseElement, getByRole } = render(() => (
+      <div class="style-mira">
+        <Context
+          usedTokens={500}
+          maxTokens={1000}
+          inputTokens={400}
+          rows={[]}
+          delay={0}
+        />
+      </div>
+    ))
+    openCard(getByRole("button"))
+    const content = baseElement.querySelector<HTMLElement>(
+      '[data-slot="hover-card-content"]',
+    )!
+    expect(content.textContent).toContain("500 / 1k")
+    expect(content.textContent).not.toContain("Input")
+    expect(content.textContent).not.toContain("400")
+  })
+
   it("renders 0% with an empty window instead of dividing by zero", () => {
     const { getByRole } = render(() => (
       <div class="style-mira">

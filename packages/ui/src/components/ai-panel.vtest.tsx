@@ -153,9 +153,7 @@ describe("AiPanel", () => {
   it("disables the embedded send button while the composer is empty", () => {
     const store = readyStore();
     const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
-    // The send arrow is `.ai-send-btn` (the context button shares the class but
-    // also carries `.ai-context-btn`).
-    const btn = baseElement.querySelector(".ai-send-btn:not(.ai-context-btn)") as HTMLButtonElement;
+    const btn = screen.getByLabelText("Send") as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
   });
 
@@ -322,14 +320,21 @@ describe("AiPanel", () => {
     );
   });
 
-  it("opens the context-usage popover with an estimated breakdown", async () => {
+  it("opens the context-usage card with an estimated breakdown", async () => {
     const store = readyStore();
     render(() => <AiPanel store={store} providerLabel="Mock" />);
-    const trigger = screen.getByLabelText("Context usage");
-    fire.click(trigger);
+    const trigger = screen.getByRole("button", { name: /% context/ });
+    fire.keyDown(document, { key: "Tab" });
+    trigger.focus();
+    fire.focus(trigger);
+    fire.focusIn(trigger);
+    fire.pointerEnter(trigger);
+    fire.mouseEnter(trigger);
+    flush();
     await waitFor(() => {
       expect(screen.getByText("Conversation")).not.toBeNull();
       expect(screen.getByText("Total (estimated)")).not.toBeNull();
+      expect(screen.getByText("System prompt")).not.toBeNull();
     });
   });
 
@@ -1953,7 +1958,7 @@ describe("AiPanel — slash commands (omp#1)", () => {
     expect(baseElement.querySelectorAll(".ai-slash-item")).toHaveLength(1);
     // The send button bypasses the textarea's input event — the popover must
     // not linger over the streaming reply.
-    fire.click(baseElement.querySelector(".ai-send-btn:not(.ai-context-btn)") as HTMLElement);
+    fire.click(screen.getByLabelText("Send"));
     expect(baseElement.querySelectorAll(".ai-slash-item")).toHaveLength(0);
     // "/su" matches no command, so it went through as raw text.
     await waitFor(() => {
