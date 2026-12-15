@@ -214,6 +214,35 @@ describe("Confirmation", () => {
     expect(screen.getByText("Executed secondTool")).toBeTruthy();
   });
 
+  it("marks only the approve button with data-agent-confirm when approveConfirm is given", () => {
+    const screen = render(() => (
+      <div class="style-mira">
+        <Confirmation
+          toolName="runCommand"
+          approveConfirm="Runs rm -rf dist in this project"
+          onApprove={vi.fn()}
+          onDeny={vi.fn()}
+        />
+      </div>
+    ));
+
+    expect(
+      screen.getByRole("button", { name: "Approve" }).getAttribute("data-agent-confirm"),
+    ).toBe("Runs rm -rf dist in this project");
+    expect(screen.getByRole("button", { name: "Deny" }).getAttribute("data-agent-confirm")).toBeNull();
+  });
+
+  it("adds no data-agent-confirm without approveConfirm", () => {
+    const screen = render(() => (
+      <div class="style-mira">
+        <Confirmation toolName="runCommand" onApprove={vi.fn()} onDeny={vi.fn()} />
+      </div>
+    ));
+
+    expect(screen.getByRole("button", { name: "Approve" }).getAttribute("data-agent-confirm")).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" }).getAttribute("data-agent-confirm")).toBeNull();
+  });
+
   it("renders string arguments as-is", () => {
     const screen = render(() => (
       <div class="style-mira">

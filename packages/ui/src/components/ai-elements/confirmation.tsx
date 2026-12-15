@@ -49,6 +49,11 @@ export type ConfirmationProps = {
   description?: string
   state?: ConfirmationState
   onApprove?: () => void
+  /** When set, the approve button carries `data-agent-confirm` with this
+   *  text, so an agent operating the UI must wait for the person before
+   *  pressing it (ui-sdk agents.md, "Mark what needs a person"). The deny
+   *  button never carries the lock. */
+  approveConfirm?: string
   onDeny?: () => void
   labels?: Partial<ConfirmationLabels>
   class?: string
@@ -172,7 +177,7 @@ export function Confirmation(props: ConfirmationProps) {
           >
             {labels().deny}
           </Button>
-          <Button size="sm" disabled={!props.onApprove} onClick={approve}>
+          <Button size="sm" disabled={!props.onApprove} onClick={approve} data-agent-confirm={props.approveConfirm}>
             {labels().approve}
           </Button>
         </ItemActions>

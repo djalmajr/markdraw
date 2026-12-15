@@ -97,6 +97,9 @@ interface AppShellProps {
   /** Label for the AI provider chip (e.g. "Ollama · local"), or null/undefined
    *  → "No provider". DJA-12. */
   aiProviderLabel?: string | null;
+  /** Inline tool-approval prompt (host-owned), rendered at the end of the
+   *  active conversation via AiPanel's `approval` slot. */
+  aiApproval?: JSX.Element;
   /** Available models grouped by provider (the chat's OpenCode-style picker). */
   aiModelGroups?: Array<{ id: string; name: string; models: Array<{ value: string; label: string }> }>;
   /** Currently selected model ref (`providerId/modelId`). */
@@ -646,6 +649,7 @@ export function AppShell(props: AppShellProps) {
       }
       aiSlot={
         <AiPanel
+          approval={props.aiApproval}
           store={s.aiSessions.activeStore()}
           focusTrigger={s.aiComposerFocusTrigger()}
           inlineReferenceHost={s.aiInlineReferenceHost}

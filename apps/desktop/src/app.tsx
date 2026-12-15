@@ -15,7 +15,8 @@ import {
   selectionShortcutOrigin,
 } from "./lib/selection-shortcut.ts";
 import { captureMcpState, listenForMcpState, type McpStateRequest } from "./lib/mcp-live-state.ts";
-import { createMcpApprovalQueue, McpApprovalDialog, type McpApprovalRequest } from "@markdraw/ui/components/mcp-approval-dialog.tsx";
+import { createMcpApprovalQueue, type McpApprovalRequest } from "@markdraw/ui/components/mcp-approval-dialog.tsx";
+import { AiToolApproval, type AiToolApprovalToolRequest } from "@markdraw/ui/components/ai-tool-approval.tsx";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { createAppState, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
@@ -264,87 +265,30 @@ export function App() {
     replaceUnrestoredPlaceholders(restoreAi(text), m.ai_secret_expired());
 
   // A prompt-tier tool call (MCP / unknown) awaiting Accept/Reject before it
-  // runs. Human-in-the-loop gating on top of the current non-streaming loop.
-  type ApprovalDetail = {
-    key: string;
-    label: string;
-    multiline: boolean;
-    value: string;
-  };
+  // runs, rendered inline in the conversation by AiToolApproval. The value
+  // is also the card's decision identity, so it is built once per prompt.
+  const [pendingApproval, setPendingApproval] = createSignal<AiToolApprovalToolRequest | null>(null);
 
-  const [pendingApproval, setPendingApproval] = createSignal<{
-    details: ApprovalDetail[];
-    toolName: string;
-    source?: string;
-    approve: () => void;
-    deny: () => void;
-  } | null>(null);
-
-  const APPROVAL_KEY_ORDER = [
-    "path",
-    "root",
-    "relative",
-    "rel",
-    "mode",
-    "startLine",
-    "endLine",
-    "all",
-    "find",
-    "replace",
-    "content",
-  ];
-
-  function approvalKeyLabel(key: string): string {
-    return key
-      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-      .replace(/[_-]+/g, " ")
-      .replace(/\b\w/g, (c) => c.toUpperCase());
-  }
-
-  function approvalKeyRank(key: string): number {
-    const idx = APPROVAL_KEY_ORDER.indexOf(key);
-    return idx === -1 ? APPROVAL_KEY_ORDER.length : idx;
-  }
-
-  function approvalValue(value: unknown): { multiline: boolean; value: string } {
-    if (value === undefined) return { multiline: false, value: "" };
-    if (value === null) return { multiline: false, value: "null" };
-    if (typeof value === "string") {
-      const restored = restoreAi(value);
-      return { multiline: restored.includes("\n") || restored.length > 90, value: restored };
+  /** Display copy of the gate's args with scrubbed secrets restored (the old
+   *  floating bar did this per detail; Confirmation renders the copy whole).
+   *  Cyclic structures pass through untouched for Confirmation to label. */
+  function approvalDisplayArgs(args: unknown, seen = new WeakSet<object>()): unknown {
+    if (typeof args === "string") return restoreAi(args);
+    if (Array.isArray(args)) {
+      if (seen.has(args)) return args;
+      seen.add(args);
+      return args.map((value) => approvalDisplayArgs(value, seen));
     }
-    if (typeof value === "number" || typeof value === "boolean") {
-      return { multiline: false, value: String(value) };
+    if (args !== null && typeof args === "object") {
+      if (seen.has(args)) return args;
+      seen.add(args);
+      const restored: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(args as Record<string, unknown>)) {
+        restored[key] = approvalDisplayArgs(value, seen);
+      }
+      return restored;
     }
-    try {
-      const restored = restoreAi(JSON.stringify(value, null, 2));
-      return { multiline: true, value: restored };
-    } catch {
-      return { multiline: false, value: restoreAi(String(value)) };
-    }
-  }
-
-  function approvalDetails(args: unknown): ApprovalDetail[] {
-    if (!args || typeof args !== "object" || Array.isArray(args)) {
-      const formatted = approvalValue(args);
-      return formatted.value
-        ? [{ key: "input", label: m.ai_tool_approval_args_title(), ...formatted }]
-        : [];
-    }
-    return Object.entries(args as Record<string, unknown>)
-      .sort(([a], [b]) => {
-        const rank = approvalKeyRank(a) - approvalKeyRank(b);
-        return rank === 0 ? a.localeCompare(b) : rank;
-      })
-      .map(([key, raw]) => {
-        const formatted = approvalValue(raw);
-        return {
-          key,
-          label: approvalKeyLabel(key),
-          ...formatted,
-        };
-      })
-      .filter((detail) => detail.value.length > 0);
+    return args;
   }
 
   /** Engine options read fresh per provider build: streaming picks the Rust
@@ -1204,9 +1148,8 @@ export function App() {
     setPendingApproval({
       toolName: req.toolName,
       source: req.source,
-      details: approvalDetails(req.args),
-      approve: () => decide(true),
-      deny: () => decide(false),
+      args: approvalDisplayArgs(req.args),
+      decide,
     });
     return () => setPendingApproval(null);
   });
@@ -1325,6 +1268,19 @@ export function App() {
   const [rootPaths, setRootPaths] = createSignal<Map<string, string>>(new Map());
   const [mcpServerMaskSecrets, setMcpServerMaskSecrets] = createSignal(true);
   const mcpApprovals = createMcpApprovalQueue((response) => invoke("mcp_approval_respond", { response }));
+  // Approvals render inside the AI panel now: a request that arrives while
+  // the panel is hidden (or another tab is fronted) would wait invisibly
+  // with the tool call blocked behind it. Front the active conversation
+  // with the same action ⌘L uses (focusAiComposer) and unhide the panel.
+  createEffect(
+    () => mcpApprovals.current() || pendingApproval(),
+    (pending) => {
+      if (pending) {
+        state.setTocVisible(true);
+        state.focusAiComposer();
+      }
+    },
+  );
   let mcpSettingsChanged = false;
   async function updateMcpServerMaskSecrets(maskSecrets: boolean): Promise<void> {
     mcpSettingsChanged = true;
@@ -3614,6 +3570,13 @@ export function App() {
         setAiReasoning(next);
         setStoredAiReasoning(next);
       }}
+      aiApproval={
+        <AiToolApproval
+          mcpRequest={mcpApprovals.current()}
+          onMcpDecide={mcpApprovals.decide}
+          toolRequest={pendingApproval()}
+        />
+      }
       aiStreaming={aiStreaming()}
       onAiStreamingChange={(v) => {
         setAiStreaming(v);
@@ -3774,7 +3737,6 @@ export function App() {
       onToggleRespectGitignore={(respectGitignore) => folder.refreshAllRoots({ respectGitignore })}
       onReorderRoots={(newOrder) => state.reorderRoots(newOrder)}
     />
-    <McpApprovalDialog request={mcpApprovals.current()} onDecide={mcpApprovals.decide} />
     <UpdateAvailableDialog
       open={!!useUpdate()}
       version={useUpdate()?.version ?? ""}
@@ -3793,69 +3755,6 @@ export function App() {
     {/* AI edits (app__propose_edit) apply optimistically and are reviewed via a
         Cursor-style inline diff in the editor — Keep/Undo per region (⌘Y/⌘N) or
         Keep all (⌘↵). No modal here anymore. */}
-
-    {/* Prompt-tier tool approval (MCP / unknown tools): the model never runs an
-        arbitrary server tool without an explicit Accept here. */}
-    <Show when={pendingApproval()}>
-      {(req) => (
-        <div role="dialog" aria-label={m.ai_tool_approval_title()} class="tool-approval-dialog">
-          <div class="tool-approval-header">
-            <div class="tool-approval-title">{m.ai_tool_approval_title()}</div>
-            <div class="tool-approval-meta">
-              <span class="tool-approval-meta-label">{m.ai_tool_approval_tool()}</span>
-              <span class="tool-approval-tool-name">{req().toolName}</span>
-              <Show when={req().source}>
-                {(src) => (
-                  <>
-                    <span class="tool-approval-separator">·</span>
-                    <span class="tool-approval-meta-label">{m.ai_tool_approval_source()}</span>
-                    <span class="tool-approval-source">{src()}</span>
-                  </>
-                )}
-              </Show>
-            </div>
-          </div>
-
-          <div class="tool-approval-details">
-            <Show
-              when={req().details.length > 0}
-              fallback={
-                <div class="tool-approval-empty">{m.ai_tool_approval_empty_args()}</div>
-              }
-            >
-              <For each={req().details}>
-                {(detail) => (
-                  <div
-                    class={["tool-approval-detail", { "tool-approval-detail-multiline": detail.multiline }]}
-                    
-                  >
-                    <div class="tool-approval-detail-label">{detail.label}</div>
-                    <pre class="tool-approval-detail-value">{detail.value}</pre>
-                  </div>
-                )}
-              </For>
-            </Show>
-          </div>
-
-          <div class="tool-approval-actions">
-            <button
-              type="button"
-              class="tool-approval-btn tool-approval-btn-secondary"
-              onClick={() => req().deny()}
-            >
-              {m.ai_inline_reject()}
-            </button>
-            <button
-              type="button"
-              class="tool-approval-btn tool-approval-btn-primary"
-              onClick={() => req().approve()}
-            >
-              {m.ai_inline_accept()}
-            </button>
-          </div>
-        </div>
-      )}
-    </Show>
     </>
   );
 }
