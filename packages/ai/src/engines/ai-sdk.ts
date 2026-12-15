@@ -819,14 +819,16 @@ function createProvider(
             mainToolCalls > 0 &&
             !controller.signal.aborted
           ) {
-            // Accumulated response messages of the whole run (all steps),
+            // The compacted messages the main call sent, followed by the
+            // accumulated response messages of the whole run (all steps) —
             // not `result.response.messages`, which is the last step only
             // and would drop the tool calls/results the nudge must see.
+            // Spread, never push: `modelMessages` belongs to the main call.
             const responseMessages = await result.responseMessages;
             const nudgeInstructions = [instructions, NUDGE_INSTRUCTION].filter(Boolean).join("\n\n");
             const nudgeResult = ai.streamText({
               model,
-              messages: responseMessages,
+              messages: [...modelMessages, ...responseMessages],
               ...(nudgeInstructions ? { instructions: nudgeInstructions } : {}),
               ...(goHeaders ? { headers: goHeaders } : {}),
               ...(tools ? { tools, toolChoice: "none" as const } : {}),
@@ -920,9 +922,12 @@ function createProvider(
         const nudgeInstructions = [instructions, NUDGE_INSTRUCTION].filter(Boolean).join("\n\n");
         const nudge = await ai.generateText({
           model,
-          // Accumulated over the whole run; `result.response.messages` is
-          // the last step only and would drop the tool context.
-          messages: result.responseMessages,
+          // The compacted messages the main call sent, followed by the
+          // response messages accumulated over the whole run;
+          // `result.response.messages` is the last step only and would
+          // drop the tool context. Spread, never push: `modelMessages`
+          // belongs to the main call.
+          messages: [...modelMessages, ...result.responseMessages],
           tools,
           toolChoice: "none" as const,
           ...(nudgeInstructions ? { instructions: nudgeInstructions } : {}),

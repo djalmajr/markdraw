@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import {
   DEFAULT_MAX_STEPS,
   FINAL_STEP_INSTRUCTION,
@@ -719,6 +719,72 @@ describe("ai-sdk engine completion nudge (buffered)", () => {
     expect(parts.some((p) => p.type === "incomplete")).toBe(false);
   });
 
+  it("seeds the buffered nudge with the original user ask, before the tool call and result", async () => {
+    const ask = "What is the weather in Recife today?";
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("Let me check the weather."),
+      completionResponse("It is sunny in Recife."),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: ask }], {
+      tools: [readToolFixture],
+    });
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    // The nudge request carries the user's original turn (1-message
+    // history), ahead of the assistant tool call and its result.
+    expect(
+      requests[2].messages.some((m) => m.role === "user" && m.content === ask),
+    ).toBe(true);
+    const nudgeMessages = JSON.stringify(requests[2].messages);
+    const askIdx = nudgeMessages.indexOf("Recife today");
+    const callIdx = nudgeMessages.indexOf("app__read");
+    const resultIdx = nudgeMessages.indexOf("contents");
+    expect(askIdx).toBeGreaterThanOrEqual(0);
+    expect(callIdx).toBeGreaterThan(askIdx);
+    expect(resultIdx).toBeGreaterThan(callIdx);
+    // The main call's first request held only the ask — no tool result yet.
+    const mainMessages = JSON.stringify(requests[0].messages);
+    expect(mainMessages).toContain("Recife today");
+    expect(mainMessages).not.toContain("contents");
+    expect(textOf(parts)).toBe("It is sunny in Recife.");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("does not mutate the main call's message list when seeding the buffered nudge", async () => {
+    // Spy on the SDK entry the engine imports lazily, capturing the exact
+    // array the main call received: seeding the nudge must spread it, not
+    // push the response messages onto it.
+    const aiModule = (await import("ai")) as unknown as Record<string, unknown>;
+    const original = aiModule.generateText as (args: { messages: unknown[] }) => unknown;
+    const seen: Array<{ ref: unknown[]; lenAtCall: number }> = [];
+    const spy = spyOn(aiModule, "generateText").mockImplementation(((
+      args: { messages: unknown[] },
+    ) => {
+      seen.push({ ref: args.messages, lenAtCall: args.messages.length });
+      return original(args);
+    }) as never);
+    try {
+      const { fetchImpl, requests } = createFakeFetch([
+        toolCallResponse("app__read", {}),
+        completionResponse("Let me check the weather."),
+        completionResponse("It is sunny in Recife."),
+      ]);
+      const parts = await chatThrough(
+        fetchImpl,
+        [{ role: "user", content: "What is the weather in Recife today?" }],
+        { tools: [readToolFixture] },
+      );
+      expect(requests).toHaveLength(3);
+      expect(textOf(parts)).toBe("It is sunny in Recife.");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen).toHaveLength(2); // main call + nudge call
+    expect(seen[0].lenAtCall).toBe(1);
+    expect(seen[0].ref).toHaveLength(seen[0].lenAtCall);
+  });
+
   it("nudges when a tool run ends empty", async () => {
     const { fetchImpl, requests } = createFakeFetch([
       toolCallResponse("app__read", {}),
@@ -1276,6 +1342,66 @@ describe("ai-sdk engine streaming completion nudge and inactivity", () => {
     expect(streamed).toContain("Your appointment is at 3pm.");
     expect(parts.some((p) => p.type === "incomplete")).toBe(false);
     expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("seeds the streaming nudge with the original user ask, before the tool call and result", async () => {
+    const ask = "What is the weather in Recife today?";
+    const { provider, requests } = streamingProvider([
+      sseToolBody("call_1"),
+      sseTextBody("Let me check the weather."),
+      sseTextBody("It is sunny in Recife."),
+    ]);
+    const parts = await collect(
+      provider.chat([{ role: "user", content: ask }], { tools: [readToolFixture] }),
+    );
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    expect(
+      requests[2].messages.some((m) => m.role === "user" && m.content === ask),
+    ).toBe(true);
+    const nudgeMessages = JSON.stringify(requests[2].messages);
+    const askIdx = nudgeMessages.indexOf("Recife today");
+    const callIdx = nudgeMessages.indexOf("app__read");
+    const resultIdx = nudgeMessages.indexOf("contents");
+    expect(askIdx).toBeGreaterThanOrEqual(0);
+    expect(callIdx).toBeGreaterThan(askIdx);
+    expect(resultIdx).toBeGreaterThan(callIdx);
+    const mainMessages = JSON.stringify(requests[0].messages);
+    expect(mainMessages).toContain("Recife today");
+    expect(mainMessages).not.toContain("contents");
+    expect(textOf(parts)).toContain("It is sunny in Recife.");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("does not mutate the main call's message list when seeding the streaming nudge", async () => {
+    const aiModule = (await import("ai")) as unknown as Record<string, unknown>;
+    const original = aiModule.streamText as (args: { messages: unknown[] }) => unknown;
+    const seen: Array<{ ref: unknown[]; lenAtCall: number }> = [];
+    const spy = spyOn(aiModule, "streamText").mockImplementation(((
+      args: { messages: unknown[] },
+    ) => {
+      seen.push({ ref: args.messages, lenAtCall: args.messages.length });
+      return original(args);
+    }) as never);
+    try {
+      const { provider, requests } = streamingProvider([
+        sseToolBody("call_1"),
+        sseTextBody("Let me check the weather."),
+        sseTextBody("It is sunny in Recife."),
+      ]);
+      const parts = await collect(
+        provider.chat([{ role: "user", content: "What is the weather in Recife today?" }], {
+          tools: [readToolFixture],
+        }),
+      );
+      expect(requests).toHaveLength(3);
+      expect(textOf(parts)).toContain("It is sunny in Recife.");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen).toHaveLength(2); // main call + nudge call
+    expect(seen[0].lenAtCall).toBe(1);
+    expect(seen[0].ref).toHaveLength(seen[0].lenAtCall);
   });
 
   it("emits incomplete/pending on the streaming path when the nudge still promises", async () => {
