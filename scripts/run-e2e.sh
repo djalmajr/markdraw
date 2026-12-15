@@ -17,9 +17,22 @@
 #     empty AI config, so DEV falls back to the mock provider. The
 #     single-instance plugin is release-only, so a debug instance never
 #     locks onto (or steals focus from) an already-running app anyway.
+#   - keyring: in debug builds only, `MARKDRAW_KEYRING_SERVICE` overrides
+#     the OS-keychain service name (ai_keychain.rs). This script exports
+#     `app.markdraw-e2e` for its instance, so API keys and MCP OAuth tokens
+#     never touch the hand-run dev app's `app.markdraw-dev` items.
+#     Release builds ignore the variable.
 # This script NEVER reuses a bridge it did not spawn: if either port is
 # already bound before launch it refuses to run, instead of driving (and
 # tearing down) someone else's app.
+#
+# Test hooks (harness only, never set in normal runs):
+#   E2E_TEST_NO_PROC=1       pretend /proc does not exist (teardown falls
+#                            back to a `ps`/`pgrep` tree walk)
+#   E2E_TEST_NO_TREE_WALK=1  pretend no tree walk exists (teardown fails loud)
+#   E2E_TEST_SKIP_MOVE=1     skip the Hyprland window move; the move stays
+#                            unverified, so the run takes the fail-closed
+#                            path whenever an eDP-2 monitor is present
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -31,11 +44,16 @@ BRIDGE_TIMEOUT_S="${E2E_BRIDGE_TIMEOUT_S:-600}"
 export TAURI_MCP_BRIDGE_HOST="$BRIDGE_HOST"
 export TAURI_MCP_BRIDGE_PORT="$BRIDGE_PORT"
 export MARKDRAW_VITE_PORT="$VITE_PORT"
+# Debug-only keyring isolation (see header): this instance's API keys and
+# MCP OAuth tokens live under `app.markdraw-e2e[.mcp-oauth]`, never under
+# the hand-run dev app's `app.markdraw-dev`.
+export MARKDRAW_KEYRING_SERVICE=app.markdraw-e2e
 
 mkdir -p .tmp
 LOG_DIR="$(mktemp -d "$PWD/.tmp/e2e-run-XXXXXX")"
 DEV_LOG="$LOG_DIR/dev.log"
 DEV_PID=""
+DEV_STARTTIME=""
 
 # TCP-reachability probe (the bridge is a WebSocket socket, not HTTP).
 # Git Bash on Windows ships no netcat, so fall back to bash's built-in
@@ -48,56 +66,244 @@ probe_port() {
   fi
 }
 
-# PIDs of every descendant of $1 (walk /proc ppid links; only our own tree).
-descendants_of() {
-  python3 - "$1" <<'PY'
+# --- process-tree teardown (BEGIN harness-extractable block) ---------------
+# Walk methods, in order: /proc (Linux, with per-PID starttime for the
+# PID-reuse guard), then `ps -A -o pid= -o ppid=`, then recursive
+# `pgrep -P`. With none of them the teardown fails loud (exit 1) instead
+# of pretending the spliced subshell was the whole tree.
+proc_present() {
+  [ -z "${E2E_TEST_NO_PROC:-}" ] && [ -d /proc ]
+}
+
+# /proc/<pid>/stat after stripping "pid (comm) ": $1 is the state
+# (field 3), $20 is the starttime (field 22). The strip anchors on the
+# LAST ')' so a comm containing spaces/parens cannot shift the fields.
+proc_stat_rest() {
+  sed 's/.*) //' "/proc/$1/stat" 2>/dev/null
+}
+
+proc_starttime() {
+  if proc_present; then
+    proc_stat_rest "$1" | awk '{print $20}'
+  fi
+}
+
+# True when $1 is alive, not a zombie, and — when a starttime was recorded
+# for it — still the same process invocation. A reused PID (different
+# starttime) is a stranger's process and must never be signalled.
+pid_still_ours() {
+  local pid="$1" expected="${2:-}" rest state current
+  kill -0 "$pid" 2>/dev/null || return 1
+  if proc_present; then
+    rest="$(proc_stat_rest "$pid")"
+    [ -n "$rest" ] || return 1
+    state="$(printf '%s' "$rest" | awk '{print $1}')"
+    [ "$state" != "Z" ] || return 1
+    if [ -n "$expected" ] && [ "$expected" != "-" ]; then
+      current="$(printf '%s' "$rest" | awk '{print $20}')"
+      [ "$current" = "$expected" ] || return 1
+    fi
+  fi
+  return 0
+}
+
+# Every process in the tree rooted at $1 (root included), deepest first,
+# one "pid starttime" per line ('-' when the platform gives no starttime).
+# Returns 1 when no walk method exists on this platform.
+tree_pids() {
+  local root="$1"
+  if [ "${E2E_TEST_NO_TREE_WALK:-}" = "1" ]; then
+    return 1
+  fi
+  if proc_present && command -v python3 >/dev/null 2>&1; then
+    python3 - "$root" <<'PY'
 import os, sys
 root = int(sys.argv[1])
-children = {}
+children, starttime = {}, {}
 for name in os.listdir("/proc"):
     if not name.isdigit():
         continue
     try:
         with open(f"/proc/{name}/stat", "rb") as fh:
-            # comm may contain spaces/parens; ppid is the field after ')'
-            ppid = int(fh.read().rsplit(b")", 1)[1].split()[1])
+            rest = fh.read().rsplit(b")", 1)[1].split()
+        ppid, start = int(rest[1]), rest[19].decode()
     except Exception:
         continue
     children.setdefault(ppid, []).append(int(name))
-seen, stack = [], list(children.get(root, []))
-while stack:
-    pid = stack.pop()
-    seen.append(pid)
-    stack.extend(children.get(pid, []))
-print(" ".join(str(p) for p in seen))
+    starttime[int(name)] = start
+depth, queue = {root: 0}, [root]
+for pid in queue:
+    for child in children.get(pid, []):
+        if child not in depth:
+            depth[child] = depth[pid] + 1
+            queue.append(child)
+for pid in sorted(depth, key=lambda p: -depth[p]):
+    print(pid, starttime.get(pid, "-"))
 PY
+  elif command -v ps >/dev/null 2>&1; then
+    ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$root" '
+      { ppid[$1] = $2 }
+      END {
+        depth[root] = 0; queue[0] = root; n = 0
+        for (i = 0; i <= n; i++) {
+          p = queue[i]
+          for (c in ppid) if (ppid[c] == p && !(c in depth)) {
+            depth[c] = depth[p] + 1; queue[++n] = c
+          }
+        }
+        maxd = 0
+        for (c in depth) if (depth[c] > maxd) maxd = depth[c]
+        for (d = maxd; d >= 0; d--)
+          for (c in depth) if (depth[c] == d) print c, "-"
+      }'
+  elif command -v pgrep >/dev/null 2>&1; then
+    local frontier="$root" next="" all="$root" pid kid rev=""
+    while [ -n "$frontier" ]; do
+      next=""
+      for pid in $frontier; do
+        for kid in $(pgrep -P "$pid" 2>/dev/null || true); do
+          next="$next $kid"
+          all="$all $kid"
+        done
+      done
+      frontier="${next# }"
+    done
+    for pid in $all; do
+      case " $rev " in *" $pid "*) ;; *) rev="$pid${rev:+ $rev}" ;; esac
+    done
+    for pid in $rev; do echo "$pid -"; done
+  else
+    return 1
+  fi
 }
 
-cleanup() {
-  if [ -n "$DEV_PID" ] && kill -0 "$DEV_PID" 2>/dev/null; then
-    # Signal only descendants of the process we spawned, deepest first.
-    local desc
-    desc="$(descendants_of "$DEV_PID" 2>/dev/null || true)"
-    local pid
-    for pid in $desc; do kill -TERM "$pid" 2>/dev/null || true; done
-    kill -TERM "$DEV_PID" 2>/dev/null || true
-    # Bounded reap: anything still alive after the grace gets TERM again,
-    # then KILL — still only PIDs from the walk above plus our own child.
-    for _ in 1 2 3 4 5; do
-      kill -0 "$DEV_PID" 2>/dev/null || break
-      sleep 1
-    done
-    if kill -0 "$DEV_PID" 2>/dev/null; then
-      for pid in $desc; do kill -KILL "$pid" 2>/dev/null || true; done
-      kill -KILL "$DEV_PID" 2>/dev/null || true
+# Signal ($2) every process in a FRESH walk of the tree rooted at $1,
+# deepest first, starttime-guarded. Descendants spawned after an earlier
+# walk are caught because every call re-walks. Returns 1 — signalling
+# nothing — when no walk method exists; the caller fails loud.
+signal_tree() {
+  local root="$1" sig="$2" entries pid starttime
+  if ! entries="$(tree_pids "$root")"; then
+    echo "✖ Teardown unavailable: no process-tree walk on this platform (need /proc, ps, or pgrep) — refusing to pretend the e2e instance was torn down." >&2
+    return 1
+  fi
+  while read -r pid starttime; do
+    [ -n "$pid" ] || continue
+    if pid_still_ours "$pid" "$starttime"; then
+      kill -"$sig" "$pid" 2>/dev/null || true
     fi
-    wait "$DEV_PID" 2>/dev/null || true
+  done <<<"$entries"
+}
+
+# Snapshot of every tree member seen during teardown, one "pid starttime"
+# per line. The snapshot matters because signalling the root can orphan a
+# descendant that ignores TERM (it reparents to init and leaves the walk
+# behind); the snapshot still names it, and the starttime guard keeps a
+# reused PID from being signalled on Linux. On the ps/pgrep fallback there
+# is no starttime to guard with — the snapshot is then only as fresh as
+# the last walk.
+SNAPSHOT_ENTRIES=""
+
+snapshot_add() {
+  local entries="$1" pid starttime epid _est existing
+  while read -r pid starttime; do
+    [ -n "$pid" ] || continue
+    existing=0
+    while read -r epid _est; do
+      if [ "$epid" = "$pid" ]; then
+        existing=1
+        break
+      fi
+    done <<<"$SNAPSHOT_ENTRIES"
+    if [ "$existing" != 1 ]; then
+      SNAPSHOT_ENTRIES="${SNAPSHOT_ENTRIES}$pid $starttime
+"
+    fi
+  done <<<"$entries"
+}
+
+# True (exit 0) when any snapshot member is still ours.
+snapshot_alive() {
+  local pid starttime
+  while read -r pid starttime; do
+    [ -n "$pid" ] || continue
+    if pid_still_ours "$pid" "$starttime"; then
+      return 0
+    fi
+  done <<<"$SNAPSHOT_ENTRIES"
+  return 1
+}
+
+signal_snapshot() {
+  local sig="$1" pid starttime
+  while read -r pid starttime; do
+    [ -n "$pid" ] || continue
+    if pid_still_ours "$pid" "$starttime"; then
+      kill -"$sig" "$pid" 2>/dev/null || true
+    fi
+  done <<<"$SNAPSHOT_ENTRIES"
+}
+# --- process-tree teardown (END harness-extractable block) -----------------
+
+cleanup() {
+  local status=$?
+  local teardown_failed=0
+  if [ -n "$DEV_PID" ]; then
+    if ! pid_still_ours "$DEV_PID" "$DEV_STARTTIME"; then
+      # Root already gone (or its PID reused): descendants reparented to
+      # init are no longer identifiable as ours, and signalling a reused
+      # PID would hit a stranger. Say so instead of faking a teardown.
+      echo "⚠ e2e root pid $DEV_PID is already gone; any descendants it reparented cannot be identified safely and were NOT signalled." >&2
+    else
+      # Snapshot the tree, TERM it deepest first, then a bounded grace
+      # that re-walks every round (unioning new members into the snapshot)
+      # and TERMs whatever is still alive — a child that ignores TERM
+      # outlives its root, so the grace watches every snapshot PID, not
+      # just $DEV_PID. Survivors get KILL at the end, snapshot members
+      # first (starttime-guarded), then one final fresh walk for late
+      # spawns.
+      local entries="" round
+      if entries="$(tree_pids "$DEV_PID")"; then
+        snapshot_add "$entries"
+      else
+        teardown_failed=1
+      fi
+      signal_snapshot TERM
+      for round in 1 2 3 4 5; do
+        snapshot_alive || break
+        if entries="$(tree_pids "$DEV_PID")"; then
+          snapshot_add "$entries"
+        else
+          teardown_failed=1
+        fi
+        signal_snapshot TERM
+        sleep 1
+      done
+      if snapshot_alive; then
+        signal_snapshot KILL
+        signal_tree "$DEV_PID" KILL || teardown_failed=1
+        for round in 1 2 3 4 5; do
+          snapshot_alive || break
+          sleep 1
+        done
+      fi
+      # Reap only if we actually signalled the tree; with no walk method
+      # the root was never signalled and `wait` would block on it forever
+      # — teardown_failed already forces a loud exit 1 below.
+      if [ -n "$SNAPSHOT_ENTRIES" ]; then
+        wait "$DEV_PID" 2>/dev/null || true
+      fi
+    fi
   fi
   if [ "${E2E_KEEP_LOGS:-0}" != "1" ]; then
     rm -rf "$LOG_DIR"
   else
     echo "Logs preserved at $LOG_DIR" >&2
   fi
+  if [ "$teardown_failed" = 1 ]; then
+    exit 1
+  fi
+  exit "$status"
 }
 trap cleanup EXIT INT TERM
 
@@ -128,6 +334,7 @@ echo "▶ Spawning isolated tauri dev (bridge $BRIDGE_HOST:$BRIDGE_PORT, vite $V
 # PATH (what `bun run dev:app` would do) so it resolves without the wrapper.
 (cd apps/desktop && PATH="$PWD/node_modules/.bin:$PATH" bash scripts/dev.sh --config src-tauri/tauri.e2e.conf.json "${EXTRA_CONFIG[@]}" >"$DEV_LOG" 2>&1) &
 DEV_PID=$!
+DEV_STARTTIME="$(proc_starttime "$DEV_PID")"
 
 echo "▶ Waiting for bridge at $BRIDGE_HOST:$BRIDGE_PORT (timeout ${BRIDGE_TIMEOUT_S}s)"
 WAITED=0
@@ -163,36 +370,79 @@ bun scripts/wait-app-ready.ts
 # the targeted Lua move first and fall back to the classic syntax. Both are
 # aimed at the exact window address; success is verified by re-reading the
 # client list afterwards.
+#
+# Fail-closed: when hyprctl exists and an eDP-2 monitor is present, an
+# unverified move aborts the run (exit 1; the EXIT trap tears the instance
+# down) instead of running specs with the window on the HDMI-A-1 workspace
+# in use. Continuing is allowed only when there is no hyprctl or no eDP-2,
+# with a warning. The python exits 0 only for "moved+verified" or "no
+# eDP-2"; every other outcome exits 1.
+has_edp2() {
+  hyprctl monitors -j 2>/dev/null | grep -q '"name": "eDP-2"\|"name":"eDP-2"'
+}
+
+abort_unverified_move() {
+  echo "✖ Could not verify moving the e2e window to eDP-2 workspace 2 — aborting rather than running specs with the window on the active HDMI-A-1 workspace." >&2
+  exit 1
+}
+
 if command -v hyprctl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-  python3 - "$DEV_PID" <<'PY' || echo "⚠ Could not move the e2e window to eDP-2 workspace 2 (continuing)" >&2
+  if [ "${E2E_TEST_SKIP_MOVE:-}" = "1" ]; then
+    # Test hook: pretend the move was attempted and never verified.
+    if has_edp2; then
+      abort_unverified_move
+    fi
+    echo "⚠ E2E_TEST_SKIP_MOVE set and no eDP-2 monitor; leaving the e2e window where it opened" >&2
+  else
+    move_rc=0
+    python3 - "$DEV_PID" <<'PY' || move_rc=$?
 import json, os, subprocess, sys
 root = int(sys.argv[1])
 children = {}
-for name in os.listdir("/proc"):
-    if not name.isdigit():
-        continue
-    try:
-        with open(f"/proc/{name}/stat", "rb") as fh:
-            ppid = int(fh.read().rsplit(b")", 1)[1].split()[1])
-    except Exception:
-        continue
-    children.setdefault(ppid, []).append(int(name))
+if os.path.isdir("/proc"):
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as fh:
+                ppid = int(fh.read().rsplit(b")", 1)[1].split()[1])
+        except Exception:
+            continue
+        children.setdefault(ppid, []).append(int(name))
+else:
+    out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True)
+    for line in out.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
 mine, stack = {root}, list(children.get(root, []))
 while stack:
     pid = stack.pop()
     mine.add(pid)
     stack.extend(children.get(pid, []))
-monitors = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True)
-if not any(m.get("name") == "eDP-2" for m in json.loads(monitors.stdout or "[]")):
+
+def hyprctl_json(*args):
+    out = subprocess.run(["hyprctl", *args], capture_output=True, text=True)
+    if out.returncode != 0:
+        print(f"⚠ hyprctl {' '.join(args)} failed: {out.stderr.strip()}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        return json.loads(out.stdout or "[]")
+    except Exception:
+        print("⚠ could not parse hyprctl output", file=sys.stderr)
+        sys.exit(1)
+
+if not any(m.get("name") == "eDP-2" for m in hyprctl_json("monitors", "-j")):
     print("▶ No eDP-2 monitor; leaving the e2e window where it opened")
     sys.exit(0)
 def clients_now():
-    out = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True)
-    return {c.get("address"): c for c in json.loads(out.stdout or "[]")}
+    return {c.get("address"): c for c in hyprctl_json("clients", "-j")}
 
+found = False
 for c in list(clients_now().values()):
     if c.get("pid") not in mine:
         continue
+    found = True
     addr = c["address"]
     lua = (
         'for _,w in ipairs(hl.get_windows()) do '
@@ -213,7 +463,14 @@ for c in list(clients_now().values()):
     else:
         print(f"⚠ e2e window {addr} is on workspace {ws}, not 2", file=sys.stderr)
         sys.exit(1)
+if not found:
+    print("⚠ no e2e window found among Hyprland clients", file=sys.stderr)
+    sys.exit(1)
 PY
+    if [ "$move_rc" -ne 0 ]; then
+      abort_unverified_move
+    fi
+  fi
 else
   echo "⚠ hyprctl/python3 unavailable; leaving the e2e window where it opened" >&2
 fi

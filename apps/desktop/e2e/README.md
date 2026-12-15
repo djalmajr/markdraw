@@ -24,17 +24,33 @@ Always run the suite through the orchestrator, which spawns its own
 bash scripts/run-e2e.sh
 ```
 
-The isolated instance differs from `bun run dev:app` in every shared
-resource: bridge port `9323` (`TAURI_MCP_BRIDGE_PORT`), Vite port `2446`
-(`MARKDRAW_VITE_PORT`), and Tauri identifier `app.markdraw-e2e`
-(`src-tauri/tauri.e2e.conf.json`) — its own app-data dir, localStorage and
-(empty) AI config, so DEV falls back to the mock provider. The script
-refuses to run if either port is already bound (it never reuses a bridge
-it did not spawn), moves only its own window (by descendant PID) to eDP-2
-workspace 2 on Hyprland, runs all specs, and tears down only its own
-process tree. Each spec clears web storage in `beforeAll`
-(`clearWebviewStorage` in `bridge.ts`) so localStorage cannot leak
-between specs.
+The isolated instance differs from `bun run dev:app` in these shared
+resources:
+
+- bridge port `9323` (`TAURI_MCP_BRIDGE_PORT`) and Vite port `2446`
+  (`MARKDRAW_VITE_PORT`),
+- Tauri identifier `app.markdraw-e2e` (`src-tauri/tauri.e2e.conf.json`) —
+  its own app-data/config dirs, localStorage and (empty) AI config, so DEV
+  falls back to the mock provider,
+- OS-keychain services: in debug builds the script exports
+  `MARKDRAW_KEYRING_SERVICE=app.markdraw-e2e`, so this instance's API keys
+  live under `app.markdraw-e2e` and its MCP OAuth tokens under
+  `app.markdraw-e2e.mcp-oauth`, never under the hand-run dev app's
+  `app.markdraw-dev[.mcp-oauth]` items.
+
+The script refuses to run if either port is already bound (it never
+reuses a bridge it did not spawn), moves only its own window (by
+descendant PID) to eDP-2 workspace 2 on Hyprland — aborting if that move
+cannot be verified while an eDP-2 monitor is present — runs all specs,
+and tears down only its own process tree. Each spec clears web storage
+in `beforeAll` (`clearWebviewStorage` in `bridge.ts`) so localStorage
+cannot leak between specs.
+
+Known limit, not isolated: the runtime MCP endpoint directory
+(`$XDG_RUNTIME_DIR/markdraw/<build identity>`, `app.markdraw-dev` in
+debug) is keyed by build, not by Tauri identifier, so the e2e instance
+and a hand-run dev app contend for it; the loser logs `AddrInUse` and
+continues without an endpoint (the specs do not depend on it).
 
 A bare `bun test e2e/specs` (no orchestration) defaults the bridge client
 to the unbound port 9233, so every spec skips itself instead of driving
