@@ -80,6 +80,28 @@ describe("Sources", () => {
     expect(container.querySelectorAll("a")).toHaveLength(0);
   });
 
+  it("renders a leading globe icon before each source title", () => {
+    const { container } = render(
+      wrap(() => (
+        <Sources
+          sources={[
+            { url: "https://example.com/docs", title: "Docs" },
+            { url: "javascript:alert(1)", title: "Evil" },
+          ]}
+        />
+      )),
+    );
+    const rows = Array.from(
+      container.querySelectorAll('[data-slot="trace-line"]'),
+    ).slice(1);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.children[0]!.getAttribute("data-slot")).toBe("trace-icon");
+      expect(row.children[0]!.querySelector("svg")).toBeTruthy();
+      expect(row.children[1]!.getAttribute("data-slot")).toBe("trace-title");
+    }
+  });
+
   it("renders nothing for an empty list", () => {
     const { container } = render(wrap(() => <Sources sources={[]} />));
     expect(container.textContent).toBe("");

@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import type { Component } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
@@ -89,92 +89,107 @@ function hostnameOf(url: string): string {
 }
 
 function StepIcon(props: { status?: ChainOfThoughtStepStatus }) {
-  switch (props.status) {
-    case "running":
-      return <IconLoaderCircle class="size-4 animate-spin" />;
-    case "error":
-      return <IconCircleAlert class="size-4" />;
-    case "pending":
-      return <IconClock class="size-4" />;
-    default:
-      return <IconCircleCheck class="size-4" />;
-  }
+  return (
+    <Switch fallback={<IconCircleCheck class="size-4" />}>
+      <Match when={props.status === "running"}>
+        <IconLoaderCircle class="size-4 animate-spin" />
+      </Match>
+      <Match when={props.status === "error"}>
+        <IconCircleAlert class="size-4" />
+      </Match>
+      <Match when={props.status === "pending"}>
+        <IconClock class="size-4" />
+      </Match>
+    </Switch>
+  );
 }
 
 function StepOutput(props: {
   step: ChainOfThoughtStep;
   labels?: Partial<ChainOfThoughtLabels>;
 }): JSX.Element {
-  const output = props.step.output;
-  if (!output) return <></>;
-  switch (output.kind) {
-    case "text":
-      return <p>{output.text}</p>;
-    case "code":
-      return (
-        <CodeBlock size="sm">
-          <CodeBlockContent wrap class="max-h-64">
-            {output.text}
-          </CodeBlockContent>
-        </CodeBlock>
-      );
-    case "files":
-      return (
-        <div class="flex flex-wrap gap-1.5">
-          <For each={output.items}>
-            {(file) => (
-              <Badge variant="secondary" class="font-mono">
-                {file}
-              </Badge>
-            )}
-          </For>
-        </div>
-      );
-    case "links":
-      return (
-        <Trace>
-          <For each={output.items}>
-            {(item) => {
-              const href = safeHttpUrl(item.url);
-              const row = (
-                <TraceLine>
-                  <TraceIcon>
-                    <IconGlobe class="size-4" />
-                  </TraceIcon>
-                  <TraceTitle>
-                    {item.title ?? hostnameOf(item.url)}
-                    <Show when={href}>
-                      <span class="sr-only">
-                        {" "}
-                        {props.labels?.opensInNewTab ?? "(opens in a new tab)"}
-                      </span>
+  return (
+    <Show when={props.step.output}>
+      {(output) => (
+        <Switch>
+          <Match when={output().kind === "text"}>
+            <p>
+              {(output() as Extract<ChainOfThoughtStepOutput, { kind: "text" }>).text}
+            </p>
+          </Match>
+          <Match when={output().kind === "code"}>
+            <CodeBlock size="sm">
+              <CodeBlockContent wrap class="max-h-64">
+                {(output() as Extract<ChainOfThoughtStepOutput, { kind: "code" }>).text}
+              </CodeBlockContent>
+            </CodeBlock>
+          </Match>
+          <Match when={output().kind === "files"}>
+            <div class="flex flex-wrap gap-1.5">
+              <For
+                each={
+                  (output() as Extract<ChainOfThoughtStepOutput, { kind: "files" }>).items
+                }
+              >
+                {(file) => (
+                  <Badge variant="secondary" class="font-mono">
+                    {file}
+                  </Badge>
+                )}
+              </For>
+            </div>
+          </Match>
+          <Match when={output().kind === "links"}>
+            <Trace>
+              <For
+                each={
+                  (output() as Extract<ChainOfThoughtStepOutput, { kind: "links" }>).items
+                }
+              >
+                {(item) => {
+                  const href = () => safeHttpUrl(item.url);
+                  const row = (
+                    <TraceLine>
+                      <TraceIcon>
+                        <IconGlobe class="size-4" />
+                      </TraceIcon>
+                      <TraceTitle>
+                        {item.title ?? hostnameOf(item.url)}
+                        <Show when={href()}>
+                          <span class="sr-only">
+                            {" "}
+                            {props.labels?.opensInNewTab ?? "(opens in a new tab)"}
+                          </span>
+                        </Show>
+                      </TraceTitle>
+                      <Show when={href()}>
+                        <TraceIcon>
+                          <IconArrowUpRight class="size-4" />
+                        </TraceIcon>
+                      </Show>
+                    </TraceLine>
+                  );
+                  return (
+                    <Show when={href()} fallback={row}>
+                      {(url) => (
+                        <a
+                          href={url()}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          {row}
+                        </a>
+                      )}
                     </Show>
-                  </TraceTitle>
-                  <Show when={href}>
-                    <TraceIcon>
-                      <IconArrowUpRight class="size-4" />
-                    </TraceIcon>
-                  </Show>
-                </TraceLine>
-              );
-              return (
-                <Show when={href} fallback={row}>
-                  {(url) => (
-                    <a
-                      href={url()}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                    >
-                      {row}
-                    </a>
-                  )}
-                </Show>
-              );
-            }}
-          </For>
-        </Trace>
-      );
-  }
+                  );
+                }}
+              </For>
+            </Trace>
+          </Match>
+        </Switch>
+      )}
+    </Show>
+  );
 }
 
 function StepRow(props: {

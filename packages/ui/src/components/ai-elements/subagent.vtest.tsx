@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { Subagent } from "./subagent.tsx";
+import type { SubagentStatus } from "./subagent.tsx";
 
 afterEach(cleanup);
 
@@ -121,5 +122,62 @@ describe("Subagent", () => {
     flush();
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(queryByText("The cache is keyed on the commit SHA.")).toBeFalsy();
+  });
+
+  it("updates the header and step icons when the status changes after render", () => {
+    const [status, setStatus] = createSignal<SubagentStatus>("running");
+    const { container, getByText } = render(
+      wrap(() => (
+        <Subagent
+          name="the research agent"
+          status={status()}
+          steps={[{ label: "Searching the web", status: status() }]}
+        />
+      )),
+    );
+    const lines = () =>
+      Array.from(container.querySelectorAll('[data-slot="trace-line"]'));
+    expect(getByText("Running the research agent")).toBeTruthy();
+    expect(lines()[0]!.querySelector(".animate-spin")).toBeTruthy();
+    expect(lines()[1]!.querySelector(".animate-spin")).toBeTruthy();
+
+    setStatus("done");
+    flush();
+    expect(getByText("Ran the research agent")).toBeTruthy();
+    expect(lines()[0]!.querySelector(".animate-spin")).toBeFalsy();
+    expect(lines()[1]!.querySelector(".animate-spin")).toBeFalsy();
+    expect(lines()[0]!.querySelector("svg")).toBeTruthy();
+    expect(lines()[1]!.querySelector("svg")).toBeTruthy();
+  });
+
+  it("labels the pending state as waiting and honors a custom pending label", () => {
+    const pending = render(
+      wrap(() => (
+        <Subagent name="the research agent" status="pending" />
+      )),
+    );
+    expect(
+      pending.getByText("Waiting to run the research agent"),
+    ).toBeTruthy();
+    expect(
+      pending.container.querySelector(".animate-spin"),
+    ).toBeFalsy();
+    expect(
+      pending.container
+        .querySelector('[data-slot="trace-line"]')!
+        .getAttribute("data-status"),
+    ).toBe("pending");
+    cleanup();
+
+    const custom = render(
+      wrap(() => (
+        <Subagent
+          name="the research agent"
+          status="pending"
+          labels={{ pending: (name) => `Queued ${name}` }}
+        />
+      )),
+    );
+    expect(custom.getByText("Queued the research agent")).toBeTruthy();
   });
 });

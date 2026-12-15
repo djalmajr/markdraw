@@ -107,6 +107,9 @@ export function Sources(props: SourcesProps) {
                   const href = () => safeHttpUrl(source.url);
                   const row = (
                     <TraceLine>
+                      <TraceIcon>
+                        <IconGlobe class="size-4" />
+                      </TraceIcon>
                       <TraceTitle>
                         {source.title ?? hostnameOf(source.url)}
                         <Show when={href()}>

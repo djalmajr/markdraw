@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, createStore, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { ChainOfThought } from "./chain-of-thought.tsx";
-import type { ChainOfThoughtStep } from "./chain-of-thought.tsx";
+import type {
+  ChainOfThoughtStep,
+  ChainOfThoughtStepStatus,
+} from "./chain-of-thought.tsx";
 
 afterEach(cleanup);
 
@@ -124,5 +127,54 @@ describe("ChainOfThought", () => {
     expect(links[0]!.getAttribute("rel")).toContain("noreferrer");
     expect(links[0]!.getAttribute("rel")).toContain("noopener");
     expect(getByText(/Evil/)).toBeTruthy();
+  });
+
+  it("updates the header and step icons when the status changes after render", () => {
+    const [streaming, setStreaming] = createSignal(true);
+    const [stepStatus, setStepStatus] =
+      createSignal<ChainOfThoughtStepStatus | undefined>("running");
+    const { container, getByText } = render(
+      wrap(() => (
+        <ChainOfThought
+          steps={[{ title: "Searching the web", status: stepStatus() }]}
+          streaming={streaming()}
+        />
+      )),
+    );
+    const lines = () =>
+      Array.from(container.querySelectorAll('[data-slot="trace-line"]'));
+    expect(getByText("Researching")).toBeTruthy();
+    expect(lines()[0]!.querySelector(".animate-spin")).toBeTruthy();
+    expect(lines()[1]!.querySelector(".animate-spin")).toBeTruthy();
+
+    setStepStatus(undefined);
+    flush();
+    expect(lines()[1]!.querySelector(".animate-spin")).toBeFalsy();
+    expect(lines()[1]!.querySelector("svg")).toBeTruthy();
+
+    setStreaming(false);
+    flush();
+    expect(getByText("Researched in 1 steps")).toBeTruthy();
+    expect(lines()[0]!.querySelector(".animate-spin")).toBeFalsy();
+    expect(lines()[0]!.querySelector("svg")).toBeTruthy();
+  });
+
+  it("re-renders the output when the same store step changes kind", () => {
+    const [step, setStep] = createStore<ChainOfThoughtStep>({
+      title: "Searched the code",
+      defaultOpen: true,
+      output: { kind: "text", text: "v1-text" },
+    });
+    const { getByText, queryByText } = render(
+      wrap(() => <ChainOfThought steps={[step]} defaultOpen />),
+    );
+    expect(getByText("v1-text")).toBeTruthy();
+
+    setStep((draft) => {
+      draft.output = { kind: "files", items: ["second.txt"] };
+    });
+    flush();
+    expect(queryByText("v1-text")).toBeFalsy();
+    expect(getByText("second.txt")).toBeTruthy();
   });
 });

@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import type { Component } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
@@ -42,13 +42,14 @@ export interface SubagentLabels {
   ran: (name: string) => string;
   running: (name: string) => string;
   failed: (name: string) => string;
+  pending: (name: string) => string;
   duration: (seconds: number) => string;
 }
 
 export interface SubagentProps {
   /**
    * Who ran, as the demos phrase it ("the research agent"). Used by the
-   * default `ran`/`running`/`failed` labels. Defaults to "the subagent".
+   * default `ran`/`running`/`failed`/`pending` labels. Defaults to "the subagent".
    */
   name?: string;
   /** Full header title; overrides the label computed from `name`/`status`. */
@@ -77,16 +78,19 @@ export interface SubagentProps {
 }
 
 function StatusIcon(props: { status: SubagentStatus }) {
-  switch (props.status) {
-    case "running":
-      return <IconLoaderCircle class="size-4 animate-spin" />;
-    case "error":
-      return <IconCircleAlert class="size-4" />;
-    case "pending":
-      return <IconClock class="size-4" />;
-    default:
-      return <IconCircleCheck class="size-4" />;
-  }
+  return (
+    <Switch fallback={<IconCircleCheck class="size-4" />}>
+      <Match when={props.status === "running"}>
+        <IconLoaderCircle class="size-4 animate-spin" />
+      </Match>
+      <Match when={props.status === "error"}>
+        <IconCircleAlert class="size-4" />
+      </Match>
+      <Match when={props.status === "pending"}>
+        <IconClock class="size-4" />
+      </Match>
+    </Switch>
+  );
 }
 
 function lineStatus(status: SubagentStatus) {
@@ -161,9 +165,9 @@ export function Subagent(props: SubagentProps) {
           props.labels?.failed ?? ((n: string) => `Failed to run ${n}`)
         )(name);
       case "pending":
-        return (props.labels?.running ?? ((n: string) => `Running ${n}`))(
-          name,
-        );
+        return (
+          props.labels?.pending ?? ((n: string) => `Waiting to run ${n}`)
+        )(name);
       default:
         return (props.labels?.ran ?? ((n: string) => `Ran ${n}`))(name);
     }
