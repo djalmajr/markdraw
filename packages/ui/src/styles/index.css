@@ -17,6 +17,7 @@
    the @tailwindcss/vite plugin, but the shared components are outside the
    app roots, so scan them explicitly. */
 @source "../components";
+@import "./ai-elements.css" layer(components);
 @import "./ai-elements-forms.css" layer(components);
 
 /* Design tokens — migrated from the old per-app tailwind.config.js. Colours
