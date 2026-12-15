@@ -149,6 +149,10 @@ export interface AiPanelProps {
   planItems?: AiPlanItemModel[];
   /** Dismiss the plan card entirely. */
   onClearPlan?: () => void;
+  /** Inline tool-approval prompt (the host's MCP approval queue head),
+   *  rendered at the end of the thread so the user answers it in the
+   *  conversation. Undefined when nothing is waiting. */
+  approval?: JSX.Element;
   /** Persist a mode change. */
   onModeChange?: (mode: AIChatMode) => void;
   /** User checked/unchecked a plan item. */
@@ -1192,6 +1196,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               />
             </Show>
           </Show>
+          <Show when={props.approval}>{(approval) => approval()}</Show>
           <Show when={props.store.error()}>
             {(err) => (
               <div class="ai-error" role="alert">
