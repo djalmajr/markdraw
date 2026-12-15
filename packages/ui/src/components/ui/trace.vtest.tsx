@@ -30,15 +30,15 @@ describe("Trace", () => {
     ));
     const root = container.querySelector('[data-slot="trace"]')!;
     expect(root).toBeTruthy();
-    expect(root.className).toContain("cn-trace");
-    expect(root.className).toContain("custom-trace");
+    expect(root.classList.contains("cn-trace")).toBe(true);
+    expect(root.classList.contains("custom-trace")).toBe(true);
     const line = container.querySelector('[data-slot="trace-line"]')!;
     expect(line.getAttribute("data-status")).toBe("running");
-    expect(line.className).toContain("cn-trace-line");
-    expect(line.className).toContain("custom-line");
+    expect(line.classList.contains("cn-trace-line")).toBe(true);
+    expect(line.classList.contains("custom-line")).toBe(true);
     expect(container.querySelector('[data-slot="trace-icon"]')).toBeTruthy();
-    expect(getByText("Running step").className).toContain("cn-trace-title");
-    expect(getByText("1.2s").className).toContain("cn-trace-description");
+    expect(getByText("Running step").classList.contains("cn-trace-title")).toBe(true);
+    expect(getByText("1.2s").classList.contains("cn-trace-description")).toBe(true);
   });
 
   it("opens and closes the content when the trigger is clicked", () => {
@@ -70,13 +70,13 @@ describe("Trace", () => {
       '[data-slot="trace-collapsible-content"]'
     )!;
     expect(content).toBeTruthy();
-    expect(content.className).toContain("cn-trace-collapsible-content");
+    expect(content.classList.contains("cn-trace-collapsible-content")).toBe(true);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(getByText("Hidden detail")).toBeTruthy();
     const inner = container.querySelector(
       '[data-slot="trace-collapsible-content-inner"]'
     )!;
-    expect(inner.className).toContain("custom-content");
+    expect(inner.classList.contains("custom-content")).toBe(true);
 
     fireEvent.click(trigger);
     flush();

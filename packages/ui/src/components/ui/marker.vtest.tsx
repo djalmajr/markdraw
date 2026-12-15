@@ -8,8 +8,8 @@ describe("Marker", () => {
     const node = container.querySelector('[data-slot="marker"]');
     expect(node).not.toBeNull();
     expect(node!.getAttribute("data-variant")).toBe("default");
-    expect(node!.className).toContain("cn-marker");
-    expect(node!.className).toContain("cn-marker-variant-default");
+    expect(node!.classList.contains("cn-marker")).toBe(true);
+    expect(node!.classList.contains("cn-marker-variant-default")).toBe(true);
     expect(node!.textContent).toBe("Today");
   });
 
@@ -17,7 +17,7 @@ describe("Marker", () => {
     const { container } = render(() => <Marker variant="separator">Today</Marker>);
     const node = container.querySelector('[data-slot="marker"]')!;
     expect(node.getAttribute("data-variant")).toBe("separator");
-    expect(node.className).toContain("cn-marker-variant-separator");
+    expect(node.classList.contains("cn-marker-variant-separator")).toBe(true);
   });
 
   it("merges a user class via cn() without dropping the variant class", () => {
@@ -27,8 +27,8 @@ describe("Marker", () => {
       </Marker>
     ));
     const node = container.querySelector('[data-slot="marker"]')!;
-    expect(node.className).toContain("custom-test-class");
-    expect(node.className).toContain("cn-marker-variant-border");
+    expect(node.classList.contains("custom-test-class")).toBe(true);
+    expect(node.classList.contains("cn-marker-variant-border")).toBe(true);
   });
 
   it("renders icon and content parts with their data-slots", () => {
@@ -41,9 +41,9 @@ describe("Marker", () => {
     const icon = container.querySelector('[data-slot="marker-icon"]')!;
     expect(icon.tagName.toLowerCase()).toBe("span");
     expect(icon.getAttribute("aria-hidden")).toBe("true");
-    expect(icon.className).toContain("cn-marker-icon");
+    expect(icon.classList.contains("cn-marker-icon")).toBe(true);
     const content = container.querySelector('[data-slot="marker-content"]')!;
     expect(content.textContent).toBe("Label");
-    expect(content.className).toContain("cn-marker-content");
+    expect(content.classList.contains("cn-marker-content")).toBe(true);
   });
 });

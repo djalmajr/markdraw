@@ -20,9 +20,9 @@ describe("Item", () => {
     expect(node).not.toBeNull();
     expect(node!.getAttribute("data-variant")).toBe("default");
     expect(node!.getAttribute("data-size")).toBe("default");
-    expect(node!.className).toContain("cn-item");
-    expect(node!.className).toContain("cn-item-variant-default");
-    expect(node!.className).toContain("cn-item-size-default");
+    expect(node!.classList.contains("cn-item")).toBe(true);
+    expect(node!.classList.contains("cn-item-variant-default")).toBe(true);
+    expect(node!.classList.contains("cn-item-size-default")).toBe(true);
   });
 
   it("applies variant and size classes per props", () => {
@@ -34,8 +34,8 @@ describe("Item", () => {
     const node = container.querySelector('[data-slot="item"]')!;
     expect(node.getAttribute("data-variant")).toBe("outline");
     expect(node.getAttribute("data-size")).toBe("sm");
-    expect(node.className).toContain("cn-item-variant-outline");
-    expect(node.className).toContain("cn-item-size-sm");
+    expect(node.classList.contains("cn-item-variant-outline")).toBe(true);
+    expect(node.classList.contains("cn-item-size-sm")).toBe(true);
   });
 
   it("merges a user class via cn() without dropping the variant classes", () => {
@@ -43,8 +43,8 @@ describe("Item", () => {
       <Item class="custom-test-class">Row</Item>
     ));
     const node = container.querySelector('[data-slot="item"]')!;
-    expect(node.className).toContain("custom-test-class");
-    expect(node.className).toContain("cn-item-variant-default");
+    expect(node.classList.contains("custom-test-class")).toBe(true);
+    expect(node.classList.contains("cn-item-variant-default")).toBe(true);
   });
 
   it("renders group, media, content parts and separator", () => {
@@ -68,9 +68,9 @@ describe("Item", () => {
     ));
     const group = container.querySelector('[data-slot="item-group"]')!;
     expect(group.getAttribute("role")).toBe("list");
-    expect(group.className).toContain("cn-item-group");
+    expect(group.classList.contains("cn-item-group")).toBe(true);
     const media = container.querySelector('[data-slot="item-media"]')!;
-    expect(media.className).toContain("cn-item-media-variant-icon");
+    expect(media.classList.contains("cn-item-media-variant-icon")).toBe(true);
     expect(container.querySelector('[data-slot="item-content"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="item-title"]')!.textContent).toBe("Title");
     const description = container.querySelector('[data-slot="item-description"]')!;
@@ -78,8 +78,8 @@ describe("Item", () => {
     expect(container.querySelector('[data-slot="item-actions"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="item-header"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="item-footer"]')).not.toBeNull();
-    // The Markdraw Separator forwards `class` but not `data-slot`, so the
-    // separator is found by its cn- class rather than a data-slot.
-    expect(container.querySelector(".cn-item-separator")).not.toBeNull();
+    const separator = container.querySelector('[data-slot="item-separator"]')!;
+    expect(separator).not.toBeNull();
+    expect(separator.classList.contains("cn-item-separator")).toBe(true);
   });
 });

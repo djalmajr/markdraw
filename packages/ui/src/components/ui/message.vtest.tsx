@@ -15,7 +15,7 @@ describe("Message", () => {
     const node = container.querySelector('[data-slot="message"]');
     expect(node).not.toBeNull();
     expect(node!.getAttribute("data-align")).toBe("start");
-    expect(node!.className).toContain("cn-message");
+    expect(node!.classList.contains("cn-message")).toBe(true);
     expect(node!.textContent).toBe("Hello");
   });
 
@@ -23,7 +23,7 @@ describe("Message", () => {
     const { container } = render(() => <Message align="end">Hi</Message>);
     const node = container.querySelector('[data-slot="message"]')!;
     expect(node.getAttribute("data-align")).toBe("end");
-    expect(node.className).toContain("data-[align=end]:flex-row-reverse");
+    expect(node.classList.contains("data-[align=end]:flex-row-reverse")).toBe(true);
   });
 
   it("merges a user class via cn() without dropping the base classes", () => {
@@ -31,8 +31,8 @@ describe("Message", () => {
       <Message class="custom-test-class">Hi</Message>
     ));
     const node = container.querySelector('[data-slot="message"]')!;
-    expect(node.className).toContain("custom-test-class");
-    expect(node.className).toContain("cn-message");
+    expect(node.classList.contains("custom-test-class")).toBe(true);
+    expect(node.classList.contains("cn-message")).toBe(true);
   });
 
   it("renders group, avatar, content, header and footer with their data-slots", () => {
@@ -58,7 +58,9 @@ describe("Message", () => {
       expect(container.querySelector(`[data-slot="${slot}"]`), slot).not.toBeNull();
     }
     expect(
-      container.querySelector('[data-slot="message-group"]')!.className,
-    ).toContain("cn-message-group");
+      container.querySelector('[data-slot="message-group"]')!.classList.contains(
+        "cn-message-group",
+      ),
+    ).toBe(true);
   });
 });

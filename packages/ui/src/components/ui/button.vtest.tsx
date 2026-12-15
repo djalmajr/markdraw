@@ -8,6 +8,36 @@ describe("Button", () => {
     const btn = getByRole("button");
     expect(btn.tagName.toLowerCase()).toBe("button");
     expect(btn.textContent).toBe("Click me");
+    expect(btn.getAttribute("data-slot")).toBe("button");
+  });
+
+  it("an explicit data-slot wins over the primitive slot and stays clickable", () => {
+    let clicks = 0;
+    const { container } = render(() => (
+      <Button data-slot="my-action" onClick={() => (clicks += 1)}>
+        Go
+      </Button>
+    ));
+    const btn = container.querySelector('[data-slot="my-action"]')!;
+    expect(btn).not.toBeNull();
+    expect(btn.tagName.toLowerCase()).toBe("button");
+    expect(btn.textContent).toBe("Go");
+    fireEvent.click(btn);
+    expect(clicks).toBe(1);
+  });
+
+  it("an explicit data-slot keeps a disabled button inert", () => {
+    let clicks = 0;
+    const { container } = render(() => (
+      <Button data-slot="my-action" disabled onClick={() => (clicks += 1)}>
+        Off
+      </Button>
+    ));
+    const btn = container.querySelector('[data-slot="my-action"]')! as HTMLButtonElement;
+    expect(btn).not.toBeNull();
+    expect(btn.disabled).toBe(true);
+    fireEvent.click(btn);
+    expect(clicks).toBe(0);
   });
 
   it("invokes onClick", () => {
@@ -37,7 +67,7 @@ describe("Button", () => {
       </Button>
     ));
     const btn = getByRole("button");
-    expect(btn.className).toContain("bg-destructive");
-    expect(btn.className).toContain("h-7");
+    expect(btn.classList.contains("bg-destructive")).toBe(true);
+    expect(btn.classList.contains("h-7")).toBe(true);
   });
 });

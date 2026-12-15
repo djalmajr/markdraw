@@ -24,11 +24,11 @@ describe("Collapsible", () => {
     expect(root).toBeTruthy();
     const trigger = getByText("Toggle");
     expect(trigger.getAttribute("data-slot")).toBe("collapsible-trigger");
-    expect(trigger.className).toContain("custom-trigger");
+    expect(trigger.classList.contains("custom-trigger")).toBe(true);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const panel = container.querySelector('[data-slot="collapsible-panel"]')!;
     expect(panel).toBeTruthy();
-    expect(panel.className).toContain("custom-panel");
+    expect(panel.classList.contains("custom-panel")).toBe(true);
     expect(getByText("Panel body")).toBeTruthy();
   });
 

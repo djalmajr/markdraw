@@ -26,19 +26,17 @@ describe("InputGroup", () => {
     const group = container.querySelector('[data-slot="input-group"]')!;
     expect(group).toBeTruthy();
     expect(group.getAttribute("role")).toBe("group");
-    expect(group.className).toContain("cn-input-group");
-    expect(group.className).toContain("custom-group");
+    expect(group.classList.contains("cn-input-group")).toBe(true);
+    expect(group.classList.contains("custom-group")).toBe(true);
     const addon = container.querySelector('[data-slot="input-group-addon"]')!;
-    expect(addon.className).toContain("cn-input-group-addon");
-    expect(addon.className).toContain("custom-addon");
+    expect(addon.classList.contains("cn-input-group-addon")).toBe(true);
+    expect(addon.classList.contains("custom-addon")).toBe(true);
     expect(addon.getAttribute("data-align")).toBe("inline-start");
     const input = getByPlaceholderText("handle") as HTMLInputElement;
-    // The SDK Input part stamps data-slot="input" over the wrapper's
-    // data-slot="input-group-control" (same as in the registry); the
-    // cn-input-group-input class is the distinguishing marker here.
-    expect(input.getAttribute("data-slot")).toBe("input");
-    expect(input.className).toContain("cn-input-group-input");
-    expect(input.className).toContain("custom-input");
+    expect(input.getAttribute("data-slot")).toBe("input-group-control");
+    expect(container.querySelector('[data-slot="input-group-control"]')).toBe(input);
+    expect(input.classList.contains("cn-input-group-input")).toBe(true);
+    expect(input.classList.contains("custom-input")).toBe(true);
     expect(container.querySelector(".cn-input-group-text")).toBeTruthy();
   });
 
@@ -67,8 +65,8 @@ describe("InputGroup", () => {
     ));
     const button = getByText("Go") as HTMLButtonElement;
     expect(button.tagName.toLowerCase()).toBe("button");
-    expect(button.className).toContain("cn-input-group-button");
-    expect(button.className).toContain("custom-button");
+    expect(button.classList.contains("cn-input-group-button")).toBe(true);
+    expect(button.classList.contains("custom-button")).toBe(true);
     expect(button.getAttribute("data-size")).toBe("xs");
     const input = getByPlaceholderText("query");
     fireEvent.click(button);
@@ -85,7 +83,7 @@ describe("InputGroup", () => {
     const area = getByPlaceholderText("note") as HTMLTextAreaElement;
     expect(area.tagName.toLowerCase()).toBe("textarea");
     expect(area.getAttribute("data-slot")).toBe("input-group-control");
-    expect(area.className).toContain("cn-input-group-textarea");
-    expect(area.className).toContain("custom-area");
+    expect(area.classList.contains("cn-input-group-textarea")).toBe(true);
+    expect(area.classList.contains("custom-area")).toBe(true);
   });
 });

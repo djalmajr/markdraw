@@ -13,8 +13,29 @@ describe("Input", () => {
     const input = getByPlaceholderText("Search") as HTMLInputElement;
     expect(input.tagName.toLowerCase()).toBe("input");
     expect(input.getAttribute("data-slot")).toBe("input");
-    expect(input.className).toContain("cn-input");
-    expect(input.className).toContain("custom-input");
+    expect(input.classList.contains("cn-input")).toBe(true);
+    expect(input.classList.contains("custom-input")).toBe(true);
+  });
+
+  it("an explicit data-slot wins over the SDK slot and keeps props", () => {
+    const { container } = render(() => (
+      <Input
+        data-slot="input-group-control"
+        type="email"
+        placeholder="mail"
+        disabled
+        value="a@b.c"
+      />
+    ));
+    const input = container.querySelector(
+      '[data-slot="input-group-control"]'
+    )! as HTMLInputElement;
+    expect(input).not.toBeNull();
+    expect(input.tagName.toLowerCase()).toBe("input");
+    expect(input.type).toBe("email");
+    expect(input.disabled).toBe(true);
+    expect(input.value).toBe("a@b.c");
+    expect(input.classList.contains("cn-input")).toBe(true);
   });
 
   it("passes native props through and can be disabled", () => {

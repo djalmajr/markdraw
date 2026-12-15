@@ -88,6 +88,10 @@ export function MessageScrollerButton(
       render={(p) => (
         <Button
           {...p}
+          data-slot={
+            (props["data-slot"] as string | undefined) ??
+            "message-scroller-button"
+          }
           variant="outline"
           size="icon"
           class={cn(p.class as string | undefined, "size-5")}

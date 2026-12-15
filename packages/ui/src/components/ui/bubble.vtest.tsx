@@ -14,8 +14,8 @@ describe("Bubble", () => {
     expect(node).not.toBeNull();
     expect(node!.getAttribute("data-variant")).toBe("default");
     expect(node!.getAttribute("data-align")).toBe("start");
-    expect(node!.className).toContain("cn-bubble");
-    expect(node!.className).toContain("cn-bubble-variant-default");
+    expect(node!.classList.contains("cn-bubble")).toBe(true);
+    expect(node!.classList.contains("cn-bubble-variant-default")).toBe(true);
   });
 
   it("applies the variant class per variant prop", () => {
@@ -27,7 +27,7 @@ describe("Bubble", () => {
     const node = container.querySelector('[data-slot="bubble"]')!;
     expect(node.getAttribute("data-variant")).toBe("tinted");
     expect(node.getAttribute("data-align")).toBe("end");
-    expect(node.className).toContain("cn-bubble-variant-tinted");
+    expect(node.classList.contains("cn-bubble-variant-tinted")).toBe(true);
   });
 
   it("merges a user class via cn() without dropping the variant class", () => {
@@ -37,8 +37,8 @@ describe("Bubble", () => {
       </Bubble>
     ));
     const node = container.querySelector('[data-slot="bubble"]')!;
-    expect(node.className).toContain("custom-test-class");
-    expect(node.className).toContain("cn-bubble-variant-outline");
+    expect(node.classList.contains("custom-test-class")).toBe(true);
+    expect(node.classList.contains("cn-bubble-variant-outline")).toBe(true);
   });
 
   it("renders group, content and reactions with their data-slots", () => {
@@ -52,10 +52,10 @@ describe("Bubble", () => {
     ));
     expect(container.querySelector('[data-slot="bubble-group"]')).not.toBeNull();
     const content = container.querySelector('[data-slot="bubble-content"]')!;
-    expect(content.className).toContain("cn-bubble-content");
+    expect(content.classList.contains("cn-bubble-content")).toBe(true);
     const reactions = container.querySelector('[data-slot="bubble-reactions"]')!;
     expect(reactions.getAttribute("data-side")).toBe("bottom");
     expect(reactions.getAttribute("data-align")).toBe("end");
-    expect(reactions.className).toContain("cn-bubble-reactions-side-bottom");
+    expect(reactions.classList.contains("cn-bubble-reactions-side-bottom")).toBe(true);
   });
 });

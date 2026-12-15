@@ -23,13 +23,13 @@ describe("HoverCard", () => {
     flush();
     const trigger = getByText("Profile");
     expect(trigger.getAttribute("data-slot")).toBe("hover-card-trigger");
-    expect(trigger.className).toContain("custom-trigger");
+    expect(trigger.classList.contains("custom-trigger")).toBe(true);
     const content = baseElement.querySelector<HTMLElement>(
       '[data-slot="hover-card-content"]'
     )!;
     expect(content).toBeTruthy();
-    expect(content.className).toContain("cn-hover-card-content");
-    expect(content.className).toContain("custom-content");
+    expect(content.classList.contains("cn-hover-card-content")).toBe(true);
+    expect(content.classList.contains("custom-content")).toBe(true);
     expect(content.textContent).toContain("Card body");
   });
 

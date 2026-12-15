@@ -26,8 +26,8 @@ const ItemGroup = (props: ItemGroupProps) => (
 
 // The Markdraw `Separator` does not export its props type (the registry
 // `SeparatorProps`); derive them from the component. `data-slot` is kept
-// in the type so callers can pass it as in the registry — the Markdraw
-// `Separator` does not forward it to the DOM (see `separator.tsx`).
+// in the type so callers can pass it as in the registry; the Markdraw
+// `Separator` forwards it to the DOM (see `separator.tsx`).
 type ItemSeparatorProps = ComponentProps<typeof Separator> & {
   "data-slot"?: string
 }

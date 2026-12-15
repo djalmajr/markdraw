@@ -19,8 +19,8 @@ describe("Attachment", () => {
     expect(node!.getAttribute("data-state")).toBe("done");
     expect(node!.getAttribute("data-size")).toBe("default");
     expect(node!.getAttribute("data-orientation")).toBe("horizontal");
-    expect(node!.className).toContain("cn-attachment");
-    expect(node!.className).toContain("cn-attachment-size-default");
+    expect(node!.classList.contains("cn-attachment")).toBe(true);
+    expect(node!.classList.contains("cn-attachment-size-default")).toBe(true);
   });
 
   it("applies size, orientation and state per props", () => {
@@ -33,8 +33,8 @@ describe("Attachment", () => {
     expect(node.getAttribute("data-state")).toBe("uploading");
     expect(node.getAttribute("data-size")).toBe("sm");
     expect(node.getAttribute("data-orientation")).toBe("vertical");
-    expect(node.className).toContain("cn-attachment-size-sm");
-    expect(node.className).toContain("cn-attachment-orientation-vertical");
+    expect(node.classList.contains("cn-attachment-size-sm")).toBe(true);
+    expect(node.classList.contains("cn-attachment-orientation-vertical")).toBe(true);
   });
 
   it("merges a user class via cn() without dropping the base classes", () => {
@@ -42,8 +42,8 @@ describe("Attachment", () => {
       <Attachment class="custom-test-class">file.pdf</Attachment>
     ));
     const node = container.querySelector('[data-slot="attachment"]')!;
-    expect(node.className).toContain("custom-test-class");
-    expect(node.className).toContain("cn-attachment");
+    expect(node.classList.contains("custom-test-class")).toBe(true);
+    expect(node.classList.contains("cn-attachment")).toBe(true);
   });
 
   it("renders media, content parts, trigger and group with their data-slots", () => {
@@ -59,11 +59,13 @@ describe("Attachment", () => {
         </Attachment>
       </AttachmentGroup>
     ));
-    expect(container.querySelector('[data-slot="attachment-group"]')!.className).toContain(
-      "cn-attachment-group",
-    );
+    expect(
+      container.querySelector('[data-slot="attachment-group"]')!.classList.contains(
+        "cn-attachment-group",
+      ),
+    ).toBe(true);
     const media = container.querySelector('[data-slot="attachment-media"]')!;
-    expect(media.className).toContain("cn-attachment-media-variant-image");
+    expect(media.classList.contains("cn-attachment-media-variant-image")).toBe(true);
     expect(container.querySelector('[data-slot="attachment-content"]')).not.toBeNull();
     expect(container.querySelector('[data-slot="attachment-title"]')!.textContent).toBe(
       "report.pdf",
@@ -85,12 +87,11 @@ describe("Attachment", () => {
     ));
     const btn = getByLabelText("Remove report.pdf");
     expect(btn.tagName.toLowerCase()).toBe("button");
-    expect(btn.className).toContain("cn-attachment-action");
-    expect(btn.className).toContain("size-5");
-    // The Markdraw Button forwards data-slot to the ui-sdk part; assert it
-    // when the part keeps it, and the class/label otherwise.
+    expect(btn.classList.contains("cn-attachment-action")).toBe(true);
+    expect(btn.classList.contains("size-5")).toBe(true);
     const slotted = container.querySelector('[data-slot="attachment-action"]');
-    if (slotted) expect(slotted).toBe(btn);
+    expect(slotted).not.toBeNull();
+    expect(slotted).toBe(btn);
     fireEvent.click(btn);
     expect(clicks).toBe(1);
   });

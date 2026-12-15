@@ -27,19 +27,21 @@ describe("MessageScroller", () => {
     flush();
     const root = container.querySelector('[data-slot="scroll-area"]')!;
     expect(root).toBeTruthy();
-    expect(root.className).toContain("cn-message-scroller");
-    expect(root.className).toContain("custom-scroller");
+    expect(root.classList.contains("cn-message-scroller")).toBe(true);
+    expect(root.classList.contains("custom-scroller")).toBe(true);
     const viewport = container.querySelector(
       '[data-slot="scroll-area-viewport"]'
     )!;
-    expect(viewport.className).toContain("cn-message-scroller-viewport");
-    expect(viewport.className).toContain("custom-viewport");
+    expect(viewport.classList.contains("cn-message-scroller-viewport")).toBe(true);
+    expect(viewport.classList.contains("custom-viewport")).toBe(true);
     expect(
-      container.querySelector('[data-slot="scroll-area-content"]')!.className
-    ).toContain("cn-message-scroller-content");
+      container.querySelector('[data-slot="scroll-area-content"]')!.classList.contains(
+        "cn-message-scroller-content"
+      )
+    ).toBe(true);
     const item = container.querySelector('[data-slot="message-scroller-item"]')!;
-    expect(item.className).toContain("cn-message-scroller-item");
-    expect(item.className).toContain("custom-item");
+    expect(item.classList.contains("cn-message-scroller-item")).toBe(true);
+    expect(item.classList.contains("custom-item")).toBe(true);
     expect(getByText("Hello")).toBeTruthy();
   });
 
@@ -59,10 +61,14 @@ describe("MessageScroller", () => {
       '.cn-message-scroller-button'
     ) as HTMLElement;
     expect(button).toBeTruthy();
+    expect(button.getAttribute("data-slot")).toBe("message-scroller-button");
+    expect(
+      first.container.querySelector('[data-slot="message-scroller-button"]')
+    ).toBe(button);
     expect(button.getAttribute("aria-label")).toBe("Scroll to end");
-    expect(button.className).toContain("cn-message-scroller-button");
-    expect(button.className).toContain("custom-button");
-    expect(button.className).toContain("size-5");
+    expect(button.classList.contains("cn-message-scroller-button")).toBe(true);
+    expect(button.classList.contains("custom-button")).toBe(true);
+    expect(button.classList.contains("size-5")).toBe(true);
     first.unmount();
 
     const second = render(() => (

@@ -18,8 +18,8 @@ describe("CodeBlock", () => {
     expect(node).not.toBeNull();
     expect(node!.getAttribute("data-variant")).toBe("default");
     expect(node!.getAttribute("data-size")).toBe("default");
-    expect(node!.className).toContain("cn-code-block");
-    expect(node!.className).toContain("cn-code-block-variant-default");
+    expect(node!.classList.contains("cn-code-block")).toBe(true);
+    expect(node!.classList.contains("cn-code-block-variant-default")).toBe(true);
   });
 
   it("applies the destructive variant class and sm size per props", () => {
@@ -31,7 +31,7 @@ describe("CodeBlock", () => {
     const node = container.querySelector('[data-slot="code-block"]')!;
     expect(node.getAttribute("data-variant")).toBe("destructive");
     expect(node.getAttribute("data-size")).toBe("sm");
-    expect(node.className).toContain("cn-code-block-variant-destructive");
+    expect(node.classList.contains("cn-code-block-variant-destructive")).toBe(true);
   });
 
   it("merges a user class via cn() without dropping the base classes", () => {
@@ -39,8 +39,8 @@ describe("CodeBlock", () => {
       <CodeBlock class="custom-test-class">code</CodeBlock>
     ));
     const node = container.querySelector('[data-slot="code-block"]')!;
-    expect(node.className).toContain("custom-test-class");
-    expect(node.className).toContain("cn-code-block");
+    expect(node.classList.contains("custom-test-class")).toBe(true);
+    expect(node.classList.contains("cn-code-block")).toBe(true);
   });
 
   it("renders header, title, actions, footer and line parts with their data-slots", () => {
@@ -56,9 +56,11 @@ describe("CodeBlock", () => {
         <CodeBlockFooter>foot</CodeBlockFooter>
       </CodeBlock>
     ));
-    expect(container.querySelector('[data-slot="code-block-header"]')!.className).toContain(
-      "cn-code-block-header",
-    );
+    expect(
+      container.querySelector('[data-slot="code-block-header"]')!.classList.contains(
+        "cn-code-block-header",
+      ),
+    ).toBe(true);
     expect(container.querySelector('[data-slot="code-block-title"]')!.textContent).toBe(
       "main.ts",
     );
@@ -67,7 +69,7 @@ describe("CodeBlock", () => {
     const content = container.querySelector('[data-slot="code-block-content"]')!;
     expect(content.tagName.toLowerCase()).toBe("pre");
     const line = container.querySelector('[data-slot="code-block-line"]')!;
-    expect(line.className).toContain("cn-code-block-line-variant-default");
+    expect(line.classList.contains("cn-code-block-line-variant-default")).toBe(true);
     expect(line.textContent).toContain("const x = 1");
   });
 
@@ -97,8 +99,9 @@ describe("CodeBlock", () => {
       />
     ));
     const btn = getByLabelText("Copy snippet") as HTMLButtonElement;
-    expect(btn.className).toContain("cn-code-block-copy-button");
-    expect(btn.className).toContain("size-5");
+    expect(container.querySelector('[data-slot="code-block-copy-button"]')).toBe(btn);
+    expect(btn.classList.contains("cn-code-block-copy-button")).toBe(true);
+    expect(btn.classList.contains("size-5")).toBe(true);
     expect(container.querySelector('[aria-live="polite"]')!.textContent).toBe("");
     fireEvent.click(btn);
     expect(writeText).toHaveBeenCalledWith("const x = 1");
