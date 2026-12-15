@@ -150,9 +150,11 @@ describe("desktop frontmatter in a narrow pane", () => {
       expect(v.text.length).toBeGreaterThan(0);
     }
 
-    // Split into two panes, then drag the splitter to the left pane's
-    // minimum ratio (0.1) so the pane holding notes.md is narrow —
-    // the width at which the baseline CSS shrank values to 0px.
+    // Split into two panes, then drag the splitter so the pane holding
+    // notes.md is ~260px wide: the card lands at ~150px, inside the band
+    // where the baseline CSS (140px key + gap + padding, value `1 1 0`)
+    // shrank every value to 0px. Not the splitter's 10% minimum: there the
+    // whole card collapses to a few px and no layout can show a value.
     await pressSplitShortcut(b);
     await expectEventually(async () =>
       ((await b.evalJs(`document.querySelectorAll(".pane-view").length`)) as number) === 2,
@@ -167,22 +169,32 @@ describe("desktop frontmatter in a narrow pane", () => {
           splitter.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
           document.dispatchEvent(new MouseEvent("mousemove", {
             bubbles: true, cancelable: true,
-            clientX: rect.left + rect.width * 0.1,
+            clientX: rect.left + 260,
           }));
           document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
           return true;
         })()`,
       );
 
-      const narrow = await expectEventually(async () => {
-        const m = await measureNarrowestPanel(b);
-        return m !== null;
-      }).then(() => measureNarrowestPanel(b));
+      // Wait for the split layout to settle: the card must be inside the
+      // baseline's zero-width band (precondition), and — the regression —
+      // every value must have real width there.
+      let narrow: { panelWidth: number; values: MeasuredValue[] } | null = null;
+      await expectEventually(async () => {
+        narrow = await measureNarrowestPanel(b);
+        return (
+          narrow !== null &&
+          narrow.panelWidth > 90 &&
+          narrow.panelWidth < 184 &&
+          narrow.values.length >= 2 &&
+          narrow.values.every((v) => v.width > 0)
+        );
+      }).catch(() => {});
       expect(narrow).not.toBeNull();
-      // The regression: keys visible, values present in the DOM but
-      // rendered at zero width. With the wrap fix each value sits on
-      // its own line at (near) full card width.
-      expect(narrow!.panelWidth).toBeGreaterThan(0);
+      // Precondition: the card is narrow enough that the baseline CSS
+      // rendered values at 0px (measured live: 0px at a ~150px card).
+      expect(narrow!.panelWidth).toBeGreaterThan(90);
+      expect(narrow!.panelWidth).toBeLessThan(184);
       expect(narrow!.values.length).toBeGreaterThanOrEqual(2);
       for (const v of narrow!.values) {
         expect(v.width).toBeGreaterThan(0);

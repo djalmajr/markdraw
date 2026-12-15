@@ -226,5 +226,7 @@ describe("AI panel composer", () => {
       )) as string;
       return panelText.includes(text) && panelText.includes("mock AI response");
     }, 10000);
-  });
+    // The eventual window (10s) must fit inside the test timeout: the first
+    // send after a cold start compiles the AI modules on demand.
+  }, 15000);
 });
