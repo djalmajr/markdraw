@@ -1,0 +1,27 @@
+---
+id: ai-plan-mode
+name: Produzir um arquivo de plano
+persona: skeptical
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
+  - Instância e2e com configuração de IA vazia (mock de DEV)
+  - scripted mock markers (see apps/desktop/e2e/README.md)
+  - Workspace gravável em `.markdraw/plans`
+walkable: yes
+coverage:
+  - `packages/ui/src/components/ai-plan.vtest.tsx`
+  - `apps/desktop/src/lib/ai-artifacts.test.ts`
+---
+
+## Objetivo do usuário
+Obter um plano escrito sem nenhuma edição no documento.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. No seletor de modo, **escolher "Plan"** ("Plan: no tools — writes a plan to .markdraw/plans") → o modo sem ferramentas é ativado.
+2. **Enviar uma tarefa** → a resposta chega como texto de plano (objetivo, passos, arquivos, riscos). O cartão de progresso "{done} of {total} done" não aparece neste modo: ele só é preenchido pela ferramenta `app__update_plan`, que o modo Plan não oferece.
+3. **Aguardar a conclusão** → o plano é persistido em `.markdraw/plans` e aparece na árvore do workspace.
+4. Variação: voltar para "Ask" no meio do plano interrompe o modo sem apagar o que já foi escrito.
+
+## Resultado esperado
+O artefato do plano aparece no workspace, sem nenhuma edição nos documentos.

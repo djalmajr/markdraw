@@ -1,0 +1,73 @@
+# Fluxos de UX do Markdraw (desktop)
+
+Catálogo de jornadas de uso do aplicativo desktop, no formato da skill `ux-flows`.
+Cada jornada é um arquivo em `docs/ux/flows/<feature>/<id>.md`, com metadados no frontmatter (`id`, `name`, `persona`, `entry`, `preconditions`, `walkable`, `coverage`) e os passos em português (pt-BR) com os rótulos da interface citados em inglês, exatamente como estão em `packages/i18n/messages/en.json` (o idioma da instância e2e).
+
+## Índice por feature
+
+| Feature | Jornadas |
+|---|---|
+| workspace | `open-folder-first-run` (partial)<br>`reopen-recent-folder` (yes) |
+| files-and-tabs | `open-file-from-tree` (yes)<br>`create-rename-delete-in-tree` (yes)<br>`close-and-reopen-tab` (yes) |
+| editing-and-preview | `edit-save-document` (yes)<br>`preview-modes-and-find` (yes)<br>`open-media-and-diagram-files` (yes) |
+| navigation | `quick-open-file` (yes)<br>`command-palette-run` (yes)<br>`go-to-symbol-and-workspace-symbol` (yes)<br>`find-in-files` (yes)<br>`outline-and-references-panel` (yes)<br>`split-panes` (yes) |
+| settings-and-help | `open-settings-and-switch-theme` (yes)<br>`settings-sections-tour` (yes) |
+| ai-panel | `ai-send-and-reply` (yes)<br>`ai-stop-stream` (yes)<br>`ai-edit-resend-and-regenerate` (yes)<br>`ai-error-and-retry` (yes)<br>`ai-tool-activity-and-approval` (yes)<br>`ai-attachments-and-context` (partial)<br>`ai-inline-selection-actions` (partial)<br>`ai-model-and-mode-selection` (partial)<br>`ai-history-threads` (partial)<br>`ai-empty-states` (partial)<br>`ai-plan-mode` (yes) |
+| mcp-and-settings-ai | `mcp-add-stdio-server` (yes)<br>`mcp-external-client-approval` (partial)<br>`settings-connect-provider` (no) |
+| app-menu-and-window | `toolbar-menu-and-native-menu` (partial)<br>`export-pdf` (partial)<br>`about-and-updates` (no) |
+
+`walkable`: `yes` = concluível na instância e2e isolada só com ações visíveis da interface; `partial` = concluível em parte (diálogo nativo, mock roteirizado ou superfície do sistema limitam um trecho); `no` = não caminhável no ambiente isolado (exige chaves, rede ou updater desligado).
+
+## Como caminhar um fluxo
+
+A instância e2e isolada (`app.markdraw-e2e`, dados vazios) é a superfície de caminhada: a configuração de IA vazia cai no mock de DEV, e a fixture `apps/desktop/e2e/fixtures/sample-workspace` é o workspace de partida da maioria das jornadas.
+
+```bash
+E2E_HOLD=1 bash scripts/run-e2e.sh
+```
+
+Com `E2E_HOLD=1`, o script sobe a instância (e a ponte e o frontend) e fica parado em vez de rodar as specs e sair; `Ctrl+C` derruba só a árvore daquele processo. Caminhe a jornada como a `persona` declarada no frontmatter, usando apenas ações visíveis, e registre o último passo concluído e qualquer atrito.
+
+## Mapa de cobertura
+
+Cobertura existente por jornada, conforme o relatório de descoberta aprovado. `—` = nenhum arquivo:linha mapeado na descoberta.
+
+| Jornada | Caminhável | Cobertura existente |
+|---|---|---|
+| `open-folder-first-run` | partial | `packages/ui/src/components/empty-state.vtest.tsx:8`, `packages/ui/src/components/empty-state.vtest.tsx:20`, `apps/desktop/e2e/specs/golden-path.webview.test.ts:54`, `apps/desktop/e2e/specs/golden-path.webview.test.ts:89` |
+| `reopen-recent-folder` | yes | `packages/ui/src/components/empty-state.vtest.tsx:41`, `packages/ui/src/components/empty-state.vtest.tsx:62`, `packages/ui/src/components/empty-state.vtest.tsx:94`, `packages/ui/src/components/empty-state.vtest.tsx:122`, `packages/ui/src/components/empty-state.vtest.tsx:145`, `packages/ui/src/components/empty-state.vtest.tsx:164` |
+| `open-file-from-tree` | yes | `packages/ui/src/components/file-tree.vtest.tsx:87`, `packages/ui/src/components/file-tree.vtest.tsx:102`, `packages/ui/src/components/file-tree.vtest.tsx:122`, `packages/ui/src/components/file-tree.vtest.tsx:182` |
+| `create-rename-delete-in-tree` | yes | `packages/ui/src/components/file-tree.vtest.tsx:230`, `packages/ui/src/components/file-tree.vtest.tsx:258`, `apps/desktop/e2e/specs/golden-path.webview.test.ts:71` |
+| `close-and-reopen-tab` | yes | `packages/ui/src/components/tab-bar.vtest.tsx:33`, `packages/ui/src/components/tab-bar.vtest.tsx:128`, `packages/ui/src/components/tab-bar.vtest.tsx:244`, `packages/core/src/tabs.test.ts` |
+| `edit-save-document` | yes | `packages/ui/src/components/editor.vtest.tsx:59`, `packages/ui/src/components/editor.vtest.tsx:66`, `packages/ui/src/components/editor.vtest.tsx:101` |
+| `preview-modes-and-find` | yes | `packages/ui/src/components/editor.vtest.tsx:90`, `packages/ui/src/components/editor.vtest.tsx:128`, `packages/ui/src/components/editor.vtest.tsx:299`, `packages/ui/src/components/preview.vtest.tsx:142`, `packages/ui/src/components/preview.vtest.tsx:154` |
+| `open-media-and-diagram-files` | yes | `packages/ui/src/components/preview.vtest.tsx:142`, `apps/desktop/src/lib/media-asset.test.ts` |
+| `quick-open-file` | yes | `packages/ui/src/components/quick-open.vtest.tsx:31`, `packages/ui/src/components/quick-open.vtest.tsx:106`, `packages/ui/src/components/quick-open.vtest.tsx:148`, `packages/ui/src/components/quick-open.vtest.tsx:155`, `packages/ui/src/components/quick-open.vtest.tsx:165`, `packages/ui/src/components/quick-open.vtest.tsx:191`, `apps/desktop/e2e/specs/palettes.webview.test.ts:141`, `apps/desktop/e2e/specs/palettes.webview.test.ts:265` |
+| `command-palette-run` | yes | `packages/ui/src/components/command-palette.vtest.tsx:21`, `packages/ui/src/components/command-palette.vtest.tsx:63`, `packages/ui/src/components/command-palette.vtest.tsx:129`, `apps/desktop/e2e/specs/palettes.webview.test.ts:160`, `apps/desktop/e2e/specs/palettes.webview.test.ts:181` |
+| `go-to-symbol-and-workspace-symbol` | yes | `apps/desktop/e2e/specs/palettes.webview.test.ts:237`, `packages/ui/src/components/symbol-palette.vtest.tsx` |
+| `find-in-files` | yes | `apps/desktop/e2e/specs/palettes.webview.test.ts:325`, `apps/desktop/e2e/specs/palettes.webview.test.ts:621`, `apps/desktop/e2e/specs/palettes.webview.test.ts:649`, `packages/ui/src/components/find-in-files.vtest.tsx` |
+| `outline-and-references-panel` | yes | `packages/ui/src/components/toc-panel.vtest.tsx`, `packages/ui/src/components/backlinks-list.vtest.tsx`, `packages/ui/src/components/preview.vtest.tsx:281` |
+| `split-panes` | yes | `apps/desktop/e2e/specs/palettes.webview.test.ts:371`, `apps/desktop/e2e/specs/palettes.webview.test.ts:418`, `apps/desktop/e2e/specs/palettes.webview.test.ts:463`, `apps/desktop/e2e/specs/palettes.webview.test.ts:509`, `apps/desktop/e2e/specs/palettes.webview.test.ts:570`, `packages/ui/src/components/pane-view.vtest.tsx`, `packages/ui/src/components/pane-splitter.vtest.tsx` |
+| `open-settings-and-switch-theme` | yes | `apps/desktop/e2e/specs/palettes.webview.test.ts:181`, `packages/ui/src/components/settings-dialog.vtest.tsx:41`, `packages/ui/src/components/settings-dialog.vtest.tsx:54` |
+| `settings-sections-tour` | yes | `packages/ui/src/components/settings-dialog.vtest.tsx:41-203`, `packages/ui/src/components/shortcuts-help.vtest.tsx:10-77` |
+| `ai-send-and-reply` | yes | `apps/desktop/e2e/specs/ai-panel.webview.test.ts:199`, `packages/ui-races/tests/ai-panel-scroll.tear.tsx` |
+| `ai-stop-stream` | yes | `packages/ui/src/components/ai-panel.vtest.tsx`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:205` |
+| `ai-edit-resend-and-regenerate` | yes | `packages/ui/src/components/ai-panel.vtest.tsx:186`, `packages/ui/src/components/ai-panel.vtest.tsx:2250`, `packages/ui/src/components/ai-message.vtest.tsx:40-124` |
+| `ai-error-and-retry` | yes | `packages/ui/src/components/ai-panel.vtest.tsx`, `packages/ui/src/components/ai-message.vtest.tsx:202` |
+| `ai-tool-activity-and-approval` | yes | `packages/ui/src/components/ai-tool-approval.vtest.tsx:24`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:42`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:53`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:70`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:79` |
+| `ai-attachments-and-context` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:398`, `packages/ui/src/components/ai-panel.vtest.tsx:422`, `packages/ui/src/components/ai-panel.vtest.tsx:1304-2291` |
+| `ai-inline-selection-actions` | partial | `apps/desktop/src/lib/selection-shortcut.test.ts`, `packages/ui/src/composables/create-ai-inline-store.vtest.ts` |
+| `ai-model-and-mode-selection` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:349`, `packages/ui/src/components/ai-panel.vtest.tsx:365`, `packages/ui/src/components/ai-elements/model-selector.vtest.tsx` |
+| `ai-history-threads` | partial | `packages/ui/src/components/chat-history-menu.vtest.tsx:51-119`, `packages/core/src/ai-chat-sessions.test.ts` |
+| `ai-empty-states` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:148` |
+| `ai-plan-mode` | yes | `packages/ui/src/components/ai-plan.vtest.tsx`, `apps/desktop/src/lib/ai-artifacts.test.ts` |
+| `mcp-add-stdio-server` | yes | `apps/desktop/e2e/specs/mcp.webview.test.ts:62-132`, `packages/ui/src/components/settings-dialog.vtest.tsx`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47` |
+| `mcp-external-client-approval` | partial | `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:24`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:42` |
+| `settings-connect-provider` | no | `packages/ui/src/components/settings-dialog.vtest.tsx:64`, `packages/ui/src/components/settings-dialog.vtest.tsx:95`, `packages/ui/src/components/settings-dialog.vtest.tsx:140` |
+| `toolbar-menu-and-native-menu` | partial | `apps/desktop/src/lib/tray.test.ts` |
+| `export-pdf` | partial | `packages/core/src/command-palette.test.ts:36` |
+| `about-and-updates` | no | `apps/desktop/src/lib/updater-drain.test.ts`, `apps/desktop/src/lib/updater-install.test.ts`, `apps/desktop/src/lib/updater-progress.test.ts`, `apps/desktop/src/lib/updater-window.test.ts` |
+
+## Fora do catálogo
+
+Jornadas de navegador/extensão, provedores reais (chaves, CLIs e rede), atualização (updater desligado na configuração e2e), MCP remoto com OAuth e qualquer superfície que exija uma conta real ficam fora da instância isolada; as rotas documentadas nessas jornadas marcam `walkable: no`.

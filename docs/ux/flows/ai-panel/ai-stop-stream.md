@@ -1,0 +1,25 @@
+---
+id: ai-stop-stream
+name: Parar uma resposta em andamento
+persona: rushed
+entry: "Markdraw (e2e) window, empty app data"
+preconditions:
+  - `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
+  - Instância e2e com configuração de IA vazia (mock de DEV)
+  - Uma resposta em streaming no chat
+walkable: yes
+coverage:
+  - `packages/ui/src/components/ai-panel.vtest.tsx`
+  - `packages/ui/src/components/ai-tool-approval.vtest.tsx:205`
+---
+
+## Objetivo do usuário
+Cortar uma resposta errada ou indesejada.
+
+## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
+1. **Durante o streaming, clicar em "Stop"** (ele substitui o botão de enviar) → a geração é abortada.
+2. **Conferir a resposta parcial** → se cortada no meio do turno, a mensagem pode mostrar "Response stopped before it finished.".
+3. Variação: parar com uma aprovação de ferramenta pendente limpa a trava sem registrar decisão.
+
+## Resultado esperado
+A geração para no ato e o composer volta a ficar utilizável.

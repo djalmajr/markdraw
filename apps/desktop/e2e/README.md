@@ -56,6 +56,45 @@ A bare `bun test e2e/specs` (no orchestration) defaults the bridge client
 to the unbound port 9233, so every spec skips itself instead of driving
 whatever happens to be running.
 
+## Scripted mock markers
+
+The isolated instance has empty AI config, so DEV falls back to the mock
+provider (`packages/ai/src/mock-provider.ts`, wired only in DEV builds when
+no provider is configured). Typing a marker in the **last user message**
+scripts its behaviour; without a marker the reply is the usual canned text.
+Markers count only in the text you type: marker text inside the injected
+context preamble (an attached document's `<context>` block or the
+`[Agent skills]` block) is ignored, so opening a document that merely
+mentions a marker never fires it.
+
+- `#mock-tool <toolName> <json-args>` — issue a real tool call through the
+  same execution and approval path as a real model: the named tool runs
+  from the chat's tool set, and prompt-tier tools ask first. Several
+  markers run in order, followed by a one-line summary naming each tool and
+  whether it succeeded. Invalid JSON or an unknown tool name yields a
+  failed tool result instead of a crash. Example — in **Ask** mode this
+  triggers the inline tool approval card, because `app__create_file` is a
+  prompt-tier tool (`apps/desktop/src/lib/ai-tools.ts:735-737`) and Ask
+  mode prompts for every tool call:
+
+  ```
+  #mock-tool app__create_file {"path": "notes/ideas.md", "content": "# Ideas"}
+  ```
+
+- `#mock-error` — stream the first chunk, then fail the turn with a
+  non-abort error (the error banner with Retry). Retrying re-sends the same
+  message, so it fails again; that is intended. Example:
+
+  ```
+  Summarize this #mock-error
+  ```
+
+- **Plan mode** needs no marker: switch the chat mode to Plan and send any
+  request. The mock streams a structured Markdown plan as the reply text,
+  which the host saves as the plan artifact under `.markdraw/plans/`
+  (`onPlanComplete` → `savePlanArtifact`). Tool markers are ignored in
+  Plan mode (it runs tool-less), and `#mock-error` wins over both.
+
 ## CI
 
 Not wired into CI yet — these specs need a display server and a built
