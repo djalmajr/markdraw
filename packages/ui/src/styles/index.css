@@ -4743,10 +4743,17 @@ kbd.shortcuts-help-key {
 /* === Scrollbar (standard + webkit) === */
 /* Discreet, cross-platform: a thin, light, fully-rounded thumb on a transparent
    track. The 1px transparent border + padding-box clip insets the thumb to ~6px
-   inside the 8px gutter, matching the <ScrollArea> overlay thumb. */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: hsl(var(--muted-foreground) / 0.3) transparent;
+   inside the 8px gutter, matching the <ScrollArea> overlay thumb.
+   The standard properties only apply where `::-webkit-scrollbar` does not
+   exist (Firefox, for the extension): once `scrollbar-width` is set, WebKit
+   (WebKitGTK, WKWebView) and Chromium ignore the `::-webkit-scrollbar` rules
+   below and draw the native scrollbar instead, which on Linux is the GTK
+   overlay bar that grows a bordered track on hover. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.3) transparent;
+  }
 }
 
 ::-webkit-scrollbar {
