@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { renderChatMarkdown } from "./chat-markdown.ts";
+import {
+  renderChatMarkdown,
+  renderStreamingChatMarkdown,
+} from "./chat-markdown.ts";
 
 describe("renderChatMarkdown", () => {
   it("renders basic markdown to HTML", () => {
@@ -55,6 +58,51 @@ describe("renderChatMarkdown", () => {
       'href="apps/site/public/demo-folder/docs/architecture.adoc:18"',
     );
     expect(html).toContain("apps/site/public/demo-folder/docs/architecture.adoc:18");
+  });
+
+  it("renders an open bold marker as bold while streaming", () => {
+    const html = renderStreamingChatMarkdown("Sua semana: **Segunda-feira");
+    expect(html).toContain("<strong>Segunda-feira</strong>");
+    expect(html).not.toContain("**");
+  });
+
+  it("renders an open fenced code block while streaming", () => {
+    const html = renderStreamingChatMarkdown("Exemplo:\n```ts\nconst a = 1");
+    expect(html).toContain("<pre");
+    expect(html).toContain("const a = 1");
+    expect(html).not.toContain("```");
+  });
+
+  it("renders an open tilde fence (~~~) while streaming", () => {
+    const html = renderStreamingChatMarkdown("Exemplo:\n~~~ts\nconst a = 1");
+    expect(html).toContain("<pre");
+    expect(html).toContain("const a = 1");
+    expect(html).not.toContain("~~~");
+  });
+
+  it("links an open inline-code workspace document path while streaming", () => {
+    const html = renderStreamingChatMarkdown(
+      "Open `apps/site/public/demo-folder/docs/architecture.adoc",
+    );
+    expect(html).toContain(
+      '<a href="apps/site/public/demo-folder/docs/architecture.adoc"><code>apps/site/public/demo-folder/docs/architecture.adoc</code></a>',
+    );
+  });
+
+  it("keeps raw HTML escaped after closing partial markup while streaming", () => {
+    const html = renderStreamingChatMarkdown(
+      'Hi **<script>alert(1)</script>',
+    );
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).toContain("<strong>");
+  });
+
+  it("renders balanced text identically to renderChatMarkdown", () => {
+    const source = "Some **bold** and `code`.";
+    expect(renderStreamingChatMarkdown(source)).toBe(
+      renderChatMarkdown(source),
+    );
   });
 
   it("links inline-code workspace document paths", () => {

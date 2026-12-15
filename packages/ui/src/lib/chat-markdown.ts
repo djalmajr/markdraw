@@ -10,6 +10,7 @@
 
 import MarkdownIt from "markdown-it";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
+import { closeStreamingMarkdown } from "./streaming-markdown.ts";
 
 const md = new MarkdownIt({
   html: false, // escape raw HTML — never inject model/tool markup verbatim
@@ -117,4 +118,15 @@ md.renderer.rules.code_inline = (tokens, idx, options, env, self) => {
 /** Render assistant markdown to a safe HTML string. */
 export function renderChatMarkdown(source: string): string {
   return md.render(source ?? "");
+}
+
+/**
+ * Render assistant markdown that is still arriving: closes whatever markup
+ * is open at the end of the partial text first (see
+ * `closeStreamingMarkdown`), then renders exactly like `renderChatMarkdown`
+ * — same escaping of raw HTML and same link rules. The helper only appends
+ * closing markers and never creates HTML.
+ */
+export function renderStreamingChatMarkdown(source: string): string {
+  return renderChatMarkdown(closeStreamingMarkdown(source));
 }
