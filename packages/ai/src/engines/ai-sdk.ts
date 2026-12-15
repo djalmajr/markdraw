@@ -12,6 +12,11 @@
 
 import type { EmbeddingModel, LanguageModel } from "ai";
 import { withApproval } from "../approval-policy.ts";
+import { NUDGE_INSTRUCTION, classifyCompletion } from "../completion.ts";
+import {
+  TOOL_LIMIT_INSTRUCTION,
+  activeToolsAfterLimits,
+} from "../tool-limits.ts";
 import { compactMessages } from "../compaction.ts";
 import type { AIEngine, AIEngineOptions, CredentialResolver } from "../engine.ts";
 import type { ResolvedModel } from "../resolve-model.ts";
@@ -59,6 +64,61 @@ export const FINAL_STEP_VIOLATION_MESSAGE =
 export const FINAL_STEP_INSTRUCTION =
   "You have used every tool call available for this request. Do not call any tool. " +
   "Answer the user now with what you found, and say what is still missing, if anything.";
+
+/** Cap on one tool result's serialized length, in chars, before the model
+ *  sees it. The SDK resends every result on every step, so one huge result
+ *  floods the context for the rest of the run. */
+export const TOOL_RESULT_MAX_CHARS = 12_000;
+
+/** Streaming path only: abort the run when no stream part arrives for this
+ *  long. The buffered path (a single non-streaming request behind the
+ *  Tauri HTTP plugin) gets no inactivity timeout. */
+export const STREAM_INACTIVITY_MS = 60_000;
+
+/** Terminal error message when the inactivity timer fires. */
+export const STREAM_INACTIVITY_MESSAGE =
+  "The model stopped responding (no output for a while), so the request was stopped. Ask it to continue.";
+
+/** Engine options for the ai-sdk engine: the shared {@link AIEngineOptions}
+ *  plus a test seam for the streaming inactivity timeout, so tests do not
+ *  wait a minute. Production callers omit it and get STREAM_INACTIVITY_MS. */
+export interface AiSdkEngineOptions extends AIEngineOptions {
+  streamInactivityMs?: number;
+}
+
+function streamInactivityMs(opts?: AIEngineOptions): number {
+  const value = (opts as AiSdkEngineOptions | undefined)?.streamInactivityMs;
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : STREAM_INACTIVITY_MS;
+}
+
+/** Cap one tool result before the model sees it: serialize (strings as-is,
+ *  otherwise JSON); past TOOL_RESULT_MAX_CHARS return a preview envelope
+ *  `{preview, truncated, omittedChars}`. Under the cap the value passes
+ *  through unchanged (same value, not re-serialized). A value JSON cannot
+ *  serialize (circular, BigInt) falls back to `String(output)` instead of
+ *  crashing the run. */
+export function capToolResult(output: unknown): unknown {
+  let serialized: string | undefined;
+  try {
+    serialized = typeof output === "string" ? output : JSON.stringify(output);
+  } catch {
+    serialized = String(output);
+    if (serialized.length <= TOOL_RESULT_MAX_CHARS) return serialized;
+    return {
+      preview: serialized.slice(0, TOOL_RESULT_MAX_CHARS),
+      truncated: true,
+      omittedChars: serialized.length - TOOL_RESULT_MAX_CHARS,
+    };
+  }
+  if (serialized === undefined || serialized.length <= TOOL_RESULT_MAX_CHARS) return output;
+  return {
+    preview: serialized.slice(0, TOOL_RESULT_MAX_CHARS),
+    truncated: true,
+    omittedChars: serialized.length - TOOL_RESULT_MAX_CHARS,
+  };
+}
 
 /** OpenCode Go is the two builtin providers (`/zen/go/...`) plus any custom
  *  provider pointed at the same service (`/inference/go/...`). Anything else
@@ -306,12 +366,108 @@ function buildUsagePart(
   return hasData ? part : undefined;
 }
 
+/** Sum two usage reports (main run + completion nudge). A token count is
+ *  present only when at least one side reported a finite number. */
+function sumUsage(
+  a: { inputTokens?: number; outputTokens?: number } | undefined,
+  b: { inputTokens?: number; outputTokens?: number } | undefined,
+): { inputTokens?: number; outputTokens?: number } | undefined {
+  const sum = (key: "inputTokens" | "outputTokens"): number | undefined => {
+    const values = [a?.[key], b?.[key]].filter(
+      (v): v is number => typeof v === "number" && Number.isFinite(v),
+    );
+    return values.length > 0 ? values.reduce((n, v) => n + v, 0) : undefined;
+  };
+  const inputTokens = sum("inputTokens");
+  const outputTokens = sum("outputTokens");
+  return inputTokens === undefined && outputTokens === undefined
+    ? undefined
+    : { inputTokens, outputTokens };
+}
+
+type SourcePart = Extract<AIStreamPart, { type: "source" }>;
+
+/** Map one SDK source (stream part or buffered `result.sources` entry) onto
+ *  our `source` part. URL sources only: a declared non-url `sourceType`
+ *  (document) is dropped, as is anything without a string url. */
+export function toSourcePart(raw: unknown): SourcePart | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const record = raw as Record<string, unknown>;
+  if (record.sourceType !== undefined && record.sourceType !== "url") return undefined;
+  if (typeof record.url !== "string" || record.url.length === 0) return undefined;
+  const id = typeof record.id === "string" && record.id.length > 0 ? record.id : record.url;
+  const title = typeof record.title === "string" && record.title.length > 0 ? record.title : undefined;
+  return { type: "source", id, url: record.url, ...(title ? { title } : {}) };
+}
+
+/** All URL sources of a buffered result, in order. */
+export function sourcePartsFrom(sources: readonly unknown[] | undefined): SourcePart[] {
+  if (!sources) return [];
+  const parts: SourcePart[] = [];
+  for (const raw of sources) {
+    const part = toSourcePart(raw);
+    if (part) parts.push(part);
+  }
+  return parts;
+}
+
+/** Yield `source` parts, but end the iteration when no part arrives for
+ *  `ms` (calling `onTimeout` so the caller can abort the upstream run).
+ *  The timer is re-armed per part and cleared on every exit — natural end,
+ *  consumer break, and timeout — so no timer outlives the generator.
+ *  An abandoned in-flight `next()` gets a no-op catch: aborting upstream
+ *  may reject it after we have stopped awaiting races on it. */
+export async function* withInactivityTimeout<T>(
+  source: AsyncIterable<T>,
+  ms: number,
+  onTimeout?: () => void,
+): AsyncGenerator<T> {
+  const iterator = source[Symbol.asyncIterator]();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  try {
+    for (;;) {
+      const timeout = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), ms);
+      });
+      const next = iterator.next();
+      next.catch(() => {});
+      const raced = await Promise.race([
+        next.then((result) => ({ kind: "next" as const, result })),
+        timeout.then((kind) => ({ kind }) as const),
+      ]);
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (raced.kind === "timeout") {
+        onTimeout?.();
+        return;
+      }
+      if (raced.result.done) {
+        finished = true;
+        return;
+      }
+      yield raced.result.value;
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (!finished) {
+      try {
+        void Promise.resolve(iterator.return?.()).catch(() => {});
+      } catch {
+        // The source is already gone; nothing to close.
+      }
+    }
+  }
+}
+
 /**
  * Map an AI SDK `streamText().stream` onto our `AIStreamPart` contract,
  * owning the single terminal emission: an `error`/`abort` part yields one error
  * and STOPS the stream (no trailing `done`); otherwise a `done` is emitted after
  * the loop, carrying usage from the `finish` part. Unknown part types
- * (text-start/-end, reasoning-*, tool-input-*, source, file, step boundaries,
+ * (text-start/-end, reasoning-start/-end, tool-input-*, file, step boundaries,
  * raw, ...) are intentionally ignored. Pure over the input — unit-testable.
  */
 export async function* mapFullStream(
@@ -325,6 +481,16 @@ export async function* mapFullStream(
       case "text-delta": {
         const text = (part.delta ?? part.text ?? part.textDelta) as string | undefined;
         if (text) yield { type: "text-delta", text };
+        break;
+      }
+      case "reasoning-delta": {
+        const text = (part.text ?? part.delta) as string | undefined;
+        if (text) yield { type: "reasoning-delta", text };
+        break;
+      }
+      case "source": {
+        const source = toSourcePart(part);
+        if (source) yield source;
         break;
       }
       case "tool-call":
@@ -378,7 +544,7 @@ export async function* mapFullStream(
         usage = (part.usage ?? part.totalUsage) as typeof usage;
         break;
       default:
-        // Non-mapped parts (text-start/-end, reasoning-*, tool-input-*, source,
+        // Non-mapped parts (text-start/-end, reasoning-start/-end, tool-input-*,
         // file, step boundaries, raw, and tool-approval-request — unreachable as
         // long as approval stays in the execute-wrapper) are intentionally ignored.
         break;
@@ -421,6 +587,11 @@ function createProvider(
     // from `result.steps` after the fact (in order: all tools, then final text).
     let text: string;
     let usage: { inputTokens?: number; outputTokens?: number } | undefined;
+    // Buffered-path reasoning/source parts, emitted before the answer text.
+    // A completion nudge appends its own reasoning/sources here too.
+    const bufferedReasoning: string[] = [];
+    const bufferedSources: SourcePart[] = [];
+    let incompleteReason: "empty" | "pending" | undefined;
     // Structural type for the slice of StepResult we read — keeps the SDK out
     // of the contract while staying assignable from `result.steps`.
     type ToolStep = {
@@ -501,8 +672,8 @@ function createProvider(
               ai.dynamicTool({
                 description: t.description ?? "",
                 inputSchema: ai.jsonSchema(t.inputSchema as Parameters<typeof ai.jsonSchema>[0]),
-                execute: (args: unknown, { abortSignal }: { abortSignal?: AbortSignal }) =>
-                  t.execute(args, { signal: abortSignal }),
+                execute: async (args: unknown, { abortSignal }: { abortSignal?: AbortSignal }) =>
+                  capToolResult(await t.execute(args, { signal: abortSignal })),
               }),
             ]),
           )
@@ -535,15 +706,41 @@ function createProvider(
               // The last step of the budget may not call tools: without this a
               // run that spends every step on tool calls ends with no answer,
               // and the user has to send another message to get one.
-              prepareStep: ({ stepNumber }: { stepNumber: number }) =>
-                stepNumber >= maxSteps - 1
-                  ? {
-                      toolChoice: "none" as const,
-                      instructions: [instructions, FINAL_STEP_INSTRUCTION]
-                        .filter(Boolean)
-                        .join("\n\n"),
-                    }
-                  : undefined,
+              // Two rules share prepareStep; the final-step rule wins when
+              // both apply (it is checked first). The per-tool rule counts
+              // calls by tool name over the finished steps: a spent tool
+              // leaves activeTools, and when none is left the step runs
+              // like the final step (toolChoice "none", tools defined —
+              // never activeTools: [], which Anthropic rejects once the
+              // history holds tool_use parts).
+              prepareStep: ({
+                stepNumber,
+                steps,
+              }: {
+                stepNumber: number;
+                steps: ReadonlyArray<{
+                  toolCalls: ReadonlyArray<{ toolName: string }>;
+                }>;
+              }) => {
+                if (stepNumber >= maxSteps - 1) {
+                  return {
+                    toolChoice: "none" as const,
+                    instructions: [instructions, FINAL_STEP_INSTRUCTION]
+                      .filter(Boolean)
+                      .join("\n\n"),
+                  };
+                }
+                const allNames = gatedTools.map((t) => t.name);
+                const active = activeToolsAfterLimits(allNames, steps, chatOpts?.toolCallLimits);
+                if (active.length === allNames.length) return undefined;
+                if (active.length > 0) return { activeTools: active };
+                return {
+                  toolChoice: "none" as const,
+                  instructions: [instructions, TOOL_LIMIT_INSTRUCTION]
+                    .filter(Boolean)
+                    .join("\n\n"),
+                };
+              },
             }
           : {}),
         ...(providerOptions ? { providerOptions } : {}),
@@ -555,11 +752,141 @@ function createProvider(
       // smoothStream still yields a typing feel; if it hangs, the default
       // buffered path below is the kill-switch.
       if (opts?.streaming) {
-        const result = ai.streamText({
-          ...common,
-          experimental_transform: ai.smoothStream({ chunking: "word" }),
-        });
-        yield* mapFullStream(result.stream as AsyncIterable<FullStreamPart>, sourceByName);
+        // The run gets its own AbortController: the inactivity timer aborts
+        // it (and withInactivityTimeout clears its timer on done, error,
+        // abort and before the nudge). A user abort is forwarded into the
+        // same controller so the SDK sees one signal.
+        const controller = new AbortController();
+        const userSignal = chatOpts?.signal;
+        const forwardAbort = () => controller.abort();
+        if (userSignal) {
+          if (userSignal.aborted) controller.abort();
+          else userSignal.addEventListener("abort", forwardAbort, { once: true });
+        }
+        let timedOut = false;
+        const inactivityMs = streamInactivityMs(opts);
+        try {
+          const result = ai.streamText({
+            ...common,
+            abortSignal: controller.signal,
+            experimental_transform: ai.smoothStream({ chunking: "word" }),
+          });
+          let mainText = "";
+          let mainToolCalls = 0;
+          let mainUsage: { inputTokens?: number; outputTokens?: number } | undefined;
+          let mainDone = false;
+          let terminalError = false;
+          const mapped = mapFullStream(
+            result.stream as AsyncIterable<FullStreamPart>,
+            sourceByName,
+          );
+          for await (const part of withInactivityTimeout(mapped, inactivityMs, () => {
+            timedOut = true;
+            controller.abort();
+          })) {
+            if (part.type === "usage") {
+              mainUsage = part;
+              continue;
+            }
+            if (part.type === "done") {
+              mainDone = true;
+              break;
+            }
+            if (part.type === "text-delta") mainText += part.text;
+            if (part.type === "tool-call") mainToolCalls += 1;
+            yield part;
+            if (part.type === "error") {
+              terminalError = true;
+              break;
+            }
+          }
+          if (timedOut) {
+            yield userSignal?.aborted
+              ? { type: "error", code: "aborted", message: "Request aborted" }
+              : { type: "error", code: "network", message: STREAM_INACTIVITY_MESSAGE };
+            return;
+          }
+          if (terminalError || !mainDone) return;
+
+          // Completion nudge: the run called tools but ended empty or with
+          // a promise. One extra call continues from the run's response
+          // messages with toolChoice "none"; its text streams like the
+          // main run's. Usage sums both calls.
+          let nudgeUsage: { inputTokens?: number; outputTokens?: number } | undefined;
+          const outcome = classifyCompletion(mainText, mainToolCalls > 0);
+          if (
+            (outcome === "empty" || outcome === "pending") &&
+            mainToolCalls > 0 &&
+            !controller.signal.aborted
+          ) {
+            // Accumulated response messages of the whole run (all steps),
+            // not `result.response.messages`, which is the last step only
+            // and would drop the tool calls/results the nudge must see.
+            const responseMessages = await result.responseMessages;
+            const nudgeInstructions = [instructions, NUDGE_INSTRUCTION].filter(Boolean).join("\n\n");
+            const nudgeResult = ai.streamText({
+              model,
+              messages: responseMessages,
+              ...(nudgeInstructions ? { instructions: nudgeInstructions } : {}),
+              ...(goHeaders ? { headers: goHeaders } : {}),
+              ...(tools ? { tools, toolChoice: "none" as const } : {}),
+              ...(chatOpts?.temperature != null ? { temperature: chatOpts.temperature } : {}),
+              ...(providerOptions ? { providerOptions } : {}),
+              abortSignal: controller.signal,
+              experimental_transform: ai.smoothStream({ chunking: "word" }),
+            });
+            let nudgeText = "";
+            let nudgeTerminalError = false;
+            let nudgeDone = false;
+            const nudgeMapped = mapFullStream(
+              nudgeResult.stream as AsyncIterable<FullStreamPart>,
+              sourceByName,
+            );
+            for await (const part of withInactivityTimeout(nudgeMapped, inactivityMs, () => {
+              timedOut = true;
+              controller.abort();
+            })) {
+              if (part.type === "usage") {
+                nudgeUsage = part;
+                continue;
+              }
+              if (part.type === "done") {
+                nudgeDone = true;
+                break;
+              }
+              if (part.type === "text-delta") nudgeText += part.text;
+              yield part;
+              if (part.type === "error") {
+                nudgeTerminalError = true;
+                break;
+              }
+            }
+            if (timedOut) {
+              yield userSignal?.aborted
+                ? { type: "error", code: "aborted", message: "Request aborted" }
+                : { type: "error", code: "network", message: STREAM_INACTIVITY_MESSAGE };
+              return;
+            }
+            if (nudgeTerminalError || !nudgeDone) return;
+            const nudgeOutcome = classifyCompletion(nudgeText, true);
+            if (nudgeOutcome === "empty" || nudgeOutcome === "pending") {
+              incompleteReason = nudgeOutcome;
+            }
+          }
+          if (incompleteReason) yield { type: "incomplete", reason: incompleteReason };
+          const totalUsage = sumUsage(mainUsage, nudgeUsage);
+          const usagePart = buildUsagePart(totalUsage, mainToolCalls);
+          if (usagePart) yield usagePart;
+          yield {
+            type: "done",
+            usage: {
+              inputTokens: totalUsage?.inputTokens ?? 0,
+              outputTokens: totalUsage?.outputTokens ?? 0,
+            },
+          };
+        } finally {
+          userSignal?.removeEventListener("abort", forwardAbort);
+        }
         return;
       }
 
@@ -573,6 +900,46 @@ function createProvider(
       // AI SDK v7 reports total run usage across every step in `usage`.
       usage = result.usage;
       steps = result.steps;
+      if (result.reasoningText) bufferedReasoning.push(result.reasoningText);
+      bufferedSources.push(...sourcePartsFrom(result.sources));
+      // Completion nudge: a run that called tools but ended empty or with
+      // a promise gets ONE extra call continuing from the run's response
+      // messages, tools defined but toolChoice "none". Its text becomes
+      // the answer; usage sums both calls. A model that ignores
+      // toolChoice "none" here throws the same violation as the final
+      // step — the outer catch salvages it (tool activity, then the
+      // readable error) instead of crashing.
+      const ranTools = steps.some((step) => step.toolCalls.length > 0);
+      const outcome = classifyCompletion(text, ranTools);
+      if (
+        (outcome === "empty" || outcome === "pending") &&
+        ranTools &&
+        tools &&
+        !chatOpts?.signal?.aborted
+      ) {
+        const nudgeInstructions = [instructions, NUDGE_INSTRUCTION].filter(Boolean).join("\n\n");
+        const nudge = await ai.generateText({
+          model,
+          // Accumulated over the whole run; `result.response.messages` is
+          // the last step only and would drop the tool context.
+          messages: result.responseMessages,
+          tools,
+          toolChoice: "none" as const,
+          ...(nudgeInstructions ? { instructions: nudgeInstructions } : {}),
+          ...(goHeaders ? { headers: goHeaders } : {}),
+          ...(chatOpts?.signal ? { abortSignal: chatOpts.signal } : {}),
+          ...(chatOpts?.temperature != null ? { temperature: chatOpts.temperature } : {}),
+          ...(providerOptions ? { providerOptions } : {}),
+        });
+        text = nudge.text;
+        usage = sumUsage(usage, nudge.usage);
+        if (nudge.reasoningText) bufferedReasoning.push(nudge.reasoningText);
+        bufferedSources.push(...sourcePartsFrom(nudge.sources));
+        const nudgeOutcome = classifyCompletion(text, true);
+        if (nudgeOutcome === "empty" || nudgeOutcome === "pending") {
+          incompleteReason = nudgeOutcome;
+        }
+      }
     } catch (e) {
       // A model that calls a tool on the final, tool-less step makes the SDK
       // throw. The steps before it already ran their tools: report them, then
@@ -586,6 +953,20 @@ function createProvider(
 
     yield* toolActivity(steps);
 
+    for (const reasoning of bufferedReasoning) {
+      for (const chunk of chunkForTyping(reasoning)) {
+        if (chatOpts?.signal?.aborted) {
+          yield { type: "error", code: "aborted", message: "Request aborted" };
+          return;
+        }
+        yield { type: "reasoning-delta", text: chunk };
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+    for (const source of bufferedSources) {
+      yield source;
+    }
+
     for (const chunk of chunkForTyping(text)) {
       if (chatOpts?.signal?.aborted) {
         yield { type: "error", code: "aborted", message: "Request aborted" };
@@ -594,6 +975,7 @@ function createProvider(
       yield { type: "text-delta", text: chunk };
       await new Promise((r) => setTimeout(r, 10));
     }
+    if (incompleteReason) yield { type: "incomplete", reason: incompleteReason };
     const usagePart = buildUsagePart(
       usage,
       steps.reduce((n, step) => n + step.toolCalls.length, 0),
