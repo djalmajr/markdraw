@@ -1126,17 +1126,6 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                         }
                       : undefined
                   }
-                  // Restore checkpoint sits BETWEEN exchanges: offered after
-                  // a non-last assistant reply while idle — restoring keeps
-                  // turns 0..i() (ending on that complete reply) and drops
-                  // the rest, never a bare question with no way forward.
-                  onRestoreCheckpoint={
-                    msg.role === "assistant" &&
-                    i() !== props.store.messages().length - 1 &&
-                    !props.store.streaming()
-                      ? () => props.store.restoreCheckpoint(i())
-                      : undefined
-                  }
                 />
               )}
             </For>
@@ -1363,7 +1352,9 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             mode/model/reasoning selects live on a dedicated bar below it. */}
         <InputGroup
           class={
-            dragOver() ? "border-primary shadow-[0_0_0_2px_hsl(var(--primary)/0.3)]" : undefined
+            dragOver()
+              ? "ai-composer-box border-primary shadow-[0_0_0_2px_hsl(var(--primary)/0.3)]"
+              : "ai-composer-box"
           }
         >
           <div class="relative w-full flex-1">

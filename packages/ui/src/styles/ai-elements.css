@@ -8,6 +8,16 @@
    (Message, Message Scroller, Bubble, Marker, Empty, Item, Attachment,
    Code Block, Trace, Input Group, Hover Card) in source order. */
 .style-mira {
+  /* Mira theme radius tokens (solid-ui `global.css` derivations, without the
+     docs preview overrides): the app tokens pin every derivation to the app
+     `--radius` (2px), which would flatten the mira corners to squares. */
+  --radius: 0.625rem;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) * 1.8);
+
   /* MARK: Empty */
   .cn-empty {
     @apply gap-4 rounded-xl border-dashed p-6;

@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRoot, createSignal, flush, OBSERVE } from "solid-js";
 import { attribution } from "solid-js/attribution";
@@ -235,7 +237,7 @@ describe("AiPanel", () => {
     expect(store.streaming()).toBe(false);
   });
 
-  it("passes completed-turn reasoning/sources/incomplete and a checkpoint restore to each AiMessage", () => {
+  it("passes completed-turn reasoning/sources/incomplete to each AiMessage and no checkpoint restore to any turn", () => {
     messagePropsSpy.instances.length = 0;
     const store = createAiChatStore({
       getProvider: () => createMockProvider({ reply: () => "x", chunkDelayMs: 0 }),
@@ -260,19 +262,38 @@ describe("AiPanel", () => {
     expect(a1.reasoningMs).toBe(1234);
     expect(a1.sources).toEqual([{ id: "s1", url: "https://example.com/a", title: "A" }]);
     expect(a1.incomplete).toBe("pending");
-    // Restore sits BETWEEN exchanges: offered after a non-last assistant
-    // reply, never on a user turn and never on the last turn.
-    expect(byContent("q1")!.onRestoreCheckpoint).toBeUndefined();
-    expect(byContent("q2")!.onRestoreCheckpoint).toBeUndefined();
-    expect(byContent("a2")!.onRestoreCheckpoint).toBeUndefined();
-    const restoreA1 = byContent("a1")!.onRestoreCheckpoint as () => void;
-    expect(typeof restoreA1).toBe("function");
-    restoreA1();
-    flush();
-    // Keeping 0..1 (q1 + its complete reply a1) proves
-    // restoreCheckpoint(assistantIndex), not index+1 (which would keep q2).
-    expect(store.messages().map((m) => m.content)).toEqual(["q1", "a1"]);
-    expect(store.messages().at(-1)?.role).toBe("assistant");
+    // The panel no longer offers a checkpoint restore on any turn.
+    for (const content of ["q1", "a1", "q2", "a2"]) {
+      expect(byContent(content)!.onRestoreCheckpoint).toBeUndefined();
+    }
+    expect(screen.queryByText("Checkpoint")).toBeNull();
+  });
+
+  it("scopes the mira radius tokens, button radius, composer tuck and selectable panel text in the CSS", () => {
+    // happy-dom does not apply CSS; the stylesheet text is the proof here
+    // (the same fs-read pattern as popover/editor-toolbar tests).
+    const readStylesheet = (name: string): string => {
+      const path = [
+        resolve(process.cwd(), "src/styles", name),
+        resolve(process.cwd(), "packages/ui/src/styles", name),
+      ].find(existsSync)!;
+      return readFileSync(path, "utf8").replace(/\s+/g, " ");
+    };
+    const aiElementsCss = readStylesheet("ai-elements.css");
+    const indexCss = readStylesheet("index.css");
+    // Mira tokens live only inside `.style-mira` (the `.style-mira {` opener
+    // immediately precedes them in ai-elements.css).
+    expect(aiElementsCss).toContain(
+      ".style-mira { /* Mira theme radius tokens (solid-ui `global.css` derivations, without the docs preview overrides): the app tokens pin every derivation to the app `--radius` (2px), which would flatten the mira corners to squares. */ --radius: 0.625rem; --radius-sm: calc(var(--radius) - 4px); --radius-md: calc(var(--radius) - 2px); --radius-lg: var(--radius); --radius-xl: calc(var(--radius) + 4px); --radius-2xl: calc(var(--radius) * 1.8);"
+    );
+    expect(indexCss).toContain(
+      '.style-mira [data-slot="button"]:not(.rounded-full) { border-radius: var(--radius-md); }'
+    );
+    expect(indexCss).toContain(
+      ".ai-composer-box { position: relative; z-index: 1; background: hsl(var(--background)); }"
+    );
+    expect(indexCss).toContain("border-radius: 0 0 var(--radius-md) var(--radius-md);");
+    expect(indexCss).toContain(".app .ai-panel .ai-markdown, .app .ai-panel .ai-markdown *, .app .ai-panel [data-slot=\"bubble-content\"], .app .ai-panel [data-slot=\"bubble-content\"] *, .app .ai-panel [data-slot=\"code-block-content\"], .app .ai-panel [data-slot=\"code-block-content\"] * { -webkit-user-select: text; user-select: text; }");
   });
 
   it("passes live reasoning, its start time and live sources to the streaming AiMessage (and streaming to AiPlan)", async () => {
