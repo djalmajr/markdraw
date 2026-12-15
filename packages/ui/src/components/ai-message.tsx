@@ -129,6 +129,19 @@ function formatToolValue(value: unknown): string {
   }
 }
 
+/** True when the approval gate turned this call down: the engine returns
+ *  `{ rejected: true, … }` as the model-visible result without running the
+ *  tool, so it arrives with status `done` (or `error` on the SDK denial
+ *  path) — the result shape, not the status, says it never ran. */
+function isRejectedTool(tool: ToolActivity): boolean {
+  const result = tool.result;
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    (result as { rejected?: unknown }).rejected === true
+  );
+}
+
 /** Raw text behind a settled call: the result when there is one, else the
  *  call itself (`<name> <args>`) — what the old expanded chip showed. */
 function toolRawText(tool: ToolActivity): string {
@@ -227,42 +240,57 @@ function toolStepTitle(tool: ToolActivity): string {
   useLocale();
   const name = toolDisplayName(tool.toolName);
   const target = toolTargetSuffix(tool);
-  const status =
-    tool.status === "running" ? "running" : tool.status === "error" ? "failed" : "done";
+  const status = isRejectedTool(tool)
+    ? "rejected"
+    : tool.status === "running"
+      ? "running"
+      : tool.status === "error"
+        ? "failed"
+        : "done";
   const normalized = name.toLowerCase();
   if (normalized.includes("read_active_doc")) {
     return status === "running"
       ? m.ai_message_step_read_doc_running()
-      : status === "failed"
-        ? m.ai_message_step_read_doc_failed()
-        : m.ai_message_step_read_doc_done();
+      : status === "rejected"
+        ? m.ai_message_step_read_doc_rejected()
+        : status === "failed"
+          ? m.ai_message_step_read_doc_failed()
+          : m.ai_message_step_read_doc_done();
   }
   if (normalized.includes("list_files")) {
     return status === "running"
       ? m.ai_message_step_list_files_running()
-      : status === "failed"
-        ? m.ai_message_step_list_files_failed()
-        : m.ai_message_step_list_files_done();
+      : status === "rejected"
+        ? m.ai_message_step_list_files_rejected()
+        : status === "failed"
+          ? m.ai_message_step_list_files_failed()
+          : m.ai_message_step_list_files_done();
   }
   if (normalized.includes("read_file")) {
     return status === "running"
       ? m.ai_message_step_read_file_running({ target })
-      : status === "failed"
-        ? m.ai_message_step_read_file_failed({ target })
-        : m.ai_message_step_read_file_done({ target });
+      : status === "rejected"
+        ? m.ai_message_step_read_file_rejected({ target })
+        : status === "failed"
+          ? m.ai_message_step_read_file_failed({ target })
+          : m.ai_message_step_read_file_done({ target });
   }
   if (normalized.includes("search")) {
     return status === "running"
       ? m.ai_message_step_search_running({ name })
-      : status === "failed"
-        ? m.ai_message_step_search_failed({ name })
-        : m.ai_message_step_search_done({ name });
+      : status === "rejected"
+        ? m.ai_message_step_search_rejected({ name })
+        : status === "failed"
+          ? m.ai_message_step_search_failed({ name })
+          : m.ai_message_step_search_done({ name });
   }
   return status === "running"
     ? m.ai_message_step_generic_running({ name })
-    : status === "failed"
-      ? m.ai_message_step_generic_failed({ name })
-      : m.ai_message_step_generic_done({ name });
+    : status === "rejected"
+      ? m.ai_message_step_generic_rejected({ name })
+      : status === "failed"
+        ? m.ai_message_step_generic_failed({ name })
+        : m.ai_message_step_generic_done({ name });
 }
 
 function contextDisplayLabel(item: ChatTurnContextItem): string {
@@ -403,13 +431,14 @@ function normalizeFileTreePath(path: string): string {
 }
 
 /** Files created/edited in the turn, deduped by normalized path (first
- *  wins). Only `done` calls count: a running or failed create/edit never
- *  touched the file, so it must not show up as added/modified. */
+ *  wins). Only `done` calls count: a running, failed or rejected
+ *  create/edit never touched the file, so it must not show up as
+ *  added/modified. */
 function changedFiles(tools: ToolActivity[]): FileTreeEntry[] {
   const seen = new Set<string>();
   const files: FileTreeEntry[] = [];
   for (const tool of tools) {
-    if (tool.status !== "done") continue;
+    if (tool.status !== "done" || isRejectedTool(tool)) continue;
     const name = toolDisplayName(tool.toolName).toLowerCase();
     const status =
       name === "create_file" || name === "create_folder"
@@ -564,6 +593,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       ran: m.ai_message_tool_ran(),
       running: m.ai_message_tool_running(),
       failedToRun: m.ai_message_tool_failed(),
+      denied: m.ai_message_tool_rejected(),
     };
   };
   const terminalLabels = () => {
@@ -572,6 +602,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       ran: m.ai_message_tool_ran(),
       running: m.ai_message_tool_running(),
       failedToRun: m.ai_message_tool_failed(),
+      rejected: m.ai_message_tool_rejected(),
       exitedWithCode: m.ai_message_terminal_exited_with_code(),
     };
   };
@@ -601,15 +632,20 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       const raws = segment.tools.map((tool) => display(toolRawText(tool)));
       const steps = segment.tools.map((tool, index): ChainOfThoughtStep => {
         const raw = raws[index]!;
+        const rejected = isRejectedTool(tool);
         const base: ChainOfThoughtStep = {
           title: toolStepTitle(tool),
-          status:
-            tool.status === "running"
+          // `pending` is the trace's muted state: a declined step neither
+          // succeeded (check) nor failed (alert, counted in the header).
+          status: rejected
+            ? "pending"
+            : tool.status === "running"
               ? "running"
               : tool.status === "error"
                 ? "error"
                 : undefined,
         };
+        if (rejected) return base;
         if (tool.status === "error") return { ...base, errorText: raw };
         return tool.status === "done" && formatToolValue(tool.result)
           ? { ...base, output: { kind: "text", text: raw } }
@@ -619,7 +655,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       // like the Tool/Terminal branches: the step's own slot only shows
       // the raw error text, collapsed.
       const stacks = segment.tools.flatMap((tool, index) =>
-        tool.status === "error" && hasStackFrames(raws[index]!)
+        tool.status === "error" && !isRejectedTool(tool) && hasStackFrames(raws[index]!)
           ? [raws[index]!]
           : [],
       );
@@ -638,12 +674,15 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       );
     }
     const tool = segment.tool;
+    const rejected = isRejectedTool(tool);
     const raw = display(toolRawText(tool));
-    const stack = tool.status === "error" && hasStackFrames(raw) ? raw : undefined;
+    const stack =
+      !rejected && tool.status === "error" && hasStackFrames(raw) ? raw : undefined;
     if (segment.kind === "terminal") {
       const command = display(segment.command);
-      const entry: TerminalCommand =
-        tool.status === "running"
+      const entry: TerminalCommand = rejected
+        ? { command, rejected: true }
+        : tool.status === "running"
           ? {
               command,
               running: true,
@@ -659,8 +698,9 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
         </div>
       );
     }
-    const state: ToolState =
-      tool.status === "running"
+    const state: ToolState = rejected
+      ? "output-denied"
+      : tool.status === "running"
         ? "input-available"
         : tool.status === "error"
           ? "output-error"
@@ -672,9 +712,9 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
           state={state}
           title={`${toolActivityTargetLabel(tool)}${sourceSuffix}`}
           icon={toolActivityIcon(tool)}
-          streaming={!!props.streaming || tool.status === "running"}
-          output={tool.status === "done" ? raw : undefined}
-          errorText={tool.status === "error" ? raw : undefined}
+          streaming={rejected ? false : !!props.streaming || tool.status === "running"}
+          output={!rejected && tool.status === "done" ? raw : undefined}
+          errorText={!rejected && tool.status === "error" ? raw : undefined}
           labels={toolLabels()}
         />
         <Show when={stack}>{(text) => <StackTrace stack={text()} labels={stackLabels()} />}</Show>
