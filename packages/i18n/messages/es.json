@@ -741,5 +741,6 @@
   "guide_shot_settings_indexing_caption": "Indexación del espacio de trabajo",
   "guide_shot_diagram_viewer_caption": "Visor de diagramas con zoom y desplazamiento",
   "guide_shot_image_viewer_caption": "Visor de imágenes con zoom y desplazamiento",
-  "guide_shot_excalidraw_caption": "Edición nativa en Excalidraw"
+  "guide_shot_excalidraw_caption": "Edición nativa en Excalidraw",
+  "ai_plan_done_count": "{done} de {total} completados"
 }

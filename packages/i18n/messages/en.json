@@ -741,5 +741,6 @@
   "guide_shot_settings_indexing_caption": "Workspace indexing",
   "guide_shot_diagram_viewer_caption": "Diagram viewer with zoom and pan",
   "guide_shot_image_viewer_caption": "Image viewer with zoom and pan",
-  "guide_shot_excalidraw_caption": "Native Excalidraw editing"
+  "guide_shot_excalidraw_caption": "Native Excalidraw editing",
+  "ai_plan_done_count": "{done} of {total} done"
 }

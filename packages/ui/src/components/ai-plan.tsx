@@ -1,9 +1,8 @@
-import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import IconChevronDown from "~icons/lucide/chevron-down";
 import IconX from "~icons/lucide/x";
+import { Plan, type PlanStep } from "./ai-elements/plan.tsx";
 
 /** One checklist entry of the live AI plan. Structurally matches the
  *  AppState's AiPlanItem so the host can thread `s.aiPlan().items` straight
@@ -17,65 +16,54 @@ export interface AiPlanProps {
   items: AiPlanItemModel[];
   onClear: () => void;
   onToggleItem: (index: number) => void;
+  /** While streaming, the first not-done item maps to a "running" step;
+   *  without it every not-done item stays "pending". */
+  streaming?: boolean;
 }
 
 /**
- * The live plan card: a collapsible checklist the model maintains
- * (app__update_plan replaces the whole list each call) and the user steers by
- * checking items off. Pure view — the host owns the plan state
- * (AppState.aiPlan) and threads items + handlers down; collapse is the only
- * local concern.
+ * The live plan card: the AI Element `Plan` (mira preset) fed from the
+ * checklist the model maintains (app__update_plan replaces the whole list
+ * each call) and the user steers by checking items off. Pure view — the
+ * host owns the plan state (AppState.aiPlan) and threads items + handlers
+ * down; collapse lives in the `Plan`.
  */
 export function AiPlan(props: AiPlanProps): JSX.Element {
-  const [collapsed, setCollapsed] = createSignal(false);
+  const steps = (): PlanStep[] => {
+    let runningAssigned = false;
+    return props.items.map((item) => {
+      if (item.done) {
+        return { title: item.text, status: "done" as const };
+      }
+      if (props.streaming === true && !runningAssigned) {
+        runningAssigned = true;
+        return { title: item.text, status: "running" as const };
+      }
+      return { title: item.text, status: "pending" as const };
+    });
+  };
   const doneCount = () => props.items.filter((item) => item.done).length;
 
   return (
-    <div class="ai-plan">
-      <div class="ai-plan-header">
-        <button
-          aria-expanded={!collapsed() ? "true" : "false"}
-          class="ai-plan-toggle"
-          type="button"
-          onClick={() => setCollapsed((value) => !value)}
-        >
-          <IconChevronDown
-            class={collapsed() ? "ai-plan-chevron ai-plan-chevron-collapsed" : "ai-plan-chevron"}
-            height={14}
-            width={14}
-          />
-          <span class="ai-plan-title">{(useLocale(), m.ai_mode_plan())}</span>
-          <span class="ai-plan-counter">{`${doneCount()}/${props.items.length}`}</span>
-        </button>
+    <Plan
+      actions={
         <button
           aria-label={(useLocale(), m.ai_context_remove())}
-          class="ai-plan-clear"
+          class="flex cursor-pointer items-center justify-center rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
           title={(useLocale(), m.ai_context_remove())}
           type="button"
           onClick={() => props.onClear()}
         >
           <IconX height={12} width={12} />
         </button>
-      </div>
-      <Show when={!collapsed()}>
-        <ul class="ai-plan-items">
-          <For each={props.items}>
-            {(item, index) => (
-              <li class={["ai-plan-item", { "ai-plan-item-done": item.done }]} >
-                <label class="ai-plan-item-label">
-                  <input
-                    checked={item.done}
-                    class="ai-plan-checkbox"
-                    type="checkbox"
-                    onChange={() => props.onToggleItem(index())}
-                  />
-                  <span class="ai-plan-item-text">{item.text}</span>
-                </label>
-              </li>
-            )}
-          </For>
-        </ul>
-      </Show>
-    </div>
+      }
+      labels={{
+        doneCount: (useLocale(), m.ai_plan_done_count({ done: doneCount(), total: props.items.length })),
+      }}
+      onToggleStep={(index) => props.onToggleItem(index)}
+      steps={steps()}
+      streaming={props.streaming}
+      title={(useLocale(), m.ai_mode_plan())}
+    />
   );
 }
