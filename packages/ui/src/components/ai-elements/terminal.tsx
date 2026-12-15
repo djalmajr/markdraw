@@ -25,6 +25,9 @@ export interface TerminalCommand {
   command: string
   output?: string
   errorText?: string
+  /** The approval gate turned this call down: it renders as a muted
+   *  declined line and never shows output, even if one is passed. */
+  rejected?: boolean
   /** Exit code once the command finished; `null`/`undefined` while running. */
   exitCode?: number | null
   running?: boolean
@@ -35,6 +38,7 @@ export interface TerminalLabels {
   ran: string
   running: string
   failedToRun: string
+  rejected: string
   exitedWithCode: string
 }
 
@@ -42,6 +46,7 @@ const defaultLabels: TerminalLabels = {
   ran: "Ran",
   running: "Running",
   failedToRun: "Failed to run",
+  rejected: "Rejected",
   exitedWithCode: "exited with code",
 }
 
@@ -54,7 +59,10 @@ export interface TerminalProps {
 function commandTitle(
   entry: TerminalCommand,
   labels: TerminalLabels,
-): { title: string; status: "running" | "error" | undefined } {
+): { title: string; status: "running" | "error" | "pending" | undefined } {
+  if (entry.rejected) {
+    return { title: `${labels.rejected} ${entry.command}`, status: "pending" }
+  }
   if (entry.running) {
     return { title: `${labels.running} ${entry.command}`, status: "running" }
   }
@@ -81,10 +89,10 @@ function CommandRow(props: {
   entry: TerminalCommand
   labels: TerminalLabels
 }): JSX.Element {
-  const title = (): { title: string; status: "running" | "error" | undefined } =>
+  const title = (): { title: string; status: "running" | "error" | "pending" | undefined } =>
     commandTitle(props.entry, props.labels)
   const body = (): string | undefined =>
-    props.entry.errorText ?? props.entry.output
+    props.entry.rejected ? undefined : (props.entry.errorText ?? props.entry.output)
   const hasBody = (): boolean => (body()?.length ?? 0) > 0
   const [userOpen, setUserOpen] = createSignal<boolean | undefined>(undefined)
   const open = (): boolean =>

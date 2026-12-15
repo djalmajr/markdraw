@@ -347,6 +347,132 @@ describe("AiMessage — tools", () => {
     expect(container.textContent).toContain("Ran git status --short");
   });
 
+  it("ai-tool-activity-and-approval: a rejected create_file renders as declined, with no file tree and no output preview", () => {
+    const { container, queryByText } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[
+          {
+            toolCallId: "t1",
+            toolName: "app__create_file",
+            source: "app",
+            status: "done",
+            args: { path: "scratch/denied.md", content: "x" },
+            result: { rejected: true, error: 'User rejected the "create_file" tool call.' },
+          },
+        ]}
+      />
+    ));
+    expect(container.textContent).toContain("Rejected scratch/denied.md");
+    expect(container.textContent).not.toContain("Ran scratch/denied.md");
+    // No success preview: the would-be file is not a FileTree entry (bare
+    // name, exactly once) and the rejected result is not shown as output.
+    expect(queryByText("denied.md")).toBeNull();
+    expandAll(container);
+    expect(container.textContent).not.toContain("User rejected");
+    expect(container.textContent).not.toContain("rejected");
+  });
+
+  it("ai-tool-activity-and-approval: a rejected create_file also stays out of a FileTree that lists a real create", () => {
+    const { container, queryByText } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[
+          {
+            toolCallId: "t1",
+            toolName: "app__create_file",
+            source: "app",
+            status: "done",
+            args: { path: "scratch/denied.md" },
+            result: { rejected: true, error: 'User rejected the "create_file" tool call.' },
+          },
+          {
+            toolCallId: "t2",
+            toolName: "app__create_file",
+            source: "app",
+            status: "done",
+            args: { path: "scratch/ok.md" },
+          },
+        ]}
+      />
+    ));
+    expect(container.textContent).toContain("Rejected scratch/denied.md");
+    expect(container.textContent).toContain("Ran scratch/ok.md");
+    expect(queryByText("denied.md")).toBeNull();
+    expect(queryByText("ok.md")).not.toBeNull();
+  });
+
+  it("ai-tool-activity-and-approval: a rejected result arriving as an error still renders as declined, not failed", () => {
+    const { container } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[
+          {
+            toolCallId: "t1",
+            toolName: "app__explode",
+            source: "app",
+            status: "error",
+            result: { rejected: true },
+          },
+        ]}
+      />
+    ));
+    expect(container.textContent).toContain("Rejected explode");
+    expect(container.textContent).not.toContain("Failed to run explode");
+    expandAll(container);
+    expect(container.textContent).not.toContain("rejected");
+  });
+
+  it("ai-tool-activity-and-approval: a rejected shell call renders as declined in the Terminal, with no output", () => {
+    const { container } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[
+          {
+            toolCallId: "t1",
+            toolName: "app__run_command",
+            source: "app",
+            status: "done",
+            args: { command: "rm scratch/denied.md" },
+            result: { rejected: true, error: 'User rejected the "run_command" tool call.' },
+          },
+        ]}
+      />
+    ));
+    expect(container.textContent).toContain("Rejected rm scratch/denied.md");
+    expect(container.textContent).not.toContain("Ran rm scratch/denied.md");
+    expandAll(container);
+    expect(container.textContent).not.toContain("User rejected");
+    expect(container.textContent).not.toContain("rejected");
+  });
+
+  it("ai-tool-activity-and-approval: a rejected read inside a ChainOfThought renders as not read, with no output and no failed count", () => {
+    const rejected = readTool("t2", "b.md");
+    rejected.result = { rejected: true, error: 'User rejected the "read_file" tool call.' };
+    const { container } = render(() => (
+      <AiMessage
+        role="assistant"
+        content="done"
+        tools={[readTool("t1", "a.md"), rejected, readTool("t3", "c.md")]}
+      />
+    ));
+    expect(container.textContent).toContain("3 steps");
+    expect(container.textContent).not.toContain("1 failed");
+    expandAll(container);
+    // Step bodies mount only once the outer trace opens; a second pass
+    // reaches the rejected step's own collapsible, if it had one.
+    expandAll(container);
+    expect(container.textContent).toContain("Read file a.md");
+    expect(container.textContent).toContain("Did not read file b.md");
+    expect(container.textContent).not.toContain("Read file b.md");
+    expect(container.textContent).not.toContain("User rejected");
+    expect(container.textContent).not.toContain("rejected");
+  });
+
   it("shows a StackTrace for an error whose text carries frames", () => {
     const stack = "Error: boom\n    at foo (app.ts:10:5)\n    at bar (main.ts:3:1)";
     const { container } = render(() => (

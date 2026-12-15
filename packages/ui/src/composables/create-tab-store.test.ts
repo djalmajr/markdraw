@@ -342,6 +342,32 @@ describe("createTabStore", () => {
     });
   });
 
+  it("open-file-from-tree: a foreground openTab of a file open as preview promotes that tab instead of duplicating it", () => {
+    // The tree's double-click: the first click opened the file as a
+    // preview; the dblclick's pinned open must promote that tab.
+    // Mutation captured: removing the same-file promotion in openTab
+    // reopens a second, suffixed tab for the same path.
+    withStore((store) => {
+      store.loadInActiveTab(entry("a.md"), "r");        // preview (first click)
+      const aId = store.activeTabId()!;
+      const id = store.openTab(entry("a.md"), "r");     // dblclick (pinned open)
+      expect(id).toBe(aId);
+      expect(store.tabs()).toHaveLength(1);
+      expect(store.getTab(aId)?.isPinned).toBe(true);
+      expect(store.activeTabId()).toBe(aId);
+    });
+  });
+
+  it("open-file-from-tree: a preview openTab recycles a dormant preview queued in the same turn", () => {
+    withStore((store) => {
+      store.loadInActiveTab(entry("a.md"), "r");        // preview A
+      const id = store.openTab(entry("b.md"), "r", { preview: true });
+      expect(store.tabs()).toHaveLength(1);
+      expect(store.getTab(id)?.filePath).toBe("b.md");
+      expect(store.tabs().filter((t) => !t.isPinned)).toHaveLength(1);
+    });
+  });
+
   it("openTab honours preview:true when a caller explicitly opts in (used by loadInActiveTab fallback)", () => {
     withStore((store) => {
       const id = store.openTab(entry("a.md"), "r", { preview: true });

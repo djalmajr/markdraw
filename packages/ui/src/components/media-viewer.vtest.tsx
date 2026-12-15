@@ -7,6 +7,23 @@ import { switchLocale } from "@markdraw/i18n/solid";
 // match regardless of the host's detected locale.
 beforeEach(() => switchLocale("en"));
 
+// PDF bytes are fetched on the main thread and handed to pdf.js as `data`:
+// a blob: URL fetched from the pdf.js worker gets status 0 on WebKitGTK.
+// happy-dom cannot fetch asset:/blob: URLs, so stub fetch with fixed bytes.
+const PDF_BYTES = new Uint8Array([37, 80, 68, 70, 45, 49]); // "%PDF-1"
+const fetchMock = vi.fn(async (_src: unknown) => ({
+  ok: true,
+  arrayBuffer: async () => PDF_BYTES.slice().buffer,
+}));
+beforeEach(() => {
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async (_src: unknown) => ({
+    ok: true,
+    arrayBuffer: async () => PDF_BYTES.slice().buffer,
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+});
+
 // The `?url` worker import resolves to a string asset; stub it so the
 // suite never touches the real worker file path.
 vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "pdf.worker.js" }));
@@ -117,15 +134,79 @@ describe("MediaViewer — pdf continuous scroll", () => {
     expect(getByLabelText("Fit width")).not.toBeNull();
   });
 
-  it("asks pdf.js for the source as a `{ url }` parameter object", async () => {
-    // pdf.js 6 dropped the bare-string `getDocument(src)` form: passing a
-    // string there throws at runtime and renders a blank viewer.
+  it("open-media-and-diagram-files: loads a blob PDF from fetched bytes, not its URL", async () => {
+    // Regression: pdf.js fetched the blob: URL from its worker and
+    // WebKitGTK answered status 0 ("Unexpected server response (0)"),
+    // so the viewer showed "Unable to display sample.pdf".
     getDocumentArgs.length = 0;
+    fetchMock.mockClear();
     const { findByText } = render(() => (
-      <MediaViewer kind="pdf" src="asset://doc.pdf" fileName="doc.pdf" />
+      <MediaViewer kind="pdf" src="blob:http://127.0.0.1:2446/sample.pdf" fileName="sample.pdf" />
     ));
     await findByText("3 pages");
-    expect(getDocumentArgs[0]).toEqual({ url: "asset://doc.pdf" });
+    expect(fetchMock).toHaveBeenCalledWith("blob:http://127.0.0.1:2446/sample.pdf");
+    expect(getDocumentArgs[0]).toEqual({ data: PDF_BYTES });
+    expect(getDocumentArgs[0]).not.toEqual(expect.objectContaining({ url: expect.anything() }));
+  });
+
+  it("open-media-and-diagram-files: a load superseded during the fetch never reaches pdf.js", async () => {
+    // Mutation: dropping the mid-await supersede check lets the stale
+    // file's bytes load after the user already switched away.
+    getDocumentArgs.length = 0;
+    let releaseSlowFetch!: () => void;
+    const slowBytes = new Uint8Array([9, 9, 9]);
+    const fastBytes = new Uint8Array([37, 80, 68, 70]);
+    fetchMock.mockImplementation(async (src: unknown) => ({
+      ok: true,
+      arrayBuffer:
+        src === "blob:slow"
+          ? () => new Promise<ArrayBuffer>((r) => (releaseSlowFetch = () => r(slowBytes.slice().buffer)))
+          : async () => fastBytes.slice().buffer,
+    }));
+    const [src, setSrc] = createSignal<string | null>("blob:slow");
+    const { findByText } = render(() => (
+      <MediaViewer kind="pdf" src={src()} fileName="doc.pdf" />
+    ));
+    setSrc("blob:fast");
+    flush();
+    await findByText("3 pages");
+    releaseSlowFetch();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getDocumentArgs).toEqual([{ data: fastBytes }]);
+  });
+
+  it("open-media-and-diagram-files: a load superseded while pdf.js loads destroys its task", async () => {
+    // Mutation: dropping the supersede check after `task.promise` leaves
+    // the stale document installed over the newer file.
+    const pdfjs = await import("pdfjs-dist");
+    const destroyStale = vi.fn(async () => {});
+    let releaseStale!: (doc: unknown) => void;
+    const stalePromise = new Promise<unknown>((r) => (releaseStale = r));
+    const [src, setSrc] = createSignal<string | null>("blob:stale");
+    const spy = vi.spyOn(pdfjs, "getDocument").mockImplementation(((arg: unknown) => {
+      if ((arg as { data?: Uint8Array })?.data?.[0] === 8) {
+        return { promise: stalePromise, destroy: destroyStale };
+      }
+      return { promise: Promise.resolve({ numPages: 3, getPage }), destroy: destroyTask };
+    }) as typeof pdfjs.getDocument);
+    fetchMock.mockImplementation(async (s: unknown) => ({
+      ok: true,
+      arrayBuffer: async () => (s === "blob:stale" ? new Uint8Array([8]).buffer : PDF_BYTES.slice().buffer),
+    }));
+    const { findByText } = render(() => (
+      <MediaViewer kind="pdf" src={src()} fileName="doc.pdf" />
+    ));
+    // Let the stale load reach pdf.js, then switch away mid-await.
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    setSrc("blob:fresh");
+    flush();
+    await findByText("3 pages");
+    releaseStale({ numPages: 3, getPage });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(destroyStale).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
   });
 
   it("releases the loading task when the viewer unmounts", async () => {
@@ -288,14 +369,15 @@ describe("MediaViewer — blob fallback (confined read)", () => {
     err.mockRestore();
   });
 
-  it("a PDF loads from the blob URL through pdf.js", async () => {
+  it("a PDF loads from fetched bytes of the blob URL through pdf.js", async () => {
     getDocumentArgs.length = 0;
     const loadBlob = vi.fn(async () => new Blob([new Uint8Array([1])], { type: "application/pdf" }));
     const { findAllByText } = render(() => (
       <MediaViewer kind="pdf" src={null} loadBlob={loadBlob} fileName="d.pdf" />
     ));
     await findAllByText(/3 pages/);
-    expect(getDocumentArgs.at(-1)).toEqual({ url: "blob:test/1" });
+    expect(fetchMock).toHaveBeenCalledWith("blob:test/1");
+    expect(getDocumentArgs.at(-1)).toEqual({ data: PDF_BYTES });
   });
 });
 

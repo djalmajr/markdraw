@@ -4058,3 +4058,71 @@ describe("identity of the saved active tab and of tabs with a suffixed id", () =
       .toEqual({ active: target, tabs: [target], editor: "edit" });
   });
 });
+
+describe("open-file-from-tree", () => {
+  function mockReads(held?: Promise<string>) {
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "read_dir") return [alpha, beta];
+      if (command === "read_file") return held ?? "Alpha";
+      if (command === "read_files_relative") return {};
+      if (command === "plugin:event|listen") return 1;
+    });
+  }
+
+  it("open-file-from-tree: one double-click on an unopened file ends with exactly one pinned tab", async () => {
+    const { paneManager, actions, folder } = fixture();
+    mockReads();
+    await folder.openFolderPath(workspace);
+    const pane = paneManager.activePane();
+    // The DOM handlers do not await: click, click, dblclick fire back to back.
+    const first = actions.openFile(alpha, workspace);
+    const second = actions.openFile(alpha, workspace);
+    const dbl = actions.openFile(alpha, workspace, true);
+    await vi.advanceTimersByTimeAsync(50);
+    await Promise.all([first, second, dbl]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(pane.tabs.tabs().filter((tab) => tab.filePath === alpha.path)).toHaveLength(1);
+    expect(pane.tabs.tabs()).toHaveLength(1);
+    expect(pane.tabs.tabs()[0]!.isPinned).toBe(true);
+    expect(pane.tabs.tabs().filter((tab) => !tab.isPinned)).toHaveLength(0);
+  });
+
+  it("open-file-from-tree: a double-click while the preview load is still in flight promotes that same tab", async () => {
+    const { paneManager, actions, folder } = fixture();
+    const read = Promise.withResolvers<string>();
+    mockReads(read.promise);
+    await folder.openFolderPath(workspace);
+    const pane = paneManager.activePane();
+    const first = actions.openFile(alpha, workspace);
+    const second = actions.openFile(alpha, workspace);
+    const dbl = actions.openFile(alpha, workspace, true);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(pane.tabs.tabs()).toHaveLength(1);
+    read.resolve("Alpha");
+    await vi.advanceTimersByTimeAsync(50);
+    await Promise.all([first, second, dbl]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(pane.tabs.tabs().filter((tab) => tab.filePath === alpha.path)).toHaveLength(1);
+    expect(pane.tabs.tabs()[0]!.isPinned).toBe(true);
+    expect(pane.tabs.tabs().filter((tab) => !tab.isPinned)).toHaveLength(0);
+  });
+
+  it("open-file-from-tree: a double-click on a file already open in a preview tab promotes it", async () => {
+    const { paneManager, actions, folder } = fixture();
+    mockReads();
+    await folder.openFolderPath(workspace);
+    const pane = paneManager.activePane();
+    const first = actions.openFile(alpha, workspace);
+    await vi.advanceTimersByTimeAsync(50);
+    await first;
+    expect(pane.tabs.tabs()).toHaveLength(1);
+    expect(pane.tabs.tabs()[0]!.isPinned).toBe(false);
+    const second = actions.openFile(alpha, workspace);
+    const dbl = actions.openFile(alpha, workspace, true);
+    await vi.advanceTimersByTimeAsync(50);
+    await Promise.all([second, dbl]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(pane.tabs.tabs().filter((tab) => tab.filePath === alpha.path)).toHaveLength(1);
+    expect(pane.tabs.tabs()[0]!.isPinned).toBe(true);
+  });
+});

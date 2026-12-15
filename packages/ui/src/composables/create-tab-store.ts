@@ -32,7 +32,12 @@ export interface TabStore {
    *  default** — explicit-open gestures are how the user signals
    *  "keep this around"; only `loadInActiveTab` creates the
    *  ephemeral preview slot. Pass `preview: true` if a caller
-   *  genuinely wants a non-pinned tab (rare). */
+   *  genuinely wants a non-pinned tab (rare). One exception: when
+   *  the file is already open as a preview tab, a foreground pinned
+   *  open promotes that tab in place instead of creating a second
+   *  tab for the same file (the tree's double-click after its first
+   *  click opened the preview). Background opens and duplicates of
+   *  an already-pinned tab keep creating distinct tabs. */
   openTab(entry: FSEntry, rootId: string, opts?: { background?: boolean; append?: boolean; preview?: boolean }): TabId;
   /** Replace the active tab's file (used by single-click in file tree). Creates a tab if none exist. */
   loadInActiveTab(entry: FSEntry, rootId: string): TabId;
@@ -323,11 +328,34 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     }
 
     setTabList((prev) => {
+      // The updater sees tabs opened earlier in this same turn, before
+      // their writes publish (session restore — and a click/dblclick
+      // burst). A foreground pinned open of a file that is already
+      // open as the preview tab promotes that tab instead of opening
+      // a second tab for the same path; a preview open reuses it.
+      const sameFile = prev.find((tab) => tab.rootId === rootId && tab.filePath === entry.path && tab.id === baseId)
+        ?? prev.find((tab) => tab.rootId === rootId && tab.filePath === entry.path);
+      if (sameFile && !sameFile.isPinned && !background) {
+        tabId = sameFile.id;
+        if (preview) return prev;
+        return prev.map((tab) => (tab.id === tabId ? { ...tab, isPinned: true } : tab));
+      }
       // The updater includes tabs already opened in this turn (session restore).
       while (prev.some((tab) => tab.id === tabId)) {
         tabId = `${baseId}#${++tabCounter}`;
       }
       const newTab = { ...createTabState(entry, rootId), id: tabId, isPinned: !preview };
+      // A preview open recycles the dormant preview slot when one is
+      // already queued in this turn (the caller judged with reads
+      // that predate it), keeping at most one preview per pane.
+      if (preview) {
+        const dormantIdx = prev.findIndex((tab) => !tab.isPinned);
+        if (dormantIdx >= 0) {
+          const next = [...prev];
+          next[dormantIdx] = newTab;
+          return next;
+        }
+      }
       const activeIdx = append ? -1 : prev.findIndex((tab) => tab.id === currentId);
       if (activeIdx < 0) return [...prev, newTab];
       const next = [...prev];
