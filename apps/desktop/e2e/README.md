@@ -62,6 +62,10 @@ The isolated instance has empty AI config, so DEV falls back to the mock
 provider (`packages/ai/src/mock-provider.ts`, wired only in DEV builds when
 no provider is configured). Typing a marker in the **last user message**
 scripts its behaviour; without a marker the reply is the usual canned text.
+Markers count only in the text you type: marker text inside the injected
+context preamble (an attached document's `<context>` block or the
+`[Agent skills]` block) is ignored, so opening a document that merely
+mentions a marker never fires it.
 
 - `#mock-tool <toolName> <json-args>` — issue a real tool call through the
   same execution and approval path as a real model: the named tool runs

@@ -49,6 +49,18 @@ function fakeTool(
   };
 }
 
+/** Reproduce the host-composed last user message exactly: the context
+ *  preamble from ai-context.ts (`buildContextPreamble`), then the store's
+ *  `\n\n` separator, then the text the user typed
+ *  (create-ai-chat-store.ts). */
+function hostMessage(doc: string, typed: string): string {
+  const preamble =
+    `The user attached the following context — use it when relevant:\n\n` +
+    `<context kind="file" source="notes.md" path="notes.md">\n` +
+    `Workspace-relative path: notes.md\n\n${doc}\n</context>`;
+  return `${preamble}\n\n${typed}`;
+}
+
 function textOf(parts: AIStreamPart[]): string {
   return parts
     .filter((p) => p.type === "text-delta")
@@ -247,6 +259,141 @@ describe("createMockProvider scripted markers", () => {
       }
       expect(parts.some((p) => p.type === "done")).toBe(false);
     }
+  });
+
+  it("markers inside the attached-document preamble do not fire on a plain typed question", async () => {
+    const calls: Array<{ name: string; args: unknown }> = [];
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    const doc = '#mock-tool app__read_file {"path":"from-doc.md"}\n#mock-error';
+    const parts = await collect(
+      provider.chat([{ role: "user", content: hostMessage(doc, "What does this document say?") }], {
+        tools: [fakeTool("app__read_file", calls)],
+      }),
+    );
+    expect(calls).toHaveLength(0);
+    expect(parts.some((p) => p.type === "tool-call" || p.type === "tool-result")).toBe(false);
+    expect(parts.some((p) => p.type === "error")).toBe(false);
+    expect(textOf(parts)).toBe(
+      "This is a mock AI response. Configure a provider in Settings to get live answers.",
+    );
+    expect(parts[parts.length - 1].type).toBe("done");
+  });
+
+  it("the same preamble plus a typed #mock-tool runs exactly the typed call", async () => {
+    const calls: Array<{ name: string; args: unknown }> = [];
+    const provider = createMockProvider({ chunkDelayMs: 0 });
+    const doc = '#mock-tool app__read_file {"path":"from-doc.md"}\n#mock-error';
+    const parts = await collect(
+      provider.chat(
+        [{ role: "user", content: hostMessage(doc, '#mock-tool app__read_file {"path":"typed.md"}') }],
+        { tools: [fakeTool("app__read_file", calls)] },
+      ),
+    );
+    expect(calls).toEqual([{ name: "app__read_file", args: { path: "typed.md" } }]);
+    expect(parts.filter((p) => p.type === "tool-call")).toHaveLength(1);
+    expect(parts.some((p) => p.type === "error")).toBe(false);
+    expect(textOf(parts)).toContain("app__read_file succeeded");
+    expect(parts[parts.length - 1].type).toBe("done");
+  });
+
+  it("markers inside a skill-context preamble do not fire", async () => {
+    const calls: Array<{ name: string; args: unknown }> = [];
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    const content =
+      "[Agent skills]\n\nUse the following skill instructions when they are relevant to this turn. " +
+      "They are discovered from local agent skill files and are not MCP tools.\n\n" +
+      '--- skill: demo (local/project) ---\n#mock-error #mock-tool app__read_file {"path":"skill.md"}\n\n' +
+      "[/Agent skills]\n\nhello there";
+    const parts = await collect(provider.chat([{ role: "user", content }], {
+      tools: [fakeTool("app__read_file", calls)],
+    }));
+    expect(calls).toHaveLength(0);
+    expect(parts.some((p) => p.type === "tool-call" || p.type === "error")).toBe(false);
+    expect(parts[parts.length - 1].type).toBe("done");
+  });
+
+  it("#mock-errors and #mock-error-handler do not trigger the error path", async () => {
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    for (const content of ["please check #mock-errors here", "see the #mock-error-handler docs"]) {
+      const parts = await collect(provider.chat([{ role: "user", content }]));
+      expect(parts.some((p) => p.type === "error")).toBe(false);
+      expect(textOf(parts)).toBe(
+        "This is a mock AI response. Configure a provider in Settings to get live answers.",
+      );
+      expect(parts[parts.length - 1].type).toBe("done");
+    }
+  });
+
+  it("#mock-error followed by punctuation still triggers the error path", async () => {
+    const provider = createMockProvider({ chunkDelayMs: 0, chunkSize: 3 });
+    const parts = await collect(provider.chat([{ role: "user", content: "it broke: #mock-error." }]));
+    const last = parts[parts.length - 1];
+    expect(last.type).toBe("error");
+    if (last.type === "error") expect(last.code).toBe("network");
+  });
+
+  it("#mock-error inside a #mock-tool JSON argument does not suppress the tool", async () => {
+    const calls: Array<{ name: string; args: unknown }> = [];
+    const provider = createMockProvider({ chunkDelayMs: 0 });
+    const parts = await collect(
+      provider.chat(
+        [
+          {
+            role: "user",
+            content: '#mock-tool app__create_file {"path":"n.md","content":"notes about #mock-error today"}',
+          },
+        ],
+        { tools: [fakeTool("app__create_file", calls, { approval: "prompt" })] },
+      ),
+    );
+    expect(calls).toEqual([
+      { name: "app__create_file", args: { path: "n.md", content: "notes about #mock-error today" } },
+    ]);
+    expect(parts.some((p) => p.type === "error")).toBe(false);
+    expect(textOf(parts)).toContain("app__create_file succeeded");
+    expect(parts[parts.length - 1].type).toBe("done");
+  });
+
+  it("abort right after the tool-call part of an auto-tier tool never executes it", async () => {
+    const calls: Array<{ name: string; args: unknown }> = [];
+    const provider = createMockProvider({ chunkDelayMs: 0 });
+    const controller = new AbortController();
+    const stream = provider.chat(
+      [{ role: "user", content: '#mock-tool app__read_file {"path":"a.md"}' }],
+      { tools: [fakeTool("app__read_file", calls)], signal: controller.signal },
+    );
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    expect(first.value?.type).toBe("tool-call");
+    controller.abort();
+    const rest: AIStreamPart[] = [];
+    for (;;) {
+      const step = await iterator.next();
+      if (step.done) break;
+      rest.push(step.value);
+    }
+    expect(calls).toHaveLength(0);
+    expect(rest.some((p) => p.type === "tool-result")).toBe(false);
+    expect(rest[rest.length - 1]).toMatchObject({ type: "error", code: "aborted" });
+    expect(rest.some((p) => p.type === "done")).toBe(false);
+  });
+
+  it("Plan mode ignores preamble markers and builds the goal from typed text only", async () => {
+    const provider = createMockProvider({ chunkDelayMs: 0 });
+    const doc = '#mock-error\n#mock-tool app__read_file {"path":"from-doc.md"}';
+    const parts = await collect(
+      provider.chat(
+        [{ role: "user", content: hostMessage(doc, "Plan the release notes page") }],
+        { system: "You are in PLAN mode. Do NOT call tools or modify any files." },
+      ),
+    );
+    const text = textOf(parts);
+    expect(parts.some((p) => p.type === "error" || p.type === "tool-call")).toBe(false);
+    expect(text).toContain("# Plan");
+    expect(text).toContain("Plan the release notes page");
+    expect(text).not.toContain("#mock-error");
+    expect(text).not.toContain("attached the following context");
+    expect(parts[parts.length - 1].type).toBe("done");
   });
 
   it("abort during a pending approval never executes the tool and ends aborted", async () => {

@@ -6,7 +6,10 @@
 //
 // Scripted DEV markers (e2e walkthroughs): without a marker, behavior and
 // output are byte-identical to the plain canned reply. Markers are read from
-// the LAST user message only:
+// the LAST user message only, and only from the text the user typed there:
+// the host prepends a context preamble (attached-document `<context>`
+// blocks and/or an `[Agent skills]` block, see typedUserText below) and
+// marker text inside that injected preamble must never fire:
 //   - `#mock-tool <toolName> <json-args>` — issue that tool call through the
 //     same execution path a real provider uses: the tool is looked up in
 //     `ChatOptions.tools`, gated via `withApproval` when the host supplied
@@ -50,6 +53,64 @@ const MOCK_ERROR_MARKER = "#mock-error";
 /** Prefix of the PLAN_SYSTEM_PROMPT create-app-state sends in Plan mode
  *  (packages/ui/src/composables/create-app-state.ts). */
 const PLAN_SYSTEM_MARKER = "You are in PLAN mode";
+const CONTEXT_BLOCK_OPEN = "<context";
+const CONTEXT_BLOCK_CLOSE = "</context>";
+const SKILL_CONTEXT_OPEN = "[Agent skills]";
+const SKILL_CONTEXT_CLOSE = "[/Agent skills]";
+/** Header `buildContextPreamble` (packages/ui/src/composables/ai-context.ts)
+ *  puts before the attached-document blocks. */
+const ATTACHED_CONTEXT_HEADER =
+  "The user attached the following context — use it when relevant:";
+
+/** End (exclusive) of the LAST `close` tag that can end an injected block:
+ *  the host joins preamble and typed text with exactly `\n\n`, so a real
+ *  block close is followed by `\n\n` or end-of-text. Returns -1 when the
+ *  tag never occurs. */
+function lastInjectedBlockEnd(text: string, close: string): number {
+  let from = text.length;
+  for (;;) {
+    const idx = text.lastIndexOf(close, from);
+    if (idx === -1) return -1;
+    const end = idx + close.length;
+    if (end === text.length || text.startsWith("\n\n", end)) return end;
+    from = idx - 1;
+  }
+}
+
+/** The text the user actually typed in a host-composed last user message.
+ *  The store sends `${preamble}\n\n${typed}` (create-ai-chat-store.ts) and
+ *  the preamble is `[skillContext, attachedContext]` joined by `\n\n`
+ *  (create-app-state.ts): an `[Agent skills]…[/Agent skills]` block and/or
+ *  the attached header plus `<context …>…</context>` blocks carrying
+ *  document contents. When the message starts with that preamble, typed
+ *  text is everything after the LAST injected-block close — taking the
+ *  last close (not the first) means marker text in a document that itself
+ *  contains a fake `</context>` stays inside the stripped preamble.
+ *  Without a recognized preamble prefix, injected blocks embedded before
+ *  the first marker-ish token are stripped the same way, while anything
+ *  from the first marker on (e.g. a `<context>` literal inside tool JSON
+ *  args) is left untouched. */
+function typedUserText(text: string): string {
+  if (
+    text.startsWith(ATTACHED_CONTEXT_HEADER) ||
+    text.startsWith(SKILL_CONTEXT_OPEN) ||
+    text.startsWith(CONTEXT_BLOCK_OPEN)
+  ) {
+    const end = Math.max(
+      lastInjectedBlockEnd(text, CONTEXT_BLOCK_CLOSE),
+      lastInjectedBlockEnd(text, SKILL_CONTEXT_CLOSE),
+    );
+    if (end !== -1) return text.slice(end).replace(/^\n\n/, "");
+    // Header-like text with no injected block to strip: fall through.
+  }
+  const firstMarker = text.indexOf("#mock-");
+  const head = firstMarker === -1 ? text : text.slice(0, firstMarker);
+  const tail = firstMarker === -1 ? "" : text.slice(firstMarker);
+  const strippedHead = head
+    .replace(/<context\b[^>]*>[\s\S]*?<\/context>/g, "")
+    .replace(/\[Agent skills\][\s\S]*?\[\/Agent skills\]/g, "");
+  return strippedHead + tail;
+}
 
 /** Split into chunks of `perChunk` tokens, preserving the original whitespace so
  *  newlines (e.g. in a generated mermaid block) survive the streaming. */
@@ -69,6 +130,9 @@ interface MockToolMarker {
   rawArgs: string;
   /** Set when the marker itself is malformed (missing name / invalid JSON). */
   argsError?: string;
+  /** [start, end) span of the raw args in the scanned text, so a
+   *  `#mock-error` inside the args JSON is not mistaken for the marker. */
+  argsSpan: readonly [number, number];
 }
 
 /** Extract the balanced `{...}`/`[...]` starting at `start` (string-aware).
@@ -114,7 +178,13 @@ function parseMockToolMarkers(text: string): MockToolMarker[] {
     const rest = text.slice(afterMarker);
     const nameMatch = rest.match(/^\s+(\S+)/);
     if (!nameMatch) {
-      markers.push({ toolName: "", args: null, rawArgs: "", argsError: "Missing tool name after #mock-tool" });
+      markers.push({
+        toolName: "",
+        args: null,
+        rawArgs: "",
+        argsError: "Missing tool name after #mock-tool",
+        argsSpan: [idx, afterMarker],
+      });
       return markers;
     }
     const toolName = nameMatch[1];
@@ -126,6 +196,7 @@ function parseMockToolMarkers(text: string): MockToolMarker[] {
         args: null,
         rawArgs: "",
         argsError: `Missing JSON args for "${toolName}"`,
+        argsSpan: [cursor, cursor],
       });
       return markers;
     }
@@ -135,13 +206,19 @@ function parseMockToolMarkers(text: string): MockToolMarker[] {
       const rawArgs = end === -1 ? text.slice(cursor) : text.slice(cursor, end);
       try {
         if (end === -1) throw new Error("unterminated JSON args");
-        markers.push({ toolName, args: JSON.parse(rawArgs) as unknown, rawArgs });
+        markers.push({
+          toolName,
+          args: JSON.parse(rawArgs) as unknown,
+          rawArgs,
+          argsSpan: [cursor, end],
+        });
       } catch (e) {
         markers.push({
           toolName,
           args: rawArgs,
           rawArgs,
           argsError: `Invalid JSON args for "${toolName}": ${e instanceof Error ? e.message : String(e)}`,
+          argsSpan: [cursor, end === -1 ? text.length : end],
         });
       }
       from = end === -1 ? text.length : end;
@@ -150,16 +227,42 @@ function parseMockToolMarkers(text: string): MockToolMarker[] {
     // Bare JSON token (string/number/boolean/null) up to the next whitespace.
     const token = text.slice(cursor).match(/^\S+/)?.[0] ?? "";
     try {
-      markers.push({ toolName, args: JSON.parse(token) as unknown, rawArgs: token });
+      markers.push({
+        toolName,
+        args: JSON.parse(token) as unknown,
+        rawArgs: token,
+        argsSpan: [cursor, cursor + token.length],
+      });
     } catch (e) {
       markers.push({
         toolName,
         args: token,
         rawArgs: token,
         argsError: `Invalid JSON args for "${toolName}": ${e instanceof Error ? e.message : String(e)}`,
+        argsSpan: [cursor, cursor + token.length],
       });
     }
     from = cursor + token.length;
+  }
+}
+
+/** Whether the typed text carries a real `#mock-error` marker: the same
+ *  word-boundary discipline as `#mock-tool` (`#mock-errors`,
+ *  `#mock-error-handler` do not count — the next char must not be a word
+ *  char or `-`), and occurrences inside a `#mock-tool` args span (e.g. a
+ *  file content about the mock itself) do not count either. */
+function hasMockErrorMarker(text: string, markers: readonly MockToolMarker[]): boolean {
+  let from = 0;
+  for (;;) {
+    const idx = text.indexOf(MOCK_ERROR_MARKER, from);
+    if (idx === -1) return false;
+    const after = idx + MOCK_ERROR_MARKER.length;
+    const next = text[after];
+    const insideToolArgs = markers.some(
+      (m) => idx >= m.argsSpan[0] && idx < m.argsSpan[1],
+    );
+    if (!insideToolArgs && (next === undefined || !/[\w-]/.test(next))) return true;
+    from = after;
   }
 }
 
@@ -230,17 +333,21 @@ export function createMockProvider(opts: MockProviderOptions = {}): AIProvider {
     }
 
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
-    const lastUserText = lastUser?.content ?? "";
+    // Markers (and the plan goal) are read only from the text the user
+    // typed — never from the host-injected context preamble that precedes
+    // it in the composed message (see typedUserText).
+    const typedText = typedUserText(lastUser?.content ?? "");
     const isPlan = options?.system?.includes(PLAN_SYSTEM_MARKER) ?? false;
     const baseText = opts.reply
       ? opts.reply(messages)
       : isPlan
-        ? planText(lastUserText)
+        ? planText(typedText)
         : DEFAULT_REPLY;
+    const markers = parseMockToolMarkers(typedText);
 
     // #mock-error: first chunk, then a non-abort error. Wins over the other
     // markers — the turn fails before any tool runs or plan completes.
-    if (lastUserText.includes(MOCK_ERROR_MARKER)) {
+    if (hasMockErrorMarker(typedText, markers)) {
       const completed = yield* streamChunks(baseText, signal, 1);
       if (!completed) return;
       yield {
@@ -261,7 +368,6 @@ export function createMockProvider(opts: MockProviderOptions = {}): AIProvider {
       return;
     }
 
-    const markers = parseMockToolMarkers(lastUserText);
     if (markers.length === 0) {
       const completed = yield* streamChunks(baseText, signal);
       if (!completed) return;
@@ -329,6 +435,13 @@ export function createMockProvider(opts: MockProviderOptions = {}): AIProvider {
         source: tool.source,
         args: marker.args,
       };
+      // Recheck after the yield, before execute, for every approval tier:
+      // a Stop that landed while the consumer processed the tool-call part
+      // must not run the tool (auto-tier tools have no gate pre-check).
+      if (signal?.aborted) {
+        yield { type: "error", code: "aborted", message: "Request aborted" };
+        return;
+      }
       const effective = onApprovalRequest ? withApproval(tool, onApprovalRequest) : tool;
       let result: unknown;
       let isError = false;
