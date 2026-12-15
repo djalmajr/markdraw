@@ -343,14 +343,14 @@ describe("AiPanel", () => {
     await waitFor(() => {
       expect(baseElement.textContent).toContain("hello there");
     });
-    expect(baseElement.querySelector(".ai-message-user")).not.toBeNull();
-    expect(baseElement.querySelector(".ai-message-assistant")).not.toBeNull();
+    expect(baseElement.querySelector('[data-slot="message"][data-align="end"]')).not.toBeNull();
+    expect(baseElement.querySelector('[data-slot="message"][data-align="start"]')).not.toBeNull();
     expect(baseElement.querySelector(".ai-empty")).toBeNull();
     // composer cleared after send
     expect(textarea.value).toBe("");
   });
 
-  it("renders tool chips (name + source) for a message with tool activity", () => {
+  it("renders a Tool line (name + source) for a message with tool activity", () => {
     const { baseElement } = render(() => (
       <AiMessage
         role="assistant"
@@ -365,11 +365,8 @@ describe("AiPanel", () => {
         ]}
       />
     ));
-    const chip = baseElement.querySelector(".ai-tool-chip");
-    expect(chip).not.toBeNull();
-    expect(chip?.textContent).toContain("search_docs");
-    expect(chip?.textContent).toContain("memory");
-    expect(baseElement.querySelector(".ai-tool-chip-done")).not.toBeNull();
+    expect(baseElement.textContent).toContain("Ran search_docs · memory");
+    expect(baseElement.querySelector(".ai-tool-chip")).toBeNull();
   });
 
   it("de-namespaces app tools and hides the redundant 'app' source", () => {
@@ -380,12 +377,10 @@ describe("AiPanel", () => {
         tools={[{ toolCallId: "t1", toolName: "app__read_active_doc", source: "app", status: "done" }]}
       />
     ));
-    const chip = baseElement.querySelector(".ai-tool-chip")!;
-    expect(chip.querySelector(".ai-tool-chip-name")?.textContent).toBe("Active document");
-    expect(chip.getAttribute("title")).toBe("Read active document");
-    expect(chip.textContent).not.toContain("app__");
-    // The "· app" source chip is hidden for in-process app tools.
-    expect(chip.querySelector(".ai-tool-chip-source")).toBeNull();
+    expect(baseElement.textContent).toContain("Ran Active document");
+    expect(baseElement.textContent).not.toContain("app__");
+    // The "· app" source suffix is hidden for in-process app tools.
+    expect(baseElement.textContent).not.toContain("· app");
   });
 
   it("renders compact activity targets for file tools", () => {
@@ -406,12 +401,12 @@ describe("AiPanel", () => {
       />
     ));
 
-    const chip = baseElement.querySelector(".ai-tool-chip")!;
-    expect(chip.querySelector(".ai-tool-chip-name")?.textContent).toBe("output/playwright/mermaid-example.md");
-    expect(chip.getAttribute("title")).toBe("Creating file output/playwright/mermaid-example.md");
+    expect(baseElement.textContent).toContain(
+      "Running output/playwright/mermaid-example.md",
+    );
   });
 
-  it("expands a tool chip into a terminal block with the result, and collapses on re-click", () => {
+  it("expands a Tool line to show the result, and collapses on re-click", () => {
     const { baseElement } = render(() => (
       <AiMessage
         role="assistant"
@@ -427,17 +422,20 @@ describe("AiPanel", () => {
         ]}
       />
     ));
-    expect(baseElement.querySelector(".ai-tool-output")).toBeNull();
-    const chip = baseElement.querySelector(".ai-tool-chip") as HTMLButtonElement;
-    fire.click(chip);
-    const out = baseElement.querySelector(".ai-tool-output");
-    expect(out?.textContent).toContain("[DIR] diagramas");
-    expect(chip.getAttribute("aria-expanded")).toBe("true");
-    fire.click(chip);
-    expect(baseElement.querySelector(".ai-tool-output")).toBeNull();
+    const trigger = baseElement.querySelector(
+      '[data-slot="trace-collapsible-trigger"]',
+    ) as HTMLButtonElement;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(baseElement.textContent).not.toContain("[DIR] diagramas");
+    fire.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(baseElement.textContent).toContain("[DIR] diagramas");
+    fire.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(baseElement.textContent).not.toContain("[DIR] diagramas");
   });
 
-  it("expands a still-running tool chip showing its args", () => {
+  it("shows a still-running tool as a running Tool line without args body", () => {
     const { baseElement } = render(() => (
       <AiMessage
         role="assistant"
@@ -453,10 +451,10 @@ describe("AiPanel", () => {
         ]}
       />
     ));
-    fire.click(baseElement.querySelector(".ai-tool-chip") as HTMLElement);
-    const out = baseElement.querySelector(".ai-tool-output");
-    expect(out?.textContent).toContain("add");
-    expect(out?.textContent).toContain('"a": 17');
+    expect(baseElement.textContent).toContain("Running add · e2e-echo");
+    // An input-available Tool line has no output body — args stay unshown
+    // until the call settles.
+    expect(baseElement.textContent).not.toContain('"a": 17');
   });
 
   it("intercepts reply links: opens http(s) externally and never navigates the webview", () => {
@@ -537,7 +535,7 @@ describe("AiPanel", () => {
       value: { writeText },
     });
     const { baseElement } = render(() => <AiMessage content="copy me" role="assistant" />);
-    const btn = baseElement.querySelector(".ai-msg-action-btn") as HTMLButtonElement;
+    const btn = baseElement.querySelector('[aria-label="Copy"]') as HTMLButtonElement;
     expect(btn.getAttribute("aria-label")).toBe("Copy");
     fire.click(btn);
     expect(writeText).toHaveBeenCalledWith("copy me");
@@ -550,7 +548,7 @@ describe("AiPanel", () => {
   it("renders the waiting indicator for an empty streaming assistant turn", () => {
     const { baseElement } = render(() => <AiMessage content="" role="assistant" streaming />);
 
-    expect(baseElement.querySelector(".ai-message-role")?.textContent).toBe("Markdraw");
+    expect(baseElement.querySelector('[data-slot="message"]')).not.toBeNull();
     expect(baseElement.querySelector(".ai-message-waiting")).not.toBeNull();
     expect([
       "Asking the cursor for patience",
@@ -561,7 +559,7 @@ describe("AiPanel", () => {
       "Polishing the dots",
     ]).toContain(baseElement.querySelector(".ai-message-waiting-text")?.textContent);
     expect(baseElement.querySelector(".ai-message-waiting-dots")).not.toBeNull();
-    expect(baseElement.querySelector(".ai-msg-action-btn")).toBeNull();
+    expect(baseElement.querySelector('[aria-label="Copy"]')).toBeNull();
   });
 
   it("renders assistant markdown and keeps the waiting indicator while streaming text arrives", async () => {
@@ -573,7 +571,7 @@ describe("AiPanel", () => {
       expect(baseElement.querySelector(".ai-markdown")?.textContent).toContain("partial");
     });
     expect(baseElement.querySelector(".ai-message-waiting")).not.toBeNull();
-    expect(baseElement.querySelector(".ai-msg-action-btn")).toBeNull();
+    expect(baseElement.querySelector('[aria-label="Copy"]')).toBeNull();
   });
 
   it("shows retry only on the last assistant message and regenerates on click", async () => {
@@ -592,7 +590,7 @@ describe("AiPanel", () => {
     expect(baseElement.querySelectorAll('[aria-label="Copy"]')).toHaveLength(4);
     const retries = baseElement.querySelectorAll('[aria-label="Regenerate"]');
     expect(retries).toHaveLength(1);
-    const bubbles = baseElement.querySelectorAll(".ai-message");
+    const bubbles = baseElement.querySelectorAll('[data-slot="message"]');
     expect(bubbles[bubbles.length - 1]!.contains(retries[0]!)).toBe(true);
     // Clicking retry drops "a2" and streams a fresh reply in its place.
     fire.click(retries[0]!);
@@ -776,7 +774,7 @@ describe("AiPanel", () => {
     expect(baseElement.textContent).not.toContain("secret-1");
   });
 
-  it("expanded tool chip output applies displayText (chip names stay raw)", () => {
+  it("expanded Tool output applies displayText (tool titles stay raw)", () => {
     // Tool args/results carry the placeholders the provider saw — the
     // expanded terminal block must show the restored values too.
     const store = createAiChatStore({
@@ -803,12 +801,13 @@ describe("AiPanel", () => {
         providerLabel="Mock"
       />
     ));
-    const chip = baseElement.querySelector(".ai-tool-chip") as HTMLButtonElement;
-    expect(chip.querySelector(".ai-tool-chip-name")?.textContent).toBe("File");
-    expect(chip.getAttribute("title")).toBe("Read file");
-    fire.click(chip);
-    const output = baseElement.querySelector(".ai-tool-output");
-    expect(output?.textContent).toBe("key: sk-realvalue");
+    expect(baseElement.textContent).toContain("Ran File");
+    const trigger = baseElement.querySelector(
+      '[data-slot="trace-collapsible-trigger"]',
+    ) as HTMLButtonElement;
+    fire.click(trigger);
+    expect(baseElement.textContent).toContain("key: sk-realvalue");
+    expect(baseElement.textContent).not.toContain("[secret-1]");
   });
 });
 
