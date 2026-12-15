@@ -9,6 +9,7 @@ import {
   mapFullStream,
   reasoningProviderOptions,
 } from "./ai-sdk.ts";
+import { DIGEST_HEADER } from "../compaction.ts";
 import type { FetchImpl } from "../engine.ts";
 import type { ResolvedModel } from "../resolve-model.ts";
 import type {
@@ -314,14 +315,17 @@ describe("ai-sdk engine context compaction", () => {
     expect(requests[0].messages[0].content).toBe("turn 0");
   });
 
-  it("caps an oversized history at MAX_CONTEXT_MESSAGES, dropping the oldest", async () => {
+  it("caps an oversized history at MAX_CONTEXT_MESSAGES and digests the oldest", async () => {
     const { fetchImpl, requests } = createFakeFetch([completionResponse("ok")]);
     const total = MAX_CONTEXT_MESSAGES + 50;
     const messages = turns(total);
     await chatThrough(fetchImpl, messages);
     const sent = requests[0].messages;
-    expect(sent).toHaveLength(MAX_CONTEXT_MESSAGES);
-    expect(sent[0].content).toBe("turn 50"); // oldest 50 dropped
+    // One digest message replaces the 50 dropped turns, ahead of the window.
+    expect(sent).toHaveLength(MAX_CONTEXT_MESSAGES + 1);
+    expect(sent[0].role).toBe("user");
+    expect(sent[0].content).toContain(DIGEST_HEADER);
+    expect(sent[1].content).toBe("turn 50");
     expect(sent[sent.length - 1].content).toBe(`turn ${total - 1}`); // latest kept
   });
 
@@ -333,10 +337,12 @@ describe("ai-sdk engine context compaction", () => {
     ];
     await chatThrough(fetchImpl, messages);
     const sent = requests[0].messages;
-    expect(sent).toHaveLength(MAX_CONTEXT_MESSAGES);
+    expect(sent).toHaveLength(MAX_CONTEXT_MESSAGES + 1);
     expect(sent[0]).toEqual({ role: "system", content: "rules" });
-    // The tail is the newest 199 turns of the 229 supplied.
-    expect(sent[1].content).toBe("turn 30");
+    // The digest comes right after the pinned system message, then the
+    // newest 199 turns of the 229 supplied.
+    expect(sent[1].content).toContain(DIGEST_HEADER);
+    expect(sent[2].content).toBe("turn 30");
     expect(sent[sent.length - 1].content).toBe("turn 228");
   });
 });
