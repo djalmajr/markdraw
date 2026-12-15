@@ -105,6 +105,35 @@ describe("renderChatMarkdown", () => {
     );
   });
 
+  // F2 (hostile): a URL scheme in inline code must never become an href,
+  // balanced or still streaming (the helper closing the backtick must not
+  // activate it either). Any case, padding, or scheme counts.
+  it.each([
+    "javascript:alert(1)//x/a.md",
+    "JavaScript:alert(1)//x/a.md",
+    " javascript:alert(1)//x/a.md",
+    "vbscript:msgbox(1)//x/a.md",
+    "data:text/html;base64,PHNjcmlwdD4//x/a.md",
+  ])("F2: scheme-bearing inline code does not become a link: %j", (content) => {
+    const balanced = renderChatMarkdown(`Open \`${content}\` done`);
+    expect(balanced).not.toMatch(/href="[^"]*:/i);
+    expect(balanced).not.toContain(`href="${content.trim()}"`);
+    expect(balanced).toContain("<code>");
+    expect(balanced).toContain(content.trim());
+    const streaming = renderStreamingChatMarkdown(`Open \`${content}`);
+    expect(streaming).not.toMatch(/href="[^"]*:/i);
+    expect(streaming).toContain("<code>");
+  });
+
+  it("F2 control: legitimate relative document paths in code still link", () => {
+    for (const target of ["docs/a.md", "./a.md", "./docs/a.md"]) {
+      const html = renderChatMarkdown(`Open \`${target}\` done`);
+      expect(html).toContain(`href="${target}"`);
+      const streaming = renderStreamingChatMarkdown(`Open \`${target}`);
+      expect(streaming).toContain(`href="${target}"`);
+    }
+  });
+
   it("links inline-code workspace document paths", () => {
     const html = renderChatMarkdown(
       "Open `apps/site/public/demo-folder/docs/architecture.adoc`.",
