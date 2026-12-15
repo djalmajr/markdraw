@@ -17,6 +17,11 @@ coverage
 # fast-check seed cache (regenerated on each run)
 **/.fast-check.json
 
+# Tear artifacts (packages/ui-races/tests): saved failures and recordings.
+# The component build cache lives under node_modules/.cache/tear (ignored above).
+.tear-failures/
+packages/ui-races/tests/recordings/
+
 # coverage snapshots that are not gits-tracked baseline
 **/coverage-summary.json
 !**/__coverage__/baseline.json

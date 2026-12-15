@@ -1,0 +1,27 @@
+{
+  "name": "@markdraw/ui-races",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test:tear": "bash tests/gate.sh",
+    "test:tear:install": "bunx playwright-core@1.62.1 install chromium-headless-shell"
+  },
+  "dependencies": {
+    "@markdraw/ai": "workspace:*",
+    "@markdraw/ui": "workspace:*",
+    "@solidjs/web": "2.0.1",
+    "solid-js": "2.0.1"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "^0.3.1",
+    "@anomaly/tear-browser": "^0.3.1",
+    "@iconify/json": "^2.2.558",
+    "@solidjs/vite-plugin": "3.0.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.3",
+    "unplugin-icons": "^24.0.0",
+    "vite": "^8.3.8"
+  }
+}

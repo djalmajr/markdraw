@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "runner": "vitest",
+  "outDir": "tests/tear-regressions",
+  "pins": [
+    {
+      "id": "ai-panel-scroll-send-sticks-to-end-growth-follow-pass-vfbcva",
+      "kind": "property",
+      "file": "ai-panel-scroll.tear.tsx",
+      "token": "tpbt1_VFBCVAEBuZ_BvOBXct0CAAECAAAAAAAAAQAAAAArM2c6"
+    }
+  ]
+}
