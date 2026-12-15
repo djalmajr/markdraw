@@ -5,6 +5,10 @@ import tailwindcss from "@tailwindcss/vite";
 import Icons from "unplugin-icons/vite";
 
 const host = process.env.TAURI_DEV_HOST;
+// Dev server port: 2444 for a manual `bun run dev:app`. The isolated e2e
+// instance (scripts/run-e2e.sh) exports MARKDRAW_VITE_PORT so its Vite never
+// collides with (strictPort) or replaces a hand-run dev server on 2444.
+const vitePort = Number(process.env.MARKDRAW_VITE_PORT ?? 2444);
 
 export default defineConfig({
   plugins: [
@@ -37,10 +41,10 @@ export default defineConfig({
     entries: ["index.html"],
   },
   server: {
-    port: 2444,
+    port: vitePort,
     strictPort: true,
     host: host || "127.0.0.1",
-    hmr: host ? { protocol: "ws", host, port: 2445 } : undefined,
+    hmr: host ? { protocol: "ws", host, port: vitePort + 1 } : undefined,
     watch: {
       // Don't let the dev server full-reload the webview when a document opened
       // from inside the repo changes. `e2e/fixtures/**` holds sample workspaces

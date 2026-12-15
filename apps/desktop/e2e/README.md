@@ -17,18 +17,28 @@ harnesses. Always read fixtures by absolute path resolved at runtime.
 
 ## Running locally
 
-The MCP-driven harness needs a running `tauri dev` instance with the MCP
-bridge bound on `127.0.0.1` (default). Start the app first:
+Always run the suite through the orchestrator, which spawns its own
+**isolated** instance and never touches a hand-run dev app:
 
 ```bash
-bun run dev:app
+bash scripts/run-e2e.sh
 ```
 
-Then in another terminal:
+The isolated instance differs from `bun run dev:app` in every shared
+resource: bridge port `9323` (`TAURI_MCP_BRIDGE_PORT`), Vite port `2446`
+(`MARKDRAW_VITE_PORT`), and Tauri identifier `app.markdraw-e2e`
+(`src-tauri/tauri.e2e.conf.json`) — its own app-data dir, localStorage and
+(empty) AI config, so DEV falls back to the mock provider. The script
+refuses to run if either port is already bound (it never reuses a bridge
+it did not spawn), moves only its own window (by descendant PID) to eDP-2
+workspace 2 on Hyprland, runs all specs, and tears down only its own
+process tree. Each spec clears web storage in `beforeAll`
+(`clearWebviewStorage` in `bridge.ts`) so localStorage cannot leak
+between specs.
 
-```bash
-bun run e2e
-```
+A bare `bun test e2e/specs` (no orchestration) defaults the bridge client
+to the unbound port 9233, so every spec skips itself instead of driving
+whatever happens to be running.
 
 ## CI
 

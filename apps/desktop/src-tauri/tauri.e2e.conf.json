@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-config-schema/schema.json",
+  "productName": "Markdraw E2E",
+  "identifier": "app.markdraw-e2e",
+  "build": {
+    "beforeDevCommand": "bun run dev:frontend",
+    "devUrl": "http://127.0.0.1:2446"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Markdraw (e2e)",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 600,
+        "minHeight": 400,
+        "resizable": true,
+        "fullscreen": false,
+        "dragDropEnabled": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "active": false
+    }
+  }
+}

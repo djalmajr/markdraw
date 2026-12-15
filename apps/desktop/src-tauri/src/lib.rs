@@ -1433,13 +1433,21 @@ pub fn run() {
 
     // Dev-only: bind on 127.0.0.1 so the MCP bridge isn't exposed on the LAN.
     // Uses the plugin's default port (9223) so `@hypothesi/tauri-mcp-server`
-    // connects with no extra configuration.
+    // connects with no extra configuration. `TAURI_MCP_BRIDGE_PORT` overrides
+    // the base port so an isolated e2e instance (scripts/run-e2e.sh) can bind
+    // its own port instead of colliding with — or being discovered instead
+    // of — a manually run dev app already bound on 9223. Unset/invalid keeps
+    // the default, so `bun run dev:app` is unchanged.
     #[cfg(debug_assertions)]
     {
+        let bridge_port = std::env::var("TAURI_MCP_BRIDGE_PORT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u16>().ok())
+            .unwrap_or(9223);
         builder = builder.plugin(
             tauri_plugin_mcp_bridge::Builder::new()
                 .bind_address("127.0.0.1")
-                .base_port(9223)
+                .base_port(bridge_port)
                 .build(),
         );
     }
