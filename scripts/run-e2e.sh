@@ -26,6 +26,12 @@
 # already bound before launch it refuses to run, instead of driving (and
 # tearing down) someone else's app.
 #
+# Hold mode (manual persona walkthroughs, see docs/ux/README.md):
+#   E2E_HOLD=1               skip the specs and keep the isolated instance
+#                            up until the app exits or this script gets
+#                            INT/TERM (Ctrl-C); teardown is the same EXIT
+#                            trap as a normal run, so only this tree dies.
+#
 # Test hooks (harness only, never set in normal runs):
 #   E2E_TEST_NO_PROC=1       pretend /proc does not exist (teardown falls
 #                            back to a `ps`/`pgrep` tree walk)
@@ -473,6 +479,15 @@ PY
   fi
 else
   echo "⚠ hyprctl/python3 unavailable; leaving the e2e window where it opened" >&2
+fi
+
+if [ "${E2E_HOLD:-0}" = "1" ]; then
+  echo "▶ E2E_HOLD=1: specs skipped; instance held (bridge $BRIDGE_HOST:$BRIDGE_PORT, vite 127.0.0.1:$VITE_PORT). Ctrl-C or SIGTERM to pid $$ tears it down."
+  # `wait` returns when the app exits; a trapped INT/TERM interrupts it and
+  # runs cleanup. Either way the EXIT trap tears down only this tree.
+  wait "$DEV_PID" || true
+  echo "▶ e2e instance exited"
+  exit 0
 fi
 
 echo "▶ Running E2E specs"
