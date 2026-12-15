@@ -227,15 +227,6 @@
   user-select: text;
 }
 
-/* Chat replies and expanded tool output are content too — selectable so text
-   can be copied by hand, not only via the per-message Copy button. */
-.app .ai-message-text,
-.app .ai-message-text *,
-.app .ai-tool-output {
-  -webkit-user-select: text;
-  user-select: text;
-}
-
 .app.drag-over {
   box-shadow: inset 0 0 0 3px hsl(var(--primary));
 }
@@ -389,7 +380,6 @@
   background: #e81123;
   color: #fff;
 }
-
 
 .toolbar-window-frame:active {
   cursor: default;
@@ -748,7 +738,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   background: hsl(var(--primary) / 0.05);
 }
 
-
 /* === File Tree === */
 .file-tree {
   display: flex;
@@ -1036,7 +1025,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   white-space: nowrap;
 }
 
-
 .tree-item {
   display: flex;
   align-items: center;
@@ -1194,7 +1182,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
 .tree-item-more:hover {
   color: hsl(var(--foreground));
 }
-
 
 .chevron-expanded {
   transform: rotate(90deg);
@@ -2281,80 +2268,12 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   text-transform: capitalize;
 }
 
-/* ScrollArea root — owns the flex sizing; overflow + the custom scrollbar live
-   inside the component. The flex-column message layout moves to the measured
-   content wrapper (.ai-messages-content) since that's the messages' parent. */
+/* Conversation wrapper — owns the flex sizing; overflow + scrolling live
+   inside the MessageScroller component. */
 .ai-messages-wrap {
   position: relative;
   flex: 1;
   min-height: 0;
-}
-
-.ai-messages {
-  height: 100%;
-  min-height: 0;
-}
-
-.ai-messages-content {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 12px 12px;
-}
-
-.ai-scroll-bottom-chip {
-  position: absolute;
-  left: 50%;
-  bottom: 10px;
-  z-index: 12;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 999px;
-  background: hsl(var(--background));
-  color: hsl(var(--primary));
-  box-shadow: 0 2px 8px hsl(var(--foreground) / 0.08);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.ai-scroll-bottom-chip:hover {
-  border-color: hsl(var(--primary) / 0.28);
-  background: hsl(var(--accent) / 0.65);
-}
-
-.ai-message {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ai-message-role {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: hsl(var(--muted-foreground));
-}
-
-.ai-message-text {
-  font-size: 13px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-  border-radius: 5px;
-  padding: 8px 10px;
-}
-
-.ai-message-user .ai-message-text {
-  background: hsl(var(--bg-hover));
-  color: hsl(var(--foreground));
-  border: 1px solid color-mix(in srgb, hsl(var(--bg-hover)) 88%, hsl(var(--foreground)) 12%);
 }
 
 .ai-message-context-used {
@@ -2389,107 +2308,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.ai-message-assistant .ai-message-text {
-  background: hsl(var(--secondary));
-  color: hsl(var(--foreground));
-  padding-left: 0;
-  padding-right: 0;
-}
-
-/* Tool-call chips on assistant turns (AiToolChips): compact pills naming the
-   tool + source server, with running/error accents. */
-.ai-tool-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 4px;
-}
-
-.ai-tool-chip {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 5px;
-  max-width: 100%;
-  min-width: 0;
-  font-size: 11px;
-  font-family: inherit;
-  line-height: 1.25;
-  padding: 3px 0;
-  border-radius: 2px;
-  background: transparent;
-  border: 1px solid transparent;
-  color: hsl(var(--muted-foreground));
-  cursor: pointer;
-  text-align: left;
-}
-
-.ai-tool-chip:hover,
-.ai-tool-chip-open {
-  color: hsl(var(--foreground));
-}
-
-/* Expanded tool call — raw args/result in a terminal-style block (dark in both
-   themes on purpose: it is machine output, not prose). */
-.ai-tool-output {
-  flex-basis: 100%;
-  margin: 2px 0 0;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: hsl(234 20% 12%);
-  border: 1px solid hsl(233 16% 22%);
-  color: hsl(226 40% 86%);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 240px;
-  overflow-y: auto;
-}
-
-.ai-tool-chip-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 13px;
-  height: 13px;
-  opacity: 0.7;
-}
-
-.ai-tool-chip-icon svg {
-  width: 13px;
-  height: 13px;
-}
-
-.ai-tool-chip-name {
-  min-width: 0;
-  font-weight: 400;
-  color: inherit;
-  overflow-wrap: anywhere;
-}
-
-.ai-tool-chip-source {
-  color: hsl(var(--muted-foreground));
-}
-
-.ai-tool-chip-running {
-  color: hsl(var(--muted-foreground));
-}
-
-.ai-tool-chip-running .ai-tool-chip-icon {
-  animation: ai-tool-chip-pulse 1.2s ease-in-out infinite;
-}
-
-.ai-tool-chip-error {
-  border-color: hsl(var(--destructive) / 0.45);
-  color: hsl(var(--destructive));
-}
-
-.ai-tool-chip-error .ai-tool-chip-name {
-  color: hsl(var(--destructive));
 }
 
 /* Rendered assistant markdown — reset the plain-text `pre-wrap` and give the
@@ -2627,40 +2445,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   }
 }
 
-@keyframes ai-tool-chip-pulse {
-  50% {
-    opacity: 0.3;
-  }
-}
-
-.ai-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 24px 12px;
-  text-align: center;
-}
-
-.ai-empty-icon {
-  color: hsl(var(--primary));
-}
-
-.ai-empty-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: hsl(var(--foreground));
-}
-
-.ai-empty-body {
-  font-size: 12px;
-  line-height: 1.5;
-  color: hsl(var(--muted-foreground));
-  max-width: 260px;
-}
-
 .ai-error {
   font-size: 12px;
   line-height: 1.4;
@@ -2668,35 +2452,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   padding: 6px 8px;
   background: hsl(var(--destructive) / 0.12);
   color: hsl(var(--destructive));
-}
-
-/* Composer as a single "box" (modern-editor style): a bordered container with
-   a borderless textarea on top and a footer row — model chip on the left, the
-   context-usage button + an embedded send arrow on the right. */
-.ai-composer {
-  position: relative;
-  margin: 8px 12px 12px;
-  display: flex;
-  flex-direction: column;
-  min-width: 200px;
-}
-
-/* OpenCode-style: the bordered box wraps only the input + send. The
-   mode/model/reasoning selects live on a bar that tucks BEHIND this box. */
-.ai-composer-box {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid hsl(var(--foreground) / 0.13);
-  border-radius: 7px;
-  background: hsl(var(--background));
-}
-/* Focus indicator on the prompt box only — a slightly darker border + a
-   discreet neutral (gray) ring, not the teal accent ring. */
-.ai-composer-box:focus-within {
-  border-color: hsl(var(--foreground) / 0.28);
-  box-shadow: 0 0 0 2px hsl(var(--foreground) / 0.08);
 }
 
 /* @-mention autocomplete, floating above the composer. */
@@ -2771,10 +2526,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
 .ai-slash-name {
   font-weight: 500;
 }
-.ai-composer-dragover .ai-composer-box {
-  border-color: hsl(var(--primary));
-  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.3);
-}
 
 /* Context chips (attached files / selections) above the textarea. */
 .ai-context-bar {
@@ -2821,41 +2572,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   background: hsl(var(--primary) / 0.15);
 }
 
-/* Inline @-mention tokens (Cursor-style): a backdrop div mirrors the textarea
-   text 1:1 UNDERNEATH it, with each tracked token wrapped in an accent pill.
-   The metric block is SHARED — any font/padding/line-height/wrapping drift
-   between the two layers would misalign the pills behind the glyphs. */
-/* Scoped under the wrap so the wrapping metrics can't leak into other reusers
-   of .ai-composer-input (the settings panel borrows that class). */
-.ai-composer-input-wrap .ai-composer-input,
-.ai-composer-highlight {
-  font-size: 13px;
-  line-height: 1.45;
-  padding: 10px 12px 2px;
-  font-family: inherit;
-  white-space: pre-wrap;
-  word-break: normal;
-  overflow-wrap: break-word;
-}
-
-.ai-composer-input-wrap {
-  position: relative;
-}
-
-.ai-composer-input-wrap .ai-composer-input {
-  /* display: block kills the inline-block baseline gap (the inset-0 backdrop
-     would otherwise be a few px taller than the textarea). The hidden
-     scrollbar matters for alignment too: the global 8px layout-consuming
-     scrollbar would shrink the textarea's wrap width while the backdrop
-     keeps full width — every wrapped line's pills would drift. */
-  display: block;
-  scrollbar-width: none;
-}
-
-.ai-composer-input-wrap .ai-composer-input::-webkit-scrollbar {
-  display: none;
-}
-
 .ai-composer-input {
   /* Positioned so it paints ABOVE the absolutely-positioned backdrop sibling:
      the pill sits behind the textarea's own (normally colored) glyphs. */
@@ -2866,16 +2582,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   background: transparent;
   color: hsl(var(--foreground));
   outline: none;
-}
-
-.ai-composer-highlight {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  /* Only the token pills are visible — every other backdrop glyph is
-     transparent (the textarea renders the real text on top). */
-  color: transparent;
 }
 
 .ai-inline-mention {
@@ -2901,215 +2607,6 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   border: 1px solid hsl(var(--foreground) / 0.13);
   border-top: none;
   border-radius: 0 0 6px 6px;
-}
-
-/* Send + context usage, bottom-right INSIDE the bordered box. */
-.ai-composer-tools {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  align-self: flex-end;
-  padding: 0 6px 6px;
-}
-
-.tool-approval-dialog {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: min(520px, calc(100vw - 32px));
-  max-height: min(70vh, 620px);
-  padding: 12px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 2px;
-  background: hsl(var(--popover));
-  color: hsl(var(--popover-foreground));
-  box-shadow: 0 10px 32px hsl(0 0% 0% / 0.22);
-}
-
-.tool-approval-header {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.tool-approval-title {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.tool-approval-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  color: hsl(var(--muted-foreground));
-  font-size: 11px;
-}
-
-.tool-approval-meta-label {
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: hsl(var(--muted-foreground) / 0.75);
-  font-size: 10px;
-}
-
-.tool-approval-tool-name,
-.tool-approval-source {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  color: hsl(var(--foreground));
-}
-
-.tool-approval-separator {
-  color: hsl(var(--muted-foreground) / 0.55);
-}
-
-.tool-approval-details {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 1px;
-}
-
-.tool-approval-detail {
-  display: grid;
-  grid-template-columns: 104px minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
-  padding: 6px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 2px;
-  background: hsl(var(--muted) / 0.32);
-}
-
-.tool-approval-detail-multiline {
-  grid-template-columns: 1fr;
-}
-
-.tool-approval-detail-label {
-  color: hsl(var(--muted-foreground));
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.tool-approval-detail-value {
-  margin: 0;
-  min-width: 0;
-  max-height: 220px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: hsl(var(--foreground));
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.tool-approval-empty {
-  padding: 8px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 2px;
-  color: hsl(var(--muted-foreground));
-  font-size: 12px;
-}
-
-.tool-approval-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 7px;
-}
-
-.tool-approval-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 2px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.tool-approval-btn-secondary {
-  border: 1px solid hsl(var(--input));
-  background: hsl(var(--background));
-  color: hsl(var(--foreground));
-}
-
-.tool-approval-btn-secondary:hover {
-  background: hsl(var(--bg-hover));
-}
-
-.tool-approval-btn-primary {
-  border: 1px solid hsl(var(--primary));
-  background: hsl(var(--primary));
-  color: hsl(var(--primary-foreground));
-}
-
-.tool-approval-btn-primary:hover {
-  opacity: 0.9;
-}
-
-.ai-send-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: var(--radius-sm);
-  /* Ghost — matches the context-usage button next to it. */
-  background: none;
-  color: hsl(var(--foreground));
-  cursor: pointer;
-  transition:
-    background 0.1s,
-    color 0.1s,
-    opacity 0.1s;
-}
-.ai-send-btn:hover {
-  background: hsl(var(--bg-hover));
-  color: hsl(var(--foreground));
-}
-.ai-send-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-.ai-stop-btn {
-  background: hsl(var(--secondary));
-  color: hsl(var(--foreground));
-}
-.ai-stop-btn:hover {
-  background: hsl(var(--bg-hover-deep));
-}
-
-/* Same footprint as the send button (28×28) for visual balance. */
-.ai-context-btn {
-  background: none;
-  color: hsl(var(--muted-foreground));
-}
-.ai-context-btn:hover {
-  background: hsl(var(--bg-hover));
-  color: hsl(var(--foreground));
-}
-.ai-context-btn[data-open] {
-  background: hsl(var(--bg-selected));
-  color: hsl(var(--foreground));
-}
-
-/* Context-usage ring (fills as the conversation approaches the window). */
-.ai-ctx-ring-track {
-  stroke: hsl(var(--muted-foreground) / 0.25);
-}
-.ai-ctx-ring-fill {
-  stroke: hsl(var(--primary));
-  transition: stroke-dashoffset 0.3s ease;
 }
 
 /* Context-usage popover */
@@ -5599,42 +5096,10 @@ kbd.shortcuts-help-key {
   color: hsl(var(--muted-foreground));
 }
 
-/* ── AI message hover actions (copy / regenerate) — appended block ──────── */
-
-.ai-msg-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  opacity: 1;
-  pointer-events: auto;
-  visibility: visible;
-}
-
 .ai-msg-usage {
   color: hsl(var(--muted-foreground) / 0.72);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-}
-
-.ai-msg-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px;
-  border-radius: 4px;
-  color: hsl(var(--muted-foreground) / 0.72);
-  cursor: pointer;
-}
-
-.ai-msg-action-btn:hover {
-  color: hsl(var(--foreground));
-  background: hsl(var(--bg-hover));
-}
-
-.ai-msg-action-btn:focus-visible {
-  color: hsl(var(--foreground));
-  background: hsl(var(--bg-hover));
-  outline: none;
 }
 
 /* ── Settings: provider danger action + clickable group name — appended ── */
@@ -5721,113 +5186,6 @@ button.settings-models-group-name:hover {
   text-transform: uppercase;
   letter-spacing: 0.03em;
   font-size: 9px;
-}
-
-/* ── AI live plan card (app__update_plan checklist) ─────────────────────── */
-.ai-plan {
-  background: hsl(var(--muted) / 0.5);
-  border: 1px solid hsl(var(--border));
-  border-radius: 8px;
-  font-size: 12px;
-  overflow: hidden;
-}
-
-.ai-plan-header {
-  align-items: center;
-  display: flex;
-  gap: 4px;
-  padding: 6px 8px;
-}
-
-.ai-plan-toggle {
-  align-items: center;
-  background: none;
-  border: 0;
-  color: hsl(var(--foreground));
-  cursor: pointer;
-  display: flex;
-  flex: 1;
-  font: inherit;
-  font-weight: 600;
-  gap: 6px;
-  min-width: 0;
-  padding: 0;
-  text-align: left;
-}
-
-.ai-plan-chevron {
-  color: hsl(var(--muted-foreground));
-  flex-shrink: 0;
-  transition: transform 0.15s ease;
-}
-
-.ai-plan-chevron-collapsed {
-  transform: rotate(-90deg);
-}
-
-.ai-plan-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ai-plan-counter {
-  color: hsl(var(--muted-foreground));
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.ai-plan-clear {
-  align-items: center;
-  background: none;
-  border: 0;
-  border-radius: 4px;
-  color: hsl(var(--muted-foreground));
-  cursor: pointer;
-  display: flex;
-  justify-content: center;
-  padding: 2px;
-}
-
-.ai-plan-clear:hover {
-  background: hsl(var(--accent));
-  color: hsl(var(--foreground));
-}
-
-.ai-plan-items {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  list-style: none;
-  margin: 0;
-  padding: 0 8px 8px;
-}
-
-.ai-plan-item-label {
-  align-items: flex-start;
-  cursor: pointer;
-  display: flex;
-  gap: 6px;
-}
-
-.ai-plan-checkbox {
-  accent-color: hsl(var(--primary));
-  border-radius: 2px;
-  cursor: pointer;
-  flex-shrink: 0;
-  margin: 1px 0 0;
-}
-
-.ai-plan-item-text {
-  color: hsl(var(--foreground));
-  line-height: 1.4;
-  min-width: 0;
-}
-
-.ai-plan-item-done .ai-plan-item-text {
-  color: hsl(var(--muted-foreground));
-  text-decoration: line-through;
 }
 
 /* ── Indeterminate progress (Kobalte Progress) ──────────────────────────── */
