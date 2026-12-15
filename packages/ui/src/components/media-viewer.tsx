@@ -158,7 +158,20 @@ export function MediaViewer(props: MediaViewerProps) {
         try {
           const pdfjs = await import("pdfjs-dist");
           pdfjs.GlobalWorkerOptions.workerSrc = PdfWorkerUrl;
-          task = pdfjs.getDocument({ url: src });
+          // Fetch the bytes on the main thread instead of letting pdf.js
+          // fetch `src` from its worker: WebKitGTK answers status 0 for
+          // blob: URLs fetched that way ("Unexpected server response (0)"),
+          // which made blob PDFs fail to display. A main-thread fetch of a
+          // blob: URL works, and for non-blob sources it is equivalent.
+          const response = await fetch(src);
+          if (response.ok === false) {
+            throw new Error(`Failed to load PDF (${response.status})`);
+          }
+          const buf = await response.arrayBuffer();
+          // A newer load may have superseded this one during the fetch;
+          // there is no task yet, so just discard the bytes.
+          if (src !== untrack(effectiveSrc)) return;
+          task = pdfjs.getDocument({ data: new Uint8Array(buf) });
           const doc = await task.promise;
           // A newer load may have superseded this one mid-await.
           if (src !== untrack(effectiveSrc)) {
