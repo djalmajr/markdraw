@@ -37,9 +37,17 @@ export interface AIUsage {
  *  emitted in M1. `tool-call`/`tool-result` surface the model's use of MCP
  *  (and in-process app) tools during a tool-calling loop (M2).
  *  `usage` is per-run telemetry: emitted once at the end of a turn, right
- *  before `done`, when the SDK reports run `usage` (and/or tools ran). */
+ *  before `done`, when the SDK reports run `usage` (and/or tools ran).
+ *  `reasoning-delta` carries the model's reasoning text as it arrives (or,
+ *  on the buffered path, chunked before the answer text); `source` carries
+ *  one URL source the model used; `incomplete` is emitted right before
+ *  `usage`/`done` when a tool-calling run still ended `empty`/`pending`
+ *  after its one completion nudge. */
 export type AIStreamPart =
   | { type: "text-delta"; text: string }
+  | { type: "reasoning-delta"; text: string }
+  | { type: "source"; id: string; url: string; title?: string }
+  | { type: "incomplete"; reason: "empty" | "pending" }
   | { type: "citation"; file: string; line: number }
   | { type: "tool-call"; toolCallId: string; toolName: string; source?: string; args: unknown }
   | { type: "tool-result"; toolCallId: string; toolName: string; result: unknown; isError?: boolean }
@@ -109,6 +117,11 @@ export interface ChatOptions {
    *  Defaults to 30. The last step runs without tools so the run always ends
    *  with an answer. Ignored when `tools` is empty. */
   maxSteps?: number;
+  /** Per-tool call budgets for this run, by tool name. A tool that reached
+   *  its budget leaves `activeTools` for the remaining steps; when none is
+   *  left the step runs tool-less like the final step. Tools not named use
+   *  `DEFAULT_TOOL_CALL_LIMIT` (8). A limit of 0 disables the tool. */
+  toolCallLimits?: Record<string, number>;
   /** Stable per-conversation id sent as `x-opencode-session` to OpenCode Go
    *  providers (required by that API). Other providers ignore it; when it is
    *  absent the engine generates a fresh id for each call. */

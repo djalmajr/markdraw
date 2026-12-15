@@ -1,15 +1,25 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import {
   DEFAULT_MAX_STEPS,
   FINAL_STEP_INSTRUCTION,
   FINAL_STEP_VIOLATION_MESSAGE,
   MAX_CONTEXT_MESSAGES,
+  STREAM_INACTIVITY_MESSAGE,
+  STREAM_INACTIVITY_MS,
+  TOOL_RESULT_MAX_CHARS,
   aiSdkEngine,
+  capToolResult,
   isOpenCodeGoBaseURL,
   mapFullStream,
   reasoningProviderOptions,
+  sourcePartsFrom,
+  toSourcePart,
+  withInactivityTimeout,
 } from "./ai-sdk.ts";
-import type { FetchImpl } from "../engine.ts";
+import { DIGEST_HEADER } from "../compaction.ts";
+import { NUDGE_INSTRUCTION } from "../completion.ts";
+import { DEFAULT_TOOL_CALL_LIMIT, TOOL_LIMIT_INSTRUCTION } from "../tool-limits.ts";
+import type { AIEngineOptions, FetchImpl } from "../engine.ts";
 import type { ResolvedModel } from "../resolve-model.ts";
 import type {
   AIMessage,
@@ -135,7 +145,7 @@ describe("mapFullStream", () => {
     expect(out).toEqual([{ type: "error", code: "aborted", message: "Request aborted" }]);
   });
 
-  it("ignores non-mapped part types", async () => {
+  it("maps reasoning-delta and ignores other non-mapped part types", async () => {
     const out = await collect(
       mapFullStream(
         gen([
@@ -150,9 +160,46 @@ describe("mapFullStream", () => {
       ),
     );
     expect(out).toEqual([
+      { type: "reasoning-delta", text: "thinking" },
       { type: "text-delta", text: "hi" },
       { type: "usage", inputTokens: 1, outputTokens: 1 },
       { type: "done", usage: { inputTokens: 1, outputTokens: 1 } },
+    ]);
+  });
+
+  it("maps reasoning-delta from the delta field too", async () => {
+    const out = await collect(
+      mapFullStream(gen([{ type: "reasoning-delta", delta: "hmm" }])),
+    );
+    expect(out[0]).toEqual({ type: "reasoning-delta", text: "hmm" });
+  });
+
+  it("maps url sources and drops document sources", async () => {
+    const out = await collect(
+      mapFullStream(
+        gen([
+          {
+            type: "source",
+            sourceType: "url",
+            id: "s1",
+            url: "https://example.com/a",
+            title: "A",
+          },
+          {
+            type: "source",
+            sourceType: "document",
+            id: "d1",
+            mediaType: "application/pdf",
+            title: "Doc",
+          },
+          { type: "text-delta", text: "hi" },
+        ]),
+      ),
+    );
+    expect(out).toEqual([
+      { type: "source", id: "s1", url: "https://example.com/a", title: "A" },
+      { type: "text-delta", text: "hi" },
+      { type: "done", usage: { inputTokens: 0, outputTokens: 0 } },
     ]);
   });
 
@@ -201,6 +248,7 @@ interface RequestBody {
   messages: Array<{ content: unknown; role: string }>;
   reasoning_effort?: string;
   tool_choice?: unknown;
+  tools?: Array<{ function?: { name?: string } }>;
 }
 
 function resolvedModel(): ResolvedModel {
@@ -314,14 +362,17 @@ describe("ai-sdk engine context compaction", () => {
     expect(requests[0].messages[0].content).toBe("turn 0");
   });
 
-  it("caps an oversized history at MAX_CONTEXT_MESSAGES, dropping the oldest", async () => {
+  it("caps an oversized history at MAX_CONTEXT_MESSAGES and digests the oldest", async () => {
     const { fetchImpl, requests } = createFakeFetch([completionResponse("ok")]);
     const total = MAX_CONTEXT_MESSAGES + 50;
     const messages = turns(total);
     await chatThrough(fetchImpl, messages);
     const sent = requests[0].messages;
-    expect(sent).toHaveLength(MAX_CONTEXT_MESSAGES);
-    expect(sent[0].content).toBe("turn 50"); // oldest 50 dropped
+    // One digest message replaces the 50 dropped turns, ahead of the window.
+    expect(sent).toHaveLength(MAX_CONTEXT_MESSAGES + 1);
+    expect(sent[0].role).toBe("user");
+    expect(sent[0].content).toContain(DIGEST_HEADER);
+    expect(sent[1].content).toBe("turn 50");
     expect(sent[sent.length - 1].content).toBe(`turn ${total - 1}`); // latest kept
   });
 
@@ -333,10 +384,12 @@ describe("ai-sdk engine context compaction", () => {
     ];
     await chatThrough(fetchImpl, messages);
     const sent = requests[0].messages;
-    expect(sent).toHaveLength(MAX_CONTEXT_MESSAGES);
+    expect(sent).toHaveLength(MAX_CONTEXT_MESSAGES + 1);
     expect(sent[0]).toEqual({ role: "system", content: "rules" });
-    // The tail is the newest 199 turns of the 229 supplied.
-    expect(sent[1].content).toBe("turn 30");
+    // The digest comes right after the pinned system message, then the
+    // newest 199 turns of the 229 supplied.
+    expect(sent[1].content).toContain(DIGEST_HEADER);
+    expect(sent[2].content).toBe("turn 30");
     expect(sent[sent.length - 1].content).toBe("turn 228");
   });
 });
@@ -435,7 +488,12 @@ describe("ai-sdk engine step budget", () => {
 
   it("allows DEFAULT_MAX_STEPS steps when the caller sets none", async () => {
     const { fetchImpl, requests } = createFakeFetch([toolCallResponse("app__read", {})]);
-    await chatThrough(fetchImpl, [{ role: "user", content: "go" }], { tools: [readTool] });
+    // The per-tool default budget (8) would stop this repetitive tool long
+    // before step 30, so raise it: this test isolates the step budget.
+    await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readTool],
+      toolCallLimits: { app__read: 100 },
+    });
     expect(DEFAULT_MAX_STEPS).toBeGreaterThan(8);
     expect(requests).toHaveLength(DEFAULT_MAX_STEPS);
     expect(requests.at(-1)?.tool_choice).toBe("none");
@@ -612,6 +670,784 @@ describe("ai-sdk engine-level tool approval", () => {
     expect(executed).toEqual([{ x: 2 }]);
     const result = parts.find((p) => p.type === "tool-result");
     expect(result).toMatchObject({ toolName: "danger", result: { ok: true } });
+  });
+});
+
+// ── Completion nudge (buffered), tool-result cap, per-tool limits,
+// reasoning/sources, inactivity timeout ────────────────────────────────────
+
+function textOf(parts: AIStreamPart[]): string {
+  return parts
+    .filter((p) => p.type === "text-delta")
+    .map((p) => (p as { text: string }).text)
+    .join("");
+}
+
+const readToolFixture: AITool = {
+  name: "app__read",
+  inputSchema: { type: "object" },
+  execute: async () => "contents",
+  source: "app",
+};
+
+const systemTextOf = (body: RequestBody): string =>
+  body.messages
+    .filter((m) => m.role === "system")
+    .map((m) => String(m.content))
+    .join("\n");
+
+describe("ai-sdk engine completion nudge (buffered)", () => {
+  it("nudges once when a tool run ends with a promise, and the nudge text becomes the answer", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("Let me check the weather.", { completion_tokens: 2, prompt_tokens: 2 }),
+      completionResponse("It is sunny.", { completion_tokens: 3, prompt_tokens: 3 }),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    expect(systemTextOf(requests[2])).toContain(NUDGE_INSTRUCTION);
+    // The nudge continues from the run's response messages: the tool
+    // result the model saw is in the nudge request.
+    expect(JSON.stringify(requests[2].messages)).toContain("contents");
+    // The pending promise text is NOT the answer on the buffered path.
+    expect(textOf(parts)).toBe("It is sunny.");
+    // Usage sums both calls (1/1 + 2/2 + 3/3).
+    expect(parts.find((p) => p.type === "usage")).toEqual({
+      type: "usage",
+      inputTokens: 6,
+      outputTokens: 6,
+      toolCalls: 1,
+    });
+    expect(parts.at(-1)?.type).toBe("done");
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+  });
+
+  it("seeds the buffered nudge with the original user ask, before the tool call and result", async () => {
+    const ask = "What is the weather in Recife today?";
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("Let me check the weather."),
+      completionResponse("It is sunny in Recife."),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: ask }], {
+      tools: [readToolFixture],
+    });
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    // The nudge request carries the user's original turn (1-message
+    // history), ahead of the assistant tool call and its result.
+    expect(
+      requests[2].messages.some((m) => m.role === "user" && m.content === ask),
+    ).toBe(true);
+    const nudgeMessages = JSON.stringify(requests[2].messages);
+    const askIdx = nudgeMessages.indexOf("Recife today");
+    const callIdx = nudgeMessages.indexOf("app__read");
+    const resultIdx = nudgeMessages.indexOf("contents");
+    expect(askIdx).toBeGreaterThanOrEqual(0);
+    expect(callIdx).toBeGreaterThan(askIdx);
+    expect(resultIdx).toBeGreaterThan(callIdx);
+    // The main call's first request held only the ask — no tool result yet.
+    const mainMessages = JSON.stringify(requests[0].messages);
+    expect(mainMessages).toContain("Recife today");
+    expect(mainMessages).not.toContain("contents");
+    expect(textOf(parts)).toBe("It is sunny in Recife.");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("does not mutate the main call's message list when seeding the buffered nudge", async () => {
+    // Spy on the SDK entry the engine imports lazily, capturing the exact
+    // array the main call received: seeding the nudge must spread it, not
+    // push the response messages onto it.
+    const aiModule = (await import("ai")) as unknown as Record<string, unknown>;
+    const original = aiModule.generateText as (args: { messages: unknown[] }) => unknown;
+    const seen: Array<{ ref: unknown[]; lenAtCall: number }> = [];
+    const spy = spyOn(aiModule, "generateText").mockImplementation(((
+      args: { messages: unknown[] },
+    ) => {
+      seen.push({ ref: args.messages, lenAtCall: args.messages.length });
+      return original(args);
+    }) as never);
+    try {
+      const { fetchImpl, requests } = createFakeFetch([
+        toolCallResponse("app__read", {}),
+        completionResponse("Let me check the weather."),
+        completionResponse("It is sunny in Recife."),
+      ]);
+      const parts = await chatThrough(
+        fetchImpl,
+        [{ role: "user", content: "What is the weather in Recife today?" }],
+        { tools: [readToolFixture] },
+      );
+      expect(requests).toHaveLength(3);
+      expect(textOf(parts)).toBe("It is sunny in Recife.");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen).toHaveLength(2); // main call + nudge call
+    expect(seen[0].lenAtCall).toBe(1);
+    expect(seen[0].ref).toHaveLength(seen[0].lenAtCall);
+  });
+
+  it("nudges when a tool run ends empty", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse(""),
+      completionResponse("found it"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    expect(requests).toHaveLength(3);
+    expect(textOf(parts)).toBe("found it");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("emits incomplete/pending before usage when the nudge still only promises", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("Let me check."),
+      completionResponse("I'll check again in a moment."),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    expect(requests).toHaveLength(3); // exactly one nudge
+    expect(textOf(parts)).toBe("I'll check again in a moment.");
+    const incIdx = parts.findIndex((p) => p.type === "incomplete");
+    expect(parts[incIdx]).toEqual({ type: "incomplete", reason: "pending" });
+    expect(parts[incIdx + 1]?.type).toBe("usage");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("emits incomplete/empty when the nudge is still empty", async () => {
+    const { fetchImpl } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse(""),
+      completionResponse(""),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    expect(parts.find((p) => p.type === "incomplete")).toEqual({
+      type: "incomplete",
+      reason: "empty",
+    });
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("never nudges a run without tools, even when it ends with a promise", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      completionResponse("Let me check that for you."),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }]);
+    expect(requests).toHaveLength(1);
+    expect(textOf(parts)).toBe("Let me check that for you.");
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("nudges after a maxSteps: 2 run whose final step only promises", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("Let me look."),
+      completionResponse("Here it is."),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+      maxSteps: 2,
+    });
+    expect(requests).toHaveLength(3);
+    expect(requests[1].tool_choice).toBe("none"); // final step
+    expect(requests[2].tool_choice).toBe("none"); // nudge
+    expect(textOf(parts)).toBe("Here it is.");
+  });
+
+  it("does not nudge a maxSteps: 1 run (violation salvage still applies)", async () => {
+    const { fetchImpl, requests } = createFakeFetch([toolCallResponse("app__read", {})]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+      maxSteps: 1,
+    });
+    expect(requests).toHaveLength(1);
+    expect(parts.at(-1)).toEqual({
+      type: "error",
+      code: "unknown",
+      message: FINAL_STEP_VIOLATION_MESSAGE,
+    });
+  });
+
+  it("salvages a nudge that ignores toolChoice none into the readable violation error", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("Let me check."),
+      toolCallResponse("app__read", {}), // nudge ignores tool_choice "none"
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    expect(requests).toHaveLength(3);
+    expect(parts.filter((p) => p.type === "tool-call")).toHaveLength(1);
+    expect(parts.at(-1)).toEqual({
+      type: "error",
+      code: "unknown",
+      message: FINAL_STEP_VIOLATION_MESSAGE,
+    });
+    expect(parts.some((p) => p.type === "done")).toBe(false);
+  });
+});
+
+describe("ai-sdk engine tool-result cap", () => {
+  it("capToolResult: exactly at the cap passes through unchanged (same value)", () => {
+    const atCap = "x".repeat(TOOL_RESULT_MAX_CHARS);
+    expect(capToolResult(atCap)).toBe(atCap);
+    const obj = { ok: true };
+    expect(capToolResult(obj)).toBe(obj);
+    expect(TOOL_RESULT_MAX_CHARS).toBe(12_000);
+  });
+
+  it("capToolResult: one char over the cap returns the preview envelope", () => {
+    const over = capToolResult("x".repeat(TOOL_RESULT_MAX_CHARS + 1)) as {
+      preview: string;
+      truncated: boolean;
+      omittedChars: number;
+    };
+    expect(over.truncated).toBe(true);
+    expect(over.preview).toHaveLength(TOOL_RESULT_MAX_CHARS);
+    expect(over.omittedChars).toBe(1);
+  });
+
+  it("capToolResult: a circular value falls back to String(output) instead of throwing", () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(capToolResult(circular)).toBe("[object Object]");
+  });
+
+  it("caps a huge tool result before the model sees it (and in the tool-result part)", async () => {
+    const huge = "x".repeat(TOOL_RESULT_MAX_CHARS + 1);
+    const tool: AITool = {
+      name: "app__read",
+      inputSchema: { type: "object" },
+      execute: async () => huge,
+      source: "app",
+    };
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("done"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [tool],
+    });
+    const result = parts.find((p) => p.type === "tool-result") as {
+      result: { preview: string; truncated: boolean; omittedChars: number };
+    };
+    expect(result.result.truncated).toBe(true);
+    expect(result.result.omittedChars).toBe(1);
+    expect(result.result.preview).toHaveLength(TOOL_RESULT_MAX_CHARS);
+    expect(JSON.stringify(requests[1].messages)).toContain("\\\"truncated\\\":true");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("passes a result exactly at the cap through unchanged in the tool-result part", async () => {
+    const atCap = "y".repeat(TOOL_RESULT_MAX_CHARS);
+    const tool: AITool = {
+      name: "app__read",
+      inputSchema: { type: "object" },
+      execute: async () => atCap,
+      source: "app",
+    };
+    const { fetchImpl } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("done"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [tool],
+    });
+    const result = parts.find((p) => p.type === "tool-result") as { result: string };
+    expect(result.result).toBe(atCap);
+  });
+
+  it("does not crash on a circular tool result", async () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const tool: AITool = {
+      name: "app__read",
+      inputSchema: { type: "object" },
+      execute: async () => circular,
+      source: "app",
+    };
+    const { fetchImpl } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("done"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [tool],
+    });
+    const result = parts.find((p) => p.type === "tool-result") as { result: unknown };
+    expect(result.result).toBe("[object Object]");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+});
+
+describe("ai-sdk engine per-tool limits", () => {
+  it("stops a repetitive tool at the default limit, then runs a tool-less step with the budget instruction", async () => {
+    let executed = 0;
+    const tool: AITool = {
+      name: "app__read",
+      inputSchema: { type: "object" },
+      execute: async () => {
+        executed += 1;
+        return "contents";
+      },
+      source: "app",
+    };
+    const { fetchImpl, requests } = createFakeFetch([toolCallResponse("app__read", {})]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [tool],
+    });
+    expect(executed).toBe(DEFAULT_TOOL_CALL_LIMIT);
+    expect(requests).toHaveLength(DEFAULT_TOOL_CALL_LIMIT + 1);
+    expect(requests.at(-1)?.tool_choice).toBe("none");
+    expect(systemTextOf(requests.at(-1)!)).toContain(TOOL_LIMIT_INSTRUCTION);
+    expect(systemTextOf(requests.at(-1)!)).not.toContain(FINAL_STEP_INSTRUCTION);
+    // The fake ignores tool_choice "none" on that step: readable error, no crash.
+    expect(parts.at(-1)).toEqual({
+      type: "error",
+      code: "unknown",
+      message: FINAL_STEP_VIOLATION_MESSAGE,
+    });
+  });
+
+  it("honours a configured per-tool limit and ends with an answer", async () => {
+    let executed = 0;
+    const tool: AITool = {
+      name: "app__read",
+      inputSchema: { type: "object" },
+      execute: async () => {
+        executed += 1;
+        return "contents";
+      },
+      source: "app",
+    };
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      toolCallResponse("app__read", {}),
+      completionResponse("here is what I found"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [tool],
+      maxSteps: 10,
+      toolCallLimits: { app__read: 2 },
+    });
+    expect(executed).toBe(2);
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    expect(systemTextOf(requests[2])).toContain(TOOL_LIMIT_INSTRUCTION);
+    expect(textOf(parts)).toBe("here is what I found");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("leaves only the non-exhausted tools active", async () => {
+    const read: AITool = { ...readToolFixture };
+    const write: AITool = {
+      name: "app__write",
+      inputSchema: { type: "object" },
+      execute: async () => "written",
+      source: "app",
+    };
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      toolCallResponse("app__write", {}),
+      completionResponse("all done"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [read, write],
+      toolCallLimits: { app__read: 1 },
+    });
+    const toolNames = (requests[1].tools ?? []).map((t) => t.function?.name);
+    expect(toolNames).toEqual(["app__write"]);
+    expect(requests[1].tool_choice).not.toBe("none");
+    expect(textOf(parts)).toBe("all done");
+  });
+
+  it("final step wins over the per-tool limit when both apply", async () => {
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      completionResponse("the answer"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+      maxSteps: 2,
+      toolCallLimits: { app__read: 1 },
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[1].tool_choice).toBe("none");
+    expect(systemTextOf(requests[1])).toContain(FINAL_STEP_INSTRUCTION);
+    expect(systemTextOf(requests[1])).not.toContain(TOOL_LIMIT_INSTRUCTION);
+    expect(textOf(parts)).toBe("the answer");
+  });
+
+  it("limit 0 disables the tool from step one (not the final step when maxSteps > 1)", async () => {
+    let executed = 0;
+    const tool: AITool = {
+      name: "app__read",
+      inputSchema: { type: "object" },
+      execute: async () => {
+        executed += 1;
+        return "contents";
+      },
+      source: "app",
+    };
+    const { fetchImpl, requests } = createFakeFetch([completionResponse("answered without tools")]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [tool],
+      maxSteps: 5,
+      toolCallLimits: { app__read: 0 },
+    });
+    expect(executed).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].tool_choice).toBe("none");
+    expect(systemTextOf(requests[0])).toContain(TOOL_LIMIT_INSTRUCTION);
+    expect(textOf(parts)).toBe("answered without tools");
+  });
+
+  it("limit 0 with maxSteps: 1 still runs the final-step rule", async () => {
+    const { fetchImpl, requests } = createFakeFetch([completionResponse("final answer")]);
+    await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+      maxSteps: 1,
+      toolCallLimits: { app__read: 0 },
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].tool_choice).toBe("none");
+    expect(systemTextOf(requests[0])).toContain(FINAL_STEP_INSTRUCTION);
+    expect(systemTextOf(requests[0])).not.toContain(TOOL_LIMIT_INSTRUCTION);
+  });
+});
+
+describe("ai-sdk engine reasoning and sources (buffered)", () => {
+  it("emits buffered reasoningText chunked before the answer text", async () => {
+    const impl = async (): Promise<Response> =>
+      new Response(
+        JSON.stringify({
+          id: "msg",
+          type: "message",
+          role: "assistant",
+          model: "m",
+          content: [
+            { type: "thinking", thinking: "Let me consider this", signature: "sig" },
+            { type: "text", text: "the answer" },
+          ],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    const fetchImpl: FetchImpl = Object.assign(impl, { preconnect: () => {} });
+    const provider = aiSdkEngine.createProvider(goModel("anthropic"), async () => "key", {
+      fetch: fetchImpl,
+    });
+    const parts = await collect(provider.chat([{ role: "user", content: "hi" }]));
+    const reasoning = parts
+      .filter((p) => p.type === "reasoning-delta")
+      .map((p) => (p as { text: string }).text)
+      .join("");
+    expect(reasoning).toBe("Let me consider this");
+    const reasoningIdx = parts.findIndex((p) => p.type === "reasoning-delta");
+    const textIdx = parts.findIndex((p) => p.type === "text-delta");
+    expect(reasoningIdx).toBeGreaterThanOrEqual(0);
+    expect(reasoningIdx).toBeLessThan(textIdx);
+    expect(textOf(parts)).toBe("the answer");
+  });
+
+  it("sourcePartsFrom maps url sources and drops document/invalid ones", () => {
+    expect(
+      sourcePartsFrom([
+        { type: "source", sourceType: "url", id: "s1", url: "https://a.test", title: "A" },
+        { type: "source", sourceType: "document", id: "d1", title: "Doc" },
+        null,
+        { nope: true },
+      ]),
+    ).toEqual([{ type: "source", id: "s1", url: "https://a.test", title: "A" }]);
+    expect(sourcePartsFrom(undefined)).toEqual([]);
+    expect(toSourcePart({ sourceType: "url", url: "https://b.test" })).toEqual({
+      type: "source",
+      id: "https://b.test",
+      url: "https://b.test",
+    });
+  });
+});
+
+describe("withInactivityTimeout", () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("ends the iteration and fires onTimeout when the source stalls", async () => {
+    let timeouts = 0;
+    async function* source(): AsyncGenerator<number> {
+      yield 1;
+      await sleep(60);
+      yield 2;
+    }
+    const out: number[] = [];
+    for await (const value of withInactivityTimeout(source(), 15, () => {
+      timeouts += 1;
+    })) {
+      out.push(value);
+    }
+    expect(out).toEqual([1]);
+    expect(timeouts).toBe(1);
+    expect(STREAM_INACTIVITY_MS).toBe(60_000);
+  });
+
+  it("clears the timer on natural completion (no late timeout)", async () => {
+    let timeouts = 0;
+    async function* source(): AsyncGenerator<number> {
+      yield 1;
+      yield 2;
+    }
+    const out: number[] = [];
+    for await (const value of withInactivityTimeout(source(), 15, () => {
+      timeouts += 1;
+    })) {
+      out.push(value);
+    }
+    await sleep(40);
+    expect(out).toEqual([1, 2]);
+    expect(timeouts).toBe(0);
+  });
+
+  it("clears every timer it arms before the generator ends", async () => {
+    // Spy on the globals: after natural completion AND after an early
+    // break, every armed timer id must have been passed to clearTimeout.
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const armed = new Set<unknown>();
+    const cleared = new Set<unknown>();
+    globalThis.setTimeout = ((handler: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      const id = realSetTimeout(handler, ms, ...args);
+      armed.add(id);
+      return id;
+    }) as unknown as typeof setTimeout;
+    globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+      if (id !== undefined) cleared.add(id);
+      realClearTimeout(id);
+    }) as unknown as typeof clearTimeout;
+    try {
+      async function* immediate(): AsyncGenerator<number> {
+        yield 1;
+        yield 2;
+      }
+      for await (const _value of withInactivityTimeout(immediate(), 60_000, () => {})) {
+        // drain to natural completion
+      }
+      async function* hanging(): AsyncGenerator<number> {
+        yield 1;
+        await new Promise(() => {});
+        yield 2;
+      }
+      for await (const _value of withInactivityTimeout(hanging(), 60_000, () => {})) {
+        break; // early break: the finally path must clear its timer too
+      }
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
+    expect(armed.size).toBeGreaterThanOrEqual(2);
+    for (const id of armed) expect(cleared.has(id)).toBe(true);
+  });
+
+  it("clears the timer when the consumer breaks early", async () => {
+    let timeouts = 0;
+    async function* source(): AsyncGenerator<number> {
+      yield 1;
+      await sleep(60);
+      yield 2;
+    }
+    for await (const value of withInactivityTimeout(source(), 15, () => {
+      timeouts += 1;
+    })) {
+      expect(value).toBe(1);
+      break;
+    }
+    await sleep(40);
+    expect(timeouts).toBe(0);
+  });
+});
+
+describe("ai-sdk engine streaming completion nudge and inactivity", () => {
+  function sseChunk(delta: Record<string, unknown>, finish: string | null): string {
+    return `data: ${JSON.stringify({
+      id: "c",
+      object: "chat.completion.chunk",
+      created: 0,
+      model: "m",
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    })}\n\n`;
+  }
+  function sseTextBody(text: string): string {
+    return (
+      sseChunk({ role: "assistant", content: text }, null) +
+      sseChunk({}, "stop") +
+      "data: [DONE]\n\n"
+    );
+  }
+  function sseToolBody(callId: string): string {
+    return (
+      sseChunk(
+        {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: callId,
+              type: "function",
+              function: { name: "app__read", arguments: "{}" },
+            },
+          ],
+        },
+        null,
+      ) +
+      sseChunk({}, "tool_calls") +
+      "data: [DONE]\n\n"
+    );
+  }
+  function streamingProvider(
+    bodies: string[],
+    extra?: { streamInactivityMs?: number },
+  ): { provider: ReturnType<typeof aiSdkEngine.createProvider>; requests: RequestBody[] } {
+    const requests: RequestBody[] = [];
+    const impl = async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+      requests.push(JSON.parse(String(init?.body)) as RequestBody);
+      const body = bodies[Math.min(requests.length - 1, bodies.length - 1)];
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    const fetchImpl: FetchImpl = Object.assign(impl, { preconnect: () => {} });
+    const opts = {
+      fetch: fetchImpl,
+      streaming: true,
+      ...(extra ?? {}),
+    } as unknown as AIEngineOptions;
+    return { provider: aiSdkEngine.createProvider(resolvedModel(), async () => "key", opts), requests };
+  }
+
+  it("streams the nudge text as text-delta on the streaming path", async () => {
+    const { provider, requests } = streamingProvider([
+      sseToolBody("call_1"),
+      sseTextBody("Let me check the calendar."),
+      sseTextBody("Your appointment is at 3pm."),
+    ]);
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "go" }], { tools: [readToolFixture] }),
+    );
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    const streamed = textOf(parts);
+    expect(streamed).toContain("Let me check the calendar.");
+    expect(streamed).toContain("Your appointment is at 3pm.");
+    expect(parts.some((p) => p.type === "incomplete")).toBe(false);
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("seeds the streaming nudge with the original user ask, before the tool call and result", async () => {
+    const ask = "What is the weather in Recife today?";
+    const { provider, requests } = streamingProvider([
+      sseToolBody("call_1"),
+      sseTextBody("Let me check the weather."),
+      sseTextBody("It is sunny in Recife."),
+    ]);
+    const parts = await collect(
+      provider.chat([{ role: "user", content: ask }], { tools: [readToolFixture] }),
+    );
+    expect(requests).toHaveLength(3);
+    expect(requests[2].tool_choice).toBe("none");
+    expect(
+      requests[2].messages.some((m) => m.role === "user" && m.content === ask),
+    ).toBe(true);
+    const nudgeMessages = JSON.stringify(requests[2].messages);
+    const askIdx = nudgeMessages.indexOf("Recife today");
+    const callIdx = nudgeMessages.indexOf("app__read");
+    const resultIdx = nudgeMessages.indexOf("contents");
+    expect(askIdx).toBeGreaterThanOrEqual(0);
+    expect(callIdx).toBeGreaterThan(askIdx);
+    expect(resultIdx).toBeGreaterThan(callIdx);
+    const mainMessages = JSON.stringify(requests[0].messages);
+    expect(mainMessages).toContain("Recife today");
+    expect(mainMessages).not.toContain("contents");
+    expect(textOf(parts)).toContain("It is sunny in Recife.");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("does not mutate the main call's message list when seeding the streaming nudge", async () => {
+    const aiModule = (await import("ai")) as unknown as Record<string, unknown>;
+    const original = aiModule.streamText as (args: { messages: unknown[] }) => unknown;
+    const seen: Array<{ ref: unknown[]; lenAtCall: number }> = [];
+    const spy = spyOn(aiModule, "streamText").mockImplementation(((
+      args: { messages: unknown[] },
+    ) => {
+      seen.push({ ref: args.messages, lenAtCall: args.messages.length });
+      return original(args);
+    }) as never);
+    try {
+      const { provider, requests } = streamingProvider([
+        sseToolBody("call_1"),
+        sseTextBody("Let me check the weather."),
+        sseTextBody("It is sunny in Recife."),
+      ]);
+      const parts = await collect(
+        provider.chat([{ role: "user", content: "What is the weather in Recife today?" }], {
+          tools: [readToolFixture],
+        }),
+      );
+      expect(requests).toHaveLength(3);
+      expect(textOf(parts)).toContain("It is sunny in Recife.");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen).toHaveLength(2); // main call + nudge call
+    expect(seen[0].lenAtCall).toBe(1);
+    expect(seen[0].ref).toHaveLength(seen[0].lenAtCall);
+  });
+
+  it("emits incomplete/pending on the streaming path when the nudge still promises", async () => {
+    const { provider, requests } = streamingProvider([
+      sseToolBody("call_1"),
+      sseTextBody("Let me check."),
+      sseTextBody("I'll check again."),
+    ]);
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "go" }], { tools: [readToolFixture] }),
+    );
+    expect(requests).toHaveLength(3);
+    const incIdx = parts.findIndex((p) => p.type === "incomplete");
+    expect(parts[incIdx]).toEqual({ type: "incomplete", reason: "pending" });
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("aborts with the network inactivity error when the stream stalls (seam: streamInactivityMs)", async () => {
+    const encoder = new TextEncoder();
+    const impl = async (): Promise<Response> =>
+      new Response(
+        new ReadableStream({
+          start(streamController) {
+            streamController.enqueue(encoder.encode(sseChunk({ role: "assistant", content: "Hel" }, null)));
+            // Never closes: the model stalls after the first chunk.
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    const fetchImpl: FetchImpl = Object.assign(impl, { preconnect: () => {} });
+    const opts = { fetch: fetchImpl, streaming: true, streamInactivityMs: 30 } as unknown as AIEngineOptions;
+    const provider = aiSdkEngine.createProvider(resolvedModel(), async () => "key", opts);
+    const parts = await collect(provider.chat([{ role: "user", content: "go" }]));
+    expect(parts.at(-1)).toEqual({
+      type: "error",
+      code: "network",
+      message: STREAM_INACTIVITY_MESSAGE,
+    });
+    expect(parts.some((p) => p.type === "done")).toBe(false);
+    expect(STREAM_INACTIVITY_MESSAGE).toContain("stopped responding");
   });
 });
 
