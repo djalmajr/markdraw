@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   DEFAULT_MAX_STEPS,
   FINAL_STEP_INSTRUCTION,
+  FINAL_STEP_VIOLATION_MESSAGE,
   MAX_CONTEXT_MESSAGES,
   aiSdkEngine,
   isOpenCodeGoBaseURL,
@@ -441,6 +442,23 @@ describe("ai-sdk engine step budget", () => {
     expect(requests.at(-2)?.tool_choice).not.toBe("none");
   });
 
+  it("keeps the tool activity when the model still calls a tool on the final step", async () => {
+    // A model that ignores tool_choice "none": the SDK throws on the last
+    // step. The two steps before it ran their tools; they must still show.
+    const { fetchImpl } = createFakeFetch([toolCallResponse("app__read", {})]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readTool],
+      maxSteps: 3,
+    });
+    expect(parts.filter((p) => p.type === "tool-call")).toHaveLength(2);
+    expect(parts.filter((p) => p.type === "tool-result")).toHaveLength(2);
+    expect(parts.at(-1)).toEqual({
+      type: "error",
+      code: "unknown",
+      message: FINAL_STEP_VIOLATION_MESSAGE,
+    });
+  });
+
   it("forces an answer on the streaming path too", async () => {
     // Every streamed step answers with a tool call, as SSE chunks.
     const requests: RequestBody[] = [];
@@ -478,9 +496,20 @@ describe("ai-sdk engine step budget", () => {
       fetch: fetchImpl,
       streaming: true,
     });
-    await collect(provider.chat([{ role: "user", content: "go" }], { tools: [readTool], maxSteps: 2 }));
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "go" }], { tools: [readTool], maxSteps: 2 }),
+    );
     expect(requests).toHaveLength(2);
     expect(requests[0].tool_choice).not.toBe("none");
+    // The fake ignores tool_choice "none": the first step's tool activity is
+    // kept and the run ends with the readable error, not the SDK's own.
+    expect(parts.filter((p) => p.type === "tool-call")).toHaveLength(1);
+    expect(parts.filter((p) => p.type === "tool-result")).toHaveLength(1);
+    expect(parts.at(-1)).toEqual({
+      type: "error",
+      code: "unknown",
+      message: FINAL_STEP_VIOLATION_MESSAGE,
+    });
     expect(requests.at(-1)?.tool_choice).toBe("none");
   });
 });
