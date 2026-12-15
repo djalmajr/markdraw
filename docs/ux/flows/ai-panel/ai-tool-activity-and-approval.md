@@ -24,7 +24,7 @@ Deixar o assistente ler o workspace mantendo o controle sobre as ações.
 1. No modo "Ask", **fazer uma pergunta que exija ler um arquivo** → as linhas de ferramenta aparecem ("Reading active document", "Read file{target}", "Searching with {name}", "Listed files"), passando do estado em execução para o concluído, com o bloco de raciocínio "Thinking".
 2. Para uma ferramenta que exige confirmação, **conferir o cartão inline** "Allow this tool to run?" com "Details" → **"Accept" executa** a ferramenta; **"Reject" nega**.
 3. No seletor de modo, **alternar para "Build"** → nenhum cartão de aprovação aparece.
-4. Alternar para "Plan" → o cartão de plano mostra "{done} of {total} done".
+4. Alternar para "Plan" → o turno roda sem ferramentas: nenhuma linha de ferramenta nem cartão de aprovação aparece.
 5. Variações: cartões simultâneos de ferramentas internas e de MCP aparecem lado a lado, cada um decidindo uma vez; argumentos hostis são renderizados escapados; desmontar ou parar não conta como recusa.
 
 ## Resultado esperado
