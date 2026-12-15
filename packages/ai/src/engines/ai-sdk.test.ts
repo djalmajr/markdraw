@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
+  DEFAULT_MAX_STEPS,
+  FINAL_STEP_INSTRUCTION,
   MAX_CONTEXT_MESSAGES,
   aiSdkEngine,
   isOpenCodeGoBaseURL,
@@ -197,6 +199,7 @@ describe("mapFullStream", () => {
 interface RequestBody {
   messages: Array<{ content: unknown; role: string }>;
   reasoning_effort?: string;
+  tool_choice?: unknown;
 }
 
 function resolvedModel(): ResolvedModel {
@@ -385,6 +388,100 @@ describe("ai-sdk engine per-run usage telemetry (buffered path)", () => {
       outputTokens: 4,
       toolCalls: 1,
     });
+  });
+});
+
+describe("ai-sdk engine step budget", () => {
+  const readTool: AITool = {
+    name: "app__read",
+    inputSchema: { type: "object" },
+    execute: async () => "contents",
+    source: "app",
+  };
+  const systemText = (body: RequestBody): string =>
+    body.messages
+      .filter((m) => m.role === "system")
+      .map((m) => String(m.content))
+      .join("\n");
+
+  it("runs the last step without tools so the run ends with an answer", async () => {
+    // The fake model would keep calling tools forever; only the forced final
+    // step (tool_choice "none") gets the text answer.
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      toolCallResponse("app__read", {}),
+      completionResponse("here is what I found"),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readTool],
+      maxSteps: 3,
+      system: "be brief",
+    });
+    expect(requests).toHaveLength(3);
+    expect(requests[0].tool_choice).not.toBe("none");
+    expect(requests[1].tool_choice).not.toBe("none");
+    expect(requests[2].tool_choice).toBe("none");
+    expect(systemText(requests[0])).not.toContain(FINAL_STEP_INSTRUCTION);
+    expect(systemText(requests[2])).toContain("be brief");
+    expect(systemText(requests[2])).toContain(FINAL_STEP_INSTRUCTION);
+    const text = parts
+      .filter((p) => p.type === "text-delta")
+      .map((p) => (p as { text: string }).text)
+      .join("");
+    expect(text).toBe("here is what I found");
+    expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("allows DEFAULT_MAX_STEPS steps when the caller sets none", async () => {
+    const { fetchImpl, requests } = createFakeFetch([toolCallResponse("app__read", {})]);
+    await chatThrough(fetchImpl, [{ role: "user", content: "go" }], { tools: [readTool] });
+    expect(DEFAULT_MAX_STEPS).toBeGreaterThan(8);
+    expect(requests).toHaveLength(DEFAULT_MAX_STEPS);
+    expect(requests.at(-1)?.tool_choice).toBe("none");
+    expect(requests.at(-2)?.tool_choice).not.toBe("none");
+  });
+
+  it("forces an answer on the streaming path too", async () => {
+    // Every streamed step answers with a tool call, as SSE chunks.
+    const requests: RequestBody[] = [];
+    const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+      `data: ${JSON.stringify({
+        id: "c",
+        object: "chat.completion.chunk",
+        created: 0,
+        model: "m",
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      })}\n\n`;
+    const impl = async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+      requests.push(JSON.parse(String(init?.body)) as RequestBody);
+      const body =
+        chunk(
+          {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: `call_${requests.length}`,
+                type: "function",
+                function: { name: "app__read", arguments: "{}" },
+              },
+            ],
+          },
+          null,
+        ) +
+        chunk({}, "tool_calls") +
+        "data: [DONE]\n\n";
+      return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    };
+    const fetchImpl: FetchImpl = Object.assign(impl, { preconnect: () => {} });
+    const provider = aiSdkEngine.createProvider(resolvedModel(), async () => "key", {
+      fetch: fetchImpl,
+      streaming: true,
+    });
+    await collect(provider.chat([{ role: "user", content: "go" }], { tools: [readTool], maxSteps: 2 }));
+    expect(requests).toHaveLength(2);
+    expect(requests[0].tool_choice).not.toBe("none");
+    expect(requests.at(-1)?.tool_choice).toBe("none");
   });
 });
 

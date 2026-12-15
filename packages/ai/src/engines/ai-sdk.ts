@@ -41,6 +41,15 @@ import { NotSupportedError } from "../types.ts";
  */
 export const MAX_CONTEXT_MESSAGES = 200;
 
+/** Steps in one tool-calling run when the caller sets no `maxSteps`. Eight
+ *  was too few: a search across a workspace spent all of them on tool calls. */
+export const DEFAULT_MAX_STEPS = 30;
+
+/** Sent on the last step of the budget, which runs without tools. */
+export const FINAL_STEP_INSTRUCTION =
+  "You have used every tool call available for this request. Do not call any tool. " +
+  "Answer the user now with what you found, and say what is still missing, if anything.";
+
 /** OpenCode Go is the two builtin providers (`/zen/go/...`) plus any custom
  *  provider pointed at the same service (`/inference/go/...`). Anything else
  *  on opencode.ai — notably Zen's `/zen/v1` — is NOT Go. A missing or invalid
@@ -474,6 +483,7 @@ function createProvider(
             ...(opts?.userAgent ? { "User-Agent": opts.userAgent } : {}),
           }
         : undefined;
+      const maxSteps = Math.max(1, chatOpts?.maxSteps ?? DEFAULT_MAX_STEPS);
       const common = {
         model,
         ...(instructions ? { instructions } : {}),
@@ -481,7 +491,24 @@ function createProvider(
         messages: modelMessages,
         ...(chatOpts?.signal ? { abortSignal: chatOpts.signal } : {}),
         ...(chatOpts?.temperature != null ? { temperature: chatOpts.temperature } : {}),
-        ...(tools ? { tools, stopWhen: ai.isStepCount(chatOpts?.maxSteps ?? 8) } : {}),
+        ...(tools
+          ? {
+              tools,
+              stopWhen: ai.isStepCount(maxSteps),
+              // The last step of the budget may not call tools: without this a
+              // run that spends every step on tool calls ends with no answer,
+              // and the user has to send another message to get one.
+              prepareStep: ({ stepNumber }: { stepNumber: number }) =>
+                stepNumber >= maxSteps - 1
+                  ? {
+                      toolChoice: "none" as const,
+                      instructions: [instructions, FINAL_STEP_INSTRUCTION]
+                        .filter(Boolean)
+                        .join("\n\n"),
+                    }
+                  : undefined,
+            }
+          : {}),
         ...(providerOptions ? { providerOptions } : {}),
       };
 
