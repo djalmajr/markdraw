@@ -20,6 +20,42 @@ describe("closeStreamingMarkdown (partial markdown while streaming)", () => {
       "**veja https://example.com/a*b depois",
       "**veja https://example.com/a*b depois**",
     ],
+    // F1: a glued opener pushes, a `*` inside the token is ignored, and a
+    // later marker still closes — in code, in a markdown link destination
+    // (`](` starts the token proper), and around e-mails.
+    [
+      "veja **https://example.com/a*b depois",
+      "veja **https://example.com/a*b depois**",
+    ],
+    [
+      "veja **https://example.com/a** e *depois",
+      "veja **https://example.com/a** e *depois*",
+    ],
+    [
+      "**[rota](https://example.com/a) fim",
+      "**[rota](https://example.com/a) fim**",
+    ],
+    [
+      "[rota](https://example.com/a*b) e **mais texto",
+      "[rota](https://example.com/a*b) e **mais texto**",
+    ],
+    [
+      "ana*@example.test hoje **nota",
+      "ana*@example.test hoje **nota**",
+    ],
+    [
+      "**veja `https://example.com/a*b` depois",
+      "**veja `https://example.com/a*b` depois**",
+    ],
+    [
+      "veja **https://example.com/a** e `codigo",
+      "veja **https://example.com/a** e `codigo`",
+    ],
+    // An open code span closes even when its content looks e-mail-like.
+    [
+      "Open `mailto:ana@example.test/docs/a.md",
+      "Open `mailto:ana@example.test/docs/a.md`",
+    ],
   ])("closes the marker open at the end: %j", (partial, expected) => {
     expect(closeStreamingMarkdown(partial)).toBe(expected);
   });
@@ -77,6 +113,62 @@ describe("closeStreamingMarkdown (partial markdown while streaming)", () => {
     expect(closeStreamingMarkdown(balancedList)).toBe(balancedList);
     const balancedQuote = "> ```ts\n> const a = 1\n> ```";
     expect(closeStreamingMarkdown(balancedQuote)).toBe(balancedQuote);
+  });
+
+  it("F3: container state follows the last non-blank line, not the whole message", () => {
+    // A >= 4-space fence-like line after a top-level paragraph is indented
+    // code, even when an earlier line of the message was a list/blockquote.
+    const afterListPara = "- item\n\npara\n\n    ```ts\n    const a = 1";
+    expect(closeStreamingMarkdown(afterListPara)).toBe(afterListPara);
+    const afterQuotePara = "> cita\n\npara\n\n    ```ts\n    const a = 1";
+    expect(closeStreamingMarkdown(afterQuotePara)).toBe(afterQuotePara);
+    // A quote does not justify indentation alone: without `>` on the line
+    // the fence-like line is top-level indented code.
+    const afterQuoteBlank = "> cita\n\n    ```ts\n    const a = 1";
+    expect(closeStreamingMarkdown(afterQuoteBlank)).toBe(afterQuoteBlank);
+    const afterPara = "para\n\n    ```ts\n    const a = 1";
+    expect(closeStreamingMarkdown(afterPara)).toBe(afterPara);
+    // The container can resume: a new list item, an indented continuation
+    // of the item, and a blank inside the list all keep the >= 4 fence a
+    // fence (closed with the opening indentation).
+    expect(
+      closeStreamingMarkdown("- item\n\npara\n\n- outro\n\n    ```ts\n    const a = 1"),
+    ).toBe("- item\n\npara\n\n- outro\n\n    ```ts\n    const a = 1\n    ```");
+    expect(
+      closeStreamingMarkdown("- item\n  continua\n\n    ```ts\n    const a = 1"),
+    ).toBe("- item\n  continua\n\n    ```ts\n    const a = 1\n    ```");
+    // List inside a blockquote, and ordered items (1. / 10.).
+    expect(
+      closeStreamingMarkdown("> - item\n>\n>   ```ts\n>   const a = 1"),
+    ).toBe("> - item\n>\n>   ```ts\n>   const a = 1\n>   ```");
+    expect(
+      closeStreamingMarkdown("1. item\n\n   ```ts\n   const a = 1"),
+    ).toBe("1. item\n\n   ```ts\n   const a = 1\n   ```");
+    expect(
+      closeStreamingMarkdown("10. item\n\n    ```ts\n    const a = 1"),
+    ).toBe("10. item\n\n    ```ts\n    const a = 1\n    ```");
+  });
+
+  it("F3: a fence as the first content of a list item closes at the content column", () => {
+    expect(closeStreamingMarkdown("- ```ts\n  const a = 1")).toBe(
+      "- ```ts\n  const a = 1\n  ```",
+    );
+    expect(closeStreamingMarkdown("1. ```ts\n   const a = 1")).toBe(
+      "1. ```ts\n   const a = 1\n   ```",
+    );
+    expect(closeStreamingMarkdown("> - ```ts\n>   const a = 1")).toBe(
+      "> - ```ts\n>   const a = 1\n>   ```",
+    );
+    const balanced = "- ```ts\n  const a = 1\n  ```";
+    expect(closeStreamingMarkdown(balanced)).toBe(balanced);
+    // The same line indented 4 at the top level is indented code.
+    const indented = "    - ```ts\n    const a = 1";
+    expect(closeStreamingMarkdown(indented)).toBe(indented);
+  });
+
+  it("F4: a long dense URL token is handled in one pass (identity)", () => {
+    const dense = `veja https://example.com/${"*a".repeat(5000)} depois`;
+    expect(closeStreamingMarkdown(dense)).toBe(dense);
   });
 
   it("F4: CRLF fences and paragraphs are detected (original text preserved)", () => {
@@ -149,6 +241,21 @@ describe("closeStreamingMarkdown (partial markdown while streaming)", () => {
     "https://example.com/*.md agora",
     "(https://example.com/**rota",
     "veja www.example.com/*path depois",
+    // F1: emphasis glued to a URL/e-mail token — the closing marker pops
+    // the opener already on the stack instead of being suppressed by the
+    // link-token guard (no stray closer at the end), including a `*`/`**`
+    // inside the URL and a markdown link destination after `](`.
+    "veja **https://example.com/a** depois",
+    "escreva **ana@example.test** hoje",
+    "veja *https://example.com/a* depois",
+    "veja *ana@example.test* hoje",
+    "veja **https://example.com/a*b** depois e mais texto",
+    "escreva para **ana*@example.test** hoje",
+    "*veja https://example.com/a*b* depois",
+    "veja https://example.com/a**b depois",
+    "[rota](https://example.com/a*b) e mais texto",
+    "**[rota](https://example.com/a*b) fim**",
+    "**[rota](https://example.com/a) fim**",
     // Indented code in the last paragraph: returned unchanged.
     "    const x = **literal",
     // Fake fence (suffix after `~~~`) does not close: still code.
