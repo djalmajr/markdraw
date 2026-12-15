@@ -32,17 +32,16 @@ import { NotSupportedError } from "../types.ts";
 
 /**
  * Context compaction threshold, in MESSAGES. Before each provider call the
- * history is capped at this many messages, dropping the oldest at a
- * `safeCutIndex` boundary (leading system messages are always kept).
+ * history keeps at most this many messages verbatim (and at most
+ * `MAX_CONTEXT_CHARS` characters), cut at the start of a user turn; leading
+ * system messages are always kept, and the dropped turns are replaced by one
+ * extractive digest message (see compaction.ts).
  *
- * Why a message count and not a char/token budget: the engine receives plain
- * `AIMessage[]` turns (one string per user/assistant turn, built by the chat
- * store), so a count is cheap, deterministic and model-agnostic — a real token
- * budget would need a per-model tokenizer this package deliberately avoids.
- * 200 messages ≈ 100 turns, generous enough that compaction only kicks in on
- * truly long sessions. The SDK's `pruneMessages` was evaluated and does not
- * fit: it prunes message CONTENT by kind (reasoning / tool parts), not the
- * oldest N turns (see compaction.ts).
+ * Why counts and characters, not tokens: the engine receives plain
+ * `AIMessage[]` turns, so both are cheap, deterministic and model-agnostic — a
+ * real token budget would need a per-model tokenizer this package
+ * deliberately avoids. The SDK's `pruneMessages` prunes message CONTENT by
+ * kind (reasoning / tool parts), not the oldest turns, so it does not fit.
  */
 export const MAX_CONTEXT_MESSAGES = 200;
 
