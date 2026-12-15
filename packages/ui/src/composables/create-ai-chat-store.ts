@@ -121,7 +121,7 @@ export interface AiChatStoreConfig {
    *  tools). Resolved lazily per send so newly-connected MCP servers are
    *  picked up. Errors here are swallowed — the turn proceeds tool-less. */
   getTools?: () => AITool[] | Promise<AITool[]>;
-  /** Max tool-calling steps, forwarded to the engine (default 8). */
+  /** Max tool-calling steps, forwarded to the engine (default 30). */
   maxSteps?: number;
   /** Restored turns to seed history on construction (multi-chat hydration).
    *  Omitted for the single-session and inline stores. */

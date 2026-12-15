@@ -41,6 +41,25 @@ import { NotSupportedError } from "../types.ts";
  */
 export const MAX_CONTEXT_MESSAGES = 200;
 
+/** Steps in one tool-calling run when the caller sets no `maxSteps`. Eight
+ *  was too few: a search across a workspace spent all of them on tool calls. */
+export const DEFAULT_MAX_STEPS = 30;
+
+/** Error name the AI SDK gives a tool call on a step whose `toolChoice` is
+ *  `"none"`: here, a model that ignores the final, tool-less step. */
+const TOOL_CHOICE_VIOLATION = "AI_ToolChoiceViolationError";
+
+/** Replaces the SDK's internal message for that error. The run's tool
+ *  activity is still reported before it. */
+export const FINAL_STEP_VIOLATION_MESSAGE =
+  "The model kept calling tools after its tool budget ran out, so it gave no final answer. " +
+  "Ask it to continue, or to answer with what it found.";
+
+/** Sent on the last step of the budget, which runs without tools. */
+export const FINAL_STEP_INSTRUCTION =
+  "You have used every tool call available for this request. Do not call any tool. " +
+  "Answer the user now with what you found, and say what is still missing, if anything.";
+
 /** OpenCode Go is the two builtin providers (`/zen/go/...`) plus any custom
  *  provider pointed at the same service (`/inference/go/...`). Anything else
  *  on opencode.ai — notably Zen's `/zen/v1` — is NOT Go. A missing or invalid
@@ -242,6 +261,9 @@ function classifyError(e: unknown): { code: AIErrorCode; message: string } {
   const name = err?.name ?? "";
   const status = err?.statusCode ?? err?.status;
   const message = err?.message ?? String(e);
+  if (name === TOOL_CHOICE_VIOLATION) {
+    return { code: "unknown", message: FINAL_STEP_VIOLATION_MESSAGE };
+  }
   if (name === "AbortError" || /abort/i.test(message)) {
     return { code: "aborted", message: "Request aborted" };
   }
@@ -406,6 +428,30 @@ function createProvider(
       toolResults: ReadonlyArray<{ toolCallId: string; toolName: string; output: unknown }>;
     };
     let steps: ReadonlyArray<ToolStep> = [];
+    // Steps the SDK finished, kept apart from `steps` so a run that throws on
+    // its last step can still report the tools it ran before.
+    const finishedSteps: ToolStep[] = [];
+    function* toolActivity(ran: ReadonlyArray<ToolStep>): Generator<AIStreamPart> {
+      for (const step of ran) {
+        for (const call of step.toolCalls) {
+          yield {
+            type: "tool-call",
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            source: sourceByName.get(call.toolName),
+            args: call.input,
+          };
+        }
+        for (const res of step.toolResults) {
+          yield {
+            type: "tool-result",
+            toolCallId: res.toolCallId,
+            toolName: res.toolName,
+            result: res.output,
+          };
+        }
+      }
+    }
     const toolList = chatOpts?.tools ?? [];
     const sourceByName = new Map(toolList.map((t) => [t.name, t.source]));
     // Engine-level human-in-the-loop (DJA F3): when the host supplies
@@ -474,6 +520,7 @@ function createProvider(
             ...(opts?.userAgent ? { "User-Agent": opts.userAgent } : {}),
           }
         : undefined;
+      const maxSteps = Math.max(1, chatOpts?.maxSteps ?? DEFAULT_MAX_STEPS);
       const common = {
         model,
         ...(instructions ? { instructions } : {}),
@@ -481,7 +528,24 @@ function createProvider(
         messages: modelMessages,
         ...(chatOpts?.signal ? { abortSignal: chatOpts.signal } : {}),
         ...(chatOpts?.temperature != null ? { temperature: chatOpts.temperature } : {}),
-        ...(tools ? { tools, stopWhen: ai.isStepCount(chatOpts?.maxSteps ?? 8) } : {}),
+        ...(tools
+          ? {
+              tools,
+              stopWhen: ai.isStepCount(maxSteps),
+              // The last step of the budget may not call tools: without this a
+              // run that spends every step on tool calls ends with no answer,
+              // and the user has to send another message to get one.
+              prepareStep: ({ stepNumber }: { stepNumber: number }) =>
+                stepNumber >= maxSteps - 1
+                  ? {
+                      toolChoice: "none" as const,
+                      instructions: [instructions, FINAL_STEP_INSTRUCTION]
+                        .filter(Boolean)
+                        .join("\n\n"),
+                    }
+                  : undefined,
+            }
+          : {}),
         ...(providerOptions ? { providerOptions } : {}),
       };
 
@@ -499,35 +563,28 @@ function createProvider(
         return;
       }
 
-      const result = await ai.generateText(common);
+      const result = await ai.generateText({
+        ...common,
+        onStepFinish: (step: ToolStep) => {
+          finishedSteps.push(step);
+        },
+      });
       text = result.text;
       // AI SDK v7 reports total run usage across every step in `usage`.
       usage = result.usage;
       steps = result.steps;
     } catch (e) {
+      // A model that calls a tool on the final, tool-less step makes the SDK
+      // throw. The steps before it already ran their tools: report them, then
+      // the error, instead of dropping the whole run.
+      if ((e as { name?: string } | null)?.name === TOOL_CHOICE_VIOLATION) {
+        yield* toolActivity(finishedSteps);
+      }
       yield { type: "error", ...classifyError(e) };
       return;
     }
 
-    for (const step of steps) {
-      for (const call of step.toolCalls) {
-        yield {
-          type: "tool-call",
-          toolCallId: call.toolCallId,
-          toolName: call.toolName,
-          source: sourceByName.get(call.toolName),
-          args: call.input,
-        };
-      }
-      for (const res of step.toolResults) {
-        yield {
-          type: "tool-result",
-          toolCallId: res.toolCallId,
-          toolName: res.toolName,
-          result: res.output,
-        };
-      }
-    }
+    yield* toolActivity(steps);
 
     for (const chunk of chunkForTyping(text)) {
       if (chatOpts?.signal?.aborted) {

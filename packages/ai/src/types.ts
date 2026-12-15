@@ -106,7 +106,8 @@ export interface ChatOptions {
    *  runs a multi-step tool-calling loop. */
   tools?: AITool[];
   /** Max steps in the tool-calling loop (AI SDK `stopWhen: isStepCount`).
-   *  Defaults to 8. Ignored when `tools` is empty. */
+   *  Defaults to 30. The last step runs without tools so the run always ends
+   *  with an answer. Ignored when `tools` is empty. */
   maxSteps?: number;
   /** Stable per-conversation id sent as `x-opencode-session` to OpenCode Go
    *  providers (required by that API). Other providers ignore it; when it is
