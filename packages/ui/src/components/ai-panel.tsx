@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -23,7 +23,21 @@ import {
   InputGroupTextarea,
 } from "./ui/input-group.tsx";
 import { Context } from "./ai-elements/context.tsx";
-import { ScrollArea } from "./ui/scroll-area.tsx";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerViewport,
+} from "./ui/message-scroller.tsx";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "./ui/empty.tsx";
+import { Suggestions } from "./ai-elements/suggestion.tsx";
 import {
   ModelPicker,
   type ModelCacheStatus,
@@ -190,8 +204,6 @@ function normalizeChatDocumentHref(href: string): { path: string; fragment: stri
   return { path, fragment: fragment || null };
 }
 
-const CHAT_BOTTOM_THRESHOLD_PX = 24;
-
 /**
  * The AI sidebar chat. Header-less (the tab already says it's the assistant):
  * a scrollable message list over a composer "box" — the textarea with the
@@ -200,116 +212,10 @@ const CHAT_BOTTOM_THRESHOLD_PX = 24;
  */
 export function AiPanel(props: AiPanelProps): JSX.Element {
   const [input, setInput] = createSignal("");
-  const [followMessages, setFollowMessages] = createSignal(true);
-  const [showScrollBottom, setShowScrollBottom] = createSignal(false);
   let textarea: HTMLTextAreaElement | undefined;
   let highlightEl: HTMLDivElement | undefined;
-  let scroller: HTMLDivElement | undefined;
-  let messagesResizeObserver: ResizeObserver | undefined;
-  let messagesScrollFrame: ReturnType<typeof requestAnimationFrame> | undefined;
-  let messagesViewportCleanup: (() => void) | undefined;
 
   createEffect(() => props.focusTrigger, () => textarea?.focus());
-
-  createEffect(
-    () => {
-      props.store.messages();
-      props.store.streaming();
-      props.store.streamingText();
-      props.store.toolActivity();
-    },
-    () => scheduleMessagesScrollSync(),
-  );
-
-  function isMessagesAtBottom(el: HTMLElement): boolean {
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= CHAT_BOTTOM_THRESHOLD_PX;
-  }
-
-  function setMessagesScrollTop(el: HTMLElement, top: number, behavior: ScrollBehavior): void {
-    if (typeof el.scrollTo === "function") el.scrollTo({ top, behavior });
-    else el.scrollTop = top;
-  }
-
-  function scrollMessagesToBottom(behavior: ScrollBehavior = "auto"): void {
-    const el = scroller;
-    if (!el) return;
-    setMessagesScrollTop(el, el.scrollHeight, behavior);
-  }
-
-  function syncMessagesScrollNow(): void {
-    const el = scroller;
-    if (!el) return;
-    if (followMessages()) {
-      scrollMessagesToBottom("auto");
-      setShowScrollBottom(false);
-      return;
-    }
-    const atBottom = isMessagesAtBottom(el);
-    if (atBottom) setFollowMessages(true);
-    setShowScrollBottom(!atBottom);
-  }
-
-  function scheduleMessagesScrollSync(): void {
-    if (typeof requestAnimationFrame !== "function") {
-      queueMicrotask(syncMessagesScrollNow);
-      return;
-    }
-    if (messagesScrollFrame !== undefined) cancelAnimationFrame(messagesScrollFrame);
-    messagesScrollFrame = requestAnimationFrame(() => {
-      messagesScrollFrame = undefined;
-      syncMessagesScrollNow();
-    });
-  }
-
-  function onMessagesScroll(): void {
-    const el = scroller;
-    if (!el) return;
-    const atBottom = isMessagesAtBottom(el);
-    setFollowMessages(atBottom);
-    setShowScrollBottom(!atBottom);
-  }
-
-  function attachMessagesViewport(el: HTMLDivElement): void {
-    if (scroller === el) return;
-    messagesViewportCleanup?.();
-    messagesResizeObserver?.disconnect();
-    scroller = el;
-    el.addEventListener("click", onMessagesClick);
-    el.addEventListener("scroll", onMessagesScroll, { passive: true });
-    messagesViewportCleanup = () => {
-      el.removeEventListener("click", onMessagesClick);
-      el.removeEventListener("scroll", onMessagesScroll);
-      if (scroller === el) scroller = undefined;
-    };
-    if (typeof ResizeObserver !== "undefined") {
-      messagesResizeObserver = new ResizeObserver(scheduleMessagesScrollSync);
-      messagesResizeObserver.observe(el);
-      const content = el.firstElementChild;
-      if (content instanceof HTMLElement) messagesResizeObserver.observe(content);
-    }
-    scheduleMessagesScrollSync();
-  }
-
-  onCleanup(() => {
-    messagesViewportCleanup?.();
-    messagesResizeObserver?.disconnect();
-    if (messagesScrollFrame !== undefined && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(messagesScrollFrame);
-    }
-  });
-
-  function scrollBottomLabel(): string {
-    const locale = useLocale();
-    if (locale.startsWith("pt")) return "Ir para o fim";
-    if (locale.startsWith("es")) return "Ir al final";
-    return "Scroll to bottom";
-  }
-
-  function handleScrollBottomClick(): void {
-    setFollowMessages(true);
-    setShowScrollBottom(false);
-    scheduleMessagesScrollSync();
-  }
 
   // ── Edit-and-resend (a past user turn loaded into the composer) ─────────
   const [editing, setEditing] = createSignal<{ index: number } | null>(null);
@@ -333,6 +239,17 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // The pending draft's inline tokens die with the draft. The loaded text
     // may contain literal "@..." strings from the original message — those
     // references were consumed at the original send and are NOT re-tracked.
+    clearTrackedTokens();
+    textarea?.focus();
+  }
+
+  // Empty-state suggestion: load the text into the composer WITHOUT sending,
+  // through the same steps startEditing uses to load a turn (set the input,
+  // close the bypassed autocomplete popovers, drop tracked tokens, focus).
+  function fillComposer(text: string): void {
+    setInput(text);
+    setSlashQuery(null);
+    setSkillQuery(null);
     clearTrackedTokens();
     textarea?.focus();
   }
@@ -1152,15 +1069,20 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     props.onNavigateDocument?.(target.path, target.fragment);
   }
 
+  function scrollBottomLabel(): string {
+    const locale = useLocale();
+    if (locale.startsWith("pt")) return "Ir para o fim";
+    if (locale.startsWith("es")) return "Ir al final";
+    return "Scroll to bottom";
+  }
+
   return (
-    <div class="ai-panel">
+    <div class="ai-panel style-mira">
       <div class="ai-messages-wrap">
-        <ScrollArea
-          class="ai-messages"
-          contentClass="ai-messages-content"
-          viewportRef={attachMessagesViewport}
-        >
-          <Show when={hasConversation()} fallback={<AiEmptyState store={props.store} onOpenSettings={props.onOpenSettings} />}>
+        <MessageScroller class="h-full min-h-0">
+          <MessageScrollerViewport onClick={onMessagesClick}>
+            <MessageScrollerContent class="gap-2.5 p-3">
+          <Show when={hasConversation()} fallback={<AiEmptyState store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
             <For each={props.store.messages()}>
               {(msg, i) => (
                 <AiMessage
@@ -1170,6 +1092,10 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                   role={msg.role}
                   tools={msg.tools}
                   usage={msg.usage}
+                  reasoning={msg.reasoning}
+                  reasoningMs={msg.reasoningMs}
+                  sources={msg.sources}
+                  incomplete={msg.incomplete}
                   // Any user turn can be edited-and-resent: the click loads its
                   // content into the composer (the store guards re-runs while a
                   // turn streams).
@@ -1189,6 +1115,15 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                       ? () => void props.store.retryLast()
                       : undefined
                   }
+                  // Restore checkpoint: a non-last user turn while idle —
+                  // restoring keeps turns 0..i() and drops the rest.
+                  onRestoreCheckpoint={
+                    msg.role === "user" &&
+                    i() !== props.store.messages().length - 1 &&
+                    !props.store.streaming()
+                      ? () => props.store.restoreCheckpoint(i())
+                      : undefined
+                  }
                 />
               )}
             </For>
@@ -1198,6 +1133,9 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                 displayText={props.displayText}
                 role="assistant"
                 streaming
+                reasoning={props.store.streamingReasoning()}
+                reasoningStartedAt={props.store.reasoningStartedAt()}
+                sources={props.store.streamingSources()}
                 tools={props.store.toolActivity()}
               />
             </Show>
@@ -1210,21 +1148,16 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               </div>
             )}
           </Show>
-        </ScrollArea>
-        <Show when={showScrollBottom()}>
-          <button
-            type="button"
-            class="ai-scroll-bottom-chip"
-            onClick={handleScrollBottomClick}
-          >
-            {scrollBottomLabel()}
-          </button>
-        </Show>
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <MessageScrollerButton ariaLabel={scrollBottomLabel()} />
+        </MessageScroller>
       </div>
 
       <Show when={(props.planItems?.length ?? 0) > 0}>
         <AiPlan
           items={props.planItems!}
+          streaming={props.store.streaming()}
           onClear={() => props.onClearPlan?.()}
           onToggleItem={(index) => props.onTogglePlanItem?.(index)}
         />
@@ -1624,27 +1557,51 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
   );
 }
 
-function AiEmptyState(props: Pick<AiPanelProps, "store" | "onOpenSettings">): JSX.Element {
+function AiEmptyState(
+  props: Pick<AiPanelProps, "store" | "onOpenSettings"> & {
+    onSuggestion: (text: string) => void;
+  },
+): JSX.Element {
+  const suggestions = () => [
+    (useLocale(), m.ai_panel_suggestion_summarize()),
+    (useLocale(), m.ai_panel_suggestion_outline()),
+    (useLocale(), m.ai_panel_suggestion_todos()),
+  ];
   return (
-    <div class="ai-empty">
-      <IconSparkles width={28} height={28} class="ai-empty-icon" />
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <IconSparkles width={28} height={28} />
+        </EmptyMedia>
+        <Show
+          when={props.store.providerReady()}
+          fallback={
+            <>
+              <EmptyTitle>{(useLocale(), m.ai_empty_no_provider_title())}</EmptyTitle>
+              <EmptyDescription>{(useLocale(), m.ai_empty_no_provider_body())}</EmptyDescription>
+            </>
+          }
+        >
+          <EmptyTitle>{(useLocale(), m.ai_empty_title())}</EmptyTitle>
+          <EmptyDescription>{(useLocale(), m.ai_empty_body())}</EmptyDescription>
+        </Show>
+      </EmptyHeader>
       <Show
         when={props.store.providerReady()}
         fallback={
-          <>
-            <p class="ai-empty-title">{(useLocale(), m.ai_empty_no_provider_title())}</p>
-            <p class="ai-empty-body">{(useLocale(), m.ai_empty_no_provider_body())}</p>
+          <EmptyContent>
             <Show when={props.onOpenSettings}>
               <Button size="sm" variant="outline" onClick={() => props.onOpenSettings?.()}>
                 {(useLocale(), m.ai_empty_no_provider_cta())}
               </Button>
             </Show>
-          </>
+          </EmptyContent>
         }
       >
-        <p class="ai-empty-title">{(useLocale(), m.ai_empty_title())}</p>
-        <p class="ai-empty-body">{(useLocale(), m.ai_empty_body())}</p>
+        <EmptyContent>
+          <Suggestions suggestions={suggestions()} onSelect={(text) => props.onSuggestion(text)} />
+        </EmptyContent>
       </Show>
-    </div>
+    </Empty>
   );
 }

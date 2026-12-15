@@ -14,6 +14,29 @@ import {
 import { AiPanel, type AiMentionEntry, type AiSkillEntry } from "./ai-panel.tsx";
 import { AiMessage } from "./ai-message.tsx";
 
+// Spy on the props the panel hands each AiMessage/AiPlan (the wrapper still
+// renders the real component): the panel's data wiring is asserted through
+// these captured props, not through AiMessage's own markup.
+type CapturedProps = Record<string, unknown>;
+const messagePropsSpy = vi.hoisted(() => ({ instances: [] as CapturedProps[] }));
+const planPropsSpy = vi.hoisted(() => ({ instances: [] as CapturedProps[] }));
+vi.mock("./ai-message.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ai-message.tsx")>();
+  const AiMessageSpy = (props: CapturedProps) => {
+    messagePropsSpy.instances.push(props);
+    return actual.AiMessage(props as never);
+  };
+  return { ...actual, AiMessage: AiMessageSpy };
+});
+vi.mock("./ai-plan.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ai-plan.tsx")>();
+  const AiPlanSpy = (props: CapturedProps) => {
+    planPropsSpy.instances.push(props);
+    return actual.AiPlan(props as never);
+  };
+  return { ...actual, AiPlan: AiPlanSpy };
+});
+
 afterEach(cleanup);
 
 // Solid 2 commits signal writes on the next flush. Firing an event is the test
@@ -56,34 +79,6 @@ function readyStore(reply = "hello there") {
   });
 }
 
-function installScrollMetrics(
-  viewport: HTMLElement,
-  metrics: { clientHeight: number; scrollHeight: number; scrollTop: number },
-): { scrollTop: () => number; setScrollTop: (value: number) => void } {
-  let top = metrics.scrollTop;
-  Object.defineProperty(viewport, "clientHeight", { configurable: true, get: () => metrics.clientHeight });
-  Object.defineProperty(viewport, "scrollHeight", { configurable: true, get: () => metrics.scrollHeight });
-  Object.defineProperty(viewport, "scrollTop", {
-    configurable: true,
-    get: () => top,
-    set: (value) => {
-      top = Number(value);
-    },
-  });
-  Object.defineProperty(viewport, "scrollTo", {
-    configurable: true,
-    value: vi.fn((options?: ScrollToOptions | number) => {
-      top = typeof options === "number" ? options : Number(options?.top ?? top);
-    }),
-  });
-  return {
-    scrollTop: () => top,
-    setScrollTop: (value: number) => {
-      top = value;
-    },
-  };
-}
-
 describe("AiPanel", () => {
   it("clears a draft on session change without reading inlineRefs in the effect callback", () => {
     const warn = vi.spyOn(console, "warn");
@@ -105,40 +100,124 @@ describe("AiPanel", () => {
   });
   it("shows the empty state with no messages and no provider", () => {
     const store = createAiChatStore({ getProvider: () => null });
-    const { baseElement } = render(() => <AiPanel store={store} providerLabel={null} />);
-    expect(baseElement.querySelector(".ai-empty")).not.toBeNull();
+    const onOpenSettings = vi.fn();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} providerLabel={null} onOpenSettings={onOpenSettings} />
+    ));
+    expect(baseElement.querySelector('[data-slot="empty"]')).not.toBeNull();
     expect(baseElement.querySelector(".ai-message")).toBeNull();
+    // No-provider variant: the Settings CTA stays, and no suggestions render.
+    fire.click(screen.getByRole("button", { name: "Open Settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Summarize this document" })).toBeNull();
     // no provider/model yet → the model-picker pill shows the placeholder
     expect(baseElement.querySelector(".ai-mp-trigger")?.textContent).toContain("Select…");
   });
 
-  it("follows new chat output until the user scrolls away, then resumes from the bottom chip", async () => {
+  // happy-dom has no layout, so the studio "stick to end" following is not
+  // measurable here (the SDK measures at-end with zero metrics, exactly as in
+  // ui/message-scroller.vtest.tsx). What is provable here: the conversation
+  // renders inside MessageScroller under the style-mira root, and the
+  // scroll-to-end button exists, labelled, inert while at the end.
+  it("renders the conversation in a MessageScroller under style-mira, with an inert scroll-to-end button at the end", async () => {
     const store = readyStore("answer");
     const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
-    const viewport = baseElement.querySelector(".ai-messages > div") as HTMLElement;
-    expect(viewport).not.toBeNull();
-    const scroll = installScrollMetrics(viewport, {
-      clientHeight: 300,
-      scrollHeight: 1000,
-      scrollTop: 700,
-    });
+    expect(baseElement.querySelector(".ai-panel")!.classList.contains("style-mira")).toBe(true);
+    expect(baseElement.querySelector('[data-slot="scroll-area"]')).not.toBeNull();
+    expect(baseElement.querySelector('[data-slot="scroll-area-viewport"]')).not.toBeNull();
+    expect(baseElement.querySelector('[data-slot="scroll-area-content"]')).not.toBeNull();
+    const button = screen.getByRole("button", { name: /scroll to bottom|ir para o fim|ir al final/i });
+    expect(button.getAttribute("data-slot")).toBe("message-scroller-button");
+    expect(button.hasAttribute("data-visible")).toBe(false);
+    expect(button.hasAttribute("inert")).toBe(true);
 
     await store.sendMessage("first");
     await waitFor(() => expect(store.messages()).toHaveLength(2));
-    await waitFor(() => expect(scroll.scrollTop()).toBe(1000));
+    expect(baseElement.textContent).toContain("answer");
+  });
 
-    scroll.setScrollTop(100);
-    fire.scroll(viewport);
-    const chip = screen.getByRole("button", { name: /scroll to bottom|ir para o fim|ir al final/i });
-    expect(chip).not.toBeNull();
+  it("fills the composer from an empty-state suggestion without sending", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    expect(baseElement.querySelector('[data-slot="empty"]')).not.toBeNull();
+    fire.click(screen.getByRole("button", { name: "Summarize this document" }));
+    const textarea = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Summarize this document");
+    // Filling is not sending: nothing reached the store.
+    expect(store.messages()).toHaveLength(0);
+    expect(store.streaming()).toBe(false);
+  });
 
-    await store.sendMessage("second");
-    await waitFor(() => expect(store.messages()).toHaveLength(4));
-    expect(scroll.scrollTop()).toBe(100);
+  it("passes completed-turn reasoning/sources/incomplete and a checkpoint restore to each AiMessage", () => {
+    messagePropsSpy.instances.length = 0;
+    const store = createAiChatStore({
+      getProvider: () => createMockProvider({ reply: () => "x", chunkDelayMs: 0 }),
+      initialMessages: [
+        { role: "user", content: "q1" },
+        {
+          role: "assistant",
+          content: "a1",
+          reasoning: "thinking hard",
+          reasoningMs: 1234,
+          sources: [{ id: "s1", url: "https://example.com/a", title: "A" }],
+          incomplete: "pending",
+        },
+        { role: "user", content: "q2" },
+        { role: "assistant", content: "a2" },
+      ],
+    });
+    render(() => <AiPanel store={store} providerLabel="Mock" />);
+    const byContent = (content: string) => messagePropsSpy.instances.find((p) => p.content === content);
+    const a1 = byContent("a1")!;
+    expect(a1.reasoning).toBe("thinking hard");
+    expect(a1.reasoningMs).toBe(1234);
+    expect(a1.sources).toEqual([{ id: "s1", url: "https://example.com/a", title: "A" }]);
+    expect(a1.incomplete).toBe("pending");
+    // Restore is offered on user turns, not on assistant turns.
+    expect(byContent("a1")!.onRestoreCheckpoint).toBeUndefined();
+    expect(byContent("a2")!.onRestoreCheckpoint).toBeUndefined();
+    const restoreQ1 = byContent("q1")!.onRestoreCheckpoint as () => void;
+    expect(typeof restoreQ1).toBe("function");
+    restoreQ1();
+    flush();
+    // Keeping 0..0 (exactly q1) proves restoreCheckpoint(index), not index+1.
+    expect(store.messages()).toEqual([{ role: "user", content: "q1" }]);
+  });
 
-    fire.click(chip);
-    await waitFor(() => expect(scroll.scrollTop()).toBe(1000));
-    expect(screen.queryByRole("button", { name: /scroll to bottom|ir para o fim|ir al final/i })).toBeNull();
+  it("passes live reasoning, its start time and live sources to the streaming AiMessage (and streaming to AiPlan)", async () => {
+    messagePropsSpy.instances.length = 0;
+    planPropsSpy.instances.length = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const provider = {
+      chat: async function* () {
+        yield { type: "reasoning-delta", text: "live thought " };
+        yield { type: "source", id: "s1", url: "https://example.com/live", title: "Live" };
+        await gate;
+        yield { type: "text-delta", text: "answer" };
+        yield { type: "done", usage: { inputTokens: 0, outputTokens: 0 } };
+      },
+      complete: async () => "",
+      embed: async () => new Float32Array(),
+    } as unknown as AIProvider;
+    const store = createAiChatStore({ getProvider: () => provider });
+    render(() => (
+      <AiPanel store={store} providerLabel="Mock" planItems={[{ done: false, text: "step one" }]} />
+    ));
+    const sent = store.sendMessage("hi");
+    await waitFor(() => {
+      const live = messagePropsSpy.instances.find((p) => p.streaming === true);
+      expect(live?.reasoning).toBe("live thought ");
+      expect(typeof live?.reasoningStartedAt).toBe("number");
+      expect(live?.sources).toEqual([{ id: "s1", url: "https://example.com/live", title: "Live" }]);
+    });
+    expect(planPropsSpy.instances[0]?.streaming).toBe(true);
+    release();
+    await sent;
+    await waitFor(() => expect(store.messages()).toHaveLength(2));
+    expect(planPropsSpy.instances[0]?.streaming).toBe(false);
   });
 
   it("shows the neutral select placeholder (never the provider name) when no model is selected", () => {
@@ -350,7 +429,7 @@ describe("AiPanel", () => {
     });
     expect(baseElement.querySelector('[data-slot="message"][data-align="end"]')).not.toBeNull();
     expect(baseElement.querySelector('[data-slot="message"][data-align="start"]')).not.toBeNull();
-    expect(baseElement.querySelector(".ai-empty")).toBeNull();
+    expect(baseElement.querySelector('[data-slot="empty"]')).toBeNull();
     // composer cleared after send
     expect(textarea.value).toBe("");
   });
