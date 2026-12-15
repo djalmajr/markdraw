@@ -346,6 +346,100 @@ describe("createAiChatSessions — hydrate", () => {
   });
 });
 
+describe("createAiChatSessions — reasoning/sources/incomplete turns", () => {
+  /** Replays reasoning + source + incomplete, then text. */
+  function richProvider(): AIProvider {
+    return {
+      async *chat() {
+        yield { type: "reasoning-delta", text: "deep thought" };
+        yield { type: "source", id: "s1", url: "https://example.dev/a", title: "A" };
+        yield { type: "incomplete", reason: "pending" };
+        yield { type: "text-delta", text: "answer" };
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+  }
+
+  it("a fork carries reasoning/sources/incomplete/reasoningMs into the new session's store", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => richProvider() }));
+      const a = mgr.createSession();
+      flush();
+      await mgr.storeFor(a)!.sendMessage("hello");
+      flush();
+      const source = mgr.storeFor(a)!.messages().at(-1)!;
+      expect(source.reasoning).toBe("deep thought");
+      expect(typeof source.reasoningMs).toBe("number");
+      expect(source.sources).toEqual([{ id: "s1", url: "https://example.dev/a", title: "A" }]);
+      expect(source.incomplete).toBe("pending");
+      const fork = mgr.forkSession(a)!;
+      flush();
+      const forked = mgr.storeFor(fork)!.messages().at(-1)!;
+      expect(forked.reasoning).toBe("deep thought");
+      expect(forked.reasoningMs).toBe(source.reasoningMs);
+      expect(forked.sources).toEqual(source.sources);
+      expect(forked.incomplete).toBe("pending");
+    });
+  });
+
+  it("reasoning/sources/incomplete survive a real persist → close → reopen round-trip through the core schema", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => richProvider() }));
+      const a = mgr.createSession();
+      flush();
+      await mgr.storeFor(a)!.sendMessage("hello");
+      flush();
+      const before = mgr.storeFor(a)!.messages();
+      expect(before.at(-1)!.reasoning).toBe("deep thought");
+      // Closing flushes messages through setChatMessages (core schema +
+      // capMessages); reopening rehydrates through getChatMessages.
+      mgr.closeSession(a);
+      flush();
+      mgr.openFromHistory(a);
+      flush();
+      expect(mgr.storeFor(a)!.messages()).toEqual(before);
+      const reopened = mgr.storeFor(a)!.messages().at(-1)!;
+      expect(reopened.reasoning).toBe("deep thought");
+      expect(reopened.reasoningMs).toBe(before.at(-1)!.reasoningMs);
+      expect(reopened.sources).toEqual([
+        { id: "s1", url: "https://example.dev/a", title: "A" },
+      ]);
+      expect(reopened.incomplete).toBe("pending");
+    });
+  });
+
+  it("old persisted sessions without the new fields open identically", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider() }));
+      // Raw old-format blob, as written before reasoning/sources existed.
+      localStorage.setItem(
+        "markdraw-ai-chat-msgs-legacy",
+        JSON.stringify([
+          { role: "user", content: "remember me" },
+          { role: "assistant", content: "sure", usage: { inputTokens: 3 } },
+        ]),
+      );
+      mgr.hydrate({
+        sessions: [
+          { id: "legacy", title: "Legacy", createdAt: 1, lastActiveAt: 1, isArchived: false, isOpen: true },
+        ],
+        activeId: "legacy",
+      });
+      flush();
+      expect(mgr.storeFor("legacy")!.messages()).toEqual([
+        { role: "user", content: "remember me" },
+        { role: "assistant", content: "sure", usage: { inputTokens: 3 } },
+      ]);
+    });
+  });
+});
+
 describe("createAiChatSessions — Go session id", () => {
   it("hands each session its own opaque sessionId, stable across turns, including forks", async () => {
     await withRoot(async (create) => {

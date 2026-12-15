@@ -185,6 +185,10 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       ...(t.context && t.context.length ? { context: t.context } : {}),
       ...(t.tools && t.tools.length ? { tools: t.tools.map(toPersistedTool) } : {}),
       ...(t.usage ? { usage: t.usage } : {}),
+      ...(t.reasoning ? { reasoning: t.reasoning } : {}),
+      ...(t.reasoningMs !== undefined ? { reasoningMs: t.reasoningMs } : {}),
+      ...(t.sources && t.sources.length ? { sources: t.sources.map((s) => ({ ...s })) } : {}),
+      ...(t.incomplete ? { incomplete: t.incomplete } : {}),
     }));
   }
 
@@ -217,6 +221,8 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
         {
           role: "assistant",
           content: store.streamingText(),
+          ...(store.streamingReasoning() ? { reasoning: store.streamingReasoning() } : {}),
+          ...(store.streamingSources().length ? { sources: store.streamingSources() } : {}),
           ...(store.toolActivity().length ? { tools: store.toolActivity() } : {}),
         },
       ];
@@ -281,24 +287,30 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
         return undefined;
       }
     };
-    return msgs.map((m) => ({
-      role: m.role,
-      content: m.content,
-      ...(m.context && m.context.length ? { context: m.context } : {}),
-      ...(m.tools && m.tools.length
-        ? {
-            tools: m.tools.map((t) => ({
-              toolCallId: t.toolCallId,
-              toolName: t.toolName,
-              ...(t.source !== undefined ? { source: t.source } : {}),
-              status: t.status,
-              ...(t.argsJson != null ? { args: parse(t.argsJson) } : {}),
-              ...(t.resultJson != null ? { result: parse(t.resultJson) } : {}),
-            })),
-          }
-        : {}),
-      ...(m.usage ? { usage: m.usage } : {}),
-    }));
+    return msgs.map((m) => {
+      return {
+        role: m.role,
+        content: m.content,
+        ...(m.context && m.context.length ? { context: m.context } : {}),
+        ...(m.tools && m.tools.length
+          ? {
+              tools: m.tools.map((t) => ({
+                toolCallId: t.toolCallId,
+                toolName: t.toolName,
+                ...(t.source !== undefined ? { source: t.source } : {}),
+                status: t.status,
+                ...(t.argsJson != null ? { args: parse(t.argsJson) } : {}),
+                ...(t.resultJson != null ? { result: parse(t.resultJson) } : {}),
+              })),
+            }
+          : {}),
+        ...(m.usage ? { usage: m.usage } : {}),
+        ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+        ...(m.reasoningMs !== undefined ? { reasoningMs: m.reasoningMs } : {}),
+        ...(m.sources && m.sources.length ? { sources: m.sources.map((s) => ({ ...s })) } : {}),
+        ...(m.incomplete ? { incomplete: m.incomplete } : {}),
+      };
+    });
   }
 
   // ── Neighbor selection on close/archive/delete of the active session ──────

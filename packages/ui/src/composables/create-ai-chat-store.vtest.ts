@@ -552,6 +552,373 @@ describe("createAiChatStore", () => {
   });
 });
 
+describe("createAiChatStore — reasoning, sources, incomplete", () => {
+  it("accumulates reasoning-delta, stamps reasoningMs, and clears in-flight state on done", async () => {
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([
+          { type: "reasoning-delta", text: "Think " },
+          { type: "reasoning-delta", text: "hard" },
+          { type: "text-delta", text: "Answer" },
+          { type: "done" },
+        ]),
+    });
+    await store.sendMessage("hi");
+    const last = store.messages().at(-1)!;
+    expect(last.role).toBe("assistant");
+    expect(last.reasoning).toBe("Think hard");
+    expect(typeof last.reasoningMs).toBe("number");
+    expect(last.reasoningMs!).toBeGreaterThanOrEqual(0);
+    expect(last.content).toBe("Answer");
+    // User turns never carry the new fields.
+    expect(store.messages()[0]).toEqual({ role: "user", content: "hi" });
+    expect(store.streamingReasoning()).toBe("");
+    expect(store.streamingSources()).toEqual([]);
+    expect(store.reasoningStartedAt()).toBeNull();
+  });
+
+  it("replaces cumulative reasoning snapshots instead of duplicating them", async () => {
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([
+          { type: "reasoning-delta", text: "Thi" },
+          { type: "reasoning-delta", text: "Thinking" },
+          { type: "text-delta", text: "ok" },
+          { type: "done" },
+        ]),
+    });
+    await store.sendMessage("hi");
+    expect(store.messages().at(-1)!.reasoning).toBe("Thinking");
+  });
+
+  it("a turn without reasoning gains no reasoning/reasoningMs keys", async () => {
+    const store = createAiChatStore({
+      getProvider: () => stubProvider([{ type: "text-delta", text: "plain" }, { type: "done" }]),
+    });
+    await store.sendMessage("hi");
+    const last = store.messages().at(-1)!;
+    expect(last).toEqual({ role: "assistant", content: "plain" });
+    expect(last).not.toHaveProperty("reasoning");
+    expect(last).not.toHaveProperty("reasoningMs");
+    expect(last).not.toHaveProperty("sources");
+    expect(last).not.toHaveProperty("incomplete");
+  });
+
+  it("a reasoning-only turn (no text) still finalizes with reasoningMs measured to turn end", async () => {
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([
+          { type: "reasoning-delta", text: "only thinking" },
+          { type: "done" },
+        ]),
+    });
+    await store.sendMessage("hi");
+    const last = store.messages().at(-1)!;
+    expect(last.content).toBe("");
+    expect(last.reasoning).toBe("only thinking");
+    expect(typeof last.reasoningMs).toBe("number");
+    expect(last.reasoningMs!).toBeGreaterThanOrEqual(0);
+  });
+
+  it("dedupes sources by url (not id), keeping arrival order and titles", async () => {
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([
+          { type: "source", id: "s1", url: "https://example.dev/a", title: "A" },
+          { type: "source", id: "s2", url: "https://example.dev/b" },
+          // Same url as s1 under a different id: must NOT duplicate.
+          { type: "source", id: "s3", url: "https://example.dev/a", title: "A again" },
+          { type: "text-delta", text: "cited" },
+          { type: "done" },
+        ]),
+    });
+    await store.sendMessage("hi");
+    expect(store.messages().at(-1)!.sources).toEqual([
+      { id: "s1", url: "https://example.dev/a", title: "A" },
+      { id: "s2", url: "https://example.dev/b" },
+    ]);
+    expect(store.streamingSources()).toEqual([]);
+  });
+
+  it("stores a javascript: source url as-is without breaking the store", async () => {
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([
+          { type: "source", id: "evil", url: "javascript:alert(1)" },
+          { type: "text-delta", text: "ok" },
+          { type: "done" },
+        ]),
+    });
+    await store.sendMessage("hi");
+    expect(store.messages().at(-1)!.sources).toEqual([
+      { id: "evil", url: "javascript:alert(1)" },
+    ]);
+    expect(store.error()).toBeNull();
+  });
+
+  it("attaches the incomplete reason to the finalized turn (even with no text)", async () => {
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([
+          { type: "incomplete", reason: "empty" },
+          { type: "done" },
+        ]),
+    });
+    await store.sendMessage("hi");
+    expect(store.messages().at(-1)).toEqual({
+      role: "assistant",
+      content: "",
+      incomplete: "empty",
+    });
+  });
+
+  it("passes a truncated tool-result through whole into ToolActivity.result", async () => {
+    const truncated = { preview: "first 100 chars", truncated: true, omittedChars: 4242 };
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([
+          { type: "tool-call", toolCallId: "c1", toolName: "fs__read", args: {} },
+          { type: "tool-result", toolCallId: "c1", toolName: "fs__read", result: truncated },
+          { type: "text-delta", text: "done reading" },
+          { type: "done" },
+        ]),
+    });
+    await store.sendMessage("hi");
+    expect(store.messages().at(-1)!.tools?.[0]).toMatchObject({
+      toolCallId: "c1",
+      status: "done",
+      result: truncated,
+    });
+  });
+
+  /** Yields reasoning + partial text, pauses, then finishes unless aborted. */
+  function pausingReasoningProvider(): AIProvider {
+    return {
+      async *chat(_messages, opts) {
+        yield { type: "reasoning-delta", text: "pondering" };
+        yield { type: "source", id: "s1", url: "https://example.dev/x" };
+        yield { type: "text-delta", text: "par" };
+        await new Promise((r) => setTimeout(r, 5));
+        if (opts?.signal?.aborted) {
+          yield { type: "error", code: "aborted", message: "aborted" };
+          return;
+        }
+        yield { type: "text-delta", text: "tial" };
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+  }
+
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  /** Poll (bounded) until the gated provider has streamed up to its pause. */
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 100 && !cond(); i++) await tick();
+  };
+
+  it("exposes in-flight reasoning/sources/startedAt mid-stream, then finalizes them onto the turn", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const provider: AIProvider = {
+      async *chat() {
+        yield { type: "reasoning-delta", text: "working" };
+        yield { type: "source", id: "s1", url: "https://example.dev/y", title: "Y" };
+        await gate;
+        yield { type: "text-delta", text: "answer" };
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+    const store = createAiChatStore({ getProvider: () => provider });
+    const pending = store.sendMessage("hi");
+    await until(() => store.streamingReasoning() === "working");
+    flush();
+    expect(store.streaming()).toBe(true);
+    expect(store.streamingReasoning()).toBe("working");
+    expect(store.streamingSources()).toEqual([
+      { id: "s1", url: "https://example.dev/y", title: "Y" },
+    ]);
+    expect(typeof store.reasoningStartedAt()).toBe("number");
+    release();
+    await pending;
+    const last = store.messages().at(-1)!;
+    expect(last.reasoning).toBe("working");
+    expect(last.sources).toEqual([{ id: "s1", url: "https://example.dev/y", title: "Y" }]);
+    expect(store.streamingReasoning()).toBe("");
+    expect(store.streamingSources()).toEqual([]);
+    expect(store.reasoningStartedAt()).toBeNull();
+  });
+
+  it("cancel keeps the partial reasoning/sources on the turn and zeroes the in-flight state", async () => {
+    const store = createAiChatStore({ getProvider: () => pausingReasoningProvider() });
+    const pending = store.sendMessage("hi");
+    await until(
+      () =>
+        store.streamingReasoning() === "pondering" &&
+        store.streamingSources().length === 1 &&
+        store.streamingText() === "par",
+    );
+    flush();
+    store.cancel();
+    await pending;
+    const last = store.messages().at(-1)!;
+    expect(last.content).toBe("par");
+    expect(last.reasoning).toBe("pondering");
+    expect(last.sources).toEqual([{ id: "s1", url: "https://example.dev/x" }]);
+    expect(store.streamingReasoning()).toBe("");
+    expect(store.streamingSources()).toEqual([]);
+    expect(store.reasoningStartedAt()).toBeNull();
+    expect(store.error()).toBeNull();
+  });
+
+  it("an error zeroes the in-flight reasoning/sources state", async () => {
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([
+          { type: "reasoning-delta", text: "thinking" },
+          { type: "source", id: "s1", url: "https://example.dev/z" },
+          { type: "error", code: "network", message: "offline" },
+        ]),
+    });
+    await store.sendMessage("hi");
+    expect(store.error()).toEqual({ code: "network", message: "offline" });
+    expect(store.streamingReasoning()).toBe("");
+    expect(store.streamingSources()).toEqual([]);
+    expect(store.reasoningStartedAt()).toBeNull();
+    // The partial thought is still kept on the finalized turn.
+    expect(store.messages().at(-1)!.reasoning).toBe("thinking");
+  });
+
+  it("clear() zeroes the in-flight reasoning state and drops the partial turn", async () => {
+    const store = createAiChatStore({ getProvider: () => pausingReasoningProvider() });
+    const pending = store.sendMessage("hi");
+    await until(
+      () =>
+        store.streamingReasoning() === "pondering" && store.streamingSources().length === 1,
+    );
+    flush();
+    expect(store.streamingReasoning()).toBe("pondering");
+    store.clear();
+    flush();
+    expect(store.messages()).toEqual([]);
+    expect(store.streamingReasoning()).toBe("");
+    expect(store.streamingSources()).toEqual([]);
+    expect(store.reasoningStartedAt()).toBeNull();
+    await pending;
+    flush();
+    // The aborted turn's finally must not resurrect a partial turn.
+    expect(store.messages()).toEqual([]);
+    expect(store.streamingReasoning()).toBe("");
+  });
+
+  it("the next sendMessage starts from clean in-flight reasoning state", async () => {
+    let calls = 0;
+    const provider: AIProvider = {
+      async *chat() {
+        calls += 1;
+        if (calls === 1) yield { type: "reasoning-delta", text: "first thought" };
+        yield { type: "text-delta", text: `reply-${calls}` };
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+    const store = createAiChatStore({ getProvider: () => provider });
+    await store.sendMessage("one");
+    expect(store.messages().at(-1)!.reasoning).toBe("first thought");
+    await store.sendMessage("two");
+    const second = store.messages().at(-1)!;
+    expect(second.content).toBe("reply-2");
+    expect(second).not.toHaveProperty("reasoning");
+    expect(second).not.toHaveProperty("reasoningMs");
+    expect(store.streamingReasoning()).toBe("");
+  });
+});
+
+describe("createAiChatStore — restoreCheckpoint", () => {
+  const seed = [
+    { role: "user", content: "q1" },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "q2" },
+    { role: "assistant", content: "a2" },
+  ] as const;
+
+  function seededStore() {
+    return createAiChatStore({
+      getProvider: () => stubProvider([{ type: "done" }]),
+      initialMessages: seed.map((t) => ({ ...t })),
+    });
+  }
+
+  it("keeps turns 0..index inclusive, drops the rest, and does not mutate the prior list", () => {
+    const store = seededStore();
+    const before = store.messages();
+    store.restoreCheckpoint(1);
+    flush();
+    expect(store.messages()).toEqual([
+      { role: "user", content: "q1" },
+      { role: "assistant", content: "a1" },
+    ]);
+    // The array handed out before the restore is untouched, and the store
+    // now holds a NEW list.
+    expect(before).toHaveLength(4);
+    expect(store.messages()).not.toBe(before);
+  });
+
+  it("index -1 and an index beyond the end are no-ops; the last index keeps everything", () => {
+    const store = seededStore();
+    store.restoreCheckpoint(-1);
+    expect(store.messages()).toHaveLength(4);
+    store.restoreCheckpoint(99);
+    expect(store.messages()).toHaveLength(4);
+    store.restoreCheckpoint(3);
+    flush();
+    expect(store.messages()).toEqual(seed.map((t) => ({ ...t })));
+  });
+
+  it("clears the error on a valid restore and keeps it on an invalid one", async () => {
+    const store = createAiChatStore({
+      getProvider: () =>
+        stubProvider([{ type: "error", code: "network", message: "offline" }]),
+    });
+    await store.sendMessage("hi");
+    expect(store.error()).not.toBeNull();
+    store.restoreCheckpoint(-1);
+    expect(store.error()).not.toBeNull();
+    store.restoreCheckpoint(0);
+    flush();
+    expect(store.error()).toBeNull();
+    expect(store.messages()).toEqual([{ role: "user", content: "hi" }]);
+  });
+
+  it("is a no-op while streaming", async () => {
+    const store = createAiChatStore({ getProvider: () => pausingProvider() });
+    const pending = store.sendMessage("first");
+    flush();
+    expect(store.streaming()).toBe(true);
+    store.restoreCheckpoint(0);
+    flush();
+    expect(store.messages()).toEqual([{ role: "user", content: "first" }]);
+    await pending;
+    expect(store.messages()).toHaveLength(2);
+  });
+});
+
 describe("createAiChatStore — Go session id", () => {
   /** Captures the ChatOptions of every provider.chat call. */
   function recordingProvider(seen: Array<string | undefined>): AIProvider {
