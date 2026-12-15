@@ -49,9 +49,25 @@ export interface ChatContextResolution {
 
 export type ChatContextResult = ChatContextResolution | string | undefined;
 
+/** One URL source the model used on a turn (deduped by `url`, arrival order). */
+export interface ChatTurnSource {
+  id: string;
+  url: string;
+  title?: string;
+}
+
 export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
+  /** Accumulated reasoning text (assistant turns only, when any arrived). */
+  reasoning?: string;
+  /** Ms from the first `reasoning-delta` to the first following `text-delta`
+   *  (or to the end of the turn, when no text followed). */
+  reasoningMs?: number;
+  /** URL sources used on this turn, deduped by `url` in arrival order. */
+  sources?: ChatTurnSource[];
+  /** The engine ended the run without a complete answer. */
+  incomplete?: "empty" | "pending";
   /** Context metadata used for this user turn. The raw context text is not
    *  stored; this is only the small display/debug snapshot shown in chat. */
   context?: ChatTurnContextItem[];
@@ -74,6 +90,13 @@ export interface AiChatStore {
   streamingText: () => string;
   /** Tool activity for the in-flight turn (cleared when it finalizes). */
   toolActivity: () => ToolActivity[];
+  /** Reasoning text for the in-flight turn (empty when idle). */
+  streamingReasoning: () => string;
+  /** Sources for the in-flight turn, deduped by `url` (empty when idle). */
+  streamingSources: () => ChatTurnSource[];
+  /** Timestamp (ms) of the first `reasoning-delta` of the in-flight turn, or
+   *  null when no reasoning has arrived (lets the UI count duration live). */
+  reasoningStartedAt: () => number | null;
   /** True while a turn is streaming. */
   streaming: () => boolean;
   /** Last non-aborted error, or null. */
@@ -102,6 +125,10 @@ export interface AiChatStore {
   sendMessage(text: string, opts?: { system?: string }): Promise<void>;
   /** Abort the in-flight turn. The partial reply (if any) is kept as history. */
   cancel(): void;
+  /** Checkpoint restore: keep turns `0..index` (inclusive), drop the rest and
+   *  clear the error. Sends nothing to the model and touches no files.
+   *  No-op while streaming or when `index` is out of range. */
+  restoreCheckpoint(index: number): void;
   /** Clear history, error and any in-flight turn. */
   clear(): void;
   /** The default system prompt applied to turns, if the host configured one
@@ -168,7 +195,14 @@ function normalizeContextResult(result: ChatContextResult): ChatContextResolutio
 export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   const [messages, setMessages] = createSignal<ChatTurn[]>(config.initialMessages ?? []);
   const [streamingText, setStreamingText] = createSignal("");
+  const [streamingReasoning, setStreamingReasoning] = createSignal("");
+  const [streamingSources, setStreamingSources] = createSignal<ChatTurnSource[]>([]);
+  const [reasoningStartedAt, setReasoningStartedAt] = createSignal<number | null>(null);
   const [toolActivity, setToolActivity] = createSignal<ToolActivity[]>([]);
+  // Per-turn state mirrored outside `runTurn` so `clear()` can drop it even
+  // while the turn's finally-append is still pending.
+  let turnReasoningMs: number | undefined;
+  let turnIncomplete: "empty" | "pending" | undefined;
   const [streaming, setStreaming] = createSignal(false);
   const [error, setError] = createSignal<AiChatError | null>(null);
   const [queued, setQueued] = createSignal<string | null>(null);
@@ -324,6 +358,11 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     }
 
     setStreamingText("");
+    setStreamingReasoning("");
+    setStreamingSources([]);
+    setReasoningStartedAt(null);
+    turnReasoningMs = undefined;
+    turnIncomplete = undefined;
     setToolActivity([]);
     setStreaming(true);
     controller = new AbortController();
@@ -369,7 +408,26 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       });
       for await (const part of stream) {
         if (part.type === "text-delta") {
+          if (reasoningStartedAt() !== null && turnReasoningMs === undefined) {
+            turnReasoningMs = Date.now() - reasoningStartedAt()!;
+          }
           setStreamingText((prev) => appendTextDelta(prev, part.text));
+        } else if (part.type === "reasoning-delta") {
+          if (reasoningStartedAt() === null) setReasoningStartedAt(Date.now());
+          setStreamingReasoning((prev) => appendTextDelta(prev, part.text));
+        } else if (part.type === "source") {
+          // Deduped by url (providers may repeat a url under different ids);
+          // the url is stored as-is — scheme validation is the UI's job.
+          const source: ChatTurnSource = {
+            id: part.id,
+            url: part.url,
+            ...(part.title !== undefined ? { title: part.title } : {}),
+          };
+          setStreamingSources((prev) =>
+            prev.some((s) => s.url === source.url) ? prev : [...prev, source],
+          );
+        } else if (part.type === "incomplete") {
+          turnIncomplete = part.reason;
         } else if (part.type === "tool-call") {
           setToolActivity((prev) => [
             ...prev,
@@ -419,12 +477,30 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     } finally {
       const finalText = streamingText();
       const turnTools = toolActivity();
-      if (finalText.length > 0 || turnTools.length > 0) {
+      const finalReasoning = streamingReasoning();
+      const finalSources = streamingSources();
+      const startedAt = reasoningStartedAt();
+      const finalReasoningMs =
+        turnReasoningMs ?? (startedAt !== null ? Date.now() - startedAt : undefined);
+      const finalIncomplete = turnIncomplete;
+      if (
+        finalText.length > 0 ||
+        turnTools.length > 0 ||
+        finalReasoning.length > 0 ||
+        finalSources.length > 0 ||
+        finalIncomplete !== undefined
+      ) {
         setMessages((prev) => [
           ...prev,
           {
             role: "assistant",
             content: finalText,
+            ...(finalReasoning.length > 0 ? { reasoning: finalReasoning } : {}),
+            ...(finalReasoning.length > 0 && finalReasoningMs !== undefined
+              ? { reasoningMs: finalReasoningMs }
+              : {}),
+            ...(finalSources.length > 0 ? { sources: finalSources } : {}),
+            ...(finalIncomplete !== undefined ? { incomplete: finalIncomplete } : {}),
             ...(turnTools.length ? { tools: turnTools } : {}),
             ...(turnUsage ? { usage: turnUsage } : {}),
           },
@@ -432,6 +508,11 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       }
       if (finalText.trim().length > 0) config.onAssistantTurn?.(finalText);
       setStreamingText("");
+      setStreamingReasoning("");
+      setStreamingSources([]);
+      setReasoningStartedAt(null);
+      turnReasoningMs = undefined;
+      turnIncomplete = undefined;
       setToolActivity([]);
       setStreaming(false);
       controller = null;
@@ -454,7 +535,22 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     cancel();
     setMessages([]);
     setStreamingText("");
+    setStreamingReasoning("");
+    setStreamingSources([]);
+    setReasoningStartedAt(null);
+    turnReasoningMs = undefined;
+    turnIncomplete = undefined;
     setToolActivity([]);
+    setError(null);
+  }
+
+  function restoreCheckpoint(index: number): void {
+    if (streaming()) return;
+    const turns = messages();
+    if (!Number.isInteger(index) || index < 0 || index >= turns.length) return;
+    // A fresh list (slice) — a snapshot taken before the restore is never
+    // mutated. Nothing is sent to the model; no file is touched.
+    setMessages(turns.slice(0, index + 1));
     setError(null);
   }
 
@@ -473,6 +569,9 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   return {
     messages,
     streamingText,
+    streamingReasoning,
+    streamingSources,
+    reasoningStartedAt,
     toolActivity,
     streaming,
     error,
@@ -483,6 +582,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     retryLast,
     sendMessage,
     cancel,
+    restoreCheckpoint,
     clear,
     systemPrompt,
     listTools,

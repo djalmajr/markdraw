@@ -10,6 +10,7 @@
 
 import MarkdownIt from "markdown-it";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
+import { closeStreamingMarkdown } from "./streaming-markdown.ts";
 
 const md = new MarkdownIt({
   html: false, // escape raw HTML — never inject model/tool markup verbatim
@@ -30,7 +31,23 @@ function stripDocumentLocationSuffix(path: string): string {
   ) + fragment;
 }
 
+// A document path is relative: anything carrying a URL scheme before the
+// first `/` (`javascript:…`, `data:…`, any case, possibly padded or split by
+// whitespace/control characters that browsers strip inside a URL) must never
+// become an href — nor may a protocol-relative `//host/…` path. Checked on
+// the compacted value so padding cannot smuggle a scheme past the anchor.
+function hasUrlScheme(path: string): boolean {
+  const compact = path.replace(/[\s\u0000-\u001f\u007f]/g, "");
+  if (compact.startsWith("//")) return true;
+  const colon = compact.indexOf(":");
+  if (colon <= 0) return false;
+  const slash = compact.indexOf("/");
+  if (slash >= 0 && slash < colon) return false;
+  return /^[a-z][a-z0-9+.-]*$/i.test(compact.slice(0, colon));
+}
+
 function isDocumentPathCandidate(path: string): boolean {
+  if (hasUrlScheme(path) || !md.validateLink(path)) return false;
   if (!path.includes("/")) return false;
   const noFragment = stripDocumentLocationSuffix(path).split("#")[0] ?? "";
   return isSupportedFile(noFragment);
@@ -117,4 +134,15 @@ md.renderer.rules.code_inline = (tokens, idx, options, env, self) => {
 /** Render assistant markdown to a safe HTML string. */
 export function renderChatMarkdown(source: string): string {
   return md.render(source ?? "");
+}
+
+/**
+ * Render assistant markdown that is still arriving: closes whatever markup
+ * is open at the end of the partial text first (see
+ * `closeStreamingMarkdown`), then renders exactly like `renderChatMarkdown`
+ * — same escaping of raw HTML and same link rules. The helper only appends
+ * closing markers and never creates HTML.
+ */
+export function renderStreamingChatMarkdown(source: string): string {
+  return renderChatMarkdown(closeStreamingMarkdown(source));
 }

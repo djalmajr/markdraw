@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { renderChatMarkdown } from "./chat-markdown.ts";
+import {
+  renderChatMarkdown,
+  renderStreamingChatMarkdown,
+} from "./chat-markdown.ts";
 
 describe("renderChatMarkdown", () => {
   it("renders basic markdown to HTML", () => {
@@ -55,6 +58,80 @@ describe("renderChatMarkdown", () => {
       'href="apps/site/public/demo-folder/docs/architecture.adoc:18"',
     );
     expect(html).toContain("apps/site/public/demo-folder/docs/architecture.adoc:18");
+  });
+
+  it("renders an open bold marker as bold while streaming", () => {
+    const html = renderStreamingChatMarkdown("Sua semana: **Segunda-feira");
+    expect(html).toContain("<strong>Segunda-feira</strong>");
+    expect(html).not.toContain("**");
+  });
+
+  it("renders an open fenced code block while streaming", () => {
+    const html = renderStreamingChatMarkdown("Exemplo:\n```ts\nconst a = 1");
+    expect(html).toContain("<pre");
+    expect(html).toContain("const a = 1");
+    expect(html).not.toContain("```");
+  });
+
+  it("renders an open tilde fence (~~~) while streaming", () => {
+    const html = renderStreamingChatMarkdown("Exemplo:\n~~~ts\nconst a = 1");
+    expect(html).toContain("<pre");
+    expect(html).toContain("const a = 1");
+    expect(html).not.toContain("~~~");
+  });
+
+  it("links an open inline-code workspace document path while streaming", () => {
+    const html = renderStreamingChatMarkdown(
+      "Open `apps/site/public/demo-folder/docs/architecture.adoc",
+    );
+    expect(html).toContain(
+      '<a href="apps/site/public/demo-folder/docs/architecture.adoc"><code>apps/site/public/demo-folder/docs/architecture.adoc</code></a>',
+    );
+  });
+
+  it("keeps raw HTML escaped after closing partial markup while streaming", () => {
+    const html = renderStreamingChatMarkdown(
+      'Hi **<script>alert(1)</script>',
+    );
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).toContain("<strong>");
+  });
+
+  it("renders balanced text identically to renderChatMarkdown", () => {
+    const source = "Some **bold** and `code`.";
+    expect(renderStreamingChatMarkdown(source)).toBe(
+      renderChatMarkdown(source),
+    );
+  });
+
+  // F2 (hostile): a URL scheme in inline code must never become an href,
+  // balanced or still streaming (the helper closing the backtick must not
+  // activate it either). Any case, padding, or scheme counts.
+  it.each([
+    "javascript:alert(1)//x/a.md",
+    "JavaScript:alert(1)//x/a.md",
+    " javascript:alert(1)//x/a.md",
+    "vbscript:msgbox(1)//x/a.md",
+    "data:text/html;base64,PHNjcmlwdD4//x/a.md",
+  ])("F2: scheme-bearing inline code does not become a link: %j", (content) => {
+    const balanced = renderChatMarkdown(`Open \`${content}\` done`);
+    expect(balanced).not.toMatch(/href="[^"]*:/i);
+    expect(balanced).not.toContain(`href="${content.trim()}"`);
+    expect(balanced).toContain("<code>");
+    expect(balanced).toContain(content.trim());
+    const streaming = renderStreamingChatMarkdown(`Open \`${content}`);
+    expect(streaming).not.toMatch(/href="[^"]*:/i);
+    expect(streaming).toContain("<code>");
+  });
+
+  it("F2 control: legitimate relative document paths in code still link", () => {
+    for (const target of ["docs/a.md", "./a.md", "./docs/a.md"]) {
+      const html = renderChatMarkdown(`Open \`${target}\` done`);
+      expect(html).toContain(`href="${target}"`);
+      const streaming = renderStreamingChatMarkdown(`Open \`${target}`);
+      expect(streaming).toContain(`href="${target}"`);
+    }
   });
 
   it("links inline-code workspace document paths", () => {

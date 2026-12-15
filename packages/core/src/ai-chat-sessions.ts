@@ -63,12 +63,25 @@ const PersistedChatContextItemSchema = v.object({
   absolutePath: v.optional(v.string()),
 });
 
+const PersistedChatSourceSchema = v.object({
+  id: v.string(),
+  url: v.string(),
+  title: v.optional(v.string()),
+});
+
 const PersistedChatMessageSchema = v.object({
   role: v.picklist(["user", "assistant"] as const),
   content: v.string(),
   context: v.optional(v.array(PersistedChatContextItemSchema)),
   tools: v.optional(v.array(PersistedToolActivitySchema)),
   usage: v.optional(PersistedTurnUsageSchema),
+  // Reasoning/sources/incomplete from the engine's newer stream parts;
+  // optional so sessions persisted before them keep parsing. `sources[].url`
+  // is stored as-is — scheme validation is the UI's job.
+  reasoning: v.optional(v.string()),
+  reasoningMs: v.optional(v.number()),
+  sources: v.optional(v.array(PersistedChatSourceSchema)),
+  incomplete: v.optional(v.picklist(["empty", "pending"] as const)),
 });
 
 const PersistedChatSessionMetaSchema = v.object({
@@ -164,11 +177,18 @@ function capMessages(messages: PersistedChatMessage[]): PersistedChatMessage[] {
         : msg.content;
     const usage = msg.usage !== undefined ? { usage: msg.usage } : {};
     const context = msg.context && msg.context.length ? { context: msg.context.slice(0, 16) } : {};
+    // Reasoning/sources/incomplete ride along unchanged (no new caps).
+    const reasoningExtras = {
+      ...(msg.reasoning ? { reasoning: msg.reasoning } : {}),
+      ...(msg.reasoningMs !== undefined ? { reasoningMs: msg.reasoningMs } : {}),
+      ...(msg.sources && msg.sources.length ? { sources: msg.sources } : {}),
+      ...(msg.incomplete ? { incomplete: msg.incomplete } : {}),
+    };
     if (!msg.tools || msg.tools.length === 0) {
-      return { role: msg.role, content, ...context, ...usage };
+      return { role: msg.role, content, ...context, ...usage, ...reasoningExtras };
     }
     const tools = msg.tools.length > MAX_TOOLS_PER_MESSAGE ? msg.tools.slice(0, MAX_TOOLS_PER_MESSAGE) : msg.tools;
-    return { role: msg.role, content, ...context, tools, ...usage };
+    return { role: msg.role, content, ...context, tools, ...usage, ...reasoningExtras };
   });
 }
 
