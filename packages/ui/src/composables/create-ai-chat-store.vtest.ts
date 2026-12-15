@@ -620,6 +620,92 @@ describe("createAiChatStore — reasoning, sources, incomplete", () => {
     expect(last.reasoningMs!).toBeGreaterThanOrEqual(0);
   });
 
+  it("reasoningMs spans first reasoning to its first following text, not to turn end", async () => {
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const provider: AIProvider = {
+      async *chat() {
+        yield { type: "text-delta", text: "A" };
+        await delay(40);
+        yield { type: "reasoning-delta", text: "R" };
+        await delay(40);
+        yield { type: "text-delta", text: "B" };
+        await delay(40);
+        yield { type: "reasoning-delta", text: "R2" };
+        await delay(40);
+        yield { type: "text-delta", text: "C" };
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+    const store = createAiChatStore({ getProvider: () => provider });
+    await store.sendMessage("hi");
+    const last = store.messages().at(-1)!;
+    expect(last.content).toBe("ABC");
+    // Cumulative-snapshot rule (appendTextDelta): "R2" replaces "R".
+    expect(last.reasoning).toBe("R2");
+    // First reasoning starts at ~40ms, its first following text at ~80ms:
+    // ~40ms. Measured to turn end it would be ~120ms.
+    expect(last.reasoningMs!).toBeGreaterThanOrEqual(30);
+    expect(last.reasoningMs!).toBeLessThan(110);
+  });
+
+  it("a steered second turn starts clean after a rich first turn", async () => {
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const until = async (cond: () => boolean) => {
+      for (let i = 0; i < 100 && !cond(); i++) await tick();
+    };
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const provider: AIProvider = {
+      async *chat() {
+        calls += 1;
+        if (calls === 1) {
+          yield { type: "reasoning-delta", text: "first thought" };
+          yield { type: "source", id: "s1", url: "https://example.dev/1" };
+          yield { type: "incomplete", reason: "pending" };
+          yield { type: "text-delta", text: "one" };
+          await gate;
+        } else {
+          yield { type: "text-delta", text: "two" };
+        }
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+    const store = createAiChatStore({ getProvider: () => provider });
+    const first = store.sendMessage("first");
+    await until(() => store.streamingText() === "one");
+    flush();
+    const steered = store.sendMessage("second");
+    flush();
+    expect(store.queued()).toBe("second");
+    release();
+    await first;
+    await steered;
+    flush();
+    const assistants = store.messages().filter((m) => m.role === "assistant");
+    expect(assistants).toHaveLength(2);
+    expect(assistants[0]).toMatchObject({ reasoning: "first thought", incomplete: "pending" });
+    expect(assistants[0]!.sources).toHaveLength(1);
+    // No rich field leaks from the first turn into the steered second one.
+    expect(assistants[1]).toEqual({ role: "assistant", content: "two" });
+    expect(assistants[1]).not.toHaveProperty("reasoning");
+    expect(assistants[1]).not.toHaveProperty("reasoningMs");
+    expect(assistants[1]).not.toHaveProperty("sources");
+    expect(assistants[1]).not.toHaveProperty("incomplete");
+  });
+
   it("dedupes sources by url (not id), keeping arrival order and titles", async () => {
     const store = createAiChatStore({
       getProvider: () =>

@@ -215,7 +215,12 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
    *  what was streaming). */
   function durableTurns(store: AiChatStore): ChatTurn[] {
     const base = store.messages();
-    if (store.streaming() && (store.streamingText() || store.toolActivity().length > 0)) {
+    const hasPartial =
+      store.streamingText() !== "" ||
+      store.streamingReasoning() !== "" ||
+      store.streamingSources().length > 0 ||
+      store.toolActivity().length > 0;
+    if (store.streaming() && hasPartial) {
       return [
         ...base,
         {

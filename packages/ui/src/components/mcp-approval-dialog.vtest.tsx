@@ -1,81 +1,85 @@
-import { flush } from "solid-js";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { afterEach, expect, it, vi } from "vitest";
-import { createAgent } from "@ui-sdk/solid/agent";
-import { createMcpApprovalQueue, McpApprovalDialog } from "./mcp-approval-dialog.tsx";
+import { createRoot, flush } from "solid-js";
+import { expect, it, vi } from "vitest";
+import { createMcpApprovalQueue } from "./mcp-approval-dialog.tsx";
 
-afterEach(cleanup);
-const agent = createAgent({ allow: (step) => !step.confirm });
+// The inline rendering of the queue head (and its decisions) is covered by
+// ai-tool-approval.vtest.tsx; this file pins the queue semantics themselves:
+// FIFO, dedupe by id, head-only decisions, silent resolution.
 
-it("queues requests, permits once, refuses, and dismisses as refusal", async () => {
+it("queues FIFO, dedupes by id, and only the head can be decided", () => {
   const respond = vi.fn(async (_response: { id: string; approved: boolean }) => {});
-  let queue!: ReturnType<typeof createMcpApprovalQueue>;
-  render(() => {
-    queue = createMcpApprovalQueue(respond);
-    return <McpApprovalDialog request={queue.current()} onDecide={queue.decide} />;
-  });
+  const { queue, dispose } = createRoot((dispose) => ({
+    queue: createMcpApprovalQueue(respond),
+    dispose,
+  }));
   queue.enqueue({ id: "a", operation: "write", target: "one.md", summary: "first" });
   queue.enqueue({ id: "b", operation: "delete", target: "two.md", summary: "second" });
   queue.enqueue({ id: "c", operation: "move", target: "three.md", summary: "third" });
   queue.enqueue({ id: "a", operation: "write", target: "one.md", summary: "duplicate" });
   flush();
-  expect(screen.getByText("first")).toBeTruthy();
-  expect(screen.queryByText("second")).toBeNull();
-  expect(screen.getByText("Authenticated local MCP client")).toBeTruthy();
-  const labels = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more").map((entry) => entry.label);
-  expect(labels).toContain("Allow once");
-  expect(labels).toContain("Deny");
-  const rejected = await agent.act({ steps: [{ ref: "Allow once", action: "press" }] });
-  expect(rejected.ok).toBe(false);
+  expect(queue.current()?.id).toBe("a");
+
+  // A waiting request cannot be decided out of turn.
+  queue.decide("b", true);
   expect(respond).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
-  queue.decide("a", false);
   flush();
+  expect(queue.current()?.id).toBe("a");
+
+  queue.decide("a", true);
   expect(respond.mock.calls).toEqual([[{ id: "a", approved: true }]]);
-  expect(screen.getByText("second")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Deny" }));
   flush();
-  expect(screen.getByText("third")).toBeTruthy();
-  fireEvent.keyDown(document, { key: "Escape" });
+  expect(queue.current()?.id).toBe("b");
+
+  queue.decide("b", false);
+  expect(respond.mock.calls).toEqual([
+    [{ id: "a", approved: true }],
+    [{ id: "b", approved: false }],
+  ]);
   flush();
-  expect(respond.mock.calls).toEqual([[{ id: "a", approved: true }], [{ id: "b", approved: false }], [{ id: "c", approved: false }]]);
-  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(queue.current()?.id).toBe("c");
+
+  queue.decide("c", false);
+  flush();
+  expect(queue.current()).toBeNull();
+  dispose();
 });
 
-it("drops a request the server ended, whether it is on screen or still waiting", () => {
+it("drops a request the server ended, whether it is showing or still waiting, and never answers it", () => {
   const respond = vi.fn(async (_response: { id: string; approved: boolean }) => {});
-  let queue!: ReturnType<typeof createMcpApprovalQueue>;
-  render(() => {
-    queue = createMcpApprovalQueue(respond);
-    return <McpApprovalDialog request={queue.current()} onDecide={queue.decide} />;
-  });
+  const { queue, dispose } = createRoot((dispose) => ({
+    queue: createMcpApprovalQueue(respond),
+    dispose,
+  }));
   queue.enqueue({ id: "a", operation: "write", target: "one.md", summary: "first" });
   queue.enqueue({ id: "b", operation: "delete", target: "two.md", summary: "second" });
   queue.enqueue({ id: "c", operation: "move", target: "three.md", summary: "third" });
-  flush();
-  expect(screen.getByText("first")).toBeTruthy();
-  // A waiting one expires: the one on screen stays.
+
+  // A waiting one expires: the head stays.
   queue.resolve("b");
   flush();
-  expect(screen.getByText("first")).toBeTruthy();
-  // The one on screen is cancelled: the next waiting one is shown, nothing is answered.
+  expect(queue.current()?.id).toBe("a");
+
+  // The head is cancelled: the next waiting one shows, nothing answered.
   queue.resolve("a");
   flush();
-  expect(screen.getByText("third")).toBeTruthy();
-  expect(screen.queryByText("first")).toBeNull();
+  expect(queue.current()?.id).toBe("c");
+
   // A late request event for an ended id is not shown again.
   queue.enqueue({ id: "a", operation: "write", target: "one.md", summary: "first" });
   flush();
-  expect(screen.queryByText("first")).toBeNull();
-  // Ending the last one closes the dialog; an unknown id changes nothing.
+  expect(queue.current()?.id).toBe("c");
+
+  // Ending the last one empties the queue; an unknown id changes nothing.
   queue.resolve("zzz");
   queue.resolve("c");
   flush();
-  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(queue.current()).toBeNull();
   expect(respond).not.toHaveBeenCalled();
+
   // A request that ended before it was heard is never shown.
   queue.resolve("early");
   queue.enqueue({ id: "early", operation: "write", target: "x.md", summary: "early" });
   flush();
-  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(queue.current()).toBeNull();
+  dispose();
 });

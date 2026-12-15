@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web"
 import { type Component, For, Show } from "solid-js"
 import IconCheckCircle2Raw from "~icons/lucide/circle-check"
 import IconCircleRaw from "~icons/lucide/circle"
@@ -45,6 +46,12 @@ export type PlanProps = {
   defaultOpen?: boolean
   labels?: Partial<PlanLabels>
   class?: string
+  /** When present, each step gains a native checkbox (aria-label = step
+   *  title, checked when status is "done") that reports its index. */
+  onToggleStep?: (index: number) => void
+  /** Extra header controls rendered beside the counter, outside the
+   *  collapsible trigger so clicking them does not collapse the plan. */
+  actions?: JSX.Element
 }
 
 const defaultLabels: PlanLabels = {
@@ -86,15 +93,18 @@ export function Plan(props: PlanProps) {
   return (
     <Trace class={props.class}>
       <TraceCollapsible defaultOpen={props.defaultOpen ?? true}>
-        <TraceCollapsibleTrigger>
-          <TraceLine status={running() ? "running" : undefined}>
-            <TraceIcon aria-hidden="true">
-              <IconRoute />
-            </TraceIcon>
-            <TraceTitle>{props.title}</TraceTitle>
-            <TraceDescription>{doneText()}</TraceDescription>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
+        <div class="flex items-center gap-1">
+          <TraceCollapsibleTrigger>
+            <TraceLine status={running() ? "running" : undefined}>
+              <TraceIcon aria-hidden="true">
+                <IconRoute />
+              </TraceIcon>
+              <TraceTitle>{props.title}</TraceTitle>
+              <TraceDescription>{doneText()}</TraceDescription>
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <Show when={props.actions}>{(actions) => actions()}</Show>
+        </div>
         <TraceCollapsibleContent>
           <Show when={props.description}>
             {(description) => <p class="mb-3">{description()}</p>}
@@ -105,7 +115,7 @@ export function Plan(props: PlanProps) {
           >
             <Trace>
               <For each={props.steps}>
-                {(step) => (
+                {(step, index) => (
                   <TraceLine
                     status={
                       step.status === "pending"
@@ -119,6 +129,14 @@ export function Plan(props: PlanProps) {
                     <TraceIcon aria-hidden="true">
                       <StepIcon status={step.status ?? "pending"} />
                     </TraceIcon>
+                    <Show when={props.onToggleStep}>
+                      <input
+                        aria-label={step.title}
+                        checked={step.status === "done"}
+                        onChange={() => props.onToggleStep?.(index())}
+                        type="checkbox"
+                      />
+                    </Show>
                     <TraceTitle>{step.title}</TraceTitle>
                   </TraceLine>
                 )}
