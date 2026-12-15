@@ -15,6 +15,7 @@ import {
   selectionShortcutOrigin,
 } from "./lib/selection-shortcut.ts";
 import { captureMcpState, listenForMcpState, type McpStateRequest } from "./lib/mcp-live-state.ts";
+import { frontApprovalOnArrival } from "./lib/approval-arrival.ts";
 import { createMcpApprovalQueue, type McpApprovalRequest } from "@markdraw/ui/components/mcp-approval-dialog.tsx";
 import { AiToolApproval, type AiToolApprovalToolRequest } from "@markdraw/ui/components/ai-tool-approval.tsx";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -1271,14 +1272,26 @@ export function App() {
   // Approvals render inside the AI panel now: a request that arrives while
   // the panel is hidden (or another tab is fronted) would wait invisibly
   // with the tool call blocked behind it. Front the active conversation
-  // with the same action ⌘L uses (focusAiComposer) and unhide the panel.
+  // with the same action ⌘L uses (focusAiComposer), unhide the panel, and
+  // undo whatever covers it at arrival (modal Settings, reader mode).
+  // Runs only when a new pending request arrives, never re-runs while the
+  // same request waits, so it cannot close a dialog opened afterwards.
   createEffect(
     () => mcpApprovals.current() || pendingApproval(),
     (pending) => {
-      if (pending) {
-        state.setTocVisible(true);
-        state.focusAiComposer();
-      }
+      frontApprovalOnArrival(
+        {
+          hasPendingApproval: !!pending,
+          settingsOpen: settingsOpen(),
+          readerMode: state.readerMode(),
+        },
+        {
+          closeSettings: () => setSettingsOpen(false),
+          exitReaderMode: () => state.setReaderMode(false),
+          showPanel: () => state.setTocVisible(true),
+          focusComposer: () => state.focusAiComposer(),
+        },
+      );
     },
   );
   let mcpSettingsChanged = false;
