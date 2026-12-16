@@ -151,6 +151,17 @@ export function attachFrameDocument(
   return frame;
 }
 
+/** Shape of a WAAPI/CSS animation as read by the in-page sources:
+ *  `playState`, a CSS transition's `transitionProperty`, and
+ *  `effect.getKeyframes()` keyframe opacity values. */
+export interface FakeAnimationLike {
+  playState?: string;
+  transitionProperty?: string;
+  effect?: {
+    getKeyframes?: () => Array<Record<string, unknown>>;
+  } | null;
+}
+
 interface FakeElOptions {
   readonly attrs?: Record<string, string>;
   readonly contentDocument?: unknown;
@@ -169,6 +180,7 @@ interface FakeElOptions {
   readonly clientHeight?: number;
   readonly scrollWidth?: number;
   readonly clientWidth?: number;
+  readonly animations?: FakeAnimationLike[];
 }
 
 export class FakeEl {
@@ -205,6 +217,7 @@ export class FakeEl {
   clientHeight: number;
   scrollWidth: number;
   clientWidth: number;
+  animations: FakeAnimationLike[];
   scrollTop = 0;
   scrollLeft = 0;
   readonly scrollByCalls: Array<{ top?: number; left?: number }> = [];
@@ -223,7 +236,7 @@ export class FakeEl {
     const idx = list.indexOf(fn);
     if (idx >= 0) list.splice(idx, 1);
   }
-  readonly #hasTabIndexAttr: boolean;
+  #hasTabIndexAttr: boolean;
 
   constructor(
     tagName: string,
@@ -255,6 +268,7 @@ export class FakeEl {
     this.clientHeight = options.clientHeight ?? 0;
     this.scrollWidth = options.scrollWidth ?? 0;
     this.clientWidth = options.clientWidth ?? 0;
+    this.animations = options.animations ?? [];
     this.#hasTabIndexAttr =
       options.tabIndex !== undefined || this.#attrs.has("tabindex");
     this.contentDocument = options.contentDocument ?? null;
@@ -270,6 +284,11 @@ export class FakeEl {
       cur = cur.parentElement;
     }
     return true;
+  }
+
+  /** WAAPI surface: the animations currently affecting this element. */
+  getAnimations(): FakeAnimationLike[] {
+    return this.animations.slice();
   }
 
   get id(): string {
@@ -307,6 +326,11 @@ export class FakeEl {
 
   setAttribute(name: string, value: string): void {
     this.#attrs.set(name, value);
+    if (name === "tabindex") this.#hasTabIndexAttr = true;
+  }
+
+  removeAttribute(name: string): void {
+    this.#attrs.delete(name);
   }
 
   append(child: FakeEl): FakeEl {

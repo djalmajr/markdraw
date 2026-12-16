@@ -19,7 +19,97 @@ import type { SemanticNode } from "e2e/engine";
  *
  * The reader is a self-contained string: no imports, no template literals
  * or `${}` inside (it lives in a template literal here).
+ *
+ * Entry transitions (engi fix1): ui-sdk menus mount at opacity 0 with
+ * `data-starting-style`, removed on the next animation frame before
+ * opacity transitions to 1. `ENTRY_PENDING_SOURCE` counts such entry
+ * elements and `ENTRY_SETTLE_SOURCE` waits (bounded, parked on
+ * `globalThis.__e2eTauriEntrySettle`) for them to finish, so an
+ * observation does not read an open dropdown as empty. The reader
+ * itself also treats an opacity-0 element carrying
+ * `data-starting-style` or a running opacity animation toward a
+ * non-zero value as visible; an element resting at opacity 0 with
+ * no running entry transition stays hidden.
  */
+
+/**
+ * Shared in-page helper (injected into the reader, pending-probe and
+ * settle sources): does this element have a running opacity
+ * transition/animation whose end opacity is non-zero? A CSSTransition
+ * reports `transitionProperty` and keyframe end values; a WAAPI
+ * opacity animation reports keyframes only. A transition restricted
+ * to other properties, or keyframes that never mention opacity, is
+ * not an opacity entry. When only `transitionProperty: opacity|all`
+ * is known, the transition moves toward the element's target style;
+ * at computed opacity exactly 0 that is an entry from the floor (a
+ * fade-out reaches computed 0 only as it finishes).
+ */
+const ENTRY_ANIM_HELPER = `function animEndOpacity(a) {
+  try {
+    var tp = a && typeof a.transitionProperty === 'string' ? a.transitionProperty : '';
+    if (tp && tp !== 'opacity' && tp !== 'all') return -1;
+    var fx = a && a.effect ? a.effect : null;
+    if (fx && typeof fx.getKeyframes === 'function') {
+      var kfs = fx.getKeyframes();
+      if (kfs && kfs.length) {
+        for (var i = kfs.length - 1; i >= 0; i--) {
+          var op = kfs[i] ? kfs[i].opacity : undefined;
+          if (op !== undefined && op !== null && op !== '') { var v = parseFloat(String(op)); return isNaN(v) ? -1 : v; }
+        }
+        return -1;
+      }
+    }
+    if (tp === 'opacity' || tp === 'all') return 1;
+    return -1;
+  } catch (e) { return -1; }
+}
+function hasOpacityAnimTowardNonzero(el) {
+  var list = null;
+  try { list = el && typeof el.getAnimations === 'function' ? el.getAnimations() : null; } catch (e) { list = null; }
+  if (!list || !list.length) return false;
+  for (var i = 0; i < list.length; i++) {
+    var a = list[i];
+    if (!a) continue;
+    if (a.playState === 'finished' || a.playState === 'idle') continue;
+    if (animEndOpacity(a) > 0) return true;
+  }
+  return false;
+}`;
+
+/** Pending-entry scan shared by the probe and settle sources. */
+const ENTRY_SCAN_HELPER = `${ENTRY_ANIM_HELPER}
+function entryPendingCount() {
+  var count = 0;
+  function visit(el, doc, frameDepth) {
+    if (!el || !el.tagName) return;
+    var pending = false;
+    try { if (el.hasAttribute && el.hasAttribute('data-starting-style')) pending = true; } catch (e) {}
+    if (!pending) {
+      try {
+        var view = doc && doc.defaultView ? doc.defaultView : (typeof window !== 'undefined' ? window : null);
+        var st = view && typeof view.getComputedStyle === 'function' ? view.getComputedStyle(el) : (typeof getComputedStyle === 'function' ? getComputedStyle(el) : null);
+        if (st && st.opacity !== undefined && st.opacity !== null && String(st.opacity) !== '' && parseFloat(String(st.opacity)) === 0 && hasOpacityAnimTowardNonzero(el)) pending = true;
+      } catch (e) {}
+    }
+    if (pending) count++;
+    var kids = el.children || [];
+    for (var i = 0; i < kids.length; i++) visit(kids[i], doc, frameDepth);
+    var sr = null;
+    try { sr = el.shadowRoot; } catch (e) { sr = null; }
+    if (sr) { var sk = sr.children || []; for (var j = 0; j < sk.length; j++) visit(sk[j], doc, frameDepth); }
+    if (el.tagName === 'IFRAME' && frameDepth < 4) {
+      try {
+        var fd = el.contentDocument;
+        if (fd && fd.documentElement) visit(fd.documentElement, fd, frameDepth + 1);
+      } catch (e) {}
+    }
+  }
+  try {
+    var homeDoc = typeof document !== 'undefined' ? document : null;
+    if (homeDoc && homeDoc.documentElement) visit(homeDoc.documentElement, homeDoc, 0);
+  } catch (e) {}
+  return count;
+}`;
 export const READER_SOURCE = `(function (opts) {
   var REF = Symbol.for('e2e.observation.ref');
   var g = globalThis;
@@ -30,6 +120,7 @@ export const READER_SOURCE = `(function (opts) {
   var SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, HEAD: 1, NOSCRIPT: 1, SVG: 1, MATH: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1, OBJECT: 1, EMBED: 1, LINK: 1, META: 1, TITLE: 1, BR: 1, WBR: 1 };
   function norm(s) { return String(s == null ? '' : s).replace(/[ \\t\\r\\n\\u00a0]+/g, ' ').trim(); }
   function cut(s, n) { return s.length > n ? s.slice(0, n) : s; }
+  ${ENTRY_ANIM_HELPER}
   function stamp(el) {
     var id = el[REF];
     if (id === undefined) {
@@ -51,8 +142,16 @@ export const READER_SOURCE = `(function (opts) {
     // buildInto, so an opacity-0 wrapper excludes its whole subtree,
     // including same-origin frame contents reached through it).
     // Any positive opacity -- a mid-transition value included --
-    // stays visible.
-    if (st.opacity !== undefined && st.opacity !== null && String(st.opacity) !== '' && parseFloat(String(st.opacity)) === 0) return true;
+    // stays visible. Entry exceptions: an element still carrying
+    // data-starting-style (presence has not removed it yet) or with
+    // a running opacity transition/animation toward a non-zero
+    // value is entering, not resting hidden; an element resting at
+    // opacity 0 with no such transition stays hidden.
+    if (st.opacity !== undefined && st.opacity !== null && String(st.opacity) !== '' && parseFloat(String(st.opacity)) === 0) {
+      try { if (el.hasAttribute && el.hasAttribute('data-starting-style')) return false; } catch (e) {}
+      if (hasOpacityAnimTowardNonzero(el)) return false;
+      return true;
+    }
     return false;
   }
   function explicitRole(el) {
@@ -275,7 +374,11 @@ export const READER_SOURCE = `(function (opts) {
   }
   var roots = [];
   var startEl = document.body || document.documentElement;
-  if (startEl && !isHidden(startEl, document)) buildInto(startEl, roots, 0, document, 0, 0, 0);
+  // MRK-53(b): the host root also checks documentElement, mirroring
+  // the frame branch above -- opacity/display on <html> hides the
+  // whole page even when <body> itself is styled visible.
+  var hostRootHidden = !startEl || isHidden(startEl, document) || (document.documentElement && startEl !== document.documentElement && isHidden(document.documentElement, document));
+  if (!hostRootHidden) buildInto(startEl, roots, 0, document, 0, 0, 0);
   return {
     nodes: roots,
     truncated: truncated,
@@ -284,6 +387,44 @@ export const READER_SOURCE = `(function (opts) {
     viewport: { width: window.innerWidth, height: window.innerHeight }
   };
 })`;
+
+/** Synchronous in-page probe: how many elements are mid-entry
+ *  (`data-starting-style` present, or resting at opacity 0 with a
+ *  running opacity transition/animation toward a non-zero value),
+ *  across the host document, shadow roots and same-origin frames. */
+export const ENTRY_PENDING_SOURCE = `(function () {
+  ${ENTRY_SCAN_HELPER}
+  return entryPendingCount();
+})()`;
+
+/**
+ * Bounded in-page settle: parks `{done, pending, timedOut, error}` on
+ * `globalThis.__e2eTauriEntrySettle`, then polls the pending count
+ * every 16ms for at most 300ms while the page's own presence
+ * machinery (next animation frame) removes `data-starting-style`
+ * and the opacity transition lands. Returns `'started'`
+ * synchronously -- the bridge does not reliably await a promise, so
+ * the engine polls the parked slot (the openFolder pattern).
+ */
+export const ENTRY_SETTLE_SOURCE = `(function () {
+  var slot = { done: false, pending: null, timedOut: false, error: null };
+  try { globalThis.__e2eTauriEntrySettle = slot; } catch (e) {}
+  ${ENTRY_SCAN_HELPER}
+  (async function () {
+    try {
+      var deadline = Date.now() + 300;
+      var pending = entryPendingCount();
+      while (pending > 0 && Date.now() < deadline) {
+        await new Promise(function (resolve) { setTimeout(resolve, 16); });
+        pending = entryPendingCount();
+      }
+      slot.pending = pending;
+      slot.timedOut = pending > 0;
+    } catch (e) { slot.error = String((e && e.message) || e); }
+    slot.done = true;
+  })();
+  return 'started';
+})()`;
 
 export interface ReaderPayload {
   readonly nodes: SemanticNode[];

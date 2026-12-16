@@ -736,6 +736,40 @@ describe("F3: own-window dispatch, own-document execCommand, cross-boundary Tab"
     expect(node?.text).not.toBe("(frame content not readable)");
   });
 
+  test("engi fix2 (GS6): press on a guest active-descendant option reaches the guest combobox owner", () => {
+    const guest = makeFrameDoc();
+    const input = new FakeEl("input", env.log, {
+      attrs: {
+        type: "text",
+        role: "combobox",
+        id: "guest-input",
+        "aria-activedescendant": "guest-row-0",
+      },
+      ownerDocument: guest,
+    });
+    const option = new FakeEl("li", env.log, {
+      attrs: { id: "guest-row-0", role: "option" },
+      ownerDocument: guest,
+    }).stamp("n9");
+    option.appendText("Guest row");
+    guest.body.append(input);
+    guest.body.append(option);
+    guestFrame(guest, env.document.body, { attrs: { title: "Guest" } });
+    let picked = 0;
+    input.handlers = {
+      keydown: (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          picked += 1;
+        }
+      },
+    };
+    expect(pressOn("n9", "Enter")).toEqual({ ok: true });
+    expect(picked).toBe(1);
+    expect(option.dispatched).toHaveLength(0);
+    expect(guest.activeElement).toBe(input);
+  });
+
   test("Shift+Tab crosses host -> guest (backward)", () => {
     const guest = makeFrameDoc();
     const btn = new FakeEl("button", env.log, { ownerDocument: guest });

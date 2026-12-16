@@ -191,9 +191,20 @@ against a held instance. Spawn-mode lifecycle unit tests
   `Symbol.for('e2e.observation.ref')` so `perform` can re-find them.
   Matching is `resolveExpression` over that tree. An element whose
   computed `opacity` is `0` — on itself or any ancestor, crossing
-  same-origin frames like the inert/hidden walk — is excluded as
-  hidden (a mid-transition opacity above `0` stays visible); Tab
-  order skips opacity-0 subtrees the same way.
+  same-origin frames like the inert/hidden walk, and including the
+  host `documentElement` — is excluded as hidden (a mid-transition
+  opacity above `0` stays visible). Entry transitions are the
+  exception: menus mount at opacity `0` with `data-starting-style`,
+  removed on the next animation frame before opacity transitions
+  to `1`, so an observation first settles entry (a bounded ≤300ms
+  in-page wait for `data-starting-style` and running opacity
+  transitions/animations toward a non-zero value, via
+  `getAnimations`) and the reader treats an element still entering
+  as visible; an element resting at opacity `0` with no running
+  entry transition stays hidden. Tab order is a different layer:
+  native sequential focus keeps opacity-0 focusables tabbable
+  (opacity is not a focusability criterion), so `Tab` still lands
+  on them even though the reader hides them.
 - Iframes: an `IFRAME` is kept as an `iframe` boundary node (name from
   `aria-label`/`aria-labelledby`, else `title`; `src` reported as an
   attribute). A **same-origin** frame's `contentDocument` is read into
@@ -223,7 +234,9 @@ so actions are synthetic DOM events (`isTrusted === false`): `hover`
 and the pointer path of `tap`/`doubleTap` first move the pointer onto
 the target with the real boundary sequence (`pointerout`/`leave` on
 elements left, `pointerover`/`enter` — enter non-bubbling,
-outer-to-inner — on the entered chain, then `pointermove`; the
+outer-to-inner — on the entered chain, then `pointermove` (move
+  events carry `relatedTarget: null`; only the boundary events own
+  that field); the
 previously hovered element is remembered across calls, so hover-driven
 UI such as HoverCards opens), and `tap`/`doubleTap` then dispatch
 `pointerdown → mousedown → pointerup → mouseup
@@ -284,7 +297,19 @@ popup) or Space (keybinding recorder) therefore wins over the engine.
 | Alt combos | refused | refused | refused | refused |
 
 Selection keys on `<select>` (type-ahead, arrows/`Home`/`End`, `Enter`/Space)
-are refused everywhere: changing the selection is not emulated. The `focus`
+are refused everywhere: changing the selection is not emulated. A
+locator `press` on a non-focusable element is rerouted to the
+focusable owner that claims it via `aria-activedescendant` (the
+combobox pattern: focus stays in the input while the highlighted
+option row merely carries the descendant id). When no such owner
+exists, only a composite item relying on that pattern (role
+`option`/`treeitem`/`menuitem`/`menuitemcheckbox`/
+`menuitemradio`/`tab`, or a native `<option>`) is refused with
+`NOT_ACTIONABLE` before any dispatch; any other non-focusable
+target — containers that receive global shortcuts or scrolling
+keys, such as the tree's `navigation` landmark — keeps the
+baseline behaviour and dispatches to the element itself.
+The `focus`
 action likewise verifies `document.activeElement` after focusing and returns
 `NOT_ACTIONABLE` when focus did not land.
 
