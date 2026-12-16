@@ -7,6 +7,8 @@ import openRouterFixture from "./__fixtures__/openrouter-models.json";
 import zenFixture from "./__fixtures__/opencode-zen-models.json";
 import {
   type AnthropicPageState,
+  isNonChatModelId,
+  isOpenAiChatModelId,
   ModelListParseError,
   parseAntigravityModels,
   parseAnthropicModels,
@@ -65,6 +67,35 @@ describe("parseOpenAiCompatibleModels", () => {
     expect(() => parseOpenAiCompatibleModels({ data: [{ name: "no id" }] })).toThrow(
       ModelListParseError,
     );
+  });
+});
+
+describe("isNonChatModelId / isOpenAiChatModelId", () => {
+  it("rejects the non-chat kinds the shared pattern names", () => {
+    for (const id of [
+      "google/embeddinggemma-2",
+      "embeddinggemma-300m",
+      "parakeet-tdt-0.6b-v3",
+      "some-rerank-model",
+      "some-asr-model",
+      "some-stt-model",
+      "whisper-1",
+    ]) {
+      expect(isNonChatModelId(id)).toBe(true);
+    }
+    expect(isNonChatModelId("qwen3.8-flash-next")).toBe(false);
+    expect(isNonChatModelId("gpt-6.2-astra")).toBe(false);
+  });
+
+  it("isOpenAiChatModelId rejects the newly added words and keeps prior results", () => {
+    expect(isOpenAiChatModelId("gpt-6.2-astra")).toBe(true);
+    expect(isOpenAiChatModelId("o3")).toBe(true);
+    expect(isOpenAiChatModelId("chatgpt-4o")).toBe(true);
+    expect(isOpenAiChatModelId("gpt-rerank-1")).toBe(false);
+    expect(isOpenAiChatModelId("gpt-asr-1")).toBe(false);
+    expect(isOpenAiChatModelId("gpt-stt-1")).toBe(false);
+    expect(isOpenAiChatModelId("text-embedding-3-large")).toBe(false);
+    expect(isOpenAiChatModelId("dall-e-3")).toBe(false);
   });
 });
 

@@ -76,6 +76,7 @@ import {
 import { fetchModels, isOpenAiChatModelId } from "@markdraw/ai/model-catalog.ts";
 import {
   loadAIConfig,
+  loadUserAIConfig,
   mutateUserAIConfig,
   AIUserConfigInvalidError,
   applyMcpServerChange,
@@ -145,7 +146,8 @@ import { createGenerationGuard } from "./lib/generation-guard.ts";
 import type { CustomInstructions, SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import { deleteApiKey, getApiKey, setApiKey } from "./lib/ai-credentials.ts";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { streamingFetch } from "./lib/ai-sse-fetch.ts";
+import { providerHttpFetch } from "./lib/ai-engine-options.ts";
+import { modelRefOnConnect } from "./lib/ai-default-model.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { AppShell } from "@markdraw/ui/components/app-shell.tsx";
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
@@ -292,17 +294,20 @@ export function App() {
     return args;
   }
 
-  /** Engine options read fresh per provider build: streaming picks the Rust
-   *  SSE transport (tauri-plugin-http buffers whole bodies); reasoning "default"
-   *  omits the option entirely (the model uses its own default effort). The Go
-   *  user agent uses the same appVersion signal as the About dialog. */
+  /** Engine options read fresh per provider build: provider HTTP always goes
+   *  through the Rust transport (`providerHttpFetch` — the Tauri HTTP plugin
+   *  fetch only reaches its capability allow list, so custom-provider base URLs
+   *  would fail); the streaming toggle only picks streamed vs buffered
+   *  generation (`streaming` below). Reasoning "default" omits the option
+   *  entirely (the model uses its own default effort). The Go user agent uses
+   *  the same appVersion signal as the About dialog. */
   function buildEngineOptions(
     kind?: string,
   ): Parameters<typeof createAiProvider>[3] {
     const reasoning: AIReasoningEffort = getStoredAiReasoning();
     const version = appVersion();
     const base = {
-      fetch: getStoredAiStreaming() ? streamingFetch : tauriFetch,
+      fetch: providerHttpFetch(getStoredAiStreaming()),
       streaming: getStoredAiStreaming(),
       userAgent: version ? `Markdraw/${version}` : "Markdraw",
       ...(reasoning !== "default" ? { reasoningEffort: reasoning } : {}),
@@ -859,7 +864,7 @@ export function App() {
       baseURL,
       apiKey || undefined,
       provider?.options?.headers,
-      tauriFetch as unknown as typeof globalThis.fetch,
+      providerHttpFetch(getStoredAiStreaming()) as unknown as typeof globalThis.fetch,
     );
     const ids = list.map((mdl) => mdl.id);
     // OpenAI's /v1/models also lists embeddings, audio, image and legacy models.
@@ -927,6 +932,22 @@ export function App() {
       },
     );
     await reloadAiConfigAndProviders();
+    // First provider connected with no resolvable stored model: select a
+    // model so the chat goes live instead of sitting empty. The ids the
+    // form submitted are the user's declared models and win over the
+    // provider's (possibly refreshed) model cache.
+    const defaultModel = modelRefOnConnect({
+      config: aiConfig(),
+      storedModel: getStoredAiModel(),
+      providerId: id,
+      chatPickerGroups: aiModelGroups(),
+      hiddenModels: hiddenModels(),
+      declaredModelIds: input.models.map((m) => m.id.trim()).filter(Boolean),
+    });
+    if (defaultModel) {
+      setStoredAiModel(defaultModel);
+      setAiConfig((c) => ({ ...c })); // bump so the picker/label refresh
+    }
   }
 
   /** First model fetch on connect: the same orchestrator as Refresh, with the
@@ -964,11 +985,34 @@ export function App() {
         throw new Error(probe.error ?? "CLI subscription not available");
       }
       persistConnectedSubscription(providerId, true); // remember across launches
-      await fetchModelsOnConnect(providerId, apiKey);
-      return;
+    } else if (apiKey) {
+      await setApiKey(providerId, apiKey);
     }
-    if (apiKey) await setApiKey(providerId, apiKey);
     await fetchModelsOnConnect(providerId, apiKey);
+    // First provider connected with no resolvable stored model: select a
+    // model so the chat goes live instead of sitting empty. Models the user
+    // declared for this provider in ai.json (raw user config, not the merged
+    // catalog with its refreshed cache) win over the picker order; an
+    // unreadable user config just falls through to the picker.
+    let declaredModelIds: string[] | undefined;
+    try {
+      const user = await loadUserAIConfig();
+      declaredModelIds = Object.keys(user.provider?.[providerId]?.models ?? {});
+    } catch {
+      declaredModelIds = undefined;
+    }
+    const defaultModel = modelRefOnConnect({
+      config: aiConfig(),
+      storedModel: getStoredAiModel(),
+      providerId,
+      chatPickerGroups: aiModelGroups(),
+      hiddenModels: hiddenModels(),
+      declaredModelIds,
+    });
+    if (defaultModel) {
+      setStoredAiModel(defaultModel);
+      setAiConfig((c) => ({ ...c })); // bump so the picker/label refresh
+    }
   }
 
   /** Disconnect a provider group ("Remove provider" in Manage models). Receives

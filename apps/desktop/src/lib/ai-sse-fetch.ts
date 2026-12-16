@@ -2,15 +2,20 @@
 // streamText consumes a standard streaming Response; tauri-plugin-http can't
 // provide one (it buffers the whole body), so this rebuilds it: the POST runs
 // in Rust, body lines arrive over an ipc Channel and are re-framed into a
-// ReadableStream. Passed as the custom `fetch` to the engine when the
-// streaming beta toggle is ON; the buffered tauri-http fetch stays the
-// non-streaming default.
+// ReadableStream. Every provider HTTP call uses it (ai-engine-options.ts),
+// streaming or not: the tauri-http fetch only reaches its capability allow
+// list, and a buffered JSON body arrives here as lines just the same.
 
 import { Channel } from "@tauri-apps/api/core";
 import { invoke } from "./chaos-invoke.ts";
 
 type StreamEvent =
-  | { type: "status"; status: number; headers: Record<string, string> }
+  | {
+      type: "status";
+      status: number;
+      statusText: string;
+      headers: Record<string, string>;
+    }
   | { type: "line"; line: string }
   | { type: "done" }
   | { type: "error"; message: string };
@@ -83,7 +88,13 @@ export function streamingFetch(
             },
           });
           settled = true;
-          resolve(new Response(body, { headers: event.headers, status: event.status }));
+          resolve(
+            new Response(body, {
+              headers: event.headers,
+              status: event.status,
+              statusText: event.statusText,
+            }),
+          );
           break;
         }
         case "line":
@@ -119,7 +130,8 @@ export function streamingFetch(
       request: {
         body: typeof init?.body === "string" ? init.body : undefined,
         headers: toHeaderRecord(init?.headers),
-        method: init?.method ?? "POST",
+        // Same default as fetch: the model listing calls with no method.
+        method: init?.method ?? "GET",
         url,
       },
       callId,
