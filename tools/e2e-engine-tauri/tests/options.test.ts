@@ -34,6 +34,14 @@ describe("resolveTauriOptions", () => {
     expect(() => resolveTauriOptions({ startTimeoutMs: -1 })).toThrow();
   });
 
+  test("resetOnStart defaults to false and must be a boolean", () => {
+    expect(resolveTauriOptions().resetOnStart).toBe(false);
+    expect(resolveTauriOptions({ resetOnStart: true }).resetOnStart).toBe(true);
+    expect(() =>
+      resolveTauriOptions({ resetOnStart: "yes" as never }),
+    ).toThrow(/resetOnStart/);
+  });
+
   test("refuses the owner's bridge port 9223 with INVALID_CONFIG", () => {
     expect(() => resolveTauriOptions({ bridgePort: 9223 })).toThrow(
       /refused.*owner/,

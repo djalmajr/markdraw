@@ -25,6 +25,14 @@ export interface TauriEngineOptions {
    * stops the agent from writing inside the opened folder.
    */
   readonly openFolder?: string;
+  /**
+   * Clear the page's storage (the `session.reset` path) once at `init`,
+   * before `openFolder`. The isolated instance keeps its app data between
+   * runs, so without this a run starts with the previous run's workspace
+   * roots, tabs and chat context. Default false (tests call
+   * `app.clearState()` themselves).
+   */
+  readonly resetOnStart?: boolean;
 }
 
 export interface ResolvedTauriOptions {
@@ -36,6 +44,7 @@ export interface ResolvedTauriOptions {
   readonly mode: TauriEngineMode;
   readonly startTimeoutMs: number;
   readonly openFolder?: string;
+  readonly resetOnStart: boolean;
 }
 
 const OPTION_KEYS = [
@@ -47,6 +56,7 @@ const OPTION_KEYS = [
   "mode",
   "startTimeoutMs",
   "openFolder",
+  "resetOnStart",
 ] as const;
 
 export function resolveTauriOptions(
@@ -128,6 +138,16 @@ export function resolveTauriOptions(
     }
     openFolder = trimmed;
   }
+  if (
+    options.resetOnStart !== undefined &&
+    typeof options.resetOnStart !== "boolean"
+  ) {
+    throw new ConfigurationError(
+      "INVALID_CONFIG",
+      `tauri({ resetOnStart }) must be a boolean, got ${JSON.stringify(options.resetOnStart)}`,
+    );
+  }
+  const resetOnStart = options.resetOnStart ?? false;
   return {
     bridgeHost,
     bridgePort,
@@ -137,6 +157,7 @@ export function resolveTauriOptions(
     mode,
     startTimeoutMs,
     openFolder,
+    resetOnStart,
   };
 }
 

@@ -160,6 +160,10 @@ export default defineConfig({
         bridgeHost: "127.0.0.1",
         bridgePort: 9323,
         windowLabel: "main",
+        // The isolated instance keeps its app data between runs: start each
+        // run from empty storage so it never inherits the previous run's
+        // workspace roots, tabs or chat context.
+        resetOnStart: true,
         openFolder: workspace,
       }),
     },

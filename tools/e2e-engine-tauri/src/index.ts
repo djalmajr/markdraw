@@ -37,6 +37,10 @@ import {
   stripEmptyForObservation,
 } from "./reader.ts";
 
+/** Storage wipe run before the reload of `session.reset` and `resetOnStart`. */
+const CLEAR_STORAGE_SCRIPT =
+  "try { localStorage.clear(); } catch (e) {} try { sessionStorage.clear(); } catch (e) {}";
+
 export type { TauriEngineOptions } from "./options.ts";
 export {
   EXPECTED_WINDOW_TITLE,
@@ -430,6 +434,7 @@ export function tauri(
       client = connected;
       try {
         await waitForDev(resolved.readyTimeoutMs, info.signal);
+        if (resolved.resetOnStart) await reloadAndWait(CLEAR_STORAGE_SCRIPT);
         await openConfiguredFolder();
       } catch (err) {
         client = null;
@@ -565,9 +570,7 @@ export function tauri(
         await openConfiguredFolder();
       },
       async reset() {
-        await reloadAndWait(
-          "try { localStorage.clear(); } catch (e) {} try { sessionStorage.clear(); } catch (e) {}",
-        );
+        await reloadAndWait(CLEAR_STORAGE_SCRIPT);
         await openConfiguredFolder();
       },
     },

@@ -21,6 +21,8 @@ interface FakeState {
   result: { opened: boolean; error?: string } | null;
   rootNames: string[];
   pageMark: string | null;
+  /** Ordered `clear` (storage wipe) and `open` (openFolder) dispatches. */
+  events: string[];
 }
 
 function startFakeBridge(mode: Mode): { port: number; state: FakeState } {
@@ -29,6 +31,7 @@ function startFakeBridge(mode: Mode): { port: number; state: FakeState } {
     result: null,
     rootNames: [],
     pageMark: null,
+    events: [],
   };
   server = Bun.serve({
     port: 0,
@@ -64,6 +67,7 @@ function startFakeBridge(mode: Mode): { port: number; state: FakeState } {
         // __DEV__, so it must win over the generic answers below.
         if (script.includes("__DEV__.openFolder")) {
           const match = /openFolder\(("(?:[^"\\]|\\.)*")\)/.exec(script);
+          state.events.push("open");
           state.openFolderCalls.push(
             match ? (JSON.parse(match[1]) as string) : "(unparsed)",
           );
@@ -81,6 +85,7 @@ function startFakeBridge(mode: Mode): { port: number; state: FakeState } {
           reply({ result: state.result, rootNames: state.rootNames });
           return;
         }
+        if (script.includes("localStorage.clear()")) state.events.push("clear");
         if (script.includes("window.__e2eTauriPageMark =")) {
           const match = /__e2eTauriPageMark = "([^"]+)"/.exec(script);
           state.pageMark = match?.[1] ?? null;
@@ -213,6 +218,37 @@ describe("openFolder option", () => {
       await engine.session!.restart!({} as never);
       await engine.session!.reset!({} as never);
       expect(fake.state.openFolderCalls).toEqual([]);
+    } finally {
+      await engine.dispose!({} as never).catch(() => {});
+    }
+  });
+
+  test("resetOnStart wipes storage through a reload before the first open", async () => {
+    const fake = startFakeBridge("ok");
+    const engine = tauri({
+      bridgePort: fake.port,
+      readyTimeoutMs: 5_000,
+      openFolder: WORKSPACE,
+      resetOnStart: true,
+    });
+    await engine.init!(info);
+    try {
+      expect(fake.state.events).toEqual(["clear", "open"]);
+    } finally {
+      await engine.dispose!({} as never).catch(() => {});
+    }
+  });
+
+  test("negative control: without resetOnStart, init opens without wiping storage", async () => {
+    const fake = startFakeBridge("ok");
+    const engine = tauri({
+      bridgePort: fake.port,
+      readyTimeoutMs: 5_000,
+      openFolder: WORKSPACE,
+    });
+    await engine.init!(info);
+    try {
+      expect(fake.state.events).toEqual(["open"]);
     } finally {
       await engine.dispose!({} as never).catch(() => {});
     }
