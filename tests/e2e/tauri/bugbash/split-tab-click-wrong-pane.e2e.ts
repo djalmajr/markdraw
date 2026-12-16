@@ -27,6 +27,12 @@
 // REAL pointer (which would make the run's pointer symptom
 // genuine on hardware while still unreproducible via engine tap)
 // is a phase-2 question — flagged in the batch-e doc.
+// Setup precondition (review round 2, F1): pane 2 must hold
+// guide.adoc INACTIVE (a second tab, README.md, active there)
+// before either Split-12 activation — with guide already active
+// in pane 2, a wrong-pane no-op would leave guide on screen and
+// the assert would pass for the wrong reason. The precondition
+// is asserted from pane 2's editor text before acting.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts, confirms the keyboard
 // interleaving on the real app, and adjusts locators).
@@ -34,7 +40,7 @@ import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
-import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
+import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -85,6 +91,33 @@ const paneEditorText = async (
   );
 
 const GUIDE_TEXT = "AsciiDoc file used by the desktop E2E harness";
+const README_TEXT = "Sample workspace";
+
+/**
+ * Pane 2 setup for the Split-12 cases: notes in pane 1, split,
+ * guide PINNED in pane 2, then README tapped into pane 2 (adds a
+ * tab, becomes pane 2's active tab — the pinned guide survives
+ * because there is no preview slot left to recycle). Pane 2 is
+ * put in Edit & Preview and the precondition is asserted from
+ * pane 2's editor text: README shown, guide NOT shown.
+ */
+async function setupGuideInactiveInPane2(
+  screen: Screen,
+  tauri: TauriFixtures["tauri"],
+): Promise<void> {
+  const nav = screen.getByRole("navigation");
+  await nav.getByText("notes.md").tap();
+  await screen.getByRole("button", /split editor/i).tap();
+  await nav.getByText("guide.adoc").doubleTap();
+  await nav.getByText("README.md").tap();
+  await screen.getByRole("tab", "Edit & Preview").tap();
+  await expect(
+    screen.getByRole("heading", "Sample workspace"),
+  ).toBeVisible();
+  const pane2 = await paneEditorText(tauri, 1);
+  expect(pane2).toContain(README_TEXT);
+  expect(pane2).not.toContain(GUIDE_TEXT);
+}
 
 describe("bugbash Split-11/Split-12 split tab activation", () => {
   test(
@@ -92,17 +125,16 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      const nav = screen.getByRole("navigation");
-      await nav.getByText("notes.md").tap();
-      await screen.getByRole("button", /split editor/i).tap();
-      await nav.getByText("guide.adoc").tap();
-      await screen.getByRole("tab", "Edit & Preview").tap();
-      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+      // Guide present but INACTIVE in pane 2 (README active there);
+      // precondition asserted inside the setup helper.
+      await setupGuideInactiveInPane2(screen, tauri);
 
       // Pointer path PIN: the tap's mousedown flips the active
       // pane to pane 2 before the click resolves it, so the first
-      // click already works on current code (review F4). Phase 2
-      // also answers whether a real pointer behaves this way or
+      // click already works on current code (review F4) — and
+      // under this precondition a no-op would leave README on
+      // screen, so the pin discriminates the flip too (F1). Phase
+      // 2 also answers whether a real pointer behaves this way or
       // dnd-kit suppresses the compat mousedown.
       await screen.getByRole("button", "notes.md").first().tap();
       await screen.getByRole("button", /^guide\.adoc/).tap();
@@ -120,20 +152,19 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      const nav = screen.getByRole("navigation");
-      await nav.getByText("notes.md").tap();
-      await screen.getByRole("button", /split editor/i).tap();
-      await nav.getByText("guide.adoc").tap();
-      await screen.getByRole("tab", "Edit & Preview").tap();
-      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+      await setupGuideInactiveInPane2(screen, tauri);
 
       // Focus pane 1 (pointer tap on its tab), then activate
-      // pane 2's guide tab BY KEYBOARD: engine press focuses the
-      // tab and dispatches Enter with no mousedown, so no pane
-      // flip happens before the activation resolves pane 1.
+      // pane 2's INACTIVE guide tab BY KEYBOARD: engine press
+      // focuses the tab and dispatches Enter with no mousedown,
+      // so no pane flip happens before the activation resolves
+      // pane 1 — on current code it no-ops there (guide tab
+      // absent in pane 1) and pane 2 keeps showing README.
       await screen.getByRole("button", "notes.md").first().tap();
       await screen.getByRole("button", /^guide\.adoc/).press("Enter");
 
+      // Correct routing (owner pane): pane 2 switches to guide.
+      // Current code leaves README → this fails by design (fail).
       expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
     },
   );

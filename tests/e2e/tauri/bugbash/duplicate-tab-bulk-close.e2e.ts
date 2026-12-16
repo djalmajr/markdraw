@@ -18,10 +18,12 @@
 // phase 2 shows the twins' actual id regime. This rewrite reuses
 // PV-13's proven setup chain
 // (close-duplicate-tab-orphans-pane.e2e.ts), asserts the twins
-// exist AND records both display names and data-tab-id values
-// (tab-bar.tsx:120) before acting; the correct-end-state asserts
-// then discriminate: distinct ids pass (pin), shared ids fail
-// (defect reproduced, ids visible in the failure output).
+// exist AND captures both display names and data-tab-id values
+// (tab-bar.tsx:120) before acting; the end-state asserts compare
+// the SURVIVOR tab ids against the captured twin ids, so both
+// regimes discriminate in the failure output itself: distinct
+// ids pass (pin), shared ids fail showing the received ids
+// (review round 2, F2 — the ids are captured, not discarded).
 // Plain drafts — no fail mark until phase 2 proves the regime.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
@@ -75,8 +77,16 @@ const TAB_STATE_JS = `JSON.stringify(Array.prototype.slice.call(document.querySe
 
 async function readTabs(
   tauri: TauriFixtures["tauri"],
+  paneIndex?: number,
 ): Promise<{ name: string; id: string | null }[]> {
-  return JSON.parse(String(await tauri.evalJs(TAB_STATE_JS))) as {
+  if (paneIndex === undefined) {
+    return JSON.parse(String(await tauri.evalJs(TAB_STATE_JS))) as {
+      name: string;
+      id: string | null;
+    }[];
+  }
+  const scoped = `JSON.stringify(Array.prototype.slice.call(document.querySelector('[data-pane-index="${paneIndex}"]').querySelectorAll('.tab-bar-item')).map(function (el) { const name = el.querySelector('.tab-bar-item-name'); const trig = el.closest('.tab-bar-item-tooltip-trigger'); return { name: name ? (name.textContent || '').trim() : '', id: trig ? trig.getAttribute('data-tab-id') : null }; }))`;
+  return JSON.parse(String(await tauri.evalJs(scoped))) as {
     name: string;
     id: string | null;
   }[];
@@ -130,21 +140,23 @@ async function openTabContextMenu(
   );
 }
 
-const guideCount = (tabs: { name: string }[]): number =>
-  tabs.filter((t) => t.name.startsWith("guide.adoc")).length;
-
 describe("bugbash Close-3/4/5 duplicate-tab bulk operations (undecidable)", () => {
   test(
     "Close Others on one guide twin keeps exactly one guide tab",
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await makeGuideTwins(screen, tauri);
+      const guides = await makeGuideTwins(screen, tauri);
 
       await openTabContextMenu(tauri, "guide.adoc");
       await screen.getByRole("menuitem", { name: /close others/i }).tap();
 
-      expect(guideCount(await readTabs(tauri))).toBe(1);
+      // Survivor must be exactly the clicked twin, by captured id:
+      // a shared-id failure prints the received ids here (F2).
+      const after = (await readTabs(tauri)).filter((t) =>
+        t.name.startsWith("guide.adoc"),
+      );
+      expect(after.map((t) => t.id)).toEqual([guides[0]?.id]);
     },
   );
 
@@ -153,12 +165,15 @@ describe("bugbash Close-3/4/5 duplicate-tab bulk operations (undecidable)", () =
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await makeGuideTwins(screen, tauri);
+      const guides = await makeGuideTwins(screen, tauri);
 
       await openTabContextMenu(tauri, "guide.adoc");
       await screen.getByRole("menuitem", { name: /close to the right/i }).tap();
 
-      expect(guideCount(await readTabs(tauri))).toBe(1);
+      const after = (await readTabs(tauri)).filter((t) =>
+        t.name.startsWith("guide.adoc"),
+      );
+      expect(after.map((t) => t.id)).toEqual([guides[0]?.id]);
       await expect(screen.getByRole("button", "New Tab")).toBeVisible();
     },
   );
@@ -168,7 +183,7 @@ describe("bugbash Close-3/4/5 duplicate-tab bulk operations (undecidable)", () =
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await makeGuideTwins(screen, tauri);
+      const guides = await makeGuideTwins(screen, tauri);
 
       await screen.getByRole("button", /split editor/i).tap();
       await openTabContextMenu(tauri, "guide.adoc", 0);
@@ -176,12 +191,12 @@ describe("bugbash Close-3/4/5 duplicate-tab bulk operations (undecidable)", () =
         .getByRole("menuitem", { name: /move to other pane/i })
         .tap();
 
-      const pane0 = String(
-        await tauri.evalJs(
-          `JSON.stringify(Array.prototype.slice.call(document.querySelector('[data-pane-index="0"]').querySelectorAll('.tab-bar-item-name')).map(function (n) { return (n.textContent || '').trim(); }))`,
-        ),
+      // Survivor in pane 0 must be exactly the OTHER twin, by
+      // captured id (F2): a shared-id failure prints received ids.
+      const pane0Guides = (await readTabs(tauri, 0)).filter((t) =>
+        t.name.startsWith("guide.adoc"),
       );
-      expect(pane0).toContain("guide.adoc");
+      expect(pane0Guides.map((t) => t.id)).toEqual([guides[1]?.id]);
     },
   );
 });
