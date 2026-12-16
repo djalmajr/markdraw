@@ -24,6 +24,19 @@ import type {
  * the missing `blur` exactly then — a webview that fires `blur`
  * natively never sees a duplicate (stage C2, finding F6).
  *
+ * On a contenteditable, insertion is `execCommand('insertText')`
+ * only: when the editor refuses it, the action fails with
+ * UNSUPPORTED_CAPABILITY and nothing is mutated or announced. There
+ * is deliberately no hand-rolled DOM fallback (deleting the live
+ * selection's contents and inserting a text node, or wiping
+ * `textContent` on clear): on an editor-backed editable (CodeMirror)
+ * that surgery removes the editor's own line nodes when the selection
+ * spans lines, and the editor's mutation observer then syncs the
+ * wreckage back as if it were a user edit — the edit-save-document
+ * explore lost whole first lines exactly that way (F3/F4, 2026-12-16
+ * triage). A refused insertion is reported, never faked with an
+ * `input` event over a change that did not land.
+ *
  * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
  * never runs the native default, so the defaults below are emulated
  * explicitly or the key is refused with UNSUPPORTED_CAPABILITY —
@@ -167,31 +180,26 @@ export const PERFORM_SOURCE = `(function (payload) {
     }
     var ok = false;
     try { ok = document.execCommand('insertText', false, ch); } catch (e) { ok = false; }
-    if (!ok) {
-      var sel = document.getSelection();
-      if (sel && sel.rangeCount) {
-        var range = sel.getRangeAt(0);
-        range.deleteContents();
-        var node = document.createTextNode(ch);
-        range.insertNode(node);
-        range.setStartAfter(node);
-        range.collapse(true);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      return false;
-    }
-    return true;
+    // No DOM-surgery fallback (see the header): execCommand itself
+    // replaces the current selection. Hand-deleting that selection
+    // first removes whole editor line nodes when it spans lines.
+    return ok === true;
   }
   function clearValue(el) {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       nativeSet(el, '');
       try { el.selectionStart = el.selectionEnd = 0; } catch (e) {}
-    } else {
-      try { document.execCommand('selectAll', false, null); } catch (e) {}
-      try { document.execCommand('delete', false, null); } catch (e) {}
-      if (el.textContent) el.textContent = '';
+      return true;
     }
+    var cleared = false;
+    try {
+      document.execCommand('selectAll', false, null);
+      cleared = document.execCommand('delete', false, null) === true;
+    } catch (e) { cleared = false; }
+    // No direct textContent wipe either: on an editor-backed
+    // contenteditable that removes the editor's own line nodes and the
+    // next sync reads the wreckage as the document. Refuse instead.
+    return cleared;
   }
   function typeChar(el, ch) {
     el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
@@ -201,16 +209,27 @@ export const PERFORM_SOURCE = `(function (payload) {
       var bi = new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' });
       proceed = el.dispatchEvent(bi);
     } catch (e) { proceed = true; }
-    if (proceed !== false) insertAtCursor(el, ch);
-    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' })); }
-    catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }
+    var inserted = proceed === false;
+    if (!inserted) inserted = insertAtCursor(el, ch);
+    // Only announce an insertion the editor actually took (its own
+    // beforeinput handling, or our execCommand). Announcing a refused
+    // insertion makes DOM-syncing editors read a change that never
+    // landed on top of whatever selection was live.
+    if (inserted) {
+      try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' })); }
+      catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }
+    }
     el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true, cancelable: true }));
+    return inserted;
   }
   function typeText(el, text, replace) {
     try { el.focus(); } catch (e) {}
-    if (replace) clearValue(el);
+    if (replace && !clearValue(el)) return false;
     var chars = Array.from(text);
-    for (var i = 0; i < chars.length; i++) typeChar(el, chars[i]);
+    for (var i = 0; i < chars.length; i++) {
+      if (!typeChar(el, chars[i])) return false;
+    }
+    return true;
   }
   function dispatchKey(el, keyName, mods, withPress) {
     var init = { key: keyName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
@@ -270,9 +289,11 @@ export const PERFORM_SOURCE = `(function (payload) {
     try { proceed = el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); } catch (e) { proceed = true; }
     if (proceed === false) return true;
     var insertedOk = insertAtCursor(el, text);
-    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); }
-    catch (e) { try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e2) {} }
-    return insertedOk !== false;
+    if (insertedOk) {
+      try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); }
+      catch (e) { try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e2) {} }
+    }
+    return insertedOk === true;
   }
   function setCaret(el, start, end) { try { el.selectionStart = start; el.selectionEnd = end; } catch (e) {} }
   function caretOf(el) {
@@ -594,7 +615,7 @@ export const PERFORM_SOURCE = `(function (payload) {
   if (kind === 'keyboard-type') {
     var target = document.activeElement;
     if (!isEditable(target)) return err('NOT_ACTIONABLE', 'keyboard.type: no editable element has focus (activeElement is ' + (target ? target.tagName : 'none') + ')');
-    typeText(target, String(action.text || ''), !!action.replace);
+    if (!typeText(target, String(action.text || ''), !!action.replace)) return err('UNSUPPORTED_CAPABILITY', 'keyboard.type: text insertion into this contenteditable was refused by the editor (insertText failed)');
     return { ok: true };
   }
   if (kind === 'keyboard-press') {
@@ -637,12 +658,12 @@ export const PERFORM_SOURCE = `(function (payload) {
       return { ok: true };
     case 'fill':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
-      typeText(el, String(action.value == null ? '' : action.value), true);
+      if (!typeText(el, String(action.value == null ? '' : action.value), true)) return err('UNSUPPORTED_CAPABILITY', 'fill: text insertion into this contenteditable was refused by the editor (insertText failed)');
       return { ok: true };
     case 'clear':
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
       try { el.focus(); } catch (e) {}
-      clearValue(el);
+      if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
       try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: null, inputType: 'deleteContent' })); }
       catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }
       return { ok: true };

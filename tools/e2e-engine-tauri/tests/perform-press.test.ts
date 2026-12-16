@@ -206,6 +206,104 @@ describe("F2 press defaults (executed in-page source)", () => {
     ]);
   });
 
+  test("contenteditable insertion refusal deletes nothing and is reported (press)", () => {
+    // Edit-save-document triage F3/F4 sweep: the old insertAtCursor
+    // fallback hand-deleted the live selection (whole editor lines
+    // when it spanned them) and the press still announced an input
+    // event over a change the editor never took.
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+    }).stamp("n1");
+    editor.appendText("first line");
+    env.document.body.append(editor);
+    const range = {
+      deleteContentsCalls: 0,
+      insertNodeCalls: 0,
+      deleteContents() {
+        this.deleteContentsCalls++;
+      },
+      insertNode() {
+        this.insertNodeCalls++;
+      },
+      setStartAfter() {},
+      collapse() {},
+    };
+    env.document.fakeSelection = {
+      rangeCount: 1,
+      getRangeAt: () => range,
+      removeAllRanges() {},
+      addRange() {},
+    };
+    env.document.execCommandResult = false;
+    const result = pressOn(editor, "x");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(range.deleteContentsCalls).toBe(0);
+    expect(range.insertNodeCalls).toBe(0);
+    expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
+    expect(editor.textContent).toBe("first line");
+  });
+
+  test("keyboard.type into a refusing contenteditable fails instead of faking success", () => {
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+    }).stamp("n1");
+    env.document.body.append(editor);
+    editor.focus();
+    env.document.execCommandResult = false;
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({
+        refId: "root",
+        action: { kind: "keyboard-type", text: "x", replace: false } as never,
+      }),
+    );
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
+  });
+
+  test("keyboard.type into an accepting contenteditable inserts and announces once per char", () => {
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+    }).stamp("n1");
+    env.document.body.append(editor);
+    editor.focus();
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({
+        refId: "root",
+        action: { kind: "keyboard-type", text: "xy", replace: false } as never,
+      }),
+    );
+    expect(result).toEqual({ ok: true });
+    expect(env.document.execCommandCalls).toEqual([
+      { command: "insertText", value: "x" },
+      { command: "insertText", value: "y" },
+    ]);
+    expect(
+      editor.dispatched.filter((e) => e.type === "input"),
+    ).toHaveLength(2);
+  });
+
+  test("fill on a refusing contenteditable fails before typing instead of wiping by hand", () => {
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+    }).stamp("n1");
+    editor.appendText("first line");
+    env.document.body.append(editor);
+    env.document.execCommandResult = false;
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({
+        refId: "n1",
+        action: { kind: "fill", value: "replacement" } as never,
+      }),
+    );
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(editor.textContent).toBe("first line");
+    expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
+  });
+
   test("navigation/deletion keys on contenteditable are refused before any dispatch", () => {
     const editor = new FakeEl("div", env.log, {
       isContentEditable: true,

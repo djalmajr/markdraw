@@ -288,6 +288,7 @@ export interface FakeDomEnv {
     title: string;
     execCommandCalls: Array<{ command: string; value: unknown }>;
     execCommandResult: boolean;
+    fakeSelection: unknown;
     querySelector: () => null;
     getElementById: () => null;
   };
@@ -306,13 +307,16 @@ export function installFakeDom(): FakeDomEnv {
     title: "Fake",
     execCommandCalls: [] as Array<{ command: string; value: unknown }>,
     execCommandResult: true,
+    fakeSelection: null as unknown,
     querySelector: () => null,
     getElementById: () => null,
     execCommand(command: string, _ui?: boolean, value?: unknown): boolean {
       this.execCommandCalls.push({ command, value });
       return this.execCommandResult;
     },
-    getSelection: () => ({ rangeCount: 0 }),
+    getSelection(this: { fakeSelection: unknown }) {
+      return this.fakeSelection ?? { rangeCount: 0 };
+    },
     createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
   };
   const window = {
