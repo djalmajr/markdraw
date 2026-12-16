@@ -78,9 +78,15 @@ describe("bugbash TB5 Undo after load", () => {
       platforms: ["tauri"],
       tags: ["bugbash"],
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
+      const editorText = async () =>
+        String(
+          await tauri.evalJs(
+            `(() => { const cm = document.querySelector('.cm-content'); return cm ? cm.textContent : ''; })()`,
+          ),
+        );
       // Enter Edit first so the editor is mounted during the round-trip:
       // in Preview it is unmounted and no content swap ever reaches
       // CodeMirror (the state the explore run actually exercised).
@@ -88,8 +94,17 @@ describe("bugbash TB5 Undo after load", () => {
       // Mode tabs stay disabled while the file converts; poll until enabled.
       await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("title: Sample notes");
       await nav.getByText("README.md").tap();
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("# Sample workspace");
       await nav.getByText("notes.md").tap();
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("title: Sample notes");
 
       await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
     },

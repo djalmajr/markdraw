@@ -22,12 +22,12 @@
 // in its disposable copy.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
-// Phase 2 (2026-12-16): does NOT reproduce on the close path —
-// Undo stays correctly disabled on the pristine survivor (passed
-// twice; UNEXPECTED_PASS with the old mark, after the disabled
-// assertion moved from the readerless aria-disabled attribute to
-// toBeDisabled()). The phantom-swap mechanism still reproduces
-// via the tab-switch path (PV-15). Now a plain pin.
+// Phase 2 (2026-12-16): reproduces on the close path once the
+// editor is mounted (Edit & Preview on both tabs) before the
+// close: the survivor is restored into the same CodeMirror and the
+// swap leaves Undo enabled. An earlier phase-2 version closed the
+// tab in Preview (editor unmounted) and passed vacuously (review
+// F1). App defect, fail-marked.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,6 +78,7 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
+      fail: "Split-8 app defect: closing a tab restores the survivor into the mounted editor and the content swap leaves a phantom Undo entry",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -87,10 +88,26 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
       // undo-enabled-after-switch.e2e.ts. A single tap on notes
       // would leave only the preview slot, which the guide open
       // would recycle away, leaving no notes survivor (review F3).
+      const editorText = async () =>
+        String(
+          await tauri.evalJs(
+            `(() => { const cm = document.querySelector('.cm-content'); return cm ? cm.textContent : ''; })()`,
+          ),
+        );
       await nav.getByText("notes.md").doubleTap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
+      await screen.getByRole("tab", "Edit & Preview").tap();
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("title: Sample notes");
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
+      await screen.getByRole("tab", "Edit & Preview").tap();
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("title: Sample guide");
 
       // Close the guide tab (draft locator via DOM, as in PV-13):
       // the pane falls back to the untouched notes.md tab.
@@ -98,7 +115,9 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
         `const items = Array.prototype.slice.call(document.querySelectorAll('.tab-bar-item')); const guide = items.find(function (el) { const name = el.querySelector('.tab-bar-item-name'); return name && (name.textContent || '').trim().indexOf('guide.adoc') === 0; }); if (!guide) throw new Error('guide tab not found'); const btn = guide.querySelector('.tab-bar-item-close'); if (!(btn instanceof HTMLElement)) throw new Error('close button not found'); btn.click(); 'closed'`,
       );
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
-      await screen.getByRole("tab", "Edit").tap();
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("title: Sample notes");
 
       // Correct behaviour: nothing was ever edited, so Undo is
       // disabled (aria-disabled on this toolbar button) — there
