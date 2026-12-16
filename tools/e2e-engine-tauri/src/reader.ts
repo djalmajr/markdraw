@@ -9,6 +9,14 @@ import type { SemanticNode } from "e2e/engine";
  * Every kept element is stamped with `Symbol.for('e2e.observation.ref')`
  * so `perform` can re-find it by id in a later `execute_js`.
  *
+ * An `IFRAME` is kept as an `iframe` boundary node (name from
+ * `aria-label`/`aria-labelledby`, else its `title`), never skipped:
+ * a same-origin frame's `contentDocument` is read into its children
+ * (rects offset into the host viewport, nested frames to depth 4),
+ * while a cross-origin or sandboxed frame whose document is not
+ * accessible carries the text marker `(frame content not readable)`
+ * so a pane holding only a frame never reads as an empty success.
+ *
  * The reader is a self-contained string: no imports, no template literals
  * or `${}` inside (it lives in a template literal here).
  */
@@ -19,7 +27,7 @@ export const READER_SOURCE = `(function (opts) {
   var cap = opts.nodeCap;
   var count = 0;
   var truncated = false;
-  var SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, HEAD: 1, NOSCRIPT: 1, SVG: 1, MATH: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, LINK: 1, META: 1, TITLE: 1, BR: 1, WBR: 1 };
+  var SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, HEAD: 1, NOSCRIPT: 1, SVG: 1, MATH: 1, CANVAS: 1, VIDEO: 1, AUDIO: 1, OBJECT: 1, EMBED: 1, LINK: 1, META: 1, TITLE: 1, BR: 1, WBR: 1 };
   function norm(s) { return String(s == null ? '' : s).replace(/[ \\t\\r\\n\\u00a0]+/g, ' ').trim(); }
   function cut(s, n) { return s.length > n ? s.slice(0, n) : s; }
   function stamp(el) {
@@ -30,11 +38,14 @@ export const READER_SOURCE = `(function (opts) {
     }
     return id;
   }
-  function isHidden(el) {
+  function isHidden(el, doc) {
     if (el.hidden) return true;
     if (el.getAttribute('aria-hidden') === 'true') return true;
     var st = null;
-    try { st = getComputedStyle(el); } catch (e) { return false; }
+    try {
+      var view = doc && doc.defaultView ? doc.defaultView : null;
+      st = view && typeof view.getComputedStyle === 'function' ? view.getComputedStyle(el) : getComputedStyle(el);
+    } catch (e) { return false; }
     return st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse';
   }
   function explicitRole(el) {
@@ -81,16 +92,17 @@ export const READER_SOURCE = `(function (opts) {
       case 'SUMMARY': return 'button';
       case 'PROGRESS': return 'progressbar';
       case 'HR': return 'separator';
+      case 'IFRAME': return 'iframe';
       case 'P': return 'paragraph';
       default:
         if (el.hasAttribute('contenteditable') && el.getAttribute('contenteditable') !== 'false') return 'textbox';
         return 'generic';
     }
   }
-  function labelText(el) {
+  function labelText(el, doc) {
     var id = el.id;
     if (id) {
-      var lab = document.querySelector('label[for="' + id.replace(/"/g, '') + '"]');
+      var lab = doc.querySelector('label[for="' + id.replace(/"/g, '') + '"]');
       if (lab) return norm(lab.textContent);
     }
     var wrap = el.closest ? el.closest('label') : null;
@@ -98,7 +110,7 @@ export const READER_SOURCE = `(function (opts) {
     return '';
   }
   var NAME_FROM_CONTENT = { button: 1, heading: 1, link: 1, option: 1, cell: 1, columnheader: 1, rowheader: 1, tab: 1, menuitem: 1, menuitemcheckbox: 1, menuitemradio: 1, treeitem: 1 };
-  function accName(el, role) {
+  function accName(el, role, doc) {
     var aria = norm(el.getAttribute('aria-label'));
     if (aria) return aria;
     var by = el.getAttribute('aria-labelledby');
@@ -107,7 +119,7 @@ export const READER_SOURCE = `(function (opts) {
       var ids = by.split(/\\s+/);
       for (var i = 0; i < ids.length; i++) {
         if (!ids[i]) continue;
-        var ref = document.getElementById(ids[i]);
+        var ref = doc.getElementById(ids[i]);
         if (ref) parts.push(norm(ref.textContent));
       }
       var joined = norm(parts.join(' '));
@@ -115,12 +127,16 @@ export const READER_SOURCE = `(function (opts) {
     }
     var tag = el.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-      var lt = labelText(el);
+      var lt = labelText(el, doc);
       if (lt) return lt;
     }
     if (tag === 'IMG') {
       var alt = el.getAttribute('alt');
       if (alt !== null && norm(alt)) return norm(alt);
+    }
+    if (tag === 'IFRAME') {
+      var ft = norm(el.getAttribute('title'));
+      if (ft) return ft;
     }
     if (tag === 'INPUT') {
       var t = (el.getAttribute('type') || '').toLowerCase();
@@ -161,7 +177,7 @@ export const READER_SOURCE = `(function (opts) {
     }
     return out;
   }
-  function buildInto(el, into, depth) {
+  function buildInto(el, into, depth, doc, offX, offY, frameDepth) {
     if (depth > 48) { truncated = true; return; }
     var kids = childElements(el);
     for (var i = 0; i < kids.length; i++) {
@@ -170,9 +186,9 @@ export const READER_SOURCE = `(function (opts) {
       var tag = child.tagName;
       if (!tag || SKIP[tag]) continue;
       if (tag === 'INPUT' && (child.getAttribute('type') || '').toLowerCase() === 'hidden') continue;
-      if (isHidden(child)) continue;
+      if (isHidden(child, doc)) continue;
       var role = roleOf(child);
-      var name = accName(child, role);
+      var name = accName(child, role, doc);
       var text = directText(child);
       var testId = child.getAttribute('data-testid');
       var interesting = !!testId || (role !== 'generic' && role !== 'none' && role !== 'presentation') || !!name || !!text;
@@ -187,7 +203,7 @@ export const READER_SOURCE = `(function (opts) {
       if (/^H[1-6]$/.test(tag)) node.level = Number(tag.slice(1));
       var states = {};
       var r = child.getBoundingClientRect ? child.getBoundingClientRect() : null;
-      if (r) node.rect = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+      if (r) node.rect = { x: Math.round(r.x + offX), y: Math.round(r.y + offY), width: Math.round(r.width), height: Math.round(r.height) };
       var itype = tag === 'INPUT' ? (child.getAttribute('type') || 'text').toLowerCase() : '';
       var isSecure = itype === 'password';
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -215,7 +231,7 @@ export const READER_SOURCE = `(function (opts) {
       if (aexp !== null) states.expanded = aexp === 'true';
       var ap = child.getAttribute('aria-pressed');
       if (ap !== null) states.pressed = ap === 'true';
-      if (child === document.activeElement) states.focused = true;
+      if (doc && child === doc.activeElement) states.focused = true;
       if (child.getAttribute('aria-readonly') === 'true') states.readonly = true;
       node.states = states;
       var attrs = {};
@@ -224,17 +240,33 @@ export const READER_SOURCE = `(function (opts) {
       if (itype) attrs.type = itype;
       var href = child.getAttribute('href');
       if (href !== null && (tag === 'A')) attrs.href = href;
+      if (tag === 'IFRAME') { var src = child.getAttribute('src'); if (src !== null) attrs.src = src; }
       if (Object.keys(attrs).length) node.attributes = attrs;
       if (isSecure) node.inputPurpose = 'password';
       into.push(node);
       var sub = [];
-      buildInto(child, sub, depth + 1);
+      if (tag === 'IFRAME') {
+        var fdoc = null;
+        if (frameDepth < 4) {
+          try {
+            var cd = child.contentDocument;
+            if (cd && (cd.body || cd.documentElement)) fdoc = cd;
+          } catch (e) { fdoc = null; }
+        }
+        if (fdoc) {
+          buildInto(fdoc.body || fdoc.documentElement, sub, depth + 1, fdoc, offX + (r ? r.x : 0), offY + (r ? r.y : 0), frameDepth + 1);
+        } else {
+          node.text = cut(frameDepth < 4 ? '(frame content not readable)' : '(nested frame content not read)', 512);
+        }
+      } else {
+        buildInto(child, sub, depth + 1, doc, offX, offY, frameDepth);
+      }
       if (sub.length) node.children = sub;
     }
   }
   var roots = [];
   var startEl = document.body || document.documentElement;
-  if (startEl) buildInto(startEl, roots, 0);
+  if (startEl) buildInto(startEl, roots, 0, document, 0, 0, 0);
   return {
     nodes: roots,
     truncated: truncated,

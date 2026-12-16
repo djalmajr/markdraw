@@ -55,10 +55,11 @@ describe("planTyping (per-character event plan for fill/type)", () => {
   test("the in-page perform source actually dispatches an input event (mutation guard)", () => {
     // "Make fill set the value without dispatching input" must be visible:
     // the shipped in-page source contains both the native-set path and a
-    // dispatched InputEvent('input', ...) inside typeChar.
-    expect(performScript({ refId: "n1", action: { kind: "fill", value: "a", sensitive: false } })).toContain(
-      "new InputEvent('input'",
-    );
+    // dispatched 'input' InputEvent (built via evOf for cross-realm
+    // targets) inside typeChar.
+    const fillScript = performScript({ refId: "n1", action: { kind: "fill", value: "a", sensitive: false } });
+    expect(fillScript).toContain("evOf(el, 'InputEvent')");
+    expect(fillScript).toContain("('input', { bubbles: true, cancelable: true, data: ch");
     expect(performScript({ refId: "n1", action: { kind: "tap" } })).toContain(
       "insertText",
     );

@@ -847,3 +847,144 @@ describe("F6 secure fields (executed reader source)", () => {
     expect(tx?.states?.empty).toBe(true);
   });
 });
+
+describe("claimed Meta chord dispatches metaKey (F1: Meta variant of the claimed-dispatch tests)", () => {
+  test("claimed Meta+Shift+f dispatches keydown/keyup with metaKey, no ctrlKey, inserts nothing", () => {
+    const input = textInput("abc", 3);
+    input.handlers = { keydown: (e) => e.preventDefault() };
+    expect(pressOn(input, "Meta+Shift+f")).toEqual({ ok: true });
+    expect(input.value).toBe("abc");
+    expect(input.dispatched.map((e) => e.type)).toEqual(["keydown", "keyup"]);
+    const down = input.dispatched[0]!;
+    expect(down.key).toBe("F");
+    expect(down.metaKey).toBe(true);
+    expect(down.ctrlKey).toBe(false);
+    expect(down.shiftKey).toBe(true);
+    expect(down.altKey).toBe(false);
+  });
+});
+
+describe("Tab honours a modal focus trap (batch-d AB3)", () => {
+  function button(stampId?: string): FakeEl {
+    const btn = new FakeEl("button", env.log);
+    if (stampId) btn.stamp(stampId);
+    return btn;
+  }
+
+  test("a trap that wraps focus on Tab wins over the engine's precomputed next target", () => {
+    // Dialog buttons precede the background button in DOM order, so the
+    // old unconditional move would escape the dialog onto it.
+    const d1 = new FakeEl("button", env.log);
+    const d2 = button("n1");
+    const bg = new FakeEl("button", env.log);
+    d2.handlers = {
+      keydown: (e) => {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          d1.focus();
+        }
+      },
+    };
+    env.document.body.append(d1);
+    env.document.body.append(d2);
+    env.document.body.append(bg);
+    expect(pressOn(d2, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(d1);
+  });
+
+  test("preventDefault alone (trap holds focus in place) stops the engine moving focus", () => {
+    const bg = new FakeEl("button", env.log);
+    const d1 = button("n1");
+    const d2 = new FakeEl("button", env.log);
+    d1.handlers = {
+      keydown: (e) => {
+        if (e.key === "Tab") e.preventDefault();
+      },
+    };
+    env.document.body.append(bg);
+    env.document.body.append(d1);
+    env.document.body.append(d2);
+    expect(pressOn(d1, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(d1);
+  });
+
+  test("focus already moved by the handler (no preventDefault) is not overridden", () => {
+    const bg = new FakeEl("button", env.log);
+    const d1 = button("n1");
+    const d2 = new FakeEl("button", env.log);
+    d1.handlers = {
+      keydown: () => {
+        bg.focus();
+      },
+    };
+    env.document.body.append(bg);
+    env.document.body.append(d1);
+    env.document.body.append(d2);
+    expect(pressOn(d1, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(bg);
+  });
+
+  test("Shift+Tab wrap inside the trap wins backwards", () => {
+    const d1 = button("n1");
+    const d2 = new FakeEl("button", env.log);
+    const bg = new FakeEl("button", env.log);
+    d1.handlers = {
+      keydown: (e) => {
+        if (e.key === "Tab" && e.shiftKey) {
+          e.preventDefault();
+          d2.focus();
+        }
+      },
+    };
+    env.document.body.append(d1);
+    env.document.body.append(d2);
+    env.document.body.append(bg);
+    expect(pressOn(d1, "Shift+Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(d2);
+  });
+
+  test("Tab from the last dialog button with the page inert is refused and never focuses the inert background", () => {
+    const d1 = new FakeEl("button", env.log);
+    const d2 = button("n1");
+    const inertWrap = new FakeEl("div", env.log, { inert: true });
+    const bg = new FakeEl("button", env.log);
+    inertWrap.append(bg);
+    env.document.body.append(d1);
+    env.document.body.append(d2);
+    env.document.body.append(inertWrap);
+    const result = pressOn(d2, "Tab");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(env.document.activeElement).toBe(d2);
+  });
+});
+
+describe("sweep: other focus-moving actions never focus an inert subtree", () => {
+  test("tap inside an inert subtree does not focus the inert button", () => {
+    const input = new FakeEl("input", env.log, {
+      attrs: { type: "text" },
+      value: "x",
+    });
+    const wrap = new FakeEl("div", env.log, { inert: true });
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    wrap.append(btn);
+    env.document.body.append(input);
+    env.document.body.append(wrap);
+    input.focus();
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({ refId: "n1", action: { kind: "tap" } }),
+    );
+    expect(result).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(env.document.body);
+    expect(env.document.activeElement).not.toBe(btn);
+  });
+
+  test("focus action on a button inside an inert subtree is NOT_ACTIONABLE", () => {
+    const wrap = new FakeEl("div", env.log, { inert: true });
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    wrap.append(btn);
+    env.document.body.append(wrap);
+    const result = focusOn();
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(env.document.activeElement).not.toBe(btn);
+  });
+});

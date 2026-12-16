@@ -72,6 +72,15 @@ import type {
  * generic elements) are dispatched to page handlers, which do
  * run on synthetic events; no browser default exists or is
  * emulated for them there.
+ *
+ * Tab/Shift+Tab dispatch the `keydown` first and only move focus
+ * themselves when the page did not handle the key (neither
+ * `preventDefault()` nor moving focus — a modal focus trap wrapping
+ * focus in its `keydown` therefore wins, and focus never lands
+ * inside an `inert` subtree). Refs inside a same-origin iframe are
+ * re-found by descending into its `contentDocument`, and events are
+ * constructed from the element's own window so a cross-realm
+ * dispatch cannot throw.
  */
 
 /** One step of the pure per-character typing plan (unit-testable). */
@@ -135,20 +144,66 @@ export interface PerformPayload {
 export const PERFORM_SOURCE = `(function (payload) {
   var REF = Symbol.for('e2e.observation.ref');
   function err(code, message) { return { __e2eError: code, message: message }; }
+  function docOf(el) {
+    try { if (el && el.ownerDocument) return el.ownerDocument; } catch (e) {}
+    return document;
+  }
+  function winOf(el) {
+    try { var v = docOf(el).defaultView; if (v) return v; } catch (e) {}
+    return window;
+  }
+  function evOf(el, name) {
+    var v = null;
+    try { v = winOf(el); } catch (e) { v = null; }
+    var C = v && v[name];
+    if (typeof C === 'function') return C;
+    C = window[name];
+    if (typeof C === 'function') return C;
+    return globalThis[name];
+  }
+  function frameDocOf(el) {
+    try {
+      var d = el && el.contentDocument;
+      if (d && d.documentElement) return d;
+    } catch (e) {}
+    return null;
+  }
+  function focusedEl() {
+    var a = document.activeElement;
+    var guard = 0;
+    while (a && a.tagName === 'IFRAME' && guard++ < 8) {
+      var d = frameDocOf(a);
+      if (!d) break;
+      var inner = d.activeElement;
+      if (!inner || inner === a) break;
+      a = inner;
+    }
+    return a;
+  }
   function collectAll() {
     var out = [];
-    var stack = [document.documentElement];
+    var seen = [document];
+    var stack = [[document.documentElement, 0]];
     while (stack.length) {
-      var el = stack.pop();
+      var top = stack.pop();
+      var el = top[0];
+      var fdepth = top[1];
       if (!el || !el.tagName) continue;
       out.push(el);
       var kids = el.children || [];
-      for (var i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      for (var i = kids.length - 1; i >= 0; i--) stack.push([kids[i], fdepth]);
       var sr = null;
       try { sr = el.shadowRoot; } catch (e) { sr = null; }
       if (sr) {
         var sk = sr.children || [];
-        for (var j = sk.length - 1; j >= 0; j--) stack.push(sk[j]);
+        for (var j = sk.length - 1; j >= 0; j--) stack.push([sk[j], fdepth]);
+      }
+      if (el.tagName === 'IFRAME' && fdepth < 4) {
+        var fd = frameDocOf(el);
+        if (fd && seen.indexOf(fd) < 0) {
+          seen.push(fd);
+          stack.push([fd.documentElement, fdepth + 1]);
+        }
       }
     }
     return out;
@@ -166,8 +221,10 @@ export const PERFORM_SOURCE = `(function (payload) {
     return !!el.isContentEditable;
   }
   function nativeSet(el, value) {
-    var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    var view = winOf(el);
+    var Klass = el.tagName === 'TEXTAREA' ? (view.HTMLTextAreaElement || window.HTMLTextAreaElement) : (view.HTMLInputElement || window.HTMLInputElement);
+    var proto = Klass ? Klass.prototype : null;
+    var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
     if (desc && desc.set) desc.set.call(el, value);
     else el.value = value;
   }
@@ -187,7 +244,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       return true;
     }
     var ok = false;
-    try { ok = document.execCommand('insertText', false, ch); } catch (e) { ok = false; }
+    try { ok = docOf(el).execCommand('insertText', false, ch); } catch (e) { ok = false; }
     // No DOM-surgery fallback (see the header): execCommand itself
     // replaces the current selection. Hand-deleting that selection
     // first removes whole editor line nodes when it spans lines.
@@ -201,8 +258,8 @@ export const PERFORM_SOURCE = `(function (payload) {
     }
     var cleared = false;
     try {
-      document.execCommand('selectAll', false, null);
-      cleared = document.execCommand('delete', false, null) === true;
+      docOf(el).execCommand('selectAll', false, null);
+      cleared = docOf(el).execCommand('delete', false, null) === true;
     } catch (e) { cleared = false; }
     // No direct textContent wipe either: on an editor-backed
     // contenteditable that removes the editor's own line nodes and the
@@ -210,11 +267,11 @@ export const PERFORM_SOURCE = `(function (payload) {
     return cleared;
   }
   function typeChar(el, ch) {
-    el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
-    el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', { key: ch, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', { key: ch, bubbles: true, cancelable: true }));
     var proceed = true;
     try {
-      var bi = new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' });
+      var bi = new (evOf(el, 'InputEvent'))('beforeinput', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' });
       proceed = el.dispatchEvent(bi);
     } catch (e) { proceed = true; }
     var inserted = proceed === false;
@@ -224,10 +281,10 @@ export const PERFORM_SOURCE = `(function (payload) {
     // insertion makes DOM-syncing editors read a change that never
     // landed on top of whatever selection was live.
     if (inserted) {
-      try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' })); }
-      catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }
+      try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' })); }
+      catch (e) { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); }
     }
-    el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', { key: ch, bubbles: true, cancelable: true }));
     return inserted;
   }
   function typeText(el, text, replace) {
@@ -241,9 +298,9 @@ export const PERFORM_SOURCE = `(function (payload) {
   }
   function dispatchKey(el, keyName, mods, withPress) {
     var init = { key: keyName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
-    el.dispatchEvent(new KeyboardEvent('keydown', init));
-    if (withPress) el.dispatchEvent(new KeyboardEvent('keypress', init));
-    el.dispatchEvent(new KeyboardEvent('keyup', init));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', init));
+    if (withPress) el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', init));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', init));
   }
   function pressModsOf(parsed) {
     var mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
@@ -294,12 +351,12 @@ export const PERFORM_SOURCE = `(function (payload) {
   }
   function insertTextWithEvents(el, text) {
     var proceed = true;
-    try { proceed = el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); } catch (e) { proceed = true; }
+    try { proceed = el.dispatchEvent(new (evOf(el, 'InputEvent'))('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); } catch (e) { proceed = true; }
     if (proceed === false) return true;
     var insertedOk = insertAtCursor(el, text);
     if (insertedOk) {
-      try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); }
-      catch (e) { try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e2) {} }
+      try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); }
+      catch (e) { try { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); } catch (e2) {} }
     }
     return insertedOk === true;
   }
@@ -320,7 +377,7 @@ export const PERFORM_SOURCE = `(function (payload) {
     else { nv = v.slice(0, c.start) + v.slice(c.start + 1); pos = c.start; }
     nativeSet(el, nv);
     setCaret(el, pos, pos);
-    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: null, inputType: keyName === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward' })); } catch (e) {}
+    try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true, data: null, inputType: keyName === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward' })); } catch (e) {}
   }
   function moveCaret(el, keyName) {
     var c = caretOf(el);
@@ -368,8 +425,8 @@ export const PERFORM_SOURCE = `(function (payload) {
     if (nv < min) nv = min;
     if (nv > max) nv = max;
     nativeSet(el, String(nv));
-    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true })); } catch (e) {}
-    try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+    try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true })); } catch (e) {}
+    try { el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true })); } catch (e) {}
     return true;
   }
   function hasInertSelfOrAncestor(el) {
@@ -389,7 +446,7 @@ export const PERFORM_SOURCE = `(function (payload) {
     while (cur) {
       if (cur.hidden === true) return true;
       try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return true; } catch (e) {}
-      try { var st = getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden') return true; } catch (e) {}
+      try { var st = winOf(el).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden') return true; } catch (e) {}
       cur = cur.parentElement;
     }
     return false;
@@ -400,6 +457,7 @@ export const PERFORM_SOURCE = `(function (payload) {
     var ti = typeof el.tabIndex === 'number' ? el.tabIndex : -1;
     if (ti < 0) return false;
     if (tag === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
+    if (tag === 'IFRAME') return false;
     if (isVisibilityExcluded(el)) return false;
     if (hasInertSelfOrAncestor(el)) return false;
     return true;
@@ -428,8 +486,8 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (isChar && mods.shiftKey && !/^[a-z]$/.test(rawKey) && rawKey.toLowerCase() === rawKey.toUpperCase()) return unsupportedPress(rawKey, el, 'Shift+character has no derivable shifted form on an unknown keyboard layout (letters shift to uppercase; digits and punctuation are refused)');
       var scKey = rawKey === 'Space' ? ' ' : (isChar && mods.shiftKey ? rawKey.toUpperCase() : rawKey);
       var scInit = { key: scKey, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: false, metaKey: !!mods.metaKey };
-      if (el.dispatchEvent(new KeyboardEvent('keydown', scInit)) !== false) return unsupportedPress(rawKey, el, 'Ctrl/Cmd combination was not claimed by any handler (keydown not defaultPrevented); its native default is not emulated');
-      el.dispatchEvent(new KeyboardEvent('keyup', scInit));
+      if (el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', scInit)) !== false) return unsupportedPress(rawKey, el, 'Ctrl/Cmd combination was not claimed by any handler (keydown not defaultPrevented); its native default is not emulated');
+      el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', scInit));
       return { ok: true };
     }
     var effectiveChar = rawKey;
@@ -458,25 +516,35 @@ export const PERFORM_SOURCE = `(function (payload) {
     if (rawKey === 'Space' && !ce && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !isCheckableEl(el) && !isButtonLikeEl(el)) return unsupportedPress(rawKey, el, 'Space is only emulated as text insertion in an editable field or as activation of a button/checkbox/radio; on this element its native default is page scrolling, which is not emulated');
     if (selectAll && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return unsupportedPress(rawKey, el, 'select-all is only emulated in input/textarea');
     var isTab = rawKey === 'Tab';
-    var tabTarget = null;
-    if (isTab) {
-      var list = tabbableList();
-      var idx = -1;
-      for (var ti2 = 0; ti2 < list.length; ti2++) { if (list[ti2] === el) { idx = ti2; break; } }
-      if (mods.shiftKey) tabTarget = idx > 0 ? list[idx - 1] : (idx === -1 && list.length > 0 ? list[list.length - 1] : null);
-      else tabTarget = idx >= 0 ? (idx + 1 < list.length ? list[idx + 1] : null) : (list.length > 0 ? list[0] : null);
-      if (!tabTarget) return unsupportedPress(rawKey, el, 'no ' + (mods.shiftKey ? 'previous' : 'next') + ' focusable element in tab order');
-    }
     var withPress = isChar || rawKey === 'Enter';
     var keyInit = { key: evName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
-    var keydownPrevented = el.dispatchEvent(new KeyboardEvent('keydown', keyInit)) === false;
-    if (withPress) el.dispatchEvent(new KeyboardEvent('keypress', keyInit));
+    var focusBeforeTab = null;
+    if (isTab) { try { focusBeforeTab = docOf(el).activeElement; } catch (e) { focusBeforeTab = null; } }
+    var keydownPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', keyInit)) === false;
+    if (withPress) el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit));
     var activateAfterKeyup = false;
     var insertFailed = false;
     var lateError = null;
     if (isTab) {
-      try { tabTarget.focus(); } catch (e) {}
-      if (document.activeElement !== tabTarget) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
+      var focusAfterTab = null;
+      try { focusAfterTab = docOf(el).activeElement; } catch (e) { focusAfterTab = null; }
+      var pageHandledTab = keydownPrevented === true || (focusBeforeTab !== null && focusAfterTab !== null && focusAfterTab !== focusBeforeTab);
+      if (!pageHandledTab) {
+        var tabList = tabbableList();
+        var tabIdx = -1;
+        for (var ti2 = 0; ti2 < tabList.length; ti2++) { if (tabList[ti2] === el) { tabIdx = ti2; break; } }
+        var tabTarget = null;
+        if (mods.shiftKey) tabTarget = tabIdx > 0 ? tabList[tabIdx - 1] : (tabIdx === -1 && tabList.length > 0 ? tabList[tabList.length - 1] : null);
+        else tabTarget = tabIdx >= 0 ? (tabIdx + 1 < tabList.length ? tabList[tabIdx + 1] : null) : (tabList.length > 0 ? tabList[0] : null);
+        if (!tabTarget) lateError = unsupportedPress(rawKey, el, 'no ' + (mods.shiftKey ? 'previous' : 'next') + ' focusable element in tab order');
+        else if (hasInertSelfOrAncestor(tabTarget)) lateError = err('NOT_ACTIONABLE', 'press: Tab target is inside an inert subtree; refusing to focus it');
+        else {
+          try { tabTarget.focus(); } catch (e) {}
+          var landedTab = null;
+          try { landedTab = docOf(tabTarget).activeElement; } catch (e) { landedTab = null; }
+          if (landedTab !== tabTarget) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
+        }
+      }
     } else if (selectAll) {
       setCaret(el, 0, String(el.value == null ? '' : el.value).length);
     } else if (isChar) {
@@ -505,13 +573,14 @@ export const PERFORM_SOURCE = `(function (payload) {
       else if (inputIsNumberOrRangeEl(el)) adjustValueInput(el, rawKey);
       else if (!keydownPrevented) scrollForArrowKey(el, rawKey);
     }
-    el.dispatchEvent(new KeyboardEvent('keyup', keyInit));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', keyInit));
     if (activateAfterKeyup && typeof el.click === 'function') el.click();
     if (lateError) return lateError;
     if (insertFailed) return unsupportedPress(rawKey, el, 'text insertion into this contenteditable was refused by the editor (insertText failed)');
     return { ok: true };
   }
-  function scrollMain(direction) {
+  function scrollMain(direction, doc) {
+    var homeDoc = doc || document;
     var delta = direction === 'down' ? 400 : direction === 'up' ? -400 : direction === 'right' ? 400 : -400;
     var horizontal = direction === 'left' || direction === 'right';
     var best = null;
@@ -529,14 +598,15 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (horizontal) best.scrollBy({ left: delta, top: 0 }); else best.scrollBy({ top: delta, left: 0 });
       return;
     }
-    var sc = document.scrollingElement;
+    var sc = homeDoc.scrollingElement;
     if (sc) { if (horizontal) sc.scrollBy({ left: delta, top: 0 }); else sc.scrollBy({ top: delta, left: 0 }); }
   }
   function scrollContainerOf(el, direction) {
     var horizontal = direction === 'left' || direction === 'right';
     var delta = direction === 'down' ? 400 : direction === 'up' ? -400 : direction === 'right' ? 400 : -400;
+    var homeBody = (docOf(el) || document).body;
     var cur = el;
-    while (cur && cur !== document.body) {
+    while (cur && cur !== homeBody) {
       var can = horizontal ? cur.scrollWidth > cur.clientWidth + 1 : cur.scrollHeight > cur.clientHeight + 1;
       if (can) {
         if (horizontal) cur.scrollBy({ left: delta, top: 0 }); else cur.scrollBy({ top: delta, left: 0 });
@@ -544,7 +614,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       }
       cur = cur.parentElement;
     }
-    scrollMain(direction);
+    scrollMain(direction, docOf(el));
   }
   function applyArrowScroll(el, keyName) {
     if (keyName === 'ArrowDown') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: 40, left: 0 }); else if (typeof el.scrollTop === 'number') el.scrollTop += 40; }
@@ -556,15 +626,16 @@ export const PERFORM_SOURCE = `(function (payload) {
   }
   function scrollForArrowKey(el, keyName) {
     var vertical = keyName === 'ArrowUp' || keyName === 'ArrowDown' || keyName === 'Home' || keyName === 'End';
+    var homeDoc = docOf(el);
     var cur = el;
-    while (cur && cur !== document.documentElement) {
+    while (cur && cur !== homeDoc.documentElement) {
       var can = vertical ? (cur.scrollHeight > cur.clientHeight + 1) : (cur.scrollWidth > cur.clientWidth + 1);
       if (can) { applyArrowScroll(cur, keyName); return; }
       cur = cur.parentElement;
     }
     var sc = null;
-    try { sc = document.scrollingElement; } catch (e) { sc = null; }
-    if (!sc) sc = document.documentElement;
+    try { sc = homeDoc.scrollingElement; } catch (e) { sc = null; }
+    if (!sc) sc = homeDoc.documentElement;
     if (sc) {
       var canSc = vertical ? (sc.scrollHeight > sc.clientHeight + 1) : (sc.scrollWidth > sc.clientWidth + 1);
       if (canSc) applyArrowScroll(sc, keyName);
@@ -587,8 +658,8 @@ export const PERFORM_SOURCE = `(function (payload) {
     return null;
   }
   function moveFocusForTap(el) {
-    var target = tapFocusTarget(el);
-    var prev = document.activeElement;
+    var target = hasInertSelfOrAncestor(el) ? null : tapFocusTarget(el);
+    var prev = focusedEl();
     if (target) {
       if (prev === target) return;
       var fired = false;
@@ -597,30 +668,30 @@ export const PERFORM_SOURCE = `(function (payload) {
       try { target.focus(); } catch (e) {}
       if (prev && typeof prev.removeEventListener === 'function') { try { prev.removeEventListener('blur', onBlur); } catch (e) {} }
       if (prev && prev !== target && !fired) {
-        try { prev.dispatchEvent(new FocusEvent('blur', { bubbles: false, cancelable: false })); } catch (e) {}
+        try { prev.dispatchEvent(new (evOf(prev, 'FocusEvent'))('blur', { bubbles: false, cancelable: false })); } catch (e) {}
       }
       return;
     }
-    if (prev && prev !== document.body && prev !== el) {
+    if (prev && prev !== document.body && prev !== (docOf(prev).body || null) && prev !== el) {
       var firedToBody = false;
       var onBlurToBody = function () { firedToBody = true; };
       if (typeof prev.addEventListener === 'function') { try { prev.addEventListener('blur', onBlurToBody); } catch (e) {} }
       try { if (typeof prev.blur === 'function') prev.blur(); } catch (e) {}
       if (typeof prev.removeEventListener === 'function') { try { prev.removeEventListener('blur', onBlurToBody); } catch (e) {} }
       if (!firedToBody) {
-        try { prev.dispatchEvent(new FocusEvent('blur', { bubbles: false, cancelable: false })); } catch (e) {}
+        try { prev.dispatchEvent(new (evOf(prev, 'FocusEvent'))('blur', { bubbles: false, cancelable: false })); } catch (e) {}
       }
     }
   }
   function fireClick(el) {
     var opts = { bubbles: true, cancelable: true };
-    el.dispatchEvent(new PointerEvent('pointerdown', opts));
-    var proceeded = el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerdown', opts));
+    var proceeded = el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousedown', opts));
     if (proceeded !== false) moveFocusForTap(el);
-    el.dispatchEvent(new PointerEvent('pointerup', opts));
-    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerup', opts));
+    el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mouseup', opts));
     if (typeof el.click === 'function') el.click();
-    else el.dispatchEvent(new MouseEvent('click', opts));
+    else el.dispatchEvent(new (evOf(el, 'MouseEvent'))('click', opts));
   }
   var action = payload.action;
   var kind = action.kind;
@@ -629,13 +700,13 @@ export const PERFORM_SOURCE = `(function (payload) {
     return { ok: true };
   }
   if (kind === 'keyboard-type') {
-    var target = document.activeElement;
+    var target = focusedEl();
     if (!isEditable(target)) return err('NOT_ACTIONABLE', 'keyboard.type: no editable element has focus (activeElement is ' + (target ? target.tagName : 'none') + ')');
     if (!typeText(target, String(action.text || ''), !!action.replace)) return err('UNSUPPORTED_CAPABILITY', 'keyboard.type: text insertion into this contenteditable was refused by the editor (insertText failed)');
     return { ok: true };
   }
   if (kind === 'keyboard-press') {
-    var kt = document.activeElement || document.body;
+    var kt = focusedEl() || document.body;
     return execPress(kt, payload.parsedKey);
   }
   var el = findById(payload.refId);
@@ -654,20 +725,21 @@ export const PERFORM_SOURCE = `(function (payload) {
       try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
       fireClick(el);
       fireClick(el);
-      el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('dblclick', { bubbles: true, cancelable: true }));
       return { ok: true };
     case 'secondaryTap':
-      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('contextmenu', { bubbles: true, cancelable: true }));
       return { ok: true };
     case 'focus':
+      if (hasInertSelfOrAncestor(el)) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' is inside an inert subtree and cannot receive focus');
       try { el.focus(); } catch (e) {}
-      if (document.activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
+      if (docOf(el).activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
     case 'hover':
-      el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, cancelable: true }));
-      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }));
-      el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true }));
-      el.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerover', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mouseover', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointermove', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousemove', { bubbles: true, cancelable: true }));
       return { ok: true };
     case 'scrollIntoView':
       el.scrollIntoView({ block: 'center', inline: 'nearest' });
@@ -680,11 +752,11 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
       try { el.focus(); } catch (e) {}
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
-      try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: null, inputType: 'deleteContent' })); }
-      catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }
+      try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true, data: null, inputType: 'deleteContent' })); }
+      catch (e) { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); }
       return { ok: true };
     case 'press': {
-      try { el.focus(); } catch (e) {}
+      if (!hasInertSelfOrAncestor(el)) { try { el.focus(); } catch (e) {} }
       return execPress(el, payload.parsedKey);
     }
     case 'swipe':

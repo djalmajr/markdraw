@@ -32,8 +32,22 @@ export class FakeEvent {
   }
 }
 
+/** Minimal stand-in for a `Document` (host or a same-origin frame's). */
+export interface FakeDocumentLike {
+  documentElement: FakeEl;
+  body: FakeEl;
+  activeElement: FakeEl | null;
+  title: string;
+  defaultView?: unknown;
+  querySelector: (selector: string) => unknown;
+  getElementById: (id: string) => unknown;
+}
+
 interface FakeElOptions {
   readonly attrs?: Record<string, string>;
+  readonly contentDocument?: unknown;
+  readonly ownerDocument?: FakeDocumentLike;
+  readonly rect?: { x: number; y: number; width: number; height: number };
   readonly value?: string;
   readonly tabIndex?: number;
   readonly isContentEditable?: boolean;
@@ -64,6 +78,11 @@ export class FakeEl {
   readonly form: FakeEl | null = null;
   selectionStart: number | null = null;
   selectionEnd: number | null = null;
+  /** Same-origin frame document, or null (cross-origin/sandboxed). */
+  contentDocument: unknown;
+  /** Owning document for frame-internal elements; undefined = host. */
+  ownerDocument: FakeDocumentLike | undefined;
+  readonly #rect: { x: number; y: number; width: number; height: number } | undefined;
   checked = false;
   clickCount = 0;
   readonly dispatched: FakeEvent[] = [];
@@ -127,6 +146,9 @@ export class FakeEl {
     this.clientWidth = options.clientWidth ?? 0;
     this.#hasTabIndexAttr =
       options.tabIndex !== undefined || this.#attrs.has("tabindex");
+    this.contentDocument = options.contentDocument ?? null;
+    this.ownerDocument = options.ownerDocument;
+    this.#rect = options.rect;
   }
 
   /** Browser-like: false inside a hidden/display:none subtree. */
@@ -213,11 +235,13 @@ export class FakeEl {
     // firing no 'blur' event (only 'focusout', which this fake does
     // not model); the perform source synthesizes the missing 'blur'
     // when its probe sees the webview fired none.
-    const doc = (
-      globalThis as unknown as {
-        document: { activeElement: FakeEl | null; body: FakeEl };
-      }
-    ).document;
+    const doc =
+      this.ownerDocument ??
+      (
+        globalThis as unknown as {
+          document: { activeElement: FakeEl | null; body: FakeEl };
+        }
+      ).document;
     if (doc.activeElement === this) doc.activeElement = doc.body;
   }
 
@@ -249,8 +273,10 @@ export class FakeEl {
       this.tagName === "SUMMARY" ||
       (this.tagName === "A" && this.#attrs.has("href"));
     if (!natural && !this.isContentEditable && !this.#hasTabIndexAttr) return;
-    (globalThis as { document: { activeElement: FakeEl | null } }).document.activeElement =
-      this;
+    const doc =
+      this.ownerDocument ??
+      (globalThis as { document: { activeElement: FakeEl | null } }).document;
+    doc.activeElement = this;
   }
 
   click(): void {
@@ -282,7 +308,7 @@ export class FakeEl {
     width: number;
     height: number;
   } {
-    return { x: 0, y: 0, width: 10, height: 10 };
+    return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
   }
 
   setRangeText(
@@ -312,6 +338,7 @@ export interface FakeDomEnv {
     fakeSelection: unknown;
     querySelector: () => null;
     getElementById: () => null;
+    defaultView?: unknown;
   };
   restore(): void;
 }
@@ -331,6 +358,7 @@ export function installFakeDom(): FakeDomEnv {
     fakeSelection: null as unknown,
     querySelector: () => null,
     getElementById: () => null,
+    defaultView: undefined as unknown,
     execCommand(command: string, _ui?: boolean, value?: unknown): boolean {
       this.execCommandCalls.push({ command, value });
       return this.execCommandResult;
@@ -340,12 +368,24 @@ export function installFakeDom(): FakeDomEnv {
     },
     createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
   };
+  const fakeGetComputedStyle = (el?: FakeEl) => ({
+    display: el?.display ?? "block",
+    visibility: el?.visibility ?? "visible",
+  });
   const window = {
     HTMLInputElement: class {},
     HTMLTextAreaElement: class {},
     innerWidth: 800,
     innerHeight: 600,
+    KeyboardEvent: FakeEvent,
+    MouseEvent: FakeEvent,
+    PointerEvent: FakeEvent,
+    InputEvent: FakeEvent,
+    FocusEvent: FakeEvent,
+    Event: FakeEvent,
+    getComputedStyle: fakeGetComputedStyle,
   };
+  document.defaultView = window;
   // Other suites in the same `bun test` process (happy-dom registrators)
   // may leave these globals as non-writable accessors, so install and
   // restore through property descriptors instead of plain assignment.
@@ -354,10 +394,7 @@ export function installFakeDom(): FakeDomEnv {
     document,
     window,
     location: { href: "http://127.0.0.1:2446/" },
-    getComputedStyle: (el?: FakeEl) => ({
-      display: el?.display ?? "block",
-      visibility: el?.visibility ?? "visible",
-    }),
+    getComputedStyle: fakeGetComputedStyle,
     KeyboardEvent: FakeEvent,
     MouseEvent: FakeEvent,
     PointerEvent: FakeEvent,
