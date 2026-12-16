@@ -11,8 +11,10 @@
 // openFile(entry, rootId, true, false) — pinned, no history
 // push). Every back/forward to a recycled-away file therefore
 // adds a permanent tab instead of activating/recycling, and the
-// strip grows without bound. Expected failure until history
-// navigation reuses the existing tab surface like a tree open.
+// strip grows without bound. Fixed by MRK-71: navigateToStackEntry
+// (apps/desktop/src/lib/navigation.ts) now shows a target that is not
+// in a tab through the tree-open preview surface (onOpenFile, preview,
+// no history push) instead of a pinned tab.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -65,7 +67,6 @@ describe("bugbash TB2 Go back tab accumulation", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "TB2 app defect: history navigation opens a new pinned tab for a recycled-away file instead of reusing the tab surface, so the tab strip grows on every back/forward",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

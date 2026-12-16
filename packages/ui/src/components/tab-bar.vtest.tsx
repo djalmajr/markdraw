@@ -241,6 +241,48 @@ describe("TabBar — Move to Other Pane menu entry", () => {
   });
 });
 
+describe("TabBar — MRK-69: New Tab with zero tabs", () => {
+  it("renders the New Tab button visible and enabled at zero tabs and fires it on click", () => {
+    // Mutation captured: mounting the bar only with tabs (pane-view.tsx)
+    // or hiding the button at zero tabs takes the only gesture that
+    // starts a new tab with the last tab (bugbash OF2/QO8).
+    const pane = createPaneStore("mrk69-empty");
+    flush();
+    const onNewTab = vi.fn();
+    const { getByRole, container } = render(() => (
+      <TabBar paneIndex={0} tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={() => {}} onNewTab={onNewTab} />
+    ));
+    const button = getByRole("button", { name: "New Tab" });
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(container.querySelector(".tab-bar-empty")).not.toBeNull();
+    expect(container.querySelectorAll(".tab-bar-item")).toHaveLength(0);
+    fireEvent.click(button);
+    expect(onNewTab).toHaveBeenCalledOnce();
+  });
+
+  it("renders no New Tab button and no tab artifacts at zero tabs without onNewTab", () => {
+    const pane = createPaneStore("mrk69-empty-nohost");
+    flush();
+    const { container, queryByRole } = render(() => (
+      <TabBar paneIndex={0} tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={() => {}} />
+    ));
+    expect(queryByRole("button", { name: "New Tab" })).toBeNull();
+    expect(container.querySelectorAll(".tab-bar-item")).toHaveLength(0);
+  });
+
+  it("drops the empty-state marker once the first tab opens", () => {
+    const pane = createPaneStore("mrk69-reactive");
+    flush();
+    const { container } = render(() => (
+      <TabBar paneIndex={0} tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={() => {}} onNewTab={() => {}} />
+    ));
+    expect(container.querySelector(".tab-bar-empty")).not.toBeNull();
+    pane.tabs.openTab({ kind: "file", name: "a.md", path: "a.md" }, "root");
+    flush();
+    expect(container.querySelector(".tab-bar-empty")).toBeNull();
+  });
+});
+
 describe("TabBar — translated context menu (DJA-30)", () => {
   it("renders the four close-action items by their resolved i18n labels", () => {
     // Mutation captured: pointing any of the four ContextMenuItems at

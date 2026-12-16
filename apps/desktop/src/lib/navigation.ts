@@ -15,6 +15,10 @@ interface NavigationDeps {
    *  pane is in focus when the user fires a back/forward / link click. */
   tabStore?: () => TabStore;
   onActivateTab?: (tabId: string) => void;
+  /** No longer called: since MRK-71 history navigation shows a target
+   *  that is not in a tab through `onOpenFile`'s preview path instead of
+   *  opening a pinned tab. Kept optional so hosts that still wire it keep
+   *  typechecking. */
   onOpenHistoryTab?: (entry: FSEntry, rootId: string) => void;
   /** Open a link target as a tab in the active pane. Injected as a thunk
    *  because tabActions is created after navigation in app.tsx. */
@@ -22,7 +26,7 @@ interface NavigationDeps {
 }
 
 export function createNavigation(deps: NavigationDeps) {
-  const { loadFileContent, rootPaths, state, tabStore: getTabStore, onActivateTab, onOpenHistoryTab, onOpenFile } = deps;
+  const { loadFileContent, rootPaths, state, tabStore: getTabStore, onActivateTab, onOpenFile } = deps;
 
   function canGoBack() {
     return state.navIndex() > 0;
@@ -154,12 +158,14 @@ export function createNavigation(deps: NavigationDeps) {
         onActivateTab(tab.id);
         return;
       }
-      if (onOpenHistoryTab) {
-        onOpenHistoryTab(entry, qp.rootId);
-        return;
-      }
-      // Target not in a tab — open it as a pinned tab
-      tabStore.openTab(entry, qp.rootId);
+      // MRK-71: target not in a tab — show it through the same surface a
+      // tree click uses (the pane's preview slot: the host's openFile
+      // recycles the single non-pinned tab via `loadInActiveTab`), never
+      // as a new pinned tab, so walking history does not grow the strip.
+      // pushHistory stays false: history navigation moves through the
+      // stack, it does not append to it.
+      void onOpenFile(entry, qp.rootId, false, false);
+      return;
     }
 
     loadFileContent(entry, false, false, qp.rootId);
