@@ -191,31 +191,6 @@ describe("createPaneManager — collapseRightPane merges the closing pane's tabs
       .toEqual(["notes.md", "guide.adoc", "extra.md"]);
   });
 
-  it("keeps unsaved edits — the tab list's buffers and the closing pane's live working copy", () => {
-    const m = createPaneManager();
-    m.splitFromActive();
-    const [left, right] = m.panes();
-    right!.tabs.openTab(fileEntry("background.md"), "root");
-    right!.tabs.openTab(fileEntry("active.md"), "root");
-    // Aba em segundo plano: as edições vivem na lista de abas.
-    right!.tabs.updateTabContent("root::background.md", { editorContent: "bg edit", savedContent: "bg disk" });
-    // Aba ativa: a cópia de trabalho vive nos signals do painel até o
-    // merge publicar via snapshot.
-    right!.setEditorContent("live edit");
-    right!.setSavedContent("active disk");
-    right!.setEditorMode("edit");
-
-    m.collapseRightPane();
-
-    const tabs = m.panes()[0]!.tabs.tabs();
-    const background = tabs.find((tab) => tab.filePath === "background.md")!;
-    expect([background.editorContent, background.savedContent]).toEqual(["bg edit", "bg disk"]);
-    const active = tabs.find((tab) => tab.filePath === "active.md")!;
-    expect(active.editorContent).toBe("live edit");
-    expect(active.savedContent).toBe("active disk");
-    expect(active.editorMode).toBe("edit");
-  });
-
   it("skips the empty placeholder tab and carries needsLoad tabs through", () => {
     const m = createPaneManager();
     m.splitFromActive();

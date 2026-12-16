@@ -1,7 +1,8 @@
 import { createSignal } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
-import { createPaneStore, type OnPaneTabSelected, type PaneStore } from "./create-pane-store.ts";
-import type { TabStore } from "./create-tab-store.ts";
+import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
+import type { TabId, TabState } from "@markdraw/core/tabs.ts";
+import { createPaneStore, type EditorMode, type OnPaneTabSelected, type PaneStore } from "./create-pane-store.ts";
 
 /**
  * Single pane = single column. Two panes = vertical split with the
@@ -40,9 +41,12 @@ export interface PaneManager {
 
   /** Close the right pane and re-collapse to single-pane. The closing
    *  pane's tabs are merged into the remaining pane's strip in their
-   *  order (MRK-72): files the survivor already holds are skipped and
-   *  every other tab keeps its buffers — unsaved edits included — so a
-   *  collapse never loses a tab or an edit. No confirmation dialog. */
+   *  order (MRK-72), buffers included, so a collapse never loses a tab
+   *  or an edit. A file the survivor already holds follows the owner's
+   *  nothing-is-lost decision (2026-12-16): skipped when the closing
+   *  tab is clean or equal to the survivor's copy, moved in when the
+   *  survivor's is clean, appended as a separate tab when both carry
+   *  different unsaved edits. No confirmation dialog. */
   collapseRightPane: () => void;
 }
 
@@ -123,7 +127,7 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
     // MRK-72: merge the closing pane's tabs into the survivor's strip
     // BEFORE the store is discarded — both collapse callers rely on the
     // manager for this (they invoke `collapseRightPane` bare).
-    mergeTabsInto(list[0]!.tabs, list[list.length - 1]!.tabs);
+    mergeTabsInto(list[0]!, list[list.length - 1]!);
     const next = list.slice(0, -1);
     const index = Math.min(activeIndex(), next.length - 1);
     // Its store must not write the key again (a debounced write may be waiting).
@@ -169,35 +173,127 @@ function clamp(ratio: number): number {
   return Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio));
 }
 
+/** The buffer a tab really holds: the active tab's working copy lives in
+ *  the pane signals until a snapshot publishes it, and a snapshot written
+ *  in this same synchronous turn is still staged in the browser build —
+ *  so the signals are read directly, the way `moveTab` does it
+ *  (apps/desktop/src/lib/tab-actions.ts), never snapshot-then-read. */
+interface MergedBuffer {
+  editorContent: string;
+  savedContent: string;
+  html: string;
+  frontmatter: Frontmatter | null;
+  editorMode: EditorMode;
+}
+
+function liveTabBuffer(pane: PaneStore, tab: TabState): MergedBuffer {
+  // Only the active tab owns the pane's live working buffer, and a
+  // `needsLoad` tab has none yet (it keeps needsLoad and no buffer).
+  if (tab.id === pane.tabs.activeTabId() && !tab.needsLoad) {
+    return {
+      editorContent: pane.editorContent(),
+      savedContent: pane.savedContent(),
+      html: pane.html(),
+      frontmatter: pane.frontmatter(),
+      editorMode: pane.editorMode(),
+    };
+  }
+  return {
+    editorContent: tab.editorContent,
+    savedContent: tab.savedContent,
+    html: tab.html,
+    frontmatter: tab.frontmatter,
+    editorMode: tab.editorMode,
+  };
+}
+
 /** MRK-72: move every tab of the closing pane into the survivor's tab
- *  store, in their order. A file the survivor already holds is skipped
- *  (the decision keeps one tab per file); every other tab is appended in
- *  the background with its full state — buffers included, so unsaved
- *  edits survive the collapse. The closing pane's active tab may still
- *  hold its working copy in the pane signals, so its buffer is published
- *  into the tab list before reading it. Merged tabs land pinned: the tab
- *  store can pin but not unpin, and keeping a merged tab out of the
- *  preview slot can never displace one of the survivor's own tabs. */
-function mergeTabsInto(target: TabStore, source: TabStore): void {
-  source.snapshotActiveTab();
-  for (const tab of source.tabs()) {
+ *  store, in their order, with the buffers they really hold — unsaved
+ *  edits survive the collapse. A file the survivor already holds follows
+ *  the owner's nothing-is-lost decision (2026-12-16): skip when the
+ *  closing tab is clean or its buffer equals the survivor's; move the
+ *  closing buffer into the survivor's tab when that one is clean; append
+ *  the closing tab as a separate `#n` tab when both versions carry
+ *  different unsaved edits. Merged tabs land pinned and in the
+ *  background: the tab store can pin but not unpin, and a background
+ *  landing can never displace one of the survivor's own tabs. */
+function mergeTabsInto(target: PaneStore, source: PaneStore): void {
+  // Tabs this merge has already placed live only in this local record for
+  // the rest of the synchronous turn: the browser build stages signal
+  // writes until flush, so the `findTabByFile` read below still sees the
+  // pre-merge list (same read-after-write class as F1) — the placed
+  // record wins over it.
+  const placed = new Map<string, { id: string; editorContent: string; savedContent: string; active: boolean }>();
+  const keyOf = (rootId: string, filePath: string) => `${rootId}\u0000${filePath}`;
+
+  for (const tab of source.tabs.tabs()) {
     // The empty "+" placeholder is not a file; the survivor's own
     // passthrough behaviour recreates one when needed.
     if (!tab.filePath) continue;
-    if (target.findTabByFile(tab.filePath, tab.rootId)) continue;
-    const entry: FSEntry = { name: tab.fileName, path: tab.filePath, kind: "file" };
-    const id = target.openTab(entry, tab.rootId, { background: true, append: true });
-    target.updateTabContent(id, {
-      editorContent: tab.editorContent,
-      savedContent: tab.savedContent,
-      html: tab.html,
-      frontmatter: tab.frontmatter,
-      editorMode: tab.editorMode,
-      includePaths: tab.includePaths,
-      needsLoad: tab.needsLoad,
-      diskChange: tab.diskChange,
-    });
+    const buffer = liveTabBuffer(source, tab);
+    const key = keyOf(tab.rootId, tab.filePath);
+    const listed = target.tabs.findTabByFile(tab.filePath, tab.rootId);
+    const survivor = placed.get(key) ?? (listed
+      ? { id: listed.id, ...liveTabBuffer(target, listed), active: listed.id === target.tabs.activeTabId() }
+      : null);
+
+    if (!survivor) {
+      // File the survivor does not hold: append in the background with
+      // the live buffer.
+      const id = openMergedTab(target, tab, buffer);
+      placed.set(key, { id, editorContent: buffer.editorContent, savedContent: buffer.savedContent, active: false });
+      continue;
+    }
+
+    const closingClean = buffer.editorContent === buffer.savedContent;
+    const sameBuffer = buffer.editorContent === survivor.editorContent
+      && buffer.savedContent === survivor.savedContent;
+    if (closingClean || sameBuffer) continue;
+
+    if (survivor.editorContent === survivor.savedContent) {
+      // Survivor clean: move the closing buffer into its tab (the dirty
+      // state travels with it).
+      target.tabs.updateTabContent(survivor.id, {
+        ...buffer,
+        includePaths: tab.includePaths,
+        needsLoad: false,
+      });
+      if (survivor.active) {
+        // The survivor tab is the survivor pane's live buffer: write the
+        // signals too, or the next snapshot would overwrite the moved
+        // buffer with the stale working copy.
+        target.setEditorContent(buffer.editorContent);
+        target.setSavedContent(buffer.savedContent);
+        target.setHtml(buffer.html);
+        target.setFrontmatter(buffer.frontmatter);
+        target.setEditorMode(buffer.editorMode);
+      }
+      placed.set(key, {
+        id: survivor.id,
+        editorContent: buffer.editorContent,
+        savedContent: buffer.savedContent,
+        active: survivor.active,
+      });
+      continue;
+    }
+
+    // Both dirty and different: append the closing tab as a separate tab
+    // (`openTab` gives it a `#n` id) so both versions stay visible. The
+    // local record keeps pointing at the first version.
+    openMergedTab(target, tab, buffer);
   }
+}
+
+function openMergedTab(target: PaneStore, tab: TabState, buffer: MergedBuffer): TabId {
+  const entry: FSEntry = { name: tab.fileName, path: tab.filePath, kind: "file" };
+  const id = target.tabs.openTab(entry, tab.rootId, { background: true, append: true });
+  target.tabs.updateTabContent(id, {
+    ...buffer,
+    includePaths: tab.includePaths,
+    needsLoad: tab.needsLoad,
+    diskChange: tab.diskChange,
+  });
+  return id;
 }
 
 function readStoredSplitRatio(): number | undefined {
