@@ -68,9 +68,11 @@ const ADD_TO_CHAT = /add to chat|adicionar ao chat|añadir al chat/i;
 const COPY_PATH = /copy path|copiar caminho|copiar ruta/i;
 
 describe("isChatReadableFile — the shared chat-readable predicate (MRK-55/Q10)", () => {
-  it("excludes every image kind the classifier knows", () => {
+  it("excludes every image kind the classifier knows, except SVG", () => {
+    // SVG is an image to the viewer but text to the chat (owner decision
+    // 2026-12-16): its XML source is readable, so it stays attachable.
     for (const name of [
-      "sample.png", "photo.jpg", "photo.jpeg", "scan.svg", "icon.ico",
+      "sample.png", "photo.jpg", "photo.jpeg", "icon.ico",
       "pic.webp", "photo.bmp", "anim.gif", "pic.avif", "PHOTO.PNG",
     ]) {
       expect(isChatReadableFile(name)).toBe(false);
@@ -80,10 +82,12 @@ describe("isChatReadableFile — the shared chat-readable predicate (MRK-55/Q10)
   it("keeps the kinds the chat can read attachable", () => {
     // PDFs go through text extraction; Excalidraw/HTML/documents and other
     // text files are read as UTF-8. (A binary no extension classifies —
-    // e.g. a .zip — still fails the handler's read and is skipped there.)
+    // e.g. a .zip — stays offered, but the handler's read failure raises a
+    // named error toast instead of silence — MRK-55/F2.)
     for (const name of [
       "notes.md", "guide.adoc", "probe.html", "page.htm",
       "sample.pdf", "sketch.excalidraw", "data.json", "notes.txt",
+      "scan.svg",
     ]) {
       expect(isChatReadableFile(name)).toBe(true);
     }
@@ -107,6 +111,7 @@ describe("FileTreeItem — Add to chat availability (MRK-55/Q10)", () => {
     ["sketch.excalidraw", "an Excalidraw scene"],
     ["probe.html", "an HTML file"],
     ["notes.md", "a Markdown document"],
+    ["diagram.svg", "an SVG (text source — owner decision 2026-12-16)"],
   ])("offers Add to chat on a %s row (%s)", (name) => {
     const onAddToChat = vi.fn();
     const { baseElement } = renderRow(file(name), onAddToChat);

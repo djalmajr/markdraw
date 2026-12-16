@@ -241,6 +241,7 @@
   "ai_context_note": "Recuento aproximado de tokens.",
   "ai_context_remove": "Quitar del contexto",
   "ai_add_to_chat": "Añadir al chat",
+  "ai_add_to_chat_unreadable": "No se pudo añadir “{name}” al chat — no se pudo leer el archivo",
   "ai_quick_edit": "Edición rápida",
   "ai_panel_title": "Asistente de IA",
   "chat_fork": "Duplicar chat",

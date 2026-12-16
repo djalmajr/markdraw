@@ -944,7 +944,18 @@ export function AppShell(props: AppShellProps) {
                 onMove={props.onMove}
                 onCopy={props.onCopy}
                 onReorderRoots={props.onReorderRoots}
-                onSelect={(entry, rootId) => props.onLoadFile(entry, rootId)}
+                onSelect={(entry, rootId) => {
+                  // MRK-66: a plain tree click on the already-selected file is
+                  // the only gesture that re-shows the dismissed active-file
+                  // chip (owner decision 2026-12-16). Do it before the load:
+                  // the loader short-circuits on the same file (and for an
+                  // open .excalidraw never reaches the history push), so the
+                  // click leaves no other AppState trace of itself.
+                  if (entry.path === s.selectedFile()?.path) {
+                    s.reshowActiveFileContext();
+                  }
+                  props.onLoadFile(entry, rootId);
+                }}
                 onOpenInNewTab={props.onOpenInNewTab}
                 onAddToChat={(entry, rootId) => {
                   // Registers a context chip; front the chat so the chip is seen.

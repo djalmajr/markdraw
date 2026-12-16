@@ -741,6 +741,16 @@ export function createAppState(config: AppStateConfig) {
   function dismissActiveFileContext(): void {
     setActiveFileContextDismissed(true);
   }
+  /** MRK-66: re-show the dismissed active-file chip. The file tree's
+   *  selection path calls this when the clicked entry IS the selected file
+   *  — the owner's decision (2026-12-16) makes a plain tree click on the
+   *  already-open file the ONLY gesture that brings the chip back; symbol
+   *  jumps, Find in Files, backlinks, wikilinks and history navigation do
+   *  not. It runs BEFORE the load, which short-circuits on the same file
+   *  (file-loader.ts), so the click leaves no other AppState trace. */
+  function reshowActiveFileContext(): void {
+    setActiveFileContextDismissed(false);
+  }
 
   // Selection popover (Add to chat / Quick Edit) — the editor (CodeMirror
   // offsets) and the rendered preview (a DOM selection over `.doc-body`,
@@ -1418,14 +1428,13 @@ export function createAppState(config: AppStateConfig) {
     stack.push({ path: entry.path, rootId });
     setNavStack(stack);
     setNavIndex(stack.length - 1);
-    // MRK-66/Q13: an explicit selection — including re-selecting the
-    // already-open file, whose unchanged path the effect above cannot see —
-    // re-shows the dismissed active-file chip. Only selection loads push
-    // history here (external refreshes pass pushHistory: false), so nothing
-    // else re-adds the chip while the active file is unchanged.
-    if (entry.path === selectedFile()?.path) {
-      setActiveFileContextDismissed(false);
-    }
+    // MRK-66: deliberately NO chip reset here. pushNavHistory runs for every
+    // openFile(..., pushHistory=true) — Find in Files, the symbol palette,
+    // backlinks, wikilinks — and the owner's decision (2026-12-16) re-shows
+    // the dismissed active-file chip only on a plain tree click on the
+    // already-open file (the app-shell onSelect wiring calls
+    // reshowActiveFileContext). Re-clicking an open .excalidraw never gets
+    // here anyway: the loader short-circuits on the same file.
   }
 
   function pushRecentFile({
@@ -2109,6 +2118,7 @@ export function createAppState(config: AppStateConfig) {
     aiInlineReferenceHost,
     requestAiInlineReference,
     dismissActiveFileContext,
+    reshowActiveFileContext,
     addSelectionToContext,
     addPreviewSelectionToContext,
     addFileMention,

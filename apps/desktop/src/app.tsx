@@ -169,7 +169,7 @@ import {
   type ExcalidrawWriteInput,
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
-import { fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
+import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
 import { buildAnchorIndex } from "@markdraw/core/asciidoc-anchors.ts";
@@ -2823,7 +2823,12 @@ export function App() {
         ...(absolutePath ? { absolutePath } : {}),
       });
     } catch {
-      // Unreadable (binary / deleted) — silently skip.
+      // MRK-55/F2: unreadable (binary no classifier marks, deleted, …) —
+      // name the file in an error toast instead of skipping in silence.
+      // Covers the menu, the Ctrl/Cmd+Shift+A shortcut and @-mentions:
+      // they all land in this handler. The payload builder is pure and
+      // tested (packages/core utils.test.ts).
+      showToast(chatReadFailureToast(file.label, (name) => m.ai_add_to_chat_unreadable({ name })));
     }
   }
 
