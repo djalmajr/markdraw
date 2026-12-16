@@ -228,9 +228,42 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // The panel is a single instance fed the ACTIVE session's store — a pending
   // edit must die on chat switch or its index would truncate the wrong chat.
+  // MRK-104: but the TYPED DRAFT must survive the switch. Store instances are
+  // 1:1 with chat sessions (createAiChatSessions caches one stable store per
+  // session) and the panel cannot see the session id (the store interface
+  // does not expose it), so the store object keys the draft maps — in-memory
+  // only: drafts do not survive a panel remount or an app restart. An
+  // in-progress edit is still cancelled on switch, and the turn text it
+  // loaded is NOT parked as a draft — only plain typed drafts survive.
+  const draftsByStore = new Map<AiChatStore, string>();
+  const draftTokensByStore = new Map<AiChatStore, Map<string, TrackedRef>>();
+  let outgoingStore: AiChatStore = props.store;
   createEffect(
       () => props.store,
-      () => untrack(() => cancelEditing()),
+      (store) =>
+        untrack(() => {
+          const from = outgoingStore;
+          outgoingStore = store;
+          if (from === store) return;
+          // Park the outgoing chat's draft — text + its tracked inline
+          // tokens TOGETHER (the highlight pills render from the token map;
+          // keeping one half would leave untracked token text). The attached
+          // context items stay put: the chips are global app state, and the
+          // draft rides back with its tokens when the chat returns.
+          if (!editing()) {
+            draftsByStore.set(from, input());
+            draftTokensByStore.set(from, inlineRefs());
+          }
+          setEditing(null);
+          // The incoming chat's own draft (or none) takes the composer.
+          setInput(draftsByStore.get(store) ?? "");
+          setInlineRefs(new Map(draftTokensByStore.get(store) ?? []));
+          // The autocomplete popovers close on every switch: they belong to
+          // the outgoing caret state, not to the draft text.
+          setMentionQuery(null);
+          setSlashQuery(null);
+          setSkillQuery(null);
+        }),
       { defer: true },
     );
 
@@ -251,13 +284,31 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // Empty-state suggestion: load the text into the composer WITHOUT sending,
   // through the same steps startEditing uses to load a turn (set the input,
-  // close the bypassed autocomplete popovers, drop tracked tokens, focus).
+  // close the bypassed autocomplete popovers, focus). MRK-63: a suggestion
+  // must never discard an unsent draft — a non-empty composer gets the
+  // suggestion APPENDED on a new line (the draft's tracked tokens ride along
+  // with its text), caret at the end.
   function fillComposer(text: string): void {
-    setInput(text);
+    const draft = untrack(input);
+    if (draft.trim()) {
+      setInput(`${draft}\n${text}`);
+    } else {
+      setInput(text);
+      // The empty draft has no tokens of its own to keep; a stale tracked
+      // set (if any) still dies with the fill.
+      clearTrackedTokens();
+    }
     setSlashQuery(null);
     setSkillQuery(null);
-    clearTrackedTokens();
-    textarea?.focus();
+    // The value commits on flush — place the caret at the END of the merged
+    // text from a microtask, after the write lands (the insertItemToken
+    // pattern); a synchronous focus() would run against the old value.
+    queueMicrotask(() => {
+      if (!textarea) return;
+      textarea.focus();
+      const end = textarea.value.length;
+      textarea.setSelectionRange(end, end);
+    });
   }
 
   function cancelEditing(): void {
@@ -769,6 +820,29 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }),
   );
 
+  // MRK-56: how many DOCUMENTS are in context, from the same source the
+  // context chip row uses — the active-document chip + the visible context
+  // items. A selection is a fragment of a document, not a document, so it
+  // does not count; tokened mentions are hidden from the chip row by design
+  // (visibleContextItems is the chip row's exact source), so they do not
+  // count either.
+  const documentCount = createMemo(
+    () =>
+      visibleContextItems().filter((item) => item.kind !== "selection").length +
+      (props.activeFileContext ? 1 : 0),
+  );
+
+  /** The composer placeholder follows the context (MRK-56): no document →
+   *  wording that promises none; exactly one → "this document"; several →
+   *  the plural. */
+  function composerPlaceholder(): string {
+    useLocale();
+    const count = documentCount();
+    if (count === 0) return m.ai_composer_placeholder_no_docs();
+    if (count === 1) return m.ai_composer_placeholder();
+    return m.ai_composer_placeholder_many_docs();
+  }
+
   /** Insert "@token " for a host-requested item reference at the caret (or
    *  appended when the textarea isn't focused — an unfocused textarea's caret
    *  is stale), track it as an item ref, and focus with the caret after the
@@ -886,7 +960,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     if (q === null || !props.mentionFiles?.length) return [];
     const ql = q.toLowerCase();
     return props.mentionFiles
-      .filter((f) => f.path !== "" && f.label.toLowerCase().includes(ql))
+      // MRK-67: match the label AND the relative path shown on the row —
+      // a path-shaped query ("media/") must list the files under that path,
+      // not only the folder entry whose label carries the slash.
+      .filter(
+        (f) =>
+          f.path !== "" &&
+          (f.label.toLowerCase().includes(ql) || f.path.toLowerCase().includes(ql)),
+      )
       .slice(0, 8);
   });
 
@@ -1090,7 +1171,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         <MessageScroller controller={scrollerController} class="h-full min-h-0">
           <MessageScrollerViewport onClick={onMessagesClick}>
             <MessageScrollerContent class="gap-2.5 p-3">
-          <Show when={hasConversation()} fallback={<AiEmptyState store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
+          <Show when={hasConversation()} fallback={<AiEmptyState documentCount={documentCount} store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
             <For each={props.store.messages()}>
               {(msg, i) => (
                 <AiMessage
@@ -1373,7 +1454,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               ref={(el) => (textarea = el)}
               class="ai-composer-input min-h-0 relative w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-0.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-normal [overflow-wrap:break-word] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               rows={2}
-              placeholder={(useLocale(), m.ai_composer_placeholder())}
+              placeholder={composerPlaceholder()}
               value={input()}
               onInput={(e) => {
                 setInput(e.currentTarget.value);
@@ -1566,9 +1647,25 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
 
 function AiEmptyState(
   props: Pick<AiPanelProps, "store" | "onOpenSettings"> & {
+    documentCount: () => number;
     onSuggestion: (text: string) => void;
   },
 ): JSX.Element {
+  // MRK-56: the empty-state copy follows the document context like the
+  // placeholder — no document promises none, exactly one is singular,
+  // several is plural.
+  function emptyCopy(): { body: string; title: string } {
+    useLocale();
+    const count = props.documentCount();
+    if (count === 0) {
+      return { title: m.ai_empty_title_no_docs(), body: m.ai_empty_body_no_docs() };
+    }
+    if (count === 1) {
+      return { title: m.ai_empty_title(), body: m.ai_empty_body() };
+    }
+    return { title: m.ai_empty_title_many_docs(), body: m.ai_empty_body_many_docs() };
+  }
+
   const suggestions = () => [
     (useLocale(), m.ai_panel_suggestion_summarize()),
     (useLocale(), m.ai_panel_suggestion_outline()),
@@ -1589,8 +1686,8 @@ function AiEmptyState(
             </>
           }
         >
-          <EmptyTitle>{(useLocale(), m.ai_empty_title())}</EmptyTitle>
-          <EmptyDescription>{(useLocale(), m.ai_empty_body())}</EmptyDescription>
+          <EmptyTitle>{emptyCopy().title}</EmptyTitle>
+          <EmptyDescription>{emptyCopy().body}</EmptyDescription>
         </Show>
       </EmptyHeader>
       <Show
