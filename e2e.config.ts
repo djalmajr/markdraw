@@ -1,6 +1,7 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { web } from "@e2e-dev/web";
 import { defineConfig } from "e2e";
+import { tauri } from "./tools/e2e-engine-tauri/src/index.ts";
 
 // Hybrid migration (see MIGRATION.md): the e2e CLI drives what it can on
 // this Linux machine — the marketing site and the desktop frontend in
@@ -62,5 +63,21 @@ export default defineConfig({
         },
       },
     },
+    // Stage B1 (attach mode): only declared when explicitly requested, so
+    // a bare `bunx e2e run` keeps working with no Tauri instance up. The
+    // instance is supplied externally (E2E_HOLD=1 bash scripts/run-e2e.sh
+    // in another terminal); this engine never spawns or signals it.
+    ...(process.env.MARKDRAW_E2E_TAURI === "attach"
+      ? [
+          {
+            name: "tauri",
+            engine: tauri({
+              bridgeHost: "127.0.0.1",
+              bridgePort: 9323,
+              windowLabel: "main",
+            }),
+          } as const,
+        ]
+      : []),
   ],
 });
