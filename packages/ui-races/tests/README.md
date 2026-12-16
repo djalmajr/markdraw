@@ -158,3 +158,78 @@ by the send-path class above.
 - `vite.config.ts` — tear Vite build (solid + tailwind + icons).
 - `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs.
 - `tear.pins.json` — pinned token record (`tear pin`).
+- `chat-steering-queue.tear.ts` — the chat steering-queue model test (real store, local host).
+- `gate-chat-steering-queue.sh` — fast gate for the steering queue: 25 runs.
+
+# Tear: chat-steering-queue
+
+Model test for the **real** chat store's one-slot steering queue
+(`packages/ui/src/composables/create-ai-chat-store.ts`): a send that lands
+while a turn streams queues into the slot and auto-sends when the turn
+settles; the sender's promise settles when its turn runs or the slot dies
+(Stop, the queued bar's ×, replacement, clear), never at queue time; a newer
+steering send displaces (and settles) the pending one. Local host
+(`host({...})`, no browser): the store over `ControlledProvider`, a test
+double whose stream chunks, completion (`done`), failure (`error`) and abort
+are actions of the search. The project's `createMockProvider` is timer-driven
+(chunk delays), so it cannot make chunks/completions actions; the double is
+named as such in the test.
+
+The test id is
+`chat-steering-queue: queued sends run at most once, die with Stop/clear, settle exactly once`.
+
+Actions per step (with `concurrency: 2`, so a send can overlap a finish or
+another send in the same tick): **send** (idle or streaming), **stream a
+chunk**, **finish the turn**, **fail the turn**, **Stop** (`cancel`),
+**clear**, **remove the queued message** (`cancelQueued`, the queued bar's ×).
+
+Invariants asserted in `check` after every settled step, all named:
+
+- `delivered-once` — a message reaches the provider at most once (queued-once;
+  `drainQueue` running twice delivers the slot's message twice).
+- `stop-means-stop` — a message killed by Stop/clear/× never reaches the
+  provider.
+- `displaced-never-delivered` — a message displaced by a newer steering send
+  never runs (one-slot).
+- `settled-unique`, `slot-alive-unsettled`, `slot-dies-settles`,
+  `settle-needs-a-reason` — every sender settles exactly once: when its turn
+  ran and ended, or when its slot died; never at queue time, never while the
+  slot is alive, never without a reason.
+- `reach-send-while-streaming`, `reach-stop-with-full-slot`,
+  `reach-replacement` — reachability: no run passes vacuously. The first
+  steps are **guided** (offer only the action that closes the next gap: a send
+  while streaming, a replacement, a Stop with a full slot); once the counters
+  are hit — within ~3 rounds — the rest of the run explores all actions
+  freely.
+
+## Run the gate
+
+```sh
+bash packages/ui-races/tests/gate-chat-steering-queue.sh
+```
+
+25 runs, same policy as `gate.sh`; no pinned token — the search found no
+failure on the real store (2026-12-16: 100 runs / 1600 steps PASS on this
+machine, ~11 ms/run; the local host needs no browser and no Vite build).
+Long search, when wanted:
+
+```sh
+bunx tear test tests/chat-steering-queue.tear.ts --runs 200
+```
+
+## Negative controls (proving the gate bites)
+
+One plant per invariant, each in a throwaway copy (`soho mutation-copy`,
+never in the working tree) against
+`packages/ui/src/composables/create-ai-chat-store.ts`, then
+`bunx tear test tests/chat-steering-queue.tear.ts --runs 25` from the copy's
+`packages/ui-races` — each must go red with the named assertion:
+
+| Plant (in the copy) | Invariant | Assertion that fires |
+|---|---|---|
+| `drainQueue`: drop `setQueued(null)` (slot runs twice) | queued-once | `delivered-once` (also `displaced-never-delivered`) |
+| `cancel()`: drop `setQueued(null)` (Stop keeps the slot) | stop-means-stop | `stop-means-stop` |
+| `sendMessage` streaming branch: drop `settleQueuedSlot()` (displaced sender never settles) | settle-exactly-once | `slot-dies-settles` |
+| `sendMessage` streaming branch: `if (queued() === null) setQueued(trimmed)` (first-wins, no displacement) | one-slot | `slot-alive-unsettled` (also `displaced-never-delivered`) |
+
+Release the copy with `soho copies release <copy>` when done.
