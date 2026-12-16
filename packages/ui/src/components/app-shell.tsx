@@ -210,6 +210,9 @@ interface AppShellProps {
   onUnresolvedFragment?: (id: string) => void;
   onOpenExternal?: (url: string) => void;
   onOpenFolder?: () => void;
+  /** MRK-106: closes every workspace root (the file tree's free-area menu
+   *  confirms first). Desktop-only; omitted elsewhere. */
+  onCloseAllWorkspaces?: () => void | Promise<void>;
   onOpenRecentFile?: (recentFile: RecentFile) => void | Promise<void>;
   onOpenRecentFolder?: (path: string) => void | Promise<void>;
   /**
@@ -941,6 +944,8 @@ export function AppShell(props: AppShellProps) {
                 showAllFiles={s.showAllFiles()}
                 respectGitignore={s.respectGitignore()}
                 onCloseRoot={props.onCloseRoot}
+                onOpenFolder={props.onOpenFolder}
+                onCloseAllWorkspaces={props.onCloseAllWorkspaces}
                 onCopyPath={props.onCopyPath}
                 onRevealInFileManager={props.onRevealInFileManager}
                 onRename={props.onRename}

@@ -694,6 +694,69 @@ describe("open roots persistence and reload restore", () => {
     expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
   });
 
+  it("handleCloseAllRoots closes every root in order and empties the persisted inventory", async () => {
+    const { folder, roots } = setup();
+    const first = folder.openFolderPath("/notes");
+    resolveReadTree!([]);
+    await first;
+    const second = folder.openFolderPath("/plans");
+    resolveReadTree!([]);
+    await second;
+    expect(roots().size).toBe(2);
+
+    // Awaiting the bulk close means every close has finished when it
+    // resolves: the inventory is already empty here, and the two snapshots
+    // the closes sent went out in tree order (/notes closed first, so the
+    // snapshot after it holds only /plans; the last one is empty).
+    await folder.handleCloseAllRoots();
+
+    expect(roots().size).toBe(0);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
+    expect(mcpRootsCalls.slice(-2)).toEqual([
+      [{ path: "/plans", name: "plans" }],
+      [],
+    ]);
+  });
+
+  it("handleCloseAllRoots stops at the root whose close was refused, leaving the rest open", async () => {
+    const { folder, roots } = setup();
+    const first = folder.openFolderPath("/notes");
+    resolveReadTree!([]);
+    await first;
+    const second = folder.openFolderPath("/plans");
+    resolveReadTree!([]);
+    await second;
+
+    // Closing /notes publishes the snapshot of the roots that stay open —
+    // [/plans]. Refuse that snapshot and the bulk close must stop at /notes
+    // (its close not applied) and never touch /plans.
+    rejectMcpPath = "/plans";
+    await folder.handleCloseAllRoots();
+
+    expect(roots().size).toBe(2);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([
+      { id: "/notes", path: "/notes" },
+      { id: "/plans", path: "/plans" },
+    ]);
+  });
+
+  it("handleCloseRoot reports whether the close was applied", async () => {
+    const { folder, roots } = setup();
+    const opening = folder.openFolderPath("/notes");
+    resolveReadTree!([]);
+    await opening;
+
+    expect(await folder.handleCloseRoot("/notes")).toBe(true);
+
+    const reopened = folder.openFolderPath("/notes");
+    resolveReadTree!([]);
+    await reopened;
+    rejectMcpRoots = true;
+    expect(await folder.handleCloseRoot("/notes")).toBe(false);
+    // A refused close leaves the root open.
+    expect(roots().size).toBe(1);
+  });
+
   it("reopens the persisted roots in order", async () => {
     localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
       { id: "/notes", path: "/notes" },
