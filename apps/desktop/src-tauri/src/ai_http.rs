@@ -42,6 +42,8 @@ pub enum StreamEvent {
     /// First event: response status + headers (the JS Response envelope).
     Status {
         status: u16,
+        #[serde(rename = "statusText")]
+        status_text: String,
         headers: HashMap<String, String>,
     },
     /// One complete line of the body, WITHOUT its trailing `\n`.
@@ -88,13 +90,22 @@ async fn run_stream(
     }
 
     let response = req.send().await.map_err(|e| e.to_string())?;
-    let status = response.status().as_u16();
+    let http_status = response.status();
+    let status = http_status.as_u16();
+    let status_text = http_status
+        .canonical_reason()
+        .unwrap_or_default()
+        .to_string();
     let headers: HashMap<String, String> = response
         .headers()
         .iter()
         .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
         .collect();
-    let _ = on_event.send(StreamEvent::Status { status, headers });
+    let _ = on_event.send(StreamEvent::Status {
+        status,
+        status_text,
+        headers,
+    });
 
     let mut stream = response.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();

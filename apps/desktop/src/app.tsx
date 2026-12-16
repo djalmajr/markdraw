@@ -76,6 +76,7 @@ import {
 import { fetchModels, isOpenAiChatModelId } from "@markdraw/ai/model-catalog.ts";
 import {
   loadAIConfig,
+  loadUserAIConfig,
   mutateUserAIConfig,
   AIUserConfigInvalidError,
   applyMcpServerChange,
@@ -931,14 +932,17 @@ export function App() {
       },
     );
     await reloadAiConfigAndProviders();
-    // First provider connected with no resolvable stored model: select its
-    // first enabled model so the chat goes live instead of sitting empty.
+    // First provider connected with no resolvable stored model: select a
+    // model so the chat goes live instead of sitting empty. The ids the
+    // form submitted are the user's declared models and win over the
+    // provider's (possibly refreshed) model cache.
     const defaultModel = modelRefOnConnect({
       config: aiConfig(),
       storedModel: getStoredAiModel(),
       providerId: id,
       chatPickerGroups: aiModelGroups(),
       hiddenModels: hiddenModels(),
+      declaredModelIds: input.models.map((m) => m.id.trim()).filter(Boolean),
     });
     if (defaultModel) {
       setStoredAiModel(defaultModel);
@@ -985,14 +989,25 @@ export function App() {
       await setApiKey(providerId, apiKey);
     }
     await fetchModelsOnConnect(providerId, apiKey);
-    // First provider connected with no resolvable stored model: select its
-    // first enabled model so the chat goes live instead of sitting empty.
+    // First provider connected with no resolvable stored model: select a
+    // model so the chat goes live instead of sitting empty. Models the user
+    // declared for this provider in ai.json (raw user config, not the merged
+    // catalog with its refreshed cache) win over the picker order; an
+    // unreadable user config just falls through to the picker.
+    let declaredModelIds: string[] | undefined;
+    try {
+      const user = await loadUserAIConfig();
+      declaredModelIds = Object.keys(user.provider?.[providerId]?.models ?? {});
+    } catch {
+      declaredModelIds = undefined;
+    }
     const defaultModel = modelRefOnConnect({
       config: aiConfig(),
       storedModel: getStoredAiModel(),
       providerId,
       chatPickerGroups: aiModelGroups(),
       hiddenModels: hiddenModels(),
+      declaredModelIds,
     });
     if (defaultModel) {
       setStoredAiModel(defaultModel);

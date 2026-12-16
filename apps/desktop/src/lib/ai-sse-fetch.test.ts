@@ -7,7 +7,7 @@
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 
 type Event =
-  | { type: "status"; status: number; headers: Record<string, string> }
+  | { type: "status"; status: number; headers: Record<string, string>; statusText?: string }
   | { type: "line"; line: string }
   | { type: "done" };
 
@@ -54,6 +54,24 @@ describe("streamingFetch", () => {
       method: "POST",
     });
     expect(sent.method).toBe("POST");
+  });
+
+  it("settings-connect-provider: a 401 keeps its status, reason phrase and JSON error body", async () => {
+    script = [
+      {
+        type: "status",
+        status: 401,
+        statusText: "Unauthorized",
+        headers: { "content-type": "application/json" },
+      },
+      { type: "line", line: '{"error":{"message":"invalid api key"}}' },
+      { type: "done" },
+    ];
+    const res = await streamingFetch("https://llm.example.test/v1/models");
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe(401);
+    expect(res.statusText).toBe("Unauthorized");
+    expect(await res.json()).toEqual({ error: { message: "invalid api key" } });
   });
 
   it("settings-connect-provider: returns a buffered JSON body intact", async () => {

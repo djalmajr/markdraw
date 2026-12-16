@@ -10,7 +10,12 @@ import { Channel } from "@tauri-apps/api/core";
 import { invoke } from "./chaos-invoke.ts";
 
 type StreamEvent =
-  | { type: "status"; status: number; headers: Record<string, string> }
+  | {
+      type: "status";
+      status: number;
+      statusText: string;
+      headers: Record<string, string>;
+    }
   | { type: "line"; line: string }
   | { type: "done" }
   | { type: "error"; message: string };
@@ -83,7 +88,13 @@ export function streamingFetch(
             },
           });
           settled = true;
-          resolve(new Response(body, { headers: event.headers, status: event.status }));
+          resolve(
+            new Response(body, {
+              headers: event.headers,
+              status: event.status,
+              statusText: event.statusText,
+            }),
+          );
           break;
         }
         case "line":

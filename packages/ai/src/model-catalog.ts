@@ -104,14 +104,23 @@ export async function fetchModels(
     .map((m) => ({ id: m.id, name: m.name }));
 }
 
+/** Model ids that cannot answer a chat prompt, by name alone: embeddings,
+ *  ASR/STT/transcription, audio/TTS, rerankers, image/search/moderation and
+ *  other non-chat kinds a provider's `/models` list mixes in. One shared list:
+ *  the OpenAI chat filter below and the connect-time default-model picker
+ *  (`modelRefOnConnect`) both reject on it. */
+export function isNonChatModelId(id: string): boolean {
+  return /(embedding|whisper|tts|audio|image|moderation|realtime|transcribe|search|dall-e|rerank|asr|stt|parakeet)/.test(
+    id,
+  );
+}
+
 /** OpenAI's `/v1/models` also lists embeddings, audio, image and legacy ids.
  *  This is the chat-only filter previously in `apps/desktop/src/app.tsx`; it
  *  lives here so every caller can reuse it (pass `chatFilter: true`). */
 export function isOpenAiChatModelId(id: string): boolean {
   const CHAT_OK = /^(gpt-|o\d|chatgpt-)/;
-  const NON_CHAT =
-    /(embedding|whisper|tts|audio|image|moderation|realtime|transcribe|search|dall-e)/;
-  return CHAT_OK.test(id) && !NON_CHAT.test(id);
+  return CHAT_OK.test(id) && !isNonChatModelId(id);
 }
 
 /** Parse `{ data: [{ id, name? }] }`. `chatFilter: true` applies the OpenAI
