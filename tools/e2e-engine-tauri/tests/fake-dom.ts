@@ -290,8 +290,10 @@ export function installFakeDom(): FakeDomEnv {
     innerWidth: 800,
     innerHeight: 600,
   };
-  const g = globalThis as Record<string, unknown>;
-  const saved: Record<string, unknown> = {};
+  // Other suites in the same `bun test` process (happy-dom registrators)
+  // may leave these globals as non-writable accessors, so install and
+  // restore through property descriptors instead of plain assignment.
+  const saved: Record<string, PropertyDescriptor | undefined> = {};
   const install: Record<string, unknown> = {
     document,
     window,
@@ -307,16 +309,22 @@ export function installFakeDom(): FakeDomEnv {
     Event: FakeEvent,
   };
   for (const key of Object.keys(install)) {
-    saved[key] = g[key];
-    g[key] = install[key];
+    saved[key] = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, {
+      value: install[key],
+      configurable: true,
+      enumerable: saved[key]?.enumerable ?? true,
+      writable: true,
+    });
   }
   return {
     log,
     document,
     restore() {
       for (const key of Object.keys(install)) {
-        if (saved[key] === undefined) delete g[key];
-        else g[key] = saved[key];
+        const descriptor = saved[key];
+        if (descriptor === undefined) delete (globalThis as Record<string, unknown>)[key];
+        else Object.defineProperty(globalThis, key, descriptor);
       }
     },
   };
