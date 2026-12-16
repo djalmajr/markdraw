@@ -14,8 +14,10 @@ import {
 /**
  * Executes the shipped in-page perform/reader sources against the fake
  * DOM. These are the discriminating tests for the F2 (press defaults),
- * F5 (click order) and F6 (secure empty) fixes: making an emulated
- * key a no-op, restoring the old click order, or reporting
+ * F5 (click order) and F6 (secure empty) fixes, and for the round-2
+ * sweep (F1 synthetic defaults on non-text inputs/summary/Shift/arrows,
+ * F2 tab order under hidden ancestors, F3 verified focus): making an
+ * emulated key a no-op, restoring the old click order, or reporting
  * `states.empty` on a password field each fail here.
  */
 
@@ -239,6 +241,250 @@ describe("F2 press defaults (executed in-page source)", () => {
     expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
     expect(input.dispatched).toHaveLength(0);
     expect(input.value).toBe("abc");
+  });
+});
+
+function focusOn(): Record<string, unknown> {
+  return evalInFakeDom<Record<string, unknown>>(
+    performScript({ refId: "n1", action: { kind: "focus" } }),
+  );
+}
+
+describe("round-2 F1: non-text-like inputs refuse keys they cannot honor", () => {
+  function typedInput(type: string, value: string): FakeEl {
+    const el = new FakeEl("input", env.log, {
+      attrs: { type },
+      value,
+    }).stamp("n1");
+    env.document.body.append(el);
+    return el;
+  }
+
+  test("a character on a number input is refused before any dispatch, value unchanged", () => {
+    const input = typedInput("number", "12");
+    const result = pressOn(input, "5");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(input.value).toBe("12");
+    expect(input.dispatched).toHaveLength(0);
+  });
+
+  test("Backspace/Delete on a number input are refused, value unchanged", () => {
+    const input = typedInput("number", "12");
+    for (const key of ["Backspace", "Delete"]) {
+      const result = pressOn(input, key);
+      expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+      expect(input.value).toBe("12");
+    }
+    expect(input.dispatched).toHaveLength(0);
+  });
+
+  test("Enter on a number input outside a form is refused", () => {
+    const input = typedInput("number", "12");
+    const result = pressOn(input, "Enter");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(input.dispatched).toHaveLength(0);
+  });
+
+  test("Enter on a number input inside a form calls requestSubmit()", () => {
+    const form = new FakeEl("form", env.log);
+    const input = new FakeEl("input", env.log, {
+      attrs: { type: "number" },
+      value: "12",
+    }).stamp("n1");
+    form.append(input);
+    env.document.body.append(form);
+    expect(pressOn(input, "Enter")).toEqual({ ok: true });
+    expect(form.submitCount).toBe(1);
+  });
+
+  test("characters on date/time/month/week/color/range/file inputs are refused", () => {
+    for (const type of ["date", "time", "datetime-local", "month", "week", "color", "range", "file"]) {
+      const input = typedInput(type, type === "color" ? "#000000" : "5");
+      const result = pressOn(input, "5");
+      expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+      expect(input.dispatched).toHaveLength(0);
+    }
+  });
+
+  test("arrows on a date input are refused (segment adjustment is not emulated)", () => {
+    const input = typedInput("date", "2026-12-15");
+    const result = pressOn(input, "ArrowUp");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(input.dispatched).toHaveLength(0);
+    expect(input.value).toBe("2026-12-15");
+  });
+
+  test("selection keys on a <select> are refused", () => {
+    const select = new FakeEl("select", env.log).stamp("n1");
+    env.document.body.append(select);
+    for (const key of ["a", "Enter", "Space", "ArrowDown", "Home"]) {
+      const result = pressOn(select, key);
+      expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    }
+    expect(select.dispatched).toHaveLength(0);
+  });
+
+  test("arrows on a radio input are refused (group navigation is not emulated)", () => {
+    const radio = typedInput("radio", "on");
+    const result = pressOn(radio, "ArrowDown");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(radio.dispatched).toHaveLength(0);
+  });
+});
+
+describe("round-2 F1: summary activation, Shift+char, arrow scrolling", () => {
+  test("Enter on <summary> activates it (click)", () => {
+    const summary = new FakeEl("summary", env.log).stamp("n1");
+    env.document.body.append(summary);
+    expect(pressOn(summary, "Enter")).toEqual({ ok: true });
+    expect(summary.clickCount).toBe(1);
+  });
+
+  test("Space on <summary> activates it after keyup", () => {
+    const summary = new FakeEl("summary", env.log).stamp("n1");
+    env.document.body.append(summary);
+    expect(pressOn(summary, "Space")).toEqual({ ok: true });
+    expect(summary.clickCount).toBe(1);
+    expect(env.log.indexOf("SUMMARY:click")).toBeGreaterThan(
+      env.log.indexOf("SUMMARY:keyup: "),
+    );
+  });
+
+  test("Shift+a inserts the uppercase form and dispatches key 'A'", () => {
+    const input = textInput("ab", 2);
+    expect(pressOn(input, "Shift+a")).toEqual({ ok: true });
+    expect(input.value).toBe("abA");
+    expect(input.dispatched.find((e) => e.type === "keydown")?.key).toBe("A");
+  });
+
+  test("Shift+1 is refused before dispatch (shifted form is layout-dependent)", () => {
+    const input = textInput("ab", 2);
+    const result = pressOn(input, "Shift+1");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(input.value).toBe("ab");
+    expect(input.dispatched).toHaveLength(0);
+  });
+
+  test("ArrowDown/Home/End on a button scroll the nearest container by a line / to start / to end", () => {
+    const wrap = new FakeEl("div", env.log, {
+      scrollHeight: 400,
+      clientHeight: 100,
+    });
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    wrap.append(btn);
+    env.document.body.append(wrap);
+    expect(pressOn(btn, "ArrowDown")).toEqual({ ok: true });
+    expect(wrap.scrollTop).toBe(40);
+    expect(pressOn(btn, "ArrowUp")).toEqual({ ok: true });
+    expect(wrap.scrollTop).toBe(0);
+    wrap.scrollTop = 80;
+    expect(pressOn(btn, "End")).toEqual({ ok: true });
+    expect(wrap.scrollTop).toBe(300);
+    expect(pressOn(btn, "Home")).toEqual({ ok: true });
+    expect(wrap.scrollTop).toBe(0);
+  });
+
+  test("arrow scrolling is skipped when a keydown handler calls preventDefault()", () => {
+    const wrap = new FakeEl("div", env.log, {
+      scrollHeight: 400,
+      clientHeight: 100,
+    });
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    btn.handlers = { keydown: (e) => e.preventDefault() };
+    wrap.append(btn);
+    env.document.body.append(wrap);
+    expect(pressOn(btn, "ArrowDown")).toEqual({ ok: true });
+    expect(wrap.scrollTop).toBe(0);
+    expect(btn.dispatched.map((e) => e.type)).toContain("keydown");
+  });
+
+  test("ArrowDown with nothing scrollable is ok (no default exists)", () => {
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(btn);
+    expect(pressOn(btn, "ArrowDown")).toEqual({ ok: true });
+  });
+});
+
+describe("round-2 F2/F3: tab order excludes hidden subtrees; focus is verified", () => {
+  function tabScene(wrap: FakeEl): { first: FakeEl; third: FakeEl } {
+    const first = new FakeEl("button", env.log).stamp("n1");
+    const hiddenBtn = new FakeEl("button", env.log);
+    wrap.append(hiddenBtn);
+    const third = new FakeEl("button", env.log);
+    env.document.body.append(first);
+    env.document.body.append(wrap);
+    env.document.body.append(third);
+    return { first, third };
+  }
+
+  test("Tab skips a button under a hidden ancestor (checkVisibility path)", () => {
+    const { first, third } = tabScene(
+      new FakeEl("div", env.log, { hidden: true }),
+    );
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(third);
+  });
+
+  test("Tab skips a button under a display:none ancestor", () => {
+    const { first, third } = tabScene(
+      new FakeEl("div", env.log, { display: "none" }),
+    );
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(third);
+  });
+
+  test("Tab skips a button under an inert ancestor", () => {
+    const { first, third } = tabScene(
+      new FakeEl("div", env.log, { inert: true }),
+    );
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(third);
+  });
+
+  test("Tab skips a hidden subtree via the ancestor walk when checkVisibility is unavailable", () => {
+    const wrap = new FakeEl("div", env.log, { hidden: true });
+    const { first, third } = tabScene(wrap);
+    const hiddenBtn = wrap.children[0] as FakeEl;
+    (hiddenBtn as unknown as Record<string, unknown>).checkVisibility =
+      undefined;
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(third);
+  });
+
+  test("Tab with only a hidden successor is refused", () => {
+    const first = new FakeEl("button", env.log).stamp("n1");
+    const wrap = new FakeEl("div", env.log, { hidden: true });
+    wrap.append(new FakeEl("button", env.log));
+    env.document.body.append(first);
+    env.document.body.append(wrap);
+    const result = pressOn(first, "Tab");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+  });
+
+  test("Tab returns NOT_ACTIONABLE when focus does not land on the target", () => {
+    const first = new FakeEl("button", env.log).stamp("n1");
+    const second = new FakeEl("button", env.log);
+    (second as unknown as { focus: () => void }).focus = () => {};
+    env.document.body.append(first);
+    env.document.body.append(second);
+    const result = pressOn(first, "Tab");
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(env.document.activeElement).not.toBe(second);
+  });
+
+  test("focus on a plain div without tabindex returns NOT_ACTIONABLE", () => {
+    const div = new FakeEl("div", env.log).stamp("n1");
+    env.document.body.append(div);
+    const result = focusOn();
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(env.document.activeElement).not.toBe(div);
+  });
+
+  test("focus on a button lands and returns ok", () => {
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(btn);
+    expect(focusOn()).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(btn);
   });
 });
 

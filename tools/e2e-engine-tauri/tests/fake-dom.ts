@@ -12,11 +12,15 @@ export class FakeEvent {
   readonly key?: string;
   readonly data?: unknown;
   readonly inputType?: string;
+  defaultPrevented = false;
   constructor(type: string, init: Record<string, unknown> = {}) {
     this.type = type;
     if (typeof init.key === "string") this.key = init.key;
     if ("data" in init) this.data = init.data;
     if (typeof init.inputType === "string") this.inputType = init.inputType;
+  }
+  preventDefault(): void {
+    this.defaultPrevented = true;
   }
 }
 
@@ -26,6 +30,14 @@ interface FakeElOptions {
   readonly tabIndex?: number;
   readonly isContentEditable?: boolean;
   readonly disabled?: boolean;
+  readonly hidden?: boolean;
+  readonly inert?: boolean;
+  readonly display?: string;
+  readonly visibility?: string;
+  readonly scrollHeight?: number;
+  readonly clientHeight?: number;
+  readonly scrollWidth?: number;
+  readonly clientWidth?: number;
 }
 
 export class FakeEl {
@@ -48,6 +60,19 @@ export class FakeEl {
   clickCount = 0;
   readonly dispatched: FakeEvent[] = [];
   submitCount = 0;
+  hidden: boolean;
+  inert: boolean;
+  display: string;
+  visibility: string;
+  scrollHeight: number;
+  clientHeight: number;
+  scrollWidth: number;
+  clientWidth: number;
+  scrollTop = 0;
+  scrollLeft = 0;
+  readonly scrollByCalls: Array<{ top?: number; left?: number }> = [];
+  handlers: Record<string, (event: FakeEvent) => void> = {};
+  readonly #hasTabIndexAttr: boolean;
 
   constructor(
     tagName: string,
@@ -65,10 +90,31 @@ export class FakeEl {
       this.tagName === "INPUT" ||
       this.tagName === "TEXTAREA" ||
       this.tagName === "SELECT" ||
+      this.tagName === "SUMMARY" ||
       (this.tagName === "A" && this.#attrs.has("href"));
     this.tabIndex = options.tabIndex ?? (natural ? 0 : -1);
     this.isContentEditable = options.isContentEditable ?? false;
     this.disabled = options.disabled ?? false;
+    this.hidden = options.hidden ?? this.#attrs.has("hidden");
+    this.inert = options.inert ?? this.#attrs.has("inert");
+    this.display = options.display ?? "block";
+    this.visibility = options.visibility ?? "visible";
+    this.scrollHeight = options.scrollHeight ?? 0;
+    this.clientHeight = options.clientHeight ?? 0;
+    this.scrollWidth = options.scrollWidth ?? 0;
+    this.clientWidth = options.clientWidth ?? 0;
+    this.#hasTabIndexAttr =
+      options.tabIndex !== undefined || this.#attrs.has("tabindex");
+  }
+
+  /** Browser-like: false inside a hidden/display:none subtree. */
+  checkVisibility(): boolean {
+    let cur: FakeEl | null = this;
+    while (cur !== null) {
+      if (cur.hidden || cur.display === "none") return false;
+      cur = cur.parentElement;
+    }
+    return true;
   }
 
   get id(): string {
@@ -118,12 +164,39 @@ export class FakeEl {
       `${this.tagName}:${event.type}${event.key ? `:${event.key}` : ""}`,
     );
     this.dispatched.push(event);
-    return true;
+    const handler = this.handlers[event.type];
+    if (handler) handler(event);
+    return !event.defaultPrevented;
+  }
+
+  scrollBy(opts: { top?: number; left?: number }): void {
+    this.scrollByCalls.push({ top: opts.top, left: opts.left });
+    const maxTop = Math.max(0, this.scrollHeight - this.clientHeight);
+    const maxLeft = Math.max(0, this.scrollWidth - this.clientWidth);
+    this.scrollTop = Math.min(
+      maxTop,
+      Math.max(0, this.scrollTop + (opts.top ?? 0)),
+    );
+    this.scrollLeft = Math.min(
+      maxLeft,
+      Math.max(0, this.scrollLeft + (opts.left ?? 0)),
+    );
   }
 
   scrollIntoView(): void {}
 
   focus(): void {
+    // Browser-like: focus() is a no-op for elements that are not
+    // focusable (a plain div without tabindex, a disabled control).
+    if (this.disabled) return;
+    const natural =
+      this.tagName === "BUTTON" ||
+      this.tagName === "INPUT" ||
+      this.tagName === "TEXTAREA" ||
+      this.tagName === "SELECT" ||
+      this.tagName === "SUMMARY" ||
+      (this.tagName === "A" && this.#attrs.has("href"));
+    if (!natural && !this.isContentEditable && !this.#hasTabIndexAttr) return;
     (globalThis as { document: { activeElement: FakeEl | null } }).document.activeElement =
       this;
   }
@@ -223,9 +296,9 @@ export function installFakeDom(): FakeDomEnv {
     document,
     window,
     location: { href: "http://127.0.0.1:2446/" },
-    getComputedStyle: () => ({
-      display: "block",
-      visibility: "visible",
+    getComputedStyle: (el?: FakeEl) => ({
+      display: el?.display ?? "block",
+      visibility: el?.visibility ?? "visible",
     }),
     KeyboardEvent: FakeEvent,
     MouseEvent: FakeEvent,

@@ -24,14 +24,22 @@ import type {
  * Shift+Tab focus movement in tab order; Backspace/Delete and
  * caret keys (arrows/Home/End) and Ctrl/Cmd+A select-all in
  * input/textarea; arrows/Home/End value adjustment on range/
- * number inputs. Refused: every named key except Space on
- * contenteditable (CodeMirror receives insertion only); PageUp/
- * PageDown everywhere; Insert on input/textarea; Space on a link
- * or other non-button non-editable; modifier combos other than
- * Shift+… and Ctrl/Cmd+A. Other named keys (Escape, F1–F12,
- * arrows on non-editable targets, Enter on generic elements) are
- * dispatched to page handlers, which do run on synthetic events;
- * no browser default exists or is emulated for them there.
+ * number inputs; arrows/Home/End on other non-editable targets
+ * scroll the nearest scroll container (line step, start/end for
+ * Home/End) when keydown was not defaultPrevented. A Shift+letter
+ * inserts the uppercase form. Refused: every named key except
+ * Space on contenteditable (CodeMirror receives insertion only);
+ * PageUp/PageDown everywhere; Insert on input/textarea; Space on
+ * a link or other non-button non-editable; modifier combos other
+ * than Shift+… and Ctrl/Cmd+A; characters, Space, Backspace/
+ * Delete and (outside a form) Enter on non-text-like inputs
+ * (number/date/time/month/week/color/range/file/…), whose arrows
+ * only adjust on number/range; selection keys on <select> and
+ * radio-group arrows; Shift+digit/punctuation (shifted form is
+ * layout-dependent). Other named keys (Escape, F1–F12, Enter on
+ * generic elements) are dispatched to page handlers, which do
+ * run on synthetic events; no browser default exists or is
+ * emulated for them there.
  */
 
 /** One step of the pure per-character typing plan (unit-testable). */
@@ -224,12 +232,15 @@ export const PERFORM_SOURCE = `(function (payload) {
   function isButtonLikeEl(el) {
     if (!el) return false;
     if (el.tagName === 'BUTTON') return true;
+    if (el.tagName === 'SUMMARY') return true;
     if (el.tagName === 'INPUT') { var t = inputTypeOf(el); return t === 'button' || t === 'submit' || t === 'reset' || t === 'image'; }
     if (isLinkEl(el)) return true;
     var r = el.getAttribute ? el.getAttribute('role') : null;
     return r === 'button' || r === 'link';
   }
   function isCheckableEl(el) { var t = inputTypeOf(el); return t === 'checkbox' || t === 'radio'; }
+  function isNonTextInputEl(el) { return !!el && el.tagName === 'INPUT' && !isTextLikeEl(el) && !isButtonLikeEl(el) && !isCheckableEl(el); }
+  function inputIsNumberOrRangeEl(el) { var t = inputTypeOf(el); return t === 'number' || t === 'range'; }
   function describeEl(el) {
     if (!el) return 'none';
     var d = String(el.tagName || '?');
@@ -321,14 +332,36 @@ export const PERFORM_SOURCE = `(function (payload) {
     try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
     return true;
   }
+  function hasInertSelfOrAncestor(el) {
+    var cur = el;
+    while (cur) {
+      if (cur.inert === true) return true;
+      try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert')) return true; } catch (e) {}
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  function isVisibilityExcluded(el) {
+    if (typeof el.checkVisibility === 'function') {
+      try { return !el.checkVisibility(); } catch (e) {}
+    }
+    var cur = el;
+    while (cur) {
+      if (cur.hidden === true) return true;
+      try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return true; } catch (e) {}
+      try { var st = getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden') return true; } catch (e) {}
+      cur = cur.parentElement;
+    }
+    return false;
+  }
   function isTabbableEl(el) {
     if (!el || el.disabled === true) return false;
-    if (el.hidden === true) return false;
     var tag = el.tagName;
     var ti = typeof el.tabIndex === 'number' ? el.tabIndex : -1;
     if (ti < 0) return false;
     if (tag === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
-    try { var st = getComputedStyle(el); if (st.display === 'none' || st.visibility === 'hidden') return false; } catch (e) {}
+    if (isVisibilityExcluded(el)) return false;
+    if (hasInertSelfOrAncestor(el)) return false;
     return true;
   }
   function tabbableList() {
@@ -347,9 +380,17 @@ export const PERFORM_SOURCE = `(function (payload) {
     var mods = pressModsOf(parsed);
     var rawKey = pressRawKey(parsed);
     var isChar = !!(parsed && parsed.key.kind === 'char');
-    var evName = rawKey === 'Space' ? ' ' : rawKey;
+    var evName = rawKey;
+    var isArrowKey = rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'ArrowUp' || rawKey === 'ArrowDown' || rawKey === 'Home' || rawKey === 'End';
     var selectAll = (mods.ctrlKey || mods.metaKey) && !mods.altKey && isChar && (rawKey === 'a' || rawKey === 'A');
     if ((mods.ctrlKey || mods.metaKey || mods.altKey) && !selectAll) return unsupportedPress(rawKey, el, 'modifier combinations other than Ctrl/Cmd+A (select-all) and Shift+key are not emulated');
+    var effectiveChar = rawKey;
+    if (isChar && mods.shiftKey) {
+      if (/^[a-z]$/.test(rawKey)) effectiveChar = rawKey.toUpperCase();
+      else if (rawKey.toLowerCase() !== rawKey.toUpperCase()) effectiveChar = rawKey.toUpperCase();
+      else return unsupportedPress(rawKey, el, 'Shift+character has no derivable shifted form on an unknown keyboard layout (letters shift to uppercase; digits and punctuation are refused)');
+    }
+    evName = rawKey === 'Space' ? ' ' : (isChar ? effectiveChar : rawKey);
     var ce = isCEEl(el);
     if (ce) {
       var ceInsert = (!selectAll && mods.ctrlKey === false && mods.metaKey === false && mods.altKey === false && (isChar || rawKey === 'Space'));
@@ -357,6 +398,14 @@ export const PERFORM_SOURCE = `(function (payload) {
     }
     if (rawKey === 'PageUp' || rawKey === 'PageDown') return unsupportedPress(rawKey, el, 'page scrolling keys are refused; use swipe or scrollIntoView');
     if (rawKey === 'Insert' && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return unsupportedPress(rawKey, el, 'Insert (overstrike toggle) cannot be emulated in an editable field');
+    if (isNonTextInputEl(el)) {
+      if (selectAll) return unsupportedPress(rawKey, el, 'select-all is only emulated in text-like inputs and textarea');
+      if (isChar || rawKey === 'Space' || rawKey === 'Backspace' || rawKey === 'Delete') return unsupportedPress(rawKey, el, 'characters, Space and deletion cannot be emulated on this input type; set the value with fill/clear instead');
+      if (rawKey === 'Enter' && !formOfEl(el)) return unsupportedPress(rawKey, el, 'Enter on this input type outside a form has no emulated default');
+      if (isArrowKey && !inputIsNumberOrRangeEl(el)) return unsupportedPress(rawKey, el, 'arrow/Home/End adjustment on this input type is not emulated (only number/range inputs adjust their value)');
+    }
+    if (el.tagName === 'SELECT' && (isChar || rawKey === 'Space' || rawKey === 'Enter' || rawKey === 'Backspace' || rawKey === 'Delete' || isArrowKey)) return unsupportedPress(rawKey, el, 'selection changes on <select> (type-ahead, arrows/Home/End, Enter/Space) are not emulated');
+    if (inputTypeOf(el) === 'radio' && isArrowKey) return unsupportedPress(rawKey, el, 'radio-group arrow navigation is not emulated');
     if (rawKey === 'Space' && isLinkEl(el)) return unsupportedPress(rawKey, el, 'Space on a link scrolls the page natively and does not activate it; that default is not emulated');
     if (rawKey === 'Space' && !ce && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !isCheckableEl(el) && !isButtonLikeEl(el)) return unsupportedPress(rawKey, el, 'Space is only emulated as text insertion in an editable field or as activation of a button/checkbox/radio; on this element its native default is page scrolling, which is not emulated');
     if (selectAll && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return unsupportedPress(rawKey, el, 'select-all is only emulated in input/textarea');
@@ -372,17 +421,18 @@ export const PERFORM_SOURCE = `(function (payload) {
     }
     var withPress = isChar || rawKey === 'Enter';
     var keyInit = { key: evName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
-    el.dispatchEvent(new KeyboardEvent('keydown', keyInit));
+    var keydownPrevented = el.dispatchEvent(new KeyboardEvent('keydown', keyInit)) === false;
     if (withPress) el.dispatchEvent(new KeyboardEvent('keypress', keyInit));
     var activateAfterKeyup = false;
     var insertFailed = false;
     var lateError = null;
     if (isTab) {
       try { tabTarget.focus(); } catch (e) {}
+      if (document.activeElement !== tabTarget) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
     } else if (selectAll) {
       setCaret(el, 0, String(el.value == null ? '' : el.value).length);
     } else if (isChar) {
-      if (isTextLikeEl(el) || ce) { if (!insertTextWithEvents(el, rawKey)) insertFailed = true; }
+      if (isTextLikeEl(el) || ce) { if (!insertTextWithEvents(el, effectiveChar)) insertFailed = true; }
     } else if (rawKey === 'Space') {
       if (ce) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
       else if (isCheckableEl(el) || isButtonLikeEl(el)) { activateAfterKeyup = true; }
@@ -393,7 +443,7 @@ export const PERFORM_SOURCE = `(function (payload) {
         if (typeof el.click === 'function') el.click();
       } else if (el.tagName === 'TEXTAREA') {
         insertTextWithEvents(el, String.fromCharCode(10));
-      } else if (el.tagName === 'INPUT' && isTextLikeEl(el)) {
+      } else if (el.tagName === 'INPUT') {
         var form = formOfEl(el);
         if (form) {
           if (typeof form.requestSubmit === 'function') form.requestSubmit();
@@ -402,9 +452,10 @@ export const PERFORM_SOURCE = `(function (payload) {
       }
     } else if (rawKey === 'Backspace' || rawKey === 'Delete') {
       if (isTextLikeEl(el)) deleteAtCaret(el, rawKey);
-    } else if (rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'ArrowUp' || rawKey === 'ArrowDown' || rawKey === 'Home' || rawKey === 'End') {
+    } else if (isArrowKey) {
       if (isTextLikeEl(el)) moveCaret(el, rawKey);
-      else adjustValueInput(el, rawKey);
+      else if (inputIsNumberOrRangeEl(el)) adjustValueInput(el, rawKey);
+      else if (!keydownPrevented) scrollForArrowKey(el, rawKey);
     }
     el.dispatchEvent(new KeyboardEvent('keyup', keyInit));
     if (activateAfterKeyup && typeof el.click === 'function') el.click();
@@ -446,6 +497,30 @@ export const PERFORM_SOURCE = `(function (payload) {
       cur = cur.parentElement;
     }
     scrollMain(direction);
+  }
+  function applyArrowScroll(el, keyName) {
+    if (keyName === 'ArrowDown') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: 40, left: 0 }); else if (typeof el.scrollTop === 'number') el.scrollTop += 40; }
+    else if (keyName === 'ArrowUp') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: -40, left: 0 }); else if (typeof el.scrollTop === 'number') el.scrollTop -= 40; }
+    else if (keyName === 'ArrowRight') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: 0, left: 40 }); else if (typeof el.scrollLeft === 'number') el.scrollLeft += 40; }
+    else if (keyName === 'ArrowLeft') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: 0, left: -40 }); else if (typeof el.scrollLeft === 'number') el.scrollLeft -= 40; }
+    else if (keyName === 'Home') { if (typeof el.scrollTop === 'number') el.scrollTop = 0; else if (typeof el.scrollBy === 'function') el.scrollBy({ top: -(el.scrollHeight || 0), left: 0 }); }
+    else if (keyName === 'End') { var maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0)); if (typeof el.scrollTop === 'number') el.scrollTop = maxTop; else if (typeof el.scrollBy === 'function') el.scrollBy({ top: el.scrollHeight || 0, left: 0 }); }
+  }
+  function scrollForArrowKey(el, keyName) {
+    var vertical = keyName === 'ArrowUp' || keyName === 'ArrowDown' || keyName === 'Home' || keyName === 'End';
+    var cur = el;
+    while (cur && cur !== document.documentElement) {
+      var can = vertical ? (cur.scrollHeight > cur.clientHeight + 1) : (cur.scrollWidth > cur.clientWidth + 1);
+      if (can) { applyArrowScroll(cur, keyName); return; }
+      cur = cur.parentElement;
+    }
+    var sc = null;
+    try { sc = document.scrollingElement; } catch (e) { sc = null; }
+    if (!sc) sc = document.documentElement;
+    if (sc) {
+      var canSc = vertical ? (sc.scrollHeight > sc.clientHeight + 1) : (sc.scrollWidth > sc.clientWidth + 1);
+      if (canSc) applyArrowScroll(sc, keyName);
+    }
   }
   function fireClick(el) {
     try { el.focus(); } catch (e) {}
@@ -496,6 +571,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       return { ok: true };
     case 'focus':
       try { el.focus(); } catch (e) {}
+      if (document.activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
     case 'hover':
       el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, cancelable: true }));
@@ -535,7 +611,13 @@ export function performScript(payload: PerformPayload): string {
 
 /** Map an in-page result sentinel to an EngineError (or undefined = ok). */
 export function throwIfActionError(result: unknown, ref: NodeRef): void {
-  if (result === null || typeof result !== "object") return;
+  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+    throw new EngineError(
+      "ENGINE_FAILURE",
+      `tauri engine: perform returned no usable result for node ${ref.id} (got ${result === null ? "null" : Array.isArray(result) ? "array" : typeof result})`,
+      { retryable: false },
+    );
+  }
   const r = result as { __e2eError?: unknown; message?: unknown };
   if (typeof r.__e2eError !== "string") return;
   const code = r.__e2eError as ActionErrorCode;

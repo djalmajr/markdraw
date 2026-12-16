@@ -108,6 +108,18 @@ describe("throwIfActionError", () => {
     }
   });
 
+  test("round-2 F4: a null or non-object perform result throws ENGINE_FAILURE", () => {
+    for (const bad of [null, undefined, "ok", 42, true]) {
+      try {
+        throwIfActionError(bad, { id: "n1", revision: "" });
+        throw new Error("unreachable");
+      } catch (err) {
+        expect(err).toBeInstanceOf(EngineError);
+        expect((err as EngineError).code).toBe("ENGINE_FAILURE");
+      }
+    }
+  });
+
   test("maps NOT_ACTIONABLE without retry, and passes ok results", () => {
     expect(() =>
       throwIfActionError({ ok: true }, { id: "n1", revision: "" }),
