@@ -175,13 +175,31 @@ are actions of the search. The project's `createMockProvider` is timer-driven
 (chunk delays), so it cannot make chunks/completions actions; the double is
 named as such in the test.
 
+The gate runs the test under `--conditions browser` — the Solid build the
+app ships (the app's Vite/Vitest configs resolve Solid with
+`development` + `browser`). Under it Solid 2 stages signal writes until a
+flush; without the condition Bun resolves `solid-js` to its server (SSR)
+build, whose synchronous writes model a different runtime than the one the
+store ships in.
+
 The test id is
 `chat-steering-queue: queued sends run at most once, die with Stop/clear, settle exactly once`.
 
-Actions per step (with `concurrency: 2`, so a send can overlap a finish or
-another send in the same tick): **send** (idle or streaming), **stream a
-chunk**, **finish the turn**, **fail the turn**, **Stop** (`cancel`),
-**clear**, **remove the queued message** (`cancelQueued`, the queued bar's ×).
+Actions per step — **one action per step, one task each**. The app runtime
+delivers every user action as its own DOM event handler — one task (Enter /
+send-button click → `submit()` → `sendMessage`, Stop button → `cancel()`,
+the queued bar's × → `cancelQueued()`) — and the browser drains microtasks
+between event-handler tasks; that drain is where Solid's browser build
+commits staged signal writes. The host's `settle` drains those microtasks
+after every act, so each act and the checks after it see the state the app's
+next handler would see. A same-tick round (tear's `concurrency` ≥ 2) would
+deliver two acts with no microtask between them — an interleaving the app
+cannot produce, and under the browser build it made the model read the first
+act's not-yet-flushed writes as absent (the step-2 `settle-needs-a-reason`
+failure that produced was a model artifact, not a store defect — fixed
+2026-12-16). Actions: **send** (idle or streaming), **stream a chunk**,
+**finish the turn**, **fail the turn**, **Stop** (`cancel`), **clear**,
+**remove the queued message** (`cancelQueued`, the queued bar's ×).
 
 Invariants asserted in `check` after every settled step, all named:
 
@@ -211,9 +229,10 @@ Invariants asserted in `check` after every settled step, all named:
   vacuously. The first steps are **guided** (offer only the action that closes
   the next gap: a send while streaming, a replacement, a Stop with a full
   slot, a queued message delivered after its turn completed); once the
-  counters are hit — within ~5 rounds (up to 7 when the engine sends
-  single-act rounds instead of concurrent pairs) — the rest of the run
-  explores all actions freely.
+  counters are hit — within 7 single-act rounds (two sends close
+  sendsWhileStreaming, one closes replacements, one closes stopsWithFullSlot,
+  three close queuedDelivered) — the rest of the run explores all actions
+  freely.
 
 ## Run the gate
 
@@ -221,14 +240,15 @@ Invariants asserted in `check` after every settled step, all named:
 bash packages/ui-races/tests/gate-chat-steering-queue.sh
 ```
 
-25 runs, same policy as `gate.sh`; no pinned token — the search found no
-failure on the real store (2026-12-16: 100 runs / 1600 steps PASS on this
-machine with the liveness and reachability assertions in place, ~11 ms/run;
+25 runs under `--conditions browser`, same policy as `gate.sh`; no pinned
+token — the search found no failure on the real store on either Solid build
+(2026-12-16: 25/25 under `--conditions browser` and 25/25 on the server
+build, with the liveness and reachability assertions in place, ~11 ms/run;
 the local host needs no browser and no Vite build).
 Long search, when wanted:
 
 ```sh
-bunx tear test tests/chat-steering-queue.tear.ts --runs 200
+bunx tear test tests/chat-steering-queue.tear.ts --runs 200 --conditions browser
 ```
 
 ## Negative controls (proving the gate bites)
@@ -236,8 +256,10 @@ bunx tear test tests/chat-steering-queue.tear.ts --runs 200
 One plant per invariant, each in a throwaway copy (`soho mutation-copy`,
 never in the working tree) against
 `packages/ui/src/composables/create-ai-chat-store.ts`, then
-`bunx tear test tests/chat-steering-queue.tear.ts --runs 25` from the copy's
-`packages/ui-races` — each must go red with the named assertion:
+`bunx tear test tests/chat-steering-queue.tear.ts --runs 25 --conditions browser`
+from the copy's `packages/ui-races` — each must go red with the named
+assertion (re-verified under the browser build 2026-12-16: all seven plants
+killed):
 
 | Plant (in the copy) | Invariant | Assertion that fires |
 |---|---|---|

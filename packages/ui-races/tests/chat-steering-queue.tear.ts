@@ -44,8 +44,21 @@
  *     the next reachability gap) until each counter is hit; the rest of the
  *     run explores all actions freely.
  *
- * concurrency: 2 so a send can overlap a finish (or another send) in the same
- * tick — the default round starts both acts with no microtask between them.
+ * Task boundaries: ONE action per step. The app runtime delivers each user
+ * action as its own DOM event handler — one task (Enter / send-button click
+ * → submit() → sendMessage, ai-panel.tsx:1020-1023 and :310; Stop button →
+ * cancel(), :1415; the queued bar's × → cancelQueued(), :1205) — and the
+ * browser never runs two event handlers in one task: the microtask queue
+ * drains between tasks, and that drain is where Solid 2's browser build
+ * commits its staged signal writes (a write is not visible to a read until
+ * the flush microtask runs) and where the store's promise chains advance.
+ * The host's settle() below drains those microtasks after every act, so
+ * every act and the checks after it see the state the app's next handler
+ * would see. A same-tick round (tear's concurrency >= 2) delivers two acts
+ * with no microtask between them — an interleaving the app cannot produce —
+ * and under the browser build the second act reads the first act's not-yet
+ * flushed writes as absent, so the model would judge the store by reads the
+ * app's store never makes.
  */
 import { assert, choice, host, test, type Choice, type World } from "@anomaly/tear/mbt";
 import {
@@ -408,9 +421,12 @@ const chat = host<SteeringApp, Act, null, Snap>({
       },
     };
   },
-  /** The store's queue/drain chains are pure microtasks (no timers in this
-   *  double): flush them so the snapshot and the checks see the settled
-   *  store, deterministically. */
+  /** One act's work after its handler returns is pure microtask land (no
+   *  timers in this double): Solid's flush of the staged signal writes under
+   *  the browser build, and the store's queue/drain chains. Drain them so
+   *  the snapshot and the checks see the settled store — the browser drains
+   *  the microtask queue between event-handler tasks, so by the time the
+   *  app's next handler runs, every microtask that was pending has run. */
   settle: async (): Promise<void> => {
     for (let i = 0; i < 64; i++) await Promise.resolve();
   },
@@ -424,11 +440,10 @@ const chat = host<SteeringApp, Act, null, Snap>({
 });
 
 const MAX_STEPS = 16;
-/** The guided phase closes the reachability gaps in up to 7 rounds when the
- *  engine sends single-act rounds (it mixes those with concurrent pairs):
+/** The guided phase closes the reachability gaps in 7 single-act rounds:
  *  two sends close sendsWhileStreaming, one closes replacements, one closes
  *  stopsWithFullSlot, and queuedDelivered needs three (open a turn, queue
- *  into it, finish). The engine's step numbering reaches 7 by then; assert
+ *  into it, finish). The engine's step numbering reaches 6 by then; assert
  *  from one past that so an early step does not fail them. */
 const REACHABLE_FROM_STEP = 8;
 
@@ -437,7 +452,6 @@ export default test<Act>({
   description:
     "steering sends vs streaming chunks vs finish/fail vs Stop/clear/×; the one-slot queue delivers each message at most once, never after its slot dies, every sender settles exactly once, and a pending sender stays backed by a live turn",
   maxSteps: MAX_STEPS,
-  concurrency: 2,
   hosts: { chat },
   choices(w: World<undefined, { chat: typeof chat }>): Choice<Act>[] {
     const s = w.snapshots.chat;
@@ -446,12 +460,12 @@ export default test<Act>({
 
     // Guided phase: until each reachability gap is closed, offer ONLY the
     // action that closes it (sendsWhileStreaming → replacements →
-    // stopsWithFullSlot → queuedDelivered). With concurrency 2 one round is
-    // enough per gap, and the counters never decrease, so guidance ends
-    // early. The last gap needs two rounds: open a turn (the second
-    // concurrent send queues), then finish so the queued message is
-    // delivered — otherwise a run could pass without ever exercising the
-    // auto-send.
+    // stopsWithFullSlot → queuedDelivered). One action per step, so each
+    // gap closes in its own round(s) and the counters never decrease, so
+    // guidance ends early. The last gap needs three rounds: open a turn (a
+    // send while idle), queue into it (a second send), then finish so the
+    // queued message is delivered — otherwise a run could pass without ever
+    // exercising the auto-send.
     if (c.sendsWhileStreaming === 0) {
       return [choice<Act>({ kind: "send" }, 1)];
     }
