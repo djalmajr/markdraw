@@ -158,3 +158,119 @@ by the send-path class above.
 - `vite.config.ts` — tear Vite build (solid + tailwind + icons).
 - `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs.
 - `tear.pins.json` — pinned token record (`tear pin`).
+
+# Tear: external-reload
+
+Model test for the external-reload rule under watcher-event delay
+(`external-reload.tear.ts`, test id `external-reload: echo never reconverts,
+overlap keeps local, early refresh waits`). It drives the **real**
+`OwnWrites` and `decideExternalReload` from
+`apps/desktop/src/lib/external-reload.ts` through a simulated file: an
+autosave that marks its own writes before the write (the echo wiring of
+`file-autosave.ts`), a watcher that delivers events after a delay (the
+`flush` action ends the delay), and external writers. It models the
+decision and the own-write mark, not the loader's whole refresh pipeline
+(the re-read loop of `file-loader.ts`). The property-test sibling — the
+branch table for every `(disk, saved, current)` triple — runs under
+`bun test` beside the code at
+`apps/desktop/src/lib/external-reload.property.test.ts`.
+
+Competing actions, one per step: **type**, **save** (event delivered later),
+**saveAndRefreshNow** (the same save with the event arriving in the same tick
+— while the mark's digest is still pending), **external write**, **flush**
+(deliver the queued events). Invariants asserted in `reply`/`check`:
+
+- `save-echo-stays-echo` / `echo-no-reconvert` / `echo-no-buffer-change` —
+  the echo of the app's own save never reloads and never reconverts (the
+  guard covers the disk still holding the marked text: after a reload
+  adoption `saved` changes without a mark, and an app verifies the disk,
+  never the event's origin).
+- `external-dirty-keeps-local` / `keep-local-holds-buffer` /
+  `keep-local-no-reconvert` — an external change while the buffer holds
+  unsaved edits resolves `keep-local`: the buffer is untouched.
+- `next-autosave-writes-local` — after such a keep-local, the next autosave
+  writes the local text over the external change.
+- `racing-refresh-waits-for-digest` — a refresh that arrives before the
+  mark's digest settles waits for it (`OwnWrites.mark` stores the hash as a
+  promise) and still confirms the echo.
+- `reach-echo` / `reach-overlap` / `reach-early-refresh` — at the last step
+  the search must have produced each scenario at least once, so a run cannot
+  pass vacuously.
+
+Steps 1-6 are a scripted chain (one canonical pass through every scenario —
+a free-only search of the same length misses the echo scenario often enough
+to make the gate flaky); from step 7 the search is free, so the
+interleavings after the chain are what it explores.
+
+## Run the fast gate
+
+```sh
+bash tests/gate-external-reload.sh    # from packages/ui-races
+```
+
+Same policy as `gate.sh` (25 runs) minus the pinned-token replay: there is
+no historical failure path to pin — the negative control below is what keeps
+the test honest. The gate is not wired into the package scripts; the
+orchestrator wires it in at integration.
+
+## Negative control (the planted-defect proof)
+
+Two mutations, each in a throwaway copy — never in the working tree
+(`soho mutation-copy --print-path --source <worktree>`, then
+`soho mutation-guard <copy> --source <worktree>`, then
+`cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install`; release the copy with
+`soho copies release <copy>`):
+
+1. **The rule** — in `apps/desktop/src/lib/external-reload.ts`, make
+   `decideExternalReload` return `reload` whenever `disk !== saved` (drop the
+   `keep-local` tail and the `disk === current` nuance):
+
+   ```ts
+   if (state.disk === state.saved) return "rerender";
+   return "reload"; // PLANTED
+   ```
+
+   Then, from the copy root:
+   - `bun test apps/desktop/src/lib/external-reload.property.test.ts` — the
+     property fails on the `keep-local` triples (shrunk counterexample).
+   - from `packages/ui-races`, `bunx tear test tests/external-reload.tear.ts
+     --runs 20` — the model test fails at the scripted chain:
+     `external-dirty-keeps-local` (step 5's flush) and, before that,
+     `keep-local-holds-buffer` never holds; `reach-overlap` also stays 0.
+2. **The wait** — in the same file, make `OwnWrites.matches` skip the wait:
+
+   ```ts
+   async matches(path, contentHash) {
+     const mark = marks.get(path);
+     if (!mark) return false;
+     void mark;
+     return false; // PLANTED: the wait is skipped; the mark counts as missing.
+   }
+   ```
+
+   The property test is unaffected (it covers the decision only); the model
+   test fails at the scripted chain: `racing-refresh-waits-for-digest` (step
+   2's immediate refresh becomes `rerender`) and `save-echo-stays-echo` (a
+   flushed save event stops confirming); `reach-echo` also stays 0.
+
+Restore the file after each run (compare the sha256 you saved before
+editing) and confirm the test passes again before leaving the copy.
+
+## Long search (outside the fast gate)
+
+```sh
+bunx tear test tests/external-reload.tear.ts --runs 200
+bunx tear test tests/external-reload.tear.ts --runs 200 --seed 42
+```
+
+Measured on this machine (2026-12-16): the search is pure logic — 30 runs
+≈ 0.4 s, so `--runs 200` is a few seconds; no browser, no CI job (local-only
+by decision, like the panel race test).
+
+## Files
+
+- `external-reload.tear.ts` — the model test (real `OwnWrites` +
+  `decideExternalReload`, simulated disk, delayed watcher, external writers).
+- `gate-external-reload.sh` — fast gate: 25 runs (no pinned token; see the
+  negative control above).
+
