@@ -92,9 +92,26 @@ import type {
  * only adjust on number/range; selection keys on <select> and
  * radio-group arrows; Shift+digit/punctuation (shifted form is
  * layout-dependent). Other named keys (Escape, F1–F12, Enter on
- * generic elements) are dispatched to page handlers, which do
+ * focusable generic elements) are dispatched to page handlers, which do
  * run on synthetic events; no browser default exists or is
  * emulated for them there.
+ *
+ * Locator `press` on a non-focusable target (engi fix2, GS6): real
+ * keyboard focus stays in the element that owns the interaction --
+ * e.g. a combobox input whose `aria-activedescendant` marks the
+ * highlighted option row, which is not focusable and is not an
+ * ancestor of the input, so dispatching to the row never reaches
+ * the input's handler. When the target is not focusable but is the
+ * active descendant (by id) of a focusable owner in the same
+ * document, the owner is focused and receives the keys instead.
+ * An owner-less composite item relying on that pattern (role
+ * `option`, `treeitem`, `menuitem`/`menuitemcheckbox`/
+ * `menuitemradio`, `tab`, or a native `<option>`) is instead
+ * refused with NOT_ACTIONABLE before any dispatch -- never a
+ * silent ok. Any other non-focusable target keeps the baseline
+ * behaviour: dispatch to the element itself (containers that
+ * receive global shortcuts or scrolling keys, e.g. the tree's
+ * `navigation` landmark, are addressed this way by suites).
  *
  * Tab/Shift+Tab dispatch the `keydown` first and only move focus
  * themselves when the page did not handle the key (neither
@@ -543,7 +560,12 @@ export const PERFORM_SOURCE = `(function (payload) {
     var excluded = walkSelfAndAncestors(el, function (cur) {
       if (cur.hidden === true) return true;
       try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return true; } catch (e) {}
-      try { var st = winOf(cur).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true; if (st.opacity !== undefined && st.opacity !== null && String(st.opacity) !== '' && parseFloat(String(st.opacity)) === 0) return true; } catch (e) {}
+      try { var st = winOf(cur).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true; } catch (e) {}
+      // MRK-53(a): computed opacity is deliberately NOT an exclusion
+      // here -- native sequential focus keeps opacity-0 focusables
+      // in tab order (the spec checkVisibility() likewise ignores
+      // opacity). The reader still hides opacity-0 subtrees; Tab
+      // order is a different layer and stays native.
       return false;
     });
     if (excluded) return true;
@@ -753,6 +775,51 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (canSc) applyArrowScroll(sc, keyName);
     }
   }
+  function isFocusableEl(el) {
+    if (!el || el.disabled === true) return false;
+    if (el.tagName === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
+    if (isCEEl(el)) return true;
+    try { if (el.getAttribute && el.getAttribute('tabindex') !== null) return true; } catch (e) {}
+    if (typeof el.tabIndex === 'number' && el.tabIndex >= 0) return true;
+    var tag = el.tagName;
+    return tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'SUMMARY' || isLinkEl(el);
+  }
+  function isActiveDescendantItemEl(el) {
+    // Composite-widget item roles whose keyboard interaction is
+    // owned by a focus holder via aria-activedescendant (the GS6
+    // palette row is an 'option'); a native <option> has that
+    // implicit role. Only these roles keep the owner-less refusal:
+    // every other non-focusable target dispatches as at baseline.
+    if (!el) return false;
+    if (el.tagName === 'OPTION') return true;
+    var r = null;
+    try { r = el.getAttribute ? el.getAttribute('role') : null; } catch (e) { r = null; }
+    if (!r) return false;
+    var first = String(r).trim().split(/\\s+/)[0].toLowerCase();
+    return first === 'option' || first === 'treeitem' || first === 'menuitem' || first === 'menuitemcheckbox' || first === 'menuitemradio' || first === 'tab';
+  }
+  function activeDescendantOwnerOf(el) {
+    // The focusable owner whose aria-activedescendant names el (by
+    // id) in el's own document, if any. The owner is commonly a
+    // sibling subtree (combobox input beside its listbox), so the
+    // whole collected tree is searched, not just ancestors.
+    var id = null;
+    try { id = el && el.id ? String(el.id) : (el && el.getAttribute ? el.getAttribute('id') : null); } catch (e) { id = null; }
+    if (!id) return null;
+    var elDoc = docOf(el);
+    var all = collectAll();
+    for (var i = 0; i < all.length; i++) {
+      var cand = all[i];
+      if (cand === el) continue;
+      var claimed = null;
+      try { claimed = cand.getAttribute ? cand.getAttribute('aria-activedescendant') : null; } catch (e) { claimed = null; }
+      if (!claimed || String(claimed).trim() !== id) continue;
+      try { if (docOf(cand) !== elDoc) continue; } catch (e) {}
+      if (!isFocusableEl(cand)) continue;
+      return cand;
+    }
+    return null;
+  }
   function isFocusableForTap(el) {
     if (!el || el.disabled === true) return false;
     if (el.tagName === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
@@ -829,8 +896,10 @@ export const PERFORM_SOURCE = `(function (payload) {
     for (i = entered.length - 1; i >= 0; i--) entered[i].dispatchEvent(new (evOf(entered[i], 'PointerEvent'))('pointerenter', { bubbles: false, cancelable: false, relatedTarget: prev }));
     el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mouseover', { bubbles: true, cancelable: true, relatedTarget: prev }));
     for (i = entered.length - 1; i >= 0; i--) entered[i].dispatchEvent(new (evOf(entered[i], 'MouseEvent'))('mouseenter', { bubbles: false, cancelable: false, relatedTarget: prev }));
-    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointermove', { bubbles: true, cancelable: true, relatedTarget: prev }));
-    el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousemove', { bubbles: true, cancelable: true, relatedTarget: prev }));
+    // MRK-53(c): move events carry no related target in a browser;
+    // only the boundary events above own that field.
+    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointermove', { bubbles: true, cancelable: true, relatedTarget: null }));
+    el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousemove', { bubbles: true, cancelable: true, relatedTarget: null }));
     try { globalThis.__e2eTauriHoveredEl = el; } catch (e) {}
   }
   function fireClick(el) {
@@ -903,8 +972,16 @@ export const PERFORM_SOURCE = `(function (payload) {
       announceClear(el);
       return { ok: true };
     case 'press': {
-      if (!hasInertSelfOrAncestor(el)) { try { el.focus(); } catch (e) {} }
-      return execPress(el, payload.parsedKey);
+      var pressTarget = el;
+      if (!isFocusableEl(el)) {
+        var owner = activeDescendantOwnerOf(el);
+        if (owner) pressTarget = owner;
+        else if (isActiveDescendantItemEl(el)) return err('NOT_ACTIONABLE', 'press: node ' + payload.refId + ' is not focusable, has a composite item role relying on aria-activedescendant, and no focusable owner claims it; refusing to dispatch keys to an element that cannot receive keyboard focus');
+        // Any other non-focusable target dispatches to itself as
+        // at baseline (shortcut/scroll containers).
+      }
+      if (!hasInertSelfOrAncestor(pressTarget)) { try { pressTarget.focus(); } catch (e) {} }
+      return execPress(pressTarget, payload.parsedKey);
     }
     case 'swipe':
       scrollContainerOf(el, action.direction);

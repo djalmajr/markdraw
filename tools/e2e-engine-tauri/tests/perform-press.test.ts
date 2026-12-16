@@ -1096,6 +1096,12 @@ describe("engf fix1: hover dispatches the real pointer boundary sequence", () =>
     expect(out?.relatedTarget).toBe(b);
     const over = b.dispatched.find((e) => e.type === "pointerover");
     expect(over?.relatedTarget).toBe(a);
+    // MRK-53(c): move events themselves carry no related target;
+    // only the boundary events (out/over/enter/leave) own that field.
+    const pointerMove = b.dispatched.find((e) => e.type === "pointermove");
+    const mouseMove = b.dispatched.find((e) => e.type === "mousemove");
+    expect(pointerMove?.relatedTarget).toBeNull();
+    expect(mouseMove?.relatedTarget).toBeNull();
   });
 
   test("moving from a parent into its child fires pointerout on the parent but no leave", () => {
@@ -1478,7 +1484,7 @@ describe("engf fix5: synthetic KeyboardEvents carry a US-layout code", () => {
   });
 });
 
-describe("engf fix4: opacity-0 reads as hidden in the reader (and in tab order)", () => {
+describe("engf fix4: opacity-0 reads as hidden in the reader (tab order stays native, MRK-53a)", () => {
   interface ReaderTestNode {
     role?: string;
     name?: string;
@@ -1541,7 +1547,7 @@ describe("engf fix4: opacity-0 reads as hidden in the reader (and in tab order)"
     expect(readNodes()).toEqual([]);
   });
 
-  test("Tab skips a button under an opacity-0 ancestor", () => {
+  test("Tab lands on a button under an opacity-0 ancestor (native tab order keeps opacity-0 focusables)", () => {
     const first = new FakeEl("button", env.log).stamp("n1");
     const wrap = new FakeEl("div", env.log, { opacity: "0" });
     const hiddenBtn = new FakeEl("button", env.log);
@@ -1550,11 +1556,23 @@ describe("engf fix4: opacity-0 reads as hidden in the reader (and in tab order)"
     env.document.body.append(first);
     env.document.body.append(wrap);
     env.document.body.append(third);
-    // Spec checkVisibility() ignores opacity by default, so only the
-    // engine's computed-style walk can (and must) skip it here.
+    // MRK-53(a): opacity is not a focusability criterion in native
+    // sequential focus navigation (spec checkVisibility() likewise
+    // ignores it), so Tab keeps the stop even though the reader
+    // hides the subtree above.
     expect(hiddenBtn.checkVisibility()).toBe(true);
     expect(pressOn(first, "Tab")).toEqual({ ok: true });
-    expect(env.document.activeElement).toBe(third);
+    expect(env.document.activeElement).toBe(hiddenBtn);
+  });
+
+  test("Tab lands on a button that itself has opacity 0", () => {
+    const first = new FakeEl("button", env.log).stamp("n1");
+    const ghostBtn = new FakeEl("button", env.log, { opacity: "0" });
+    env.document.body.append(first);
+    env.document.body.append(ghostBtn);
+    expect(ghostBtn.checkVisibility()).toBe(true);
+    expect(pressOn(first, "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(ghostBtn);
   });
 
   test("Tab lands on a button under a mid-transition opacity ancestor", () => {
@@ -1566,5 +1584,176 @@ describe("engf fix4: opacity-0 reads as hidden in the reader (and in tab order)"
     env.document.body.append(wrap);
     expect(pressOn(first, "Tab")).toEqual({ ok: true });
     expect(env.document.activeElement).toBe(fadingBtn);
+  });
+});
+
+describe("engi fix2 (GS6): press on an aria-activedescendant option reaches its focusable owner", () => {
+  // Mirrors the command palette: keyboard focus stays in the combobox
+  // input, the highlighted `<li role=option>` is not focusable, and
+  // the Enter handler lives on the input (a sibling subtree, so
+  // bubbling from the option never reaches it).
+  function paletteScene() {
+    const input = new FakeEl("input", env.log, {
+      attrs: {
+        type: "text",
+        role: "combobox",
+        id: "palette-input",
+        "aria-activedescendant": "palette-row-0",
+      },
+      value: "",
+    });
+    const list = new FakeEl("ul", env.log, { attrs: { role: "listbox" } });
+    const option = new FakeEl("li", env.log, {
+      attrs: { id: "palette-row-0", role: "option" },
+    }).stamp("n1");
+    option.appendText("Open folder");
+    list.append(option);
+    env.document.body.append(input);
+    env.document.body.append(list);
+    return { input, option };
+  }
+
+  test("Enter on the active-descendant option dispatches to the combobox owner and runs its handler", () => {
+    const { input, option } = paletteScene();
+    let picked = 0;
+    input.handlers = {
+      keydown: (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          picked += 1;
+        }
+      },
+    };
+    expect(pressOn(option, "Enter")).toEqual({ ok: true });
+    expect(picked).toBe(1);
+    expect(option.dispatched).toHaveLength(0);
+    expect(input.dispatched.map((e) => e.type)).toEqual(["keydown", "keyup"]);
+    expect(env.document.activeElement).toBe(input);
+  });
+
+  test("ArrowDown on the active-descendant option dispatches to the owner", () => {
+    const { input, option } = paletteScene();
+    let arrows = 0;
+    input.handlers = {
+      keydown: (e) => {
+        if (e.key === "ArrowDown") arrows += 1;
+      },
+    };
+    expect(pressOn(option, "ArrowDown")).toEqual({ ok: true });
+    expect(arrows).toBe(1);
+    expect(option.dispatched).toHaveLength(0);
+  });
+
+  test("a character pressed on the active-descendant option inserts into the owner input", () => {
+    const { input, option } = paletteScene();
+    input.selectionStart = 0;
+    input.selectionEnd = 0;
+    expect(pressOn(option, "x")).toEqual({ ok: true });
+    expect(input.value).toBe("x");
+    expect(option.dispatched).toHaveLength(0);
+  });
+
+  test("an option that no owner claims via aria-activedescendant is refused, never a silent ok", () => {
+    const { input, option } = paletteScene();
+    input.setAttribute("aria-activedescendant", "palette-row-9");
+    const result = pressOn(option, "Enter");
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(option.dispatched).toHaveLength(0);
+    expect(input.dispatched).toHaveLength(0);
+  });
+
+  test("a non-focusable owner claiming the option via aria-activedescendant does not reroute", () => {
+    const { input, option } = paletteScene();
+    void input;
+    const fakeOwner = new FakeEl("div", env.log, {
+      attrs: { "aria-activedescendant": "palette-row-0" },
+    });
+    env.document.body.append(fakeOwner);
+    // The real combobox no longer claims the row; only the plain
+    // (non-focusable) div does, so there is no focusable owner.
+    input.setAttribute("aria-activedescendant", "palette-row-9");
+    const result = pressOn(option, "Enter");
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(option.dispatched).toHaveLength(0);
+    expect(fakeOwner.dispatched).toHaveLength(0);
+  });
+
+  test("press on a non-focusable navigation container still dispatches to its handler (baseline)", () => {
+    // The tree container pattern: suites press global shortcuts on
+    // getByRole("navigation") (nav.press("Control+p") etc.), which
+    // is not focusable; baseline dispatched the keys there.
+    const nav = new FakeEl("nav", env.log, {
+      attrs: { role: "navigation" },
+    }).stamp("n1");
+    env.document.body.append(nav);
+    let claimed = 0;
+    nav.handlers = {
+      keydown: (e) => {
+        if (e.key === "p" && e.ctrlKey) {
+          e.preventDefault();
+          claimed += 1;
+        }
+      },
+    };
+    expect(pressOn(nav, "Control+p")).toEqual({ ok: true });
+    expect(claimed).toBe(1);
+    expect(nav.dispatched.map((e) => e.type)).toEqual(["keydown", "keyup"]);
+  });
+
+  test("ArrowDown on a non-focusable container still dispatches and scrolls it (baseline)", () => {
+    const wrap = new FakeEl("div", env.log, {
+      scrollHeight: 400,
+      clientHeight: 100,
+    }).stamp("n1");
+    env.document.body.append(wrap);
+    expect(pressOn(wrap, "ArrowDown")).toEqual({ ok: true });
+    expect(wrap.scrollTop).toBe(40);
+    expect(wrap.dispatched.map((e) => e.type)).toContain("keydown");
+  });
+
+  test("Escape on a plain non-focusable element still dispatches to its handler (baseline)", () => {
+    const div = new FakeEl("div", env.log).stamp("n1");
+    env.document.body.append(div);
+    let seen = 0;
+    div.handlers = {
+      keydown: (e) => {
+        if (e.key === "Escape") seen += 1;
+      },
+    };
+    expect(pressOn(div, "Escape")).toEqual({ ok: true });
+    expect(seen).toBe(1);
+  });
+
+  test("a treeitem with no activedescendant owner is refused, never a silent ok", () => {
+    const item = new FakeEl("div", env.log, {
+      attrs: { role: "treeitem", id: "tree-row-1" },
+    }).stamp("n1");
+    env.document.body.append(item);
+    const result = pressOn(item, "Enter");
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(item.dispatched).toHaveLength(0);
+  });
+
+  test("a native <option> element with no owner is refused, never a silent ok", () => {
+    const opt = new FakeEl("option", env.log).stamp("n1");
+    env.document.body.append(opt);
+    const result = pressOn(opt, "Enter");
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(opt.dispatched).toHaveLength(0);
+  });
+
+  test("press on a focusable option (tabindex) still dispatches to the option itself", () => {
+    const { input, option } = paletteScene();
+    option.setAttribute("tabindex", "-1");
+    let seen = 0;
+    option.handlers = {
+      keydown: (e) => {
+        if (e.key === "Enter") seen += 1;
+      },
+    };
+    expect(pressOn(option, "Enter")).toEqual({ ok: true });
+    expect(seen).toBe(1);
+    expect(input.dispatched).toHaveLength(0);
+    expect(env.document.activeElement).toBe(option);
   });
 });

@@ -32,6 +32,8 @@ import {
   type PerformPayload,
 } from "./perform.ts";
 import {
+  ENTRY_PENDING_SOURCE,
+  ENTRY_SETTLE_SOURCE,
   parseReaderPayload,
   readerScript,
   stripEmptyForObservation,
@@ -319,9 +321,61 @@ export function tauri(
     carry: { truncated: boolean; viewport: { width: number; height: number }; location: string };
   }
 
+  /**
+   * Settle entry transitions before an observation reads the page
+   * (engi fix1): ui-sdk menus mount at opacity 0 with
+   * `data-starting-style`, removed on the next animation frame
+   * before opacity transitions to 1, so a read taken in that window
+   * would see an open dropdown as empty. Probe first (one extra
+   * round-trip when nothing is entering); when entry is pending,
+   * dispatch the bounded in-page settle (300ms) and poll its parked
+   * slot for at most a further few hundred ms. Best-effort by
+   * design: any settle failure falls through to the reader, whose
+   * own entry check keeps entering elements visible, and a reader
+   * timeout still classifies the read as before.
+   */
+  const settleEntryTransitions = async (
+    context?: OperationContext,
+  ): Promise<void> => {
+    let pending: unknown;
+    try {
+      pending = await evalBounded(ENTRY_PENDING_SOURCE, context, "OPERATION_TIMEOUT");
+    } catch {
+      return;
+    }
+    if (typeof pending !== "number" || pending <= 0) return;
+    try {
+      await evalBounded(ENTRY_SETTLE_SOURCE, context, "OPERATION_TIMEOUT");
+    } catch {
+      return;
+    }
+    const deadline = Date.now() + 450;
+    while (Date.now() < deadline) {
+      await sleep(20);
+      let slot: unknown;
+      try {
+        slot = await evalBounded(
+          "globalThis.__e2eTauriEntrySettle || null",
+          context,
+          "OPERATION_TIMEOUT",
+        );
+      } catch {
+        return;
+      }
+      if (
+        slot === null ||
+        typeof slot !== "object" ||
+        (slot as { done?: unknown }).done === true
+      ) {
+        return;
+      }
+    }
+  };
+
   const readSnapshot = async (
     context?: OperationContext,
   ): Promise<SnapshotInternal> => {
+    await settleEntryTransitions(context);
     const data = await evalBounded(
       readerScript(resolved.nodeCap),
       context,
