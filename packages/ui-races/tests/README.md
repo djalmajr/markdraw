@@ -189,11 +189,15 @@ Invariants asserted in `check` after every settled step:
   scope the MRK-75 fix can satisfy — an edit made before the swap leaves
   real history behind it even once fixed, so `canUndo` there is not a
   violation of this defect.
-- `no-cross-write` — the in-memory disk content of a file never equals
-  text that came from the other file. Counted only on runs where the
-  save really ran (`writeLog` non-empty); undo results are deliberately
-  not added to a file's legitimate-text set, so the contaminated write
-  is caught, not laundered.
+- `no-cross-write` — the in-memory disk content of a file never holds text
+  that did not legitimately belong to it. Counted only on runs where the
+  save really ran (`writeLog` non-empty). Provenance is tracked: an undo
+  that leaves a buffer outside the active file's own legitimate texts (the
+  defect: it restored the other file's text) marks the file contaminated,
+  and typing on a contaminated buffer never adds its content to the
+  legitimate set — so typing after an undo cannot launder the cross-write
+  into it. Any write whose content is not in the written file's own
+  legitimate set, or that contains the other file's text, fires the mask.
 - `doc-tracking-sound` — the harness's document mirror equals what
   CodeMirror really renders (`.cm-line` join), or the buffer-based
   invariants would prove the wrong thing.
@@ -226,9 +230,13 @@ bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run --keep-goin
 the swap dispatch), the flip is: `--masks run` stops failing (exit 0,
 no `known-bug:` lines) and the gate's masked counts drop to 0. That fix
 slice removes the `knownBug` calls and the guidance/mask scaffolding
-with them; until then the gate must stay green **with** the masked
-line — a plain `PASS` without masks before the fix means the test lost
-its bite.
+with them — including the gate's masked-identity assertion. Until then
+the gate must stay green **with** the masked line: a plain `PASS`
+without masks before the fix means the test lost its bite, so `gate.sh`
+asserts both masked identities (`mrk-75-cross-write`,
+`mrk-75-swap-in-history`) appear in the default run's output and fails
+the gate when either is missing. The fix slice removes that assertion
+together with the `knownBug` markers.
 
 No pinned token for this test: today's failure is a masked known bug,
 and the flip proof below is a copy run, not a replay.

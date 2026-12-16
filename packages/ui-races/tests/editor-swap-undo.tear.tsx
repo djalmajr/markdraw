@@ -29,9 +29,15 @@
  *     class (PV-15), and the only scope the MRK-75 fix
  *     (addToHistory.of(false) on the swap dispatch) can satisfy — an edit
  *     made before the swap leaves real history behind it even once fixed.
- *   - no-cross-write: the in-memory disk content of a file never equals text
- *     that came from the other file. Counted only on runs where the save
- *     really ran (writeLog non-empty).
+ *   - no-cross-write: the in-memory disk content of a file never holds text
+ *     that did not legitimately belong to it. Counted only on runs where the
+ *     save really ran (writeLog non-empty). Provenance is tracked: an undo
+ *     that leaves a buffer outside the active file's own legitimate texts
+ *     (the defect: it restored the other file's text) contaminates the file,
+ *     and typing on a contaminated buffer never adds its content to the
+ *     legitimate set — a post-undo type cannot launder the cross-write into
+ *     it. Any write whose content is not in the written file's own
+ *     legitimate set, or that contains the other file's text, fires the mask.
  *
  * The test fails today on the defect — masked as a known bug so the gate
  * stays green until the fix lands:
@@ -107,10 +113,18 @@ interface Ref {
   swapDefectObserved: boolean;
   undoAfterSwap: boolean;
   /** Texts that legitimately belonged to each file (original + user edits
-   *  made while that file was active). Undo results are deliberately NOT
-   *  added — they are classified by the no-cross-write check instead. */
+   *  made while that file was active and uncontaminated). Undo results are
+   *  deliberately NOT added — they are classified by the no-cross-write
+   *  check instead. */
   textsOfA: string[];
   textsOfB: string[];
+  /** The file's current buffer holds text that did not legitimately belong
+   *  to it (an undo restored the other file's text into it). Typing on such
+   *  a buffer never adds its content to the legitimate set. Set-only by
+   *  design: nothing in this model brings a contaminated buffer back to a
+   *  legitimate text (swaps carry the contaminated tab buffer, typing only
+   *  appends), so every write from it is a true cross-write. */
+  contaminated: { a: boolean; b: boolean };
 }
 
 const snapOf = (w: World<Ref>): Snap => w.snapshots["ui"] as Snap;
@@ -162,6 +176,7 @@ export default test<Act, Ref>({
     undoAfterSwap: false,
     textsOfA: [A0],
     textsOfB: [B0],
+    contaminated: { a: false, b: false },
   }),
   choices(w: World<Ref>): Choice<Act>[] {
     const s = snapOf(w);
@@ -220,11 +235,16 @@ export default test<Act, Ref>({
   reply(w: World<Ref>, sent, r) {
     const a = sent.action as UiAction;
     if (a.kind === "type") {
-      // The real post-edit buffer text (CodeMirror applied the keystrokes):
-      // it now legitimately belongs to the active file.
+      // The real post-edit buffer text (CodeMirror applied the keystrokes).
+      // It legitimately belongs to the active file — unless the buffer is
+      // contaminated (an undo restored the other file's text into it): the
+      // foreign text is still in the buffer, so typing must not launder it
+      // into the legitimate set.
       const text = (r as { buffer: string }).buffer;
-      if (w.state.activeFile === "a") w.state.textsOfA.push(text);
-      else w.state.textsOfB.push(text);
+      if (!w.state.contaminated[w.state.activeFile]) {
+        if (w.state.activeFile === "a") w.state.textsOfA.push(text);
+        else w.state.textsOfB.push(text);
+      }
       return;
     }
     if (a.kind === "swap") {
@@ -236,10 +256,20 @@ export default test<Act, Ref>({
       // the mask fires at the final settle instead.
       if (clean && rr.canUndo) w.state.swapDefectObserved = true;
       w.state.activeFile = rr.to;
+      return;
     }
     // undo: the buffer value is deliberately NOT added to either file's text
     // set — an undo result is not a new text "belonging" to the file; the
     // cross-write classification reads the write log against those sets.
+    // Provenance: an undo that leaves the buffer outside the active file's
+    // own legitimate texts contaminated it — on the defect, undoing the swap
+    // restored the other file's text. The file stays contaminated (see Ref);
+    // a later type never legitimises the buffer.
+    if (a.kind === "undo") {
+      const buffer = (r as { buffer: string }).buffer;
+      const own = w.state.activeFile === "a" ? w.state.textsOfA : w.state.textsOfB;
+      if (!own.includes(buffer)) w.state.contaminated[w.state.activeFile] = true;
+    }
   },
   check(w) {
     const s = snapOf(w as World<Ref>);
@@ -261,8 +291,15 @@ export default test<Act, Ref>({
     // no-cross-write: counted only where the save really ran.
     if (s.saveCount > 0) {
       for (const wr of s.writeLog) {
+        const own = wr.file === FILES.a.path ? st.textsOfA : st.textsOfB;
         const foreign = wr.file === FILES.a.path ? st.textsOfB : st.textsOfA;
-        if (foreign.includes(wr.content)) {
+        // A write is legitimate only when its content belongs to the written
+        // file: its own texts (original + edits typed while it was active
+        // and uncontaminated). Content outside that set — the defect's
+        // undo-restored other-file text, typed over or not — is a
+        // cross-write; the post-undo type cannot launder it into the set
+        // (see the type reply).
+        if (!own.includes(wr.content) || foreign.some((t) => wr.content.includes(t))) {
           knownBug("mrk-75-cross-write", { issue: "MRK-75" });
         }
       }
