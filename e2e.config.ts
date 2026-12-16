@@ -1,0 +1,66 @@
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { web } from "@e2e-dev/web";
+import { defineConfig } from "e2e";
+
+// Hybrid migration (see MIGRATION.md): the e2e CLI drives what it can on
+// this Linux machine — the marketing site and the desktop frontend in
+// Chromium with Tauri IPC mocked. The bun suite in apps/desktop/e2e/specs
+// stays the faithful layer (real Tauri webview via scripts/run-e2e.sh).
+//
+// Non-applicable targets, recorded here and in MIGRATION.md:
+// - desktop (@e2e-dev/desktop): macOS-only engine; does not read web views.
+// - electron (@e2e-dev/electron): this is not an Electron app.
+// - mobile (@e2e-dev/mobile): no mobile app in this repo.
+// - API HTTP (request-only target): no HTTP server to test.
+
+const modelApiKey = process.env.MARKDRAW_E2E_MODEL_API_KEY;
+
+export default defineConfig({
+  // Model-free tests must run with the variable unset, so the agent model
+  // is declared only when the key is present. No literal key, no default.
+  ...(modelApiKey
+    ? {
+        agents: {
+          default: {
+            model: createOpenAICompatible({
+              name: "markdraw-e2e",
+              baseURL: "https://applianceai01.centralit.com.br/v1",
+              apiKey: modelApiKey,
+            }).chatModel("qwen4-35b-a3b"),
+          },
+        },
+      }
+    : {}),
+  targets: [
+    {
+      name: "site",
+      engine: web(),
+      app: {
+        url: "http://127.0.0.1:4321",
+        command: {
+          executable: "bun",
+          args: ["run", "dev", "--", "--port", "4321", "--host", "127.0.0.1"],
+          cwd: "apps/site",
+          log: ".e2e/logs/site.log",
+          startupTimeout: 180_000,
+        },
+      },
+    },
+    {
+      // Desktop frontend in Chromium (Vite mode e2e-web, IPC mocked).
+      // Port 2457: ours, never 2444/2446/9223/9323 (owner dev app + bun harness).
+      name: "desktop-web",
+      engine: web({ viewport: { width: 1440, height: 900 } }),
+      app: {
+        url: "http://127.0.0.1:2457",
+        command: {
+          executable: "bun",
+          args: ["run", "dev:e2e-web"],
+          cwd: "apps/desktop",
+          log: ".e2e/logs/desktop-web.log",
+          startupTimeout: 240_000,
+        },
+      },
+    },
+  ],
+});
