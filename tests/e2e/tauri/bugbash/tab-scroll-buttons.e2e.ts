@@ -71,7 +71,8 @@ describe("bugbash OM13 tab scroll buttons", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       // Double-tap = two clicks + dblclick (perform.ts): the second
-      // click and the dblclick pin each tab, so six tabs accumulate.
+      // click and the dblclick pin each tab, so five document tabs
+      // accumulate (partials and media are folders).
       await nav.getByText("notes.md").doubleTap();
       await nav.getByText("README.md").doubleTap();
       await nav.getByText("guide.adoc").doubleTap();
@@ -90,7 +91,27 @@ describe("bugbash OM13 tab scroll buttons", () => {
         }, { timeout: 20_000 })
         .not.toBe("no-overflow");
 
-      const before = String(await tauri.evalJs(LIST_METRICS)).split("/")[0];
+      // Activating the last tab smooth-scrolls the strip to reveal it,
+      // so settle first, then move to the start with Scroll left: only a
+      // move caused by Scroll right counts.
+      const scrollLeft = async () =>
+        String(await tauri.evalJs(LIST_METRICS)).split("/")[0];
+      const settled = async () => {
+        let last = "";
+        await expect
+          .poll(async () => {
+            const now = await scrollLeft();
+            const stable = now === last;
+            last = now;
+            return stable;
+          }, { timeout: 15_000, intervals: [300] })
+          .toBe(true);
+        return last;
+      };
+      await settled();
+      await screen.getByRole("button", /scroll tabs left/i).tap();
+      await expect.poll(scrollLeft, { timeout: 15_000 }).toBe("0");
+      const before = await settled();
       await screen.getByRole("button", /scroll tabs right/i).tap();
       await expect
         .poll(async () => String(await tauri.evalJs(LIST_METRICS)).split("/")[0], {

@@ -68,7 +68,11 @@ describe("bugbash TB7 settings close label", () => {
       await screen.getByRole("menuitem", /settings/i).tap();
       await expect(screen.getByRole("alertdialog")).toBeVisible();
 
-      await expect(screen.getByRole("button", /close/i)).toBeVisible();
+      // Scoped to the dialog: the window frame and the right-panel tabs
+      // render their own "Close" buttons behind it.
+      await expect(
+        screen.getByRole("alertdialog").getByRole("button", /close/i),
+      ).toBeVisible();
     },
   );
 });

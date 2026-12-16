@@ -75,10 +75,13 @@ describe("bugbash TB5 Undo after load", () => {
     async ({ screen, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
-      await nav.getByText("notes.md").tap();
-      await nav.getByText("README.md").tap();
+      // Enter Edit first so the editor is mounted during the round-trip:
+      // in Preview it is unmounted and no content swap ever reaches
+      // CodeMirror (the state the explore run actually exercised).
       await nav.getByText("notes.md").tap();
       await screen.getByRole("tab", "Edit").tap();
+      await nav.getByText("README.md").tap();
+      await nav.getByText("notes.md").tap();
 
       await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
     },
