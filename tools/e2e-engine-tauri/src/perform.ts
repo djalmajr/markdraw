@@ -37,10 +37,33 @@ import type {
  * triage). A refused insertion is reported, never faked with an
  * `input` event over a change that did not land.
  *
+ * Pointer movement (`movePointerTo`, used by `hover` and by the
+ * pointer path of `tap`/`doubleTap`): the real browser boundary
+ * sequence — `pointerout`/`pointerleave` (inner to outer) and
+ * `mouseout`/`mouseleave` on the elements the pointer left,
+ * then `pointerover`/`pointerenter` (outer to inner, enter does
+ * not bubble) and `mouseover`/`mouseenter` on the entered chain,
+ * then `pointermove`/`mousemove`. The previously hovered element
+ * is parked on the page global (`__e2eTauriHoveredEl`) across
+ * `execute_js` calls, so a second hover/tap leaves it; common
+ * ancestors neither leave nor re-enter. HoverCards listening for
+ * `pointerenter`/`focusin` therefore open on `hover` and on `tap`.
+ *
+ * Every synthetic KeyboardEvent carries a US-layout `code`
+ * (`codeOfKey`: `KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…)
+ * derived from its `key`, so handlers reading `event.code` (the
+ * Settings keybinding recorder) see what a real keyboard sends.
+ *
  * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
  * never runs the native default, so the defaults below are emulated
  * explicitly or the key is refused with UNSUPPORTED_CAPABILITY —
- * never a silent no-op success. Emulated: characters and Space as
+ * never a silent no-op success. When the dispatched `keydown` is
+ * defaultPrevented the emulated default is skipped entirely
+ * (activation, insertion, newline, submit, caret moves, deletion,
+ * scrolling; `keypress` is not dispatched either) and `keyup`
+ * still fires — a real browser does the same, so a handler that
+ * consumes Enter (mention popup) or Space (keybinding recorder)
+ * is not overridden by the engine. Emulated: characters and Space as
  * text insertion in input/textarea/contenteditable; Enter on a
  * button/link/input-button (click), Enter in a form's single-line
  * input (`requestSubmit()`), Enter-newline in textarea; Space on a
@@ -88,6 +111,7 @@ import type {
 export type TypingStep =
   | { readonly type: "focus" }
   | { readonly type: "clear" }
+  | { readonly type: "clear-input" }
   | { readonly type: "keydown"; readonly key: string }
   | { readonly type: "keypress"; readonly key: string }
   | { readonly type: "beforeinput"; readonly data: string }
@@ -100,7 +124,7 @@ export function planTyping(
   options: { readonly replace: boolean },
 ): TypingStep[] {
   const steps: TypingStep[] = [{ type: "focus" }];
-  if (options.replace) steps.push({ type: "clear" });
+  if (options.replace) steps.push({ type: "clear" }, { type: "clear-input" });
   for (const ch of text) {
     steps.push(
       { type: "keydown", key: ch },
@@ -267,9 +291,47 @@ export const PERFORM_SOURCE = `(function (payload) {
     // next sync reads the wreckage as the document. Refuse instead.
     return cleared;
   }
+  function codeOfKey(key) {
+    // US-layout KeyboardEvent.code derived from the key value.
+    // Named keys carry their own name as code; single characters map
+    // by physical position, shifted digits/punctuation included.
+    // No US position exists for other characters: '' (honest).
+    if (typeof key !== 'string' || key === '') return '';
+    switch (key) {
+      case ' ': return 'Space';
+      case 'Enter': case 'Escape': case 'Tab': case 'Backspace': case 'Delete': case 'Insert':
+      case 'ArrowUp': case 'ArrowDown': case 'ArrowLeft': case 'ArrowRight':
+      case 'Home': case 'End': case 'PageUp': case 'PageDown':
+      case 'F1': case 'F2': case 'F3': case 'F4': case 'F5': case 'F6':
+      case 'F7': case 'F8': case 'F9': case 'F10': case 'F11': case 'F12':
+        return key;
+    }
+    if (key.length !== 1) return '';
+    if (/^[a-zA-Z]$/.test(key)) return 'Key' + key.toUpperCase();
+    if (/^[0-9]$/.test(key)) return 'Digit' + key;
+    switch (key) {
+      case '!': return 'Digit1'; case '@': return 'Digit2'; case '#': return 'Digit3';
+      case '$': return 'Digit4'; case '%': return 'Digit5'; case '^': return 'Digit6';
+      case '&': return 'Digit7'; case '*': return 'Digit8'; case '(': return 'Digit9';
+      case ')': return 'Digit0'; case '-': case '_': return 'Minus';
+      case '=': case '+': return 'Equal'; case '[': case '{': return 'BracketLeft';
+      case ']': case '}': return 'BracketRight'; case String.fromCharCode(92): case '|': return 'Backslash';
+      case ';': case ':': return 'Semicolon'; case "'": case '"': return 'Quote';
+      case ',': case '<': return 'Comma'; case '.': case '>': return 'Period';
+      case '/': case '?': return 'Slash'; case String.fromCharCode(96): case '~': return 'Backquote';
+    }
+    return '';
+  }
+  function announceClear(el) {
+    // Announce a landed clear the way a deletion input event does,
+    // so frameworks syncing a signal from input (Solid) drop the
+    // old text instead of keeping it over the emptied DOM value.
+    try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true, data: null, inputType: 'deleteContentBackward' })); }
+    catch (e) { try { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); } catch (e2) {} }
+  }
   function typeChar(el, ch) {
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', { key: ch, bubbles: true, cancelable: true }));
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', { key: ch, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', { key: ch, code: codeOfKey(ch), bubbles: true, cancelable: true }));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', { key: ch, code: codeOfKey(ch), bubbles: true, cancelable: true }));
     var proceed = true;
     try {
       var bi = new (evOf(el, 'InputEvent'))('beforeinput', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' });
@@ -285,12 +347,19 @@ export const PERFORM_SOURCE = `(function (payload) {
       try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' })); }
       catch (e) { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); }
     }
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', { key: ch, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', { key: ch, code: codeOfKey(ch), bubbles: true, cancelable: true }));
     return inserted;
   }
   function typeText(el, text, replace) {
     try { el.focus(); } catch (e) {}
-    if (replace && !clearValue(el)) return false;
+    if (replace) {
+      if (!clearValue(el)) return false;
+      // Only a clear the editor took is announced (above); a refused
+      // contenteditable clear already returned UNSUPPORTED_CAPABILITY
+      // via the caller and fakes no input. With zero following
+      // characters (fill('')) this announcement is the whole sync.
+      announceClear(el);
+    }
     var chars = Array.from(text);
     for (var i = 0; i < chars.length; i++) {
       if (!typeChar(el, chars[i])) return false;
@@ -298,7 +367,7 @@ export const PERFORM_SOURCE = `(function (payload) {
     return true;
   }
   function dispatchKey(el, keyName, mods, withPress) {
-    var init = { key: keyName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
+    var init = { key: keyName, code: codeOfKey(keyName), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
     el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', init));
     if (withPress) el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', init));
     el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', init));
@@ -474,7 +543,7 @@ export const PERFORM_SOURCE = `(function (payload) {
     var excluded = walkSelfAndAncestors(el, function (cur) {
       if (cur.hidden === true) return true;
       try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return true; } catch (e) {}
-      try { var st = winOf(cur).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden') return true; } catch (e) {}
+      try { var st = winOf(cur).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true; if (st.opacity !== undefined && st.opacity !== null && String(st.opacity) !== '' && parseFloat(String(st.opacity)) === 0) return true; } catch (e) {}
       return false;
     });
     if (excluded) return true;
@@ -517,7 +586,7 @@ export const PERFORM_SOURCE = `(function (payload) {
     if ((mods.ctrlKey || mods.metaKey) && !selectAll) {
       if (isChar && mods.shiftKey && !/^[a-z]$/.test(rawKey) && rawKey.toLowerCase() === rawKey.toUpperCase()) return unsupportedPress(rawKey, el, 'Shift+character has no derivable shifted form on an unknown keyboard layout (letters shift to uppercase; digits and punctuation are refused)');
       var scKey = rawKey === 'Space' ? ' ' : (isChar && mods.shiftKey ? rawKey.toUpperCase() : rawKey);
-      var scInit = { key: scKey, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: false, metaKey: !!mods.metaKey };
+      var scInit = { key: scKey, code: codeOfKey(scKey), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: false, metaKey: !!mods.metaKey };
       if (el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', scInit)) !== false) return unsupportedPress(rawKey, el, 'Ctrl/Cmd combination was not claimed by any handler (keydown not defaultPrevented); its native default is not emulated');
       el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', scInit));
       return { ok: true };
@@ -549,11 +618,14 @@ export const PERFORM_SOURCE = `(function (payload) {
     if (selectAll && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return unsupportedPress(rawKey, el, 'select-all is only emulated in input/textarea');
     var isTab = rawKey === 'Tab';
     var withPress = isChar || rawKey === 'Enter';
-    var keyInit = { key: evName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
+    var keyInit = { key: evName, code: codeOfKey(evName), bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
     var focusBeforeTab = null;
     if (isTab) { try { focusBeforeTab = docOf(el).activeElement; } catch (e) { focusBeforeTab = null; } }
     var keydownPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keydown', keyInit)) === false;
-    if (withPress) el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit));
+    // A prevented keydown suppresses the native default -- and with
+    // it keypress -- exactly as in a browser; every emulated default
+    // below is gated on it. Keyup still fires (see the tail).
+    if (withPress && !keydownPrevented) el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keypress', keyInit));
     var activateAfterKeyup = false;
     var insertFailed = false;
     var lateError = null;
@@ -578,35 +650,43 @@ export const PERFORM_SOURCE = `(function (payload) {
         }
       }
     } else if (selectAll) {
-      setCaret(el, 0, String(el.value == null ? '' : el.value).length);
+      if (!keydownPrevented) setCaret(el, 0, String(el.value == null ? '' : el.value).length);
     } else if (isChar) {
-      if (isTextLikeEl(el) || ce) { if (!insertTextWithEvents(el, effectiveChar)) insertFailed = true; }
+      if (!keydownPrevented && (isTextLikeEl(el) || ce)) { if (!insertTextWithEvents(el, effectiveChar)) insertFailed = true; }
     } else if (rawKey === 'Space') {
-      if (ce) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
-      else if (isCheckableEl(el) || isButtonLikeEl(el)) { activateAfterKeyup = true; }
-      else if (isTextLikeEl(el)) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
+      if (!keydownPrevented) {
+        if (ce) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
+        else if (isCheckableEl(el) || isButtonLikeEl(el)) { activateAfterKeyup = true; }
+        else if (isTextLikeEl(el)) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
+      }
     } else if (rawKey === 'Enter') {
-      if (isCheckableEl(el)) {
-      } else if (isButtonLikeEl(el)) {
-        if (typeof el.click === 'function') el.click();
-      } else if (el.tagName === 'TEXTAREA') {
-        insertTextWithEvents(el, String.fromCharCode(10));
-      } else if (el.tagName === 'INPUT') {
-        var form = formOfEl(el);
-        if (form) {
-          if (typeof form.requestSubmit === 'function') form.requestSubmit();
-          else lateError = unsupportedPress(rawKey, el, 'Enter in a form input needs form.requestSubmit(), which this form does not provide');
+      if (!keydownPrevented) {
+        if (isCheckableEl(el)) {
+        } else if (isButtonLikeEl(el)) {
+          if (typeof el.click === 'function') el.click();
+        } else if (el.tagName === 'TEXTAREA') {
+          insertTextWithEvents(el, String.fromCharCode(10));
+        } else if (el.tagName === 'INPUT') {
+          var form = formOfEl(el);
+          if (form) {
+            if (typeof form.requestSubmit === 'function') form.requestSubmit();
+            else lateError = unsupportedPress(rawKey, el, 'Enter in a form input needs form.requestSubmit(), which this form does not provide');
+          }
         }
       }
     } else if (rawKey === 'Backspace' || rawKey === 'Delete') {
-      if (isTextLikeEl(el)) deleteAtCaret(el, rawKey);
+      if (!keydownPrevented && isTextLikeEl(el)) deleteAtCaret(el, rawKey);
     } else if (isArrowKey) {
-      if (isTextLikeEl(el)) moveCaret(el, rawKey);
-      else if (inputIsNumberOrRangeEl(el)) adjustValueInput(el, rawKey);
-      else if (!keydownPrevented) scrollForArrowKey(el, rawKey);
+      if (!keydownPrevented) {
+        if (isTextLikeEl(el)) moveCaret(el, rawKey);
+        else if (inputIsNumberOrRangeEl(el)) adjustValueInput(el, rawKey);
+        else scrollForArrowKey(el, rawKey);
+      }
     }
-    el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', keyInit));
-    if (activateAfterKeyup && typeof el.click === 'function') el.click();
+    var keyupPrevented = el.dispatchEvent(new (evOf(el, 'KeyboardEvent'))('keyup', keyInit)) === false;
+    // Space activates on the keyup default; preventing keyup
+    // suppresses that activation in a browser too.
+    if (activateAfterKeyup && !keyupPrevented && typeof el.click === 'function') el.click();
     if (lateError) return lateError;
     if (insertFailed) return unsupportedPress(rawKey, el, 'text insertion into this contenteditable was refused by the editor (insertText failed)');
     return { ok: true };
@@ -715,7 +795,46 @@ export const PERFORM_SOURCE = `(function (payload) {
       }
     }
   }
+  function ancestorChainOf(el) {
+    var chain = [];
+    walkSelfAndAncestors(el, function (cur) { chain.push(cur); return false; });
+    return chain;
+  }
+  function movePointerTo(el) {
+    // Real boundary sequence for a pointer move (see the header).
+    // The previously hovered element lives on the page global so it
+    // survives across execute_js calls; a reload starts a fresh
+    // page (and a fresh slot) with the pointer nowhere.
+    var prev = null;
+    try { prev = globalThis.__e2eTauriHoveredEl || null; } catch (e) { prev = null; }
+    if (prev === el) {
+      el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointermove', { bubbles: true, cancelable: true, relatedTarget: null }));
+      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousemove', { bubbles: true, cancelable: true, relatedTarget: null }));
+      return;
+    }
+    var prevChain = prev ? ancestorChainOf(prev) : [];
+    var newChain = ancestorChainOf(el);
+    var left = [];
+    var entered = [];
+    var i;
+    for (i = 0; i < prevChain.length; i++) { if (newChain.indexOf(prevChain[i]) < 0) left.push(prevChain[i]); }
+    for (i = 0; i < newChain.length; i++) { if (prevChain.indexOf(newChain[i]) < 0) entered.push(newChain[i]); }
+    if (prev) {
+      prev.dispatchEvent(new (evOf(prev, 'PointerEvent'))('pointerout', { bubbles: true, cancelable: true, relatedTarget: el }));
+      for (i = 0; i < left.length; i++) left[i].dispatchEvent(new (evOf(left[i], 'PointerEvent'))('pointerleave', { bubbles: false, cancelable: false, relatedTarget: el }));
+      prev.dispatchEvent(new (evOf(prev, 'MouseEvent'))('mouseout', { bubbles: true, cancelable: true, relatedTarget: el }));
+      for (i = 0; i < left.length; i++) left[i].dispatchEvent(new (evOf(left[i], 'MouseEvent'))('mouseleave', { bubbles: false, cancelable: false, relatedTarget: el }));
+    }
+    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerover', { bubbles: true, cancelable: true, relatedTarget: prev }));
+    for (i = entered.length - 1; i >= 0; i--) entered[i].dispatchEvent(new (evOf(entered[i], 'PointerEvent'))('pointerenter', { bubbles: false, cancelable: false, relatedTarget: prev }));
+    el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mouseover', { bubbles: true, cancelable: true, relatedTarget: prev }));
+    for (i = entered.length - 1; i >= 0; i--) entered[i].dispatchEvent(new (evOf(entered[i], 'MouseEvent'))('mouseenter', { bubbles: false, cancelable: false, relatedTarget: prev }));
+    el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointermove', { bubbles: true, cancelable: true, relatedTarget: prev }));
+    el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousemove', { bubbles: true, cancelable: true, relatedTarget: prev }));
+    try { globalThis.__e2eTauriHoveredEl = el; } catch (e) {}
+  }
   function fireClick(el) {
+    movePointerTo(el);
     var opts = { bubbles: true, cancelable: true };
     el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerdown', opts));
     var proceeded = el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousedown', opts));
@@ -768,10 +887,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (docOf(el).activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
       return { ok: true };
     case 'hover':
-      el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointerover', { bubbles: true, cancelable: true }));
-      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mouseover', { bubbles: true, cancelable: true }));
-      el.dispatchEvent(new (evOf(el, 'PointerEvent'))('pointermove', { bubbles: true, cancelable: true }));
-      el.dispatchEvent(new (evOf(el, 'MouseEvent'))('mousemove', { bubbles: true, cancelable: true }));
+      movePointerTo(el);
       return { ok: true };
     case 'scrollIntoView':
       el.scrollIntoView({ block: 'center', inline: 'nearest' });
@@ -784,8 +900,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
       try { el.focus(); } catch (e) {}
       if (!clearValue(el)) return err('UNSUPPORTED_CAPABILITY', 'clear: deleting this contenteditable was refused by the editor (delete failed)');
-      try { el.dispatchEvent(new (evOf(el, 'InputEvent'))('input', { bubbles: true, cancelable: true, data: null, inputType: 'deleteContent' })); }
-      catch (e) { el.dispatchEvent(new (evOf(el, 'Event'))('input', { bubbles: true })); }
+      announceClear(el);
       return { ok: true };
     case 'press': {
       if (!hasInertSelfOrAncestor(el)) { try { el.focus(); } catch (e) {} }

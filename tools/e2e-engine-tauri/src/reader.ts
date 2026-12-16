@@ -46,7 +46,14 @@ export const READER_SOURCE = `(function (opts) {
       var view = doc && doc.defaultView ? doc.defaultView : null;
       st = view && typeof view.getComputedStyle === 'function' ? view.getComputedStyle(el) : getComputedStyle(el);
     } catch (e) { return false; }
-    return st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse';
+    if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true;
+    // Computed opacity 0 (self; ancestors prune the descent in
+    // buildInto, so an opacity-0 wrapper excludes its whole subtree,
+    // including same-origin frame contents reached through it).
+    // Any positive opacity -- a mid-transition value included --
+    // stays visible.
+    if (st.opacity !== undefined && st.opacity !== null && String(st.opacity) !== '' && parseFloat(String(st.opacity)) === 0) return true;
+    return false;
   }
   function explicitRole(el) {
     var r = el.getAttribute('role');
@@ -254,7 +261,9 @@ export const READER_SOURCE = `(function (opts) {
           } catch (e) { fdoc = null; }
         }
         if (fdoc) {
-          buildInto(fdoc.body || fdoc.documentElement, sub, depth + 1, fdoc, offX + (r ? r.x : 0), offY + (r ? r.y : 0), frameDepth + 1);
+          var froot = fdoc.body || fdoc.documentElement;
+          var frootHidden = !froot || isHidden(froot, fdoc) || (fdoc.documentElement && froot !== fdoc.documentElement && isHidden(fdoc.documentElement, fdoc));
+          if (!frootHidden) buildInto(froot, sub, depth + 1, fdoc, offX + (r ? r.x : 0), offY + (r ? r.y : 0), frameDepth + 1);
         } else {
           node.text = cut(frameDepth < 4 ? '(frame content not readable)' : '(nested frame content not read)', 512);
         }
@@ -266,7 +275,7 @@ export const READER_SOURCE = `(function (opts) {
   }
   var roots = [];
   var startEl = document.body || document.documentElement;
-  if (startEl) buildInto(startEl, roots, 0, document, 0, 0, 0);
+  if (startEl && !isHidden(startEl, document)) buildInto(startEl, roots, 0, document, 0, 0, 0);
   return {
     nodes: roots,
     truncated: truncated,

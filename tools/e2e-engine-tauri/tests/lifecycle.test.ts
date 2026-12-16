@@ -132,7 +132,17 @@ describe("SpawnLifecycle", () => {
     const { pid } = await lifecycle.start();
     trackPid(lifecycle);
     expect(pidAlive(pid)).toBe(true);
-    expect(readFileSync(logFile, "utf8")).toContain("E2E_HOLD=1:");
+    // The log is a write stream: the marker reaches the file asynchronously,
+    // after start() resolved on the piped output.
+    expect(
+      await waitUntil(() => {
+        try {
+          return readFileSync(logFile, "utf8").includes("E2E_HOLD=1:");
+        } catch {
+          return false; // the stream may not have created the file yet
+        }
+      }),
+    ).toBe(true);
 
     await lifecycle.finish();
     expect(await waitUntil(() => !pidAlive(pid))).toBe(true);
