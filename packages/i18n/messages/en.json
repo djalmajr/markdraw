@@ -48,6 +48,7 @@
   "menu_language": "Language",
   "empty_dropzone_title": "Drop a folder/file here or click to open",
   "empty_dropzone_hint": "Supports .adoc, .md, .html and .excalidraw files",
+  "dnd_open_failed": "Couldn't open “{name}”",
   "empty_select_file_title": "Select a file",
   "empty_select_file_hint": "Choose an .adoc file from the sidebar to preview it.",
   "empty_recent_heading": "Recent",
