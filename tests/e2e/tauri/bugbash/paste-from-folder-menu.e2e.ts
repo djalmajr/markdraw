@@ -9,7 +9,7 @@
 // `cut-pending` class (invisible in the semantic tree the explorer
 // read). Probe run 2: after Cut, the media folder menu shows Paste
 // and pasting moves README.md under media/. This test pins it.
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -60,7 +60,6 @@ describe("bugbash F9 Cut/Paste move", () => {
     "Paste appears on the destination folder menu after Cut and completes the move",
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, wsRoot }) => {
-      void wsRoot;
       const nav = screen.getByRole("navigation");
 
       // File row menu before any Cut: no Paste (not a destination).
@@ -80,8 +79,15 @@ describe("bugbash F9 Cut/Paste move", () => {
       // DOM value without an `input` event, leaving the app's filter
       // state untouched; clear() dispatches the event Solid reads.
       await screen.getByRole("textbox", FILTER_RE).clear();
-      // The move completed: README.md now lives under media/.
-      await expect(nav.getByText("README.md")).toBeVisible();
+      // The move completed on disk: README.md left the workspace root and
+      // now lives under media/ (a visible "README.md" row alone would also
+      // pass when the paste never moved anything).
+      await expect
+        .poll(() => ({
+          inMedia: existsSync(join(wsRoot, "media", "README.md")),
+          atRoot: existsSync(join(wsRoot, "README.md")),
+        }))
+        .toEqual({ inMedia: true, atRoot: false });
     },
   );
 });

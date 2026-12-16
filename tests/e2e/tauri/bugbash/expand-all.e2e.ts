@@ -5,9 +5,10 @@
 // (probe runs 1-2). The expand action reaches FileTreeItem's
 // expandAction effect (packages/ui/src/components/
 // file-tree-item.tsx), which calls the per-root setPathExpanded
-// read-modify-write (packages/ui/src/components/file-tree.tsx);
-// only the last directory's write survives the flush. Expected
-// failure until fixed; tagged `bugbash`.
+// read-modify-write (packages/ui/src/components/file-tree.tsx).
+// The symptom is reproducible; the mechanism is not isolated yet (one
+// hypothesis: concurrent per-directory writes clobber each other so only
+// the last survives). Expected failure until fixed; tagged `bugbash`.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
