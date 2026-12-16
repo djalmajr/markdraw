@@ -477,13 +477,37 @@ export function createFolder(deps: FolderDeps) {
    * persisted open-roots inventory ends empty. Stops at the first root whose
    * close was not applied (the registry refused the snapshot — and, should a
    * per-root interrupt such as an unsaved-changes prompt ever refuse the
-   * close, that root too), leaving the remaining roots open.
+   * close, that root too), leaving the remaining roots open and the rest of
+   * the inventory untouched.
+   *
+   * MRK-106 review F1: when every close applied, the rest of the inventory is
+   * cleared too. Roots that never showed in the tree — refused by the registry,
+   * failed with a read or permission error, or still pending while
+   * `restoreOpenRoots` runs — are saved inventory as well, and a restart must
+   * not reopen them after the user closed everything they saw. They are added
+   * to `closedByUser` so a restore still in flight skips them, and the clear
+   * runs inside the same serial queue as the closes.
    */
   async function handleCloseAllRoots(): Promise<void> {
+    let allApplied = true;
     for (const rootId of Array.from(rootPaths().keys())) {
       const applied = await handleCloseRoot(rootId);
-      if (!applied) break;
+      if (!applied) {
+        allApplied = false;
+        break;
+      }
     }
+    if (!allApplied) return;
+    await serial(async () => {
+      // A root that opened after the close loop's snapshot stays open for this
+      // session, but leaves the inventory with everything else.
+      for (const path of desiredRoots().keys()) closedByUser.add(path);
+      const wanted = new Map<string, string>();
+      desired = wanted;
+      persistOpenRoots(wanted);
+      // The pending tab roots are not workspaces: they never reopen from the
+      // inventory, so an empty `wanted` releases none of them.
+    });
   }
 
   async function handleEditorSave() {

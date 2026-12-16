@@ -740,6 +740,92 @@ describe("open roots persistence and reload restore", () => {
     ]);
   });
 
+  it("handleCloseAllRoots empties the whole inventory, including a root that never opened (MRK-106 F1)", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" },
+      { id: "/locked", path: "/locked" },
+    ]));
+    const { folder, roots } = setup();
+    readTreeFor = async (path) => {
+      if (path === "/locked") throw "Permission denied (os error 13)";
+      return [];
+    };
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    expect(await folder.restoreOpenRoots()).toEqual(["/notes"]);
+    warnSpy.mockRestore();
+
+    // /locked never showed in the tree: only /notes is open, and the
+    // inventory still names both.
+    expect(Array.from(roots().keys())).toEqual(["/notes"]);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([
+      { id: "/notes", path: "/notes" },
+      { id: "/locked", path: "/locked" },
+    ]);
+
+    await folder.handleCloseAllRoots();
+
+    expect(roots().size).toBe(0);
+    // Close All ends the whole saved inventory, not just the visible roots:
+    // a root the user never saw must not reopen on the next start.
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
+  });
+
+  it("handleCloseAllRoots during a restore keeps a pending root from opening afterwards (MRK-106 F1)", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" },
+      { id: "/plans", path: "/plans" },
+    ]));
+    const { folder, roots } = setup();
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = (path) => (path === "/plans" ? held.promise : Promise.resolve([]));
+
+    const restoring = folder.restoreOpenRoots();
+    await settle();
+    // /notes is open; /plans is still reading when Close All runs.
+    expect(Array.from(roots().keys())).toEqual(["/notes"]);
+
+    await folder.handleCloseAllRoots();
+    expect(roots().size).toBe(0);
+
+    // The restore's read finishes after Close All: /plans must not end up
+    // open nor back in the inventory. The return lists what the restore
+    // opened: /notes (which Close All then closed), not /plans.
+    held.resolve([]);
+    expect(await restoring).toEqual(["/notes"]);
+    expect(Array.from(roots().keys())).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
+  });
+
+  it("handleCloseAllRoots on a refused close leaves the rest of the inventory untouched (MRK-106 F1)", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" },
+      { id: "/locked", path: "/locked" },
+    ]));
+    const { folder, roots } = setup();
+    readTreeFor = async (path) => {
+      if (path === "/locked") throw "Permission denied (os error 13)";
+      return [];
+    };
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    expect(await folder.restoreOpenRoots()).toEqual(["/notes"]);
+    warnSpy.mockRestore();
+    expect(Array.from(roots().keys())).toEqual(["/notes"]);
+
+    // The only open root's close is refused by the registry: the bulk close
+    // stops and the inventory — including the root that never opened — stays
+    // as it is.
+    rejectMcpRoots = true;
+    const closeWarnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    await folder.handleCloseAllRoots();
+    closeWarnSpy.mockRestore();
+
+    expect(roots().size).toBe(1);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([
+      { id: "/notes", path: "/notes" },
+      { id: "/locked", path: "/locked" },
+    ]);
+  });
+
   it("handleCloseRoot reports whether the close was applied", async () => {
     const { folder, roots } = setup();
     const opening = folder.openFolderPath("/notes");
