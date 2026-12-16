@@ -163,7 +163,7 @@ function throwawayWorkspace(): string {
 // a warning, while an e2e instance may be alive: its data is in use.
 const E2E_IDENTITY = "app.markdraw-e2e";
 const E2E_VITE_PORT = (() => {
-  const raw = process.env.MARKDRAW_VITE_PORT ?? "2446";
+  const raw = process.env.MARKDRAW_VITE_PORT || "2446"; // empty → default, like run-e2e.sh
   const port = Number(raw);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(
