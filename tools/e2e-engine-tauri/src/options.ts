@@ -17,6 +17,14 @@ export interface TauriEngineOptions {
   readonly mode?: TauriEngineMode;
   /** Spawn-mode readiness bound (first Rust build is slow). Default 600000. */
   readonly startTimeoutMs?: number;
+  /**
+   * Absolute path of a folder to open as workspace automatically: after
+   * `init` readiness and after every `session.restart`/`session.reset`,
+   * the engine calls `window.__DEV__.openFolder(path)` and waits for the
+   * root to mount in the file tree. For throwaway copies only — nothing
+   * stops the agent from writing inside the opened folder.
+   */
+  readonly openFolder?: string;
 }
 
 export interface ResolvedTauriOptions {
@@ -27,6 +35,7 @@ export interface ResolvedTauriOptions {
   readonly nodeCap: number;
   readonly mode: TauriEngineMode;
   readonly startTimeoutMs: number;
+  readonly openFolder?: string;
 }
 
 const OPTION_KEYS = [
@@ -37,6 +46,7 @@ const OPTION_KEYS = [
   "nodeCap",
   "mode",
   "startTimeoutMs",
+  "openFolder",
 ] as const;
 
 export function resolveTauriOptions(
@@ -102,6 +112,22 @@ export function resolveTauriOptions(
       `tauri({ startTimeoutMs }) must be positive, got ${String(options.startTimeoutMs)}`,
     );
   }
+  let openFolder: string | undefined;
+  if (options.openFolder !== undefined) {
+    const trimmed =
+      typeof options.openFolder === "string" ? options.openFolder.trim() : "";
+    const isAbsolute =
+      trimmed.startsWith("/") ||
+      /^[A-Za-z]:[\\/]/.test(trimmed) ||
+      trimmed.startsWith("\\\\");
+    if (trimmed === "" || trimmed.includes("\0") || !isAbsolute) {
+      throw new ConfigurationError(
+        "INVALID_CONFIG",
+        `tauri({ openFolder }) must be a non-empty absolute path, got ${JSON.stringify(options.openFolder)}`,
+      );
+    }
+    openFolder = trimmed;
+  }
   return {
     bridgeHost,
     bridgePort,
@@ -110,6 +136,7 @@ export function resolveTauriOptions(
     nodeCap,
     mode,
     startTimeoutMs,
+    openFolder,
   };
 }
 

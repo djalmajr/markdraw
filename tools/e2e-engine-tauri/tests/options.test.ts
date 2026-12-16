@@ -45,6 +45,39 @@ describe("resolveTauriOptions", () => {
     expect(() => tauri({ bridgePort: 9223 })).toThrow(/9223/);
   });
 
+  test("openFolder defaults to unset and keeps an absolute path", () => {
+    expect(resolveTauriOptions().openFolder).toBeUndefined();
+    expect(
+      resolveTauriOptions({ openFolder: "/tmp/e2e-explore/workspace-1" })
+        .openFolder,
+    ).toBe("/tmp/e2e-explore/workspace-1");
+    // Windows absolute forms are accepted for parity with the app's own
+    // path normalization (folder.ts replaces backslashes).
+    expect(
+      resolveTauriOptions({ openFolder: "C:\\tmp\\workspace" }).openFolder,
+    ).toBe("C:\\tmp\\workspace");
+    expect(
+      resolveTauriOptions({ openFolder: "\\\\server\\share\\ws" }).openFolder,
+    ).toBe("\\\\server\\share\\ws");
+  });
+
+  test("openFolder refuses relative, empty and non-string values", () => {
+    expect(() => resolveTauriOptions({ openFolder: "relative/ws" })).toThrow(
+      /openFolder.*absolute/,
+    );
+    expect(() => resolveTauriOptions({ openFolder: "" })).toThrow(
+      /openFolder.*absolute/,
+    );
+    expect(() => resolveTauriOptions({ openFolder: "   " })).toThrow(
+      /openFolder/,
+    );
+    expect(() => resolveTauriOptions({ openFolder: 42 as never })).toThrow(
+      /openFolder/,
+    );
+    // The refusal is at factory/config time, before any connection.
+    expect(() => tauri({ openFolder: "relative" })).toThrow(/absolute/);
+  });
+
   test("rejects out-of-range ports and unknown options", () => {
     expect(() => resolveTauriOptions({ bridgePort: 0 })).toThrow();
     expect(() => resolveTauriOptions({ bridgePort: 70_000 })).toThrow();

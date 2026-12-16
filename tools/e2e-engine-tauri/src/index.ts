@@ -240,6 +240,75 @@ export function tauri(
     );
   };
 
+  /**
+   * `openFolder` option: call `window.__DEV__.openFolder(path)` and wait
+   * until the async open reports success and the folder's root header is
+   * mounted in the file tree (`.workspace-root-name` shows the folder
+   * basename, mirroring `getPathName` in the app's folder store). The
+   * promise result is parked on a window slot and read back, because the
+   * plugin's `execute_js` does not reliably return a script's completion
+   * value (see the reload-mark pattern above). No-op without the option.
+   */
+  const openConfiguredFolder = async (): Promise<void> => {
+    const path = resolved.openFolder;
+    if (path === undefined) return;
+    const expectedName =
+      path
+        .replace(/\\/g, "/")
+        .replace(/\/+$/, "")
+        .split("/")
+        .filter(Boolean)
+        .pop() || "Root";
+    try {
+      await requireClient().evalJs(
+        `window.__e2eTauriOpenFolderResult = null; (async () => { try { const dev = window.__DEV__; if (!dev || typeof dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); const opened = await dev.openFolder(${JSON.stringify(path)}); window.__e2eTauriOpenFolderResult = { opened: opened === true }; } catch (err) { window.__e2eTauriOpenFolderResult = { opened: false, error: String((err && err.message) || err) }; } })(); 'started'`,
+        2_000,
+      );
+    } catch (err) {
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: openFolder(${JSON.stringify(path)}) dispatch failed: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
+    const timeoutMs = resolved.readyTimeoutMs;
+    const deadline = Date.now() + timeoutMs;
+    let lastState = "no response yet";
+    while (Date.now() < deadline) {
+      try {
+        const probe = (await requireClient().evalJs(
+          `({ result: window.__e2eTauriOpenFolderResult || null, rootNames: Array.from(document.querySelectorAll('.workspace-root-name')).map((el) => (el.textContent || '').trim()) })`,
+          2_000,
+        )) as {
+          result?: { opened?: boolean; error?: string } | null;
+          rootNames?: string[];
+        } | null;
+        const result = probe?.result ?? null;
+        const rootNames = probe?.rootNames ?? [];
+        lastState = `result=${JSON.stringify(result)} rootNames=${JSON.stringify(rootNames)}`;
+        if (result?.opened === false) {
+          throw new EngineError(
+            "INVALID_STATE",
+            `tauri engine: openFolder(${JSON.stringify(path)}) did not open the folder: ${result.error ?? "__DEV__.openFolder returned false"}`,
+            { retryable: false },
+          );
+        }
+        if (result?.opened === true && rootNames.includes(expectedName)) {
+          return;
+        }
+      } catch (err) {
+        if (err instanceof EngineError) throw err;
+        lastState = (err as Error).message;
+      }
+      await sleep(250);
+    }
+    throw new EngineError(
+      "INVALID_STATE",
+      `tauri engine: openFolder(${JSON.stringify(path)}) root ${JSON.stringify(expectedName)} never mounted within ${timeoutMs}ms (${lastState})`,
+      { retryable: false },
+    );
+  };
+
   interface SnapshotInternal {
     root: SemanticNode;
     children: SemanticNode[];
@@ -361,13 +430,14 @@ export function tauri(
       client = connected;
       try {
         await waitForDev(resolved.readyTimeoutMs, info.signal);
+        await openConfiguredFolder();
       } catch (err) {
         client = null;
         connected.close();
         throw err;
       }
       info.log(
-        `tauri bridge connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")`,
+        `tauri bridge connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")${resolved.openFolder !== undefined ? `, workspace opened: ${resolved.openFolder}` : ""}`,
       );
     },
     async dispose() {
@@ -490,11 +560,13 @@ export function tauri(
     session: {
       async restart() {
         await reloadAndWait("");
+        await openConfiguredFolder();
       },
       async reset() {
         await reloadAndWait(
           "try { localStorage.clear(); } catch (e) {} try { sessionStorage.clear(); } catch (e) {}",
         );
+        await openConfiguredFolder();
       },
     },
     fixtures: {
