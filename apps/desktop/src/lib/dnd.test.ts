@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import * as m from "@markdraw/i18n";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
@@ -10,7 +10,9 @@ import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 // `@tauri-apps/api/core`; dnd.ts's `webviewWindow` import would fail to link
 // against that mock ("SERIALIZE_TO_IPC_FN not found"), so the webview import
 // is mocked here too — dnd.ts is the only importer, and the tests never call
-// setupTauriDnd. (Same reasoning as file-loader.test.ts's core mock.)
+// setupTauriDnd (its solid-js lifecycle is a stub in Bun's SSR build; the
+// Linux wiring itself is tested through installHtml5DropIfSupported below).
+// (Same reasoning as file-loader.test.ts's core mock.)
 mock.module("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => {
     throw new Error("setupTauriDnd is not exercised by these tests");
@@ -32,36 +34,51 @@ mock.module("@markdraw/ui/components/ui/toast.tsx", () => ({
     toastCalls.push(props);
   },
 }));
-const { parseUriListPaths, createHtml5DropHandlers, createDroppedPathOpener, usesHtml5Drop } =
-  await import("./dnd.ts");
+const {
+  parseUriListPaths,
+  createHtml5DropHandlers,
+  installHtml5Drop,
+  installHtml5DropIfSupported,
+  createDroppedPathOpener,
+  usesHtml5Drop,
+} = await import("./dnd.ts");
 
 // --- fakes -----------------------------------------------------------------
 
 /** Minimal DragEvent stand-in: the handlers only read `dataTransfer` and call
- * `preventDefault`, so no DOM is needed (Bun's test runtime has none). */
-function dragEvent(types: string[], uriList = "") {
+ * `preventDefault`/`stopPropagation`, so no DOM is needed (Bun's test runtime
+ * has none). `files` stands in for `dataTransfer.files`. */
+function dragEvent(types: string[], uriList = "", files?: Array<{ name: string }>) {
   const event = {
     prevented: false,
+    stopped: false,
     preventDefault() {
       event.prevented = true;
     },
+    stopPropagation() {
+      event.stopped = true;
+    },
     dataTransfer: {
       types,
+      files,
       getData: (type: string) => (type === "text/uri-list" ? uriList : ""),
     },
   };
-  return event as unknown as DragEvent & { prevented: boolean };
+  return event as unknown as DragEvent & { prevented: boolean; stopped: boolean };
 }
 
 function fakeState() {
   const recentFiles: Array<{ entry: FSEntry; rootPath: string }> = [];
+  const overFlags: boolean[] = [];
   return {
     recentFiles,
+    overFlags,
     showHiddenEntries: () => false,
     rootName: () => "root",
     pushRecentFile: (args: { entry: FSEntry; rootName: string; rootPath: string }) => {
       recentFiles.push({ entry: args.entry, rootPath: args.rootPath });
     },
+    setDragOver: (over: boolean) => overFlags.push(over),
   };
 }
 
@@ -145,11 +162,12 @@ describe("usesHtml5Drop", () => {
 // --- 2. HTML5 drop path -----------------------------------------------------
 
 describe("createHtml5DropHandlers", () => {
-  it("handles a file drag: prevents default and opens the decoded first path", () => {
+  it("handles a file drag: prevents default, stops it at the window and opens the decoded first path", () => {
     const opened: string[] = [];
     const over: boolean[] = [];
     const handlers = createHtml5DropHandlers({
       onDropPath: (path) => opened.push(path),
+      onDropFailed: () => {},
       setDragOver: (v) => over.push(v),
     });
 
@@ -163,6 +181,10 @@ describe("createHtml5DropHandlers", () => {
     expect(enter.prevented).toBe(true);
     expect(overEvent.prevented).toBe(true);
     expect(drop.prevented).toBe(true);
+    // File drags are stopped so CodeMirror and the rest of the page never see them.
+    expect(enter.stopped).toBe(true);
+    expect(overEvent.stopped).toBe(true);
+    expect(drop.stopped).toBe(true);
     expect(over).toEqual([true, false]);
     expect(opened).toEqual(["/home/u/My Docs"]);
   });
@@ -171,6 +193,7 @@ describe("createHtml5DropHandlers", () => {
     const opened: string[] = [];
     const handlers = createHtml5DropHandlers({
       onDropPath: (path) => opened.push(path),
+      onDropFailed: () => {},
       setDragOver: () => {},
     });
     const drop = dragEvent(["text/uri-list"], "file:///x\n");
@@ -179,11 +202,12 @@ describe("createHtml5DropHandlers", () => {
     expect(opened).toEqual(["/x"]);
   });
 
-  it("leaves a non-file drag (text) alone: no preventDefault, no open", () => {
+  it("leaves a non-file drag (text) alone: no preventDefault, no stop, no open", () => {
     const opened: string[] = [];
     const over: boolean[] = [];
     const handlers = createHtml5DropHandlers({
       onDropPath: (path) => opened.push(path),
+      onDropFailed: () => {},
       setDragOver: (v) => over.push(v),
     });
 
@@ -197,6 +221,9 @@ describe("createHtml5DropHandlers", () => {
     expect(enter.prevented).toBe(false);
     expect(overEvent.prevented).toBe(false);
     expect(drop.prevented).toBe(false);
+    expect(enter.stopped).toBe(false);
+    expect(overEvent.stopped).toBe(false);
+    expect(drop.stopped).toBe(false);
     expect(over).toEqual([]);
     expect(opened).toEqual([]);
   });
@@ -205,6 +232,7 @@ describe("createHtml5DropHandlers", () => {
     const over: boolean[] = [];
     const handlers = createHtml5DropHandlers({
       onDropPath: () => {},
+      onDropFailed: () => {},
       setDragOver: (v) => over.push(v),
     });
     const fileDrag = () => dragEvent(["Files"], "file:///x\n");
@@ -225,6 +253,203 @@ describe("createHtml5DropHandlers", () => {
     handlers.dragenter(fileDrag());
     handlers.dragleave(fileDrag());
     expect(over).toEqual([true, false, true, false, true, false]);
+  });
+
+  it("keeps the highlight on across a drag that crosses where an inert frame sits", () => {
+    // With `.app.drag-over iframe { pointer-events: none }` (index.css) the
+    // frame takes no drag events at all: crossing where it sits produces no
+    // enter/leave pair for it, so the counter never dips and the highlight
+    // does not flicker off mid-drag.
+    const over: boolean[] = [];
+    const handlers = createHtml5DropHandlers({
+      onDropPath: () => {},
+      onDropFailed: () => {},
+      setDragOver: (v) => over.push(v),
+    });
+    const fileDrag = () => dragEvent(["Files"], "file:///x\n");
+
+    handlers.dragenter(fileDrag()); // into the window
+    handlers.dragenter(fileDrag()); // onto an element above the frame
+    // ...the pointer crosses the (inert) frame: no events fire at all...
+    handlers.dragleave(fileDrag()); // back out of the element
+    handlers.dragleave(fileDrag()); // out of the window
+    expect(over).toEqual([true, false]);
+  });
+});
+
+// --- 3. drops without a usable path (F3) ------------------------------------
+
+describe("createHtml5DropHandlers — file drop without a usable path", () => {
+  function failingHandlers(failed: Array<string | undefined>) {
+    return createHtml5DropHandlers({
+      onDropPath: () => {},
+      onDropFailed: (name) => failed.push(name),
+      setDragOver: () => {},
+    });
+  }
+
+  it("reports the failure with the first dropped file's name when no URI decodes to a path", () => {
+    const failed: Array<string | undefined> = [];
+    const handlers = failingHandlers(failed);
+    // A non-UTF-8 name: decodeURIComponent throws, the entry is skipped, and
+    // the drop would otherwise be a silent no-op.
+    const drop = dragEvent(["Files", "text/uri-list"], "file:///tmp/%FF.md", [{ name: "café.md" }]);
+    handlers.drop(drop);
+    expect(drop.prevented).toBe(true);
+    expect(drop.stopped).toBe(true);
+    expect(failed).toEqual(["café.md"]);
+  });
+
+  it("reports the failure without a name when the platform lists no files", () => {
+    const failed: Array<string | undefined> = [];
+    const handlers = failingHandlers(failed);
+    const drop = dragEvent(["Files"], "");
+    handlers.drop(drop);
+    expect(drop.prevented).toBe(true);
+    // Length first: Bun's toEqual considers [] and [undefined] equal, so
+    // toEqual([undefined]) alone would not catch a dropped report.
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toBeUndefined();
+  });
+});
+
+// --- 4. install/dispose wiring (F4) -----------------------------------------
+
+describe("installHtml5Drop", () => {
+  /** Records add/removeEventListener calls: no DOM in Bun's test runtime. */
+  function fakeTarget() {
+    const added: Array<{ type: string; fn: unknown; capture: unknown }> = [];
+    const removed: Array<{ type: string; fn: unknown; capture: unknown }> = [];
+    return {
+      added,
+      removed,
+      addEventListener(type: string, fn: unknown, capture?: unknown) {
+        added.push({ type, fn, capture });
+      },
+      removeEventListener(type: string, fn: unknown, capture?: unknown) {
+        removed.push({ type, fn, capture });
+      },
+    };
+  }
+
+  it("registers the four drag listeners in the capture phase and removes exactly them on dispose", () => {
+    const target = fakeTarget();
+    const handlers = createHtml5DropHandlers({
+      onDropPath: () => {},
+      onDropFailed: () => {},
+      setDragOver: () => {},
+    });
+    const dispose = installHtml5Drop(target as unknown as EventTarget, handlers);
+
+    expect(target.added.map((entry) => entry.type)).toEqual(["dragenter", "dragover", "dragleave", "drop"]);
+    expect(target.added.map((entry) => entry.fn)).toEqual([
+      handlers.dragenter,
+      handlers.dragover,
+      handlers.dragleave,
+      handlers.drop,
+    ]);
+    // Capture is what lets the window stop a file drag before CodeMirror sees it.
+    for (const entry of target.added) expect(entry.capture).toBe(true);
+    expect(target.removed).toEqual([]);
+
+    dispose();
+    expect(target.removed.map((entry) => entry.type)).toEqual(["dragenter", "dragover", "dragleave", "drop"]);
+    expect(target.removed.map((entry) => entry.fn)).toEqual(target.added.map((entry) => entry.fn));
+    for (const entry of target.removed) expect(entry.capture).toBe(true);
+  });
+});
+
+// --- 5. the Linux wiring end to end (F1/F3/F4) ------------------------------
+
+describe("installHtml5DropIfSupported", () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const originalNavigator = globalThis.navigator;
+
+  function installFakeWindow() {
+    const added: Array<{ type: string; fn: (event: DragEvent) => void; capture: unknown }> = [];
+    const removed: Array<{ type: string; fn: unknown; capture: unknown }> = [];
+    const fakeWindow = {
+      added,
+      removed,
+      addEventListener(type: string, fn: (event: DragEvent) => void, capture?: unknown) {
+        added.push({ type, fn, capture });
+      },
+      removeEventListener(type: string, fn: unknown, capture?: unknown) {
+        removed.push({ type, fn, capture });
+      },
+    };
+    (globalThis as { window?: unknown }).window = fakeWindow;
+    return fakeWindow;
+  }
+
+  function setPlatform(platform: string) {
+    Object.defineProperty(globalThis, "navigator", {
+      value: { platform },
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  afterAll(() => {
+    (globalThis as { window?: unknown }).window = originalWindow;
+    Object.defineProperty(globalThis, "navigator", {
+      value: originalNavigator,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it("on Linux installs the four capture listeners, opens drops, toasts pathless ones, and removes them on dispose", () => {
+    setPlatform("Linux x86_64");
+    const win = installFakeWindow();
+    const state = fakeState();
+    const opened: string[] = [];
+    const dispose = installHtml5DropIfSupported(
+      async (path) => {
+        opened.push(path);
+      },
+      state.setDragOver,
+    );
+
+    expect(typeof dispose).toBe("function");
+    expect(win.added.map((entry) => entry.type)).toEqual(["dragenter", "dragover", "dragleave", "drop"]);
+    for (const entry of win.added) expect(entry.capture).toBe(true);
+
+    const dropListener = win.added.find((entry) => entry.type === "drop")!.fn;
+
+    // A usable path opens as before.
+    dropListener(dragEvent(["Files", "text/uri-list"], "file:///home/u/notes\n"));
+    expect(opened).toEqual(["/home/u/notes"]);
+    expect(state.overFlags).toEqual([false]); // the drop clears the highlight
+
+    // A file drop whose uri-list yields no path: the toast names the file.
+    dropListener(dragEvent(["Files"], "", [{ name: "café.md" }]));
+    expect(toastCalls).toHaveLength(1);
+    expect(toastCalls[0]?.title).toBe(m.dnd_open_failed({ name: "café.md" }));
+    expect(toastCalls[0]?.variant).toBe("error");
+
+    // No usable path and no files listed: the generic key, still one toast per drop.
+    dropListener(dragEvent(["Files"], ""));
+    expect(toastCalls).toHaveLength(2);
+    expect(toastCalls[1]?.title).toBe(m.dnd_open_failed_generic());
+
+    dispose!();
+    expect(win.removed.map((entry) => entry.type)).toEqual(["dragenter", "dragover", "dragleave", "drop"]);
+    expect(win.removed.map((entry) => entry.fn)).toEqual(win.added.map((entry) => entry.fn));
+    for (const entry of win.removed) expect(entry.capture).toBe(true);
+  });
+
+  it("installs nothing off Linux", () => {
+    setPlatform("MacIntel");
+    const win = installFakeWindow();
+    const dispose = installHtml5DropIfSupported(
+      async () => {},
+      () => {},
+    );
+
+    expect(dispose).toBeUndefined();
+    expect(win.added).toEqual([]);
+    expect(win.removed).toEqual([]);
   });
 });
 

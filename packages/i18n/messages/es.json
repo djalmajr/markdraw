@@ -49,6 +49,7 @@
   "empty_dropzone_title": "Suelte una carpeta/archivo aquí o haga clic para abrir",
   "empty_dropzone_hint": "Compatible con archivos .adoc, .md, .html y .excalidraw",
   "dnd_open_failed": "No se pudo abrir “{name}”",
+  "dnd_open_failed_generic": "No se pudo abrir el elemento arrastrado",
   "empty_select_file_title": "Selecciona un archivo",
   "empty_select_file_hint": "Elige un archivo .adoc desde la barra lateral para previsualizarlo.",
   "empty_recent_heading": "Recientes",

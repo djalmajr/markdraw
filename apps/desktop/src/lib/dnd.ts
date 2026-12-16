@@ -60,12 +60,29 @@ export interface Html5DropHandlers {
  * anything else — passes through without `preventDefault`. `dragover` must
  * `preventDefault` or the browser never fires `drop`.
  *
+ * File drags are additionally stopped at the window (`stopPropagation()`
+ * after `preventDefault()` in `dragenter`/`dragover`/`drop`). Installed in
+ * the capture phase (`installHtml5Drop`), the window is the first node every
+ * event passes, so nothing below it ever sees a file drag: CodeMirror's own
+ * drop handler above all, which would read the dropped file and insert its
+ * text into the open document while the drop also opens the file as a
+ * workspace root. Non-file drags keep bubbling untouched.
+ *
  * `dragenter`/`dragleave` fire for every nested element the pointer crosses;
  * the depth counter keeps the highlight on until the drag really leaves the
- * window, so nested elements cannot flicker it off.
+ * window, so nested elements cannot flicker it off. While the highlight is
+ * on, embedded frames are `pointer-events: none` (`packages/ui` `index.css`),
+ * so a drag crossing where a frame sits produces no leave/enter pair for it
+ * and the counter stays correct.
+ *
+ * A file drag whose drop yields no usable path (empty or unparseable
+ * `text/uri-list`) reports through `onDropFailed` — with the first dropped
+ * file's name when the platform lists one — so the caller can say so instead
+ * of doing nothing silently.
  */
 export function createHtml5DropHandlers(deps: {
   onDropPath: (path: string) => void;
+  onDropFailed: (fileName?: string) => void;
   setDragOver: (over: boolean) => void;
 }): Html5DropHandlers {
   let depth = 0;
@@ -79,12 +96,14 @@ export function createHtml5DropHandlers(deps: {
     dragenter: (event) => {
       if (!carriesFiles(event)) return;
       event.preventDefault();
+      event.stopPropagation();
       depth += 1;
       if (depth === 1) deps.setDragOver(true);
     },
     dragover: (event) => {
       if (!carriesFiles(event)) return;
       event.preventDefault();
+      event.stopPropagation();
     },
     dragleave: (event) => {
       if (!carriesFiles(event)) return;
@@ -94,12 +113,50 @@ export function createHtml5DropHandlers(deps: {
     drop: (event) => {
       if (!carriesFiles(event)) return;
       event.preventDefault();
+      event.stopPropagation();
       depth = 0;
       deps.setDragOver(false);
       const uriList = event.dataTransfer?.getData("text/uri-list") ?? "";
       const paths = parseUriListPaths(uriList);
-      if (paths.length > 0) deps.onDropPath(paths[0]);
+      if (paths.length > 0) {
+        deps.onDropPath(paths[0]);
+        return;
+      }
+      // No usable path survived parsing: report the drop so the caller can
+      // toast instead of failing silently. Name the first dropped file when
+      // the platform lists one.
+      const files = event.dataTransfer?.files;
+      deps.onDropFailed(files && files.length > 0 ? files[0].name : undefined);
     },
+  };
+}
+
+/**
+ * Registers the four HTML5 drag handlers on `target` in the capture phase
+ * and returns the disposer that removes exactly the same four listeners
+ * (same function references, same capture flag).
+ *
+ * Capture is the point: the window is the first node every event passes on
+ * its way down, so a capture-phase window listener sees file drags before
+ * any page handler below — and its `stopPropagation` (in the handlers) keeps
+ * them from CodeMirror and the rest of the page. A bubble-phase window
+ * listener would run after CodeMirror's own `drop` handling had already
+ * inserted the file's text.
+ */
+export function installHtml5Drop(target: EventTarget, handlers: Html5DropHandlers): () => void {
+  const entries: Array<[type: string, handler: (event: DragEvent) => void]> = [
+    ["dragenter", handlers.dragenter],
+    ["dragover", handlers.dragover],
+    ["dragleave", handlers.dragleave],
+    ["drop", handlers.drop],
+  ];
+  for (const [type, handler] of entries) {
+    target.addEventListener(type, handler as EventListener, true);
+  }
+  return () => {
+    for (const [type, handler] of entries) {
+      target.removeEventListener(type, handler as EventListener, true);
+    }
   };
 }
 
@@ -112,6 +169,16 @@ function displayNameOf(droppedPath: string): string {
 
 function toastOpenFailed(droppedPath: string) {
   showToast({ title: m.dnd_open_failed({ name: displayNameOf(droppedPath) }), variant: "error", duration: 8000 });
+}
+
+/** Toast for a file drop that yielded no usable path: names the first
+ * dropped file when the platform lists one, otherwise a generic key. */
+function toastDropWithoutPath(fileName?: string) {
+  showToast({
+    title: fileName ? m.dnd_open_failed({ name: fileName }) : m.dnd_open_failed_generic(),
+    variant: "error",
+    duration: 8000,
+  });
 }
 
 /**
@@ -194,6 +261,28 @@ export function usesHtml5Drop(platform: string): boolean {
   return platform.startsWith("Linux");
 }
 
+/**
+ * The Linux HTML5 wiring: on Linux (native drop off — see lib.rs) registers
+ * the drop handlers on `window` and returns the disposer; off Linux it
+ * installs nothing and returns undefined. Every other drag (text into the
+ * editor, dnd-kit's pointer-based tab drags) is untouched. The listeners go
+ * in on the capture phase and file drags are stopped at the window, so
+ * CodeMirror and the rest of the page never see one (it would insert the
+ * dropped file's text into the open document).
+ */
+export function installHtml5DropIfSupported(
+  openDroppedPath: (path: string) => Promise<void>,
+  setDragOver: (over: boolean) => void,
+): (() => void) | undefined {
+  if (!usesHtml5Drop(navigator.platform)) return undefined;
+  const handlers = createHtml5DropHandlers({
+    onDropPath: (path) => void openDroppedPath(path),
+    onDropFailed: (fileName) => toastDropWithoutPath(fileName),
+    setDragOver,
+  });
+  return installHtml5Drop(window, handlers);
+}
+
 export function setupTauriDnd(deps: TauriDndDeps) {
   const { state } = deps;
   const openDroppedPath = createDroppedPathOpener(deps);
@@ -213,26 +302,10 @@ export function setupTauriDnd(deps: TauriDndDeps) {
       }
     });
 
-    // Linux: the native drop is off (see lib.rs), so WebKitGTK delivers HTML5
-    // drag events to the page instead — handle them here. Every other drag
-    // (text into the editor, dnd-kit's pointer-based tab drags) is untouched.
-    let removeHtml5Drop: (() => void) | undefined;
-    if (usesHtml5Drop(navigator.platform)) {
-      const handlers = createHtml5DropHandlers({
-        onDropPath: (path) => void openDroppedPath(path),
-        setDragOver: (over) => state.setDragOver(over),
-      });
-      window.addEventListener("dragenter", handlers.dragenter);
-      window.addEventListener("dragover", handlers.dragover);
-      window.addEventListener("dragleave", handlers.dragleave);
-      window.addEventListener("drop", handlers.drop);
-      removeHtml5Drop = () => {
-        window.removeEventListener("dragenter", handlers.dragenter);
-        window.removeEventListener("dragover", handlers.dragover);
-        window.removeEventListener("dragleave", handlers.dragleave);
-        window.removeEventListener("drop", handlers.drop);
-      };
-    }
+    const removeHtml5Drop = installHtml5DropIfSupported(
+      openDroppedPath,
+      (over) => state.setDragOver(over),
+    );
 
     return () => {
       void unlisten.then((fn) => fn());

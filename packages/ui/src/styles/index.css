@@ -247,6 +247,17 @@
   box-shadow: inset 0 0 0 3px hsl(var(--primary));
 }
 
+/* While a file drag is active, embedded frames (the HTML preview, the
+   Excalidraw frame) must stay out of the drag's way: drag events would go to
+   the frame's own document, the page handlers would never see the drag, and
+   WebKit's default for a file dropped on a document without handlers is to
+   navigate the frame to the file. The enter/leave counter in dnd.ts keeps
+   the highlight on meanwhile; with frames inert, crossing where one sits
+   produces no leave/enter pair, so the counter stays correct. */
+.app.drag-over iframe {
+  pointer-events: none;
+}
+
 /* Reader / Zen mode — F11 toggles. Hides every chrome surface so
    only the rendered preview shows. The `<Show>` blocks for the
    panels still hold their state in memory; this is purely visual. */
