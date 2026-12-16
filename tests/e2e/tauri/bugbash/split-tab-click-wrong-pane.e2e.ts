@@ -109,6 +109,9 @@ async function setupGuideInactiveInPane2(
   await nav.getByText("notes.md").tap();
   await screen.getByRole("button", /split editor/i).tap();
   await nav.getByText("guide.adoc").doubleTap();
+  // Editor mode is per tab: store Edit & Preview on the guide tab so a
+  // later activation of it mounts an editor (point check F1).
+  await screen.getByRole("tab", "Edit & Preview").tap();
   await nav.getByText("README.md").tap();
   await screen.getByRole("tab", "Edit & Preview").tap();
   await expect(
