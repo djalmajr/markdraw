@@ -71,6 +71,26 @@ also a devDependency here: the icons plugin resolves
 bun run --cwd packages/ui-races test:tear
 ```
 
+`test:tear` runs every gate in turn: `tests/gate.sh` (the two browser
+component tests below), then `gate-external-reload.sh`,
+`gate-chat-steering-queue.sh`, `gate-duplicate-tab-ids.sh` and
+`gate-conversion-generation.sh` (the model tests, each described in its
+own section). It stops at the first gate that fails. A replay stage
+accepts a stale token only on tear's exact message (`stale token: the
+test's choices changed, so it can't replay;`), never on the bare word
+"stale", which can also appear in a test's own id.
+
+**Runtime build.** A `*.tear.ts` model test that imports Solid must run
+with `--conditions browser`. Without it Bun resolves `solid-js` to its
+server build (`dist/server.js`), where signal writes apply at once. The
+app runs the browser build (`dist/solid.js`), where writes are staged
+until Solid flushes, so a model on the server build tests a different
+runtime. Its "unreachable" or "no defect" verdicts are then worthless.
+The `*.tear.tsx` component tests get the browser build from
+`vite.config.ts` (`resolve.conditions`). Inside an action, insert a
+`flush()` only where the app has a dispatch boundary, and cite the
+`file:line` that proves it.
+
 `tests/gate.sh`: replays the pinned token (PASS or `stale`
 accepted — see below), then a short search of 25 runs. Measured
 2026-12-15 on this machine: ~5.7 s/run, so the gate is roughly
@@ -152,9 +172,747 @@ PASS — the search did not isolate a new cause beyond the planted one
 in that round; the original 2-of-5 manual flake remains explained only
 by the send-path class above.
 
+## editor-swap-undo (MRK-75): swap vs undo history vs autosave
+
+Race test for Cinzel **MRK-75** (e2e pin: bugbash PV-15
+`tests/e2e/tauri/bugbash/undo-enabled-after-switch.e2e.ts`): the
+document swap in the editor (`packages/ui/src/components/editor.tsx`,
+the `props.content` effect) replaces the whole document tagged only
+with the custom `externalContentSwap` annotation — no
+`Transaction.addToHistory.of(false)` — so every file/tab swap is
+recorded as an undoable edit. Undo lights up on a pristine tab
+(`canUndo` = `undoDepth > 0`), pressing it puts the previous file's
+text into the live buffer, and the 1 s autosave
+(`apps/desktop/src/lib/file-autosave.ts`) writes that cross-file text
+to disk.
+
+Mounts the **real** `Editor` and reuses the **real** `createFileAutosave`
+over an in-memory file API — the module loads without a Tauri runtime,
+so the production guard logic (1 s timer, fire-time identity/dirty
+guards) is what runs; the pane behind it is a signal-only harness stub
+(the slice the autosave reads: buffers, file identity, tab), and the
+save target mirrors `folder.ts handleEditorSave` (read buffer
+synchronously, write, update `savedContent` under the post-await
+identity guards). Competing actions, one per step: **type** (real
+keystrokes at the document end), **swap** (the tab-switch content
+change), **undo** (the toolbar `undoTrigger` path — offered only while
+the UI offers it, i.e. `canUndo`), **clock advance** (50 ms races the
+autosave timer, 1100 ms crosses the delay).
+
+Invariants asserted in `check` after every settled step:
+
+- `swap-buffer-matches` — right after a swap the buffer equals the
+  swapped-in file (hard assert: holds today and after the fix).
+- `swap-not-undoable` — right after a swap with no edits since, Undo is
+  not available. Scoped to a **clean session** (no user edit before the
+  swap): that is the pristine-tab defect class (PV-15), and the only
+  scope the MRK-75 fix can satisfy — an edit made before the swap leaves
+  real history behind it even once fixed, so `canUndo` there is not a
+  violation of this defect.
+- `no-cross-write` — the in-memory disk content of a file never holds text
+  that did not legitimately belong to it. Counted only on runs where the
+  save really ran (`writeLog` non-empty). Provenance is tracked: an undo
+  that leaves a buffer outside the active file's own legitimate texts (the
+  defect: it restored the other file's text) marks the file contaminated,
+  and typing on a contaminated buffer never adds its content to the
+  legitimate set — so typing after an undo cannot launder the cross-write
+  into it. Any write whose content is not in the written file's own
+  legitimate set, or that contains the other file's text, fires the mask.
+- `doc-tracking-sound` — the harness's document mirror equals what
+  CodeMirror really renders (`.cm-line` join), or the buffer-based
+  invariants would prove the wrong thing.
+- `swap-reached` / `save-reached` — at the final settle, the run really
+  swapped and really saved (reachability: a run where the guards
+  cancelled everything cannot pass vacuously). `choices` stops offering
+  no-progress actions near `maxSteps` to make that structural.
+
+### Known-bug flip (MRK-75)
+
+The test fails today on the defect — masked as a known bug so the gate
+stays green until the fix lands (Tear 0.3.1 `knownBug`, verified against
+the installed `.d.ts`):
+
+- `knownBug("mrk-75-cross-write", { issue: "MRK-75" })` fires where the
+  cross-write is caught (mid-trial, after the consequence chain ran);
+- `knownBug("mrk-75-swap-in-history", { issue: "MRK-75" })` is deferred
+  to the final settle, so the trial first exercises the chain
+  (swap → undo → autosave).
+
+The gate (`test:tear`) runs the default `--masks skip`: today the search
+prints `PASS (masked) … masked: mrk-75-… xN` — the masked counts are the
+evidence the test still bites. To see the failures unmasked:
+
+```sh
+bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run --keep-going
+```
+
+**When the MRK-75 fix lands** (`Transaction.addToHistory.of(false)` on
+the swap dispatch), the flip is: `--masks run` stops failing (exit 0,
+no `known-bug:` lines) and the gate's masked counts drop to 0. That fix
+slice removes the `knownBug` calls and the guidance/mask scaffolding
+with them — including the gate's masked-identity assertion. Until then
+the gate must stay green **with** the masked line: a plain `PASS`
+without masks before the fix means the test lost its bite, so `gate.sh`
+asserts both masked identities (`mrk-75-cross-write`,
+`mrk-75-swap-in-history`) appear in the default run's output and fails
+the gate when either is missing. The fix slice removes that assertion
+together with the `knownBug` markers.
+
+No pinned token for this test: today's failure is a masked known bug,
+and the flip proof below is a copy run, not a replay.
+
+### Proving the test against the defect (planted fix)
+
+In a throwaway copy — never in the working tree:
+
+```sh
+soho mutation-copy --print-path --source <worktree>
+soho mutation-guard <copy> --source <worktree>
+cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install   # lefthook prepare may fail (no git in copy)
+```
+
+Plant the fix in the copy's `packages/ui/src/components/editor.tsx`
+(swap dispatch: `annotations: [externalContentSwap.of(true),
+Transaction.addToHistory.of(false)]`, importing `Transaction` from
+`@codemirror/state`), then from the copy's `packages/ui-races`:
+
+```sh
+bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run
+# today (unfixed):  exit 1, known-bug:mrk-75-* failures
+# fixed copy:       exit 0, no masked bugs — the gate reports the fix
+```
+
+Release the copy with `soho copies release <copy>`.
+
 ## Files
 
 - `ai-panel-scroll.tear.tsx` — the test + `mount()` (real panel, mock provider).
+- `editor-swap-undo.tear.tsx` — the MRK-75 test + `mount()` (real Editor,
+  real `createFileAutosave`, in-memory file API).
 - `vite.config.ts` — tear Vite build (solid + tailwind + icons).
-- `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs.
+- `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs of both tests.
 - `tear.pins.json` — pinned token record (`tear pin`).
+
+# Tear: conversion-generation
+
+Deterministic race test for the edit-conversion generation contract of
+`packages/ui/src/composables/create-app-state.ts` — "Every edit takes a
+generation; only a result of the newest generation, for the document the
+pane still shows, is published" — driven through the REAL machinery:
+`createAppState` (real `scheduleEdit`, `runEditConverts`, `carryEdit`,
+`debouncedConvert`), the real pane/tab stores, and the real rename/move/
+activate flows from `apps/desktop/src/lib/tab-actions.ts`. The converter is
+a test double whose completions are actions, so a conversion can finish in
+any order. Model test (`*.tear.ts`, local host, `clock: "virtual"` — the
+300 ms debounce fires through `ctx.clock.advanceMs`); DOM globals come from
+`conversion-generation-dom.ts` (happy-dom resolved by relative path into
+`packages/ui/node_modules` — this package adds no dependency; timers are
+deliberately not copied so tear's virtual clock owns the app's time).
+
+The model runs on Solid's **browser build**: the gate passes
+`--conditions browser`, so `bunx tear test` resolves `solid-js` to
+`dist/solid.js` — the build the desktop app ships (`vite.config.ts` and
+`packages/ui/vitest.config.ts` use the same `["development", "browser"]`
+conditions). With no export condition Bun resolves the **server (SSR)**
+build (`dist/server.js`), where signal writes are synchronous; in the
+browser build writes are **staged** and a read in the same task sees the
+pre-write value until Solid's scheduling point publishes them
+(`schedule()` queues `queueMicrotask(flush)`,
+`@solidjs/signals` prod `scheduler.js:618`). A no-condition run therefore
+tests a different runtime than the app — the same class of error as the
+duplicate-tab-ids gate's SSR-build finding. The model mirrors the app's
+task delivery: one action is one event dispatch — its production calls run
+in one staged task with no flush inside — and each action ends at Solid's
+post-dispatch flush. Where the app delivers two calls in separate
+dispatches (a pane mousedown activating before a LATER typing dispatch;
+`repointTabs` before the tree refresh — `folder.ts:591-592`), the model keeps
+the dispatch boundary; where the app runs them in one dispatch (the
+`repointTabs` loop; the editor onChange's activate + convert), the model
+runs them in one staged task exactly as production does.
+
+Keyboard focus is modelled as its own concern because of **MRK-102**. The
+app has two ways to make a pane active and they differ in DOM focus: a pane
+mousedown (`pane-view.tsx:472` -> `onActivate`) activates AND focuses that
+pane's editor, while the Ctrl+1/Ctrl+2 "Focus first/second pane" command
+(`apps/desktop/src/app.tsx:3493-3501`, menu `:3043-3060`) calls only
+`setActivePane` — it never moves DOM focus (`create-pane-manager.ts:89-94`
+writes the signal only). So the ACTIVE pane and the DOM-FOCUSED editor can be
+different panes. The model tracks the split — `pointerFocus(pane)` is the
+mousedown dispatch (sets active pane AND DOM focus), `shortcutFocus(pane)` is
+the Ctrl+1/2 command (sets the active pane, leaves DOM focus behind) — and
+`edit` types into the editor that HOLDS DOM focus, running in ONE staged task
+with no inner flush what the editor onChange runs (`pane-view.tsx:580-596`):
+`props.onActivate?.()` -> `setActivePane`, the preview-tab pin, then
+`s.debouncedConvert`. Because the activate write is staged,
+`debouncedConvert`'s `activePane()` read (`create-app-state.ts:1935-1942`)
+sees the PREVIOUS active pane, so when the DOM-focused pane is not the active
+pane the edit lands in the wrong pane's buffer and its conversion is dropped.
+The earlier model pre-activated every edit with a flush, inventing a dispatch
+boundary the keyboard path does not have and hiding this (review F1). The
+search now finds it and the test masks it with
+`knownBug("mrk102-edit-routed-to-previous-active-pane", { issue: "MRK-102" })`,
+scoped to an edit whose DOM-focused pane is not the active pane before the
+edit; any OTHER cross-pane landing still fails hard (`no-cross-pane-edit`).
+A tab move does NOT desynchronise the two: its gestures are pointer
+interactions on the tab — the pointerdown focuses the focusable tab element
+(`tab-bar.tsx:121-126`, a `div role="button" tabIndex={0}` carrying the drag
+handlers) and `moveTab`'s `closeTab` (`tab-actions.ts:379`) removes that
+focused element, so DOM focus drops to the page, never into an editor (the
+Move-to-Other-Pane menu gesture returns focus to the removed trigger,
+likewise not an editor). The model therefore clears `domFocus` on `move`
+(no editor holds focus) and offers `edit` again only after a `pointerFocus`.
+The real MRK-102 trigger is the Ctrl/Cmd+1/2 `shortcutFocus` command alone,
+and the pinned reproducer reaches MRK-102 through `shortcutFocus` → `edit`.
+
+It settles the explore-round open question for Split-5/Split-13
+(`docs/ux/usability/explore-2026-12-16-batch-e.md`, probe
+`tests/e2e/tauri/bugbash/split-guide-preview-and-count.e2e.ts`): the
+generation/carry machinery does NOT contradict itself — the guide preview
+and word count in a split pane cannot be explained by a conversion landing
+in the wrong pane or a stale generation publishing. The first verdict on
+2026-12-16 (25/25 gate + 200-run search) was REVIEWED AND REVISED: the
+oracle was unsound (F1 — the `rename` action renamed only the active
+pane's tab while moving the oracle path globally, so a correct product
+code failed a deterministic `--runs 500 --seed 1` reproducer at step 38;
+F2 — the oracle keyed buffers per path while production keys them per tab,
+misflagging a legitimate background-tab publication). Fixed the same day:
+the `rename` action now mirrors production `handleRename` -> `repointTabs`
+(`apps/desktop/src/lib/folder.ts:540-556`) — every tab in every pane whose
+path matches takes the new identity, active tab first — and the oracle
+tracks text per tab identity (pane + `editKey(tabId, rootId, filePath)`,
+`create-app-state.ts:1806-1809`): every scheduleEdit records the job's
+identity + text, every conversion is tagged with its record, and staleness
+is judged against the job's OWN tab. Post-fix evidence (same day,
+throwaway copy): the 500-run seed-1 reproducer PASSES (500/500, 32000
+steps), the free phase is 32 steps (was 8 — too narrow to explore), and a
+200-run search PASSES: no real defect found, so still no pinned token and
+no `knownBug`. The Split-5/Split-13 verdict therefore stands — the
+machinery is not the cause — but now on a sound per-tab oracle and a wider
+search instead of a short one. The verdict was then re-checked on the
+production runtime: under `--conditions browser` the model first failed at
+step 0 (`no-cross-pane`) — a MODEL artifact, not a defect: the seeding read
+`activePane()` while `splitFromActive`'s write was still staged, so doc B
+was seeded into pane 0. With the task boundaries above the model passes on
+the browser build: the 25-run gate, 200-run searches on seeds 1/42/7 and
+the 500-run seed-1 reproducer (1325 runs, 84500 steps, zero failures) —
+still no real defect, so still no pinned token and no `knownBug`. The
+Split-5/Split-13 verdict stands on the build the app actually runs, not
+only on the SSR build.
+
+**Update — MRK-102 (this slice).** The focus model above revised that
+verdict. Once `edit` typed into the DOM-focused editor in one staged
+dispatch instead of pre-activating with a flush (review F1), the search
+found a real defect: **MRK-102** — an edit whose text lands in the other
+pane's buffer, or whose preview never converts, because
+`debouncedConvert` reads the staged `activePane()` in the same dispatch.
+That IS a conversion landing in the wrong pane — the class of cause
+Split-5/Split-13 hypothesised. So Split-5/Split-13 (the guide preview and
+word count in split pane 2 contradicting its editor) is **probably
+MRK-102**: when the user focuses a pane with Ctrl/Cmd+1/2 and types, the
+edit routes to the previous active pane, overwriting that pane's buffer
+while the focused pane's preview is never converted. A tab move is NOT a
+trigger: its gesture's focused tab element is removed by `closeTab`, so
+DOM focus never stays in the source editor (see the focus model above). The
+defect is filed and the test masks it with
+`knownBug("mrk102-edit-routed-to-previous-active-pane", { issue:
+"MRK-102" })` and pins its shrunk reproducer in the gate. The
+generation/carry machinery itself (generations, staleness, carry) still
+does not contradict itself — that part of the earlier verdict stands — but
+the cross-pane landing the explore round suspected is real, and its cause
+is focus routing, not the generation arithmetic.
+
+Invariants (asserted in `check` after every settled step):
+
+- `stale-dropped` — inside the `complete` step: a superseded completion
+  (newer text for the same tab, or a new identity since the job started)
+  changes no pane html and no background-tab snapshot (byte-identical
+  before/after). Judged per TAB (pane + tabId + rootId + path — the shape
+  of production's `editKey`), not per path: two tabs of one path hold
+  independent generations, so a completion that publishes to its own tab's
+  background snapshot is current, never stale.
+- `preview-matches-editor` / `newest-published` — at quiet (no pending
+  conversion, no pending debounce timer): each pane's preview renders its
+  own editor buffer for the shown document (the Split-5 contract: the
+  preview never contradicts the editor), under a name that document holds;
+  when the text was typed in that pane and not disturbed since, the preview
+  carries exactly that text (a carry rename republishes under the new name).
+- `no-cross-pane` — every step: the identity embedded in each pane's html
+  is a name one of that pane's shown documents holds — never another
+  pane's document.
+- `no-cross-pane-edit` / **MRK-102** — inside the `edit` step: the text the
+  user typed must land in the buffer of the editor that held DOM focus. When
+  it lands in another pane because the DOM-focused pane was not the active
+  pane before the edit, that is the filed MRK-102 defect and the step ends
+  as `knownBug("mrk102-edit-routed-to-previous-active-pane", { issue:
+  "MRK-102" })` (masked, so the search keeps exploring); any other
+cross-pane landing — the DOM-focused pane WAS the active pane — fails hard.
+
+Reachability is structural: the first 38 steps of every run walk a
+deterministic prefix (focus-aware: each pane-switching edit is preceded by
+its `pointerFocus` mousedown, so the prefix never walks into MRK-102;
+then out-of-order completions, superseded completions, carry rename and
+carry move while a job runs, a completion routed while another pane is
+active, switch-away-and-back across a running job), then 32 free-search
+steps (the free phase was 8 until the review F1/F2 found it too narrow to
+explore) that also offer `shortcutFocus`, the Ctrl+1/2 desynchronisation
+that finds MRK-102. The final step asserts every mechanism was
+exercised (`reach-*` assertions) and that every completion was tagged with
+its schedule record (`reach-schedule-tagging` — the per-tab staleness
+check had no blind spot).
+
+## Run the fast gate
+
+```sh
+bash tests/gate-conversion-generation.sh   # replay + 25 runs on the browser build
+```
+
+The gate has two stages, mirroring `gate.sh`. (1) It replays the pinned
+MRK-102 reproducer (`--replay`, `--conditions browser`), accepting PASS or
+"stale" — stale once production routes the edit to the editing pane and the
+`knownBug` branch is unreachable. (2) It runs a 25-run search on the browser
+build. MRK-102 is a real, filed defect, so runs that hit it are masked (the
+default `--masks skip`) and the gate stays ok while the bug stays pinned;
+any OTHER cross-pane landing still fails the gate. The gate passes
+`--conditions browser` — keep it: without the condition the test silently
+exercises the SSR build instead of the app's runtime, and MRK-102 (a staged-
+write defect) does not reproduce there.
+The Vite build cache does not apply (model test, no browser); a run is
+~70 ms, so the long search is cheap too:
+
+```sh
+bunx tear test tests/conversion-generation.tear.ts --runs 200 --seed 42 --conditions browser   # ~7 s
+bunx tear test tests/conversion-generation.tear.ts --runs 500 --seed 1 --conditions browser    # ~18 s, the review's reproducer
+```
+
+## Negative controls (proving the test bites)
+
+Run in a throwaway copy (`soho mutation-copy --print-path`, then
+`bun install --ignore-scripts` inside the copy — puppeteer's postinstall
+fails there but node_modules lands — and `bun run compile` in
+`packages/i18n`: the generated `src/paraglide` output is git-ignored, so
+the copy lacks it and the test's import graph needs `@markdraw/i18n`).
+One plant per invariant, in
+`packages/ui/src/composables/create-app-state.ts`. All three killed
+plants were re-verified against the fixed per-tab oracle (2026-12-16,
+post-F1/F2) AND under the browser build (`--conditions browser`,
+2026-12-16, browser-build model fix — kill signatures unchanged):
+run the plant with
+`bunx tear test tests/conversion-generation.tear.ts --runs 3 --conditions browser`.
+
+1. **stale-dropped** — `stillShown` returns `true` (identity check skipped):
+   KILLED — `preview-matches-editor` fails at the switch-away-and-back
+   segment (the background publication is skipped, so the restored preview
+   no longer renders the restored buffer).
+2. **no-cross-pane** — `pane.setHtml(result.html)` routed to
+   `paneManager.activePane().setHtml(...)`: KILLED — `no-cross-pane` fails
+   at the cross-pane-routing prefix step ("pane 0 shows a conversion of
+   guide-r1.adoc (doc B), which pane 0 never showed").
+3. **newest-published** — `carryEdit` does not re-convert under the new
+   identity (drop the trailing `scheduleEdit` call): KILLED —
+   `preview-matches-editor` fails (the moved document's preview keeps its
+   pre-move text while the buffer holds a newer edit).
+4. **`carryEdit` does not bump `gen`** (the brief's first example): SURVIVED
+   25/25 — an EQUIVALENT mutant in the reachable space: every identity
+   change goes through `carryEdit`, which changes the identity the old
+   job's completion is checked against (`stillShown`/`backgroundTab` drop
+   it regardless of gen), and every content change empties the buffer-match
+   gate (`pane.editorContent() === current.content`) — when the content is
+   equal, the publish would be byte-identical. The carry chains run in
+   every trial (the deterministic prefix), with identical results.
+
+## Files
+
+- `conversion-generation.tear.ts` — the generation/carry race test + host.
+- `conversion-generation-dom.ts` — DOM globals for the test (happy-dom).
+- `gate-conversion-generation.sh` — fast gate: pinned MRK-102 replay (PASS|stale) + 25 runs, `--conditions browser`.
+
+# Tear: external-reload
+
+Model test for the external-reload rule under watcher-event delay
+(`external-reload.tear.ts`, test id `external-reload: echo never reconverts,
+overlap keeps local, early refresh waits`). It drives the **real**
+`OwnWrites` and `decideExternalReload` from
+`apps/desktop/src/lib/external-reload.ts` through a simulated file: an
+autosave that marks its own writes before the write (the echo wiring of
+`file-autosave.ts`), a watcher that delivers events after a delay (the
+`flush` action ends the delay), and external writers. The refresh mirrors
+production's order exactly (`file-loader.ts`): the dirty guard first
+(`:261` — an event that names the document itself is discarded while the
+buffer differs from saved, before `refreshFromDisk` at `:263`), then
+`decideExternalReload` (`:480`), `keep-local` returns immediately, and the
+own-write check (`eventIsOnly` + `OwnWrites.matches`) is consulted only
+inside the `rerender` branch. A save is modelled as its two production
+steps — mark (`file-autosave.ts:43`, the captured text) and an **atomic**
+write+commit (`folder.ts:499-503`: `writeFile` awaited, then
+`setSavedContent` in the same synchronous continuation) — so no watcher
+event can be delivered between the write and the commit; the watcher emits
+only after a 500 ms debounce (`lib.rs:963`). An event that names only an
+include path is not a file hit and skips the dirty guard
+(`file-loader.ts:259-261`), so the rule still decides the document through
+it. It models the decision, the own-write mark and the dirty guard, not the
+loader's whole refresh pipeline (the re-read loop of `file-loader.ts`). The
+property-test sibling — the branch table for every `(disk, saved, current)`
+triple — runs under `bun test` beside the code at
+`apps/desktop/src/lib/external-reload.property.test.ts`.
+
+Competing actions, one per step: **type**, **save** (mark, write and commit
+with no interleaving; event delivered later), **saveAndRefreshNow** (the same
+save with the event arriving in the same tick — while the mark's digest is
+still pending), **saveMark** (the autosave's mark; the write uses the
+captured text even if the buffer changes before it lands) /
+**saveWriteCommit** (the write and the commit as one atomic step — production
+cannot pause between them), **include write** (an include file of the
+document changed; the event names only the include path, so the dirty guard
+skips it and the rule still decides the document), **external write** (the
+alphabet includes texts equal to a prior mark and to the current buffer),
+**flush** (deliver the queued events). Actions production could not run (a
+save on a clean buffer, a write-commit with no save in flight) are not
+offered. Invariants asserted in `reply`/`check`:
+
+- `save-echo-stays-echo` / `echo-no-reconvert` / `echo-no-buffer-change` —
+  the echo of the app's own save never reloads and never reconverts (the
+  guard covers the disk still holding the marked text: after a reload
+  adoption `saved` changes without a mark, and an app verifies the disk,
+  never the event's origin).
+- `dirty-guard-discards-event` / `guard-keeps-buffer` / `guard-no-reconvert`
+  — an event that names the document itself (a file hit) is discarded before
+  the decision while the buffer differs from saved
+  (`file-loader.ts:261`): the buffer is untouched, no reconversion.
+- `external-dirty-keeps-local` / `keep-local-holds-buffer` /
+  `keep-local-no-reconvert` — an external change while the buffer holds
+  unsaved edits (and the disk holds neither the saved nor the buffer text)
+  resolves `keep-local`: the buffer is untouched. The document's own event
+  would be discarded by the dirty guard, so the scenario runs through an
+  event that names only an include path — it skips the guard
+  (`file-loader.ts:259-261`) and the rule still decides the document.
+- `next-autosave-writes-local` — after such a keep-local, the next autosave
+  captures the local text (the write lands exactly what the mark captured),
+  so it writes the local text over the external change. An in-flight save —
+  marked before the keep-local — legitimately writes its older captured
+  text; the capture is where the invariant bites.
+- `racing-refresh-waits-for-digest` — a refresh that arrives before the
+  mark's digest settles waits for it (`OwnWrites.mark` stores the hash as a
+  promise) and still confirms the echo.
+- `external-clean-adopts-disk` / `external-clean-buffer-equals-disk` — an
+  external change on a clean buffer (`current === saved`, `disk !== saved`)
+  resolves `reload` and the buffer adopts the disk.
+- `external-matches-buffer-adopts` / `external-matches-buffer-equals-disk` —
+  a disk that already equals the dirty buffer (`disk === current`, external
+  write of the buffer's own text) resolves `reload` and adopts it, clearing
+  the dirty mark. Only an event that skips the dirty guard can reach this
+  decision: the document's own event on a dirty buffer is discarded.
+- `reach-echo` / `reach-overlap` / `reach-early-refresh` / `reach-reload` /
+  `reach-guard-discard` — at the last step the search must have produced
+  each scenario at least once, so a run cannot pass vacuously.
+
+Steps 1-18 are a scripted chain (one canonical pass through every scenario —
+a free-only search of the same length misses the echo scenario often enough
+to make the gate flaky; it ends with a dirty buffer so the free phase can
+start straight into a save); from step 19 the search is free, so the
+interleavings after the chain are what it explores — a type landing between
+mark and write, an external event discarded by the dirty guard, an include
+event deciding a dirty document.
+
+## Run the fast gate
+
+```sh
+bash tests/gate-external-reload.sh    # from packages/ui-races
+```
+
+One stage: a short search round (25 runs, default mask); the test's
+reachability assertions keep every completed run from passing vacuously, and
+the negative control below is its proof. `test:tear` runs this gate after
+`gate.sh` and stops on its failure.
+
+## Negative control (the planted-defect proof)
+
+Four mutations, each in a throwaway copy — never in the working tree
+(`soho mutation-copy --print-path --source <worktree>`, then
+`soho mutation-guard <copy> --source <worktree>`, then
+`cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install --ignore-scripts`;
+release the copy with `soho copies release <copy>`). The first two guard the
+keep-local and echo paths; the last two (plants D and E from the
+review of this test) guard the reload-branch assertions:
+
+1. **The rule** — in `apps/desktop/src/lib/external-reload.ts`, make
+   `decideExternalReload` return `reload` whenever `disk !== saved` (drop the
+   `keep-local` tail and the `disk === current` nuance):
+
+   ```ts
+   if (state.disk === state.saved) return "rerender";
+   return "reload"; // PLANTED
+   ```
+
+   Then, from the copy root:
+   - `bun test apps/desktop/src/lib/external-reload.property.test.ts` — the
+     property fails on the `keep-local` triples (shrunk counterexample).
+   - from `packages/ui-races`, `bunx tear test tests/external-reload.tear.ts
+     --runs 20` — the model test fails at the scripted chain:
+     `external-dirty-keeps-local` (step 7's flush: the include event that
+     skips the dirty guard must resolve `keep-local`) and, before that,
+     `keep-local-holds-buffer` never holds; `reach-overlap` also stays 0.
+2. **The wait** — in the same file, make `OwnWrites.matches` skip the wait:
+
+   ```ts
+   async matches(path, contentHash) {
+     const mark = marks.get(path);
+     if (!mark) return false;
+     void mark;
+     return false; // PLANTED: the wait is skipped; the mark counts as missing.
+   }
+   ```
+
+   The property test is unaffected (it covers the decision only); the model
+   test fails at the scripted chain: `racing-refresh-waits-for-digest` (step
+   2's immediate refresh becomes `rerender`) and `save-echo-stays-echo` (a
+   flushed save event stops confirming); `reach-echo` also stays 0.
+3. **Plant D — the `disk === current` branch** — in the rule, drop
+   `state.disk === current` from the `reload` condition, so a dirty buffer
+   equal to the disk resolves `keep-local`:
+
+   ```ts
+   if (state.current === state.saved) return "reload";
+   return "keep-local"; // PLANTED: disk === current no longer adopts
+   ```
+
+   The property test fails on the `reload-disk-already-holds-buffer`
+   triples; the model test turns red on `external-matches-buffer-adopts`
+   (the scripted chain's step 15 flush: after the dirty guard discards the
+   document's own event, the include event adopts the external write of the
+   dirty buffer's own text; the free phase can reach the same case with the
+   dynamic external write of the current buffer followed by an include
+   event).
+4. **Plant E — the clean-buffer branch** — in the rule, make
+   `current === saved` resolve `rerender` instead of `reload`:
+
+   ```ts
+   if (state.current === state.saved) return "rerender"; // PLANTED
+   ```
+
+   The property test fails on the `reload-no-unsaved-edits` triples; the
+   model test turns red on `external-clean-adopts-disk`: with the plant, the
+   chain's step 10 flush — the save event no longer adopts the external text,
+   so the flush's second (external) event meets the clean buffer unadopted and
+   resolves `rerender` instead of `reload`.
+
+Restore the file after each run (compare the sha256 you saved before
+editing) and confirm the test passes again before leaving the copy.
+
+## Long search (outside the fast gate)
+
+```sh
+bunx tear test tests/external-reload.tear.ts --runs 200
+bunx tear test tests/external-reload.tear.ts --runs 200 --seed 42
+```
+
+Measured on this machine (2026-12-16): the search is pure logic — 30 runs
+≈ 0.4 s, so `--runs 200` is a few seconds; no browser, no CI job (local-only
+by decision, like the panel race test).
+
+## Files
+
+- `external-reload.tear.ts` — the model test (real `OwnWrites` +
+  `decideExternalReload`, production-order refresh with the dirty guard,
+  simulated disk, delayed watcher, mark + atomic write-commit saves, include
+  and external writers).
+- `gate-external-reload.sh` — fast gate: a 25-run search round (see above).
+
+# Tear: chat-steering-queue
+
+Model test for the **real** chat store's one-slot steering queue
+(`packages/ui/src/composables/create-ai-chat-store.ts`): a send that lands
+while a turn streams queues into the slot and auto-sends when the turn
+settles; the sender's promise settles when its turn runs or the slot dies
+(Stop, the queued bar's ×, replacement, clear), never at queue time; a newer
+steering send displaces (and settles) the pending one. Local host
+(`host({...})`, no browser): the store over `ControlledProvider`, a test
+double whose stream chunks, completion (`done`), failure (`error`) and abort
+are actions of the search. The project's `createMockProvider` is timer-driven
+(chunk delays), so it cannot make chunks/completions actions; the double is
+named as such in the test.
+
+The gate runs the test under `--conditions browser` — the Solid build the
+app ships (the app's Vite/Vitest configs resolve Solid with
+`development` + `browser`). Under it Solid 2 stages signal writes until a
+flush; without the condition Bun resolves `solid-js` to its server (SSR)
+build, whose synchronous writes model a different runtime than the one the
+store ships in.
+
+The test id is
+`chat-steering-queue: queued sends run at most once, die with Stop/clear, settle exactly once`.
+
+Actions per step — **one action per step, one task each**. The app runtime
+delivers every user action as its own DOM event handler — one task (Enter /
+send-button click → `submit()` → `sendMessage`, Stop button → `cancel()`,
+the queued bar's × → `cancelQueued()`) — and the browser drains microtasks
+between event-handler tasks; that drain is where Solid's browser build
+commits staged signal writes. The host's `settle` drains those microtasks
+after every act, so each act and the checks after it see the state the app's
+next handler would see. A same-tick round (tear's `concurrency` ≥ 2) would
+deliver two acts with no microtask between them — an interleaving the app
+cannot produce, and under the browser build it made the model read the first
+act's not-yet-flushed writes as absent (the step-2 `settle-needs-a-reason`
+failure that produced was a model artifact, not a store defect — fixed
+2026-12-16). Actions: **send** (idle or streaming), **stream a chunk**,
+**finish the turn**, **fail the turn**, **Stop** (`cancel`), **clear**,
+**remove the queued message** (`cancelQueued`, the queued bar's ×).
+
+Invariants asserted in `check` after every settled step, all named:
+
+- `delivered-once` — a message reaches the provider at most once (queued-once;
+  `drainQueue` running twice delivers the slot's message twice).
+- `stop-means-stop` — a message killed by Stop/clear/× never reaches the
+  provider.
+- `displaced-never-delivered` — a message displaced by a newer steering send
+  never runs (one-slot).
+- `settled-unique`, `slot-alive-unsettled`, `slot-dies-settles`,
+  `settle-needs-a-reason` — every sender settles exactly once: when its turn
+  ran and ended, or when its slot died; never at queue time, never while the
+  slot is alive, never without a reason. `settled-unique` counts settlement
+  events per sender and — through a Promise wrapper that counts resolver
+  calls per sender promise — a settle resolver called twice: a native promise
+  swallows the second call, so the promise itself can never reveal one (the
+  test tracks the deferred sender promise by construction order: a queued
+  send constructs exactly one tracked promise, an idle send none).
+- `pending-send-alive` (liveness) — a queued record that is not killed, not
+  displaced and not settled must be backed by a live turn: once no turn
+  streams, no such record may remain — its message was delivered (the
+  auto-send ran) or its sender settled. Without it, a store that drops the
+  drain or the settle leaves a sender pending forever, invisible to checks
+  that only constrain records already in a terminal state.
+- `reach-send-while-streaming`, `reach-stop-with-full-slot`,
+  `reach-replacement`, `reach-queued-delivered` — reachability: no run passes
+  vacuously. The first steps are **guided** (offer only the action that closes
+  the next gap: a send while streaming, a replacement, a Stop with a full
+  slot, a queued message delivered after its turn completed); once the
+  counters are hit — within 7 single-act rounds (two sends close
+  sendsWhileStreaming, one closes replacements, one closes stopsWithFullSlot,
+  three close queuedDelivered) — the rest of the run explores all actions
+  freely.
+
+## Run the gate
+
+```sh
+bash packages/ui-races/tests/gate-chat-steering-queue.sh
+```
+
+25 runs under `--conditions browser`, same policy as `gate.sh`; no pinned
+token — the search found no failure on the real store on either Solid build
+(2026-12-16: 25/25 under `--conditions browser` and 25/25 on the server
+build, with the liveness and reachability assertions in place, ~11 ms/run;
+the local host needs no browser and no Vite build).
+Long search, when wanted:
+
+```sh
+bunx tear test tests/chat-steering-queue.tear.ts --runs 200 --conditions browser
+```
+
+## Negative controls (proving the gate bites)
+
+One plant per invariant, each in a throwaway copy (`soho mutation-copy`,
+never in the working tree) against
+`packages/ui/src/composables/create-ai-chat-store.ts`, then
+`bunx tear test tests/chat-steering-queue.tear.ts --runs 25 --conditions browser`
+from the copy's `packages/ui-races` — each must go red with the named
+assertion (re-verified under the browser build 2026-12-16: all seven plants
+killed):
+
+| Plant (in the copy) | Invariant | Assertion that fires |
+|---|---|---|
+| `drainQueue`: drop `setQueued(null)` (slot runs twice) | queued-once | `delivered-once` (also `displaced-never-delivered`) |
+| `cancel()`: drop `setQueued(null)` (Stop keeps the slot) | stop-means-stop | `stop-means-stop` |
+| `sendMessage` streaming branch: drop `settleQueuedSlot()` (displaced sender never settles) | settle-exactly-once | `slot-dies-settles` |
+| `sendMessage` streaming branch: `if (queued() === null) setQueued(trimmed)` (first-wins, no displacement) | one-slot | `slot-alive-unsettled` (also `displaced-never-delivered`) |
+| `drainQueue`: drop `settle?.()` in `finally` (queued sender never settles) | liveness | `pending-send-alive` |
+| `sendMessage`: drop `await drainQueue()` after the first `runTurn` (queued messages never auto-send) | liveness / auto-send | `pending-send-alive` (also `reach-queued-delivered`) |
+| `drainQueue`: call `settle?.()` twice in `finally` (settle resolver called twice) | settle-exactly-once | `settled-unique` (resolver-call count) |
+
+Release the copy with `soho copies release <copy>` when done.
+
+## Files
+
+- `chat-steering-queue.tear.ts` — the chat steering-queue model test (real store, local host).
+- `gate-chat-steering-queue.sh` — fast gate for the steering queue: 25 runs.
+
+## Tear: duplicate-tab-ids (MRK-68)
+
+Model test for tab close and bulk operations under duplicate tab ids
+(MRK-68, explore finding Close-3/4/5 + PV-13 in
+`docs/ux/usability/explore-2026-12-16-batch-{c,e}.md`). `*.tear.ts` model
+test (local host, no browser): it drives the REAL tab store — the real
+`createTabActions` (`apps/desktop/src/lib/tab-actions.ts`: openFile,
+activateTab, closeTabs, moveTab) over the real `createPaneManager`/pane
+stores — through the user actions of the finding: open (tree click),
+"Open in New Tab" (pinned, and the PV-10 bubbled compound as today's app
+delivers it), load into active, activate, close one, Close Others, Close to
+the Right, close by root, Move to Other Pane, reopen closed.
+
+Invariants (named asserts, asserted in every regime): `close-exact`,
+`close-active-resolves` (the PV-13 orphaned-pane half), `bulk-by-identity`,
+`ids-unique`, `reopen-restores`, `move-delivers`. The distinct-id regime is
+additionally pinned by the fast-check stateful suite
+(`packages/ui/src/composables/__property__/create-tab-store.stateful.test.ts`);
+this test complements it with tear's search, shrinking and replay tokens.
+
+### The reachability finding (MRK-68 is reachable — the gate must run the browser build)
+
+**The same-id twin regime is reachable through the store's public actions,
+and the producer is inside the store — provided the test runs the build the
+app actually runs.** `bunx tear test` with no export condition makes Bun
+resolve `solid-js` to its SERVER (SSR) build (`dist/server.js`), where
+every signal write is synchronous and the stale-read window never opens —
+under that build the test is vacuously green and the regime looks
+unreachable. That earlier conclusion was an artifact of the wrong build
+(review F1, 2026-12-16). The desktop app runs Solid's BROWSER build (the
+`["development","browser"]` conditions of `packages/ui-races/vite.config.ts:21`
+and `packages/ui/vitest.config.ts:17`); there, signal writes are staged
+until Solid's flush and a read in the same task can miss a write queued
+earlier in that task.
+
+Under `--conditions browser` the producer is the stale-read compound in
+`loadInActiveTab` (`create-tab-store.ts:247-296`): it judges with reads
+that miss tabs queued earlier in the SAME task (the `setTabList` updaters
+chain on the staged values, but direct reads stay stale until the flush),
+then replaces a tab in place by id, colliding with the queued tab's id.
+The real app opens that window with the PV-10 compound (the "Open in New
+Tab" menu item does not stop propagation — `file-tree-item.tsx:509`
+onSelect + the row's `onClick` handleClick at `:696` — so one click runs
+`openFile(pinned)` (`app.tsx:2680`) and then the bubbled row click runs
+`openFile(unpinned)`; both sync parts run in one task, which is exactly
+what the model's `openPinnedBubbled` does — one DOM event dispatch is one
+task, no flush is inserted or removed inside a gesture). Shrunk
+reproduction — 2 steps: `open file1` (b.adoc), then `openPinnedBubbled
+file0` (a.adoc) → the pane ends with `["r1::a.adoc","r1::a.adoc"]`. The
+token is pinned (`tear.pins.json`, id
+`duplicate-tab-ids-mrk-68-ids-unique`, conditions recorded) and replayed
+by `gate-duplicate-tab-ids.sh`.
+
+Masking policy: the `ids-unique` tripwire fires in every regime; a twin
+created by `openPinnedBubbled` is MRK-68 itself and ends the trial through
+`knownBug("MRK-68-duplicate-tab-ids:ids-unique", { issue: "MRK-68" })` so
+the gate stays green until the fix slice lands. A twin from ANY OTHER
+producer is not MRK-68 and fails the gate hard — that narrowing is what
+keeps other duplicate-id regressions killable (the suffix-loop regression's
+move-onto-a-pinned-same-file twins are not masked; the search reaches them
+via the identity-op bias the test applies when a `#` id or a cross-pane
+same-file state exists). `--masks run` turns a hit back into a failure;
+with the store-side hardening planted (re-check under the updater's `prev`
+in `loadInActiveTab`'s recycle paths — the fix's own direction) the gate is
+green with ZERO mask hits (the flip proof, 2026-12-16 fix report).
+
+### Run
+
+```sh
+bash packages/ui-races/tests/gate-duplicate-tab-ids.sh   # pinned replay + 100 runs, --conditions browser, ~seconds (no browser needed)
+bunx tear test tests/duplicate-tab-ids.tear.ts --runs 300 --conditions browser   # long search (from packages/ui-races)
+bunx tear test tests/duplicate-tab-ids.tear.ts --runs 1 --seed 7 --conditions browser --keep-going
+```
+
+NEVER run this test without `--conditions browser`: the default SSR build
+makes it vacuously green (F1).
+
+### Files
+
+- `duplicate-tab-ids.tear.ts` — the model test (header documents the finding, the masking policy and the task-boundary rules).
+- `gate-duplicate-tab-ids.sh` — fast gate: pinned replay (PASS|stale) + 100 runs, `--conditions browser`.
+- `tear.pins.json` — pinned token record (`tear pin`), with the recorded conditions.

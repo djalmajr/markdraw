@@ -8,6 +8,15 @@
       "kind": "property",
       "file": "ai-panel-scroll.tear.tsx",
       "token": "tpbt1_VFBCVAEBuZ_BvOBXct0CAAECAAAAAAAAAQAAAAArM2c6"
+    },
+    {
+      "id": "duplicate-tab-ids-mrk-68-ids-unique",
+      "kind": "property",
+      "file": "duplicate-tab-ids.tear.ts",
+      "token": "tpbt1_VFBCVAEBsxiADk5zZUMCAAMPAAAAAAACFAAAAACRe9sz",
+      "conditions": [
+        "browser"
+      ]
     }
   ]
 }
