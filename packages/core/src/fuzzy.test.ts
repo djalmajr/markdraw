@@ -83,12 +83,44 @@ describe("fuzzy", () => {
     expect(results.slice(2).map((r) => r.file.path).sort()).toEqual(["old/a.md", "old/b.md"]);
   });
 
-  it("smart-case: a lowercase query matches a mixed-case basename", () => {
-    // Regression / behavior contract: VS Code-style Quick Open is
-    // case-insensitive when the query has no uppercase letters.
+  it("case-insensitive: a lowercase query matches a mixed-case basename", () => {
+    // Behavior contract (MRK-97): Quick Open matching is case-insensitive
+    // in BOTH directions, like the sidebar filter (file-tree.tsx lowercases
+    // query and names). The lowercase half of the contract.
     const readme = f("r1", "README.md");
     const results = fuzzyFilter("readme", [readme]);
     expect(results).toHaveLength(1);
+  });
+
+  it("case-insensitive: an all-uppercase query matches a lowercase basename", () => {
+    // Regression for bugbash QO1 / MRK-97 (Q4): fzf smart-case made an
+    // all-uppercase query case-SENSITIVE, so typing "GUIDE" (caps lock)
+    // found nothing for guide.adoc. Fails with casing: "smart-case" restored.
+    const guide = f("r1", "docs/guide.adoc");
+    const results = fuzzyFilter("GUIDE", [guide]);
+    expect(results).toHaveLength(1);
+    expect(results[0]?.file.path).toBe("docs/guide.adoc");
+    // The match is on the basename, so the name-highlight positions must
+    // point into "guide.adoc" for the row renderer.
+    expect(results[0]?.namePositions.length).toBeGreaterThan(0);
+    expect(results[0]?.pathPositions).toEqual([]);
+  });
+
+  it("case-insensitive: an uppercase query matches a path fragment too", () => {
+    // Same contract on the path pass: the basename pass misses "SRC/APP"
+    // on "src/app.tsx", the path pass must find it case-insensitively.
+    const results = fuzzyFilter("SRC/APP", [f("r1", "src/app.tsx")]);
+    expect(results).toHaveLength(1);
+    expect(results[0]?.file.path).toBe("src/app.tsx");
+    expect(results[0]?.pathPositions.length).toBeGreaterThan(0);
+    expect(results[0]?.namePositions).toEqual([]);
+  });
+
+  it("case-insensitive matching does not relax the no-match contract", () => {
+    // Guards against "fixing" case-insensitivity by matching everything:
+    // an unrelated uppercase query still returns nothing.
+    const results = fuzzyFilter("GUIDE", [f("r1", "docs/notes.md"), f("r1", "src/app.tsx")]);
+    expect(results).toEqual([]);
   });
 
   it("returns an empty list when nothing matches a non-empty query", () => {

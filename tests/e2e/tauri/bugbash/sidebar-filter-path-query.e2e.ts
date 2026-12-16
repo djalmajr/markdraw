@@ -10,9 +10,10 @@
 // "/" can never be a substring of a basename — every path query
 // filters the whole tree away. Quick Open's path pass
 // (packages/core/src/fuzzy.ts, path Fzf) already treats paths
-// as searchable, so the two finders disagree. Expected failure
-// until the sidebar filter also matches the in-workspace path
-// (or at least its basename portion).
+// as searchable, so the two finders disagree. Fixed by MRK-98:
+// computeVisiblePaths also matches each entry's workspace-relative
+// path (packages/ui/src/components/file-tree.tsx), and the ancestor
+// folders of a match stay visible as they do for name matches.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -65,7 +66,6 @@ describe("bugbash QO2 sidebar filter by path", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "QO2 app defect: the sidebar filter matches entry.name only (file-tree.tsx:113, :122), so a path query containing '/' matches nothing and the tree reports no supported files",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

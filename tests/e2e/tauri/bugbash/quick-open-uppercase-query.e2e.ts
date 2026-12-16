@@ -12,8 +12,9 @@
 // user types an uppercase query by accident. The unit contract
 // pins only the lowercase direction ("smart-case: a lowercase
 // query matches a mixed-case basename", fuzzy.test.ts), not
-// this exclusion. Expected failure until Quick Open matching
-// is case-insensitive for uppercase queries too.
+// this exclusion. Fixed by MRK-97: fuzzyFilter now runs both fzf
+// passes with casing "case-insensitive" (packages/core/src/fuzzy.ts),
+// so an uppercase query matches like any other.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators; rows
 // are read in the DOM because <mark> chunks split row text).
@@ -70,7 +71,6 @@ describe("bugbash QO1 Quick Open uppercase query", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "QO1 app defect: fuzzyFilter's fzf smart-case (fuzzy.ts:63, :75) makes an all-uppercase query case-sensitive, so GUIDE finds nothing while the sidebar filter is case-insensitive (file-tree.tsx:105)",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

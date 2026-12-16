@@ -29,7 +29,7 @@ import IconClipboard from "~icons/lucide/clipboard-copy";
 import IconClipboardPaste from "~icons/lucide/clipboard-paste";
 import IconSparkles from "~icons/lucide/sparkles";
 import IconFolderX from "~icons/lucide/folder-x";
-import { fileKind, isSupportedFile } from "@markdraw/core/utils.ts";
+import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 
 export interface ExpandAction {
@@ -88,6 +88,11 @@ interface FileTreeProps {
  * Walk the tree and produce a Set of paths that should be visible given the
  * current filter flags and search text.
  *
+ * The search text matches each entry's NAME or its workspace-relative PATH
+ * (MRK-98), so a query containing "/" ("media/sample.png") finds the file;
+ * the ancestor folders of a match stay visible through the `childrenVisible`
+ * propagation below, exactly as they do for name matches.
+ *
  * Returning a Set instead of transforming the entries keeps every FSEntry
  * reference stable across toggles — Solid's `<For>` reuses the existing
  * `FileTreeItem` instances, and we just flip a `Show` per item. Without
@@ -110,16 +115,25 @@ function computeVisiblePaths(
       if (entry.kind === "directory") {
         const childrenVisible = entry.children ? walk(entry.children) : false;
         const dirAllowed = showAllDirs || childrenVisible;
-        const dirMatchesSearch = !lowerSearch || entry.name.toLowerCase().includes(lowerSearch);
+        const lowerPath = entry.path.toLowerCase();
+        const dirMatchesSearch =
+          !lowerSearch ||
+          entry.name.toLowerCase().includes(lowerSearch) ||
+          lowerPath.includes(lowerSearch);
         if (dirAllowed && (!lowerSearch || childrenVisible || dirMatchesSearch)) {
           result.add(entry.path);
           anyVisible = true;
         }
       } else {
-        const kind = fileKind(entry.name);
-        const typeAllowed =
-          showAllFiles || isSupportedFile(entry.name) || kind === "excalidraw" || kind === "html";
-        const matchesSearch = !lowerSearch || entry.name.toLowerCase().includes(lowerSearch);
+        // MRK-96: the visible-type rule lives in the shared predicate so
+        // Quick Open (app-shell.tsx `quickOpenFiles`) honours the same
+        // "Show All Files" preference instead of re-listing extensions.
+        const typeAllowed = showAllFiles || isTreeVisibleFileType(entry.name);
+        const lowerPath = entry.path.toLowerCase();
+        const matchesSearch =
+          !lowerSearch ||
+          entry.name.toLowerCase().includes(lowerSearch) ||
+          lowerPath.includes(lowerSearch);
         if (typeAllowed && matchesSearch) {
           result.add(entry.path);
           anyVisible = true;

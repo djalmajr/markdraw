@@ -146,6 +146,97 @@ describe("FileTree", () => {
     expect(visibleNames).not.toContain("b.md");
   });
 
+  // MRK-98 (Q16): the sidebar filter matches the workspace-relative PATH
+  // as well as the name, so a query containing "/" finds the file and its
+  // ancestor folders stay visible (bugbash QO2).
+  describe("filter matches the full relative path", () => {
+    const PATH_ROOT: WorkspaceRoot[] = [
+      makeRoot("r1", "vault", [
+        dir("media", [file("sample.png", "media/sample.png")], "media"),
+        dir("notes", [file("guide.md", "notes/guide.md")], "notes"),
+      ]),
+    ];
+
+    function visibleNames(container: HTMLElement): string[] {
+      return Array.from(
+        container.querySelectorAll<HTMLElement>(".tree-item-wrapper"),
+      )
+        .filter((el) => el.style.display !== "none")
+        .map((el) => el.querySelector(".tree-name")?.textContent?.trim() ?? "");
+    }
+
+    function renderPathTree() {
+      return render(() => (
+        <AppProvider state={makeAppStub()}>
+          <FileTree
+            roots={PATH_ROOT}
+            selectedPath={null}
+            selectedRootId={null}
+            showAllFiles
+            onSelect={() => {}}
+          />
+        </AppProvider>
+      ));
+    }
+
+    it("a full-path query keeps the file and its ancestor folders visible", () => {
+      const { container, getByPlaceholderText } = renderPathTree();
+      const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "media/sample.png" } });
+      flush();
+
+      const visible = visibleNames(container);
+      expect(visible).toContain("sample.png");
+      // The ancestor folder stays visible, exactly as it does for name
+      // matches (childrenVisible propagation in computeVisiblePaths).
+      expect(visible).toContain("media");
+      expect(visible).not.toContain("guide.md");
+      expect(visible).not.toContain("notes");
+    });
+
+    it("a partial path query matches, case-insensitively", () => {
+      const { container, getByPlaceholderText } = renderPathTree();
+      const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "MEDIA/Samp" } });
+      flush();
+
+      const visible = visibleNames(container);
+      expect(visible).toContain("sample.png");
+      expect(visible).not.toContain("guide.md");
+    });
+
+    it("a path query that matches nothing hides every entry (empty state)", () => {
+      const { container, getByPlaceholderText, getByText } = renderPathTree();
+      const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "notes/none" } });
+      flush();
+
+      expect(visibleNames(container)).toEqual([]);
+      expect(getByText(/No supported files found/i)).not.toBeNull();
+    });
+
+    it("clearing the filter restores the unfiltered tree", () => {
+      const { container, getByPlaceholderText } = renderPathTree();
+      const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "media/sample.png" } });
+      flush();
+      // While filtering, only the matched branch shows (children are
+      // force-expanded during a filter).
+      let visible = visibleNames(container);
+      expect(visible).toContain("sample.png");
+      expect(visible).not.toContain("notes");
+
+      fireEvent.input(input, { target: { value: "" } });
+      flush();
+      // Back to the unfiltered tree: both top-level folders render again,
+      // children collapsed exactly as before the filter.
+      visible = visibleNames(container);
+      expect(visible).toContain("media");
+      expect(visible).toContain("notes");
+      expect(visible).not.toContain("sample.png");
+    });
+  });
+
   it("renders the empty state when no roots have visible entries", () => {
     const empty: WorkspaceRoot[] = [makeRoot("r1", "empty", [])];
     const { getByText } = render(() => (
