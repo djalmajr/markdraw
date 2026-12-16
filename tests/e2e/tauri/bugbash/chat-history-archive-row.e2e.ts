@@ -85,13 +85,18 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", /chat history/i).tap();
-      await expect(screen.getByText("New chat")).toBeVisible();
+      // Sync on the history popover's own row (the chat tab shares the
+      // "New chat" text, so a text locator would be ambiguous).
+      await expect
+        .poll(() => tauri.evalJs(`!!document.querySelector('.rp-history .rp-history-row-menu')`))
+        .toBe(true);
       await tauri.evalJs(
         `(() => { const b = document.querySelector('.rp-history .rp-history-row-menu'); if (!(b instanceof HTMLElement)) throw new Error('history row menu button not found'); b.click(); return 'opened'; })()`,
       );
       await screen.getByRole("menuitem", /^Archive$/i).tap();
 
-      await screen.getByRole("button", /chat history/i).tap();
+      // The menu closes above the still-open popover; a correct app
+      // shows the Archived group there without reopening it.
       await expect(screen.getByText("Archived")).toBeVisible();
     },
   );
@@ -117,7 +122,8 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
       );
       await screen.getByRole("menuitem", /duplicate chat/i).tap();
 
-      await screen.getByRole("button", /chat history/i).tap();
+      // The menu closes above the still-open popover; a correct app
+      // shows the Archived group there without reopening it.
       await expect(screen.getByText("Archived")).toBeVisible();
     },
   );
