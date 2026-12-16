@@ -77,6 +77,18 @@ describe("keyboard-shortcuts", () => {
     expect(shortcutKeys(openChat, "other")).toEqual(["Ctrl", "L"]);
   });
 
+  it("labels the ⌘I/Ctrl+I shortcut as attaching the selection to the chat", () => {
+    // IN0/Q2 decision (2026-12-16): the documented behaviour of this command
+    // is attach-to-chat — the catalog label must match the palette title's
+    // message key (`command_add_selection_to_chat` in apps/desktop's
+    // commandCatalog), not the old ambiguous "Inline AI on selection". The
+    // inline overlay is not what this shortcut opens (unmounted, MRK-3).
+    const inline = SHORTCUTS.find((s) => s.id === "ai.inlineAction")!;
+    expect(inline.descriptionKey).toBe("command_add_selection_to_chat");
+    expect(shortcutKeys(inline, "mac")).toEqual(["⌘", "I"]);
+    expect(shortcutKeys(inline, "other")).toEqual(["Ctrl", "I"]);
+  });
+
   it("every shortcut exposes a non-empty descriptionKey for the i18n consumer", () => {
     // Mutation captured: dropping `descriptionKey` from any descriptor (or
     // setting it to an empty string) would leave ShortcutsHelp rendering

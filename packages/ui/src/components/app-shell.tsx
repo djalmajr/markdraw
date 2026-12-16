@@ -383,6 +383,28 @@ export function aiDirectoryContextLabel(entry: Pick<FSEntry, "name" | "path">): 
   return entry.path ? `${entry.path}/` : `${entry.name}/`;
 }
 
+/** The slice of app state the "Toggle table of contents" command acts on. */
+export type TocToggleState = Pick<
+  AppState,
+  "tocVisible" | "setTocVisible" | "aiActiveTab" | "openSpecial"
+>;
+
+/** MRK-80: the single implementation of "Toggle table of contents" — every
+ *  entry point (toolbar button, native menu) routes through it. The
+ *  accessible name promises a table of contents, so the command shows the
+ *  right panel AND fronts the Outline tab (opening it when closed); the old
+ *  behaviour only flipped the panel's visibility, whose default tab is the AI
+ *  chat, so no TOC ever appeared. When the Outline tab is already fronted and
+ *  the panel is visible, the command hides the panel again. */
+export function toggleTocPanel(s: TocToggleState): void {
+  if (s.tocVisible() && s.aiActiveTab() === "toc") {
+    s.setTocVisible(false);
+    return;
+  }
+  s.setTocVisible(true);
+  s.openSpecial("toc");
+}
+
 export function AppShell(props: AppShellProps) {
   let tocContainerRef: HTMLDivElement | undefined;
   let tocPanelRef: HTMLElement | undefined;
@@ -915,7 +937,7 @@ export function AppShell(props: AppShellProps) {
               props.showCloseBehaviorToggle ? s.handleCloseBehaviorChange : undefined
             }
             onToggleSidebar={() => s.setSidebarVisible((v) => !v)}
-            onToggleToc={() => s.setTocVisible((v) => !v)}
+            onToggleToc={() => toggleTocPanel(s)}
             onReload={props.onReload}
             onCopySource={props.onCopySource}
             onCopyContent={props.onCopyContent}

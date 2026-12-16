@@ -21,9 +21,15 @@ export interface AiInlineOverlayProps {
 }
 
 /**
- * Floating AI widget anchored to the editor selection (DJA-13, ⌘I) — the
+ * Floating AI widget anchored to the editor selection (DJA-13) — the
  * VSCode/Zed inline surface coexisting with the sidebar chat. Pick an action,
  * watch the result stream, then Accept (apply edit) or Reject.
+ *
+ * NOT MOUNTED YET — no surface opens this component today, and ⌘I/Ctrl+I
+ * does NOT open it: the documented behaviour of that shortcut is attaching
+ * the selection to the chat (the IN0/Q2 decision, 2026-12-16; the shortcut
+ * catalog and palette both say "Add Selection to Chat"). Mounting the overlay
+ * on ⌘I is tracked by MRK-3 — until then this component is dormant UI.
  */
 export function AiInlineOverlay(props: AiInlineOverlayProps): JSX.Element {
   const s = props.store;

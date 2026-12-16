@@ -7,7 +7,12 @@
 // settings-dialog.tsx) and the caller never passes a remembered
 // section, so every mount (the dialog mounts on open) resets
 // to the first nav item; no persistence exists on this path.
-// Expected failure until reopening restores the last section.
+// Fixed (MRK-86, 2026-12-16): the dialog now persists the last visited
+// section in the app's preference storage (localStorage key
+// "markdraw-settings-last-section", packages/ui/src/components/
+// settings-dialog.tsx) and re-initializes the section signal from it on
+// every mount; a first open or an unknown stored value falls back to the
+// "AI assistant" section.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -60,7 +65,6 @@ describe("bugbash ST2 settings reopen tab", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "ST2 app defect: the section signal re-initializes to 'ai' on every mount and no caller persists the last section",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

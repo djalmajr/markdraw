@@ -1,4 +1,5 @@
 import path from "path";
+import { execFileSync } from "node:child_process";
 import { defineConfig } from "vite";
 import solidPlugin from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
@@ -10,7 +11,39 @@ const host = process.env.TAURI_DEV_HOST;
 // collides with (strictPort) or replaces a hand-run dev server on 2444.
 const vitePort = Number(process.env.MARKDRAW_VITE_PORT ?? 2444);
 
+/** MRK-89: short SHA of the commit being built, injected into the bundle as
+ *  `import.meta.env.__MARKDRAW_BUILD_COMMIT__` (declared in
+ *  src/vite-env.d.ts). Returns `undefined` — the About surfaces then hide the
+ *  commit row — when git is missing, the tree is not a checkout (source
+ *  archive, no `.git`) or the command fails for any other reason: shipping a
+ *  build must never fail over build metadata. */
+function buildCommitSha(): string | undefined {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+      cwd: __dirname,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 10_000,
+    }).trim();
+    // Sanity-check the output so a surprising git wrapper cannot inject
+    // arbitrary text into the bundle through `define`.
+    return /^[0-9a-f]{4,64}$/i.test(out) ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const buildCommit = buildCommitSha();
+
 export default defineConfig({
+  // Only define the key when a SHA was found: with no SHA the expression stays
+  // undefined at runtime (the env object has no such key) and the commit row
+  // is not rendered.
+  define: {
+    ...(buildCommit
+      ? { "import.meta.env.__MARKDRAW_BUILD_COMMIT__": JSON.stringify(buildCommit) }
+      : {}),
+  },
   plugins: [
     solidPlugin(),
     tailwindcss(),
