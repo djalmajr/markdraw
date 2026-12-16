@@ -149,7 +149,7 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { providerHttpFetch } from "./lib/ai-engine-options.ts";
 import { modelRefOnConnect } from "./lib/ai-default-model.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
-import { AppShell } from "@markdraw/ui/components/app-shell.tsx";
+import { AppShell, toggleTocPanel } from "@markdraw/ui/components/app-shell.tsx";
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
 import { SHORTCUTS } from "@markdraw/core/keyboard-shortcuts.ts";
 import { effectiveKeys, getStoredKeybindings, matchBinding } from "@markdraw/core/keybindings.ts";
@@ -1892,7 +1892,10 @@ export function App() {
       },
       onEditorMode: (m) => state.setEditorMode(m),
       onToggleSidebar: () => state.setSidebarVisible((v) => !v),
-      onToggleToc: () => state.setTocVisible((v) => !v),
+      // MRK-80: same single implementation as the toolbar button — front the
+      // Outline tab (opening it when closed) instead of only flipping the
+      // panel, whose default tab is the AI chat.
+      onToggleToc: () => toggleTocPanel(state),
       onThemeChange: (mode) => state.handleThemeChange(mode),
       onFind: () => state.triggerPreviewFind(),
     })
@@ -3690,6 +3693,9 @@ export function App() {
       onShortcutsHelpClose={() => setShortcutsHelpVisible(false)}
       aboutOpen={aboutOpen()}
       aboutVersion={appVersion()}
+      // MRK-89: build-time short SHA (undefined without git metadata — the
+      // About surfaces hide the commit row then).
+      aboutCommit={import.meta.env.__MARKDRAW_BUILD_COMMIT__}
       onAboutOpen={() => setAboutOpen(true)}
       onAboutClose={() => setAboutOpen(false)}
       commandPaletteOpen={commandPaletteVisible()}

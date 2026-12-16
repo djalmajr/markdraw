@@ -128,7 +128,12 @@ export const SHORTCUTS: readonly ShortcutDescriptor[] = [
   {
     id: "ai.inlineAction",
     group: "AI",
-    descriptionKey: "shortcut_ai_inline_action",
+    // IN0/Q2 decision (2026-12-16): Ctrl/⌘+I attaches the selection to the
+    // chat (the documented behaviour — the palette title below must match).
+    // The label reuses the palette command's key so the two surfaces cannot
+    // drift apart; the inline overlay is NOT what this shortcut opens (it is
+    // unmounted, tracked by MRK-3).
+    descriptionKey: "command_add_selection_to_chat",
     keys: { mac: ["⌘", "I"], other: ["Ctrl", "I"] },
   },
   {

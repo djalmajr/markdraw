@@ -67,7 +67,7 @@ describe("bugbash ST1 shortcuts help AI group", () => {
       void wsRoot;
       await screen.getByText("notes.md").press("Control+/");
       await expect(
-        screen.getByText("Inline AI on selection"),
+        screen.getByText("Add Selection to Chat"),
       ).toBeVisible();
     },
   );

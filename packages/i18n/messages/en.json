@@ -341,7 +341,6 @@
   "ai_tool_running": "Running…",
   "ai_tool_error": "Tool failed",
   "shortcut_ai_open_chat": "Open AI chat",
-  "shortcut_ai_inline_action": "Inline AI on selection",
   "ai_action_rewrite": "Rewrite",
   "ai_action_fix_grammar": "Fix grammar",
   "ai_action_translate": "Translate",

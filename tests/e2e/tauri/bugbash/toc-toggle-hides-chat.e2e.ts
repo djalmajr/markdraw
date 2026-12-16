@@ -10,7 +10,11 @@
 // accessible name still promises a table of contents
 // (packages/i18n/messages/en.json, toolbar_toggle_toc). The
 // 2026-12-15 usability run already flagged the same mismatch.
-// Expected failure until the toggle shows the Outline or is renamed.
+// Fixed (MRK-80, 2026-12-16): "Toggle table of contents" now fronts the
+// Outline tab and shows the right panel (toggleTocPanel in
+// packages/ui/src/components/app-shell.tsx, routed through the toolbar
+// button and the native menu alike); when the Outline tab is already
+// fronted, the command hides the panel.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -63,7 +67,6 @@ describe("bugbash F5 Toggle table of contents", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F5 app defect (low): 'Toggle table of contents' only hides/shows the right panel (AI chat by default); no TOC list ever appears",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

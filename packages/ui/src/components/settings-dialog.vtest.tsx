@@ -1,11 +1,19 @@
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { switchLocale } from "@markdraw/i18n/solid";
-import { SettingsDialog } from "./settings-dialog.tsx";
+import { SettingsDialog, parseStoredSettingsSection } from "./settings-dialog.tsx";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 
 afterEach(cleanup);
+
+// MRK-86: the dialog remembers the last visited section in localStorage;
+// start every test from the first-open state so persistence cannot leak
+// between tests in this file.
+const LAST_SECTION_KEY = "markdraw-settings-last-section";
+beforeEach(() => {
+  localStorage.removeItem(LAST_SECTION_KEY);
+});
 
 const PROVIDERS = [
   { id: "anthropic", name: "Anthropic", models: ["claude-sonnet-4-6"] },
@@ -943,5 +951,95 @@ describe("SettingsDialog — tray icon toggle", () => {
         flush();
       }
     });
+  });
+});
+
+describe("SettingsDialog last visited section (MRK-86)", () => {
+  function navTab(baseElement: HTMLElement, name: RegExp): HTMLElement {
+    const tab = [...baseElement.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) =>
+      name.test(t.textContent ?? ""),
+    );
+    expect(tab, `nav tab matching ${name}`).toBeDefined();
+    return tab!;
+  }
+
+  it("parseStoredSettingsSection maps missing or unknown values to the first section", () => {
+    // The fallback contract: corrupt/renamed/older values never crash the
+    // dialog — they behave like a first-ever open.
+    expect(parseStoredSettingsSection(null)).toBe("ai");
+    expect(parseStoredSettingsSection(undefined)).toBe("ai");
+    expect(parseStoredSettingsSection("")).toBe("ai");
+    expect(parseStoredSettingsSection("bogus")).toBe("ai");
+    expect(parseStoredSettingsSection("Keybindings")).toBe("ai");
+    // Known sections round-trip.
+    expect(parseStoredSettingsSection("keybindings")).toBe("keybindings");
+    expect(parseStoredSettingsSection("about")).toBe("about");
+  });
+
+  it("first open (nothing stored) starts on the AI section", () => {
+    const { baseElement } = setup();
+    expect(navTab(baseElement, /^AI assistant$/).getAttribute("aria-selected")).toBe("true");
+    expect(baseElement.querySelector(".settings-models-search")).not.toBeNull();
+  });
+
+  it("reopening the dialog restores the last visited section", () => {
+    const first = setup();
+    fireEvent.click(navTab(first.baseElement, /keybindings/i));
+    flush();
+    // The choice is persisted under the app's preference key.
+    expect(localStorage.getItem(LAST_SECTION_KEY)).toBe("keybindings");
+    cleanup();
+    // Second open: the shell unmounts the dialog on close, so the mount
+    // re-initializes the section signal — from the stored value now.
+    const second = setup();
+    expect(navTab(second.baseElement, /keybindings/i).getAttribute("aria-selected")).toBe("true");
+    expect(navTab(second.baseElement, /^AI assistant$/).getAttribute("aria-selected")).toBe("false");
+    // The keybindings section is fronted, not the AI section's models view.
+    expect(second.baseElement.querySelector(".settings-models-search")).toBeNull();
+  });
+
+  it("an unknown stored section falls back to the AI section", () => {
+    // Late/corrupt arrival: a value from an older app or a tampered store.
+    localStorage.setItem(LAST_SECTION_KEY, "not-a-section");
+    const { baseElement } = setup();
+    expect(navTab(baseElement, /^AI assistant$/).getAttribute("aria-selected")).toBe("true");
+    expect(baseElement.querySelector(".settings-models-search")).not.toBeNull();
+  });
+
+  it("an explicit initialSection still overrides the stored section", () => {
+    localStorage.setItem(LAST_SECTION_KEY, "keybindings");
+    const { baseElement } = setup({ initialSection: "about" });
+    expect(navTab(baseElement, /^About$/).getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("SettingsDialog About commit row (MRK-89)", () => {
+  function openAbout(baseElement: HTMLElement): void {
+    const aboutTab = [...baseElement.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) =>
+      /about/i.test(t.textContent ?? ""),
+    );
+    expect(aboutTab).toBeDefined();
+    fireEvent.click(aboutTab!);
+    flush();
+  }
+
+  it("hides the commit row when the build injected no SHA", () => {
+    // No define → no key on import.meta.env → the row is not rendered at all.
+    const { baseElement } = setup();
+    openAbout(baseElement);
+    expect(baseElement.querySelector(".settings-prose")).not.toBeNull();
+    expect(baseElement.textContent).not.toMatch(/commit/i);
+  });
+
+  it("shows the injected build commit in the About section", () => {
+    vi.stubEnv("__MARKDRAW_BUILD_COMMIT__", "abc1234");
+    try {
+      const { baseElement } = setup();
+      openAbout(baseElement);
+      expect(baseElement.textContent).toMatch(/commit/i);
+      expect(baseElement.querySelector(".settings-prose code")?.textContent).toBe("abc1234");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
