@@ -12,12 +12,20 @@ export class FakeEvent {
   readonly key?: string;
   readonly data?: unknown;
   readonly inputType?: string;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly metaKey: boolean;
   defaultPrevented = false;
   constructor(type: string, init: Record<string, unknown> = {}) {
     this.type = type;
     if (typeof init.key === "string") this.key = init.key;
     if ("data" in init) this.data = init.data;
     if (typeof init.inputType === "string") this.inputType = init.inputType;
+    this.ctrlKey = init.ctrlKey === true;
+    this.shiftKey = init.shiftKey === true;
+    this.altKey = init.altKey === true;
+    this.metaKey = init.metaKey === true;
   }
   preventDefault(): void {
     this.defaultPrevented = true;

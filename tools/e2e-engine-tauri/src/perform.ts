@@ -51,11 +51,19 @@ import type {
  * number inputs; arrows/Home/End on other non-editable targets
  * scroll the nearest scroll container (line step, start/end for
  * Home/End) when keydown was not defaultPrevented. A Shift+letter
- * inserts the uppercase form. Refused: every named key except
+ * inserts the uppercase form. A Ctrl/Cmd(+Shift) combination other
+ * than select-all is dispatched (keydown/keyup only — no insertion,
+ * no native default) and reported ok only when a handler claims it
+ * by preventDefault on the keydown, which is the shape of app
+ * shortcut handlers (a window keydown listener that acts and
+ * preventDefaults); an unclaimed combination is refused. That is
+ * what lets a test press e.g. Ctrl+Shift+F or Ctrl+F from a
+ * contenteditable whose window handler owns the shortcut.
+ * Refused: every named key except
  * Space on contenteditable (CodeMirror receives insertion only);
  * PageUp/PageDown everywhere; Insert on input/textarea; Space on
- * a link or other non-button non-editable; modifier combos other
- * than Shift+… and Ctrl/Cmd+A; characters, Space, Backspace/
+ * a link or other non-button non-editable; Alt modifier combos;
+ * characters, Space, Backspace/
  * Delete and (outside a form) Enter on non-text-like inputs
  * (number/date/time/month/week/color/range/file/…), whose arrows
  * only adjust on number/range; selection keys on <select> and
@@ -415,7 +423,15 @@ export const PERFORM_SOURCE = `(function (payload) {
     var evName = rawKey;
     var isArrowKey = rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'ArrowUp' || rawKey === 'ArrowDown' || rawKey === 'Home' || rawKey === 'End';
     var selectAll = (mods.ctrlKey || mods.metaKey) && !mods.altKey && isChar && (rawKey === 'a' || rawKey === 'A');
-    if ((mods.ctrlKey || mods.metaKey || mods.altKey) && !selectAll) return unsupportedPress(rawKey, el, 'modifier combinations other than Ctrl/Cmd+A (select-all) and Shift+key are not emulated');
+    if (mods.altKey && !selectAll) return unsupportedPress(rawKey, el, 'Alt modifier combinations are not emulated');
+    if ((mods.ctrlKey || mods.metaKey) && !selectAll) {
+      if (isChar && mods.shiftKey && !/^[a-z]$/.test(rawKey) && rawKey.toLowerCase() === rawKey.toUpperCase()) return unsupportedPress(rawKey, el, 'Shift+character has no derivable shifted form on an unknown keyboard layout (letters shift to uppercase; digits and punctuation are refused)');
+      var scKey = rawKey === 'Space' ? ' ' : (isChar && mods.shiftKey ? rawKey.toUpperCase() : rawKey);
+      var scInit = { key: scKey, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: false, metaKey: !!mods.metaKey };
+      if (el.dispatchEvent(new KeyboardEvent('keydown', scInit)) !== false) return unsupportedPress(rawKey, el, 'Ctrl/Cmd combination was not claimed by any handler (keydown not defaultPrevented); its native default is not emulated');
+      el.dispatchEvent(new KeyboardEvent('keyup', scInit));
+      return { ok: true };
+    }
     var effectiveChar = rawKey;
     if (isChar && mods.shiftKey) {
       if (/^[a-z]$/.test(rawKey)) effectiveChar = rawKey.toUpperCase();

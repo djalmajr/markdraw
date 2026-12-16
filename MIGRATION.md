@@ -239,7 +239,8 @@ key; only the defaults listed here are emulated.
 | `PageUp` / `PageDown` | refused everywhere — use swipe/scrollIntoView | refused | refused | refused |
 | `Insert` | refused (overstrike not modelled) | dispatched | refused | dispatched |
 | `Escape`, `F1`–`F12` | dispatched (no browser default emulated) | dispatched | refused | dispatched |
-| other Ctrl/Meta/Alt combos | refused | refused | refused | refused |
+| other Ctrl/Meta combos | dispatched to handlers (`keydown`/`keyup` only, no insertion or native default); reported ok only when a handler claims the combination with `preventDefault` on `keydown`, otherwise refused | same | same (a window handler owns app shortcuts such as Ctrl+F in the editor, Ctrl+Shift+F for Find in Files) | same |
+| Alt combos | refused | refused | refused | refused |
 
 Selection keys on `<select>` (type-ahead, arrows/`Home`/`End`, `Enter`/Space)
 are refused everywhere: changing the selection is not emulated. The `focus`

@@ -360,9 +360,74 @@ describe("F2 press defaults (executed in-page source)", () => {
     expect(div.clickCount).toBe(0);
   });
 
-  test("an unsupported modifier combination is refused before dispatch", () => {
+  test("an unclaimed Ctrl combination is refused after dispatch, value unchanged", () => {
     const input = textInput("abc", 3);
     const result = pressOn(input, "Control+z");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(String(result.message)).toContain("not claimed");
+    // The keydown reached handlers, but nothing was inserted and no
+    // keyup followed a refusal.
+    expect(input.dispatched.map((e) => e.type)).toEqual(["keydown"]);
+    expect(input.value).toBe("abc");
+  });
+});
+
+describe("Ctrl/Cmd shortcut combos: claimed dispatch only", () => {
+  test("claimed Control+Shift+f dispatches keydown/keyup with modifiers and inserts nothing", () => {
+    const input = textInput("abc", 3);
+    input.handlers = { keydown: (e) => e.preventDefault() };
+    expect(pressOn(input, "Control+Shift+f")).toEqual({ ok: true });
+    expect(input.value).toBe("abc");
+    expect(input.dispatched.map((e) => e.type)).toEqual([
+      "keydown",
+      "keyup",
+    ]);
+    const down = input.dispatched[0]!;
+    expect(down.key).toBe("F");
+    expect(down.ctrlKey).toBe(true);
+    expect(down.shiftKey).toBe(true);
+    expect(down.altKey).toBe(false);
+  });
+
+  test("claimed Control+f on a contenteditable dispatches instead of refusing the editor", () => {
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+    }).stamp("n1");
+    env.document.body.append(editor);
+    editor.handlers = { keydown: (e) => e.preventDefault() };
+    expect(pressOn(editor, "Control+f")).toEqual({ ok: true });
+    expect(editor.dispatched.map((e) => e.type)).toEqual([
+      "keydown",
+      "keyup",
+    ]);
+    expect(editor.dispatched[0]!.key).toBe("f");
+    expect(editor.dispatched[0]!.ctrlKey).toBe(true);
+  });
+
+  test("claimed Control+Tab on a button dispatches the named key", () => {
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(btn);
+    btn.handlers = { keydown: (e) => e.preventDefault() };
+    expect(pressOn(btn, "Control+Tab")).toEqual({ ok: true });
+    expect(btn.dispatched.map((e) => e.type)).toEqual(["keydown", "keyup"]);
+    expect(btn.dispatched[0]!.key).toBe("Tab");
+    expect(btn.clickCount).toBe(0);
+  });
+
+  test("Alt combinations stay refused before dispatch", () => {
+    const input = textInput("abc", 3);
+    input.handlers = { keydown: (e) => e.preventDefault() };
+    const result = pressOn(input, "Alt+f");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(input.dispatched).toHaveLength(0);
+    expect(input.value).toBe("abc");
+  });
+
+  test("Control+Shift+1 is refused before dispatch (layout-dependent shifted form)", () => {
+    const input = textInput("abc", 3);
+    input.handlers = { keydown: (e) => e.preventDefault() };
+    const result = pressOn(input, "Control+Shift+1");
     expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
     expect(input.dispatched).toHaveLength(0);
     expect(input.value).toBe("abc");
