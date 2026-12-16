@@ -109,7 +109,10 @@ describe("bugbash OM13 tab scroll buttons", () => {
         return last;
       };
       await settled();
-      await screen.getByRole("button", /scroll tabs left/i).tap();
+      // One Scroll left moves by a fixed step, so repeat until the start.
+      for (let i = 0; i < 20 && (await settled()) !== "0"; i++) {
+        await screen.getByRole("button", /scroll tabs left/i).tap();
+      }
       await expect.poll(scrollLeft, { timeout: 15_000 }).toBe("0");
       const before = await settled();
       await screen.getByRole("button", /scroll tabs right/i).tap();
