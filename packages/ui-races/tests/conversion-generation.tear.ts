@@ -72,10 +72,34 @@
  * flush inside — and each action ends at Solid's post-dispatch flush
  * (the explicit `flush()` calls below ARE the app's scheduling point,
  * never an extra one). Where the app delivers two calls in separate
- * dispatches (pane focus before typing; repointTabs before the tree
- * refresh), the model keeps the dispatch boundary; where the app runs
- * them in one dispatch (the repointTabs loop), the model runs them in
- * one staged task exactly as production does.
+ * dispatches (a pane mousedown activating before a LATER typing dispatch;
+ * repointTabs before the tree refresh), the model keeps the dispatch
+ * boundary; where the app runs them in one dispatch (the repointTabs loop;
+ * the editor onChange's activate + convert), the model runs them in one
+ * staged task exactly as production does.
+ *
+ * Keyboard focus is its own concern (MRK-102). The app has TWO ways to make
+ * a pane active, and they differ in DOM focus: a pane mousedown
+ * (`pane-view.tsx:472` `onMouseDown` -> `onActivate`) activates AND focuses
+ * that pane's editor, while the Ctrl+1/Ctrl+2 "Focus first/second pane"
+ * command (`apps/desktop/src/app.tsx:3493-3501`, menu `:3043-3060`) calls
+ * only `setActivePane` — it never moves DOM focus, and `setActivePane`
+ * (`create-pane-manager.ts:89-94`) only writes the signal. So after a
+ * shortcut the ACTIVE pane and the DOM-FOCUSED editor can be different
+ * panes. The model tracks that split: `pointerFocus(pane)` is the mousedown
+ * dispatch (sets the active pane AND the DOM focus), `shortcutFocus(pane)` is
+ * the Ctrl+1/2 command (sets the active pane, leaves DOM focus where it was).
+ * `edit` types into the editor that HOLDS DOM focus and runs, in ONE staged
+ * task with no inner flush, exactly what the editor onChange runs
+ * (`pane-view.tsx:580-596`): `props.onActivate?.()` -> `setActivePane` of the
+ * focused pane, the preview-tab pin, then `s.debouncedConvert`. Because the
+ * activate write is staged, `debouncedConvert`'s `activePane()` read
+ * (`create-app-state.ts:1935-1942`) sees the PREVIOUS active pane, so when
+ * the DOM-focused pane is not the active pane the edit lands in the wrong
+ * pane's buffer and its conversion is dropped — the MRK-102 defect this test
+ * now reproduces (filed, masked with `knownBug`). The old model pre-activated
+ * every edit with a flush, inventing a dispatch boundary the keyboard path
+ * does not have and hiding the defect (review F1).
  *
  * Run: `bunx tear test tests/conversion-generation.tear.ts --runs 25
  * --conditions browser` (from packages/ui-races) or
@@ -86,7 +110,7 @@
  * (`clock: "virtual"`): the 300 ms edit debounce fires through
  * `ctx.clock.advanceMs`.
  */
-import { assert, choice, expect, host, test } from "@anomaly/tear/mbt";
+import { assert, choice, expect, fail, host, knownBug, test } from "@anomaly/tear/mbt";
 import type { Choice, World } from "@anomaly/tear/mbt";
 import type { VirtualHostClock } from "@anomaly/tear/host";
 // DOM globals must exist before the app-state graph loads (it reads
@@ -101,12 +125,14 @@ import { createTabActions } from "../../../apps/desktop/src/lib/tab-actions.ts";
 import type { FSEntry } from "../../core/src/types.ts";
 
 const ROOT = "root";
-/** 32 deterministic prefix steps + 32 free-search steps. The free phase was
- * 8 steps until the review (F1/F2 surfaced only in it); it was lengthened
- * to 32 — backed by the 500-run seed-1 reproducer and the 200-run search
- * passing on correct code (see the slice report and README). */
-const MAX_STEPS = 64;
-/** The deterministic prefix (steps 1..32): one fixed chain that exercises
+/** PREFIX_STEPS deterministic prefix steps + 32 free-search steps. The free
+ * phase was 8 steps until the review (F1/F2 surfaced only in it); it was
+ * lengthened to 32 — backed by the 500-run seed-1 reproducer and the 200-run
+ * search passing on correct code (see the slice report and README). The prefix
+ * grew with the focus actions (MRK-102): each pane-switching edit is preceded
+ * by the `pointerFocus` mousedown dispatch that puts DOM focus on it. */
+const MAX_STEPS = 70;
+/** The deterministic prefix (steps 1..PREFIX_STEPS): one fixed chain that exercises
  * every mechanism this test exists for — out-of-order completions, a
  * superseded (stale) completion, a carry rename while a job runs, a carry
  * move while a job runs, a completion routed while another pane is active,
@@ -115,25 +141,29 @@ const MAX_STEPS = 64;
  * the negative controls has a discriminating step. The MAX_STEPS -
  * PREFIX_STEPS steps after the prefix are the free search: any
  * interleaving of the same actions, with the invariants asserted at every
- * step. */
-const PREFIX_STEPS = 32;
+ * step. The prefix only ever uses `pointerFocus` (active pane === DOM-focused
+ * pane), so it never walks into MRK-102; the free search adds `shortcutFocus`
+ * to desynchronise them and find the defect. */
+const PREFIX_STEPS = 38;
 const PREFIX: Act[] = [
   // pane 1 edits B; its job starts.
-  { kind: "edit", pane: 1 },
+  { kind: "edit" },
   { kind: "advance", ms: 300 },
   // pane 0 edits A; its job starts — two jobs pending at once.
-  { kind: "edit", pane: 0 },
+  { kind: "pointerFocus", pane: 0 },
+  { kind: "edit" },
   { kind: "advance", ms: 300 },
   // Complete the NEWER job first: out of order (the older B job still runs).
   { kind: "complete", which: "newest" },
   // A second edit supersedes the still-running B job.
-  { kind: "edit", pane: 1 },
+  { kind: "pointerFocus", pane: 1 },
+  { kind: "edit" },
   // Complete the older (now superseded) B job: stale — it must drop.
   // The queued B job starts from the same completion.
   { kind: "complete", which: "oldest" },
   { kind: "complete", which: "oldest" },
   // Rename carry: edit B, start its job, rename mid-flight.
-  { kind: "edit", pane: 1 },
+  { kind: "edit" },
   { kind: "advance", ms: 300 },
   { kind: "rename" },
   // The carried job (new identity) starts; the old one is still pending.
@@ -143,7 +173,8 @@ const PREFIX: Act[] = [
   // The carried job publishes under the new name.
   { kind: "complete", which: "oldest" },
   // Move carry: edit A, start its job, move the tab mid-flight.
-  { kind: "edit", pane: 0 },
+  { kind: "pointerFocus", pane: 0 },
+  { kind: "edit" },
   { kind: "advance", ms: 300 },
   { kind: "move" },
   // The carried job in the target pane starts; the old-pane job is pending.
@@ -157,16 +188,19 @@ const PREFIX: Act[] = [
   // A completion routed while the OTHER pane is active: the B job of pane 1
   // completes while pane 0 is active (it was activated by the C edit). The
   // result belongs to pane 1 only — a cross-pane landing shows here.
-  { kind: "edit", pane: 1 },
+  { kind: "pointerFocus", pane: 1 },
+  { kind: "edit" },
   { kind: "advance", ms: 300 },
-  { kind: "edit", pane: 0 },
+  { kind: "pointerFocus", pane: 0 },
+  { kind: "edit" },
   { kind: "advance", ms: 300 },
   { kind: "complete", which: "oldest" },
   { kind: "complete", which: "oldest" },
   // Switch-away-and-back across a running job: the job publishes to the
   // background tab's snapshot while the pane shows another document; coming
   // back must restore a preview that matches the restored buffer.
-  { kind: "edit", pane: 1 },
+  { kind: "pointerFocus", pane: 1 },
+  { kind: "edit" },
   { kind: "advance", ms: 300 },
   { kind: "switchTab" },
   { kind: "complete", which: "oldest" },
@@ -222,7 +256,9 @@ const TEXT_B = "beta base\n";
 const TEXT_C = "gamma base\n";
 
 type Act =
-  | { kind: "edit"; pane: 0 | 1 }
+  | { kind: "edit" }
+  | { kind: "pointerFocus"; pane: 0 | 1 }
+  | { kind: "shortcutFocus"; pane: 0 | 1 }
   | { kind: "advance"; ms: 300 | 700 }
   | { kind: "complete"; which: "oldest" | "newest" }
   | { kind: "rename" }
@@ -337,6 +373,11 @@ interface App {
    * until a tab switch or move disturbs the pane's buffer (the tab-cache
    * restore then owns the buffer, and this test does not model it). */
   lastTyped: ({ key: string; content: string } | null)[];
+  /** Which pane's editor holds DOM focus. `pointerFocus` (a mousedown) moves
+   * it together with the active pane; `shortcutFocus` (Ctrl+1/2) moves only
+   * the active pane, so the two can diverge — the MRK-102 window. `edit`
+   * types into THIS pane's editor. */
+  domFocus: number;
   /** Flags the host act sets for the last step; the test's `reply` reads
    * them into the counters (the tape records them as step facts). */
   lastCarryWhileRunning: boolean;
@@ -507,6 +548,8 @@ const conversionGeneration = host<App, Act, void, Snap>({
       editCounter: 0,
       renameCounts: new Map(),
       lastTyped: [null, null],
+      // Pane 1 is the active pane after the split; its editor holds DOM focus.
+      domFocus: 1,
       lastCarryWhileRunning: false,
       lastStaleCompletion: false,
       lastBackgroundPublish: false,
@@ -525,7 +568,21 @@ const conversionGeneration = host<App, Act, void, Snap>({
       return { key, doc: app.docs.get(key)! };
     };
     if (a.kind === "edit") {
-      const pane = app.paneManager.panes()[a.pane]!;
+      // `edit` types into the editor that HOLDS DOM focus: the app's editor
+      // onChange fires in the focused editor and runs, in ONE event dispatch
+      // (pane-view.tsx:580-596):
+      //   props.onActivate?.()        -> setActivePane(focused pane)
+      //   pinTab(active preview tab)  -> VSCode-parity preview pin
+      //   s.debouncedConvert(content, entry.path, ...)
+      // so the model runs those three calls in ONE staged task with no inner
+      // flush. debouncedConvert reads paneManager.activePane() at call time
+      // (create-app-state.ts:1935-1942); the setActivePane write is staged in
+      // the browser build, so when the DOM-focused pane is NOT the active
+      // pane the read returns the PREVIOUS active pane and the edit is routed
+      // there — the MRK-102 defect. The old model pre-activated with a flush
+      // and hid it (review F1).
+      const focus = app.domFocus;
+      const pane = app.paneManager.panes()[focus]!;
       const shown = shownDocOf(pane);
       if (!shown) return;
       // The oracle's path for the document IS the path the pane shows: a
@@ -534,28 +591,25 @@ const conversionGeneration = host<App, Act, void, Snap>({
       assert(
         shown.doc.path === pane.selectedFile()?.path,
         "oracle-path-sync",
-        `oracle doc ${shown.key} path ${shown.doc.path} != pane ${a.pane} shown path ${pane.selectedFile()?.path}`,
+        `oracle doc ${shown.key} path ${shown.doc.path} != pane ${focus} shown path ${pane.selectedFile()?.path}`,
       );
-      // The edited pane is the focused one: debouncedConvert routes by the
-      // active pane at call time (create-app-state.ts:1935-1942). In the
-      // app the focus is an EARLIER dispatch — the pane mousedown activates
-      // it (pane-view.tsx:472 -> app-shell.tsx:1055 `setActivePane`) and
-      // Solid publishes the staged write at its scheduling point before the
-      // input dispatch runs; the input handler re-asserts the same value
-      // (pane-view.tsx:584). The flush models that boundary: without it the
-      // browser build's staged activeIndex write would route the job to the
-      // previously active pane (a model artifact, not app behavior).
-      app.paneManager.setActivePane(a.pane);
-      flush();
+      // The active pane BEFORE this dispatch's staged setActivePane — what
+      // debouncedConvert's activePane() read will actually see.
+      const activeBefore = app.paneManager.activePaneIndex();
+      // ONE staged task, no inner flush (pane-view.tsx:580-596): activate, pin,
+      // convert — the activate write stays staged for debouncedConvert's read.
+      app.paneManager.setActivePane(focus); // props.onActivate?.()
+      const activeTab = pane.tabs.getActiveTab(); // the preview-tab pin
+      if (activeTab && !activeTab.isPinned) pane.tabs.pinTab(activeTab.id);
       // Typing appends to the pane's LIVE buffer: two tabs of one document
       // (a moved duplicate) hold independent buffers (F2), so the base is
       // the buffer this pane shows, not a per-document oracle text.
       const content = `${pane.editorContent()}#${app.editCounter++}`;
-      app.lastTyped[a.pane] = { key: shown.key, content };
+      app.lastTyped[focus] = { key: shown.key, content };
       // Record the schedule exactly as scheduleEdit captures it
       // (create-app-state.ts:1942): pane + active tab + root + path.
       const rec: ScheduleRec = {
-        pane: a.pane,
+        pane: focus,
         tabId: pane.tabs.activeTabId(),
         rootId: pane.selectedRootId(),
         filePath: shown.doc.path,
@@ -566,6 +620,49 @@ const conversionGeneration = host<App, Act, void, Snap>({
       runWithOwner(null, () => {
         app.state.debouncedConvert(content, shown.doc.path, async () => null);
       });
+      // Solid's post-dispatch scheduling point: publishes the staged
+      // setActivePane/pinTab/buffer writes (this flush IS the app's, never an
+      // extra one).
+      flush();
+      // MRK-102 detection: debouncedConvert wrote the typed text into
+      // paneManager.activePane()'s buffer — the PREVIOUS active pane when the
+      // DOM-focused pane was not active. The text must land in the editor the
+      // user typed into (the DOM-focused pane).
+      const landedIn = app.paneManager.panes().findIndex((p) => p.editorContent() === content);
+      if (landedIn !== focus) {
+        if (focus !== activeBefore) {
+          // The DOM-focused pane was not the active pane before this edit, so
+          // setActivePane's staged write was invisible to debouncedConvert's
+          // activePane() read: a real defect, filed as MRK-102. Mask it so the
+          // search keeps exploring; the fix (route the edit to the editing
+          // pane instead of reading activePane()) makes this unreachable.
+          knownBug("mrk102-edit-routed-to-previous-active-pane", { issue: "MRK-102" });
+        }
+        // The DOM-focused pane WAS the active pane, so the text should have
+        // landed in it: any other landing is a real cross-pane defect.
+        fail(
+          "no-cross-pane-edit",
+          `edit of DOM-focused pane ${focus} (active before: ${activeBefore}) landed in pane ${landedIn}`,
+        );
+      }
+      return;
+    }
+    if (a.kind === "pointerFocus") {
+      // A pane mousedown (pane-view.tsx:472 -> app-shell.tsx:1055
+      // `setActivePane`): activates the pane AND focuses its editor; the
+      // dispatch ends at Solid's scheduling point (the flush).
+      app.paneManager.setActivePane(a.pane);
+      app.domFocus = a.pane;
+      flush();
+      return;
+    }
+    if (a.kind === "shortcutFocus") {
+      // The Ctrl+1/Ctrl+2 "Focus first/second pane" command
+      // (apps/desktop/src/app.tsx:3493-3501, menu commands :3043-3060):
+      // setActivePane ONLY — it never moves DOM focus, so the focused editor
+      // stays where it was (create-pane-manager.ts:89-94 writes the signal).
+      // This is what desynchronises the active pane from DOM focus (MRK-102).
+      app.paneManager.setActivePane(a.pane);
       flush();
       return;
     }
@@ -772,13 +869,19 @@ export default test<Act, Counters>({
     const s = w.snapshots.app as Snap;
     const c = w.state;
     const out: Choice<Act>[] = [];
+    // Focus. `pointerFocus` (a pane mousedown) keeps the active pane and DOM
+    // focus together; `shortcutFocus` (Ctrl+1/2) moves ONLY the active pane,
+    // leaving DOM focus behind — the desynchronisation MRK-102 needs. Both
+    // panes are offered so the search can move DOM focus and desynchronise it.
     for (const pane of [0, 1] as const) {
       const shown = s.panes[pane]?.shownPath;
       if (shown === null || shown === undefined) continue;
-      const done = pane === 0 ? c.edits0 : c.edits1;
-      // Both panes must get edited at least once; weight the un-edited pane up.
-      out.push(choice<Act>({ kind: "edit", pane }, done === 0 ? 3 : 1));
+      out.push(choice<Act>({ kind: "pointerFocus", pane }, 1));
+      out.push(choice<Act>({ kind: "shortcutFocus", pane }, 2));
     }
+    // Typing into the DOM-focused editor. Offered often so a shortcutFocus-then-
+    // edit pair (MRK-102) is drawn and so conversion jobs start.
+    out.push(choice<Act>({ kind: "edit" }, 3));
     // The clock: fire the 300 ms debounce (300) or flush the tab-session
     // persist timer too (700). Always offered — it is how jobs start.
     out.push(
@@ -802,7 +905,9 @@ export default test<Act, Counters>({
   act: (w: World<Counters>, a: Act) => {
     const c = w.state;
     if (a.kind === "edit") {
-      if (a.pane === 0) c.edits0 += 1;
+      // `edit` types into the DOM-focused editor; count the pane it targets.
+      // The host's edit does not move DOM focus, so this reads the target.
+      if (w.apps.app.domFocus === 0) c.edits0 += 1;
       else c.edits1 += 1;
     } else if (a.kind === "complete") {
       if (a.which === "oldest") c.completedOldest += 1;
