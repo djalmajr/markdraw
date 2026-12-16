@@ -74,7 +74,7 @@ describe("bugbash AT1/AT12 inline tokens by design", () => {
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await screen.getByPlaceholder("Ask about this document…").fill("@gu");
+      await screen.getByPlaceholder(/ask about|ask anything/i).fill("@gu");
       await screen.getByRole("button", /guide\.adoc/).tap();
       await expect.poll(() => composerValue(tauri)).toContain("@guide.adoc ");
     },
@@ -85,7 +85,7 @@ describe("bugbash AT1/AT12 inline tokens by design", () => {
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await screen.getByPlaceholder("Ask about this document…").fill("$ag");
+      await screen.getByPlaceholder(/ask about|ask anything/i).fill("$ag");
       await screen.getByRole("button", /\$agile-design/).tap();
       await expect.poll(() => composerValue(tauri)).toContain("$agile-design ");
     },

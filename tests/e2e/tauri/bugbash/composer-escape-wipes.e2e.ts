@@ -69,7 +69,7 @@ describe("bugbash AT5 composer Escape", () => {
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      const composer = screen.getByPlaceholder("Ask about this document…");
+      const composer = screen.getByPlaceholder(/ask about|ask anything/i);
       await composer.fill("/zz");
       await composer.press("Escape");
 
