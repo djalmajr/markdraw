@@ -173,17 +173,38 @@ It settles the explore-round open question for Split-5/Split-13
 `tests/e2e/tauri/bugbash/split-guide-preview-and-count.e2e.ts`): the
 generation/carry machinery does NOT contradict itself — the guide preview
 and word count in a split pane cannot be explained by a conversion landing
-in the wrong pane or a stale generation publishing. Result on 2026-12-16:
-25/25 gate runs and a 200-run search PASS on the real code; no real defect
-found (so no pinned token and no `knownBug`). If the bugbash drafts still
-reproduce Split-5/Split-13, the cause is elsewhere (the engine-retype class,
-or the tab never finishing its load), not this machinery.
+in the wrong pane or a stale generation publishing. The first verdict on
+2026-12-16 (25/25 gate + 200-run search) was REVIEWED AND REVISED: the
+oracle was unsound (F1 — the `rename` action renamed only the active
+pane's tab while moving the oracle path globally, so a correct product
+code failed a deterministic `--runs 500 --seed 1` reproducer at step 38;
+F2 — the oracle keyed buffers per path while production keys them per tab,
+misflagging a legitimate background-tab publication). Fixed the same day:
+the `rename` action now mirrors production `handleRename` -> `repointTabs`
+(`apps/desktop/src/lib/folder.ts:540-556`) — every tab in every pane whose
+path matches takes the new identity, active tab first — and the oracle
+tracks text per tab identity (pane + `editKey(tabId, rootId, filePath)`,
+`create-app-state.ts:1806-1809`): every scheduleEdit records the job's
+identity + text, every conversion is tagged with its record, and staleness
+is judged against the job's OWN tab. Post-fix evidence (same day,
+throwaway copy): the 500-run seed-1 reproducer PASSES (500/500, 32000
+steps), the free phase is 32 steps (was 8 — too narrow to explore), and a
+200-run search PASSES: no real defect found, so still no pinned token and
+no `knownBug`. The Split-5/Split-13 verdict therefore stands — the
+machinery is not the cause — but now on a sound per-tab oracle and a wider
+search instead of a short one. If the bugbash drafts still reproduce
+Split-5/Split-13, the cause is elsewhere (the engine-retype class, or the
+tab never finishing its load), not this machinery.
 
 Invariants (asserted in `check` after every settled step):
 
 - `stale-dropped` — inside the `complete` step: a superseded completion
-  (newer text, or a new identity since the job started) changes no pane
-  html and no background-tab snapshot (byte-identical before/after).
+  (newer text for the same tab, or a new identity since the job started)
+  changes no pane html and no background-tab snapshot (byte-identical
+  before/after). Judged per TAB (pane + tabId + rootId + path — the shape
+  of production's `editKey`), not per path: two tabs of one path hold
+  independent generations, so a completion that publishes to its own tab's
+  background snapshot is current, never stale.
 - `preview-matches-editor` / `newest-published` — at quiet (no pending
   conversion, no pending debounce timer): each pane's preview renders its
   own editor buffer for the shown document (the Split-5 contract: the
@@ -198,20 +219,24 @@ Reachability is structural: the first 32 steps of every run walk a
 deterministic prefix (out-of-order completions, superseded completions,
 carry rename and carry move while a job runs, a completion routed while
 another pane is active, switch-away-and-back across a running job), then
-8 free-search steps. The final step asserts every mechanism was exercised
-(`reach-*` assertions).
+32 free-search steps (the free phase was 8 until the review F1/F2 found it
+too narrow to explore). The final step asserts every mechanism was
+exercised (`reach-*` assertions) and that every completion was tagged with
+its schedule record (`reach-schedule-tagging` — the per-tab staleness
+check had no blind spot).
 
 ## Run the fast gate
 
 ```sh
-bash tests/gate-conversion-generation.sh   # 25 runs, ~1 s on this machine
+bash tests/gate-conversion-generation.sh   # 25 runs, ~1.5 s on this machine
 ```
 
 The Vite build cache does not apply (model test, no browser); a run is
-~40 ms, so the long search is cheap too:
+~60 ms, so the long search is cheap too:
 
 ```sh
-bunx tear test tests/conversion-generation.tear.ts --runs 200 --seed 42
+bunx tear test tests/conversion-generation.tear.ts --runs 200 --seed 42   # ~6 s
+bunx tear test tests/conversion-generation.tear.ts --runs 500 --seed 1    # ~17 s, the review's reproducer
 ```
 
 ## Negative controls (proving the test bites)
@@ -219,7 +244,9 @@ bunx tear test tests/conversion-generation.tear.ts --runs 200 --seed 42
 Run in a throwaway copy (`soho mutation-copy --print-path`, then
 `PUPPETEER_SKIP_DOWNLOAD=1 bun install` inside the copy — lefthook's
 prepare fails there, node_modules still lands). One plant per invariant,
-in `packages/ui/src/composables/create-app-state.ts`:
+in `packages/ui/src/composables/create-app-state.ts`. All three killed
+plants were re-verified against the fixed per-tab oracle (2026-12-16,
+post-F1/F2):
 
 1. **stale-dropped** — `stillShown` returns `true` (identity check skipped):
    KILLED — `preview-matches-editor` fails at the switch-away-and-back
@@ -231,8 +258,8 @@ in `packages/ui/src/composables/create-app-state.ts`:
    guide-r1.adoc (doc B), which pane 0 never showed").
 3. **newest-published** — `carryEdit` does not re-convert under the new
    identity (drop the trailing `scheduleEdit` call): KILLED —
-   `preview-matches-editor` fails after the carry rename (the preview keeps
-   the pre-rename text while the buffer holds the edit).
+   `preview-matches-editor` fails (the moved document's preview keeps its
+   pre-move text while the buffer holds a newer edit).
 4. **`carryEdit` does not bump `gen`** (the brief's first example): SURVIVED
    25/25 — an EQUIVALENT mutant in the reachable space: every identity
    change goes through `carryEdit`, which changes the identity the old

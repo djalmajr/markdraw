@@ -36,10 +36,27 @@
  *      embedded in each pane's html must be a name one of that pane's shown
  *      documents holds; asserted in `check` every step).
  *
+ * The oracle tracks buffers per TAB, not per path (review F2): production
+ * keys edit conversions by pane + `editKey(tabId, rootId, filePath)`
+ * (`create-app-state.ts:1806-1809`), and a move can open a second tab of
+ * the same path with an independent buffer — so every scheduleEdit records
+ * the job's identity + text (the `schedules` queue), every conversion is
+ * tagged with the record that started it, and staleness is judged against
+ * the job's OWN tab: identity gone (rename/move) or text superseded for
+ * that identity. A completion that publishes to its own tab's background
+ * snapshot is current, never stale. The `rename` action mirrors production
+ * `handleRename` -> `repointTabs` (`folder.ts:540-556`): every tab in
+ * every pane takes the new identity, active tab first (review F1: renaming
+ * only the active pane's tab leaves another pane showing the old path, so
+ * its next edit converts under a path the pane does not show — a false
+ * failure on correct code).
+ *
  * Reachability is asserted once at the final step: completions that arrived
  * while the job was running across a rename/move (`carryWhileRunning`),
  * superseded (stale) completions, out-of-order completions, both panes
- * edited, rename, move and tab switch each exercised at least once.
+ * edited, rename, move and tab switch each exercised at least once — and
+ * every completion tagged with its schedule record (`reach-schedule-
+ * tagging`), so the per-tab staleness check has no blind spot.
  *
  * Run: `bunx tear test tests/conversion-generation.tear.ts --runs 25`
  * (from packages/ui-races) or `bash tests/gate-conversion-generation.sh`.
@@ -64,16 +81,21 @@ import { createTabActions } from "../../../apps/desktop/src/lib/tab-actions.ts";
 import type { FSEntry } from "../../core/src/types.ts";
 
 const ROOT = "root";
-const MAX_STEPS = 40;
+/** 32 deterministic prefix steps + 32 free-search steps. The free phase was
+ * 8 steps until the review (F1/F2 surfaced only in it); it was lengthened
+ * to 32 — backed by the 500-run seed-1 reproducer and the 200-run search
+ * passing on correct code (see the slice report and README). */
+const MAX_STEPS = 64;
 /** The deterministic prefix (steps 1..32): one fixed chain that exercises
  * every mechanism this test exists for — out-of-order completions, a
  * superseded (stale) completion, a carry rename while a job runs, a carry
  * move while a job runs, a completion routed while another pane is active,
  * and a switch-away-and-back across a running job — so the reachability
  * counters at the final step hold in EVERY run, and each planted defect in
- * the negative controls has a discriminating step. The steps after the
- * prefix are the free search: any interleaving of the same actions, with
- * the invariants asserted at every step. */
+ * the negative controls has a discriminating step. The MAX_STEPS -
+ * PREFIX_STEPS steps after the prefix are the free search: any
+ * interleaving of the same actions, with the invariants asserted at every
+ * step. */
 const PREFIX_STEPS = 32;
 const PREFIX: Act[] = [
   // pane 1 edits B; its job starts.
@@ -145,6 +167,33 @@ const parseRendered = (html: string): { content: string; identity: string } | nu
   return m ? { content: m[1]!, identity: m[2]! } : null;
 };
 
+/** Would production drop this job's completion? True when the job's tab
+ * identity is gone (a rename re-keyed the tab through `updateTabFile`, a
+ * move closed the source tab) or a newer scheduleEdit superseded its text
+ * for the SAME identity. Both correspond to production dropping the
+ * result: an identity change re-keys `carryEdit`
+ * (`create-app-state.ts:1963-1990`), a new schedule bumps `doc.gen` — the
+ * running job's `current.gen === doc.gen` gate (`create-app-state.ts:1869`)
+ * then rejects it. The check is per tab (F2): two tabs of one path hold
+ * independent generations, so a completion that publishes to its own tab's
+ * background snapshot is current, never stale. */
+const isStale = (app: App, job: PendingJob): boolean => {
+  const tag = job.tag;
+  if (!tag) {
+    // Untagged: the schedule tracking has a hole — fall back to the
+    // document-level path check and count it (asserted absent at the end).
+    app.untaggedCompletions += 1;
+    const jobKey = app.pathIndex.get(job.filePath);
+    const jobDoc = jobKey ? app.docs.get(jobKey) : undefined;
+    return !jobDoc || jobDoc.path !== job.filePath;
+  }
+  const pane = app.paneManager.panes()[tag.pane];
+  const tab = tag.tabId !== null && pane ? pane.tabs.getTab(tag.tabId) : undefined;
+  const identityGone = !tab || tab.filePath !== tag.filePath || tab.rootId !== tag.rootId;
+  const newest = app.lastScheduled.get(identityKeyOf(tag));
+  return identityGone || newest?.content !== job.content;
+};
+
 const ENTRY_A: FSEntry = { kind: "file", path: "notes.md", name: "notes.md" };
 const ENTRY_B: FSEntry = { kind: "file", path: "guide.adoc", name: "guide.adoc" };
 const ENTRY_C: FSEntry = { kind: "file", path: "other.md", name: "other.md" };
@@ -181,20 +230,46 @@ interface Counters {
   backgroundPublishes: number;
 }
 
+/** A conversion job's production identity: the pane it was scheduled in,
+ * plus the tab, root and path at schedule time — production keys edit
+ * converts by pane + `editKey(tabId, rootId, filePath)`
+ * (`create-app-state.ts:1806-1809`). */
+interface JobIdentity {
+  pane: number;
+  tabId: string | null;
+  rootId: string | null;
+  filePath: string;
+}
+/** One scheduleEdit: the job's identity + its text, recorded before the
+ * conversion starts so the completion can be judged per tab (F2). */
+interface ScheduleRec extends JobIdentity {
+  content: string;
+}
+
+/** The oracle's identity key: pane + tab + root + path — the shape
+ * production's `editKey` uses, plus the pane. */
+const identityKeyOf = (r: JobIdentity) =>
+  `${r.pane}\u0000${r.tabId ?? ""}\u0000${r.rootId ?? ""}\u0000${r.filePath}`;
+
 interface PendingJob {
   seq: number;
   filePath: string;
   content: string;
   resolve: (result: { html: string; frontmatter: null }) => void;
+  /** The schedule record that started this conversion. Null means the
+   * oracle's schedule tracking has a hole: counted (`untaggedCompletions`)
+   * and asserted absent at the final step. */
+  tag: JobIdentity | null;
 }
 
 interface DocOracle {
   path: string;
-  content: string;
   /** Every name this document has held (newest last). A pane's html may
    * carry any of them: a clean rename (no pending job) does not republish,
    * so the on-screen preview legitimately keeps the name it converted
-   * under — the real render does not embed the path at all. */
+   * under — the real render does not embed the path at all. The text is
+   * NOT here: two tabs of one document hold independent buffers (F2), so
+   * text is tracked per tab identity (`schedules` / `lastScheduled`). */
   pathHistory: string[];
 }
 
@@ -217,11 +292,22 @@ interface App {
   actions: ReturnType<typeof createTabActions>;
   jobs: PendingJob[];
   clock: VirtualHostClock | undefined;
-  /** Stable doc key -> oracle (current name, newest text). */
+  /** Stable doc key -> oracle (current name, name history). */
   docs: Map<string, DocOracle>;
   /** Every path a document ever had -> its doc key (stale jobs resolve
    * through it). Paths are unique per document: renames mint new ones. */
   pathIndex: Map<string, string>;
+  /** Schedule records of jobs not converted yet (FIFO): the convert double
+   * consumes the record whose (filePath, content) matches the conversion —
+   * an edit's text is unique (`#N`) and a carry re-schedule keeps the
+   * retired text, so exactly one live record can match. */
+  schedules: ScheduleRec[];
+  /** The newest schedule record per identity key: what a carry re-schedule
+   * carries, and what a job's text-staleness is judged against. */
+  lastScheduled: Map<string, ScheduleRec>;
+  /** Completions with no schedule record: must stay zero (asserted at the
+   * final step) — otherwise the per-tab staleness check has a blind spot. */
+  untaggedCompletions: number;
   /** Per pane index: the doc keys that pane has shown (active tab). */
   paneDocs: Set<string>[];
   tree: FSEntry[];
@@ -266,10 +352,27 @@ const conversionGeneration = host<App, Act, void, Snap>({
     const jobs: PendingJob[] = [];
     let seq = 0;
     // The converter double: one pending completion per conversion, resolved
-    // by the `complete` action — completions can land in any order.
+    // by the `complete` action — completions can land in any order. Every
+    // conversion is tagged with the schedule record that started it (the
+    // job's production identity), matched by (filePath, content): the
+    // record is consumed by the conversion it started, and a record left
+    // behind by a cleared timer holds text no later schedule can repeat
+    // (edit texts are unique; a carry keeps the retired text under a new
+    // identity whose record replaced the old one).
+    const schedules: ScheduleRec[] = [];
+    const lastScheduled = new Map<string, ScheduleRec>();
     const convert = (opts: { filePath: string; fileContent: string }) =>
       new Promise<{ html: string; frontmatter: null }>((resolve) => {
-        jobs.push({ seq: seq++, filePath: opts.filePath, content: opts.fileContent, resolve });
+        let tag: JobIdentity | null = null;
+        for (let i = 0; i < schedules.length; i++) {
+          const rec = schedules[i]!;
+          if (rec.filePath === opts.filePath && rec.content === opts.fileContent) {
+            tag = { pane: rec.pane, tabId: rec.tabId, rootId: rec.rootId, filePath: rec.filePath };
+            schedules.splice(i, 1);
+            break;
+          }
+        }
+        jobs.push({ seq: seq++, filePath: opts.filePath, content: opts.fileContent, resolve, tag });
       });
     const paneManager = createPaneManager();
     let disposeFn = (): void => {};
@@ -301,6 +404,38 @@ const conversionGeneration = host<App, Act, void, Snap>({
       loadTabContent: (async () => {}) as never,
       loadFileContent: (async () => {}) as never,
     });
+    // The oracle mirrors the schedule side of the contract: every
+    // scheduleEdit — the test's `edit` action (via debouncedConvert) or
+    // production's carryEdit (a rename/move re-converting a pending job)
+    // — records the job's identity + text. carryEdit retires the old
+    // identity's records first (the pending job it re-schedules is dead),
+    // so a re-schedule under a new identity replaces the old record even
+    // when the move keeps the path.
+    const realCarryEdit = state.carryEdit;
+    state.carryEdit = (from, to) => {
+      const panes = paneManager.panes();
+      const fromKey = identityKeyOf({
+        pane: panes.indexOf(from.pane),
+        tabId: from.tabId,
+        rootId: from.rootId,
+        filePath: from.filePath,
+      });
+      for (let i = schedules.length - 1; i >= 0; i--) {
+        if (identityKeyOf(schedules[i]!) === fromKey) schedules.splice(i, 1);
+      }
+      const retired = lastScheduled.get(fromKey);
+      lastScheduled.delete(fromKey);
+      const rec: ScheduleRec = {
+        pane: panes.indexOf(to.pane),
+        tabId: to.tabId,
+        rootId: to.rootId,
+        filePath: to.filePath,
+        content: retired?.content ?? "",
+      };
+      schedules.push(rec);
+      lastScheduled.set(identityKeyOf(rec), rec);
+      realCarryEdit(from, to);
+    };
     const pane0 = paneManager.panes()[0]!;
     openLoadedPaneDoc(pane0, ENTRY_A, TEXT_A);
     paneManager.splitFromActive();
@@ -320,9 +455,9 @@ const conversionGeneration = host<App, Act, void, Snap>({
     }
     flush();
     const docs = new Map<string, DocOracle>([
-      ["A", { path: ENTRY_A.path, content: TEXT_A, pathHistory: [ENTRY_A.path] }],
-      ["B", { path: ENTRY_B.path, content: TEXT_B, pathHistory: [ENTRY_B.path] }],
-      ["C", { path: ENTRY_C.path, content: TEXT_C, pathHistory: [ENTRY_C.path] }],
+      ["A", { path: ENTRY_A.path, pathHistory: [ENTRY_A.path] }],
+      ["B", { path: ENTRY_B.path, pathHistory: [ENTRY_B.path] }],
+      ["C", { path: ENTRY_C.path, pathHistory: [ENTRY_C.path] }],
     ]);
     const pathIndex = new Map<string, string>([
       [ENTRY_A.path, "A"],
@@ -337,6 +472,9 @@ const conversionGeneration = host<App, Act, void, Snap>({
       clock: ctx.clock,
       docs,
       pathIndex,
+      schedules,
+      lastScheduled,
+      untaggedCompletions: 0,
       paneDocs: [new Set(["A", "C"]), new Set(["B", "C"])],
       tree,
       editCounter: 0,
@@ -363,12 +501,33 @@ const conversionGeneration = host<App, Act, void, Snap>({
       const pane = app.paneManager.panes()[a.pane]!;
       const shown = shownDocOf(pane);
       if (!shown) return;
+      // The oracle's path for the document IS the path the pane shows: a
+      // rename repoints every tab in every pane (folder.ts repointTabs),
+      // so the two can never diverge — assert it (the F1 failure mode).
+      assert(
+        shown.doc.path === pane.selectedFile()?.path,
+        "oracle-path-sync",
+        `oracle doc ${shown.key} path ${shown.doc.path} != pane ${a.pane} shown path ${pane.selectedFile()?.path}`,
+      );
       // The edited pane is the focused one: debouncedConvert routes by the
       // active pane at call time (create-app-state.ts:1935-1942).
       app.paneManager.setActivePane(a.pane);
-      const content = `${shown.doc.content}#${app.editCounter++}`;
-      shown.doc.content = content;
+      // Typing appends to the pane's LIVE buffer: two tabs of one document
+      // (a moved duplicate) hold independent buffers (F2), so the base is
+      // the buffer this pane shows, not a per-document oracle text.
+      const content = `${pane.editorContent()}#${app.editCounter++}`;
       app.lastTyped[a.pane] = { key: shown.key, content };
+      // Record the schedule exactly as scheduleEdit captures it
+      // (create-app-state.ts:1942): pane + active tab + root + path.
+      const rec: ScheduleRec = {
+        pane: a.pane,
+        tabId: pane.tabs.activeTabId(),
+        rootId: pane.selectedRootId(),
+        filePath: shown.doc.path,
+        content,
+      };
+      app.schedules.push(rec);
+      app.lastScheduled.set(identityKeyOf(rec), rec);
       runWithOwner(null, () => {
         app.state.debouncedConvert(content, shown.doc.path, async () => null);
       });
@@ -384,11 +543,10 @@ const conversionGeneration = host<App, Act, void, Snap>({
       const jobs = app.jobs;
       if (jobs.length === 0) return;
       const target = a.which === "oldest" ? jobs[0]! : jobs[jobs.length - 1]!;
-      const jobKey = app.pathIndex.get(target.filePath);
-      const jobDoc = jobKey ? app.docs.get(jobKey) : undefined;
-      // Superseded: newer text, or a new identity (rename/move) since the
-      // job started. Such a completion must never publish (stale-dropped).
-      const stale = !jobDoc || jobDoc.content !== target.content || jobDoc.path !== target.filePath;
+      // Superseded: newer text for the same tab identity, or a new identity
+      // (rename/move) since the job started. Such a completion must never
+      // publish (stale-dropped) — judged per tab, not per path (F2).
+      const stale = isStale(app, target);
       const beforePanes = app.paneManager.panes().map((p) => p.html());
       const beforeTabs = app.paneManager
         .panes()
@@ -429,23 +587,45 @@ const conversionGeneration = host<App, Act, void, Snap>({
       if (!shown) return;
       const k = (app.renameCounts.get(shown.key) ?? 0) + 1;
       app.renameCounts.set(shown.key, k);
-      const ext = shown.doc.path.endsWith(".adoc") ? ".adoc" : ".md";
-      const stem = shown.doc.path.replace(/\.(adoc|md)$/, "");
+      const oldPath = shown.doc.path;
+      const ext = oldPath.endsWith(".adoc") ? ".adoc" : ".md";
+      const stem = oldPath.replace(/\.(adoc|md)$/, "");
       const newPath = `${stem}-r${k}${ext}`;
       const entry: FSEntry = { kind: "file", path: newPath, name: newPath };
-      const running = app.jobs.some((j) => app.pathIndex.get(j.filePath) === shown.key);
+      // A job of this document still running (tagged with the old path): the
+      // carryEdit path has something to carry. An untagged job (a tracking
+      // hole) falls back to the path index.
+      const running = app.jobs.some((j) =>
+        j.tag ? j.tag.filePath === oldPath : app.pathIndex.get(j.filePath) === shown.key);
       app.lastCarryWhileRunning = running;
       shown.doc.pathHistory.push(newPath);
       // The tree follows the rename (moveTab looks the file up in it).
-      app.tree = app.tree.map((e) => (e.path === shown.doc.path ? entry : e));
+      app.tree = app.tree.map((e) => (e.path === oldPath ? entry : e));
       runWithOwner(null, () => {
         app.state.addRoot({ collapsed: false, entries: app.tree, id: ROOT, name: "ws" });
       });
       flush();
-      runWithOwner(null, () => {
-        app.actions.renameOpenTab(pane, ROOT, shown.doc.path, entry);
-      });
-      flush();
+      // Mirror production handleRename -> repointTabs (folder.ts:540-556):
+      // EVERY tab in EVERY pane whose path matches takes the new identity,
+      // active tab first — not only the active pane's tab (the F1 failure:
+      // a tab left at the old path makes its pane's next edit convert under
+      // a path the pane does not show, and production drops the result).
+      for (const pn of app.paneManager.panes()) {
+        const tabs = pn.tabs.tabs();
+        const activeId = pn.tabs.activeTabId();
+        const active = tabs.find((t) => t.id === activeId);
+        const ordered = active ? [active, ...tabs.filter((t) => t.id !== activeId)] : tabs;
+        for (const tab of ordered) {
+          if (tab.rootId !== ROOT) continue;
+          if (tab.filePath !== oldPath && !tab.filePath.startsWith(`${oldPath}/`)) continue;
+          const targetPath = `${newPath}${tab.filePath.slice(oldPath.length)}`;
+          const targetEntry: FSEntry = { kind: "file", path: targetPath, name: targetPath };
+          runWithOwner(null, () => {
+            app.actions.renameOpenTab(pn, ROOT, tab.filePath, targetEntry, ROOT, tab.id);
+          });
+          flush();
+        }
+      }
       shown.doc.path = newPath;
       app.pathIndex.set(newPath, shown.key);
       return;
@@ -458,8 +638,13 @@ const conversionGeneration = host<App, Act, void, Snap>({
       const tab = pane.tabs.getTab(tabId);
       if (!tab) return;
       const key = app.pathIndex.get(tab.filePath);
-      const running =
-        key !== undefined && app.jobs.some((j) => app.pathIndex.get(j.filePath) === key);
+      // A job of THIS tab (tagged with this pane + tab id) still running: the
+      // carryEdit path has something to carry. An untagged job (a tracking
+      // hole) falls back to the path index.
+      const running = app.jobs.some((j) =>
+        j.tag
+          ? j.tag.pane === paneIndex && j.tag.tabId === tabId
+          : key !== undefined && app.pathIndex.get(j.filePath) === key);
       app.lastCarryWhileRunning = running;
       runWithOwner(null, () => {
         app.actions.moveTab(tabId, paneIndex);
@@ -670,6 +855,14 @@ export default test<Act, Counters>({
       assert(c.renames >= 1, "reach-rename", `renames=${c.renames}`);
       assert(c.moves >= 1, "reach-move", `moves=${c.moves}`);
       assert(c.switches >= 1, "reach-switch-tab", `switches=${c.switches}`);
+      // The oracle's schedule tracking is complete: every completion was
+      // tagged with the schedule record that started it, so the per-tab
+      // staleness check (F2) had no blind spot in this run.
+      assert(
+        app.untaggedCompletions === 0,
+        "reach-schedule-tagging",
+        `${app.untaggedCompletions} completion(s) had no schedule record`,
+      );
     }
   },
 });
