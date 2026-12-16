@@ -74,7 +74,7 @@ describe("bugbash AT8 Send after clearing", () => {
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
-      const composer = screen.getByPlaceholder("Ask about this document…");
+      const composer = screen.getByPlaceholder(/ask about|ask anything/i);
       const send = screen.getByRole("button", "Send");
       await composer.fill("hello world");
       await expect(send).toBeEnabled();

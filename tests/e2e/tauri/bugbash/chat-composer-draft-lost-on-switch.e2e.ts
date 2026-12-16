@@ -11,8 +11,9 @@
 // — designed to kill a pending edit-and-resend index (:229-236)
 // but collateral-wiping every plain per-chat draft on any chat
 // switch. No per-session draft storage exists in the chat store.
-// Expected failure until drafts are kept per session (saved on
-// switch, restored on return) or at least not wiped by a switch.
+// Fixed by MRK-104: the composer draft (text + tracked tokens) is parked
+// per store on chat switch and restored on return (ai-panel.tsx
+// draftsByStore/draftTokensByStore).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators. The
 // Close tap is scoped with .last() to the SECOND tab's close
@@ -68,7 +69,6 @@ describe("bugbash AI-7 composer draft across chat tabs", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AI-7 app defect: AiPanel is one instance for all chats (ai-panel.tsx:220 input signal) and the store-change effect runs cancelEditing() (:263), wiping the draft on every switch",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

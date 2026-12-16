@@ -3,6 +3,7 @@ import { createRoot, flush, getOwner, runWithOwner, type Owner } from "solid-js"
 import type { AIProvider } from "@markdraw/ai/types.ts";
 import { getChatMessages, setChatMessages } from "@markdraw/core/ai-chat-sessions.ts";
 import { createAiChatSessions, deriveAiChatTitle } from "./create-ai-chat-sessions.ts";
+import { getAiDraftRegistry, resetAiDraftRegistry } from "./create-ai-drafts.ts";
 
 /** Replays a fixed stream. */
 function stubProvider(text = "ok"): AIProvider {
@@ -109,6 +110,8 @@ function withRoot<T>(fn: (create: <R>(init: () => R) => R) => Promise<T> | T): P
 
 beforeEach(() => {
   localStorage.clear();
+  // The draft registry is a module-level singleton: start each test bare.
+  resetAiDraftRegistry();
 });
 
 describe("deriveAiChatTitle", () => {
@@ -226,6 +229,33 @@ describe("createAiChatSessions — lifecycle", () => {
       await pending.catch(() => {});
       expect(mgr.allSessions().find((s) => s.id === a)).toBeUndefined();
       expect(localStorage.getItem("markdraw-ai-chat-msgs-" + a)).toBeNull();
+    });
+  });
+
+  it("deleteSession drops the session's parked draft; close keeps it for reopen-from-history", async () => {
+    await withRoot(async (create) => {
+      const mgr = create(() => createAiChatSessions({ getProvider: () => stubProvider() }));
+      const registry = getAiDraftRegistry();
+      const a = mgr.createSession();
+      flush();
+      const store = mgr.storeFor(a)!;
+      // A draft parked under the session's conversation id (the panel parks
+      // it; the test plays the panel's half).
+      registry.set(store.sessionId, { text: "draft", tokens: [], items: [] });
+      // Close + reopen from history: a NEW store, the SAME conversation id —
+      // the draft is still there (keyed by session id, not by store object).
+      mgr.closeSession(a);
+      mgr.openFromHistory(a);
+      flush();
+      const reopened = mgr.storeFor(a)!;
+      expect(reopened).not.toBe(store);
+      expect(reopened.sessionId).toBe(store.sessionId);
+      expect(registry.take(reopened.sessionId)?.text).toBe("draft");
+      // Park again, then DELETE: the draft must be gone.
+      registry.set(store.sessionId, { text: "draft2", tokens: [], items: [] });
+      mgr.deleteSession(a);
+      flush();
+      expect(registry.take(store.sessionId)).toBeUndefined();
     });
   });
 });

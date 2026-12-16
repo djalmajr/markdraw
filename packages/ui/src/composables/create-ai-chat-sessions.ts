@@ -31,6 +31,7 @@ import {
   type ChatTurn,
   createAiChatStore,
 } from "./create-ai-chat-store.ts";
+import { getAiDraftRegistry } from "./create-ai-drafts.ts";
 
 /** Public, reactive metadata for a chat session (strip + history). */
 export type AiChatSessionMeta = PersistedChatSessionMeta;
@@ -168,9 +169,13 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
   function flushIndex(): void {
     const { index, evictedIds } = enforceSessionCap({ sessions: metas(), activeId: activeId() });
     for (const id of evictedIds) {
+      // Eviction DELETES the session (cap enforcement) — its parked draft
+      // goes with it (close/archive keep drafts).
+      const wireId = records.get(id)?.store.sessionId ?? wireIds.get(id);
       records.get(id)?.store.cancel();
       records.get(id)?.dispose();
       records.delete(id);
+      if (wireId) getAiDraftRegistry().drop(wireId);
       wireIds.delete(id);
       deleteChatMessages(id);
     }
@@ -447,6 +452,12 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
 
   function deleteSession(id: string): void {
     const neighbor = activeId() === id ? pickNeighbor(id) : null;
+    // MRK-104: a DELETED chat drops its parked draft (close/archive keep it —
+    // reopen-from-history restores). The registry keys by the conversation id
+    // the store carries; a closed session has no record, but its wire id
+    // outlives the close.
+    const wireId = records.get(id)?.store.sessionId ?? wireIds.get(id);
+    if (wireId) getAiDraftRegistry().drop(wireId);
     teardown(id, false);
     clearTimeout(msgTimers.get(id));
     msgTimers.delete(id);

@@ -71,7 +71,7 @@ describe("bugbash HI6 archive the last chat tab", () => {
       await screen.getByRole("tab", /new chat/i).secondaryTap();
       await screen.getByRole("menuitem", /^Archive$/i).tap();
       await expect(
-        screen.getByPlaceholder("Ask about this document…"),
+        screen.getByPlaceholder(/ask about|ask anything/i),
       ).toBeVisible();
     },
   );

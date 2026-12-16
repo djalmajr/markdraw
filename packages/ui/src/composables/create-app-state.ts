@@ -7,6 +7,7 @@ import type { PaneStore } from "./create-pane-store.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
 import type { ChatTurn } from "./create-ai-chat-store.ts";
 import { createAiInlineStore } from "./create-ai-inline-store.ts";
+import { installAiDraftRegistry } from "./create-ai-drafts.ts";
 import {
   type AiContextItem,
   type AiInlineReference,
@@ -702,6 +703,13 @@ export function createAppState(config: AppStateConfig) {
       return [...rest, ...tokened];
     });
   }
+
+  // MRK-104 (review F1/F4): the composer DRAFT registry outlives the chat
+  // pane's mount (Outline/References unmount it; a history reopen swaps the
+  // store). Created here once, keyed by the chat's session id, and wired so
+  // a restored draft's context items are re-attached through addAiContext
+  // (id-deduped). AiPanel reads it through getAiDraftRegistry().
+  const aiDrafts = installAiDraftRegistry({ addContextItem: addAiContext });
 
   // Inline composer references: a selection chip becomes an inline "@token"
   // in the chat composer with the same per-message lifecycle as @-mentions.
@@ -2115,6 +2123,7 @@ export function createAppState(config: AppStateConfig) {
     addAiContext,
     removeAiContext,
     reorderAiContext,
+    aiDrafts,
     aiInlineReferenceHost,
     requestAiInlineReference,
     dismissActiveFileContext,

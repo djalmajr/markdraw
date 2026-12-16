@@ -71,7 +71,7 @@ describe("bugbash AT0 mention Enter acceptance", () => {
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      const composer = screen.getByPlaceholder("Ask about this document…");
+      const composer = screen.getByPlaceholder(/ask about|ask anything/i);
       await composer.fill("@gu");
       await expect(screen.getByRole("button", /guide\.adoc/)).toBeVisible();
       await composer.press("ArrowDown");

@@ -137,6 +137,11 @@ export interface AiChatStore {
   /** Resolve the tools the assistant may call — for the context-usage display.
    *  Swallows errors (returns []), like the send path. */
   listTools(): Promise<AITool[]>;
+  /** The conversation id this store sends with every turn (`config.sessionId`
+   *  or a generated uuid), stable for the chat's lifetime — the SAME after a
+   *  close + reopen from history. Per-chat composer state (the draft registry)
+   *  keys by it, never by the store object. */
+  sessionId: string;
 }
 
 export interface AiChatStoreConfig {
@@ -586,5 +591,6 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     clear,
     systemPrompt,
     listTools,
+    sessionId,
   };
 }
