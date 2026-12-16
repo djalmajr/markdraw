@@ -9,7 +9,7 @@ walkable: yes
 coverage:
   - `packages/ui/src/components/file-tree.vtest.tsx:230`
   - `packages/ui/src/components/file-tree.vtest.tsx:258`
-  - `apps/desktop/e2e/specs/golden-path.webview.test.ts:71`
+  - `tests/e2e/tauri/golden-path.e2e.ts:103`
 ---
 
 ## Objetivo do usuário

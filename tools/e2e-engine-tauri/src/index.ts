@@ -23,6 +23,8 @@ import {
   resolveTauriOptions,
   type TauriEngineOptions,
 } from "./options.ts";
+import { SpawnError, SpawnLifecycle } from "./lifecycle.ts";
+import { join } from "node:path";
 import {
   parsePressKey,
   performScript,
@@ -67,6 +69,7 @@ export function tauri(
 ): EngineHandle<TauriFixtures, "tauri"> {
   const resolved = resolveTauriOptions(options);
   let client: TauriBridgeClient | null = null;
+  let lifecycle: SpawnLifecycle | null = null;
 
   const requireClient = (): TauriBridgeClient => {
     if (client === null || client.closed) {
@@ -303,8 +306,9 @@ export function tauri(
     platform: "tauri",
     workers: 1,
     validateApp(_app, info) {
-      // Attach-only in stage B1: no app URL/command is consumed; the
-      // instance is supplied by E2E_HOLD=1 scripts/run-e2e.sh.
+      // No app URL/command is consumed in either mode: spawn mode
+      // starts scripts/run-e2e.sh itself (prepare), attach mode
+      // expects an instance someone else started.
       void info;
     },
     async init(info) {
@@ -336,7 +340,11 @@ export function tauri(
       if (connected === null) {
         throw new EngineError(
           "INVALID_STATE",
-          `tauri engine: cannot connect to the bridge at ${resolved.bridgeHost}:${resolved.bridgePort} within ${resolved.readyTimeoutMs}ms (${lastError}); is the isolated e2e instance running? Start it with: E2E_HOLD=1 bash scripts/run-e2e.sh`,
+          `tauri engine: cannot connect to the bridge at ${resolved.bridgeHost}:${resolved.bridgePort} within ${resolved.readyTimeoutMs}ms (${lastError}); is the isolated e2e instance running? ${
+            resolved.mode === "spawn"
+              ? `Spawn mode starts it in prepare (log: ${lifecycle?.logPath ?? "not started"}); a prepare failure is reported before any test runs.`
+              : "Start it with: E2E_HOLD=1 bash scripts/run-e2e.sh"
+          }`,
           { retryable: false },
         );
       }
@@ -366,10 +374,59 @@ export function tauri(
       client?.close();
       client = null;
     },
-    // Attach mode (B1): no process lifecycle here or in finish. The
-    // instance is owned by scripts/run-e2e.sh; never signal anything.
-    async prepare() {},
-    async finish() {},
+    async prepare(info) {
+      // Attach mode (B1): no process lifecycle here or in finish. The
+      // instance is owned by scripts/run-e2e.sh; never signal anything.
+      if (resolved.mode === "attach") return;
+      if (info.slots === 0) return;
+      const vitePort = Number(info.env.MARKDRAW_VITE_PORT);
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const env: Record<string, string> = {};
+      for (const [key, value] of Object.entries(info.env)) {
+        if (typeof value === "string") env[key] = value;
+      }
+      lifecycle = new SpawnLifecycle({
+        command: "bash",
+        args: ["scripts/run-e2e.sh"],
+        cwd: info.projectRoot,
+        env: { ...env, E2E_HOLD: "1" },
+        logFile: join(
+          info.projectRoot,
+          ".tmp",
+          "e2e-tauri",
+          stamp,
+          "run-e2e.log",
+        ),
+        startTimeoutMs: resolved.startTimeoutMs,
+        ports: [
+          { host: resolved.bridgeHost, port: resolved.bridgePort },
+          {
+            host: "127.0.0.1",
+            port:
+              Number.isInteger(vitePort) && vitePort > 0 ? vitePort : 2446,
+          },
+        ],
+      });
+      try {
+        const started = await lifecycle.start();
+        info.log(
+          `tauri spawn mode: isolated instance up (pid ${started.pid}, log ${started.logPath})`,
+        );
+      } catch (err) {
+        const message =
+          err instanceof SpawnError
+            ? err.message
+            : (err as Error).message;
+        throw new EngineError("INVALID_STATE", message, {
+          retryable: false,
+          cause: err instanceof Error ? err : undefined,
+        });
+      }
+    },
+    async finish() {
+      if (resolved.mode === "attach" || lifecycle === null) return;
+      await lifecycle.finish();
+    },
     async observe(context) {
       const internal = await readSnapshot(context);
       return toSnapshot(internal);
@@ -396,7 +453,7 @@ export function tauri(
       if (action.kind === "fill" && action.sensitive) {
         throw new EngineError(
           "UNSUPPORTED_CAPABILITY",
-          "tauri engine: sensitive (secret) fill is not supported in attach mode",
+          "tauri engine: sensitive (secret) fill is not supported",
           { retryable: false },
         );
       }

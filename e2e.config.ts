@@ -1,6 +1,7 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { web } from "@e2e-dev/web";
 import { defineConfig } from "e2e";
+import { ConfigurationError } from "e2e/engine";
 import { tauri } from "./tools/e2e-engine-tauri/src/index.ts";
 
 // Hybrid migration (see MIGRATION.md): the e2e CLI drives what it can on
@@ -15,6 +16,18 @@ import { tauri } from "./tools/e2e-engine-tauri/src/index.ts";
 // - API HTTP (request-only target): no HTTP server to test.
 
 const modelApiKey = process.env.MARKDRAW_E2E_MODEL_API_KEY;
+
+const tauriMode = process.env.MARKDRAW_E2E_TAURI;
+if (
+  tauriMode !== undefined &&
+  tauriMode !== "spawn" &&
+  tauriMode !== "attach"
+) {
+  throw new ConfigurationError(
+    "INVALID_CONFIG",
+    `MARKDRAW_E2E_TAURI must be "spawn", "attach", or unset, got ${JSON.stringify(tauriMode)}`,
+  );
+}
 
 export default defineConfig({
   // Model-free tests must run with the variable unset, so the agent model
@@ -63,15 +76,18 @@ export default defineConfig({
         },
       },
     },
-    // Stage B1 (attach mode): only declared when explicitly requested, so
-    // a bare `bunx e2e run` keeps working with no Tauri instance up. The
-    // instance is supplied externally (E2E_HOLD=1 bash scripts/run-e2e.sh
-    // in another terminal); this engine never spawns or signals it.
-    ...(process.env.MARKDRAW_E2E_TAURI === "attach"
+    // Tauri target (stage B2): only declared when MARKDRAW_E2E_TAURI
+    // is "spawn" or "attach", so a bare `bunx e2e run` keeps working
+    // with no Tauri instance up. Spawn mode starts the isolated
+    // instance itself (E2E_HOLD=1 bash scripts/run-e2e.sh in prepare,
+    // torn down in finish); attach mode expects an externally held
+    // instance and never touches processes.
+    ...(tauriMode !== undefined
       ? [
           {
             name: "tauri",
             engine: tauri({
+              mode: tauriMode,
               bridgeHost: "127.0.0.1",
               bridgePort: 9323,
               windowLabel: "main",

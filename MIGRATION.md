@@ -109,7 +109,7 @@ Browsers for the web engine: `bunx @e2e-dev/web install chromium`
 | `workspace.tauri.test.ts` | stays in bun | Exercises real Rust commands (backend contract, ephemeral `.git`/`node_modules` handling). |
 | `mcp.webview.test.ts` | stays in bun | Spawns a real MCP server through the Rust MCP manager; not mockable without losing the point of the test. |
 | `ai-panel.webview.test.ts` | stays in bun | Asserts the real `:focus-visible` cascade in WebKitGTK (window-focus semantics); the DEV mock provider reply rides the real app. |
-| `golden-path.webview.test.ts` | stays in bun | Drives the real app through high-level flows via webview `invoke`; stage A's `shell.e2e.ts` is only its Chromium smoke subset. |
+| `golden-path.webview.test.ts` | **moved to the tauri engine (stage B2)** — now `tests/e2e/tauri/golden-path.e2e.ts`, bun spec deleted | Drives the real app through high-level flows via webview `invoke`; backend steps via the `tauri` fixture, UI steps via `screen`/`expect`. |
 | `palettes.webview.test.ts` | stays in bun (split candidate) | Mixed: overlays are frontend-only (could move to `desktop-web` later), but Find-in-Files asserts real Rust search results. |
 | `frontmatter-narrow-pane.webview.test.ts` | stays in bun (port candidate) | Layout regression at narrow pane width; frontend-only in principle, but needs split-drag mechanics — evaluate for `desktop-web` in a later stage. |
 
@@ -143,20 +143,43 @@ bun run e2e                                  # existing bun suite (real Tauri we
 Runner output goes to `.e2e/` (git-ignored). Each smoke test is
 locator-only (no model) and must pass alone, twice in a row.
 
-## Real Tauri app — stage B1 (attach mode)
+## Real Tauri app — stage B1 (attach mode), stage B2 (spawn mode)
 
 A custom in-process engine (`tools/e2e-engine-tauri/`, `defineEngine`,
 SPI v1, platform `tauri`, one worker) drives the **real** Markdraw app
 (WebKitGTK webview) through the existing debug bridge
-(`tauri-plugin-mcp-bridge` WebSocket). Stage B1 only **attaches** to an
-instance somebody else started; it never spawns or signals a process.
-Spawn mode (the engine owning the isolated instance lifecycle, the way
-`scripts/run-e2e.sh` does today) is stage B2.
+(`tauri-plugin-mcp-bridge` WebSocket). Stage B1 **attaches** to an
+instance somebody else started and never spawns or signals a process.
+Stage B2 adds **spawn mode**, the default: the engine starts and stops
+the isolated instance itself by reusing `scripts/run-e2e.sh` (see
+below) — the script is not reimplemented.
 
 - Factory: `tauri({ bridgeHost = "127.0.0.1", bridgePort = 9323,
-  windowLabel = "main", readyTimeoutMs = 30000, nodeCap })`, imported
+  windowLabel = "main", readyTimeoutMs = 30000, nodeCap,
+  mode = "spawn", startTimeoutMs = 600000 })`, imported
   from `e2e/engine` only. **`bridgePort: 9223` is refused with
   `INVALID_CONFIG`** — that is the owner's hand-run app bridge.
+  `mode` must be `"spawn"` or `"attach"`.
+
+### Spawn mode (stage B2)
+
+`prepare` (once per target, in the runner process) runs
+`E2E_HOLD=1 bash scripts/run-e2e.sh` from the repository root as a
+child process, streaming its output to
+`.tmp/e2e-tauri/<timestamp>/run-e2e.log`. Readiness is the script's
+`▶ E2E_HOLD=1:` line **and** the engine's unchanged `init` identity
+guard + `__DEV__` poll. If the script exits before readiness, the run
+fails with its exit code and the log tail (the log path is in the
+error). `finish` sends SIGTERM to the script's PID only — after
+checking the PID still belongs to the spawned child (start time from
+`/proc/<pid>/stat`) — waits a bounded 30s for exit, then verifies
+ports 9323 and 2446 are free. It is idempotent, and SIGINT/SIGTERM/
+exit hooks registered in `prepare` forward SIGTERM to the script if
+the runner is interrupted mid-run. Attach mode keeps B1 behaviour
+exactly (never spawns, never signals) and stays the way to iterate
+against a held instance. Spawn-mode lifecycle unit tests
+(`tools/e2e-engine-tauri/tests/lifecycle.test.ts`) drive fake scripts
+(ready / early-exit / SIGTERM-ignoring / never-ready) with no app.
 - Identity guard in `init`: `list_windows` handshake, and the window
   title must be `Markdraw (e2e)` (`tauri.e2e.conf.json`), else the run
   fails touching nothing. Then it polls `typeof window.__DEV__`, like
@@ -215,22 +238,37 @@ action likewise verifies `document.activeElement` after focusing and returns
 ### Running the tauri target
 
 ```bash
-# Terminal 1 — the isolated instance (bridge 9323, Vite 2446, window
-# silently moved to eDP-2 workspace 2 by the script):
-E2E_HOLD=1 bash scripts/run-e2e.sh
+# Spawn mode (default): the engine starts/stops the isolated
+# instance itself (bridge 9323, Vite 2446, window moved to eDP-2
+# workspace 2 by the script):
+MARKDRAW_E2E_TAURI=spawn bunx e2e run --target tauri
 
-# Terminal 2 — the e2e run against it:
+# Attach mode (kept for iterating): hold an instance in terminal 1…
+E2E_HOLD=1 bash scripts/run-e2e.sh
+# …and run against it in terminal 2:
 MARKDRAW_E2E_TAURI=attach bunx e2e run --target tauri
 ```
 
 The `tauri` target exists in `e2e.config.ts` **only** when
-`MARKDRAW_E2E_TAURI=attach` is set, so `bun run e2e:cli` with the
-variable unset still runs just `site` + `desktop-web`. Tests under
-`tests/e2e/tauri/` declare `platforms: ['tauri']`; the web tests
-declare `platforms: ['web']` and keep their per-target port guard
-(both web targets share the `web` platform, so `platforms` alone
-cannot tell `site` from `desktop-web`).
+`MARKDRAW_E2E_TAURI` is `spawn` or `attach` (any other value is a
+config error naming the allowed values), so `bun run e2e:cli` with
+the variable unset still runs just `site` + `desktop-web`. Tests
+under `tests/e2e/tauri/` declare `platforms: ['tauri']`; the web
+tests declare `platforms: ['web']` and keep their per-target port
+guard (both web targets share the `web` platform, so `platforms`
+alone cannot tell `site` from `desktop-web`).
+
+The golden-path spec moved in stage B2:
+`apps/desktop/e2e/specs/golden-path.webview.test.ts` (deleted) →
+`tests/e2e/tauri/golden-path.e2e.ts`. Backend steps go through the
+`tauri` fixture (`evalJs`/`invoke`/`emit`), UI steps through
+`screen`/`expect` (no hand-rolled polling), one behaviour per test;
+the `write_file` round-trip's `trash_path` cleanup is a
+`test.extend` fixture with `try/finally` around `use`. The remaining
+bun specs (`workspace`, `mcp`, `ai-panel`, `palettes`,
+`frontmatter-narrow-pane`) stay in bun — see the table above.
 
 Unit tests for the engine (options/identity, typing plan, expression
-matching, bridge client against a fake bridge) run with no app:
+matching, bridge client against a fake bridge, spawn lifecycle
+against fake scripts) run with no app:
 `bun test tools/e2e-engine-tauri`.

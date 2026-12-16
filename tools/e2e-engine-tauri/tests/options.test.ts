@@ -17,6 +17,23 @@ describe("resolveTauriOptions", () => {
     expect(resolved.readyTimeoutMs).toBe(30_000);
   });
 
+  test("mode defaults to spawn with a 600s start timeout; attach is explicit", () => {
+    expect(resolveTauriOptions().mode).toBe("spawn");
+    expect(resolveTauriOptions().startTimeoutMs).toBe(600_000);
+    expect(resolveTauriOptions({ mode: "attach" }).mode).toBe("attach");
+    expect(
+      resolveTauriOptions({ mode: "spawn", startTimeoutMs: 1234 })
+        .startTimeoutMs,
+    ).toBe(1234);
+    expect(() => resolveTauriOptions({ mode: "bogus" as never })).toThrow(
+      /"spawn" or "attach"/,
+    );
+    expect(() => resolveTauriOptions({ startTimeoutMs: 0 })).toThrow(
+      /startTimeoutMs/,
+    );
+    expect(() => resolveTauriOptions({ startTimeoutMs: -1 })).toThrow();
+  });
+
   test("refuses the owner's bridge port 9223 with INVALID_CONFIG", () => {
     expect(() => resolveTauriOptions({ bridgePort: 9223 })).toThrow(
       /refused.*owner/,

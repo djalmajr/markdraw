@@ -34,10 +34,10 @@ Cobertura existente por jornada, conforme o relatório de descoberta aprovado. `
 
 | Jornada | Caminhável | Cobertura existente |
 |---|---|---|
-| `open-folder-first-run` | partial | `packages/ui/src/components/empty-state.vtest.tsx:8`, `packages/ui/src/components/empty-state.vtest.tsx:20`, `apps/desktop/e2e/specs/golden-path.webview.test.ts:54`, `apps/desktop/e2e/specs/golden-path.webview.test.ts:89` |
+| `open-folder-first-run` | partial | `packages/ui/src/components/empty-state.vtest.tsx:8`, `packages/ui/src/components/empty-state.vtest.tsx:20`, `tests/e2e/tauri/golden-path.e2e.ts:86`, `tests/e2e/tauri/golden-path.e2e.ts:121` |
 | `reopen-recent-folder` | yes | `packages/ui/src/components/empty-state.vtest.tsx:41`, `packages/ui/src/components/empty-state.vtest.tsx:62`, `packages/ui/src/components/empty-state.vtest.tsx:94`, `packages/ui/src/components/empty-state.vtest.tsx:122`, `packages/ui/src/components/empty-state.vtest.tsx:145`, `packages/ui/src/components/empty-state.vtest.tsx:164` |
 | `open-file-from-tree` | yes | `packages/ui/src/components/file-tree.vtest.tsx:87`, `packages/ui/src/components/file-tree.vtest.tsx:102`, `packages/ui/src/components/file-tree.vtest.tsx:122`, `packages/ui/src/components/file-tree.vtest.tsx:182` |
-| `create-rename-delete-in-tree` | yes | `packages/ui/src/components/file-tree.vtest.tsx:230`, `packages/ui/src/components/file-tree.vtest.tsx:258`, `apps/desktop/e2e/specs/golden-path.webview.test.ts:71` |
+| `create-rename-delete-in-tree` | yes | `packages/ui/src/components/file-tree.vtest.tsx:230`, `packages/ui/src/components/file-tree.vtest.tsx:258`, `tests/e2e/tauri/golden-path.e2e.ts:103` |
 | `close-and-reopen-tab` | yes | `packages/ui/src/components/tab-bar.vtest.tsx:33`, `packages/ui/src/components/tab-bar.vtest.tsx:128`, `packages/ui/src/components/tab-bar.vtest.tsx:244`, `packages/core/src/tabs.test.ts` |
 | `edit-save-document` | yes | `packages/ui/src/components/editor.vtest.tsx:59`, `packages/ui/src/components/editor.vtest.tsx:66`, `packages/ui/src/components/editor.vtest.tsx:101` |
 | `preview-modes-and-find` | yes | `packages/ui/src/components/editor.vtest.tsx:90`, `packages/ui/src/components/editor.vtest.tsx:128`, `packages/ui/src/components/editor.vtest.tsx:299`, `packages/ui/src/components/preview.vtest.tsx:142`, `packages/ui/src/components/preview.vtest.tsx:154` |

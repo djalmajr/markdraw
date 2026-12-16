@@ -10,8 +10,8 @@ walkable: partial
 coverage:
   - `packages/ui/src/components/empty-state.vtest.tsx:8`
   - `packages/ui/src/components/empty-state.vtest.tsx:20`
-  - `apps/desktop/e2e/specs/golden-path.webview.test.ts:54`
-  - `apps/desktop/e2e/specs/golden-path.webview.test.ts:89`
+  - `tests/e2e/tauri/golden-path.e2e.ts:86`
+  - `tests/e2e/tauri/golden-path.e2e.ts:121`
 ---
 
 ## Objetivo do usuário
