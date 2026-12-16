@@ -158,3 +158,72 @@ by the send-path class above.
 - `vite.config.ts` — tear Vite build (solid + tailwind + icons).
 - `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs.
 - `tear.pins.json` — pinned token record (`tear pin`).
+
+## Tear: duplicate-tab-ids (MRK-68)
+
+Model test for tab close and bulk operations under duplicate tab ids
+(MRK-68, explore finding Close-3/4/5 + PV-13 in
+`docs/ux/usability/explore-2026-12-16-batch-{c,e}.md`). `*.tear.ts` model
+test (local host, no browser): it drives the REAL tab store — the real
+`createTabActions` (`apps/desktop/src/lib/tab-actions.ts`: openFile,
+activateTab, closeTabs, moveTab) over the real `createPaneManager`/pane
+stores — through the user actions of the finding: open (tree click),
+"Open in New Tab" (pinned, and the PV-10 bubbled compound as today's app
+delivers it), load into active, activate, close one, Close Others, Close to
+the Right, close by root, Move to Other Pane, reopen closed.
+
+Invariants (named asserts, asserted in every regime): `close-exact`,
+`close-active-resolves` (the PV-13 orphaned-pane half), `bulk-by-identity`,
+`ids-unique`, `reopen-restores`, `move-delivers`. The distinct-id regime is
+additionally pinned by the fast-check stateful suite
+(`packages/ui/src/composables/__property__/create-tab-store.stateful.test.ts`);
+this test complements it with tear's search, shrinking and replay tokens.
+
+### The reachability finding (why there is no pinned token)
+
+The brief this slice came from asked the search to produce the same-id twin
+regime and to gate the duplicate-id asserts on reaching it. **Headlessly the
+regime is unreachable, and that is the finding:** the producer is the
+stale-read compound in `loadInActiveTab` (`create-tab-store.ts:247`) — it
+judges with reads that miss tabs queued earlier in the SAME turn (Solid
+2.0.1 stages signal writes in several contexts; they publish at flush) and
+then replaces a tab in place by id, colliding with the queued tab's id. The
+real app opens that window with the PV-10 compound (one click runs
+openFile(pinned) and then, bubbling, openFile(unpinned)). In THIS test's
+execution context the writes are visible to same-turn reads: witness runs of
+the exact producer sequence (`open a` → bubbled `open b`) end in
+`[a(preview), b(pinned)]` — the second openFile always sees the first
+call's tab and takes the activation path, never the preview-recycle path.
+25 runs × 16 steps with the MRK-68 masking removed: zero violations. The
+producer therefore lives OUTSIDE the store's headless action algebra (it
+needs the app's runtime context plus the same-turn double dispatch), which
+changes MRK-68: the fix cannot be proven in this model alone — it needs the
+app-level chain (the phase-2 e2e runs in `tests/e2e/tauri/bugbash/`) and/or
+the store-side hardening (re-check under the updater's `prev` in
+`loadInActiveTab`'s recycle paths).
+
+Consequences for this test: the invariants are asserted UNGATED (a
+twin-regime gate would make every check vacuous here), there is no
+known-bug masking and no pinned token (the test is green on today's code —
+nothing to pin). The `openPinnedBubbled` action stays in the model so a
+context change that reopens the write-visibility window is caught, not
+missed. If the test ever fails with the MRK-68 identities: capture the
+shrunk token (`bunx tear pin tests/duplicate-tab-ids.tear.ts <TOKEN> --pins
+tests/tear.pins.json`), add the replay block from `gate.sh` to
+`gate-duplicate-tab-ids.sh`, and wrap the failing asserts in
+`knownBug("MRK-68-duplicate-tab-ids:<name>", { issue: "MRK-68" })` so the
+gate stays green until the fix slice lands (0.3.1's known-bug mechanism;
+`--masks run` reports the hits).
+
+### Run
+
+```sh
+bash packages/ui-races/tests/gate-duplicate-tab-ids.sh   # 25 runs, ~seconds (no browser)
+bunx tear test tests/duplicate-tab-ids.tear.ts --runs 200        # long search (from packages/ui-races)
+bunx tear test tests/duplicate-tab-ids.tear.ts --runs 1 --seed 7 --keep-going
+```
+
+### Files
+
+- `duplicate-tab-ids.tear.ts` — the model test (header documents the finding).
+- `gate-duplicate-tab-ids.sh` — fast gate: 25 runs (no pinned replay: see above).
