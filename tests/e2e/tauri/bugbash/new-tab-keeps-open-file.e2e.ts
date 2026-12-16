@@ -1,0 +1,117 @@
+// Bugbash Close-17 + Split-1 (close-and-reopen-tab and
+// split-panes explore triages, 2026-12-16, phase 1 static):
+// Close-17 — pressing "New Tab" replaced the open README.md tab
+// with a scratch tab (reproduced twice: also with two notes.md
+// tabs), losing the open document from the strip. Split-1 —
+// "New Tab" in the split created a blank tab whose pane listed
+// no nodes at all (no empty-state prompt), with mode tabs
+// disabled and the status bar gone. Verdict: UNDECIDABLE
+// statically for Close-17, likely model misreading for most of
+// Split-1. handleNewTab snapshots the active tab and openTabs
+// the scratch beside it (apps/desktop/src/app.tsx:3287,
+// openTab splice-after-active in create-tab-store.ts) — the code
+// path ADDS, which contradicts the run's twice-reproduced
+// replacement; something runtime (or a truncated tree read) must
+// explain it, and only the app run decides. Split-1's disabled
+// tabs/status loss is the pinned active-pane model (TB4: the
+// new scratch pane is active and empty); its blank content area
+// is the open question. Drafts are fail-marked on the correct
+// behavior (file tab kept; empty state shown) — a phase-2 pass
+// unmarks them as pins, a failure reproduces the defect.
+// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
+// busy — phase 2 runs these drafts and adjusts locators).
+import { cpSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, test as baseTest } from "e2e";
+import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
+import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+
+type TauriTestFixtures = TestFixtures & TauriFixtures;
+const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
+
+const PROJECT_ROOT = join(
+  fileURLToPath(new URL(".", import.meta.url)),
+  "..",
+  "..",
+  "..",
+  "..",
+);
+const SAMPLE = join(
+  PROJECT_ROOT,
+  "apps/desktop/e2e/fixtures/sample-workspace",
+);
+
+const test = base.extend<{ wsRoot: string }>({
+  wsRoot: async ({ app, screen, tauri }, use) => {
+    const root = join(
+      PROJECT_ROOT,
+      ".tmp",
+      "bugbash",
+      `trie-newtab-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+    );
+    cpSync(SAMPLE, root, { recursive: true });
+    try {
+      await app.clearState();
+      await tauri.evalJs(
+        `const __dev = window.__DEV__; if (!__dev || typeof __dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); await __dev.openFolder(${JSON.stringify(root)}); 'opened'`,
+      );
+      await expect(screen.getByText("notes.md")).toBeVisible();
+      await use(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+});
+
+const TAB_NAMES_JS = `JSON.stringify(Array.prototype.slice.call(document.querySelectorAll('.tab-bar-item-name')).map(function (n) { return (n.textContent || '').trim(); }))`;
+
+describe("bugbash Close-17/Split-1 New Tab button", () => {
+  test(
+    "New Tab adds a scratch tab beside the open file tab instead of replacing it",
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "Close-17 (undecidable statically): handleNewTab (app.tsx:3287) reads as add-beside via openTab, but the run twice observed the open file tab replaced by the scratch; phase 2 decides defect vs reader truncation",
+    },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("README.md").tap();
+      await expect(
+        screen.getByRole("heading", "Sample workspace"),
+      ).toBeVisible();
+
+      await screen.getByRole("button", { name: "New Tab" }).tap();
+
+      const names = JSON.parse(
+        String(await tauri.evalJs(TAB_NAMES_JS)),
+      ) as string[];
+      expect(names).toContain("README.md");
+      expect(names).toContain("New Tab");
+    },
+  );
+
+  test(
+    "New Tab in the split pane shows the Select a file prompt in that pane",
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "Split-1 (undecidable statically): the run read no nodes at all in the split scratch pane; the empty-state prompt (single-pane behavior) is the expected content — phase 2 decides",
+    },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("guide.adoc").tap();
+      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+
+      await screen.getByRole("button", /split editor/i).tap();
+      // Press the + button inside pane 2's strip (both panes render one).
+      await tauri.evalJs(
+        `const btn = document.querySelector('[data-pane-index="1"] .tab-bar-new'); if (!(btn instanceof HTMLElement)) throw new Error('pane 2 New Tab button not found'); btn.click(); 'new'`,
+      );
+
+      await expect(screen.getByText("Select a file")).toBeVisible();
+    },
+  );
+});
