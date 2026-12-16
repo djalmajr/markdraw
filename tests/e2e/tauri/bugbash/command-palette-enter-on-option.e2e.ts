@@ -82,7 +82,12 @@ describe("bugbash GS-6 command palette Enter on the highlighted option", () => {
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
       await nav.press("Control+Shift+p");
-      await expect(screen.getByPlaceholder("Type a command…")).toBeVisible();
+      const input = screen.getByPlaceholder("Type a command…");
+      await expect(input).toBeVisible();
+      // With recents cleared the empty-query list starts with a File
+      // command; a query makes the workspace-symbol command row 0, the
+      // aria-activedescendant row (review F1).
+      await input.fill("symbol in workspace");
 
       const command = screen.getByRole("option", { name: /Go to Symbol in Workspace/ });
       await expect(command).toBeVisible();
