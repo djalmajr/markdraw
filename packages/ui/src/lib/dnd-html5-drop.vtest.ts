@@ -135,6 +135,46 @@ describe("HTML5 file drops stop at the window (F1)", () => {
 });
 
 describe("non-file drags are untouched (F1)", () => {
+  // A browser or in-app link/image drag carries text/uri-list next to
+  // text/plain and no Files, with a non-file URI (round-2 F1). The window
+  // handler must leave it alone on drop: CodeMirror owns the link and
+  // inserts it, nothing is reported.
+  function linkDrop(target: Element, url: string) {
+    dispatchDrop(target, {
+      types: ["text/uri-list", "text/plain"],
+      files: [],
+      getData: (type) =>
+        type === "text/uri-list" || type === "text/plain" || type === "Text" ? url : "",
+    });
+  }
+
+  it("a link-only drop reaches CodeMirror: the URL lands in the doc and the event is not stopped", async () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    const editor = mountEditor("notes\n", host);
+    const pageSaw: string[] = [];
+    host.addEventListener("drop", () => pageSaw.push("host"));
+    editor.contentDOM.addEventListener("drop", () => pageSaw.push("contentDOM"));
+
+    const opened: string[] = [];
+    const failed: Array<string | undefined> = [];
+    installDropHandlers(opened, failed);
+
+    linkDrop(editor.contentDOM, "https://example.com/a");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    // CodeMirror handled the drop: the link landed in the document…
+    expect(editor.state.doc.toString()).toContain("https://example.com/a");
+    // …and the event kept propagating to the page (the window handler left it alone).
+    expect(pageSaw).toContain("contentDOM");
+    expect(pageSaw).toContain("host");
+    // Nothing was opened and nothing failed: the false "Couldn't open the
+    // dropped item" error toast for a link drag is gone (the unit tests pin
+    // the handler-level flags).
+    expect(opened).toEqual([]);
+    expect(failed).toEqual([]);
+  });
+
   it("a text drag still reaches the editor and CodeMirror inserts the text", async () => {
     host = document.createElement("div");
     document.body.appendChild(host);

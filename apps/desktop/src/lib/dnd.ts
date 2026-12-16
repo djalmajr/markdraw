@@ -55,18 +55,27 @@ export interface Html5DropHandlers {
 /**
  * Builds the HTML5 drag-and-drop handlers for the webview page.
  *
- * Only drags that carry files (`Files` or `text/uri-list` in
+ * Only drags that may carry files (`Files` or `text/uri-list` in
  * `dataTransfer.types`) are touched: every other drag — text into the editor,
  * anything else — passes through without `preventDefault`. `dragover` must
  * `preventDefault` or the browser never fires `drop`.
  *
- * File drags are additionally stopped at the window (`stopPropagation()`
- * after `preventDefault()` in `dragenter`/`dragover`/`drop`). Installed in
- * the capture phase (`installHtml5Drop`), the window is the first node every
- * event passes, so nothing below it ever sees a file drag: CodeMirror's own
- * drop handler above all, which would read the dropped file and insert its
- * text into the open document while the drop also opens the file as a
- * workspace root. Non-file drags keep bubbling untouched.
+ * The payload is unreadable on enter/over, so a `text/uri-list` drag keeps
+ * the highlight and `preventDefault` there — but is not stopped: only a drag
+ * that lists `Files` is definitely a file drag. On `drop`, where the payload
+ * is readable, the drop is handled (and stopped at the window) only when it
+ * really is a file drop: `Files` listed, or a uri-list entry decoding to a
+ * local path. Everything else — a link or image drag carrying an `https:`
+ * (or other non-file) uri-list and no `Files` — is released: the highlight
+ * resets and the event bubbles untouched, so CodeMirror inserts the link.
+ *
+ * File drags are stopped at the window (`stopPropagation()` after
+ * `preventDefault()`). Installed in the capture phase (`installHtml5Drop`),
+ * the window is the first node every event passes, so nothing below it ever
+ * sees a file drag: CodeMirror's own drop handler above all, which would
+ * read the dropped file and insert its text into the open document while the
+ * drop also opens the file as a workspace root. Non-file drags keep bubbling
+ * untouched.
  *
  * `dragenter`/`dragleave` fire for every nested element the pointer crosses;
  * the depth counter keeps the highlight on until the drag really leaves the
@@ -87,23 +96,35 @@ export function createHtml5DropHandlers(deps: {
 }): Html5DropHandlers {
   let depth = 0;
 
+  const typesOf = (event: DragEvent): string[] =>
+    event.dataTransfer ? Array.from(event.dataTransfer.types) : [];
+
+  /** True for drags whose payload may be files: `Files` listed, or a
+   * `text/uri-list` whose contents are unreadable before the drop. */
   const carriesFiles = (event: DragEvent): boolean => {
-    const types = event.dataTransfer ? Array.from(event.dataTransfer.types) : [];
+    const types = typesOf(event);
     return types.includes("Files") || types.includes("text/uri-list");
   };
+
+  /** True only when the drag definitely carries files (`Files` listed). A
+   * uri-list-only drag may be a link or an image, so it is not one. */
+  const listsFiles = (event: DragEvent): boolean => typesOf(event).includes("Files");
 
   return {
     dragenter: (event) => {
       if (!carriesFiles(event)) return;
       event.preventDefault();
-      event.stopPropagation();
+      // Stop only the drags that are definitely files. A uri-list-only drag
+      // keeps bubbling — the payload is unreadable here, and on drop the
+      // handler below decides whether the page or this window owns it.
+      if (listsFiles(event)) event.stopPropagation();
       depth += 1;
       if (depth === 1) deps.setDragOver(true);
     },
     dragover: (event) => {
       if (!carriesFiles(event)) return;
       event.preventDefault();
-      event.stopPropagation();
+      if (listsFiles(event)) event.stopPropagation();
     },
     dragleave: (event) => {
       if (!carriesFiles(event)) return;
@@ -111,13 +132,26 @@ export function createHtml5DropHandlers(deps: {
       if (depth === 0) deps.setDragOver(false);
     },
     drop: (event) => {
-      if (!carriesFiles(event)) return;
+      const types = typesOf(event);
+      const uriList = event.dataTransfer?.getData("text/uri-list") ?? "";
+      const paths = parseUriListPaths(uriList);
+      // Handle — and stop — the drop only when it is a file drop: `Files`
+      // listed, or a uri-list entry decoding to a local path. A link drag
+      // carries `text/uri-list` with a non-file URI and no `Files`; its
+      // payload belongs to the page, so clear the highlight (the enter of
+      // the same drag turned it on, uri-list alone looking file-ish) and
+      // let the event through untouched — CodeMirror then inserts the link.
+      if (!types.includes("Files") && paths.length === 0) {
+        if (depth > 0) {
+          depth = 0;
+          deps.setDragOver(false);
+        }
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       depth = 0;
       deps.setDragOver(false);
-      const uriList = event.dataTransfer?.getData("text/uri-list") ?? "";
-      const paths = parseUriListPaths(uriList);
       if (paths.length > 0) {
         deps.onDropPath(paths[0]);
         return;
@@ -138,10 +172,10 @@ export function createHtml5DropHandlers(deps: {
  *
  * Capture is the point: the window is the first node every event passes on
  * its way down, so a capture-phase window listener sees file drags before
- * any page handler below — and its `stopPropagation` (in the handlers) keeps
- * them from CodeMirror and the rest of the page. A bubble-phase window
- * listener would run after CodeMirror's own `drop` handling had already
- * inserted the file's text.
+ * any page handler below — and its `stopPropagation` (in the handlers, for
+ * the drags that are definitely files) keeps them from CodeMirror and the
+ * rest of the page. A bubble-phase window listener would run after
+ * CodeMirror's own `drop` handling had already inserted the file's text.
  */
 export function installHtml5Drop(target: EventTarget, handlers: Html5DropHandlers): () => void {
   const entries: Array<[type: string, handler: (event: DragEvent) => void]> = [

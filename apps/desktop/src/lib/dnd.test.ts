@@ -199,6 +199,9 @@ describe("createHtml5DropHandlers", () => {
     const drop = dragEvent(["text/uri-list"], "file:///x\n");
     handlers.drop(drop);
     expect(drop.prevented).toBe(true);
+    // A decodable file:// entry makes this a file drop even without Files:
+    // stopped like any other file drag.
+    expect(drop.stopped).toBe(true);
     expect(opened).toEqual(["/x"]);
   });
 
@@ -277,7 +280,79 @@ describe("createHtml5DropHandlers", () => {
   });
 });
 
-// --- 3. drops without a usable path (F3) ------------------------------------
+// --- 3. link drags carry text/uri-list without Files (round-2 F1) -----------
+
+describe("createHtml5DropHandlers — link drags carry text/uri-list without Files", () => {
+  // A browser or in-app link/image drag lists text/uri-list next to
+  // text/plain and no Files, with a non-file URI. The payload is unreadable
+  // on enter/over, so the highlight stays on there, but the event must not be
+  // stopped — and on drop the payload belongs to the page: CodeMirror owns
+  // the link and inserts it. The vtest pins the same path against a real
+  // EditorView.
+
+  const LINK_URI = "https://example.com/a";
+  const linkDrag = () => dragEvent(["text/uri-list", "text/plain"], LINK_URI, []);
+
+  it("does not stop a uri-list-only drag on enter or over, but still prevents default and highlights", () => {
+    const over: boolean[] = [];
+    const handlers = createHtml5DropHandlers({
+      onDropPath: () => {},
+      onDropFailed: () => {},
+      setDragOver: (v) => over.push(v),
+    });
+    const enter = linkDrag();
+    handlers.dragenter(enter);
+    const overEvent = linkDrag();
+    handlers.dragover(overEvent);
+    expect(enter.prevented).toBe(true);
+    expect(overEvent.prevented).toBe(true);
+    // Not stopped: the page may still see the drag; only the drop decides.
+    expect(enter.stopped).toBe(false);
+    expect(overEvent.stopped).toBe(false);
+    expect(over).toEqual([true]);
+  });
+
+  it("lets a link-only drop through: no preventDefault, no stop, no open, no failure, highlight reset", () => {
+    const opened: string[] = [];
+    const failed: Array<string | undefined> = [];
+    const over: boolean[] = [];
+    const handlers = createHtml5DropHandlers({
+      onDropPath: (path) => opened.push(path),
+      onDropFailed: (name) => failed.push(name),
+      setDragOver: (v) => over.push(v),
+    });
+    // The enter of the same drag turned the highlight on (uri-list alone
+    // looked file-ish there); the drop must turn it back off.
+    handlers.dragenter(linkDrag());
+    const drop = linkDrag();
+    handlers.drop(drop);
+    expect(drop.prevented).toBe(false);
+    expect(drop.stopped).toBe(false);
+    expect(opened).toEqual([]);
+    expect(failed).toEqual([]);
+    expect(over).toEqual([true, false]);
+  });
+
+  it("keeps a pure text drop untouched: no highlight write, no stop, no report", () => {
+    // The pass-through reset must not fire setDragOver for a drag that never
+    // highlighted (depth 0): the text-drag test above pins `over` to [].
+    const failed: Array<string | undefined> = [];
+    const over: boolean[] = [];
+    const handlers = createHtml5DropHandlers({
+      onDropPath: () => {},
+      onDropFailed: (name) => failed.push(name),
+      setDragOver: (v) => over.push(v),
+    });
+    const drop = dragEvent(["text/plain"], "", []);
+    handlers.drop(drop);
+    expect(drop.prevented).toBe(false);
+    expect(drop.stopped).toBe(false);
+    expect(failed).toEqual([]);
+    expect(over).toEqual([]);
+  });
+});
+
+// --- 4. drops without a usable path (F3) ------------------------------------
 
 describe("createHtml5DropHandlers — file drop without a usable path", () => {
   function failingHandlers(failed: Array<string | undefined>) {
@@ -313,7 +388,7 @@ describe("createHtml5DropHandlers — file drop without a usable path", () => {
   });
 });
 
-// --- 4. install/dispose wiring (F4) -----------------------------------------
+// --- 5. install/dispose wiring (F4) -----------------------------------------
 
 describe("installHtml5Drop", () => {
   /** Records add/removeEventListener calls: no DOM in Bun's test runtime. */
@@ -359,7 +434,7 @@ describe("installHtml5Drop", () => {
   });
 });
 
-// --- 5. the Linux wiring end to end (F1/F3/F4) ------------------------------
+// --- 6. the Linux wiring end to end (F1/F3/F4) ------------------------------
 
 describe("installHtml5DropIfSupported", () => {
   const originalWindow = (globalThis as { window?: unknown }).window;
