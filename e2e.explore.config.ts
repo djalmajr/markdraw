@@ -17,7 +17,9 @@
 // so there is no `supportsMultiPartToolContent` and no screenshot
 // instruction; the evidence rule is anchored on the semantic tree plus
 // the window location (the window title) instead of a capture + page URL.
-import { cpSync, existsSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
@@ -144,9 +146,50 @@ function throwawayWorkspace(): string {
     `workspace-${stamp}`,
   );
   mkdirSync(dirname(dest), { recursive: true });
+  freshAppState(dirname(dest));
   cpSync(source, dest, { recursive: true });
   process.env[WORKSPACE_ENV] = dest;
   return dest;
+}
+
+// Each run starts from empty app data. The isolated instance
+// (`app.markdraw-e2e`) keeps its web storage between runs, so a run used to
+// inherit the previous runs' workspace roots, tabs and chat context; a
+// storage wipe through a page reload did not drop the roots. So, on the
+// first load of a run only (before the engine spawns the instance), remove
+// the instance's web storage for its Vite origin and the earlier runs'
+// workspace copies. Refused while the e2e Vite port is bound: an instance
+// is alive and its storage is in use.
+const E2E_VITE_PORT = 2446;
+function e2eInstanceAlive(): boolean {
+  try {
+    const out = execFileSync("ss", ["-ltnH", `sport = :${E2E_VITE_PORT}`], {
+      encoding: "utf8",
+    });
+    return out.trim() !== "";
+  } catch {
+    return true; // cannot tell: assume alive and leave the storage alone
+  }
+}
+function freshAppState(copiesDir: string): void {
+  if (e2eInstanceAlive()) return;
+  const storageDir = join(
+    homedir(),
+    ".local/share/app.markdraw-e2e/localstorage",
+  );
+  if (existsSync(storageDir)) {
+    const origin = `http_127.0.0.1_${E2E_VITE_PORT}.localstorage`;
+    for (const name of readdirSync(storageDir)) {
+      if (name.startsWith(origin)) rmSync(join(storageDir, name), { force: true });
+    }
+  }
+  if (existsSync(copiesDir)) {
+    for (const name of readdirSync(copiesDir)) {
+      if (name.startsWith("workspace-")) {
+        rmSync(join(copiesDir, name), { recursive: true, force: true });
+      }
+    }
+  }
 }
 const workspace = throwawayWorkspace();
 
@@ -160,9 +203,9 @@ export default defineConfig({
         bridgeHost: "127.0.0.1",
         bridgePort: 9323,
         windowLabel: "main",
-        // The isolated instance keeps its app data between runs: start each
-        // run from empty storage so it never inherits the previous run's
-        // workspace roots, tabs or chat context.
+        // Also wipe page storage once the instance is up (belt and braces:
+        // `freshAppState` below already removed the stored data on disk
+        // before launch, which is what actually drops inherited roots).
         resetOnStart: true,
         openFolder: workspace,
       }),
