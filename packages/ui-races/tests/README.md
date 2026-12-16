@@ -71,6 +71,23 @@ also a devDependency here: the icons plugin resolves
 bun run --cwd packages/ui-races test:tear
 ```
 
+`test:tear` runs every gate in turn: `tests/gate.sh` (the two browser
+component tests below), then `gate-external-reload.sh`,
+`gate-chat-steering-queue.sh` and `gate-duplicate-tab-ids.sh` (the
+model tests, each described in its own section). It stops at the first
+gate that fails.
+
+**Runtime build.** A `*.tear.ts` model test that imports Solid must run
+with `--conditions browser`. Without it Bun resolves `solid-js` to its
+server build (`dist/server.js`), where signal writes apply at once. The
+app runs the browser build (`dist/solid.js`), where writes are staged
+until Solid flushes, so a model on the server build tests a different
+runtime. Its "unreachable" or "no defect" verdicts are then worthless.
+The `*.tear.tsx` component tests get the browser build from
+`vite.config.ts` (`resolve.conditions`). Inside an action, insert a
+`flush()` only where the app has a dispatch boundary, and cite the
+`file:line` that proves it.
+
 `tests/gate.sh`: replays the pinned token (PASS or `stale`
 accepted — see below), then a short search of 25 runs. Measured
 2026-12-15 on this machine: ~5.7 s/run, so the gate is roughly
