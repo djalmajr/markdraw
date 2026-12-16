@@ -151,6 +151,39 @@ describe("createPaneManager collapse merge — browser build (F1/F3)", () => {
     expect(survivor.tabs.getActiveTab()?.editorContent).toBe("dirty edit");
   });
 
+  for (const variant of ["active", "background"] as const) {
+    it(`F3: a dirty buffer moved into the survivor's ${variant} PREVIEW tab pins it, so a tree click keeps it`, () => {
+      const m = createPaneManager();
+      m.splitFromActive();
+      flush();
+      const [left, right] = m.panes();
+      // Survivor: a.md opened by single click (preview slot), clean.
+      left!.tabs.loadInActiveTab(fe("a.md"), "root");
+      left!.setEditorContent("disk");
+      left!.setSavedContent("disk");
+      if (variant === "background") {
+        left!.tabs.openTab(fe("other.md"), "root");
+      }
+      // Closing pane: a.md with unsaved edits.
+      right!.tabs.openTab(fe("a.md"), "root");
+      right!.setEditorContent("my unsaved edit");
+      right!.setSavedContent("disk");
+      flush();
+
+      m.collapseRightPane();
+      flush();
+
+      const moved = left!.tabs.tabs().find((tab) => tab.filePath === "a.md")!;
+      expect(moved.isPinned).toBe(true);
+      // A following single-click must not recycle the tab holding the edit.
+      left!.tabs.loadInActiveTab(fe("b.md"), "root");
+      flush();
+      const after = left!.tabs.tabs().find((tab) => tab.filePath === "a.md");
+      expect(after).toBeDefined();
+      expect(after!.editorContent).toBe("my unsaved edit");
+    });
+  }
+
   it("F3: two different dirty buffers stay visible as separate tabs", () => {
     const m = createPaneManager();
     m.splitFromActive();

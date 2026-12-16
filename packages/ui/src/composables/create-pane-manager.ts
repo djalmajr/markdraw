@@ -258,6 +258,10 @@ function mergeTabsInto(target: PaneStore, source: PaneStore): void {
         includePaths: tab.includePaths,
         needsLoad: false,
       });
+      // A clean survivor may be the pane's preview tab (single-click open):
+      // pin it, or the next single-click would recycle the slot and drop
+      // the moved unsaved edits. No-op when it is already pinned.
+      target.tabs.pinTab(survivor.id);
       if (survivor.active) {
         // The survivor tab is the survivor pane's live buffer: write the
         // signals too, or the next snapshot would overwrite the moved
