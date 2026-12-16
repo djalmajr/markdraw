@@ -152,9 +152,123 @@ PASS — the search did not isolate a new cause beyond the planted one
 in that round; the original 2-of-5 manual flake remains explained only
 by the send-path class above.
 
+## editor-swap-undo (MRK-75): swap vs undo history vs autosave
+
+Race test for Cinzel **MRK-75** (e2e pin: bugbash PV-15
+`tests/e2e/tauri/bugbash/undo-enabled-after-switch.e2e.ts`): the
+document swap in the editor (`packages/ui/src/components/editor.tsx`,
+the `props.content` effect) replaces the whole document tagged only
+with the custom `externalContentSwap` annotation — no
+`Transaction.addToHistory.of(false)` — so every file/tab swap is
+recorded as an undoable edit. Undo lights up on a pristine tab
+(`canUndo` = `undoDepth > 0`), pressing it puts the previous file's
+text into the live buffer, and the 1 s autosave
+(`apps/desktop/src/lib/file-autosave.ts`) writes that cross-file text
+to disk.
+
+Mounts the **real** `Editor` and reuses the **real** `createFileAutosave`
+over an in-memory file API — the module loads without a Tauri runtime,
+so the production guard logic (1 s timer, fire-time identity/dirty
+guards) is what runs; the pane behind it is a signal-only harness stub
+(the slice the autosave reads: buffers, file identity, tab), and the
+save target mirrors `folder.ts handleEditorSave` (read buffer
+synchronously, write, update `savedContent` under the post-await
+identity guards). Competing actions, one per step: **type** (real
+keystrokes at the document end), **swap** (the tab-switch content
+change), **undo** (the toolbar `undoTrigger` path — offered only while
+the UI offers it, i.e. `canUndo`), **clock advance** (50 ms races the
+autosave timer, 1100 ms crosses the delay).
+
+Invariants asserted in `check` after every settled step:
+
+- `swap-buffer-matches` — right after a swap the buffer equals the
+  swapped-in file (hard assert: holds today and after the fix).
+- `swap-not-undoable` — right after a swap with no edits since, Undo is
+  not available. Scoped to a **clean session** (no user edit before the
+  swap): that is the pristine-tab defect class (PV-15), and the only
+  scope the MRK-75 fix can satisfy — an edit made before the swap leaves
+  real history behind it even once fixed, so `canUndo` there is not a
+  violation of this defect.
+- `no-cross-write` — the in-memory disk content of a file never holds text
+  that did not legitimately belong to it. Counted only on runs where the
+  save really ran (`writeLog` non-empty). Provenance is tracked: an undo
+  that leaves a buffer outside the active file's own legitimate texts (the
+  defect: it restored the other file's text) marks the file contaminated,
+  and typing on a contaminated buffer never adds its content to the
+  legitimate set — so typing after an undo cannot launder the cross-write
+  into it. Any write whose content is not in the written file's own
+  legitimate set, or that contains the other file's text, fires the mask.
+- `doc-tracking-sound` — the harness's document mirror equals what
+  CodeMirror really renders (`.cm-line` join), or the buffer-based
+  invariants would prove the wrong thing.
+- `swap-reached` / `save-reached` — at the final settle, the run really
+  swapped and really saved (reachability: a run where the guards
+  cancelled everything cannot pass vacuously). `choices` stops offering
+  no-progress actions near `maxSteps` to make that structural.
+
+### Known-bug flip (MRK-75)
+
+The test fails today on the defect — masked as a known bug so the gate
+stays green until the fix lands (Tear 0.3.1 `knownBug`, verified against
+the installed `.d.ts`):
+
+- `knownBug("mrk-75-cross-write", { issue: "MRK-75" })` fires where the
+  cross-write is caught (mid-trial, after the consequence chain ran);
+- `knownBug("mrk-75-swap-in-history", { issue: "MRK-75" })` is deferred
+  to the final settle, so the trial first exercises the chain
+  (swap → undo → autosave).
+
+The gate (`test:tear`) runs the default `--masks skip`: today the search
+prints `PASS (masked) … masked: mrk-75-… xN` — the masked counts are the
+evidence the test still bites. To see the failures unmasked:
+
+```sh
+bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run --keep-going
+```
+
+**When the MRK-75 fix lands** (`Transaction.addToHistory.of(false)` on
+the swap dispatch), the flip is: `--masks run` stops failing (exit 0,
+no `known-bug:` lines) and the gate's masked counts drop to 0. That fix
+slice removes the `knownBug` calls and the guidance/mask scaffolding
+with them — including the gate's masked-identity assertion. Until then
+the gate must stay green **with** the masked line: a plain `PASS`
+without masks before the fix means the test lost its bite, so `gate.sh`
+asserts both masked identities (`mrk-75-cross-write`,
+`mrk-75-swap-in-history`) appear in the default run's output and fails
+the gate when either is missing. The fix slice removes that assertion
+together with the `knownBug` markers.
+
+No pinned token for this test: today's failure is a masked known bug,
+and the flip proof below is a copy run, not a replay.
+
+### Proving the test against the defect (planted fix)
+
+In a throwaway copy — never in the working tree:
+
+```sh
+soho mutation-copy --print-path --source <worktree>
+soho mutation-guard <copy> --source <worktree>
+cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install   # lefthook prepare may fail (no git in copy)
+```
+
+Plant the fix in the copy's `packages/ui/src/components/editor.tsx`
+(swap dispatch: `annotations: [externalContentSwap.of(true),
+Transaction.addToHistory.of(false)]`, importing `Transaction` from
+`@codemirror/state`), then from the copy's `packages/ui-races`:
+
+```sh
+bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run
+# today (unfixed):  exit 1, known-bug:mrk-75-* failures
+# fixed copy:       exit 0, no masked bugs — the gate reports the fix
+```
+
+Release the copy with `soho copies release <copy>`.
+
 ## Files
 
 - `ai-panel-scroll.tear.tsx` — the test + `mount()` (real panel, mock provider).
+- `editor-swap-undo.tear.tsx` — the MRK-75 test + `mount()` (real Editor,
+  real `createFileAutosave`, in-memory file API).
 - `vite.config.ts` — tear Vite build (solid + tailwind + icons).
-- `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs.
+- `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs of both tests.
 - `tear.pins.json` — pinned token record (`tear pin`).
