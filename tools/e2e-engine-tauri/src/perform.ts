@@ -77,7 +77,8 @@ import type {
  * themselves when the page did not handle the key (neither
  * `preventDefault()` nor moving focus — a modal focus trap wrapping
  * focus in its `keydown` therefore wins, and focus never lands
- * inside an `inert` subtree). Refs inside a same-origin iframe are
+ * inside an `inert` subtree — counting host ancestors of a
+ * same-origin frame). Refs inside a same-origin iframe are
  * re-found by descending into its `contentDocument`, and events are
  * constructed from the element's own window so a cross-realm
  * dispatch cannot throw.
@@ -429,25 +430,56 @@ export const PERFORM_SOURCE = `(function (payload) {
     try { el.dispatchEvent(new (evOf(el, 'Event'))('change', { bubbles: true })); } catch (e) {}
     return true;
   }
-  function hasInertSelfOrAncestor(el) {
+  function frameHostOf(doc) {
+    try {
+      if (!doc) return null;
+      var view = doc.defaultView;
+      if (view && view.frameElement) return view.frameElement;
+      if (doc.frameElement) return doc.frameElement;
+    } catch (e) {}
+    return null;
+  }
+  function walkSelfAndAncestors(el, visit) {
+    var seen = [];
     var cur = el;
-    while (cur) {
-      if (cur.inert === true) return true;
-      try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert')) return true; } catch (e) {}
-      cur = cur.parentElement;
+    var curDoc = null;
+    try { curDoc = el ? docOf(el) : null; } catch (e) { curDoc = null; }
+    var guard = 0;
+    while (cur && guard++ < 512) {
+      if (seen.indexOf(cur) >= 0) break;
+      seen.push(cur);
+      if (visit(cur) === true) return true;
+      var parent = null;
+      try { parent = cur.parentElement; } catch (e) { parent = null; }
+      if (parent) { cur = parent; continue; }
+      var topDoc = null;
+      try { topDoc = cur.ownerDocument ? cur.ownerDocument : curDoc; } catch (e) { topDoc = curDoc; }
+      var host = frameHostOf(topDoc);
+      if (!host || seen.indexOf(host) >= 0) break;
+      cur = host;
+      try { curDoc = docOf(cur); } catch (e) { curDoc = topDoc; }
     }
     return false;
   }
+  function hasInertSelfOrAncestor(el) {
+    if (!el) return false;
+    return walkSelfAndAncestors(el, function (cur) {
+      if (cur.inert === true) return true;
+      try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert')) return true; } catch (e) {}
+      return false;
+    });
+  }
   function isVisibilityExcluded(el) {
-    if (typeof el.checkVisibility === 'function') {
-      try { return !el.checkVisibility(); } catch (e) {}
-    }
-    var cur = el;
-    while (cur) {
+    if (!el) return false;
+    var excluded = walkSelfAndAncestors(el, function (cur) {
       if (cur.hidden === true) return true;
       try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return true; } catch (e) {}
-      try { var st = winOf(el).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden') return true; } catch (e) {}
-      cur = cur.parentElement;
+      try { var st = winOf(cur).getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden') return true; } catch (e) {}
+      return false;
+    });
+    if (excluded) return true;
+    if (typeof el.checkVisibility === 'function') {
+      try { return !el.checkVisibility(); } catch (e) {}
     }
     return false;
   }

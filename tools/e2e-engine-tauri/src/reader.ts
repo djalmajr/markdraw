@@ -192,7 +192,7 @@ export const READER_SOURCE = `(function (opts) {
       var text = directText(child);
       var testId = child.getAttribute('data-testid');
       var interesting = !!testId || (role !== 'generic' && role !== 'none' && role !== 'presentation') || !!name || !!text;
-      if (!interesting) { buildInto(child, into, depth + 1); continue; }
+      if (!interesting) { buildInto(child, into, depth + 1, doc, offX, offY, frameDepth); continue; }
       count++;
       if (count > cap) { truncated = true; return; }
       var node = { ref: { id: stamp(child), revision: '' } };

@@ -196,7 +196,13 @@ against a held instance. Spawn-mode lifecycle unit tests
   the boundary node's children (nested frames to depth 4; rects offset
   into the host viewport), and `perform` re-finds those refs by
   descending into the frame and builds events from the element's own
-  window — so the Excalidraw guest's controls are ordinary nodes. A
+  window — so the Excalidraw guest's controls are ordinary nodes.
+  Host `inert`, `hidden` and `display:none`/`visibility:hidden` on the
+  frame element or its host ancestors apply to the frame's contents:
+  `focus`, the tap-focus move, the `press` pre-focus and Tab order walk
+  the frame-element chain, so focus cannot escape a modal into a guest
+  wrapped in an inert host subtree, and Tab skips the content of a
+  hidden frame. A
   **cross-origin or sandboxed** frame whose document is not accessible
   (e.g. the `markdraw-preview://` HTML preview) stays a named boundary
   node whose text is the marker `(frame content not readable)` and
@@ -243,7 +249,7 @@ key; only the defaults listed here are emulated.
 | `Shift`+digit/punctuation | refused everywhere — the shifted form depends on the keyboard layout | refused | refused | refused |
 | `Space` | insert a space (text-like); refused on non-text-like inputs | activate: click after `keyup` (link refused — native scrolls; `<summary>` activates like a button) | insert a space | refused (native default is page scroll) |
 | `Enter` | form single-line input (text-like and non-text-like): `requestSubmit()`; textarea: newline; text-like with no form: dispatched; non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: dispatched only, native does not activate) | refused | dispatched |
-| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors and never focusing inside an `inert` subtree; refused when no successor/predecessor or focus does not land (the owning document's `activeElement` is verified) | same | refused | same |
+| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree; refused when no successor/predecessor or focus does not land (the owning document's `activeElement` is verified) | same | refused | same |
 | `Backspace` / `Delete` | edit at caret (text-like); refused on non-text-like inputs | dispatched | refused | dispatched |
 | arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest scroll container (line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
 | Ctrl/Cmd+A | select all | refused | refused | refused |

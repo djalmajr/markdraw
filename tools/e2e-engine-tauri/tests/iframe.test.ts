@@ -3,10 +3,14 @@ import { parsePressKey, performScript } from "../src/perform.ts";
 import { READER_SOURCE } from "../src/reader.ts";
 import {
   FakeEl,
+  FakeEvent,
+  attachFrameDocument,
   evalInFakeDom,
   installFakeDom,
+  makeFakeFrameDocument,
   type FakeDocumentLike,
   type FakeDomEnv,
+  type FakeFrameDocumentLike,
 } from "./fake-dom.ts";
 
 /**
@@ -17,6 +21,11 @@ import {
  * sandboxed without `allow-same-origin`) is exposed as a named
  * boundary node carrying an explicit not-readable marker — never
  * skipped into an apparently empty pane.
+ *
+ * Correction round (review enginee-rev F1–F3): reader context must
+ * thread through non-interesting wrappers; host inert/visibility must
+ * propagate into frame contents; fake frame documents carry their own
+ * window and execCommand so own-realm dispatch is actually proven.
  */
 
 let env: FakeDomEnv;
@@ -46,20 +55,46 @@ function readTree(): ReaderNode[] {
   ).nodes;
 }
 
-function makeFrameDoc(title = "Guest"): FakeDocumentLike {
-  const html = new FakeEl("html", env.log);
-  const body = new FakeEl("body", env.log);
-  html.append(body);
-  const doc: FakeDocumentLike = {
-    documentElement: html,
-    body,
-    activeElement: null,
-    title,
-    defaultView: env.document.defaultView,
-    querySelector: () => null,
-    getElementById: () => null,
+function findAll(
+  nodes: ReaderNode[],
+  pred: (n: ReaderNode) => boolean,
+): ReaderNode[] {
+  const out: ReaderNode[] = [];
+  const walk = (ns: ReaderNode[] | undefined) => {
+    for (const n of ns ?? []) {
+      if (pred(n)) out.push(n);
+      walk(n.children);
+    }
   };
-  return doc;
+  walk(nodes);
+  return out;
+}
+
+function makeFrameDoc(title = "Guest"): FakeFrameDocumentLike {
+  return makeFakeFrameDocument(env.log, title);
+}
+
+/** Create the host iframe element for `doc`, link it both ways
+ *  (`contentDocument` / `defaultView.frameElement`), append to `parent`. */
+function guestFrame(
+  doc: FakeFrameDocumentLike,
+  parent: FakeEl,
+  options: {
+    attrs?: Record<string, string>;
+    rect?: { x: number; y: number; width: number; height: number };
+    display?: string;
+    visibility?: string;
+    inert?: boolean;
+    ownerDocument?: FakeDocumentLike;
+  } = {},
+): FakeEl {
+  const frame = new FakeEl("iframe", env.log, {
+    ...options,
+    attrs: options.attrs ?? { title: "Guest" },
+  });
+  attachFrameDocument(frame, doc);
+  parent.append(frame);
+  return frame;
 }
 
 function frameButton(
@@ -73,16 +108,24 @@ function frameButton(
   return btn;
 }
 
+function pressOn(refId: string, key: string): Record<string, unknown> {
+  return evalInFakeDom<Record<string, unknown>>(
+    performScript({
+      refId,
+      action: { kind: "press", key } as never,
+      parsedKey: parsePressKey(key),
+    }),
+  );
+}
+
 describe("reader: same-origin iframe is read into the tree", () => {
   test("guest controls appear under the iframe node, rect offset into the host viewport", () => {
     const guest = makeFrameDoc("Excalidraw");
     frameButton(guest, "Draw", { x: 5, y: 7, width: 40, height: 20 });
-    const frame = new FakeEl("iframe", env.log, {
+    guestFrame(guest, env.document.body, {
       attrs: { title: "Excalidraw editor", src: "/excalidraw/index.html" },
-      contentDocument: guest,
       rect: { x: 100, y: 50, width: 800, height: 600 },
     });
-    env.document.body.append(frame);
 
     const [node] = readTree().filter((n) => n.role === "iframe");
     expect(node?.name).toBe("Excalidraw editor");
@@ -96,11 +139,7 @@ describe("reader: same-origin iframe is read into the tree", () => {
   test("a ref read inside the frame is actionable by perform (tap)", () => {
     const guest = makeFrameDoc();
     const btn = frameButton(guest, "Draw");
-    const frame = new FakeEl("iframe", env.log, {
-      attrs: { title: "Guest" },
-      contentDocument: guest,
-    });
-    env.document.body.append(frame);
+    guestFrame(guest, env.document.body);
 
     const frameNode = readTree().find((n) => n.role === "iframe");
     const btnNode = frameNode?.children?.find((c) => c.role === "button");
@@ -121,11 +160,7 @@ describe("reader: same-origin iframe is read into the tree", () => {
       ownerDocument: guest,
     }).stamp("n78");
     guest.body.append(input);
-    const frame = new FakeEl("iframe", env.log, {
-      attrs: { title: "Guest" },
-      contentDocument: guest,
-    });
-    env.document.body.append(frame);
+    guestFrame(guest, env.document.body);
 
     const enter = evalInFakeDom<Record<string, unknown>>(
       performScript({
@@ -158,11 +193,7 @@ describe("reader: same-origin iframe is read into the tree", () => {
     input.selectionStart = 1;
     input.selectionEnd = 1;
     guest.body.append(input);
-    const frame = new FakeEl("iframe", env.log, {
-      attrs: { title: "Guest" },
-      contentDocument: guest,
-    });
-    env.document.body.append(frame);
+    const frame = guestFrame(guest, env.document.body);
     input.focus();
     // The host document reports the frame element as its active element.
     env.document.activeElement = frame;
@@ -179,28 +210,20 @@ describe("reader: same-origin iframe is read into the tree", () => {
   });
 
   test("nesting beyond depth 4 stops at an unread boundary, innermost content absent", () => {
-    const build = (depthLeft: number): FakeDocumentLike => {
+    const build = (depthLeft: number): FakeFrameDocumentLike => {
       const doc = makeFrameDoc();
       if (depthLeft === 0) {
         frameButton(doc, "Too deep");
       } else {
         const inner = build(depthLeft - 1);
-        doc.body.append(
-          new FakeEl("iframe", env.log, {
-            attrs: { title: `level ${depthLeft}` },
-            contentDocument: inner,
-            ownerDocument: doc,
-          }),
-        );
+        guestFrame(inner, doc.body, {
+          attrs: { title: `level ${depthLeft}` },
+          ownerDocument: doc,
+        });
       }
       return doc;
     };
-    env.document.body.append(
-      new FakeEl("iframe", env.log, {
-        attrs: { title: "outer" },
-        contentDocument: build(4),
-      }),
-    );
+    guestFrame(build(4), env.document.body, { attrs: { title: "outer" } });
 
     const roles: string[] = [];
     let node = readTree().find((n) => n.role === "iframe");
@@ -269,5 +292,413 @@ describe("reader: inaccessible iframe is a named, marked boundary (never skipped
 
     const [node] = readTree().filter((n) => n.role === "iframe");
     expect(node?.name).toBe("Diagram editor");
+  });
+});
+
+describe("F1: reader context threads through a non-interesting wrapper", () => {
+  test("guest button under a generic wrapper keeps its host-offset rect", () => {
+    const guest = makeFrameDoc();
+    const wrap = new FakeEl("div", env.log);
+    const btn = new FakeEl("button", env.log, {
+      ownerDocument: guest,
+      rect: { x: 5, y: 7, width: 40, height: 20 },
+    });
+    btn.appendText("Draw");
+    wrap.append(btn);
+    guest.body.append(wrap);
+    guestFrame(guest, env.document.body, {
+      rect: { x: 100, y: 50, width: 800, height: 600 },
+    });
+    const btns = findAll(readTree(), (n) => n.role === "button");
+    expect(btns[0]?.rect).toEqual({ x: 105, y: 57, width: 40, height: 20 });
+  });
+
+  test("guest input with id under a generic wrapper does not crash label lookup", () => {
+    const guest = makeFrameDoc();
+    const lab = new FakeEl("label", env.log);
+    lab.appendText("Name");
+    guest.body.append(lab);
+    guest.querySelector = () => lab;
+    const wrap = new FakeEl("div", env.log);
+    const input = new FakeEl("input", env.log, {
+      attrs: { id: "name", type: "text" },
+      value: "x",
+      ownerDocument: guest,
+    });
+    wrap.append(input);
+    guest.body.append(wrap);
+    guestFrame(guest, env.document.body);
+    const inputs = findAll(readTree(), (n) => n.role === "textbox");
+    expect(inputs[0]?.name).toBe("Name");
+  });
+
+  test("guest input with aria-labelledby under a generic wrapper resolves through the guest document", () => {
+    const guest = makeFrameDoc();
+    const lab = new FakeEl("span", env.log);
+    lab.appendText("Guest label");
+    guest.body.append(lab);
+    guest.getElementById = (id: string) => (id === "glab" ? lab : null);
+    const wrap = new FakeEl("div", env.log);
+    const input = new FakeEl("input", env.log, {
+      attrs: { type: "text", "aria-labelledby": "glab" },
+      value: "x",
+      ownerDocument: guest,
+    });
+    wrap.append(input);
+    guest.body.append(wrap);
+    guestFrame(guest, env.document.body);
+    const inputs = findAll(readTree(), (n) => n.role === "textbox");
+    expect(inputs[0]?.name).toBe("Guest label");
+  });
+
+  test("host input with aria-labelledby under a generic wrapper does not crash", () => {
+    const lab = new FakeEl("span", env.log);
+    lab.appendText("Host label");
+    env.document.body.append(lab);
+    (
+      env.document as unknown as {
+        getElementById: (id: string) => FakeEl | null;
+      }
+    ).getElementById = (id: string) => (id === "lbl" ? lab : null);
+    const wrap = new FakeEl("div", env.log);
+    const input = new FakeEl("input", env.log, {
+      attrs: { type: "text", "aria-labelledby": "lbl" },
+      value: "x",
+    });
+    wrap.append(input);
+    env.document.body.append(wrap);
+    const inputs = findAll(readTree(), (n) => n.role === "textbox");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.name).toBe("Host label");
+  });
+
+  test("nested frame under a generic wrapper in the guest is read, not marked nested-unread", () => {
+    const inner = makeFrameDoc();
+    const deep = new FakeEl("button", env.log, { ownerDocument: inner });
+    deep.appendText("Deep");
+    inner.body.append(deep);
+    const guest = makeFrameDoc();
+    const wrap = new FakeEl("div", env.log);
+    guestFrame(inner, wrap, {
+      attrs: { title: "inner" },
+      ownerDocument: guest,
+    });
+    guest.body.append(wrap);
+    guestFrame(guest, env.document.body, { attrs: { title: "outer" } });
+    const btns = findAll(readTree(), (n) => n.role === "button");
+    expect(btns.map((b) => b.name)).toContain("Deep");
+  });
+
+  test("guest button focused under a generic wrapper reports states.focused", () => {
+    const guest = makeFrameDoc();
+    const wrap = new FakeEl("div", env.log);
+    const btn = new FakeEl("button", env.log, { ownerDocument: guest });
+    btn.appendText("Draw");
+    wrap.append(btn);
+    guest.body.append(wrap);
+    guestFrame(guest, env.document.body);
+    btn.focus();
+    const btns = findAll(readTree(), (n) => n.role === "button");
+    expect(btns[0]?.states?.focused).toBe(true);
+  });
+});
+
+describe("F2: host inert/visibility propagates into frame contents", () => {
+  function inertGuestFrame() {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, {
+      ownerDocument: guest,
+    }).stamp("n9");
+    btn.appendText("Guest");
+    guest.body.append(btn);
+    const wrap = new FakeEl("div", env.log, { inert: true });
+    guestFrame(guest, wrap);
+    env.document.body.append(wrap);
+    return { guest, btn, wrap };
+  }
+
+  test("focus action refuses a guest button whose frame sits in an inert host subtree", () => {
+    const { guest, btn } = inertGuestFrame();
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({ refId: "n9", action: { kind: "focus" } as never }),
+    );
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(guest.activeElement).not.toBe(btn);
+  });
+
+  test("focus action refuses when inert is on the iframe element itself", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, {
+      ownerDocument: guest,
+    }).stamp("n9");
+    btn.appendText("Guest");
+    guest.body.append(btn);
+    guestFrame(guest, env.document.body, { inert: true });
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({ refId: "n9", action: { kind: "focus" } as never }),
+    );
+    expect(result.__e2eError).toBe("NOT_ACTIONABLE");
+    expect(guest.activeElement).not.toBe(btn);
+  });
+
+  test("Tab from the last host dialog button does not escape into an inert-wrapped frame", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, { ownerDocument: guest }).stamp("n9");
+    btn.appendText("Guest");
+    guest.body.append(btn);
+    const last = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(last);
+    const wrap = new FakeEl("div", env.log, { inert: true });
+    guestFrame(guest, wrap);
+    env.document.body.append(wrap);
+    const result = pressOn("n1", "Tab");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(guest.activeElement).not.toBe(btn);
+    expect(env.document.activeElement).toBe(last);
+  });
+
+  test("Tab skips inert guest content and lands on the following host button", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, { ownerDocument: guest });
+    btn.appendText("Guest");
+    guest.body.append(btn);
+    const first = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(first);
+    const wrap = new FakeEl("div", env.log, { inert: true });
+    guestFrame(guest, wrap);
+    env.document.body.append(wrap);
+    const after = new FakeEl("button", env.log);
+    env.document.body.append(after);
+    expect(pressOn("n1", "Tab")).toEqual({ ok: true });
+    expect(guest.activeElement).not.toBe(btn);
+    expect(env.document.activeElement).toBe(after);
+  });
+
+  test("Tab does not focus guest content of a display:none iframe", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, { ownerDocument: guest });
+    btn.appendText("Guest");
+    guest.body.append(btn);
+    const first = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(first);
+    guestFrame(guest, env.document.body, { display: "none" });
+    const result = pressOn("n1", "Tab");
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(guest.activeElement).not.toBe(btn);
+  });
+
+  test("Tab skips guest content of a visibility:hidden iframe to the following host button", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, { ownerDocument: guest });
+    btn.appendText("Guest");
+    guest.body.append(btn);
+    const first = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(first);
+    guestFrame(guest, env.document.body, { visibility: "hidden" });
+    const after = new FakeEl("button", env.log);
+    env.document.body.append(after);
+    expect(pressOn("n1", "Tab")).toEqual({ ok: true });
+    expect(guest.activeElement).not.toBe(btn);
+    expect(env.document.activeElement).toBe(after);
+  });
+
+  test("Tab skips a frame inside a hidden host wrapper", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, { ownerDocument: guest });
+    btn.appendText("Guest");
+    guest.body.append(btn);
+    const first = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(first);
+    const wrap = new FakeEl("div", env.log, { hidden: true });
+    guestFrame(guest, wrap);
+    env.document.body.append(wrap);
+    const after = new FakeEl("button", env.log);
+    env.document.body.append(after);
+    expect(pressOn("n1", "Tab")).toEqual({ ok: true });
+    expect(guest.activeElement).not.toBe(btn);
+    expect(env.document.activeElement).toBe(after);
+  });
+
+  test("tap does not move focus into an inert-wrapped guest button", () => {
+    const { guest, btn } = inertGuestFrame();
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({ refId: "n9", action: { kind: "tap" } as never }),
+    );
+    expect(result).toEqual({ ok: true });
+    expect(guest.activeElement).not.toBe(btn);
+  });
+
+  test("press does not pre-focus an inert-wrapped guest button", () => {
+    const { guest, btn } = inertGuestFrame();
+    expect(pressOn("n9", "Enter")).toEqual({ ok: true });
+    expect(guest.activeElement).not.toBe(btn);
+  });
+});
+
+describe("F3: own-window dispatch, own-document execCommand, cross-boundary Tab", () => {
+  test("the fake frame document uses its own window, distinct from the host window", () => {
+    const guest = makeFrameDoc();
+    const hostView = env.document.defaultView as { KeyboardEvent: unknown };
+    expect(guest.defaultView).not.toBe(env.document.defaultView);
+    expect(guest.defaultView.KeyboardEvent).not.toBe(hostView.KeyboardEvent);
+    expect(guest.defaultView.KeyboardEvent).not.toBe(FakeEvent);
+  });
+
+  test("press on a guest button dispatches KeyboardEvents from the guest window", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Save").stamp("n77");
+    guestFrame(guest, env.document.body);
+    expect(pressOn("n77", "Enter")).toEqual({ ok: true });
+    const keys = btn.dispatched.filter((e) => e.type !== "click");
+    expect(keys.map((e) => e.type)).toEqual(["keydown", "keypress", "keyup"]);
+    for (const ev of keys) {
+      expect(ev).toBeInstanceOf(guest.defaultView.KeyboardEvent);
+      expect(ev.constructor).toBe(guest.defaultView.KeyboardEvent);
+      expect(ev.constructor).not.toBe(FakeEvent);
+    }
+  });
+
+  test("tap on a guest button dispatches Pointer/Mouse events from the guest window", () => {
+    const guest = makeFrameDoc();
+    const btn = frameButton(guest, "Draw").stamp("n77");
+    guestFrame(guest, env.document.body);
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({ refId: "n77", action: { kind: "tap" } as never }),
+    );
+    expect(result).toEqual({ ok: true });
+    const byType = new Map(btn.dispatched.map((e) => [e.type, e]));
+    expect(byType.get("pointerdown")).toBeInstanceOf(
+      guest.defaultView.PointerEvent,
+    );
+    expect(byType.get("mousedown")?.constructor).toBe(
+      guest.defaultView.MouseEvent,
+    );
+    expect(byType.get("mousedown")?.constructor).not.toBe(FakeEvent);
+  });
+
+  test("character insertion on a contenteditable inside a frame goes through the frame document's execCommand only", () => {
+    const guest = makeFrameDoc();
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+      ownerDocument: guest,
+    }).stamp("n9");
+    guest.body.append(editor);
+    guestFrame(guest, env.document.body);
+    expect(pressOn("n9", "x")).toEqual({ ok: true });
+    expect(guest.execCommandCalls).toEqual([
+      { command: "insertText", value: "x" },
+    ]);
+    expect(env.document.execCommandCalls).toEqual([]);
+    const inputs = editor.dispatched.filter((e) => e.type === "input");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.constructor).toBe(guest.defaultView.InputEvent);
+  });
+
+  test("fill on a contenteditable inside a frame clears and inserts through the frame document only", () => {
+    const guest = makeFrameDoc();
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+      ownerDocument: guest,
+    }).stamp("n9");
+    editor.appendText("old");
+    guest.body.append(editor);
+    guestFrame(guest, env.document.body);
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({
+        refId: "n9",
+        action: { kind: "fill", value: "hi" } as never,
+      }),
+    );
+    expect(result).toEqual({ ok: true });
+    expect(guest.execCommandCalls).toEqual([
+      { command: "selectAll", value: null },
+      { command: "delete", value: null },
+      { command: "insertText", value: "h" },
+      { command: "insertText", value: "i" },
+    ]);
+    expect(env.document.execCommandCalls).toEqual([]);
+  });
+
+  test("a refusing frame execCommand fails the fill; the host execCommand is never consulted", () => {
+    const guest = makeFrameDoc();
+    guest.execCommandResult = false;
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+      ownerDocument: guest,
+    }).stamp("n9");
+    editor.appendText("first line");
+    guest.body.append(editor);
+    guestFrame(guest, env.document.body);
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({
+        refId: "n9",
+        action: { kind: "fill", value: "replacement" } as never,
+      }),
+    );
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(editor.textContent).toBe("first line");
+    expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
+    expect(guest.execCommandCalls).toEqual([
+      { command: "selectAll", value: null },
+      { command: "delete", value: null },
+    ]);
+    expect(env.document.execCommandCalls).toEqual([]);
+  });
+
+  test("Tab crosses host -> guest (forward)", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, { ownerDocument: guest });
+    guest.body.append(btn);
+    const first = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(first);
+    guestFrame(guest, env.document.body);
+    env.document.body.append(new FakeEl("button", env.log));
+    expect(pressOn("n1", "Tab")).toEqual({ ok: true });
+    expect(guest.activeElement).toBe(btn);
+  });
+
+  test("Tab crosses guest -> host (forward)", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, {
+      ownerDocument: guest,
+    }).stamp("n9");
+    guest.body.append(btn);
+    const before = new FakeEl("button", env.log);
+    env.document.body.append(before);
+    guestFrame(guest, env.document.body);
+    const after = new FakeEl("button", env.log);
+    env.document.body.append(after);
+    expect(pressOn("n9", "Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(after);
+    expect(env.document.activeElement).not.toBe(before);
+  });
+
+  test("Shift+Tab crosses guest -> host (backward)", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, {
+      ownerDocument: guest,
+    }).stamp("n9");
+    guest.body.append(btn);
+    const before = new FakeEl("button", env.log);
+    env.document.body.append(before);
+    guestFrame(guest, env.document.body);
+    env.document.body.append(new FakeEl("button", env.log));
+    expect(pressOn("n9", "Shift+Tab")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(before);
+  });
+
+  test("Shift+Tab crosses host -> guest (backward)", () => {
+    const guest = makeFrameDoc();
+    const btn = new FakeEl("button", env.log, { ownerDocument: guest });
+    guest.body.append(btn);
+    env.document.body.append(new FakeEl("button", env.log));
+    guestFrame(guest, env.document.body);
+    const after = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(after);
+    expect(pressOn("n1", "Shift+Tab")).toEqual({ ok: true });
+    expect(guest.activeElement).toBe(btn);
   });
 });

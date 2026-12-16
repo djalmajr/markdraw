@@ -32,6 +32,50 @@ export class FakeEvent {
   }
 }
 
+/** A fake `Window`: event constructors distinct per instance, so a
+ *  test can prove an event was built from an element's own window
+ *  and not the host's (cross-realm dispatch). */
+export interface FakeWindowLike {
+  readonly HTMLInputElement: new (...args: never[]) => unknown;
+  readonly HTMLTextAreaElement: new (...args: never[]) => unknown;
+  KeyboardEvent: typeof FakeEvent;
+  MouseEvent: typeof FakeEvent;
+  PointerEvent: typeof FakeEvent;
+  InputEvent: typeof FakeEvent;
+  FocusEvent: typeof FakeEvent;
+  Event: typeof FakeEvent;
+  frameElement: unknown;
+  innerWidth: number;
+  innerHeight: number;
+  getComputedStyle: (el?: FakeEl) => { display: string; visibility: string };
+}
+
+export function makeFakeWindow(): FakeWindowLike {
+  class FrameKeyboardEvent extends FakeEvent {}
+  class FrameMouseEvent extends FakeEvent {}
+  class FramePointerEvent extends FakeEvent {}
+  class FrameInputEvent extends FakeEvent {}
+  class FrameFocusEvent extends FakeEvent {}
+  class FrameEvent extends FakeEvent {}
+  return {
+    HTMLInputElement: class {},
+    HTMLTextAreaElement: class {},
+    KeyboardEvent: FrameKeyboardEvent,
+    MouseEvent: FrameMouseEvent,
+    PointerEvent: FramePointerEvent,
+    InputEvent: FrameInputEvent,
+    FocusEvent: FrameFocusEvent,
+    Event: FrameEvent,
+    frameElement: null,
+    innerWidth: 800,
+    innerHeight: 600,
+    getComputedStyle: (el?: FakeEl) => ({
+      display: el?.display ?? "block",
+      visibility: el?.visibility ?? "visible",
+    }),
+  };
+}
+
 /** Minimal stand-in for a `Document` (host or a same-origin frame's). */
 export interface FakeDocumentLike {
   documentElement: FakeEl;
@@ -41,6 +85,59 @@ export interface FakeDocumentLike {
   defaultView?: unknown;
   querySelector: (selector: string) => unknown;
   getElementById: (id: string) => unknown;
+  execCommand?: (command: string, _ui?: boolean, value?: unknown) => boolean;
+  execCommandCalls?: Array<{ command: string; value: unknown }>;
+  execCommandResult?: boolean;
+  frameElement?: unknown;
+}
+
+export interface FakeFrameDocumentLike extends FakeDocumentLike {
+  defaultView: FakeWindowLike;
+  execCommandCalls: Array<{ command: string; value: unknown }>;
+  execCommandResult: boolean;
+  execCommand: (command: string, _ui?: boolean, value?: unknown) => boolean;
+}
+
+/** A same-origin frame document with its OWN window (distinct event
+ *  constructors, `frameElement` set by `attachFrameDocument`) and its
+ *  own recording `execCommand` — never the host document's. */
+export function makeFakeFrameDocument(
+  log: string[],
+  title = "Guest",
+): FakeFrameDocumentLike {
+  const documentElement = new FakeEl("html", log);
+  const body = new FakeEl("body", log);
+  documentElement.append(body);
+  const doc: FakeFrameDocumentLike = {
+    documentElement,
+    body,
+    activeElement: null,
+    title,
+    defaultView: makeFakeWindow(),
+    querySelector: () => null,
+    getElementById: () => null,
+    execCommandCalls: [],
+    execCommandResult: true,
+    execCommand(command: string, _ui?: boolean, value?: unknown): boolean {
+      this.execCommandCalls.push({ command, value });
+      return this.execCommandResult;
+    },
+  };
+  documentElement.ownerDocument = doc;
+  body.ownerDocument = doc;
+  return doc;
+}
+
+/** Link an iframe element to its frame document the way a browser
+ *  does: `contentDocument` on the host element, `defaultView.frameElement`
+ *  back to it from the frame's own window. */
+export function attachFrameDocument(
+  frame: FakeEl,
+  doc: FakeFrameDocumentLike,
+): FakeEl {
+  frame.contentDocument = doc;
+  doc.defaultView.frameElement = frame;
+  return frame;
 }
 
 interface FakeElOptions {
@@ -383,6 +480,7 @@ export function installFakeDom(): FakeDomEnv {
     InputEvent: FakeEvent,
     FocusEvent: FakeEvent,
     Event: FakeEvent,
+    frameElement: null,
     getComputedStyle: fakeGetComputedStyle,
   };
   document.defaultView = window;
