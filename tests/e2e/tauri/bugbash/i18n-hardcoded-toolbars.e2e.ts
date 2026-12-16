@@ -10,9 +10,11 @@
 // "Properties" frontmatter title in frontmatter-panel.tsx),
 // editor toolbar labels are literals (editor-toolbar.tsx:
 // "Find in editor", "Show line numbers", "Sync scroll", …),
-// the status bar composes "{n} words" literally and formats
-// reading time in core English (app-shell.tsx status-words;
-// formatReadingTime in packages/core/src/reading-metrics.ts),
+// the status bar composes "{n} words" literally
+// (app-shell.tsx status-words; its reading time is NOT
+// asserted — formatReadingTime in
+// packages/core/src/reading-metrics.ts returns "N min", the
+// language-agnostic abbreviation valid in pt/es, review F4),
 // the Suggestions group falls back to the literal "Suggestions"
 // (ai-elements/suggestion.tsx; AiPanel passes no localized
 // label), palette command titles "Refresh Workspace" / "Find
@@ -143,7 +145,7 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS15 app defect: status bar composes '{n} words' literally and reading time is English-only core formatting",
+      fail: "OS15 app defect: status bar composes '{n} words' literally (reading-time 'N min' is a language-agnostic abbreviation and is not asserted)",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -154,7 +156,11 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
           `(() => { const el = document.querySelector('.status-metrics'); return el ? el.textContent : ''; })()`,
         ),
       );
-      expect(status).not.toMatch(/words|\\bmin\\b/);
+      // Only `words` is asserted: "N min" from
+      // formatReadingTime is the same abbreviation in
+      // en/pt/es, so banning it would fail a correct fix
+      // forever (review F4).
+      expect(status).not.toMatch(/\bwords\b/);
     },
   );
 

@@ -20,9 +20,16 @@
 // the tab context menu (which does not bubble) to set up the
 // HI7 duplicate.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably
-// scoping the story-row More-options button, done here by first
-// emptying the tree filter so no tree-row button shares the name).
+// busy — phase 2 runs these drafts and adjusts locators).
+// Fix round 1 (review F3): the history row's "More options"
+// trigger is opened by a DOM click scoped to the history
+// popover (`.rp-history .rp-history-row-menu`, the trigger in
+// chat-history-menu.tsx) — an unscoped accessible-name tap is
+// ambiguous: the right-panel strip overflow carries the same
+// name (right-panel-tabs.tsx, ai_more_options) as do tree-row
+// buttons, and the engine's strict single-match tap would
+// never flip green even after the bubbling fix. (Emptying the
+// tree filter is no longer needed for scoping.)
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,14 +82,13 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
       tags: ["bugbash"],
       fail: "HI3/HI8 app defect: the row-menu item click bubbles to the row's activate handler, which un-archives/reopens the chat just archived",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", /chat history/i).tap();
       await expect(screen.getByText("New chat")).toBeVisible();
-      // Empty the tree filter so tree-row "More options" buttons
-      // leave the tree; the history row's button is then the only one.
-      await screen.getByRole("textbox", /filter files/i).fill("zz-no-match");
-      await screen.getByRole("button", /more options/i).tap();
+      await tauri.evalJs(
+        `(() => { const b = document.querySelector('.rp-history .rp-history-row-menu'); if (!(b instanceof HTMLElement)) throw new Error('history row menu button not found'); b.click(); return 'opened'; })()`,
+      );
       await screen.getByRole("menuitem", /^Archive$/i).tap();
 
       await screen.getByRole("button", /chat history/i).tap();
@@ -97,7 +103,7 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
       tags: ["bugbash"],
       fail: "HI7 app defect: same bubbling — Duplicate's click also activates the archived row, un-archiving the original",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       // Archive the only chat through its tab context menu (no row
       // click involved), which files it correctly.
@@ -106,8 +112,9 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
 
       await screen.getByRole("button", /chat history/i).tap();
       await expect(screen.getByText("Archived")).toBeVisible();
-      await screen.getByRole("textbox", /filter files/i).fill("zz-no-match");
-      await screen.getByRole("button", /more options/i).tap();
+      await tauri.evalJs(
+        `(() => { const b = document.querySelector('.rp-history .rp-history-row-menu'); if (!(b instanceof HTMLElement)) throw new Error('history row menu button not found'); b.click(); return 'opened'; })()`,
+      );
       await screen.getByRole("menuitem", /duplicate chat/i).tap();
 
       await screen.getByRole("button", /chat history/i).tap();

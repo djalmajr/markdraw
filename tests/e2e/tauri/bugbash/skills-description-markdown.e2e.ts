@@ -17,8 +17,16 @@
 // cut in the detail view would have to come from the
 // discovery text itself (or the explore reader's text-node
 // truncation) — the probe reads the detail element's full
-// textContent in the DOM and fails only if it truly ends
-// mid-sentence. Both cases need the host's discovered global
+// textContent in the DOM and fails if it ends mid-sentence:
+// a mid-sentence/mid-word cut carries no sentence terminator
+// (the pre-fix length>200 / not-"(" check passed any
+// truncation not ending in "(", review F2; the executed
+// assertion-logic probe beside the fix-round report shows
+// the 250-char mid-sentence cut failing the new check).
+// Honest limit: a cut landing exactly on a sentence boundary
+// still passes — that is not a mid-sentence cut; comparing
+// against the source description is a phase-2 tightening.
+// Both cases need the host's discovered global
 // skills (the explore run saw them); phase 2 confirms that
 // precondition before judging either.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
@@ -100,7 +108,13 @@ describe("bugbash ST8/ST9 skills descriptions", () => {
           `(() => { const p = document.querySelector('.settings-skill-description'); return p ? p.textContent : ''; })()`,
         ),
       );
+      // Precondition only: the detail really opened (a short
+      // or empty read must not pass as "complete").
       expect(text.length).toBeGreaterThan(200);
+      // The claimed defect: cut mid-sentence. A complete
+      // description ends a sentence — terminal punctuation,
+      // optionally closed by a quote/paren/backtick.
+      expect(text.trim()).toMatch(/[.!?]["')`\u201D\u2019)]*$/);
       expect(text.trimEnd().endsWith("(")).toBe(false);
     },
   );

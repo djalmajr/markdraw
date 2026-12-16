@@ -20,6 +20,11 @@
 // the percent to return to its pre-round-trip value: phase 2
 // passing means transient (close as not a defect); timing out
 // means the base does not reload on remount (app defect).
+// Fix round 1 (review F2): `before` is captured only after
+// the percent is non-zero AND stable across two equal reads
+// — the unloaded base is {system:0, tools:0}, so a bare /%/
+// poll matched "0% context" and a permanent 0% could pass
+// the round-trip poll on its first read.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators, notably
 // the Overflow → Outline opening, done here through a DOM click
@@ -78,13 +83,26 @@ describe("bugbash AT9 context percent across a tab round-trip", () => {
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
+      // Wait until the base has loaded before capturing:
+      // non-zero percent (the unloaded {system:0, tools:0}
+      // base reads "0% context") and stable across two equal
+      // reads, so `before` cannot be the transient 0%.
+      const readPercent = async () =>
+        String(await tauri.evalJs(READ_PERCENT)).trim();
+      let lastPercent = "";
       await expect
         .poll(
-          async () => String(await tauri.evalJs(READ_PERCENT)),
+          async () => {
+            const now = await readPercent();
+            const settled =
+              now === lastPercent && /^[1-9]\d*% context$/.test(now);
+            lastPercent = now;
+            return settled;
+          },
           { timeout: 10_000 },
         )
-        .toMatch(/%/);
-      const before = String(await tauri.evalJs(READ_PERCENT));
+        .toBe(true);
+      const before = lastPercent;
 
       // Overflow ("…") in the right-panel strip → Outline, then back
       // to the chat tab. DOM-clicked: the accessible name is shared

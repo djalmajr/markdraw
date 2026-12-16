@@ -4,7 +4,7 @@
 - **Personas:** conforme cada carta (power-user em ai-history-threads; novice/skeptical nas demais) · **Data:** 2026-12-16 (execução dos `e2e explore`); triagem estática em 2026-12-16
 - **Entrada:** janela “Markdraw (e2e)” (engine tauri, modo spawn), cópia descartável da fixture `apps/desktop/e2e/fixtures/sample-workspace`
 - **Método:** fase 1 **estática** — os `e2e explore` levantaram 63 hipóteses nas seis cartas (`run.explore.findings`: 15 + 9 + 0 + 21 + 10 + 8); cada uma foi classificada lendo o caminho do app e o caminho da engine, sem rodar o app e sem chamadas de modelo (a instância e2e está ocupada por uma fila de explores; os achados de IA que só dizem “não consegui enviar” por política do operador são `not a defect (policy)` — nenhum achado deste lote é só isso, porque as cartas de IA proibiam enviar e os achados são de estado da UI). Os repros foram escritos como drafts em `tests/e2e/tauri/bugbash/` (tag `bugbash`), no estilo das triagens anteriores; **nenhum draft rodou no app ainda** — a fase 2 roda, confirma os locators e decide os `undecidable`. Os achados de IA rodaram com endpoint de modelo real, mas nenhum prompt foi enviado pelo operador. Relatórios brutos: `.tmp/e2e-cli/explore/<carta>-report.json` (fora do repositório), com o log `<carta>.log` ao lado.
-- **Veredito:** ⚠️ completável com atrito — 32 defeitos de app (26 causas; 12 só de i18n), 7 artefatos de engine (5 causas), 13 não-defeitos, 7 duplicados, 4 undecidable
+- **Veredito:** ⚠️ completável com atrito — 31 defeitos de app (25 causas; 12 só de i18n), 7 artefatos de engine (5 causas), 13 não-defeitos, 7 duplicados, 5 undecidable (IN0 reclassificado: decisão de produto, ver F1 da revisão `trif-rev-20261216T045501`)
 
 ## Achados (priorizados)
 
@@ -61,7 +61,7 @@
 | OS12 | 1 | Settings tab label "Skills" stays English in the Portuguese UI | **não é defeito** (valor do catálogo pt-BR) | `settings_nav_skills` é “Skills” no pt-BR e no es de propósito (`packages/i18n/messages/pt-BR.json:363`) — empréstimo consagrado; o código usa a chave (`settings-dialog.tsx:318`) | — |
 | OS13 | 2 | "Atalhos" settings tab group headings stay English in Portuguese UI | **defeito de app** (i18n, headings crus) | `KeybindingsSection` renderiza `{group}` cru (`packages/ui/src/components/settings-dialog.tsx:2055`), enquanto o ShortcutsHelp traduz os mesmos grupos (`GROUP_TITLE_KEYS`, `shortcuts-help.tsx:21`) | `i18n-hardcoded-toolbars.e2e.ts` (esperado falhar) |
 | OS14 | 2 | Banner "Menu" button stays English in Portuguese UI | **não é defeito** (a palavra é a mesma em pt/key usada) | o botão usa `m.toolbar_menu()` com assinatura (`packages/ui/src/components/toolbar.tsx:267`) e o valor pt-BR é “Menu” (`packages/i18n/messages/pt-BR.json:19`) — idêntico ao inglês por coincidência ortográfica | — |
-| OS15 | 2 | Status bar "37 words" and "1 min" stay English in Portuguese UI | **defeito de app** (i18n, hardcoded + core) | a barra compõe `"{n} words"` literal (`packages/ui/src/components/app-shell.tsx:1127`, o mesmo ponto do “1 words” já draftado) e o tempo de leitura é formatação inglesa no core (`formatReadingTime`) | `i18n-hardcoded-toolbars.e2e.ts` (esperado falhar) |
+| OS15 | 2 | Status bar "37 words" and "1 min" stay English in Portuguese UI | **defeito de app** (i18n, hardcoded — só a metade `words`) | a barra compõe `"{n} words"` literal (`packages/ui/src/components/app-shell.tsx:1127`, o mesmo ponto do “1 words” já draftado); o “1 min” **não** é asserção — `formatReadingTime` (`packages/core/src/reading-metrics.ts:91`) devolve `"N min"`, abreviação agnóstica válida em pt/es (revisão F4) | `i18n-hardcoded-toolbars.e2e.ts` (esperado falhar; asserta só contra `words`) |
 | OS16 | 2 | Document preview toolbar labels stay English in the Portuguese UI | **defeito de app** (mesma causa do OS9) | mesmos literais de `content-toolbar.tsx` (`:65`, `:83`, `:101`, `:159`) | `i18n-hardcoded-toolbars.e2e.ts` (mesmo caso do OS9) |
 | OS17 | 1 | Chat suggestions group label "Suggestions" stays English in the Portuguese UI | **defeito de app** (mesma causa do OS8) | mesmo fallback literal (`suggestion.tsx:42`) | `i18n-hardcoded-toolbars.e2e.ts` (mesmo caso do OS8) |
 | OS18 | 2 | Editor toolbar labels stay English in the Portuguese UI | **defeito de app** (i18n, hardcoded) | aria-labels literais em `editor-toolbar.tsx` (`:56` Find in editor, `:98` Show line numbers, `:150` Sync scroll, `:172` Indent settings) | `i18n-hardcoded-toolbars.e2e.ts` (esperado falhar) |
@@ -87,7 +87,7 @@
 
 | # | Sev. (explore) | Finding | Veredito | Evidência | Teste |
 |---|---|---|---|---|---|
-| IN0 | 4 | Ctrl+I in notes.md editor attaches chat context instead of opening an inline AI overlay | **defeito de app** (fiação ausente) | o overlay e o store existem e se documentam como o widget do ⌘I/DJA-13 (`packages/ui/src/components/ai-inline-overlay.tsx:24`, ações em `:92`; store montado em `create-app-state.ts`) mas **nada renderiza `AiInlineOverlay` nem o abre**; o handler do `ai.inlineAction` (Ctrl+I, `packages/core/src/keyboard-shortcuts.ts:129`) chama `attachSelectionToChat` (`apps/desktop/src/app.tsx:3522`) — o caminho “add selection to chat” | `ctrl-i-inline-overlay.e2e.ts` (esperado falhar; para no menu, sem chamada de modelo) |
+| IN0 | 4 | Ctrl+I in notes.md editor attaches chat context instead of opening an inline AI overlay | **undecidable — decisão de produto** (fontes em conflito no repo) | um lado documenta o overlay como o widget do ⌘I/DJA-13 (`packages/ui/src/components/ai-inline-overlay.tsx:24`, ações em `:92`) e nada renderiza `AiInlineOverlay`; o outro lado define o mesmo comando `ai.inlineAction` como anexar ao chat: título da paleta “Add Selection to Chat” (`apps/desktop/src/app.tsx:3110`, `command_add_selection_to_chat` em `packages/i18n/messages/en.json:117`) e comentário do handler “⌘I attaches the current selection to the chat as a chip” (`apps/desktop/src/app.tsx:3522`) — por desenho declarado. O rótulo do catálogo “Inline AI on selection” (`packages/core/src/keyboard-shortcuts.ts:129`) é ambíguo entre os dois. Sem uma spec DJA-13 fora do repo, não fecha como defeito: decidir montar o overlay no Ctrl+I ou reconciliar catálogo/carta/documentação com o attach-to-chat | `ctrl-i-inline-overlay.e2e.ts` (probe plain: registra qual dos dois comportamentos existe, sem falhar nenhum deles; para antes de qualquer chamada de modelo) |
 | IN1 | 1 | Charter's "More options" button does not exist in the notes.md editor toolbar | **não é defeito** (leitura da carta) | a toolbar do editor é exatamente Find in editor/Undo/Redo/Show line numbers/Show invisibles/Wrap text/Sync scroll/Indent settings (`packages/ui/src/components/editor-toolbar.tsx:56`, `:75`, `:98`, `:150`, `:172`) — não há botão “More options” a procurar; o fallback da carta antecede a toolbar atual | — |
 | IN2 | 1 | Misspelled placeholder "defintion" in Mermaid to Excalidraw dialog (diagram mode) | **defeito de app — fora deste repo** | `rg defintion` no worktree não acha a string: o diálogo é do guest Excalidraw, que “lives in the sibling `djalmajr/frame` repo, NOT in this one” (`apps/desktop/scripts/prepare-excalidraw-guest.mjs:4`) e entra como asset estático | `mermaid-placeholder-spelling.e2e.ts` (esperado falhar até o bundle do guest corrigir) |
 | IN3 | 3 | Tree click on a never-opened file replaces the active tab; a previously opened file adds one | **duplicado — intencional já pinado** | reciclagem da aba preview (máx. uma por painel; abrir de novo uma aba pinada promove em vez de duplicar) — comportamento fixado por `tree-click-replaces-preview-tab.e2e.ts`/`open-in-new-tab-dedupes.e2e.ts` | — (drafts citados) |
@@ -158,7 +158,7 @@ Limites honestos: estaticamente não dá para fechar (a) se o `keydown` sintéti
 
 ### 7. [app] Rótulos hardcoded em inglês ignoram o idioma (superfícies diversas)
 
-- **Passos:** trocar para Português (Brasil) na paleta → ler: botão “Tree options” e itens do menu da árvore; botão “+” da faixa (“New Tab”); toolbars de preview/editor (“Auto-refresh”, “Find in editor”, …); barra de status (“37 words”, “1 min”); grupo “Suggestions” do chat; paleta (“Find in Files…”, “Refresh Workspace”, tags File/View/…, “No matching command”); headings de grupos dos Atalhos.
+- **Passos:** trocar para Português (Brasil) na paleta → ler: botão “Tree options” e itens do menu da árvore; botão “+” da faixa (“New Tab”); toolbars de preview/editor (“Auto-refresh”, “Find in editor”, …); barra de status (“37 words” — o “1 min” é abreviação válida em pt/es e não entra); grupo “Suggestions” do chat; paleta (“Find in Files…”, “Refresh Workspace”, tags File/View/…, “No matching command”); headings de grupos dos Atalhos.
 - **Esperado:** tudo no idioma escolhido (várias chaves pt-BR já existem; o menu da árvore mistura um item traduzido com três literais).
 - **Atual:** inglês literal em cada superfície, no meio de UI traduzida.
 - **Severidade:** low
@@ -205,12 +205,12 @@ Limites honestos: estaticamente não dá para fechar (a) se o `keydown` sintéti
 - **Atual:** `**MANDATORY prerequisite**` e aspas escapadas aparecem verbatim — a descrição é renderizada como texto puro.
 - **Severidade:** low
 
-### 14. [app] Ctrl+I anexa ao chat em vez de abrir o overlay inline
+### 14. [decisão] Ctrl+I: overlay inline (DJA-13) ou anexar a seleção ao chat?
 
 - **Passos:** selecionar texto no editor → Ctrl+I.
-- **Esperado:** o widget inline sobre a seleção (Fix grammar/Rewrite/Translate/Summarize, Accept/Reject) — é o que o catálogo (“Inline AI on selection”) e o componente DJA-13 descrevem.
-- **Atual:** o token `@arquivo:1-2` cai no composer do chat; overlay e store existem no código mas nada os monta/abre.
-- **Severidade:** high
+- **Questão de produto (não é cartão de defeito):** as fontes do repo se contradizem. O componente se documenta como “the floating AI widget anchored to the editor selection (DJA-13, ⌘I)” (`packages/ui/src/components/ai-inline-overlay.tsx:24`) e nada o renderiza; mas o título da paleta para o mesmo `ai.inlineAction` é “Add Selection to Chat” (`apps/desktop/src/app.tsx:3110`) e o comentário do handler declara por desenho “⌘I attaches the current selection to the chat as a chip” (`apps/desktop/src/app.tsx:3522`). O rótulo “Inline AI on selection” (`packages/core/src/keyboard-shortcuts.ts:129`) não decide.
+- **Decidir:** (a) montar/abrir o overlay no Ctrl+I — então título da paleta, comentário do handler e carta estão desatualizados; ou (b) reconciliar catálogo/carta/documentação do overlay com o attach-to-chat. Uma spec DJA-13 fora do repo confirmando ⌘I=overlay inverteria esta leitura para defeito.
+- **Atual observado:** o token `@arquivo:1-2` cai no composer do chat (probe `ctrl-i-inline-overlay.e2e.ts` registra qual comportamento existe, sem falhar nenhum dos dois).
 
 ### 15. [app] Placeholder “defintion” no diálogo Mermaid→Excalidraw (guest externo)
 
@@ -219,14 +219,14 @@ Limites honestos: estaticamente não dá para fechar (a) se o `keydown` sintéti
 - **Atual:** “defintion” — a string mora no guest do repo `djalmajr/frame`, não neste; o draft fixa o contrato para provar a atualização do bundle.
 - **Severidade:** low
 
-_Nota (sem cartão): os defeitos AT9/AT10/HI4/ST8 estão `undecidable` com probes na Phase 2 — se um probe falhar pelo motivo certo, ele vira cartão na fase 2._
+_Nota (sem cartão): AT9/AT10/HI4/ST8 estão `undecidable` com probes na Phase 2 — se um probe falhar pelo motivo certo, ele vira cartão na fase 2. IN0 é `undecidable — decisão de produto` (ver cartão 14): o probe registra o comportamento, quem decide é o dono._
 
 ## Phase 2 — to confirm on the app
 
-- [ ] Rodar os 25 arquivos draft novos (37 casos) no app real (`bugbash`): os `fail` de defeito de app devem falhar pelo motivo certo; os `fail` de engine (AT0, AT6, AT8, ST4) devem falhar **só** pelo motivo da engine descrita; os plain (token AT1/AT12, HI1 DOM, probes AT9/AT10/HI4/ST8) devem passar.
+- [ ] Rodar os 25 arquivos draft novos (37 casos) no app real (`bugbash`): os `fail` de defeito de app devem falhar pelo motivo certo; os `fail` de engine (AT0, AT6, AT8, ST4) devem falhar **só** pelo motivo da engine descrita; os plain (token AT1/AT12, HI1 DOM, probes AT9/AT10/HI4/ST8 e o probe de decisão do IN0) devem passar.
 - [ ] Troca de idioma é o locator mais frágil dos drafts (paleta via `Control+Shift+p` + busca “Language”): confirmar o alvo do `press`, o placeholder e o título da opção em cada locale; se o `press` global não existir no harness, usar o atalho por elemento focado como nos drafts existentes.
 - [ ] AT3 (Ctrl+L): a seleção no editor contenteditable via `doubleTap` é o passo incerto — se a fase 2 não conseguir selecionar, o token já está pinado por unidade; não forçar o draft.
-- [ ] IN0: confirmar como selecionar no editor (o caminho do explore inseriu o token, então algo selecionou); o draft para no menu do overlay — nenhuma chamada de modelo.
+- [ ] IN0: confirmar como selecionar no editor (o caminho do explore inseriu o token, então algo selecionou); o probe plain registra se o Ctrl+I anexou ao chat ou abriu o overlay, sem falhar nenhum dos dois — nenhuma chamada de modelo. A decisão (overlay DJA-13 vs. attach-to-chat) é do dono, cartão 14.
 - [ ] AT9/AT10/HI4/ST8 (undecidables): AT9 — se o poll convergir, fechar como transitório; AT10 — se passar em Edit & Preview, repetir em Edit-only para isolar; HI4 — ids de aba no DOM decidem; ST8 — comparar textContent do DOM com a árvore semântica.
 - [ ] AT14: confirmar a estrutura real da barra de chips (qual entrada não tem remove na leitura).
 - [ ] Tile de i18n: várias asserções são negativas sobre o inglês (a wording pt é do fixer quando a chave não existe — “Tree options” não tem chave hoje); a fase 2 só precisa provar que o inglês sumiu, depois apertar para o rótulo certo quando o fix pousar.
