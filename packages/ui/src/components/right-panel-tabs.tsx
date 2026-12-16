@@ -293,7 +293,16 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
           }}
         >
           <Show when={tab().pinned}>
-            <IconPin width={11} height={11} class="rp-tab-pin" />
+            {/* HI4/Q18: the glyph carries an accessible name so screen
+                readers and the e2e tree see the pin state (an unnamed svg
+                is invisible to both). */}
+            <IconPin
+              width={11}
+              height={11}
+              class="rp-tab-pin"
+              role="img"
+              aria-label={(useLocale(), m.ai_tab_pinned())}
+            />
           </Show>
           <Show when={tab().kind === "chat" && tab().streaming && !isActive(tab())}>
             <span class="rp-tab-dot" aria-hidden="true" />

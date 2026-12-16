@@ -169,7 +169,7 @@ import {
   type ExcalidrawWriteInput,
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
-import { fileKind, isSupportedFile } from "@markdraw/core/utils.ts";
+import { fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
 import { buildAnchorIndex } from "@markdraw/core/asciidoc-anchors.ts";
@@ -2792,6 +2792,11 @@ export function App() {
       return;
     }
     if (!rootPath) return;
+    // MRK-55/Q10: the tree menu no longer offers "Add to chat" for files
+    // the chat cannot read, but the shared predicate guards the handler too
+    // (stale menus, programmatic mentions): the AI layer sends no image
+    // parts, so an image never becomes a chip.
+    if (!isChatReadableFile(file.path)) return;
     // PDFs aren't readable as UTF-8 — route them through pdf.js extraction.
     // Chip content goes straight into the prompt, so scrub it here (folder
     // listings above are names only and stay unscrubbed).

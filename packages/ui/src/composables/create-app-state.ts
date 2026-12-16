@@ -1158,7 +1158,12 @@ export function createAppState(config: AppStateConfig) {
     if (firstChat) setActiveTabSig(`chat:${firstChat.id}`);
     else if (rpSpecials().toc.open) setActiveTabSig("toc");
     else if (rpSpecials().backlinks.open) setActiveTabSig("backlinks");
-    else setActiveTabSig("");
+    else {
+      // MRK-60/Q8: keep the boot invariant after a close — never leave the
+      // panel without a usable chat. Closing or archiving the last chat tab
+      // fronts a fresh one instead of an empty shell.
+      setActiveTabSig(`chat:${aiSessions.createSession()}`);
+    }
   }
 
   /** Close a chat tab (keeps it in history) and reconcile the active tab. */
@@ -1413,6 +1418,14 @@ export function createAppState(config: AppStateConfig) {
     stack.push({ path: entry.path, rootId });
     setNavStack(stack);
     setNavIndex(stack.length - 1);
+    // MRK-66/Q13: an explicit selection — including re-selecting the
+    // already-open file, whose unchanged path the effect above cannot see —
+    // re-shows the dismissed active-file chip. Only selection loads push
+    // history here (external refreshes pass pushHistory: false), so nothing
+    // else re-adds the chip while the active file is unchanged.
+    if (entry.path === selectedFile()?.path) {
+      setActiveFileContextDismissed(false);
+    }
   }
 
   function pushRecentFile({

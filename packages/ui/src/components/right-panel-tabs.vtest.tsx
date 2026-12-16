@@ -71,8 +71,26 @@ describe("RightPanelTabs — tabs", () => {
     ));
     const tab = baseElement.querySelector('[data-rp-tab="chat:s1"]')!;
     expect(tab.classList.contains("rp-tab-pinned")).toBe(true);
-    expect(tab.querySelector(".rp-tab-pin")).not.toBeNull();
+    const pin = tab.querySelector(".rp-tab-pin");
+    expect(pin).not.toBeNull();
+    // HI4/Q18: the glyph carries an accessible name, so screen readers and
+    // the e2e tree see the pin state (an unnamed svg is invisible to both).
+    expect(pin!.getAttribute("role")).toBe("img");
+    expect(pin!.getAttribute("aria-label")).toMatch(/^(Pinned|Fixado|Fijado)$/);
     expect(tab.querySelector(".rp-tab-close")).not.toBeNull();
+  });
+
+  it("renders no pin glyph (and no pin name) on an unpinned tab", () => {
+    const { baseElement } = render(() => (
+      <RightPanelTabs {...baseProps({ tabs: [{ id: "s1", kind: "chat", title: "Chat one" }] })} />
+    ));
+    const tab = baseElement.querySelector('[data-rp-tab="chat:s1"]')!;
+    expect(tab.querySelector(".rp-tab-pin")).toBeNull();
+    // No pin name anywhere in the row (the close button keeps its own
+    // label, so the check targets the pin's names only).
+    expect(
+      tab.querySelector('[aria-label="Pinned"], [aria-label="Fixado"], [aria-label="Fijado"]'),
+    ).toBeNull();
   });
 
   it("marks the active tab (toc and chat encodings)", () => {

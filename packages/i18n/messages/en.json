@@ -222,6 +222,7 @@
   "ai_secret_expired": "[expired secret]",
   "ai_tab_pin": "Pin",
   "ai_tab_unpin": "Unpin",
+  "ai_tab_pinned": "Pinned",
   "ai_tab_rename": "Rename",
   "ai_tab_export": "Export…",
   "ai_model_search": "Search models…",

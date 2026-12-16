@@ -9,9 +9,10 @@
 // (addFileMention in apps/desktop/src/app.tsx), which throws for a
 // PNG, and the catch swallows it — "Unreadable (binary / deleted) —
 // silently skip" — so an offered command silently does nothing for
-// binary files. Expected failure until the command either attaches
-// the file (like the other kinds in the same explore step) or is
-// not offered / explains itself for binaries.
+// binary files.
+// Fixed by MRK-55/Q10: the shared isChatReadableFile predicate (core
+// utils, built on fileKind) excludes images, so the row menu no longer
+// offers the command for them and the handler guards the same predicate.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -75,11 +76,10 @@ async function openRowMenu(
 
 describe("bugbash OM12 Add to chat on a binary", () => {
   test(
-    "Add to chat on sample.png attaches it as a context chip",
+    "Add to chat is not offered for sample.png, a file the chat cannot read",
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OM12 app defect: Add to chat on a binary image silently skips (UTF-8 read throws, catch swallows it) — no chip, no feedback, while PDF/excalidraw/html attach",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -90,16 +90,12 @@ describe("bugbash OM12 Add to chat on a binary", () => {
         screen.getByRole("navigation").getByText("sample.png"),
       ).toBeVisible();
       await openRowMenu(tauri, "sample.png");
-      await expect(screen.getByRole("menuitem", /add to chat/i)).toBeVisible();
-      await screen.getByRole("menuitem", /add to chat/i).tap();
-
-      // Correct behaviour: the offered command attaches the file,
-      // visible as a removable context chip (as it does for the
-      // other kinds). An image active-doc chip never appears for
-      // media kinds, so this cannot pass by accident.
-      await expect(
-        screen.getByRole("button", /remove from context/i),
-      ).toBeVisible();
+      // The menu itself is open — a sibling entry is visible, so the
+      // absence of Add to chat is meaningful.
+      await expect(screen.getByRole("menuitem", /copy path/i)).toBeVisible();
+      // MRK-55/Q10: the AI layer sends no image parts, so an image
+      // never gets an Add to chat command to fail silently with.
+      await expect(screen.getByRole("menuitem", /add to chat/i)).toHaveCount(0);
     },
   );
 });

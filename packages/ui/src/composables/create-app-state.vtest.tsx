@@ -6,6 +6,8 @@ import { setChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
 import { UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import type { AITool, ToolApprovalRequest } from "@markdraw/ai/types.ts";
 import { createAppState, type ThemeMode } from "./create-app-state.ts";
+import { render } from "@solidjs/testing-library";
+import { RightPanelTabs } from "../components/right-panel-tabs.tsx";
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import { createPaneManager } from "./create-pane-manager.ts";
 import { createPaneStore } from "./create-pane-store.ts";
@@ -542,6 +544,55 @@ describe("AppState — active-file context chip (gate by file kind)", () => {
     state.setSelectedFile(f("b.excalidraw"));
     expect(state.activeFileContext()).toEqual({ label: "b.excalidraw", path: "b.excalidraw" });
   });
+
+  it("re-selecting the already-open file re-shows its dismissed chip (MRK-66)", () => {
+    // Mirrors the production gesture: a tree click funnels through
+    // tab-actions selectTab, which sets the selection and THEN pushes the
+    // nav history. The selection is re-set to the SAME entry object the
+    // tree hands over (selectTab resolves it through findEntryByPath, the
+    // same index object), and Solid's setter gates identical writes — so
+    // the path-switch effect cannot fire and the nav-history push is the
+    // only AppState-visible trace of the re-click.
+    const state = withState((s) => s);
+    const readme = f("README.md");
+    state.setSelectedFile(readme);
+    state.dismissActiveFileContext();
+    expect(state.activeFileContext()).toBeNull();
+    // Re-select the same, still-open file (selectTab order: setSelectedFile
+    // first, pushNavHistory last).
+    state.setSelectedFile(readme);
+    state.pushNavHistory({ entry: readme, rootId: "r1" });
+    expect(state.activeFileContext()).toEqual({ label: "README.md", path: "README.md" });
+  });
+
+  it("non-selection state changes do not re-show a dismissed chip (MRK-66)", () => {
+    // "Nothing else re-adds it while the active file is unchanged": chat and
+    // tab activity must leave the dismissal alone.
+    withState((state) => {
+      state.setSelectedFile(f("notes.md"));
+      flush();
+      state.dismissActiveFileContext();
+      expect(state.activeFileContext()).toBeNull();
+      const b = state.newChat();
+      state.setAiActiveTab("toc");
+      state.openSpecial("backlinks");
+      state.closeRightPanelTab("backlinks");
+      state.togglePinRightPanelTab(`chat:${b}`);
+      expect(state.activeFileContext()).toBeNull();
+    }, {
+      createAIProvider: () => ({
+        async *chat() {
+          yield { type: "done" as const };
+        },
+        async complete() {
+          return "";
+        },
+        async embed() {
+          return [];
+        },
+      }),
+    });
+  });
 });
 
 describe("AppState — reader mode slice (DJA-42)", () => {
@@ -852,17 +903,41 @@ describe("AppState — AI multi-chat tab routing", () => {
     }, { createAIProvider: () => provider });
   });
 
-  it("closing the active chat falls back to a neighbor, then to empty", () => {
+  it("closing the active chat falls back to a neighbor; the last close fronts a fresh chat", () => {
     // closeChat reconciles synchronously: it falls back to a remaining chat,
-    // and only when nothing is left does the active tab become "".
+    // and with nothing left MRK-60/Q8 fronts a fresh chat (the boot
+    // invariant) instead of an empty shell.
     withState((state) => {
       const boot = state.aiSessions.sessions()[0]!.id;
       const b = state.newChat();
       expect(state.aiActiveTab()).toBe(`chat:${b}`);
       state.closeChat(b);
       expect(state.aiActiveTab()).toBe(`chat:${boot}`);
+      // A neighbor is still open — closing must NOT spawn a fresh chat.
+      expect(state.aiSessions.sessions()).toHaveLength(1);
       state.closeChat(boot);
-      expect(state.aiActiveTab()).toBe("");
+      expect(state.aiActiveTab().startsWith("chat:")).toBe(true);
+      const fresh = state.aiActiveTab().slice(5);
+      expect(fresh).not.toBe(boot);
+      expect(fresh).not.toBe(b);
+      expect(state.aiSessions.sessions().map((s) => s.id)).toEqual([fresh]);
+      expect(state.rightPanelTabs()).toHaveLength(1);
+    }, aiConfig);
+  });
+
+  it("archiving the last chat tab fronts a fresh chat (MRK-60)", () => {
+    withState((state) => {
+      const boot = state.aiSessions.sessions()[0]!.id;
+      state.archiveChat(boot);
+      // The archived chat leaves the open set; a fresh one fronts instead
+      // of an empty panel.
+      expect(state.aiActiveTab().startsWith("chat:")).toBe(true);
+      const fresh = state.aiActiveTab().slice(5);
+      expect(fresh).not.toBe(boot);
+      expect(state.aiSessions.sessions().map((s) => s.id)).toEqual([fresh]);
+      expect(
+        state.aiSessions.allSessions().some((s) => s.id === boot && s.isArchived),
+      ).toBe(true);
     }, aiConfig);
   });
 });
@@ -913,6 +988,56 @@ describe("AppState — right-panel tab model (specials + pin)", () => {
       expect(state.rightPanelTabs()[0]!.id).toBe(b);
       expect(state.rightPanelTabs()[0]!.pinned).toBe(true);
     }, aiConfig);
+  });
+
+  it("pinning the second chat tab renders it first in the strip (HI4)", () => {
+    // HI4/Q18 end-to-end at unit level: the state model feeds the REAL strip
+    // component, so a pin must reorder the rendered tabs, not just the
+    // model. Rendered outside withState because the proxy's flush would run
+    // inside the tracked render computation.
+    let dispose!: () => void;
+    const state = createRoot((stop) => {
+      dispose = stop;
+      return createAppState(makeConfig(aiConfig));
+    });
+    flush();
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      const boot = state.aiSessions.sessions()[0]!.id;
+      const b = state.newChat();
+      view = render(() => (
+        <RightPanelTabs
+          tabs={state.rightPanelTabs()}
+          activeId={state.aiActiveTab()}
+          onSelect={() => {}}
+          onClose={() => {}}
+          onCloseOthers={() => {}}
+          onCloseToRight={() => {}}
+          onCloseAll={() => {}}
+          onTogglePin={(id) => state.togglePinRightPanelTab(id)}
+          overflowItems={[]}
+        />
+      ));
+      flush();
+      const ids = () =>
+        [...view!.baseElement.querySelectorAll<HTMLElement>(".rp-tab")].map(
+          (el) => el.getAttribute("data-rp-tab"),
+        );
+      // Default order: boot (older) before b (newer), neither pinned.
+      expect(ids()).toEqual([`chat:${boot}`, `chat:${b}`]);
+      // HI4/Q18: pinning the second tab moves it first in the rendered strip.
+      state.togglePinRightPanelTab(`chat:${b}`);
+      flush();
+      expect(ids()[0]).toBe(`chat:${b}`);
+      // The moved tab carries the pin glyph.
+      const moved = view!.baseElement.querySelector(
+        `[data-rp-tab="chat:${b}"] .rp-tab-pin`,
+      );
+      expect(moved).not.toBeNull();
+    } finally {
+      view?.unmount();
+      dispose();
+    }
   });
 
   it("Close all spares pinned tabs", () => {

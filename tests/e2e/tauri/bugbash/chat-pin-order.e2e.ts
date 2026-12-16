@@ -17,6 +17,12 @@
 // before/after pinning the second tab: phase 2 passing closes
 // it as not-a-defect (reader missed the glyph); failing
 // proves the sort does not reach the rendered strip.
+// Update (HI4/Q18 implementation): the unit vtest "pinning the
+// second chat tab renders it first in the strip"
+// (create-app-state.vtest.tsx) settles the ordering question —
+// the pinned-first sort reaches the rendered strip — and the pin
+// glyph now carries an accessible name ("Pinned"), so the e2e
+// tree sees it. The probe stays as the real-app confirmation.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators, notably
 // creating the second chat through the strip's + button).

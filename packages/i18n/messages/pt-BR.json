@@ -222,6 +222,7 @@
   "ai_secret_expired": "[segredo expirado]",
   "ai_tab_pin": "Fixar",
   "ai_tab_unpin": "Desafixar",
+  "ai_tab_pinned": "Fixado",
   "ai_tab_rename": "Renomear",
   "ai_tab_export": "Exportar…",
   "ai_model_search": "Buscar modelos…",

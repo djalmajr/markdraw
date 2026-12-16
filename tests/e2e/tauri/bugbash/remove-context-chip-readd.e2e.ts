@@ -14,8 +14,8 @@
 // until the user switches away and back. The explicit tree-menu
 // "Add to chat" path is not a substitute: it adds an explicit
 // item on top of the active chip (duplicate-chip cause AT4).
-// Expected failure until re-selecting the dismissed file (or an
-// explicit re-add gesture) clears the dismissal.
+// Fixed by MRK-66/Q13: the selection gesture (the nav-history push
+// every tree click makes) clears the dismissal, re-adding the chip.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -68,7 +68,6 @@ describe("bugbash AE7 re-adding a dismissed context chip", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AE7 app defect: activeFileContextDismissed resets only on a selectedFile path change (create-app-state.ts:677), so re-clicking the already-open file never re-adds its chip",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
