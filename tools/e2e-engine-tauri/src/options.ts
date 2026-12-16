@@ -5,12 +5,18 @@ export const OWNER_BRIDGE_PORT = 9223;
 /** Window title of the isolated e2e instance (`tauri.e2e.conf.json`). */
 export const EXPECTED_WINDOW_TITLE = "Markdraw (e2e)";
 
+export type TauriEngineMode = "spawn" | "attach";
+
 export interface TauriEngineOptions {
   readonly bridgeHost?: string;
   readonly bridgePort?: number;
   readonly windowLabel?: string;
   readonly readyTimeoutMs?: number;
   readonly nodeCap?: number;
+  /** `spawn` (default): the engine starts/stops the isolated instance via `scripts/run-e2e.sh`. `attach`: never touches processes (B1). */
+  readonly mode?: TauriEngineMode;
+  /** Spawn-mode readiness bound (first Rust build is slow). Default 600000. */
+  readonly startTimeoutMs?: number;
 }
 
 export interface ResolvedTauriOptions {
@@ -19,6 +25,8 @@ export interface ResolvedTauriOptions {
   readonly windowLabel: string;
   readonly readyTimeoutMs: number;
   readonly nodeCap: number;
+  readonly mode: TauriEngineMode;
+  readonly startTimeoutMs: number;
 }
 
 const OPTION_KEYS = [
@@ -27,6 +35,8 @@ const OPTION_KEYS = [
   "windowLabel",
   "readyTimeoutMs",
   "nodeCap",
+  "mode",
+  "startTimeoutMs",
 ] as const;
 
 export function resolveTauriOptions(
@@ -78,7 +88,29 @@ export function resolveTauriOptions(
       `tauri({ nodeCap }) must be a positive integer, got ${String(options.nodeCap)}`,
     );
   }
-  return { bridgeHost, bridgePort, windowLabel, readyTimeoutMs, nodeCap };
+  const mode = options.mode ?? "spawn";
+  if (mode !== "spawn" && mode !== "attach") {
+    throw new ConfigurationError(
+      "INVALID_CONFIG",
+      `tauri({ mode }) must be "spawn" or "attach", got ${JSON.stringify(options.mode)}`,
+    );
+  }
+  const startTimeoutMs = options.startTimeoutMs ?? 600_000;
+  if (!Number.isFinite(startTimeoutMs) || startTimeoutMs <= 0) {
+    throw new ConfigurationError(
+      "INVALID_CONFIG",
+      `tauri({ startTimeoutMs }) must be positive, got ${String(options.startTimeoutMs)}`,
+    );
+  }
+  return {
+    bridgeHost,
+    bridgePort,
+    windowLabel,
+    readyTimeoutMs,
+    nodeCap,
+    mode,
+    startTimeoutMs,
+  };
 }
 
 export interface BridgeWindowInfo {
