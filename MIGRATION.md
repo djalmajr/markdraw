@@ -198,10 +198,21 @@ against a held instance. Spawn-mode lifecycle unit tests
   (the runner's `app.open()` falls back to restart).
 
 **Synthetic-input limit.** The bridge has no keyboard/mouse commands,
-so actions are synthetic DOM events (`isTrusted === false`): `tap`
-clicks, and `fill`/`keyboard.type` dispatch per character
+so actions are synthetic DOM events (`isTrusted === false`): `tap`/
+`doubleTap` dispatch `pointerdown → mousedown → pointerup → mouseup
+→ click` with the native mousedown focus default between `mousedown`
+and `pointerup` (skipped when `mousedown` is defaultPrevented; focus
+moves to the nearest focusable ancestor, or the previously focused
+element blurs to `<body>`), and `fill`/`keyboard.type` dispatch per character
 `keydown → keypress → beforeinput → input → keyup`, setting the value
-through the native setter so Solid's `onInput` sees it. IME composition,
+through the native setter so Solid's `onInput` sees it. The focus
+move synthesizes a synthetic `blur` on the previously focused
+element exactly when the webview's own `focus()` fired none (the
+Tauri WebKitGTK build fires `focusout` but never `blur` on a
+programmatic focus change — stage C2, finding F6); a webview that
+fires `blur` natively never sees a duplicate. `doubleTap` and
+`secondaryTap` (a lone `contextmenu` dispatch) are declared
+capabilities alongside the other locator actions. IME composition,
 dead keys, trusted-input-only paths, and real pointer physics are not
 modelled; real input (e.g. `wtype` against the focused eDP-2 window) is
 a later, opt-in option. Editor-composition behaviour is not proven by

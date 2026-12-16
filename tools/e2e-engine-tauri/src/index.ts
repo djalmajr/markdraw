@@ -511,6 +511,8 @@ export function tauri(
     },
     actions: [
       "tap",
+      "doubleTap",
+      "secondaryTap",
       "fill",
       "clear",
       "press",

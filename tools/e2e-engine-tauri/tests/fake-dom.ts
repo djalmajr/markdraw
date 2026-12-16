@@ -72,6 +72,20 @@ export class FakeEl {
   scrollLeft = 0;
   readonly scrollByCalls: Array<{ top?: number; left?: number }> = [];
   handlers: Record<string, (event: FakeEvent) => void> = {};
+  readonly listeners: Record<string, Array<(event: FakeEvent) => void>> = {};
+
+  addEventListener(type: string, fn: (event: FakeEvent) => void): void {
+    const list = this.listeners[type] ?? [];
+    list.push(fn);
+    this.listeners[type] = list;
+  }
+
+  removeEventListener(type: string, fn: (event: FakeEvent) => void): void {
+    const list = this.listeners[type];
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
   readonly #hasTabIndexAttr: boolean;
 
   constructor(
@@ -166,7 +180,24 @@ export class FakeEl {
     this.dispatched.push(event);
     const handler = this.handlers[event.type];
     if (handler) handler(event);
+    const listeners = this.listeners[event.type];
+    if (listeners) {
+      for (const fn of listeners.slice()) fn(event);
+    }
     return !event.defaultPrevented;
+  }
+
+  blur(): void {
+    // Mirrors the Tauri WebKitGTK build: blur() moves focus to <body>
+    // firing no 'blur' event (only 'focusout', which this fake does
+    // not model); the perform source synthesizes the missing 'blur'
+    // when its probe sees the webview fired none.
+    const doc = (
+      globalThis as unknown as {
+        document: { activeElement: FakeEl | null; body: FakeEl };
+      }
+    ).document;
+    if (doc.activeElement === this) doc.activeElement = doc.body;
   }
 
   scrollBy(opts: { top?: number; left?: number }): void {
@@ -306,6 +337,7 @@ export function installFakeDom(): FakeDomEnv {
     MouseEvent: FakeEvent,
     PointerEvent: FakeEvent,
     InputEvent: FakeEvent,
+    FocusEvent: FakeEvent,
     Event: FakeEvent,
   };
   for (const key of Object.keys(install)) {

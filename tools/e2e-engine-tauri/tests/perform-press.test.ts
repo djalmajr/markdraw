@@ -6,10 +6,12 @@ import {
 import { READER_SOURCE } from "../src/reader.ts";
 import {
   FakeEl,
+  FakeEvent,
   evalInFakeDom,
   installFakeDom,
   type FakeDomEnv,
 } from "./fake-dom.ts";
+import { tauri } from "../src/index.ts";
 
 /**
  * Executes the shipped in-page perform/reader sources against the fake
@@ -503,6 +505,126 @@ describe("F5 tap event order (executed in-page source)", () => {
       "BUTTON:mouseup",
       "BUTTON:click",
     ]);
+  });
+});
+
+describe("stage C2 tap focus default (finding F6: defocus blur)", () => {
+  function tapOn(kind: string): Record<string, unknown> {
+    return evalInFakeDom<Record<string, unknown>>(
+      performScript({ refId: "n1", action: { kind } as never }),
+    );
+  }
+
+  function focusedInputWithButton(): { input: FakeEl; btn: FakeEl } {
+    const input = new FakeEl("input", env.log, {
+      attrs: { type: "text" },
+      value: "x",
+    });
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(input);
+    env.document.body.append(btn);
+    input.focus();
+    return { input, btn };
+  }
+
+  test("focus moves after mousedown, not before it", () => {
+    const { input, btn } = focusedInputWithButton();
+    let seenAtMousedown: unknown = null;
+    btn.handlers.mousedown = () => {
+      seenAtMousedown = env.document.activeElement;
+    };
+    expect(tapOn("tap")).toEqual({ ok: true });
+    expect(seenAtMousedown).toBe(input);
+    expect(env.document.activeElement).toBe(btn);
+  });
+
+  test("blur is synthesized exactly once when focus() fired no blur (WebKitGTK build)", () => {
+    const { input } = focusedInputWithButton();
+    let blurs = 0;
+    input.handlers.blur = () => {
+      blurs += 1;
+    };
+    expect(tapOn("tap")).toEqual({ ok: true });
+    expect(blurs).toBe(1);
+  });
+
+  test("no second blur when the webview fires blur natively during focus()", () => {
+    const { input, btn } = focusedInputWithButton();
+    let blurs = 0;
+    input.handlers.blur = () => {
+      blurs += 1;
+    };
+    (btn as unknown as { focus: () => void }).focus = () => {
+      input.dispatchEvent(new FakeEvent("blur"));
+      env.document.activeElement = btn;
+    };
+    expect(tapOn("tap")).toEqual({ ok: true });
+    expect(blurs).toBe(1);
+    expect(env.document.activeElement).toBe(btn);
+  });
+
+  test("mousedown preventDefault keeps focus and fires no blur", () => {
+    const { input, btn } = focusedInputWithButton();
+    let blurs = 0;
+    input.handlers.blur = () => {
+      blurs += 1;
+    };
+    btn.handlers.mousedown = (event) => {
+      event.preventDefault();
+    };
+    expect(tapOn("tap")).toEqual({ ok: true });
+    expect(blurs).toBe(0);
+    expect(env.document.activeElement).toBe(input);
+  });
+
+  test("tap on a non-focusable element blurs the focused element to body", () => {
+    const input = new FakeEl("input", env.log, {
+      attrs: { type: "text" },
+      value: "x",
+    });
+    const div = new FakeEl("div", env.log).stamp("n1");
+    env.document.body.append(input);
+    env.document.body.append(div);
+    input.focus();
+    let blurs = 0;
+    input.handlers.blur = () => {
+      blurs += 1;
+    };
+    expect(tapOn("tap")).toEqual({ ok: true });
+    expect(env.document.activeElement).toBe(env.document.body);
+    expect(blurs).toBe(1);
+  });
+
+  test("doubleTap fires two click sequences then dblclick", () => {
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(btn);
+    expect(tapOn("doubleTap")).toEqual({ ok: true });
+    expect(env.log).toEqual([
+      "BUTTON:pointerdown",
+      "BUTTON:mousedown",
+      "BUTTON:pointerup",
+      "BUTTON:mouseup",
+      "BUTTON:click",
+      "BUTTON:pointerdown",
+      "BUTTON:mousedown",
+      "BUTTON:pointerup",
+      "BUTTON:mouseup",
+      "BUTTON:click",
+      "BUTTON:dblclick",
+    ]);
+  });
+
+  test("secondaryTap dispatches contextmenu only", () => {
+    const btn = new FakeEl("button", env.log).stamp("n1");
+    env.document.body.append(btn);
+    expect(tapOn("secondaryTap")).toEqual({ ok: true });
+    expect(env.log).toEqual(["BUTTON:contextmenu"]);
+  });
+
+  test("engine declares doubleTap and secondaryTap (perform implements both)", () => {
+    const engine = tauri({ mode: "attach" });
+    expect(engine.actions).toContain("doubleTap");
+    expect(engine.actions).toContain("secondaryTap");
   });
 });
 
