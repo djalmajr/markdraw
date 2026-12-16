@@ -12,20 +12,139 @@ export class FakeEvent {
   readonly key?: string;
   readonly data?: unknown;
   readonly inputType?: string;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly metaKey: boolean;
   defaultPrevented = false;
   constructor(type: string, init: Record<string, unknown> = {}) {
     this.type = type;
     if (typeof init.key === "string") this.key = init.key;
     if ("data" in init) this.data = init.data;
     if (typeof init.inputType === "string") this.inputType = init.inputType;
+    this.ctrlKey = init.ctrlKey === true;
+    this.shiftKey = init.shiftKey === true;
+    this.altKey = init.altKey === true;
+    this.metaKey = init.metaKey === true;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
   }
 }
 
+/** A fake `Window`: event constructors distinct per instance, so a
+ *  test can prove an event was built from an element's own window
+ *  and not the host's (cross-realm dispatch). */
+export interface FakeWindowLike {
+  readonly HTMLInputElement: new (...args: never[]) => unknown;
+  readonly HTMLTextAreaElement: new (...args: never[]) => unknown;
+  KeyboardEvent: typeof FakeEvent;
+  MouseEvent: typeof FakeEvent;
+  PointerEvent: typeof FakeEvent;
+  InputEvent: typeof FakeEvent;
+  FocusEvent: typeof FakeEvent;
+  Event: typeof FakeEvent;
+  frameElement: unknown;
+  innerWidth: number;
+  innerHeight: number;
+  getComputedStyle: (el?: FakeEl) => { display: string; visibility: string };
+}
+
+export function makeFakeWindow(): FakeWindowLike {
+  class FrameKeyboardEvent extends FakeEvent {}
+  class FrameMouseEvent extends FakeEvent {}
+  class FramePointerEvent extends FakeEvent {}
+  class FrameInputEvent extends FakeEvent {}
+  class FrameFocusEvent extends FakeEvent {}
+  class FrameEvent extends FakeEvent {}
+  return {
+    HTMLInputElement: class {},
+    HTMLTextAreaElement: class {},
+    KeyboardEvent: FrameKeyboardEvent,
+    MouseEvent: FrameMouseEvent,
+    PointerEvent: FramePointerEvent,
+    InputEvent: FrameInputEvent,
+    FocusEvent: FrameFocusEvent,
+    Event: FrameEvent,
+    frameElement: null,
+    innerWidth: 800,
+    innerHeight: 600,
+    getComputedStyle: (el?: FakeEl) => ({
+      display: el?.display ?? "block",
+      visibility: el?.visibility ?? "visible",
+    }),
+  };
+}
+
+/** Minimal stand-in for a `Document` (host or a same-origin frame's). */
+export interface FakeDocumentLike {
+  documentElement: FakeEl;
+  body: FakeEl;
+  activeElement: FakeEl | null;
+  title: string;
+  defaultView?: unknown;
+  querySelector: (selector: string) => unknown;
+  getElementById: (id: string) => unknown;
+  execCommand?: (command: string, _ui?: boolean, value?: unknown) => boolean;
+  execCommandCalls?: Array<{ command: string; value: unknown }>;
+  execCommandResult?: boolean;
+  frameElement?: unknown;
+}
+
+export interface FakeFrameDocumentLike extends FakeDocumentLike {
+  defaultView: FakeWindowLike;
+  execCommandCalls: Array<{ command: string; value: unknown }>;
+  execCommandResult: boolean;
+  execCommand: (command: string, _ui?: boolean, value?: unknown) => boolean;
+}
+
+/** A same-origin frame document with its OWN window (distinct event
+ *  constructors, `frameElement` set by `attachFrameDocument`) and its
+ *  own recording `execCommand` — never the host document's. */
+export function makeFakeFrameDocument(
+  log: string[],
+  title = "Guest",
+): FakeFrameDocumentLike {
+  const documentElement = new FakeEl("html", log);
+  const body = new FakeEl("body", log);
+  documentElement.append(body);
+  const doc: FakeFrameDocumentLike = {
+    documentElement,
+    body,
+    activeElement: null,
+    title,
+    defaultView: makeFakeWindow(),
+    querySelector: () => null,
+    getElementById: () => null,
+    execCommandCalls: [],
+    execCommandResult: true,
+    execCommand(command: string, _ui?: boolean, value?: unknown): boolean {
+      this.execCommandCalls.push({ command, value });
+      return this.execCommandResult;
+    },
+  };
+  documentElement.ownerDocument = doc;
+  body.ownerDocument = doc;
+  return doc;
+}
+
+/** Link an iframe element to its frame document the way a browser
+ *  does: `contentDocument` on the host element, `defaultView.frameElement`
+ *  back to it from the frame's own window. */
+export function attachFrameDocument(
+  frame: FakeEl,
+  doc: FakeFrameDocumentLike,
+): FakeEl {
+  frame.contentDocument = doc;
+  doc.defaultView.frameElement = frame;
+  return frame;
+}
+
 interface FakeElOptions {
   readonly attrs?: Record<string, string>;
+  readonly contentDocument?: unknown;
+  readonly ownerDocument?: FakeDocumentLike;
+  readonly rect?: { x: number; y: number; width: number; height: number };
   readonly value?: string;
   readonly tabIndex?: number;
   readonly isContentEditable?: boolean;
@@ -56,6 +175,11 @@ export class FakeEl {
   readonly form: FakeEl | null = null;
   selectionStart: number | null = null;
   selectionEnd: number | null = null;
+  /** Same-origin frame document, or null (cross-origin/sandboxed). */
+  contentDocument: unknown;
+  /** Owning document for frame-internal elements; undefined = host. */
+  ownerDocument: FakeDocumentLike | undefined;
+  readonly #rect: { x: number; y: number; width: number; height: number } | undefined;
   checked = false;
   clickCount = 0;
   readonly dispatched: FakeEvent[] = [];
@@ -119,6 +243,9 @@ export class FakeEl {
     this.clientWidth = options.clientWidth ?? 0;
     this.#hasTabIndexAttr =
       options.tabIndex !== undefined || this.#attrs.has("tabindex");
+    this.contentDocument = options.contentDocument ?? null;
+    this.ownerDocument = options.ownerDocument;
+    this.#rect = options.rect;
   }
 
   /** Browser-like: false inside a hidden/display:none subtree. */
@@ -205,11 +332,13 @@ export class FakeEl {
     // firing no 'blur' event (only 'focusout', which this fake does
     // not model); the perform source synthesizes the missing 'blur'
     // when its probe sees the webview fired none.
-    const doc = (
-      globalThis as unknown as {
-        document: { activeElement: FakeEl | null; body: FakeEl };
-      }
-    ).document;
+    const doc =
+      this.ownerDocument ??
+      (
+        globalThis as unknown as {
+          document: { activeElement: FakeEl | null; body: FakeEl };
+        }
+      ).document;
     if (doc.activeElement === this) doc.activeElement = doc.body;
   }
 
@@ -241,8 +370,10 @@ export class FakeEl {
       this.tagName === "SUMMARY" ||
       (this.tagName === "A" && this.#attrs.has("href"));
     if (!natural && !this.isContentEditable && !this.#hasTabIndexAttr) return;
-    (globalThis as { document: { activeElement: FakeEl | null } }).document.activeElement =
-      this;
+    const doc =
+      this.ownerDocument ??
+      (globalThis as { document: { activeElement: FakeEl | null } }).document;
+    doc.activeElement = this;
   }
 
   click(): void {
@@ -274,7 +405,7 @@ export class FakeEl {
     width: number;
     height: number;
   } {
-    return { x: 0, y: 0, width: 10, height: 10 };
+    return this.#rect ?? { x: 0, y: 0, width: 10, height: 10 };
   }
 
   setRangeText(
@@ -304,6 +435,7 @@ export interface FakeDomEnv {
     fakeSelection: unknown;
     querySelector: () => null;
     getElementById: () => null;
+    defaultView?: unknown;
   };
   restore(): void;
 }
@@ -323,6 +455,7 @@ export function installFakeDom(): FakeDomEnv {
     fakeSelection: null as unknown,
     querySelector: () => null,
     getElementById: () => null,
+    defaultView: undefined as unknown,
     execCommand(command: string, _ui?: boolean, value?: unknown): boolean {
       this.execCommandCalls.push({ command, value });
       return this.execCommandResult;
@@ -332,12 +465,25 @@ export function installFakeDom(): FakeDomEnv {
     },
     createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
   };
+  const fakeGetComputedStyle = (el?: FakeEl) => ({
+    display: el?.display ?? "block",
+    visibility: el?.visibility ?? "visible",
+  });
   const window = {
     HTMLInputElement: class {},
     HTMLTextAreaElement: class {},
     innerWidth: 800,
     innerHeight: 600,
+    KeyboardEvent: FakeEvent,
+    MouseEvent: FakeEvent,
+    PointerEvent: FakeEvent,
+    InputEvent: FakeEvent,
+    FocusEvent: FakeEvent,
+    Event: FakeEvent,
+    frameElement: null,
+    getComputedStyle: fakeGetComputedStyle,
   };
+  document.defaultView = window;
   // Other suites in the same `bun test` process (happy-dom registrators)
   // may leave these globals as non-writable accessors, so install and
   // restore through property descriptors instead of plain assignment.
@@ -346,10 +492,7 @@ export function installFakeDom(): FakeDomEnv {
     document,
     window,
     location: { href: "http://127.0.0.1:2446/" },
-    getComputedStyle: (el?: FakeEl) => ({
-      display: el?.display ?? "block",
-      visibility: el?.visibility ?? "visible",
-    }),
+    getComputedStyle: fakeGetComputedStyle,
     KeyboardEvent: FakeEvent,
     MouseEvent: FakeEvent,
     PointerEvent: FakeEvent,

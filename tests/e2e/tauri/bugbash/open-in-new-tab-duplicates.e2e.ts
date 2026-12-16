@@ -1,0 +1,114 @@
+// Bugbash PV-10 (preview-modes-and-find explore triage, 2026-12-16,
+// phase 1 static): from tabs guide.adoc + README.md, "Open in New
+// Tab" on notes.md dropped the guide.adoc tab and left TWO notes.md
+// tabs (tab bar: notes.md, notes.md, README.md). Verdict: app
+// defect — same row-menu bubble class as MRK-46, compounded by the
+// pinned-open path, so it needs its own repro. The menu popover is
+// a DOM descendant of the row and the item is in the same menu list
+// as Cut/Trash (packages/ui/src/components/file-tree-item.tsx,
+// menuEntries "open-in-new-tab"; ui-sdk MenuItem never stops click
+// propagation — stage-C2 F3 probe), so the item click also reaches
+// the row's handleClick → preview open of notes.md, which recycles
+// the dormant preview slot (create-tab-store.ts loadInActiveTab).
+// The app's own contract (apps/desktop/src/app.tsx,
+// handleOpenInNewTab: an already-open file is activated + pinned
+// "rather than duplicating"; tab-actions.ts openFile pinned branch)
+// is violated in the result either way: an unrelated tab is lost
+// and the file is duplicated. The exact interleaving of the two
+// opens (bubble preview-open vs pinned open) is for phase 2 to
+// confirm on the app; this draft asserts the correct end state.
+// Expected failure until the bubble (or the compound open) is fixed.
+// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
+// busy — phase 2 runs these drafts and adjusts locators).
+import { cpSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, test as baseTest } from "e2e";
+import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
+import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+
+type TauriTestFixtures = TestFixtures & TauriFixtures;
+const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
+
+const PROJECT_ROOT = join(
+  fileURLToPath(new URL(".", import.meta.url)),
+  "..",
+  "..",
+  "..",
+  "..",
+);
+const SAMPLE = join(
+  PROJECT_ROOT,
+  "apps/desktop/e2e/fixtures/sample-workspace",
+);
+
+const test = base.extend<{ wsRoot: string }>({
+  wsRoot: async ({ app, screen, tauri }, use) => {
+    const root = join(
+      PROJECT_ROOT,
+      ".tmp",
+      "bugbash",
+      `tric-pv10-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+    );
+    cpSync(SAMPLE, root, { recursive: true });
+    try {
+      await app.clearState();
+      await tauri.evalJs(
+        `const __dev = window.__DEV__; if (!__dev || typeof __dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); await __dev.openFolder(${JSON.stringify(root)}); 'opened'`,
+      );
+      await expect(screen.getByText("notes.md")).toBeVisible();
+      await use(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+});
+
+describe("bugbash PV-10 Open in New Tab", () => {
+  test(
+    "Open in New Tab adds notes.md once and keeps guide.adoc and README.md",
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "PV-10 app defect: the row-menu click bubbles into a preview open that recycles the guide tab, and notes.md ends up duplicated",
+    },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const nav = screen.getByRole("navigation");
+
+      // Precondition as in the run: guide.adoc (preview tab, active)
+      // and README.md (pinned) both open. Tap guide, pin README via
+      // double-click (recycles guide away), then re-open guide as a
+      // fresh preview tab beside the pinned README.
+      await nav.getByText("guide.adoc").tap();
+      await nav.getByText("README.md").doubleTap();
+      await nav.getByText("guide.adoc").tap();
+      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+      await expect(screen.getByRole("button", "README.md")).toBeVisible();
+
+      await screen
+        .getByRole("textbox", /filtrar|filter/i)
+        .fill("notes");
+      await nav.getByRole("button", /more options/i).tap();
+      await expect(
+        screen.getByRole("menuitem", /open in new tab/i),
+      ).toBeVisible();
+      await screen.getByRole("menuitem", /open in new tab/i).tap();
+      await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
+
+      const tabNames = JSON.parse(
+        String(
+          await tauri.evalJs(
+            `JSON.stringify(Array.prototype.slice.call(document.querySelectorAll('.tab-bar-item-name')).map(function (n) { return (n.textContent || '').trim(); }))`,
+          ),
+        ),
+      ) as string[];
+      // Correct behaviour: a third tab for notes.md, each file once.
+      expect([...tabNames].sort()).toEqual([
+        "README.md",
+        "guide.adoc",
+        "notes.md",
+      ]);
+    },
+  );
+});
