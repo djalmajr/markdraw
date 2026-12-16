@@ -194,13 +194,26 @@ Invariants asserted in `check` after every settled step, all named:
 - `settled-unique`, `slot-alive-unsettled`, `slot-dies-settles`,
   `settle-needs-a-reason` — every sender settles exactly once: when its turn
   ran and ended, or when its slot died; never at queue time, never while the
-  slot is alive, never without a reason.
+  slot is alive, never without a reason. `settled-unique` counts settlement
+  events per sender and — through a Promise wrapper that counts resolver
+  calls per sender promise — a settle resolver called twice: a native promise
+  swallows the second call, so the promise itself can never reveal one (the
+  test tracks the deferred sender promise by construction order: a queued
+  send constructs exactly one tracked promise, an idle send none).
+- `pending-send-alive` (liveness) — a queued record that is not killed, not
+  displaced and not settled must be backed by a live turn: once no turn
+  streams, no such record may remain — its message was delivered (the
+  auto-send ran) or its sender settled. Without it, a store that drops the
+  drain or the settle leaves a sender pending forever, invisible to checks
+  that only constrain records already in a terminal state.
 - `reach-send-while-streaming`, `reach-stop-with-full-slot`,
-  `reach-replacement` — reachability: no run passes vacuously. The first
-  steps are **guided** (offer only the action that closes the next gap: a send
-  while streaming, a replacement, a Stop with a full slot); once the counters
-  are hit — within ~3 rounds — the rest of the run explores all actions
-  freely.
+  `reach-replacement`, `reach-queued-delivered` — reachability: no run passes
+  vacuously. The first steps are **guided** (offer only the action that closes
+  the next gap: a send while streaming, a replacement, a Stop with a full
+  slot, a queued message delivered after its turn completed); once the
+  counters are hit — within ~5 rounds (up to 7 when the engine sends
+  single-act rounds instead of concurrent pairs) — the rest of the run
+  explores all actions freely.
 
 ## Run the gate
 
@@ -210,7 +223,8 @@ bash packages/ui-races/tests/gate-chat-steering-queue.sh
 
 25 runs, same policy as `gate.sh`; no pinned token — the search found no
 failure on the real store (2026-12-16: 100 runs / 1600 steps PASS on this
-machine, ~11 ms/run; the local host needs no browser and no Vite build).
+machine with the liveness and reachability assertions in place, ~11 ms/run;
+the local host needs no browser and no Vite build).
 Long search, when wanted:
 
 ```sh
@@ -231,5 +245,8 @@ never in the working tree) against
 | `cancel()`: drop `setQueued(null)` (Stop keeps the slot) | stop-means-stop | `stop-means-stop` |
 | `sendMessage` streaming branch: drop `settleQueuedSlot()` (displaced sender never settles) | settle-exactly-once | `slot-dies-settles` |
 | `sendMessage` streaming branch: `if (queued() === null) setQueued(trimmed)` (first-wins, no displacement) | one-slot | `slot-alive-unsettled` (also `displaced-never-delivered`) |
+| `drainQueue`: drop `settle?.()` in `finally` (queued sender never settles) | liveness | `pending-send-alive` |
+| `sendMessage`: drop `await drainQueue()` after the first `runTurn` (queued messages never auto-send) | liveness / auto-send | `pending-send-alive` (also `reach-queued-delivered`) |
+| `drainQueue`: call `settle?.()` twice in `finally` (settle resolver called twice) | settle-exactly-once | `settled-unique` (resolver-call count) |
 
 Release the copy with `soho copies release <copy>` when done.

@@ -26,12 +26,23 @@
  *   - settled-unique / slot-alive-unsettled / slot-dies-settles /
  *     settle-needs-a-reason: every sender's promise settles exactly once —
  *     when its turn ran and ended, or when its slot died; never at queue time,
- *     never while its slot is alive, never without a reason;
+ *     never while its slot is alive, never without a reason. settled-unique
+ *     counts settlements per sender through the settlement wrapper, and
+ *     resolver double-calls through the Promise wrapper below: a native
+ *     promise swallows a second resolve, so the promise itself can never
+ *     reveal one;
+ *   - pending-send-alive (liveness): a queued record that is not killed, not
+ *     displaced and not settled must be backed by a live turn — once no turn
+ *     streams, no such record may remain: its message was delivered (the
+ *     auto-send ran) or its sender settled. Without it, a store that drops
+ *     the drain or the settle leaves a sender pending forever, invisible to
+ *     checks that only constrain records already in a terminal state;
  *   - reach-*: the search reached the cases under test (a send landing while
- *     streaming, a Stop with a full slot, a replacement) at least once, so no
- *     run passes vacuously. The first steps are guided (offer only the action
- *     that closes the next reachability gap) until each counter is hit; the
- *     rest of the run explores all actions freely.
+ *     streaming, a Stop with a full slot, a replacement, a queued message
+ *     delivered after its turn completed) at least once, so no run passes
+ *     vacuously. The first steps are guided (offer only the action that closes
+ *     the next reachability gap) until each counter is hit; the rest of the
+ *     run explores all actions freely.
  *
  * concurrency: 2 so a send can overlap a finish (or another send) in the same
  * tick — the default round starts both acts with no microtask between them.
@@ -41,12 +52,76 @@ import {
   createAiChatStore,
   type AiChatStore,
 } from "@markdraw/ui/composables/create-ai-chat-store.ts";
-import type {
-  AIMessage,
-  AIProvider,
-  AIStreamPart,
-  ChatOptions,
+import {
+  NotSupportedError,
+  type AIMessage,
+  type AIProvider,
+  type AIStreamPart,
+  type ChatOptions,
+  type CompleteOptions,
 } from "@markdraw/ai/types.ts";
+
+/**
+ * Resolver-call counter. The store hands a queued sender a promise whose
+ * resolver it keeps (`settleQueued`); a native promise swallows a second
+ * `resolve` call, so a double settle is invisible through the promise itself
+ * (the old settled-unique — a Set compared against the settlement array —
+ * could never fire: a native promise fires one reaction). Wrapping the global
+ * Promise constructor counts every call of every resolver per promise
+ * instance; the test looks the sender's promise up in `resolverCallCount`.
+ * The wrapper is transparent: instances keep the native prototype (species,
+ * `instanceof`, `await` and the microtask machinery are untouched) and only
+ * `construct` is intercepted. Process-scoped: this file runs in its own
+ * runner process.
+ *
+ * Attribution: sendMessage is an async function, so the promise the test
+ * holds is the async machinery's own (untracked) promise — the tracked
+ * `new Promise` instance the store keeps the resolver for is only reachable
+ * by construction order: a send that queues constructs exactly one tracked
+ * promise (the deferred sender promise), a send that runs idle constructs
+ * none. The send act records the instance by index.
+ */
+const NativePromiseCtor = globalThis.Promise;
+const resolverCallCounts = new WeakMap<Promise<unknown>, { calls: number }>();
+/** Every promise the wrapped constructor built, in order (cleared per run). */
+const trackedPromises: Promise<unknown>[] = [];
+globalThis.Promise = new Proxy(NativePromiseCtor, {
+  construct(target, args, newTarget) {
+    const executor = args[0] as
+      | ((resolve: (value: unknown) => void, reject: (reason: unknown) => void) => void)
+      | undefined;
+    if (typeof executor !== "function") {
+      return Reflect.construct(target, args, newTarget);
+    }
+    const counter = { calls: 0 };
+    const instance = Reflect.construct(
+      target,
+      [
+        (resolve: (value: unknown) => void, reject: (reason: unknown) => void) => {
+          executor(
+            (value: unknown) => {
+              counter.calls += 1;
+              resolve(value);
+            },
+            reject,
+          );
+        },
+      ],
+      newTarget,
+    ) as Promise<unknown>;
+    resolverCallCounts.set(instance, counter);
+    trackedPromises.push(instance);
+    return instance;
+  },
+}) as PromiseConstructor;
+
+/** How many times the resolver of `promise` has been called (0 for a promise
+ *  created before the wrapper or not tracked — an idle send has no settle
+ *  resolver at all). */
+function resolverCallCount(promise: Promise<unknown> | undefined): number {
+  if (promise === undefined) return 0;
+  return resolverCallCounts.get(promise)?.calls ?? 0;
+}
 
 type Act =
   | { kind: "send" }
@@ -79,6 +154,11 @@ interface Counters {
   replacements: number;
   removals: number;
   clearsWithFullSlot: number;
+  /** Queued messages delivered after their turn completed (the auto-send
+   *  ran). Derived in observe — a queued record's message only reaches the
+   *  provider through drainQueue, which delivers when the in-flight turn has
+   *  settled. */
+  queuedDelivered: number;
 }
 interface Snap {
   streaming: boolean;
@@ -86,6 +166,9 @@ interface Snap {
   messageCount: number;
   turns: TurnSnap[];
   sends: SendSnap[];
+  /** Resolver-call count per send (parallel to `sends`), through the Promise
+   *  wrapper — a settle resolver called more than once is a double settle. */
+  resolverCalls: number[];
   settledIds: number[];
   counters: Counters;
 }
@@ -104,6 +187,11 @@ interface SteeringApp {
   nextId: number;
   chunkSeq: number;
   records: SendRecord[];
+  /** The deferred sender promise per send (parallel to `records`): the
+   *  tracked `new Promise` instance a queued send constructs, so the
+   *  resolver wrapper can count settle calls per sender; undefined for an
+   *  idle send (no settle resolver). */
+  sendPromises: (Promise<unknown> | undefined)[];
   settled: number[];
   counters: Counters;
 }
@@ -157,6 +245,17 @@ class ControlledProvider implements AIProvider {
     })();
   }
 
+  /** Not part of what the steering queue exercises; the double rejects with
+   *  the same error the real M1 adapters use for unimplemented capabilities
+   *  (see NotSupportedError in packages/ai/src/types.ts), so the class
+   *  satisfies AIProvider in full. */
+  complete(_prompt: string, _opts?: CompleteOptions): Promise<string> {
+    return Promise.reject(new NotSupportedError("complete"));
+  }
+  embed(_text: string | string[]): Promise<number[][]> {
+    return Promise.reject(new NotSupportedError("embed"));
+  }
+
   openTurn():
     | { userText: string; parts: AIStreamPart[]; waiters: (() => void)[]; ended: boolean }
     | undefined {
@@ -195,12 +294,16 @@ const chat = host<SteeringApp, Act, null, Snap>({
   open: () => {
     const provider = new ControlledProvider();
     const store = createAiChatStore({ getProvider: () => provider });
+    // Fresh construction log per run: the send act indexes tracked promises
+    // by the length seen before its sendMessage call.
+    trackedPromises.length = 0;
     return {
       store,
       provider,
       nextId: 1,
       chunkSeq: 1,
       records: [],
+      sendPromises: [],
       settled: [],
       counters: {
         sendsWhileStreaming: 0,
@@ -208,6 +311,7 @@ const chat = host<SteeringApp, Act, null, Snap>({
         replacements: 0,
         removals: 0,
         clearsWithFullSlot: 0,
+        queuedDelivered: 0,
       },
     } satisfies SteeringApp;
   },
@@ -227,7 +331,13 @@ const chat = host<SteeringApp, Act, null, Snap>({
           }
         }
         app.records.push({ id, text, queued: wasStreaming, killed: false, displaced: false });
+        // A queued send constructs exactly one tracked promise (the store's
+        // deferred sender promise, whose resolver is settleQueued); an idle
+        // send constructs none. Capture the instance by construction order —
+        // the returned async promise is not the tracked one.
+        const constructsBefore = trackedPromises.length;
         const promise = app.store.sendMessage(text);
+        app.sendPromises.push(wasStreaming ? trackedPromises[constructsBefore] : undefined);
         void promise.then(mark(app, id), mark(app, id));
         return null;
       }
@@ -290,8 +400,12 @@ const chat = host<SteeringApp, Act, null, Snap>({
         displaced: r.displaced,
         delivered: delivered.has(r.text),
       })),
+      resolverCalls: app.records.map((_, i) => resolverCallCount(app.sendPromises[i])),
       settledIds: [...app.settled],
-      counters: { ...app.counters },
+      counters: {
+        ...app.counters,
+        queuedDelivered: app.records.filter((r) => r.queued && delivered.has(r.text)).length,
+      },
     };
   },
   /** The store's queue/drain chains are pure microtasks (no timers in this
@@ -310,14 +424,18 @@ const chat = host<SteeringApp, Act, null, Snap>({
 });
 
 const MAX_STEPS = 16;
-/** The guided phase closes the reachability gaps within ~3 rounds; assert
- *  from here on so an early step does not fail them. */
-const REACHABLE_FROM_STEP = 6;
+/** The guided phase closes the reachability gaps in up to 7 rounds when the
+ *  engine sends single-act rounds (it mixes those with concurrent pairs):
+ *  two sends close sendsWhileStreaming, one closes replacements, one closes
+ *  stopsWithFullSlot, and queuedDelivered needs three (open a turn, queue
+ *  into it, finish). The engine's step numbering reaches 7 by then; assert
+ *  from one past that so an early step does not fail them. */
+const REACHABLE_FROM_STEP = 8;
 
 export default test<Act>({
   id: "chat-steering-queue: queued sends run at most once, die with Stop/clear, settle exactly once",
   description:
-    "steering sends vs streaming chunks vs finish/fail vs Stop/clear/×; the one-slot queue delivers each message at most once, never after its slot dies, and every sender settles exactly once",
+    "steering sends vs streaming chunks vs finish/fail vs Stop/clear/×; the one-slot queue delivers each message at most once, never after its slot dies, every sender settles exactly once, and a pending sender stays backed by a live turn",
   maxSteps: MAX_STEPS,
   concurrency: 2,
   hosts: { chat },
@@ -328,8 +446,12 @@ export default test<Act>({
 
     // Guided phase: until each reachability gap is closed, offer ONLY the
     // action that closes it (sendsWhileStreaming → replacements →
-    // stopsWithFullSlot). With concurrency 2 one round is enough per gap,
-    // and the counters never decrease, so guidance ends early.
+    // stopsWithFullSlot → queuedDelivered). With concurrency 2 one round is
+    // enough per gap, and the counters never decrease, so guidance ends
+    // early. The last gap needs two rounds: open a turn (the second
+    // concurrent send queues), then finish so the queued message is
+    // delivered — otherwise a run could pass without ever exercising the
+    // auto-send.
     if (c.sendsWhileStreaming === 0) {
       return [choice<Act>({ kind: "send" }, 1)];
     }
@@ -338,6 +460,16 @@ export default test<Act>({
     }
     if (c.stopsWithFullSlot === 0 && s.queued !== null) {
       return [choice<Act>({ kind: "stop" }, 1)];
+    }
+    if (c.queuedDelivered === 0) {
+      if (s.streaming && openTurn) {
+        return [choice<Act>({ kind: s.queued === null ? "send" : "finish" }, 1)];
+      }
+      if (!s.streaming) {
+        return [choice<Act>({ kind: "send" }, 1)];
+      }
+      // streaming && !openTurn: transient between a finish action and the
+      // store's flush; free exploration below handles it.
     }
 
     // Free exploration.
@@ -395,12 +527,32 @@ export default test<Act>({
       }
     }
 
-    // settle-exactly-once.
-    assert(
-      settled.size === s.settledIds.length,
-      "settled-unique",
-      `a sender settled more than once: ${s.settledIds.join(", ")}`,
-    );
+    // settle-exactly-once. Count settlements per sender through the
+    // settlement wrapper: a Set would silently dedup the same id (and a
+    // native promise fires one reaction, so the old Set-vs-length comparison
+    // could never fire).
+    for (const rec of s.sends) {
+      let events = 0;
+      for (const id of s.settledIds) {
+        if (id === rec.id) events += 1;
+      }
+      assert(
+        events <= 1,
+        "settled-unique",
+        `sender ${rec.text} settled ${events} times`,
+      );
+    }
+    // The resolver double-call itself is invisible through the promise (a
+    // second resolve is swallowed), so the Promise wrapper counts calls of
+    // the store's settle resolver per sender promise.
+    for (const [i, rec] of s.sends.entries()) {
+      const calls = s.resolverCalls[i] ?? 0;
+      assert(
+        calls <= 1,
+        "settled-unique",
+        `the settle resolver of ${rec.text} was called ${calls} times`,
+      );
+    }
     if (s.queued !== null) {
       const holder = s.sends.find((r) => `steer-${r.id}` === s.queued);
       assert(
@@ -427,6 +579,21 @@ export default test<Act>({
       );
     }
 
+    // Liveness: a queued sender that is not killed, not displaced and not
+    // settled must still be backed by a live turn. Once no turn streams, no
+    // such record may remain: its message was delivered (the auto-send ran)
+    // or its sender settled — a store that drops the drain or the settle
+    // leaves it pending forever, and the terminal-state checks above never
+    // see it.
+    for (const rec of s.sends) {
+      if (!rec.queued || rec.killed || rec.displaced || settled.has(rec.id)) continue;
+      assert(
+        s.streaming && s.turns.some((t) => !t.ended),
+        "pending-send-alive",
+        `${rec.text} queued and still pending, but no turn is streaming: the auto-send never ran or the sender never settled`,
+      );
+    }
+
     // Reachability: no run passes vacuously.
     if (w.step >= REACHABLE_FROM_STEP) {
       assert(
@@ -443,6 +610,11 @@ export default test<Act>({
         s.counters.replacements >= 1,
         "reach-replacement",
         "no steering send ever replaced a queued message",
+      );
+      assert(
+        s.counters.queuedDelivered >= 1,
+        "reach-queued-delivered",
+        "no queued message was ever delivered after its turn completed",
       );
     }
   },
