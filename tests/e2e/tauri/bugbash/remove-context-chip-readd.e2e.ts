@@ -14,8 +14,9 @@
 // until the user switches away and back. The explicit tree-menu
 // "Add to chat" path is not a substitute: it adds an explicit
 // item on top of the active chip (duplicate-chip cause AT4).
-// Fixed by MRK-66/Q13: the selection gesture (the nav-history push
-// every tree click makes) clears the dismissal, re-adding the chip.
+// Fixed by MRK-66/Q13: a plain tree click on the already-open file
+// calls reshowActiveFileContext (app-shell onSelect); symbol jumps,
+// Find in Files and history navigation do not re-add the chip.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";

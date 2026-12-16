@@ -11,7 +11,7 @@
 // silently skip" — so an offered command silently does nothing for
 // binary files.
 // Fixed by MRK-55/Q10: the shared isChatReadableFile predicate (core
-// utils, built on fileKind) excludes images, so the row menu no longer
+// utils, built on fileKind) excludes images except SVG, so the row menu no longer
 // offers the command for them and the handler guards the same predicate.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
