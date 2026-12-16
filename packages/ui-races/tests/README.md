@@ -272,6 +272,8 @@ Release the copy with `soho copies release <copy>`.
 - `vite.config.ts` — tear Vite build (solid + tailwind + icons).
 - `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs of both tests.
 - `tear.pins.json` — pinned token record (`tear pin`).
+- `chat-steering-queue.tear.ts` — the chat steering-queue model test (real store, local host).
+- `gate-chat-steering-queue.sh` — fast gate for the steering queue: 25 runs.
 
 # Tear: external-reload
 
@@ -463,3 +465,115 @@ by decision, like the panel race test).
   simulated disk, delayed watcher, mark + atomic write-commit saves, include
   and external writers).
 - `gate-external-reload.sh` — fast gate: a 25-run search round (see above).
+
+# Tear: chat-steering-queue
+
+Model test for the **real** chat store's one-slot steering queue
+(`packages/ui/src/composables/create-ai-chat-store.ts`): a send that lands
+while a turn streams queues into the slot and auto-sends when the turn
+settles; the sender's promise settles when its turn runs or the slot dies
+(Stop, the queued bar's ×, replacement, clear), never at queue time; a newer
+steering send displaces (and settles) the pending one. Local host
+(`host({...})`, no browser): the store over `ControlledProvider`, a test
+double whose stream chunks, completion (`done`), failure (`error`) and abort
+are actions of the search. The project's `createMockProvider` is timer-driven
+(chunk delays), so it cannot make chunks/completions actions; the double is
+named as such in the test.
+
+The gate runs the test under `--conditions browser` — the Solid build the
+app ships (the app's Vite/Vitest configs resolve Solid with
+`development` + `browser`). Under it Solid 2 stages signal writes until a
+flush; without the condition Bun resolves `solid-js` to its server (SSR)
+build, whose synchronous writes model a different runtime than the one the
+store ships in.
+
+The test id is
+`chat-steering-queue: queued sends run at most once, die with Stop/clear, settle exactly once`.
+
+Actions per step — **one action per step, one task each**. The app runtime
+delivers every user action as its own DOM event handler — one task (Enter /
+send-button click → `submit()` → `sendMessage`, Stop button → `cancel()`,
+the queued bar's × → `cancelQueued()`) — and the browser drains microtasks
+between event-handler tasks; that drain is where Solid's browser build
+commits staged signal writes. The host's `settle` drains those microtasks
+after every act, so each act and the checks after it see the state the app's
+next handler would see. A same-tick round (tear's `concurrency` ≥ 2) would
+deliver two acts with no microtask between them — an interleaving the app
+cannot produce, and under the browser build it made the model read the first
+act's not-yet-flushed writes as absent (the step-2 `settle-needs-a-reason`
+failure that produced was a model artifact, not a store defect — fixed
+2026-12-16). Actions: **send** (idle or streaming), **stream a chunk**,
+**finish the turn**, **fail the turn**, **Stop** (`cancel`), **clear**,
+**remove the queued message** (`cancelQueued`, the queued bar's ×).
+
+Invariants asserted in `check` after every settled step, all named:
+
+- `delivered-once` — a message reaches the provider at most once (queued-once;
+  `drainQueue` running twice delivers the slot's message twice).
+- `stop-means-stop` — a message killed by Stop/clear/× never reaches the
+  provider.
+- `displaced-never-delivered` — a message displaced by a newer steering send
+  never runs (one-slot).
+- `settled-unique`, `slot-alive-unsettled`, `slot-dies-settles`,
+  `settle-needs-a-reason` — every sender settles exactly once: when its turn
+  ran and ended, or when its slot died; never at queue time, never while the
+  slot is alive, never without a reason. `settled-unique` counts settlement
+  events per sender and — through a Promise wrapper that counts resolver
+  calls per sender promise — a settle resolver called twice: a native promise
+  swallows the second call, so the promise itself can never reveal one (the
+  test tracks the deferred sender promise by construction order: a queued
+  send constructs exactly one tracked promise, an idle send none).
+- `pending-send-alive` (liveness) — a queued record that is not killed, not
+  displaced and not settled must be backed by a live turn: once no turn
+  streams, no such record may remain — its message was delivered (the
+  auto-send ran) or its sender settled. Without it, a store that drops the
+  drain or the settle leaves a sender pending forever, invisible to checks
+  that only constrain records already in a terminal state.
+- `reach-send-while-streaming`, `reach-stop-with-full-slot`,
+  `reach-replacement`, `reach-queued-delivered` — reachability: no run passes
+  vacuously. The first steps are **guided** (offer only the action that closes
+  the next gap: a send while streaming, a replacement, a Stop with a full
+  slot, a queued message delivered after its turn completed); once the
+  counters are hit — within 7 single-act rounds (two sends close
+  sendsWhileStreaming, one closes replacements, one closes stopsWithFullSlot,
+  three close queuedDelivered) — the rest of the run explores all actions
+  freely.
+
+## Run the gate
+
+```sh
+bash packages/ui-races/tests/gate-chat-steering-queue.sh
+```
+
+25 runs under `--conditions browser`, same policy as `gate.sh`; no pinned
+token — the search found no failure on the real store on either Solid build
+(2026-12-16: 25/25 under `--conditions browser` and 25/25 on the server
+build, with the liveness and reachability assertions in place, ~11 ms/run;
+the local host needs no browser and no Vite build).
+Long search, when wanted:
+
+```sh
+bunx tear test tests/chat-steering-queue.tear.ts --runs 200 --conditions browser
+```
+
+## Negative controls (proving the gate bites)
+
+One plant per invariant, each in a throwaway copy (`soho mutation-copy`,
+never in the working tree) against
+`packages/ui/src/composables/create-ai-chat-store.ts`, then
+`bunx tear test tests/chat-steering-queue.tear.ts --runs 25 --conditions browser`
+from the copy's `packages/ui-races` — each must go red with the named
+assertion (re-verified under the browser build 2026-12-16: all seven plants
+killed):
+
+| Plant (in the copy) | Invariant | Assertion that fires |
+|---|---|---|
+| `drainQueue`: drop `setQueued(null)` (slot runs twice) | queued-once | `delivered-once` (also `displaced-never-delivered`) |
+| `cancel()`: drop `setQueued(null)` (Stop keeps the slot) | stop-means-stop | `stop-means-stop` |
+| `sendMessage` streaming branch: drop `settleQueuedSlot()` (displaced sender never settles) | settle-exactly-once | `slot-dies-settles` |
+| `sendMessage` streaming branch: `if (queued() === null) setQueued(trimmed)` (first-wins, no displacement) | one-slot | `slot-alive-unsettled` (also `displaced-never-delivered`) |
+| `drainQueue`: drop `settle?.()` in `finally` (queued sender never settles) | liveness | `pending-send-alive` |
+| `sendMessage`: drop `await drainQueue()` after the first `runTurn` (queued messages never auto-send) | liveness / auto-send | `pending-send-alive` (also `reach-queued-delivered`) |
+| `drainQueue`: call `settle?.()` twice in `finally` (settle resolver called twice) | settle-exactly-once | `settled-unique` (resolver-call count) |
+
+Release the copy with `soho copies release <copy>` when done.
