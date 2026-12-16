@@ -13,6 +13,17 @@ import type {
  * value through the native setter between `beforeinput` and `input` so
  * frameworks reading `currentTarget.value` on `input` (Solid) see it.
  *
+ * `tap`/`doubleTap` (`fireClick`): pointerdown → mousedown → the
+ * native mousedown focus default (skipped when mousedown was
+ * defaultPrevented: focus moves to the target's nearest focusable
+ * ancestor, or the previously focused element blurs to `<body>`
+ * when there is none) → pointerup → mouseup → click. The focus
+ * move probes whether the webview fired `blur` on the previous
+ * element: WebKitGTK in the Tauri build fires `focusout` but never
+ * `blur` on a programmatic focus change, so the engine synthesizes
+ * the missing `blur` exactly then — a webview that fires `blur`
+ * natively never sees a duplicate (stage C2, finding F6).
+ *
  * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
  * never runs the native default, so the defaults below are emulated
  * explicitly or the key is refused with UNSUPPORTED_CAPABILITY —
@@ -522,11 +533,53 @@ export const PERFORM_SOURCE = `(function (payload) {
       if (canSc) applyArrowScroll(sc, keyName);
     }
   }
+  function isFocusableForTap(el) {
+    if (!el || el.disabled === true) return false;
+    if (el.tagName === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
+    if (isCEEl(el)) return true;
+    if (el.getAttribute && el.getAttribute('tabindex') !== null) return true;
+    var tag = el.tagName;
+    return tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'SUMMARY' || isLinkEl(el);
+  }
+  function tapFocusTarget(el) {
+    var cur = el;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (isFocusableForTap(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  function moveFocusForTap(el) {
+    var target = tapFocusTarget(el);
+    var prev = document.activeElement;
+    if (target) {
+      if (prev === target) return;
+      var fired = false;
+      var onBlur = function () { fired = true; };
+      if (prev && typeof prev.addEventListener === 'function') { try { prev.addEventListener('blur', onBlur); } catch (e) {} }
+      try { target.focus(); } catch (e) {}
+      if (prev && typeof prev.removeEventListener === 'function') { try { prev.removeEventListener('blur', onBlur); } catch (e) {} }
+      if (prev && prev !== target && !fired) {
+        try { prev.dispatchEvent(new FocusEvent('blur', { bubbles: false, cancelable: false })); } catch (e) {}
+      }
+      return;
+    }
+    if (prev && prev !== document.body && prev !== el) {
+      var firedToBody = false;
+      var onBlurToBody = function () { firedToBody = true; };
+      if (typeof prev.addEventListener === 'function') { try { prev.addEventListener('blur', onBlurToBody); } catch (e) {} }
+      try { if (typeof prev.blur === 'function') prev.blur(); } catch (e) {}
+      if (typeof prev.removeEventListener === 'function') { try { prev.removeEventListener('blur', onBlurToBody); } catch (e) {} }
+      if (!firedToBody) {
+        try { prev.dispatchEvent(new FocusEvent('blur', { bubbles: false, cancelable: false })); } catch (e) {}
+      }
+    }
+  }
   function fireClick(el) {
-    try { el.focus(); } catch (e) {}
     var opts = { bubbles: true, cancelable: true };
     el.dispatchEvent(new PointerEvent('pointerdown', opts));
-    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    var proceeded = el.dispatchEvent(new MouseEvent('mousedown', opts));
+    if (proceeded !== false) moveFocusForTap(el);
     el.dispatchEvent(new PointerEvent('pointerup', opts));
     el.dispatchEvent(new MouseEvent('mouseup', opts));
     if (typeof el.click === 'function') el.click();

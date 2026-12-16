@@ -1,0 +1,84 @@
+// Bugbash F4 (stage C2 triage): "Expand All" in Workspace actions
+// expanded only `partials`; `diagramas` and `media` stayed collapsed
+// while the menu flipped to "Collapse All". Verdict: app defect.
+// Reproduced with and without the finding's sidebar hide/show cycle
+// (probe runs 1-2). The expand action reaches FileTreeItem's
+// expandAction effect (packages/ui/src/components/
+// file-tree-item.tsx), which calls the per-root setPathExpanded
+// read-modify-write (packages/ui/src/components/file-tree.tsx);
+// only the last directory's write survives the flush. Expected
+// failure until fixed; tagged `bugbash`.
+import { cpSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, test as baseTest } from "e2e";
+import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
+import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+
+type TauriTestFixtures = TestFixtures & TauriFixtures;
+const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
+
+const PROJECT_ROOT = join(
+  fileURLToPath(new URL(".", import.meta.url)),
+  "..",
+  "..",
+  "..",
+  "..",
+);
+const SAMPLE = join(
+  PROJECT_ROOT,
+  "apps/desktop/e2e/fixtures/sample-workspace",
+);
+
+const test = base.extend<{ wsRoot: string }>({
+  wsRoot: async ({ app, screen, tauri }, use) => {
+    const root = join(
+      PROJECT_ROOT,
+      ".tmp",
+      "bugbash",
+      `f4-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+    );
+    cpSync(SAMPLE, root, { recursive: true });
+    try {
+      await app.clearState();
+      await tauri.evalJs(
+        `const __dev = window.__DEV__; if (!__dev || typeof __dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); await __dev.openFolder(${JSON.stringify(root)}); 'opened'`,
+      );
+      await expect(screen.getByText("notes.md")).toBeVisible();
+      await use(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+});
+
+describe("bugbash F4 Expand All", () => {
+  test(
+    "Expand All expands every folder in the tree",
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "F4 app defect: Expand All expands only partials; diagramas and media stay collapsed",
+    },
+    async ({ screen, wsRoot }) => {
+      void wsRoot;
+      const nav = screen.getByRole("navigation");
+
+      // Finding precondition: hide and show the sidebar (collapses
+      // every folder), then Expand All from Workspace actions.
+      const toggle = screen.getByRole("button", /toggle sidebar/i);
+      await toggle.tap();
+      await expect(nav.getByText("notes.md")).toBeHidden();
+      await toggle.tap();
+      await expect(nav.getByText("notes.md")).toBeVisible();
+
+      await screen.getByRole("button", /workspace actions/i).tap();
+      await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
+      await screen.getByRole("menuitem", /expand all/i).tap();
+
+      await expect(nav.getByText("arquitetura")).toBeVisible();
+      await expect(nav.getByText("sample.avif")).toBeVisible();
+      await expect(nav.getByText("intro.adoc")).toBeVisible();
+    },
+  );
+});
