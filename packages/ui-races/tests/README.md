@@ -212,10 +212,16 @@ search now finds it and the test masks it with
 `knownBug("mrk102-edit-routed-to-previous-active-pane", { issue: "MRK-102" })`,
 scoped to an edit whose DOM-focused pane is not the active pane before the
 edit; any OTHER cross-pane landing still fails hard (`no-cross-pane-edit`).
-A tab move desynchronises the two the same way (`moveTab` calls
-`manager.setActivePane(targetIndex)`, `tab-actions.ts`, without moving DOM
-focus), so the pinned reproducer reaches MRK-102 through a move; the
-Ctrl+1/2 `shortcutFocus` path is modelled and offered too.
+A tab move does NOT desynchronise the two: its gestures are pointer
+interactions on the tab — the pointerdown focuses the focusable tab element
+(`tab-bar.tsx:121-126`, a `div role="button" tabIndex={0}` carrying the drag
+handlers) and `moveTab`'s `closeTab` (`tab-actions.ts:379`) removes that
+focused element, so DOM focus drops to the page, never into an editor (the
+Move-to-Other-Pane menu gesture returns focus to the removed trigger,
+likewise not an editor). The model therefore clears `domFocus` on `move`
+(no editor holds focus) and offers `edit` again only after a `pointerFocus`.
+The real MRK-102 trigger is the Ctrl/Cmd+1/2 `shortcutFocus` command alone,
+and the pinned reproducer reaches MRK-102 through `shortcutFocus` → `edit`.
 
 It settles the explore-round open question for Split-5/Split-13
 (`docs/ux/usability/explore-2026-12-16-batch-e.md`, probe
@@ -261,9 +267,11 @@ pane's buffer, or whose preview never converts, because
 That IS a conversion landing in the wrong pane — the class of cause
 Split-5/Split-13 hypothesised. So Split-5/Split-13 (the guide preview and
 word count in split pane 2 contradicting its editor) is **probably
-MRK-102**: when the user focuses a pane with Ctrl+1/2 — or moves a tab —
-and types, the edit routes to the previous active pane, overwriting that
-pane's buffer while the focused pane's preview is never converted. The
+MRK-102**: when the user focuses a pane with Ctrl/Cmd+1/2 and types, the
+edit routes to the previous active pane, overwriting that pane's buffer
+while the focused pane's preview is never converted. A tab move is NOT a
+trigger: its gesture's focused tab element is removed by `closeTab`, so
+DOM focus never stays in the source editor (see the focus model above). The
 defect is filed and the test masks it with
 `knownBug("mrk102-edit-routed-to-previous-active-pane", { issue:
 "MRK-102" })` and pins its shrunk reproducer in the gate. The

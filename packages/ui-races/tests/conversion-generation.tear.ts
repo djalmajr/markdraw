@@ -339,6 +339,8 @@ interface Snap {
   pendingTimers: number;
   activePaneIndex: number;
   activePaneTabs: number;
+  /** Which pane's editor holds DOM focus, or -1 when none does (see App). */
+  domFocus: number;
   panes: PaneSnap[];
 }
 
@@ -373,10 +375,13 @@ interface App {
    * until a tab switch or move disturbs the pane's buffer (the tab-cache
    * restore then owns the buffer, and this test does not model it). */
   lastTyped: ({ key: string; content: string } | null)[];
-  /** Which pane's editor holds DOM focus. `pointerFocus` (a mousedown) moves
-   * it together with the active pane; `shortcutFocus` (Ctrl+1/2) moves only
-   * the active pane, so the two can diverge — the MRK-102 window. `edit`
-   * types into THIS pane's editor. */
+  /** Which pane's editor holds DOM focus, or -1 when NO editor holds it.
+   * `pointerFocus` (a mousedown) moves it together with the active pane;
+   * `shortcutFocus` (Ctrl/Cmd+1/2) moves only the active pane, so the two
+   * can diverge — the MRK-102 window. `edit` types into THIS pane's editor
+   * and is only offered when an editor holds focus. A tab move clears it to
+   * -1: the move gestures are pointer interactions on the tab, and the tab
+   * element that takes focus is removed by `moveTab`'s closeTab. */
   domFocus: number;
   /** Flags the host act sets for the last step; the test's `reply` reads
    * them into the counters (the tape records them as step facts). */
@@ -582,6 +587,11 @@ const conversionGeneration = host<App, Act, void, Snap>({
       // there — the MRK-102 defect. The old model pre-activated with a flush
       // and hid it (review F1).
       const focus = app.domFocus;
+      // No editor holds DOM focus (after a tab move the focused tab element
+      // was removed — tab-actions.ts closeTab — and focus fell to the page):
+      // typing goes nowhere. `choices` does not offer `edit` in this state;
+      // a pointerFocus is the only way to get an editor focused again.
+      if (focus < 0) return;
       const pane = app.paneManager.panes()[focus]!;
       const shown = shownDocOf(pane);
       if (!shown) return;
@@ -802,6 +812,15 @@ const conversionGeneration = host<App, Act, void, Snap>({
       // expectation no longer holds for either.
       app.lastTyped[paneIndex] = null;
       app.lastTyped[1 - paneIndex] = null;
+      // A move is a pointer gesture ON THE TAB, never a keyboard command:
+      // the gesture's pointerdown focuses the focusable tab element
+      // (tab-bar.tsx:121-126, div role="button" tabIndex={0} carrying the
+      // drag handlers) and moveTab's closeTab (tab-actions.ts:379) REMOVES
+      // that focused element, so DOM focus drops to the page — never into
+      // an editor (the Move-to-Other-Pane menu gesture likewise returns
+      // focus to the removed trigger, not to an editor). After a move NO
+      // editor holds DOM focus until a pointerFocus puts it back.
+      app.domFocus = -1;
       return;
     }
     if (a.kind === "switchTab") {
@@ -828,6 +847,7 @@ const conversionGeneration = host<App, Act, void, Snap>({
       pendingTimers: app.clock?.pendingTimers().length ?? 0,
       activePaneIndex: app.paneManager.activePaneIndex(),
       activePaneTabs: app.paneManager.activePane().tabs.tabs().length,
+      domFocus: app.domFocus,
       panes: app.paneManager.panes().map((p) => ({
         html: p.html(),
         editorContent: p.editorContent(),
@@ -879,9 +899,12 @@ export default test<Act, Counters>({
       out.push(choice<Act>({ kind: "pointerFocus", pane }, 1));
       out.push(choice<Act>({ kind: "shortcutFocus", pane }, 2));
     }
-    // Typing into the DOM-focused editor. Offered often so a shortcutFocus-then-
-    // edit pair (MRK-102) is drawn and so conversion jobs start.
-    out.push(choice<Act>({ kind: "edit" }, 3));
+    // Typing into the DOM-focused editor. Offered often so a shortcutFocus-
+    // then-edit pair (MRK-102) is drawn and so conversion jobs start. NOT
+    // offered while no editor holds DOM focus (after a tab move the gesture
+    // removed the focused tab element): a pointerFocus must put focus back
+    // first — the app has no other way to type into a pane.
+    if (s.domFocus >= 0) out.push(choice<Act>({ kind: "edit" }, 3));
     // The clock: fire the 300 ms debounce (300) or flush the tab-session
     // persist timer too (700). Always offered — it is how jobs start.
     out.push(
@@ -907,8 +930,9 @@ export default test<Act, Counters>({
     if (a.kind === "edit") {
       // `edit` types into the DOM-focused editor; count the pane it targets.
       // The host's edit does not move DOM focus, so this reads the target.
+      // (edit is only offered when an editor holds focus — see choices.)
       if (w.apps.app.domFocus === 0) c.edits0 += 1;
-      else c.edits1 += 1;
+      else if (w.apps.app.domFocus === 1) c.edits1 += 1;
     } else if (a.kind === "complete") {
       if (a.which === "oldest") c.completedOldest += 1;
       else {
