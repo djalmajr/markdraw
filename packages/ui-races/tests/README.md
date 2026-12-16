@@ -168,6 +168,27 @@ any order. Model test (`*.tear.ts`, local host, `clock: "virtual"` — the
 `packages/ui/node_modules` — this package adds no dependency; timers are
 deliberately not copied so tear's virtual clock owns the app's time).
 
+The model runs on Solid's **browser build**: the gate passes
+`--conditions browser`, so `bunx tear test` resolves `solid-js` to
+`dist/solid.js` — the build the desktop app ships (`vite.config.ts` and
+`packages/ui/vitest.config.ts` use the same `["development", "browser"]`
+conditions). With no export condition Bun resolves the **server (SSR)**
+build (`dist/server.js`), where signal writes are synchronous; in the
+browser build writes are **staged** and a read in the same task sees the
+pre-write value until Solid's scheduling point publishes them
+(`schedule()` queues `queueMicrotask(flush)`,
+`@solidjs/signals` prod `scheduler.js:618`). A no-condition run therefore
+tests a different runtime than the app — the same class of error as the
+duplicate-tab-ids gate's SSR-build finding. The model mirrors the app's
+task delivery: one action is one event dispatch — its production calls run
+in one staged task with no flush inside — and each action ends at Solid's
+post-dispatch flush. Where the app delivers two calls in separate
+dispatches (pane focus before typing — `pane-view.tsx:472` mousedown
+activates, the input handler runs later — and `repointTabs` before the
+tree refresh — `folder.ts:591-592`), the model keeps the dispatch
+boundary; where the app runs them in one dispatch (the `repointTabs` loop),
+the model runs them in one staged task exactly as production does.
+
 It settles the explore-round open question for Split-5/Split-13
 (`docs/ux/usability/explore-2026-12-16-batch-e.md`, probe
 `tests/e2e/tauri/bugbash/split-guide-preview-and-count.e2e.ts`): the
@@ -192,7 +213,16 @@ steps), the free phase is 32 steps (was 8 — too narrow to explore), and a
 200-run search PASSES: no real defect found, so still no pinned token and
 no `knownBug`. The Split-5/Split-13 verdict therefore stands — the
 machinery is not the cause — but now on a sound per-tab oracle and a wider
-search instead of a short one. If the bugbash drafts still reproduce
+search instead of a short one. The verdict was then re-checked on the
+production runtime: under `--conditions browser` the model first failed at
+step 0 (`no-cross-pane`) — a MODEL artifact, not a defect: the seeding read
+`activePane()` while `splitFromActive`'s write was still staged, so doc B
+was seeded into pane 0. With the task boundaries above the model passes on
+the browser build: the 25-run gate, 200-run searches on seeds 1/42/7 and
+the 500-run seed-1 reproducer (1325 runs, 84500 steps, zero failures) —
+still no real defect, so still no pinned token and no `knownBug`. The
+Split-5/Split-13 verdict stands on the build the app actually runs, not
+only on the SSR build. If the bugbash drafts still reproduce
 Split-5/Split-13, the cause is elsewhere (the engine-retype class, or the
 tab never finishing its load), not this machinery.
 
@@ -228,25 +258,33 @@ check had no blind spot).
 ## Run the fast gate
 
 ```sh
-bash tests/gate-conversion-generation.sh   # 25 runs, ~1.5 s on this machine
+bash tests/gate-conversion-generation.sh   # 25 runs on the browser build, ~1.7 s on this machine
 ```
 
+The gate passes `--conditions browser` — keep it: without the condition
+the test silently exercises the SSR build instead of the app's runtime.
 The Vite build cache does not apply (model test, no browser); a run is
-~60 ms, so the long search is cheap too:
+~70 ms, so the long search is cheap too:
 
 ```sh
-bunx tear test tests/conversion-generation.tear.ts --runs 200 --seed 42   # ~6 s
-bunx tear test tests/conversion-generation.tear.ts --runs 500 --seed 1    # ~17 s, the review's reproducer
+bunx tear test tests/conversion-generation.tear.ts --runs 200 --seed 42 --conditions browser   # ~7 s
+bunx tear test tests/conversion-generation.tear.ts --runs 500 --seed 1 --conditions browser    # ~18 s, the review's reproducer
 ```
 
 ## Negative controls (proving the test bites)
 
 Run in a throwaway copy (`soho mutation-copy --print-path`, then
-`PUPPETEER_SKIP_DOWNLOAD=1 bun install` inside the copy — lefthook's
-prepare fails there, node_modules still lands). One plant per invariant,
-in `packages/ui/src/composables/create-app-state.ts`. All three killed
+`bun install --ignore-scripts` inside the copy — puppeteer's postinstall
+fails there but node_modules lands — and `bun run compile` in
+`packages/i18n`: the generated `src/paraglide` output is git-ignored, so
+the copy lacks it and the test's import graph needs `@markdraw/i18n`).
+One plant per invariant, in
+`packages/ui/src/composables/create-app-state.ts`. All three killed
 plants were re-verified against the fixed per-tab oracle (2026-12-16,
-post-F1/F2):
+post-F1/F2) AND under the browser build (`--conditions browser`,
+2026-12-16, browser-build model fix — kill signatures unchanged):
+run the plant with
+`bunx tear test tests/conversion-generation.tear.ts --runs 3 --conditions browser`.
 
 1. **stale-dropped** — `stillShown` returns `true` (identity check skipped):
    KILLED — `preview-matches-editor` fails at the switch-away-and-back
@@ -277,5 +315,5 @@ post-F1/F2):
 - `tear.pins.json` — pinned token record (`tear pin`).
 - `conversion-generation.tear.ts` — the generation/carry race test + host.
 - `conversion-generation-dom.ts` — DOM globals for the test (happy-dom).
-- `gate-conversion-generation.sh` — fast gate: 25 runs.
+- `gate-conversion-generation.sh` — fast gate: 25 runs, `--conditions browser`.
 

@@ -58,8 +58,28 @@
  * every completion tagged with its schedule record (`reach-schedule-
  * tagging`), so the per-tab staleness check has no blind spot.
  *
- * Run: `bunx tear test tests/conversion-generation.tear.ts --runs 25`
- * (from packages/ui-races) or `bash tests/gate-conversion-generation.sh`.
+ * Build: the gate runs `--conditions browser`, so `solid-js` resolves to
+ * its BROWSER build (dist/solid.js) — the one the desktop app ships
+ * (packages/ui-races/vite.config.ts and packages/ui/vitest.config.ts use
+ * the same `["development", "browser"]` conditions). With no export
+ * condition Bun resolves the SERVER build (dist/server.js), where signal
+ * writes are synchronous; in the browser build writes are STAGED and a
+ * read in the same task sees the pre-write value until Solid's own
+ * scheduling point publishes them (`schedule()` queues
+ * `queueMicrotask(flush)`, @solidjs/signals prod scheduler.js:618).
+ * The model therefore mirrors the app's task delivery: one action is one
+ * event dispatch — its production calls run in one staged task, with no
+ * flush inside — and each action ends at Solid's post-dispatch flush
+ * (the explicit `flush()` calls below ARE the app's scheduling point,
+ * never an extra one). Where the app delivers two calls in separate
+ * dispatches (pane focus before typing; repointTabs before the tree
+ * refresh), the model keeps the dispatch boundary; where the app runs
+ * them in one dispatch (the repointTabs loop), the model runs them in
+ * one staged task exactly as production does.
+ *
+ * Run: `bunx tear test tests/conversion-generation.tear.ts --runs 25
+ * --conditions browser` (from packages/ui-races) or
+ * `bash tests/gate-conversion-generation.sh`.
  * DOM globals come from `conversion-generation-dom.ts` (happy-dom via
  * @markdraw/ui's devDependency, resolved by relative path — this package
  * adds no dependency). Timers stay with tear's virtual clock
@@ -439,6 +459,13 @@ const conversionGeneration = host<App, Act, void, Snap>({
     const pane0 = paneManager.panes()[0]!;
     openLoadedPaneDoc(pane0, ENTRY_A, TEXT_A);
     paneManager.splitFromActive();
+    // Task boundary: split is its own dispatch (app-shell's split control),
+    // and the next open is a later dispatch — Solid's scheduling point
+    // publishes the staged paneList/activeIndex writes in between
+    // (scheduler.js:618). Without the flush the browser build's
+    // `activePane()` still reads the one-pane list and seeds doc B into
+    // pane 0 (the step-0 `no-cross-pane` failure this replaced).
+    flush();
     openLoadedPaneDoc(paneManager.activePane(), ENTRY_B, TEXT_B);
     // A second (background) tab in each pane: the "switch the active tab"
     // action and the background-tab publication path.
@@ -510,8 +537,16 @@ const conversionGeneration = host<App, Act, void, Snap>({
         `oracle doc ${shown.key} path ${shown.doc.path} != pane ${a.pane} shown path ${pane.selectedFile()?.path}`,
       );
       // The edited pane is the focused one: debouncedConvert routes by the
-      // active pane at call time (create-app-state.ts:1935-1942).
+      // active pane at call time (create-app-state.ts:1935-1942). In the
+      // app the focus is an EARLIER dispatch — the pane mousedown activates
+      // it (pane-view.tsx:472 -> app-shell.tsx:1055 `setActivePane`) and
+      // Solid publishes the staged write at its scheduling point before the
+      // input dispatch runs; the input handler re-asserts the same value
+      // (pane-view.tsx:584). The flush models that boundary: without it the
+      // browser build's staged activeIndex write would route the job to the
+      // previously active pane (a model artifact, not app behavior).
       app.paneManager.setActivePane(a.pane);
+      flush();
       // Typing appends to the pane's LIVE buffer: two tabs of one document
       // (a moved duplicate) hold independent buffers (F2), so the base is
       // the buffer this pane shows, not a per-document oracle text.
@@ -599,17 +634,16 @@ const conversionGeneration = host<App, Act, void, Snap>({
         j.tag ? j.tag.filePath === oldPath : app.pathIndex.get(j.filePath) === shown.key);
       app.lastCarryWhileRunning = running;
       shown.doc.pathHistory.push(newPath);
-      // The tree follows the rename (moveTab looks the file up in it).
-      app.tree = app.tree.map((e) => (e.path === oldPath ? entry : e));
-      runWithOwner(null, () => {
-        app.state.addRoot({ collapsed: false, entries: app.tree, id: ROOT, name: "ws" });
-      });
-      flush();
-      // Mirror production handleRename -> repointTabs (folder.ts:540-556):
-      // EVERY tab in EVERY pane whose path matches takes the new identity,
-      // active tab first — not only the active pane's tab (the F1 failure:
-      // a tab left at the old path makes its pane's next edit convert under
-      // a path the pane does not show, and production drops the result).
+      // Mirror production handleRename -> repointTabs (folder.ts:540-556,
+      // called at :591): EVERY tab in EVERY pane whose path matches takes
+      // the new identity, active tab first — not only the active pane's tab
+      // (the F1 failure: a tab left at the old path makes its pane's next
+      // edit convert under a path the pane does not show, and production
+      // drops the result). repointTabs is ONE event dispatch: the whole
+      // loop runs in a single staged task with no flush inside, exactly as
+      // the app runs it — a second tab's renameOpenTab reads the staged
+      // (pre-loop) tab list and its functional tab-list update chains onto
+      // the first at the task's flush point, as in the browser build.
       for (const pn of app.paneManager.panes()) {
         const tabs = pn.tabs.tabs();
         const activeId = pn.tabs.activeTabId();
@@ -623,9 +657,18 @@ const conversionGeneration = host<App, Act, void, Snap>({
           runWithOwner(null, () => {
             app.actions.renameOpenTab(pn, ROOT, tab.filePath, targetEntry, ROOT, tab.id);
           });
-          flush();
         }
       }
+      // The task boundary publishes the staged tab-list writes.
+      flush();
+      // The tree follows the rename in its own dispatch, like handleRename's
+      // `await refreshRoot(rootId)` AFTER repointTabs (folder.ts:592) —
+      // moveTab looks the file up in it.
+      app.tree = app.tree.map((e) => (e.path === oldPath ? entry : e));
+      runWithOwner(null, () => {
+        app.state.addRoot({ collapsed: false, entries: app.tree, id: ROOT, name: "ws" });
+      });
+      flush();
       shown.doc.path = newPath;
       app.pathIndex.set(newPath, shown.key);
       return;
