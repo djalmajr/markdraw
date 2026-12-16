@@ -2,9 +2,12 @@ import { test } from "@e2e-dev/web";
 import { describe, expect } from "e2e";
 
 describe("site home", () => {
-  test("opens and shows the hero heading and download call to action", async ({ app, screen }) => {
-    // Both targets are web-platform; scope by the target's own port (4321 = site).
-    test.skip(!app.baseUrl.startsWith("http://127.0.0.1:4321"), "site target only");
+  test("opens and shows the hero heading and download call to action", { platforms: ["web"] }, async ({ app, screen }) => {
+    // Platform scoping keeps this off the tauri target (where app.baseUrl
+    // is undefined). site and desktop-web share the `web` platform, so
+    // `platforms` cannot tell them apart: the per-target port guard below
+    // stays for that distinction (4321 = site).
+    test.skip(!app.baseUrl?.startsWith("http://127.0.0.1:4321"), "site target only");
     // Arrange: the runner starts the Astro dev server (see e2e.config.ts).
     await app.open("/");
 

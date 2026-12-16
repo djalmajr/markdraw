@@ -6,9 +6,13 @@ const FIXTURE_ROOT = "/__markdraw_e2e__/sample-workspace";
 describe("desktop-web shell", () => {
   test(
     "opens the sample workspace and shows notes.md preview",
+    { platforms: ["web"] },
     async ({ app, browser, screen }) => {
-      // Both targets are web-platform; scope by the target's own port (2457).
-      test.skip(!app.baseUrl.startsWith("http://127.0.0.1:2457"), "desktop-web target only");
+      // Platform scoping keeps this off the tauri target (where
+      // app.baseUrl is undefined). site and desktop-web share the `web`
+      // platform, so `platforms` cannot tell them apart: the per-target
+      // port guard (2457) stays for that distinction.
+      test.skip(!app.baseUrl?.startsWith("http://127.0.0.1:2457"), "desktop-web target only");
       // Clean-console capture: the e2e browser fixture exposes no
       // documented console/page-error assertion API (checked in
       // node_modules/e2e/docs/reference/web.mdx and the @e2e-dev/web

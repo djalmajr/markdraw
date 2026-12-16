@@ -2,7 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "typeRoots": ["./node_modules/@types", "./apps/desktop/node_modules/@types"],
-    "types": ["node"]
+    "types": ["node", "bun"]
   },
-  "include": ["e2e.config.ts", "tests/e2e/**/*.ts"]
+  "include": ["e2e.config.ts", "tests/e2e/**/*.ts", "tools/e2e-engine-tauri/**/*.ts"]
 }

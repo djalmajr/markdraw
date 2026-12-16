@@ -1,0 +1,637 @@
+import { EngineError, parseKey } from "e2e/engine";
+import type {
+  LocatorAction,
+  NodeRef,
+  ParsedKey,
+} from "e2e/engine";
+
+/**
+ * Synthetic DOM input (stage B1). The bridge has no input commands, so
+ * every action is dispatched as untrusted DOM events (`isTrusted=false`)
+ * from `execute_js`. `fill`/`keyboard.type` dispatch, per character:
+ * `keydown -> keypress -> beforeinput -> input -> keyup`, setting the
+ * value through the native setter between `beforeinput` and `input` so
+ * frameworks reading `currentTarget.value` on `input` (Solid) see it.
+ *
+ * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
+ * never runs the native default, so the defaults below are emulated
+ * explicitly or the key is refused with UNSUPPORTED_CAPABILITY —
+ * never a silent no-op success. Emulated: characters and Space as
+ * text insertion in input/textarea/contenteditable; Enter on a
+ * button/link/input-button (click), Enter in a form's single-line
+ * input (`requestSubmit()`), Enter-newline in textarea; Space on a
+ * button/checkbox/radio (click after keyup, as native); Tab/
+ * Shift+Tab focus movement in tab order; Backspace/Delete and
+ * caret keys (arrows/Home/End) and Ctrl/Cmd+A select-all in
+ * input/textarea; arrows/Home/End value adjustment on range/
+ * number inputs; arrows/Home/End on other non-editable targets
+ * scroll the nearest scroll container (line step, start/end for
+ * Home/End) when keydown was not defaultPrevented. A Shift+letter
+ * inserts the uppercase form. Refused: every named key except
+ * Space on contenteditable (CodeMirror receives insertion only);
+ * PageUp/PageDown everywhere; Insert on input/textarea; Space on
+ * a link or other non-button non-editable; modifier combos other
+ * than Shift+… and Ctrl/Cmd+A; characters, Space, Backspace/
+ * Delete and (outside a form) Enter on non-text-like inputs
+ * (number/date/time/month/week/color/range/file/…), whose arrows
+ * only adjust on number/range; selection keys on <select> and
+ * radio-group arrows; Shift+digit/punctuation (shifted form is
+ * layout-dependent). Other named keys (Escape, F1–F12, Enter on
+ * generic elements) are dispatched to page handlers, which do
+ * run on synthetic events; no browser default exists or is
+ * emulated for them there.
+ */
+
+/** One step of the pure per-character typing plan (unit-testable). */
+export type TypingStep =
+  | { readonly type: "focus" }
+  | { readonly type: "clear" }
+  | { readonly type: "keydown"; readonly key: string }
+  | { readonly type: "keypress"; readonly key: string }
+  | { readonly type: "beforeinput"; readonly data: string }
+  | { readonly type: "set-value-at-cursor"; readonly data: string }
+  | { readonly type: "input"; readonly data: string }
+  | { readonly type: "keyup"; readonly key: string };
+
+export function planTyping(
+  text: string,
+  options: { readonly replace: boolean },
+): TypingStep[] {
+  const steps: TypingStep[] = [{ type: "focus" }];
+  if (options.replace) steps.push({ type: "clear" });
+  for (const ch of text) {
+    steps.push(
+      { type: "keydown", key: ch },
+      { type: "keypress", key: ch },
+      { type: "beforeinput", data: ch },
+      { type: "set-value-at-cursor", data: ch },
+      { type: "input", data: ch },
+      { type: "keyup", key: ch },
+    );
+  }
+  return steps;
+}
+
+export function parsePressKey(key: string): ParsedKey {
+  const parsed = parseKey(key);
+  if (parsed === undefined) {
+    throw new EngineError(
+      "UNSUPPORTED_CAPABILITY",
+      `tauri engine: key ${JSON.stringify(key)} is not in the press-key grammar`,
+      { retryable: false },
+    );
+  }
+  return parsed;
+}
+
+export type ActionErrorCode =
+  | "NODE_STALE"
+  | "NOT_ACTIONABLE"
+  | "UNSUPPORTED_CAPABILITY";
+
+export interface PerformPayload {
+  readonly refId: string;
+  readonly action: LocatorAction;
+  readonly parsedKey?: ParsedKey;
+}
+
+/**
+ * In-page action runner. Self-contained string (no backticks/`${}` inside).
+ * Returns `{ok:true}` or `{__e2eError, message}`; the engine maps the
+ * sentinel to an `EngineError`.
+ */
+export const PERFORM_SOURCE = `(function (payload) {
+  var REF = Symbol.for('e2e.observation.ref');
+  function err(code, message) { return { __e2eError: code, message: message }; }
+  function collectAll() {
+    var out = [];
+    var stack = [document.documentElement];
+    while (stack.length) {
+      var el = stack.pop();
+      if (!el || !el.tagName) continue;
+      out.push(el);
+      var kids = el.children || [];
+      for (var i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      var sr = null;
+      try { sr = el.shadowRoot; } catch (e) { sr = null; }
+      if (sr) {
+        var sk = sr.children || [];
+        for (var j = sk.length - 1; j >= 0; j--) stack.push(sk[j]);
+      }
+    }
+    return out;
+  }
+  function findById(id) {
+    var all = collectAll();
+    for (var i = 0; i < all.length; i++) {
+      if (all[i][REF] === id) return all[i];
+    }
+    return null;
+  }
+  function isEditable(el) {
+    if (!el) return false;
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
+    return !!el.isContentEditable;
+  }
+  function nativeSet(el, value) {
+    var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, value);
+    else el.value = value;
+  }
+  function insertAtCursor(el, ch) {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      var start = (typeof el.selectionStart === 'number') ? el.selectionStart : el.value.length;
+      var end = (typeof el.selectionEnd === 'number') ? el.selectionEnd : start;
+      var next = el.value.slice(0, start) + ch + el.value.slice(end);
+      try {
+        if (typeof el.setRangeText === 'function') {
+          el.setRangeText(ch, start, end, 'end');
+          return true;
+        }
+      } catch (e) {}
+      nativeSet(el, next);
+      try { el.selectionStart = el.selectionEnd = start + ch.length; } catch (e) {}
+      return true;
+    }
+    var ok = false;
+    try { ok = document.execCommand('insertText', false, ch); } catch (e) { ok = false; }
+    if (!ok) {
+      var sel = document.getSelection();
+      if (sel && sel.rangeCount) {
+        var range = sel.getRangeAt(0);
+        range.deleteContents();
+        var node = document.createTextNode(ch);
+        range.insertNode(node);
+        range.setStartAfter(node);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      return false;
+    }
+    return true;
+  }
+  function clearValue(el) {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      nativeSet(el, '');
+      try { el.selectionStart = el.selectionEnd = 0; } catch (e) {}
+    } else {
+      try { document.execCommand('selectAll', false, null); } catch (e) {}
+      try { document.execCommand('delete', false, null); } catch (e) {}
+      if (el.textContent) el.textContent = '';
+    }
+  }
+  function typeChar(el, ch) {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, bubbles: true, cancelable: true }));
+    var proceed = true;
+    try {
+      var bi = new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' });
+      proceed = el.dispatchEvent(bi);
+    } catch (e) { proceed = true; }
+    if (proceed !== false) insertAtCursor(el, ch);
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' })); }
+    catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }
+    el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true, cancelable: true }));
+  }
+  function typeText(el, text, replace) {
+    try { el.focus(); } catch (e) {}
+    if (replace) clearValue(el);
+    var chars = Array.from(text);
+    for (var i = 0; i < chars.length; i++) typeChar(el, chars[i]);
+  }
+  function dispatchKey(el, keyName, mods, withPress) {
+    var init = { key: keyName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
+    el.dispatchEvent(new KeyboardEvent('keydown', init));
+    if (withPress) el.dispatchEvent(new KeyboardEvent('keypress', init));
+    el.dispatchEvent(new KeyboardEvent('keyup', init));
+  }
+  function pressModsOf(parsed) {
+    var mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+    var list = (parsed && parsed.modifiers) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] === 'Shift') mods.shiftKey = true;
+      else if (list[i] === 'Control' || list[i] === 'ControlOrMeta') mods.ctrlKey = true;
+      else if (list[i] === 'Alt') mods.altKey = true;
+      else if (list[i] === 'Meta') mods.metaKey = true;
+    }
+    return mods;
+  }
+  function pressRawKey(parsed) { return parsed && parsed.key.kind === 'char' ? parsed.key.char : (parsed ? parsed.key.name : ''); }
+  function inputTypeOf(el) { return el && el.tagName === 'INPUT' ? String(el.getAttribute('type') || 'text').toLowerCase() : ''; }
+  function isTextLikeEl(el) {
+    if (!el) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName !== 'INPUT') return false;
+    var t = inputTypeOf(el);
+    return t === 'text' || t === 'search' || t === 'tel' || t === 'url' || t === 'email' || t === 'password';
+  }
+  function isCEEl(el) { return !!el && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable; }
+  function isLinkEl(el) { return !!el && el.tagName === 'A' && typeof el.hasAttribute === 'function' && el.hasAttribute('href'); }
+  function isButtonLikeEl(el) {
+    if (!el) return false;
+    if (el.tagName === 'BUTTON') return true;
+    if (el.tagName === 'SUMMARY') return true;
+    if (el.tagName === 'INPUT') { var t = inputTypeOf(el); return t === 'button' || t === 'submit' || t === 'reset' || t === 'image'; }
+    if (isLinkEl(el)) return true;
+    var r = el.getAttribute ? el.getAttribute('role') : null;
+    return r === 'button' || r === 'link';
+  }
+  function isCheckableEl(el) { var t = inputTypeOf(el); return t === 'checkbox' || t === 'radio'; }
+  function isNonTextInputEl(el) { return !!el && el.tagName === 'INPUT' && !isTextLikeEl(el) && !isButtonLikeEl(el) && !isCheckableEl(el); }
+  function inputIsNumberOrRangeEl(el) { var t = inputTypeOf(el); return t === 'number' || t === 'range'; }
+  function describeEl(el) {
+    if (!el) return 'none';
+    var d = String(el.tagName || '?');
+    var t = inputTypeOf(el);
+    if (t) d += '[type=' + t + ']';
+    if (isCEEl(el)) d += '[contenteditable]';
+    return d;
+  }
+  function unsupportedPress(keyLabel, el, why) { return err('UNSUPPORTED_CAPABILITY', 'press: key ' + JSON.stringify(keyLabel) + ' on <' + describeEl(el) + '> is not supported: ' + why); }
+  function formOfEl(el) {
+    try { if (el.form) return el.form; } catch (e) {}
+    try { return el.closest ? el.closest('form') : null; } catch (e) { return null; }
+  }
+  function insertTextWithEvents(el, text) {
+    var proceed = true;
+    try { proceed = el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); } catch (e) { proceed = true; }
+    if (proceed === false) return true;
+    var insertedOk = insertAtCursor(el, text);
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); }
+    catch (e) { try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e2) {} }
+    return insertedOk !== false;
+  }
+  function setCaret(el, start, end) { try { el.selectionStart = start; el.selectionEnd = end; } catch (e) {} }
+  function caretOf(el) {
+    var v = String(el.value == null ? '' : el.value);
+    var s = typeof el.selectionStart === 'number' ? el.selectionStart : v.length;
+    var en = typeof el.selectionEnd === 'number' ? el.selectionEnd : s;
+    return { value: v, start: s, end: en };
+  }
+  function deleteAtCaret(el, keyName) {
+    var c = caretOf(el);
+    var v = c.value;
+    var nv;
+    var pos;
+    if (c.start !== c.end) { nv = v.slice(0, c.start) + v.slice(c.end); pos = c.start; }
+    else if (keyName === 'Backspace') { nv = v.slice(0, Math.max(0, c.start - 1)) + v.slice(c.start); pos = Math.max(0, c.start - 1); }
+    else { nv = v.slice(0, c.start) + v.slice(c.start + 1); pos = c.start; }
+    nativeSet(el, nv);
+    setCaret(el, pos, pos);
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: null, inputType: keyName === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward' })); } catch (e) {}
+  }
+  function moveCaret(el, keyName) {
+    var c = caretOf(el);
+    var v = c.value;
+    var ns = c.start;
+    var ne = c.end;
+    if (keyName === 'ArrowLeft') { if (c.start !== c.end) { ns = ne = c.start; } else { ns = ne = Math.max(0, c.start - 1); } }
+    else if (keyName === 'ArrowRight') { if (c.start !== c.end) { ns = ne = c.end; } else { ns = ne = Math.min(v.length, c.start + 1); } }
+    else if (keyName === 'Home') { ns = ne = 0; }
+    else if (keyName === 'End') { ns = ne = v.length; }
+    else if (keyName === 'ArrowUp') {
+      if (el.tagName === 'TEXTAREA') {
+        var uptoUp = v.slice(0, c.start);
+        var nlUp = uptoUp.lastIndexOf(String.fromCharCode(10));
+        if (nlUp < 0) ns = ne = 0;
+        else { var lsUp = uptoUp.lastIndexOf(String.fromCharCode(10), nlUp - 1) + 1; var colUp = c.start - (nlUp + 1); ns = ne = lsUp + Math.min(colUp, nlUp - lsUp); }
+      } else ns = ne = 0;
+    } else if (keyName === 'ArrowDown') {
+      if (el.tagName === 'TEXTAREA') {
+        var nlDn = v.indexOf(String.fromCharCode(10), c.end);
+        if (nlDn < 0) ns = ne = v.length;
+        else { var lsDn = v.lastIndexOf(String.fromCharCode(10), c.start) + 1; var colDn = c.start - lsDn; var nextNl = v.indexOf(String.fromCharCode(10), nlDn + 1); var lineEndDn = nextNl < 0 ? v.length : nextNl; ns = ne = nlDn + 1 + Math.min(colDn, lineEndDn - (nlDn + 1)); }
+      } else ns = ne = v.length;
+    } else return false;
+    setCaret(el, ns, ne);
+    return true;
+  }
+  function adjustValueInput(el, keyName) {
+    var t = inputTypeOf(el);
+    if (t !== 'range' && t !== 'number') return false;
+    var cur = parseFloat(String(el.value));
+    if (!isFinite(cur)) cur = 0;
+    var minAttr = el.getAttribute ? el.getAttribute('min') : null;
+    var maxAttr = el.getAttribute ? el.getAttribute('max') : null;
+    var stepAttr = el.getAttribute ? el.getAttribute('step') : null;
+    var min = minAttr !== null && isFinite(parseFloat(minAttr)) ? parseFloat(minAttr) : (t === 'range' ? 0 : -Infinity);
+    var max = maxAttr !== null && isFinite(parseFloat(maxAttr)) ? parseFloat(maxAttr) : (t === 'range' ? 100 : Infinity);
+    var step = stepAttr !== null && isFinite(parseFloat(stepAttr)) && parseFloat(stepAttr) > 0 ? parseFloat(stepAttr) : 1;
+    var nv = cur;
+    if (keyName === 'ArrowRight' || keyName === 'ArrowUp') nv = cur + step;
+    else if (keyName === 'ArrowLeft' || keyName === 'ArrowDown') nv = cur - step;
+    else if (keyName === 'Home') nv = min === -Infinity ? cur : min;
+    else if (keyName === 'End') nv = max === Infinity ? cur : max;
+    else return false;
+    if (nv < min) nv = min;
+    if (nv > max) nv = max;
+    nativeSet(el, String(nv));
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true })); } catch (e) {}
+    try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+    return true;
+  }
+  function hasInertSelfOrAncestor(el) {
+    var cur = el;
+    while (cur) {
+      if (cur.inert === true) return true;
+      try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert')) return true; } catch (e) {}
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  function isVisibilityExcluded(el) {
+    if (typeof el.checkVisibility === 'function') {
+      try { return !el.checkVisibility(); } catch (e) {}
+    }
+    var cur = el;
+    while (cur) {
+      if (cur.hidden === true) return true;
+      try { if (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden')) return true; } catch (e) {}
+      try { var st = getComputedStyle(cur); if (st.display === 'none' || st.visibility === 'hidden') return true; } catch (e) {}
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  function isTabbableEl(el) {
+    if (!el || el.disabled === true) return false;
+    var tag = el.tagName;
+    var ti = typeof el.tabIndex === 'number' ? el.tabIndex : -1;
+    if (ti < 0) return false;
+    if (tag === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
+    if (isVisibilityExcluded(el)) return false;
+    if (hasInertSelfOrAncestor(el)) return false;
+    return true;
+  }
+  function tabbableList() {
+    var all = collectAll();
+    var positives = [];
+    var zeros = [];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!isTabbableEl(el)) continue;
+      if (el.tabIndex > 0) positives.push(el); else zeros.push(el);
+    }
+    positives.sort(function (a, b) { return a.tabIndex - b.tabIndex; });
+    return positives.concat(zeros);
+  }
+  function execPress(el, parsed) {
+    var mods = pressModsOf(parsed);
+    var rawKey = pressRawKey(parsed);
+    var isChar = !!(parsed && parsed.key.kind === 'char');
+    var evName = rawKey;
+    var isArrowKey = rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'ArrowUp' || rawKey === 'ArrowDown' || rawKey === 'Home' || rawKey === 'End';
+    var selectAll = (mods.ctrlKey || mods.metaKey) && !mods.altKey && isChar && (rawKey === 'a' || rawKey === 'A');
+    if ((mods.ctrlKey || mods.metaKey || mods.altKey) && !selectAll) return unsupportedPress(rawKey, el, 'modifier combinations other than Ctrl/Cmd+A (select-all) and Shift+key are not emulated');
+    var effectiveChar = rawKey;
+    if (isChar && mods.shiftKey) {
+      if (/^[a-z]$/.test(rawKey)) effectiveChar = rawKey.toUpperCase();
+      else if (rawKey.toLowerCase() !== rawKey.toUpperCase()) effectiveChar = rawKey.toUpperCase();
+      else return unsupportedPress(rawKey, el, 'Shift+character has no derivable shifted form on an unknown keyboard layout (letters shift to uppercase; digits and punctuation are refused)');
+    }
+    evName = rawKey === 'Space' ? ' ' : (isChar ? effectiveChar : rawKey);
+    var ce = isCEEl(el);
+    if (ce) {
+      var ceInsert = (!selectAll && mods.ctrlKey === false && mods.metaKey === false && mods.altKey === false && (isChar || rawKey === 'Space'));
+      if (!ceInsert) return unsupportedPress(rawKey, el, 'on contenteditable only text insertion (characters and Space) is emulated; Enter, Tab, navigation, deletion and select-all keys are refused');
+    }
+    if (rawKey === 'PageUp' || rawKey === 'PageDown') return unsupportedPress(rawKey, el, 'page scrolling keys are refused; use swipe or scrollIntoView');
+    if (rawKey === 'Insert' && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return unsupportedPress(rawKey, el, 'Insert (overstrike toggle) cannot be emulated in an editable field');
+    if (isNonTextInputEl(el)) {
+      if (selectAll) return unsupportedPress(rawKey, el, 'select-all is only emulated in text-like inputs and textarea');
+      if (isChar || rawKey === 'Space' || rawKey === 'Backspace' || rawKey === 'Delete') return unsupportedPress(rawKey, el, 'characters, Space and deletion cannot be emulated on this input type; set the value with fill/clear instead');
+      if (rawKey === 'Enter' && !formOfEl(el)) return unsupportedPress(rawKey, el, 'Enter on this input type outside a form has no emulated default');
+      if (isArrowKey && !inputIsNumberOrRangeEl(el)) return unsupportedPress(rawKey, el, 'arrow/Home/End adjustment on this input type is not emulated (only number/range inputs adjust their value)');
+    }
+    if (el.tagName === 'SELECT' && (isChar || rawKey === 'Space' || rawKey === 'Enter' || rawKey === 'Backspace' || rawKey === 'Delete' || isArrowKey)) return unsupportedPress(rawKey, el, 'selection changes on <select> (type-ahead, arrows/Home/End, Enter/Space) are not emulated');
+    if (inputTypeOf(el) === 'radio' && isArrowKey) return unsupportedPress(rawKey, el, 'radio-group arrow navigation is not emulated');
+    if (rawKey === 'Space' && isLinkEl(el)) return unsupportedPress(rawKey, el, 'Space on a link scrolls the page natively and does not activate it; that default is not emulated');
+    if (rawKey === 'Space' && !ce && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !isCheckableEl(el) && !isButtonLikeEl(el)) return unsupportedPress(rawKey, el, 'Space is only emulated as text insertion in an editable field or as activation of a button/checkbox/radio; on this element its native default is page scrolling, which is not emulated');
+    if (selectAll && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return unsupportedPress(rawKey, el, 'select-all is only emulated in input/textarea');
+    var isTab = rawKey === 'Tab';
+    var tabTarget = null;
+    if (isTab) {
+      var list = tabbableList();
+      var idx = -1;
+      for (var ti2 = 0; ti2 < list.length; ti2++) { if (list[ti2] === el) { idx = ti2; break; } }
+      if (mods.shiftKey) tabTarget = idx > 0 ? list[idx - 1] : (idx === -1 && list.length > 0 ? list[list.length - 1] : null);
+      else tabTarget = idx >= 0 ? (idx + 1 < list.length ? list[idx + 1] : null) : (list.length > 0 ? list[0] : null);
+      if (!tabTarget) return unsupportedPress(rawKey, el, 'no ' + (mods.shiftKey ? 'previous' : 'next') + ' focusable element in tab order');
+    }
+    var withPress = isChar || rawKey === 'Enter';
+    var keyInit = { key: evName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
+    var keydownPrevented = el.dispatchEvent(new KeyboardEvent('keydown', keyInit)) === false;
+    if (withPress) el.dispatchEvent(new KeyboardEvent('keypress', keyInit));
+    var activateAfterKeyup = false;
+    var insertFailed = false;
+    var lateError = null;
+    if (isTab) {
+      try { tabTarget.focus(); } catch (e) {}
+      if (document.activeElement !== tabTarget) lateError = err('NOT_ACTIONABLE', 'press: Tab focus did not land on the next focusable element');
+    } else if (selectAll) {
+      setCaret(el, 0, String(el.value == null ? '' : el.value).length);
+    } else if (isChar) {
+      if (isTextLikeEl(el) || ce) { if (!insertTextWithEvents(el, effectiveChar)) insertFailed = true; }
+    } else if (rawKey === 'Space') {
+      if (ce) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
+      else if (isCheckableEl(el) || isButtonLikeEl(el)) { activateAfterKeyup = true; }
+      else if (isTextLikeEl(el)) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
+    } else if (rawKey === 'Enter') {
+      if (isCheckableEl(el)) {
+      } else if (isButtonLikeEl(el)) {
+        if (typeof el.click === 'function') el.click();
+      } else if (el.tagName === 'TEXTAREA') {
+        insertTextWithEvents(el, String.fromCharCode(10));
+      } else if (el.tagName === 'INPUT') {
+        var form = formOfEl(el);
+        if (form) {
+          if (typeof form.requestSubmit === 'function') form.requestSubmit();
+          else lateError = unsupportedPress(rawKey, el, 'Enter in a form input needs form.requestSubmit(), which this form does not provide');
+        }
+      }
+    } else if (rawKey === 'Backspace' || rawKey === 'Delete') {
+      if (isTextLikeEl(el)) deleteAtCaret(el, rawKey);
+    } else if (isArrowKey) {
+      if (isTextLikeEl(el)) moveCaret(el, rawKey);
+      else if (inputIsNumberOrRangeEl(el)) adjustValueInput(el, rawKey);
+      else if (!keydownPrevented) scrollForArrowKey(el, rawKey);
+    }
+    el.dispatchEvent(new KeyboardEvent('keyup', keyInit));
+    if (activateAfterKeyup && typeof el.click === 'function') el.click();
+    if (lateError) return lateError;
+    if (insertFailed) return unsupportedPress(rawKey, el, 'text insertion into this contenteditable was refused by the editor (insertText failed)');
+    return { ok: true };
+  }
+  function scrollMain(direction) {
+    var delta = direction === 'down' ? 400 : direction === 'up' ? -400 : direction === 'right' ? 400 : -400;
+    var horizontal = direction === 'left' || direction === 'right';
+    var best = null;
+    var bestArea = 0;
+    var all = collectAll();
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      var canY = el.scrollHeight > el.clientHeight + 1;
+      var canX = el.scrollWidth > el.clientWidth + 1;
+      if (horizontal ? !canX : !canY) continue;
+      var area = el.clientWidth * el.clientHeight;
+      if (area > bestArea) { bestArea = area; best = el; }
+    }
+    if (best) {
+      if (horizontal) best.scrollBy({ left: delta, top: 0 }); else best.scrollBy({ top: delta, left: 0 });
+      return;
+    }
+    var sc = document.scrollingElement;
+    if (sc) { if (horizontal) sc.scrollBy({ left: delta, top: 0 }); else sc.scrollBy({ top: delta, left: 0 }); }
+  }
+  function scrollContainerOf(el, direction) {
+    var horizontal = direction === 'left' || direction === 'right';
+    var delta = direction === 'down' ? 400 : direction === 'up' ? -400 : direction === 'right' ? 400 : -400;
+    var cur = el;
+    while (cur && cur !== document.body) {
+      var can = horizontal ? cur.scrollWidth > cur.clientWidth + 1 : cur.scrollHeight > cur.clientHeight + 1;
+      if (can) {
+        if (horizontal) cur.scrollBy({ left: delta, top: 0 }); else cur.scrollBy({ top: delta, left: 0 });
+        return;
+      }
+      cur = cur.parentElement;
+    }
+    scrollMain(direction);
+  }
+  function applyArrowScroll(el, keyName) {
+    if (keyName === 'ArrowDown') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: 40, left: 0 }); else if (typeof el.scrollTop === 'number') el.scrollTop += 40; }
+    else if (keyName === 'ArrowUp') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: -40, left: 0 }); else if (typeof el.scrollTop === 'number') el.scrollTop -= 40; }
+    else if (keyName === 'ArrowRight') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: 0, left: 40 }); else if (typeof el.scrollLeft === 'number') el.scrollLeft += 40; }
+    else if (keyName === 'ArrowLeft') { if (typeof el.scrollBy === 'function') el.scrollBy({ top: 0, left: -40 }); else if (typeof el.scrollLeft === 'number') el.scrollLeft -= 40; }
+    else if (keyName === 'Home') { if (typeof el.scrollTop === 'number') el.scrollTop = 0; else if (typeof el.scrollBy === 'function') el.scrollBy({ top: -(el.scrollHeight || 0), left: 0 }); }
+    else if (keyName === 'End') { var maxTop = Math.max(0, (el.scrollHeight || 0) - (el.clientHeight || 0)); if (typeof el.scrollTop === 'number') el.scrollTop = maxTop; else if (typeof el.scrollBy === 'function') el.scrollBy({ top: el.scrollHeight || 0, left: 0 }); }
+  }
+  function scrollForArrowKey(el, keyName) {
+    var vertical = keyName === 'ArrowUp' || keyName === 'ArrowDown' || keyName === 'Home' || keyName === 'End';
+    var cur = el;
+    while (cur && cur !== document.documentElement) {
+      var can = vertical ? (cur.scrollHeight > cur.clientHeight + 1) : (cur.scrollWidth > cur.clientWidth + 1);
+      if (can) { applyArrowScroll(cur, keyName); return; }
+      cur = cur.parentElement;
+    }
+    var sc = null;
+    try { sc = document.scrollingElement; } catch (e) { sc = null; }
+    if (!sc) sc = document.documentElement;
+    if (sc) {
+      var canSc = vertical ? (sc.scrollHeight > sc.clientHeight + 1) : (sc.scrollWidth > sc.clientWidth + 1);
+      if (canSc) applyArrowScroll(sc, keyName);
+    }
+  }
+  function fireClick(el) {
+    try { el.focus(); } catch (e) {}
+    var opts = { bubbles: true, cancelable: true };
+    el.dispatchEvent(new PointerEvent('pointerdown', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new PointerEvent('pointerup', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    if (typeof el.click === 'function') el.click();
+    else el.dispatchEvent(new MouseEvent('click', opts));
+  }
+  var action = payload.action;
+  var kind = action.kind;
+  if (payload.refId === 'root' && kind === 'swipe') {
+    scrollMain(action.direction);
+    return { ok: true };
+  }
+  if (kind === 'keyboard-type') {
+    var target = document.activeElement;
+    if (!isEditable(target)) return err('NOT_ACTIONABLE', 'keyboard.type: no editable element has focus (activeElement is ' + (target ? target.tagName : 'none') + ')');
+    typeText(target, String(action.text || ''), !!action.replace);
+    return { ok: true };
+  }
+  if (kind === 'keyboard-press') {
+    var kt = document.activeElement || document.body;
+    return execPress(kt, payload.parsedKey);
+  }
+  var el = findById(payload.refId);
+  if (!el) return err('NODE_STALE', 'node ' + payload.refId + ' is gone');
+  if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') {
+    if (kind === 'tap' || kind === 'doubleTap' || kind === 'secondaryTap' || kind === 'fill' || kind === 'press') {
+      return err('NOT_ACTIONABLE', 'node ' + payload.refId + ' is disabled');
+    }
+  }
+  switch (kind) {
+    case 'tap':
+      try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      fireClick(el);
+      return { ok: true };
+    case 'doubleTap':
+      try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      fireClick(el);
+      fireClick(el);
+      el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+      return { ok: true };
+    case 'secondaryTap':
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      return { ok: true };
+    case 'focus':
+      try { el.focus(); } catch (e) {}
+      if (document.activeElement !== el) return err('NOT_ACTIONABLE', 'focus: node ' + payload.refId + ' did not receive focus');
+      return { ok: true };
+    case 'hover':
+      el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
+      return { ok: true };
+    case 'scrollIntoView':
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      return { ok: true };
+    case 'fill':
+      if (!isEditable(el)) return err('NOT_ACTIONABLE', 'fill: node ' + payload.refId + ' is not an editable input, textarea, or contentEditable');
+      typeText(el, String(action.value == null ? '' : action.value), true);
+      return { ok: true };
+    case 'clear':
+      if (!isEditable(el)) return err('NOT_ACTIONABLE', 'clear: node ' + payload.refId + ' is not editable');
+      try { el.focus(); } catch (e) {}
+      clearValue(el);
+      try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: null, inputType: 'deleteContent' })); }
+      catch (e) { el.dispatchEvent(new Event('input', { bubbles: true })); }
+      return { ok: true };
+    case 'press': {
+      try { el.focus(); } catch (e) {}
+      return execPress(el, payload.parsedKey);
+    }
+    case 'swipe':
+      scrollContainerOf(el, action.direction);
+      return { ok: true };
+    default:
+      return err('UNSUPPORTED_CAPABILITY', 'action ' + kind + ' is not supported by the tauri engine');
+  }
+})`;
+
+export function performScript(payload: PerformPayload): string {
+  return `${PERFORM_SOURCE}(${JSON.stringify(payload)})`;
+}
+
+/** Map an in-page result sentinel to an EngineError (or undefined = ok). */
+export function throwIfActionError(result: unknown, ref: NodeRef): void {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+    throw new EngineError(
+      "ENGINE_FAILURE",
+      `tauri engine: perform returned no usable result for node ${ref.id} (got ${result === null ? "null" : Array.isArray(result) ? "array" : typeof result})`,
+      { retryable: false },
+    );
+  }
+  const r = result as { __e2eError?: unknown; message?: unknown };
+  if (typeof r.__e2eError !== "string") return;
+  const code = r.__e2eError as ActionErrorCode;
+  const message =
+    typeof r.message === "string"
+      ? r.message
+      : `action failed on node ${ref.id} (${code})`;
+  throw new EngineError(
+    (["NODE_STALE", "NOT_ACTIONABLE", "UNSUPPORTED_CAPABILITY"].includes(
+      code,
+    )
+      ? code
+      : "ENGINE_FAILURE") as ActionErrorCode,
+    message,
+    { retryable: code === "NODE_STALE" },
+  );
+}

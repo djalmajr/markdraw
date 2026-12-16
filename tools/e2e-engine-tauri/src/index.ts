@@ -1,0 +1,474 @@
+import {
+  ConfigurationError,
+  defineEngine,
+  EngineError,
+  resolveExpression,
+} from "e2e/engine";
+import type {
+  EngineFixtureContext,
+  EngineHandle,
+  EngineSnapshot,
+  LocatorAction,
+  NodeRef,
+  OperationContext,
+  SemanticNode,
+} from "e2e/engine";
+import {
+  BridgeError,
+  BridgeTimeoutError,
+  TauriBridgeClient,
+} from "./bridge.ts";
+import {
+  assertE2eWindow,
+  resolveTauriOptions,
+  type TauriEngineOptions,
+} from "./options.ts";
+import {
+  parsePressKey,
+  performScript,
+  throwIfActionError,
+  type PerformPayload,
+} from "./perform.ts";
+import {
+  parseReaderPayload,
+  readerScript,
+  stripEmptyForObservation,
+} from "./reader.ts";
+
+export type { TauriEngineOptions } from "./options.ts";
+export {
+  EXPECTED_WINDOW_TITLE,
+  OWNER_BRIDGE_PORT,
+  resolveTauriOptions,
+} from "./options.ts";
+
+/** The fixture this engine contributes: non-UI steps over the bridge. */
+export interface TauriFixture {
+  evalJs(script: string): Promise<unknown>;
+  invoke(
+    command: string,
+    args?: Record<string, unknown>,
+  ): Promise<unknown>;
+  emit(event: string, payload?: unknown): Promise<unknown>;
+}
+
+/** Test fixtures a `tauri` target carries beside `screen`/`app`. */
+export interface TauriFixtures {
+  readonly tauri: TauriFixture;
+}
+
+const sleep = (ms: number) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+const ROOT_REF: NodeRef = { id: "root", revision: "" };
+
+export function tauri(
+  options: TauriEngineOptions = {},
+): EngineHandle<TauriFixtures, "tauri"> {
+  const resolved = resolveTauriOptions(options);
+  let client: TauriBridgeClient | null = null;
+
+  const requireClient = (): TauriBridgeClient => {
+    if (client === null || client.closed) {
+      throw new EngineError(
+        "INVALID_STATE",
+        "tauri engine is not initialized (no bridge connection); init must run first",
+        { retryable: false },
+      );
+    }
+    return client;
+  };
+
+  const evalBounded = async (
+    script: string,
+    context?: OperationContext,
+    timeoutCode:
+      | "ENGINE_FAILURE"
+      | "ACTION_MAY_HAVE_COMMITTED"
+      | "OPERATION_TIMEOUT" = "ENGINE_FAILURE",
+  ): Promise<unknown> => {
+    const budget = context?.timeoutMs;
+    const timeoutMs =
+      budget !== undefined && budget > 0
+        ? Math.min(budget, 4_500)
+        : 4_500;
+    try {
+      return await requireClient().evalJs(script, timeoutMs);
+    } catch (err) {
+      if (err instanceof EngineError) throw err;
+      const message = (err as Error).message;
+      // Structured signal only: BridgeTimeoutError is raised solely by
+      // this client's own timer. A page/bridge error that merely says
+      // "timeout" is an ENGINE_FAILURE, never a timeout.
+      if (err instanceof BridgeTimeoutError) {
+        if (timeoutCode === "OPERATION_TIMEOUT") {
+          throw new EngineError(
+            "OPERATION_TIMEOUT",
+            `tauri bridge read timed out after ${timeoutMs}ms: ${message}`,
+            { retryable: false, cause: err },
+          );
+        }
+        if (timeoutCode === "ACTION_MAY_HAVE_COMMITTED") {
+          throw new EngineError(
+            "ACTION_MAY_HAVE_COMMITTED",
+            `tauri bridge execute_js timed out; the action may already have reached the app: ${message}`,
+            { retryable: false, cause: err },
+          );
+        }
+      }
+      throw new EngineError(
+        "ENGINE_FAILURE",
+        `tauri bridge execute_js failed: ${message}`,
+        { retryable: false, cause: err },
+      );
+    }
+  };
+
+  /**
+   * After a reload, `typeof window.__DEV__` alone is not proof of a fresh
+   * page: the old page still answers until navigation commits, and work
+   * issued then is lost with it. The caller marks the old window first;
+   * a fresh page has no mark. Poll until __DEV__ is back AND the mark
+   * is gone.
+   */
+  const waitForFreshPage = async (token: string): Promise<void> => {
+    const timeoutMs = Math.min(resolved.readyTimeoutMs, 30_000);
+    const deadline = Date.now() + timeoutMs;
+    let lastError = "";
+    while (Date.now() < deadline) {
+      await sleep(200);
+      try {
+        const probe = (await requireClient().evalJs(
+          `({ dev: typeof window.__DEV__, mark: window.__e2eTauriPageMark || null })`,
+          2_000,
+        )) as { dev?: unknown; mark?: unknown } | null;
+        if (probe?.dev === "object" && probe.mark !== token) return;
+        lastError = `dev=${String(probe?.dev)} mark=${String(probe?.mark)}`;
+      } catch (err) {
+        lastError = (err as Error).message;
+      }
+    }
+    throw new EngineError(
+      "INVALID_STATE",
+      `tauri engine: fresh page after reload never became ready within ${timeoutMs}ms (${lastError || "no response"})`,
+      { retryable: false },
+    );
+  };
+
+  const reloadAndWait = async (prepareScript: string): Promise<void> => {
+    const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    // Freshness is only decidable when the mark was actually written:
+    // a missing mark on old-page probe answers (mark: null) must never
+    // count as a fresh page. A failed mark write is an error. The
+    // plugin's execute_js does not reliably return the script's
+    // completion value, so confirm by reading the mark back.
+    try {
+      await requireClient().evalJs(
+        `${prepareScript} window.__e2eTauriPageMark = ${JSON.stringify(token)}; 'marked'`,
+        2_000,
+      );
+    } catch (err) {
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark write failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
+    let readBack: unknown;
+    try {
+      readBack = await requireClient().evalJs(
+        "window.__e2eTauriPageMark || null",
+        2_000,
+      );
+    } catch (err) {
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark read-back failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
+    if (readBack !== token) {
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark was not written (read back ${JSON.stringify(readBack)}), refusing to treat the current page as fresh after reload`,
+        { retryable: false },
+      );
+    }
+    try {
+      await evalBounded("location.reload(); 'reloading'");
+    } catch {
+      // A reload dispatch can interrupt its own script_result
+      // round-trip; that is only accepted together with the written
+      // mark above — the fresh-page poll then requires mark !== token
+      // (old page answers mark === token), and times out as an error
+      // if the reload never happened.
+    }
+    await waitForFreshPage(token);
+  };
+
+  const waitForDev = async (
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    let lastError = "";
+    while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        throw new EngineError("CANCELLED", "tauri engine wait aborted", {
+          retryable: false,
+        });
+      }
+      try {
+        const t = await requireClient().evalJs(
+          "typeof window.__DEV__",
+          2_000,
+        );
+        if (t === "object") return;
+        lastError = `typeof window.__DEV__ is ${JSON.stringify(t)}`;
+      } catch (err) {
+        lastError = (err as Error).message;
+      }
+      await sleep(250);
+    }
+    throw new EngineError(
+      "INVALID_STATE",
+      `tauri engine: window.__DEV__ never appeared within ${timeoutMs}ms (${lastError || "no response"})`,
+      { retryable: false },
+    );
+  };
+
+  interface SnapshotInternal {
+    root: SemanticNode;
+    children: SemanticNode[];
+    carry: { truncated: boolean; viewport: { width: number; height: number }; location: string };
+  }
+
+  const readSnapshot = async (
+    context?: OperationContext,
+  ): Promise<SnapshotInternal> => {
+    const data = await evalBounded(
+      readerScript(resolved.nodeCap),
+      context,
+      "OPERATION_TIMEOUT",
+    );
+    const payload = parseReaderPayload(data);
+    const root: SemanticNode = {
+      ref: { id: "root", revision: "" },
+      role: "window",
+      children: payload.nodes,
+    };
+    return {
+      root,
+      children: payload.nodes,
+      carry: {
+        truncated: payload.truncated,
+        viewport: payload.viewport,
+        location: payload.title || payload.url,
+      },
+    };
+  };
+
+  const runPerform = async (
+    payload: PerformPayload,
+    ref: NodeRef,
+    context?: OperationContext,
+  ): Promise<void> => {
+    const result = await evalBounded(
+      performScript(payload),
+      context,
+      "ACTION_MAY_HAVE_COMMITTED",
+    );
+    throwIfActionError(result, ref);
+  };
+
+  const toSnapshot = (internal: SnapshotInternal): EngineSnapshot => ({
+    ...(internal.carry.location
+      ? { location: internal.carry.location }
+      : {}),
+    root: {
+      ref: internal.root.ref,
+      role: "window",
+      children: internal.root.children
+        ? stripEmptyForObservation(internal.root.children)
+        : [],
+    },
+    viewport: internal.carry.viewport,
+    ...(internal.carry.truncated ? { truncated: true } : {}),
+  });
+
+  return defineEngine<TauriFixtures, "tauri">({
+    name: "tauri",
+    version: "0.1.0",
+    spiVersion: 1,
+    platform: "tauri",
+    workers: 1,
+    validateApp(_app, info) {
+      // Attach-only in stage B1: no app URL/command is consumed; the
+      // instance is supplied by E2E_HOLD=1 scripts/run-e2e.sh.
+      void info;
+    },
+    async init(info) {
+      client?.close();
+      client = null;
+      const deadline = Date.now() + resolved.readyTimeoutMs;
+      let lastError = "";
+      let connected: TauriBridgeClient | null = null;
+      while (Date.now() < deadline) {
+        if (info.signal.aborted) {
+          throw new EngineError(
+            "CANCELLED",
+            "tauri engine init aborted before connecting to the bridge",
+            { retryable: false },
+          );
+        }
+        try {
+          connected = await TauriBridgeClient.connect(
+            resolved.bridgeHost,
+            resolved.bridgePort,
+            Math.min(2_000, Math.max(250, deadline - Date.now())),
+          );
+          break;
+        } catch (err) {
+          lastError = (err as Error).message;
+          await sleep(250);
+        }
+      }
+      if (connected === null) {
+        throw new EngineError(
+          "INVALID_STATE",
+          `tauri engine: cannot connect to the bridge at ${resolved.bridgeHost}:${resolved.bridgePort} within ${resolved.readyTimeoutMs}ms (${lastError}); is the isolated e2e instance running? Start it with: E2E_HOLD=1 bash scripts/run-e2e.sh`,
+          { retryable: false },
+        );
+      }
+      // Identity guard first: the bridge is assigned to `client` only
+      // after the handshake title proves it is the e2e instance. On
+      // any guard failure it is closed and never reachable.
+      try {
+        const windows = await connected.listWindows();
+        assertE2eWindow(windows, resolved.windowLabel);
+      } catch (err) {
+        connected.close();
+        throw err;
+      }
+      client = connected;
+      try {
+        await waitForDev(resolved.readyTimeoutMs, info.signal);
+      } catch (err) {
+        client = null;
+        connected.close();
+        throw err;
+      }
+      info.log(
+        `tauri bridge connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")`,
+      );
+    },
+    async dispose() {
+      client?.close();
+      client = null;
+    },
+    // Attach mode (B1): no process lifecycle here or in finish. The
+    // instance is owned by scripts/run-e2e.sh; never signal anything.
+    async prepare() {},
+    async finish() {},
+    async observe(context) {
+      const internal = await readSnapshot(context);
+      return toSnapshot(internal);
+    },
+    async locate(expression, context) {
+      // No timeout swallowing: a read that times out throws
+      // OPERATION_TIMEOUT from readSnapshot (see evalBounded). `[]`
+      // means only a completed read with no matches, so hidden/absent
+      // assertions can never pass on a slow or hung app.
+      const internal = await readSnapshot(context);
+      return resolveExpression(expression, [internal.root]);
+    },
+    actions: [
+      "tap",
+      "fill",
+      "clear",
+      "press",
+      "focus",
+      "hover",
+      "scrollIntoView",
+      "swipe",
+    ],
+    async perform(ref, action: LocatorAction, context) {
+      if (action.kind === "fill" && action.sensitive) {
+        throw new EngineError(
+          "UNSUPPORTED_CAPABILITY",
+          "tauri engine: sensitive (secret) fill is not supported in attach mode",
+          { retryable: false },
+        );
+      }
+      const payload: PerformPayload =
+        action.kind === "press"
+          ? { refId: ref.id, action, parsedKey: parsePressKey(action.key) }
+          : { refId: ref.id, action };
+      await runPerform(payload, ref, context);
+    },
+    keyboard: {
+      async type(text, keyboardOptions, context) {
+        const payload: PerformPayload = {
+          refId: "root",
+          action: {
+            kind: "keyboard-type",
+            text,
+            replace: keyboardOptions.replace,
+          } as never,
+        };
+        const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
+        throwIfActionError(result, ROOT_REF);
+      },
+      async press(key, context) {
+        const parsed = parsePressKey(key);
+        const payload: PerformPayload = {
+          refId: "root",
+          action: { kind: "keyboard-press" } as never,
+          parsedKey: parsed,
+        };
+        const result = await evalBounded(performScript(payload), context, "ACTION_MAY_HAVE_COMMITTED");
+        throwIfActionError(result, ROOT_REF);
+      },
+    },
+    session: {
+      async restart() {
+        await reloadAndWait("");
+      },
+      async reset() {
+        await reloadAndWait(
+          "try { localStorage.clear(); } catch (e) {} try { sessionStorage.clear(); } catch (e) {}",
+        );
+      },
+    },
+    fixtures: {
+      tauri: (context: EngineFixtureContext) =>
+        context.fixture(
+          "tauri",
+          {
+            evalJs: async (script: string) => {
+              try {
+                return await requireClient().evalJs(script);
+              } catch (err) {
+                if (err instanceof BridgeError) throw err;
+                throw err;
+              }
+            },
+            invoke: async (
+              command: string,
+              args: Record<string, unknown> = {},
+            ) => requireClient().invoke(command, args),
+            emit: async (event: string, payload: unknown = null) =>
+              requireClient().emit(event, payload),
+          } satisfies TauriFixture,
+          {
+            evalJs: { kind: "resource" },
+            invoke: { kind: "resource" },
+            emit: { kind: "resource" },
+          },
+        ),
+    },
+  });
+}
+
+export default tauri;
+export { ConfigurationError };

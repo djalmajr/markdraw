@@ -142,3 +142,95 @@ bun run e2e                                  # existing bun suite (real Tauri we
 
 Runner output goes to `.e2e/` (git-ignored). Each smoke test is
 locator-only (no model) and must pass alone, twice in a row.
+
+## Real Tauri app — stage B1 (attach mode)
+
+A custom in-process engine (`tools/e2e-engine-tauri/`, `defineEngine`,
+SPI v1, platform `tauri`, one worker) drives the **real** Markdraw app
+(WebKitGTK webview) through the existing debug bridge
+(`tauri-plugin-mcp-bridge` WebSocket). Stage B1 only **attaches** to an
+instance somebody else started; it never spawns or signals a process.
+Spawn mode (the engine owning the isolated instance lifecycle, the way
+`scripts/run-e2e.sh` does today) is stage B2.
+
+- Factory: `tauri({ bridgeHost = "127.0.0.1", bridgePort = 9323,
+  windowLabel = "main", readyTimeoutMs = 30000, nodeCap })`, imported
+  from `e2e/engine` only. **`bridgePort: 9223` is refused with
+  `INVALID_CONFIG`** — that is the owner's hand-run app bridge.
+- Identity guard in `init`: `list_windows` handshake, and the window
+  title must be `Markdraw (e2e)` (`tauri.e2e.conf.json`), else the run
+  fails touching nothing. Then it polls `typeof window.__DEV__`, like
+  `scripts/wait-app-ready.ts`.
+- Observation: a minimal in-page reader of our own (role, accessible
+  name, text, value, rect, `data-testid`, states; placeholder names a
+  textbox per HTML-AAM) run through one `execute_js`, node-capped
+  (`truncated` when capped), elements stamped with
+  `Symbol.for('e2e.observation.ref')` so `perform` can re-find them.
+  Matching is `resolveExpression` over that tree. The contributed
+  `tauri` fixture (`evalJs`, `invoke`, `emit`, wrapped with
+  `context.fixture`) covers non-UI steps such as `__DEV__.openFolder`.
+- Session: `session.restart` = `location.reload()` + wait for a fresh
+  page's `__DEV__`; `session.reset` (`app.clearState()`) = clear
+  local/session storage, then restart. There is no `session.open`
+  (the runner's `app.open()` falls back to restart).
+
+**Synthetic-input limit.** The bridge has no keyboard/mouse commands,
+so actions are synthetic DOM events (`isTrusted === false`): `tap`
+clicks, and `fill`/`keyboard.type` dispatch per character
+`keydown → keypress → beforeinput → input → keyup`, setting the value
+through the native setter so Solid's `onInput` sees it. IME composition,
+dead keys, trusted-input-only paths, and real pointer physics are not
+modelled; real input (e.g. `wtype` against the focused eDP-2 window) is
+a later, opt-in option. Editor-composition behaviour is not proven by
+this layer.
+
+**`press` keys: emulated or refused.** A synthetic `KeyboardEvent`
+never runs the native default, so `press`/`keyboard.press` either
+emulates the default below or refuses the key with
+`UNSUPPORTED_CAPABILITY` naming the key and element — never a silent
+no-op success. Page `keydown` handlers still receive every accepted
+key; only the defaults listed here are emulated.
+
+| Key | input/textarea | button/link/summary/checkbox | contenteditable (CodeMirror) | elsewhere |
+| --- | --- | --- | --- | --- |
+| character (no Ctrl/Meta/Alt) | insert at caret (text-like); **refused on non-text-like inputs** (number, date, time, datetime-local, month, week, color, range, file, …) | dispatched to handlers | insert via `beforeinput` + `execCommand('insertText')`; refused if the editor refuses insertion | dispatched |
+| `Shift`+letter | insert the uppercase form | dispatched with the uppercase key | insert the uppercase form | dispatched with the uppercase key |
+| `Shift`+digit/punctuation | refused everywhere — the shifted form depends on the keyboard layout | refused | refused | refused |
+| `Space` | insert a space (text-like); refused on non-text-like inputs | activate: click after `keyup` (link refused — native scrolls; `<summary>` activates like a button) | insert a space | refused (native default is page scroll) |
+| `Enter` | form single-line input (text-like and non-text-like): `requestSubmit()`; textarea: newline; text-like with no form: dispatched; non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: dispatched only, native does not activate) | refused | dispatched |
+| `Tab` / `Shift+Tab` | move focus in tab order, skipping focusables under hidden / `display:none` / `inert` ancestors; refused when no successor/predecessor or focus does not land (`document.activeElement` is verified) | same | refused | same |
+| `Backspace` / `Delete` | edit at caret (text-like); refused on non-text-like inputs | dispatched | refused | dispatched |
+| arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest scroll container (line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
+| Ctrl/Cmd+A | select all | refused | refused | refused |
+| `PageUp` / `PageDown` | refused everywhere — use swipe/scrollIntoView | refused | refused | refused |
+| `Insert` | refused (overstrike not modelled) | dispatched | refused | dispatched |
+| `Escape`, `F1`–`F12` | dispatched (no browser default emulated) | dispatched | refused | dispatched |
+| other Ctrl/Meta/Alt combos | refused | refused | refused | refused |
+
+Selection keys on `<select>` (type-ahead, arrows/`Home`/`End`, `Enter`/Space)
+are refused everywhere: changing the selection is not emulated. The `focus`
+action likewise verifies `document.activeElement` after focusing and returns
+`NOT_ACTIONABLE` when focus did not land.
+
+### Running the tauri target
+
+```bash
+# Terminal 1 — the isolated instance (bridge 9323, Vite 2446, window
+# silently moved to eDP-2 workspace 2 by the script):
+E2E_HOLD=1 bash scripts/run-e2e.sh
+
+# Terminal 2 — the e2e run against it:
+MARKDRAW_E2E_TAURI=attach bunx e2e run --target tauri
+```
+
+The `tauri` target exists in `e2e.config.ts` **only** when
+`MARKDRAW_E2E_TAURI=attach` is set, so `bun run e2e:cli` with the
+variable unset still runs just `site` + `desktop-web`. Tests under
+`tests/e2e/tauri/` declare `platforms: ['tauri']`; the web tests
+declare `platforms: ['web']` and keep their per-target port guard
+(both web targets share the `web` platform, so `platforms` alone
+cannot tell `site` from `desktop-web`).
+
+Unit tests for the engine (options/identity, typing plan, expression
+matching, bridge client against a fake bridge) run with no app:
+`bun test tools/e2e-engine-tauri`.
