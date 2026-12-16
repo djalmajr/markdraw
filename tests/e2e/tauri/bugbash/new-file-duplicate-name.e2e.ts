@@ -52,6 +52,17 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// The workspace-actions button sits in a hover-reveal wrapper
+// (resting opacity 0, .workspace-root-actions in index.css); see
+// openRowMenu above for why a locator cannot tap it.
+async function openWorkspaceMenu(
+  tauri: TauriFixtures["tauri"],
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
+  );
+}
+
 describe("bugbash F8 duplicate create name", () => {
   test(
     "New File with an existing name is refused visibly, not silently",
@@ -60,9 +71,9 @@ describe("bugbash F8 duplicate create name", () => {
       tags: ["bugbash"],
       fail: "F8 app defect: duplicate create name closes the inline field with no user-visible message (handleCreate only console.errors)",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await screen.getByRole("button", /workspace actions/i).tap();
+      await openWorkspaceMenu(tauri);
       await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
       await screen.getByRole("menuitem", /new file/i).tap();
 

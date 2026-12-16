@@ -189,7 +189,39 @@ against a held instance. Spawn-mode lifecycle unit tests
   textbox per HTML-AAM) run through one `execute_js`, node-capped
   (`truncated` when capped), elements stamped with
   `Symbol.for('e2e.observation.ref')` so `perform` can re-find them.
-  Matching is `resolveExpression` over that tree. The contributed
+  Matching is `resolveExpression` over that tree. An element whose
+  computed `opacity` is `0` — on itself or any ancestor, crossing
+  same-origin frames like the inert/hidden walk, and including the
+  host `documentElement` — is excluded as hidden (a mid-transition
+  opacity above `0` stays visible). Entry transitions are the
+  exception: menus mount at opacity `0` with `data-starting-style`,
+  removed on the next animation frame before opacity transitions
+  to `1`, so an observation first settles entry (a bounded ≤300ms
+  in-page wait for `data-starting-style` and running opacity
+  transitions/animations toward a non-zero value, via
+  `getAnimations`) and the reader treats an element still entering
+  as visible; an element resting at opacity `0` with no running
+  entry transition stays hidden. Tab order is a different layer:
+  native sequential focus keeps opacity-0 focusables tabbable
+  (opacity is not a focusability criterion), so `Tab` still lands
+  on them even though the reader hides them.
+- Iframes: an `IFRAME` is kept as an `iframe` boundary node (name from
+  `aria-label`/`aria-labelledby`, else `title`; `src` reported as an
+  attribute). A **same-origin** frame's `contentDocument` is read into
+  the boundary node's children (nested frames to depth 4; rects offset
+  into the host viewport), and `perform` re-finds those refs by
+  descending into the frame and builds events from the element's own
+  window — so the Excalidraw guest's controls are ordinary nodes.
+  Host `inert`, `hidden` and `display:none`/`visibility:hidden` on the
+  frame element or its host ancestors apply to the frame's contents:
+  `focus`, the tap-focus move, the `press` pre-focus and Tab order walk
+  the frame-element chain, so focus cannot escape a modal into a guest
+  wrapped in an inert host subtree, and Tab skips the content of a
+  hidden frame. A
+  **cross-origin or sandboxed** frame whose document is not accessible
+  (e.g. the `markdraw-preview://` HTML preview) stays a named boundary
+  node whose text is the marker `(frame content not readable)` and
+  which has no children: never silently skipped into an empty pane. The contributed
   `tauri` fixture (`evalJs`, `invoke`, `emit`, wrapped with
   `context.fixture`) covers non-UI steps such as `__DEV__.openFolder`.
 - Session: `session.restart` = `location.reload()` + wait for a fresh
@@ -198,14 +230,30 @@ against a held instance. Spawn-mode lifecycle unit tests
   (the runner's `app.open()` falls back to restart).
 
 **Synthetic-input limit.** The bridge has no keyboard/mouse commands,
-so actions are synthetic DOM events (`isTrusted === false`): `tap`/
-`doubleTap` dispatch `pointerdown → mousedown → pointerup → mouseup
+so actions are synthetic DOM events (`isTrusted === false`): `hover`
+and the pointer path of `tap`/`doubleTap` first move the pointer onto
+the target with the real boundary sequence (`pointerout`/`leave` on
+elements left, `pointerover`/`enter` — enter non-bubbling,
+outer-to-inner — on the entered chain, then `pointermove` (move
+  events carry `relatedTarget: null`; only the boundary events own
+  that field); the
+previously hovered element is remembered across calls, so hover-driven
+UI such as HoverCards opens), and `tap`/`doubleTap` then dispatch
+`pointerdown → mousedown → pointerup → mouseup
 → click` with the native mousedown focus default between `mousedown`
 and `pointerup` (skipped when `mousedown` is defaultPrevented; focus
 moves to the nearest focusable ancestor, or the previously focused
 element blurs to `<body>`), and `fill`/`keyboard.type` dispatch per character
 `keydown → keypress → beforeinput → input → keyup`, setting the value
-through the native setter so Solid's `onInput` sees it. The focus
+through the native setter so Solid's `onInput` sees it. A clearing
+`fill` (its clear step, including `fill('')`) and the `clear` action
+announce the landed clear with an `input` event
+(`inputType: deleteContentBackward`) after the value is emptied — on
+a contenteditable only when `execCommand` took the delete, never
+faked — so signals driven by `input` drop the old text. Every
+synthetic `KeyboardEvent` also carries a US-layout `code` derived
+from its `key` (`KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…;
+empty when a character has no US position). The focus
 move synthesizes a synthetic `blur` on the previously focused
 element exactly when the webview's own `focus()` fired none (the
 Tauri WebKitGTK build fires `focusout` but never `blur` on a
@@ -223,7 +271,13 @@ never runs the native default, so `press`/`keyboard.press` either
 emulates the default below or refuses the key with
 `UNSUPPORTED_CAPABILITY` naming the key and element — never a silent
 no-op success. Page `keydown` handlers still receive every accepted
-key; only the defaults listed here are emulated.
+key; only the defaults listed here are emulated. When a `keydown`
+handler calls `preventDefault()`, the emulated default is skipped
+entirely (activation, insertion, newline, submit, caret/deletion,
+scrolling — and no `keypress`), exactly as a browser suppresses its
+default; `keyup` still fires, and preventing `keyup` likewise
+suppresses Space activation. A handler that consumes Enter (mention
+popup) or Space (keybinding recorder) therefore wins over the engine.
 
 | Key | input/textarea | button/link/summary/checkbox | contenteditable (CodeMirror) | elsewhere |
 | --- | --- | --- | --- | --- |
@@ -232,17 +286,30 @@ key; only the defaults listed here are emulated.
 | `Shift`+digit/punctuation | refused everywhere — the shifted form depends on the keyboard layout | refused | refused | refused |
 | `Space` | insert a space (text-like); refused on non-text-like inputs | activate: click after `keyup` (link refused — native scrolls; `<summary>` activates like a button) | insert a space | refused (native default is page scroll) |
 | `Enter` | form single-line input (text-like and non-text-like): `requestSubmit()`; textarea: newline; text-like with no form: dispatched; non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: dispatched only, native does not activate) | refused | dispatched |
-| `Tab` / `Shift+Tab` | move focus in tab order, skipping focusables under hidden / `display:none` / `inert` ancestors; refused when no successor/predecessor or focus does not land (`document.activeElement` is verified) | same | refused | same |
+| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree; refused when no successor/predecessor or focus does not land (the owning document's `activeElement` is verified) | same | refused | same |
 | `Backspace` / `Delete` | edit at caret (text-like); refused on non-text-like inputs | dispatched | refused | dispatched |
 | arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest scroll container (line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
 | Ctrl/Cmd+A | select all | refused | refused | refused |
 | `PageUp` / `PageDown` | refused everywhere — use swipe/scrollIntoView | refused | refused | refused |
 | `Insert` | refused (overstrike not modelled) | dispatched | refused | dispatched |
 | `Escape`, `F1`–`F12` | dispatched (no browser default emulated) | dispatched | refused | dispatched |
-| other Ctrl/Meta/Alt combos | refused | refused | refused | refused |
+| other Ctrl/Meta combos | dispatched to handlers (`keydown`/`keyup` only, no insertion or native default); reported ok only when a handler claims the combination with `preventDefault` on `keydown`, otherwise refused | same | same (a window handler owns app shortcuts such as Ctrl+F in the editor, Ctrl+Shift+F for Find in Files) | same |
+| Alt combos | refused | refused | refused | refused |
 
 Selection keys on `<select>` (type-ahead, arrows/`Home`/`End`, `Enter`/Space)
-are refused everywhere: changing the selection is not emulated. The `focus`
+are refused everywhere: changing the selection is not emulated. A
+locator `press` on a non-focusable element is rerouted to the
+focusable owner that claims it via `aria-activedescendant` (the
+combobox pattern: focus stays in the input while the highlighted
+option row merely carries the descendant id). When no such owner
+exists, only a composite item relying on that pattern (role
+`option`/`treeitem`/`menuitem`/`menuitemcheckbox`/
+`menuitemradio`/`tab`, or a native `<option>`) is refused with
+`NOT_ACTIONABLE` before any dispatch; any other non-focusable
+target — containers that receive global shortcuts or scrolling
+keys, such as the tree's `navigation` landmark — keeps the
+baseline behaviour and dispatches to the element itself.
+The `focus`
 action likewise verifies `document.activeElement` after focusing and returns
 `NOT_ACTIONABLE` when focus did not land.
 

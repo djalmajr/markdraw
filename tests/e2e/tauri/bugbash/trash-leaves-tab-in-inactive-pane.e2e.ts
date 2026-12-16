@@ -53,6 +53,32 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// The row "..." button is hover-reveal only (resting opacity 0,
+// .tree-item-more in index.css) and the reader excludes resting
+// opacity-0 subtrees, so no locator can tap it (synthetic hover
+// cannot trigger CSS :hover). Click the row's own button in the DOM
+// instead — the same trigger a real user clicks (precedent:
+// chat-history-archive-row.e2e.ts).
+async function openRowMenu(
+  tauri: TauriFixtures["tauri"],
+  rowName: string,
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const items = Array.prototype.slice.call(document.querySelectorAll('.tree-item')); const row = items.find(function (el) { const n = el.querySelector('.tree-name'); return n && (n.textContent || '').trim() === ${JSON.stringify(rowName)}; }); if (!row) throw new Error('tree row not found: ' + ${JSON.stringify(rowName)}); const b = row.querySelector('button.tree-item-more'); if (!(b instanceof HTMLElement)) throw new Error('row menu button not found'); b.click(); return 'opened'; })()`,
+  );
+}
+
+// The workspace-actions button sits in a hover-reveal wrapper
+// (resting opacity 0, .workspace-root-actions in index.css); see
+// openRowMenu above for why a locator cannot tap it.
+async function openWorkspaceMenu(
+  tauri: TauriFixtures["tauri"],
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
+  );
+}
+
 describe("bugbash F5 trash with split editor", () => {
   test(
     "trashing a file closes its tab in the inactive pane too",
@@ -64,7 +90,7 @@ describe("bugbash F5 trash with split editor", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       // Create tab-b.md; it opens in pane 1.
-      await screen.getByRole("button", /workspace actions/i).tap();
+      await openWorkspaceMenu(tauri);
       await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
       await screen.getByRole("menuitem", /new file/i).tap();
       const input = screen.getByPlaceholder("name.md");
@@ -79,10 +105,7 @@ describe("bugbash F5 trash with split editor", () => {
       await screen
         .getByRole("textbox", /filtrar|filter/i)
         .fill("tab-b");
-      await screen
-        .getByRole("navigation")
-        .getByRole("button", /more options/i)
-        .tap();
+      await openRowMenu(tauri, "tab-b.md");
       await expect(screen.getByRole("menuitem", /move to trash/i)).toBeVisible();
       await screen.getByRole("menuitem", /move to trash/i).tap();
       await expect(screen.getByRole("alertdialog")).toBeVisible();

@@ -53,6 +53,17 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// The workspace-actions button sits in a hover-reveal wrapper
+// (resting opacity 0, .workspace-root-actions in index.css); see
+// openRowMenu above for why a locator cannot tap it.
+async function openWorkspaceMenu(
+  tauri: TauriFixtures["tauri"],
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
+  );
+}
+
 describe("bugbash F4 Expand All", () => {
   test(
     "Expand All expands every folder in the tree",
@@ -61,7 +72,7 @@ describe("bugbash F4 Expand All", () => {
       tags: ["bugbash"],
       fail: "F4 app defect: Expand All expands only partials; diagramas and media stay collapsed",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
 
@@ -73,7 +84,7 @@ describe("bugbash F4 Expand All", () => {
       await toggle.tap();
       await expect(nav.getByText("notes.md")).toBeVisible();
 
-      await screen.getByRole("button", /workspace actions/i).tap();
+      await openWorkspaceMenu(tauri);
       await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
       await screen.getByRole("menuitem", /expand all/i).tap();
 

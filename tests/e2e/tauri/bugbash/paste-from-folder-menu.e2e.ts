@@ -55,23 +55,38 @@ const test = base.extend<{ wsRoot: string }>({
 
 const FILTER_RE = /filtrar|filter/i;
 
+// The row "..." button is hover-reveal only (resting opacity 0,
+// .tree-item-more in index.css) and the reader excludes resting
+// opacity-0 subtrees, so no locator can tap it (synthetic hover
+// cannot trigger CSS :hover). Click the row's own button in the DOM
+// instead — the same trigger a real user clicks (precedent:
+// chat-history-archive-row.e2e.ts).
+async function openRowMenu(
+  tauri: TauriFixtures["tauri"],
+  rowName: string,
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const items = Array.prototype.slice.call(document.querySelectorAll('.tree-item')); const row = items.find(function (el) { const n = el.querySelector('.tree-name'); return n && (n.textContent || '').trim() === ${JSON.stringify(rowName)}; }); if (!row) throw new Error('tree row not found: ' + ${JSON.stringify(rowName)}); const b = row.querySelector('button.tree-item-more'); if (!(b instanceof HTMLElement)) throw new Error('row menu button not found'); b.click(); return 'opened'; })()`,
+  );
+}
+
 describe("bugbash F9 Cut/Paste move", () => {
   test(
     "Paste appears on the destination folder menu after Cut and completes the move",
     { platforms: ["tauri"], tags: ["bugbash"] },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       const nav = screen.getByRole("navigation");
 
       // File row menu before any Cut: no Paste (not a destination).
       await screen.getByRole("textbox", FILTER_RE).fill("README");
-      await nav.getByRole("button", /more options/i).tap();
+      await openRowMenu(tauri, "README.md");
       await expect(screen.getByRole("menuitem", /cut/i)).toBeVisible();
       await expect(screen.getByRole("menuitem", /paste/i)).toBeHidden();
       await screen.getByRole("menuitem", /cut/i).tap();
 
       // Folder row menu after Cut: Paste is offered there.
       await screen.getByRole("textbox", FILTER_RE).fill("media");
-      await nav.getByRole("button", /more options/i).tap();
+      await openRowMenu(tauri, "media");
       await expect(screen.getByRole("menuitem", /paste/i)).toBeVisible();
       await screen.getByRole("menuitem", /paste/i).tap();
 

@@ -17,7 +17,9 @@
 // so there is no `supportsMultiPartToolContent` and no screenshot
 // instruction; the evidence rule is anchored on the semantic tree plus
 // the window location (the window title) instead of a capture + page URL.
-import { cpSync, existsSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
@@ -144,9 +146,69 @@ function throwawayWorkspace(): string {
     `workspace-${stamp}`,
   );
   mkdirSync(dirname(dest), { recursive: true });
+  freshAppState(dirname(dest));
   cpSync(source, dest, { recursive: true });
   process.env[WORKSPACE_ENV] = dest;
   return dest;
+}
+
+// Each run starts from empty app data. The isolated instance
+// (`app.markdraw-e2e`) keeps its data between runs, so a run used to inherit
+// the previous runs' workspace roots, tabs and chat context; a storage wipe
+// through a page reload did not drop the roots. So, on the first load of a
+// run only (before the engine spawns the instance), remove the instance's
+// web storage for its Vite origin, its AI config (`ai.json`: providers and
+// MCP servers, which the app auto-connects at start; API keys live in the
+// keyring, not there) and the earlier runs' workspace copies. Refused, with
+// a warning, while an e2e instance may be alive: its data is in use.
+const E2E_IDENTITY = "app.markdraw-e2e";
+const E2E_VITE_PORT = (() => {
+  const raw = process.env.MARKDRAW_VITE_PORT || "2446"; // empty → default, like run-e2e.sh
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(
+      `MARKDRAW_VITE_PORT must be an integer in 1..65535, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return port;
+})();
+function e2eInstanceAlive(): boolean {
+  try {
+    const out = execFileSync("ss", ["-ltnH", `sport = :${E2E_VITE_PORT}`], {
+      encoding: "utf8",
+    });
+    return out.trim() !== "";
+  } catch (err) {
+    console.warn(
+      `e2e.explore.config.ts: cannot tell whether an e2e instance is alive (${(err as Error).message}); keeping its app data, so this run may inherit state`,
+    );
+    return true;
+  }
+}
+function freshAppState(copiesDir: string): void {
+  if (e2eInstanceAlive()) {
+    console.warn(
+      `e2e.explore.config.ts: port ${E2E_VITE_PORT} is bound; keeping the e2e app data, so this run may inherit state`,
+    );
+    return;
+  }
+  const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
+  const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  const storageDir = join(dataHome, E2E_IDENTITY, "localstorage");
+  if (existsSync(storageDir)) {
+    const origin = `http_127.0.0.1_${E2E_VITE_PORT}.localstorage`;
+    for (const name of readdirSync(storageDir)) {
+      if (name.startsWith(origin)) rmSync(join(storageDir, name), { force: true });
+    }
+  }
+  rmSync(join(configHome, E2E_IDENTITY, "ai.json"), { force: true });
+  if (existsSync(copiesDir)) {
+    for (const name of readdirSync(copiesDir)) {
+      if (name.startsWith("workspace-")) {
+        rmSync(join(copiesDir, name), { recursive: true, force: true });
+      }
+    }
+  }
 }
 const workspace = throwawayWorkspace();
 
@@ -160,6 +222,10 @@ export default defineConfig({
         bridgeHost: "127.0.0.1",
         bridgePort: 9323,
         windowLabel: "main",
+        // Also wipe page storage once the instance is up (belt and braces:
+        // `freshAppState` below already removed the stored data on disk
+        // before launch, which is what actually drops inherited roots).
+        resetOnStart: true,
         openFolder: workspace,
       }),
     },
