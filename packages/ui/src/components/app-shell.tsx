@@ -6,6 +6,7 @@ import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts";
+import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import type { AppState } from "../composables/create-app-state.ts";
 import type { PaneStore } from "../composables/create-pane-store.ts";
@@ -514,9 +515,13 @@ export function AppShell(props: AppShellProps) {
   // Lazily flatten the workspace only while the Quick Open overlay is open.
   // `state.rootsList` is reactive, so the memo refreshes when files are
   // added or roots change underneath an open overlay.
+  // MRK-96 (Q5): Quick Open honours the tree's "Show All Files" preference —
+  // with it off, list only the file types the tree shows, through the same
+  // shared predicate the tree uses (no duplicated extension list).
   const quickOpenFiles = createMemo<IndexedFile[]>(() => {
     if (!props.quickOpenOpen) return [];
-    return flattenWorkspace(s.rootsList());
+    const files = flattenWorkspace(s.rootsList());
+    return s.showAllFiles() ? files : files.filter((f) => isTreeVisibleFileType(f.name));
   });
 
   // Workspace files + folders for @-mention autocomplete in the chat composer.
