@@ -14,8 +14,10 @@
 // Expected failure until drafts are kept per session (saved on
 // switch, restored on return) or at least not wiped by a switch.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably
-// the New chat icon button vs the "New chat" tab).
+// busy — phase 2 runs these drafts and adjusts locators. The
+// Close tap is scoped with .last() to the SECOND tab's close
+// button (every chat tab renders aria-label "Close",
+// right-panel-tabs.tsx:329 — review F6).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -85,7 +87,9 @@ describe("bugbash AI-7 composer draft across chat tabs", () => {
       await expect(
         screen.getByRole("tab", { name: /new chat/i }).last(),
       ).toBeVisible();
-      await screen.getByRole("button", { name: "Close" }).tap();
+      // Scoped to the second (probe) tab: both tabs render a
+      // "Close" button, so the bare locator is ambiguous (F6).
+      await screen.getByRole("button", { name: "Close" }).last().tap();
 
       // Correct behaviour: the first tab's draft is still there.
       await expect(composer).toHaveValue("probe draft 123");

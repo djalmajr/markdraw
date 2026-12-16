@@ -1,27 +1,34 @@
 // Bugbash Split-11 + Split-12 (split-panes explore triage,
-// 2026-12-16, phase 1 static): Split-12 — the first click on
-// pane 2's tab after focusing pane 1 was ignored (only the
-// second click switched pane 2's editor; reproduced 3x).
-// Split-11 — clicking pane 1's notes.md tab swapped pane 2's
-// editor to pane 1's document while pane 2's strip still
-// labelled guide.adoc active. Verdict: app defect (one cause).
-// Tab activation never learns WHICH pane the tab belongs to:
-// TabBar calls onActivateTab(tabId) only
-// (packages/ui/src/components/tab-bar.tsx onActivate wiring),
-// and the host resolves the pane from global active state at
-// click time — handleActivateTab uses
-// state.paneManager.activePane() (apps/desktop/src/app.tsx:3308).
-// Correctness therefore depends on PaneView's mousedown having
-// flipped the active pane first (pane-view.tsx:472 ->
-// app-shell.tsx:1055 setActivePane); when the click lands before
-// (or without) that flip, activateTab runs in the wrong pane:
-// a tab id the wrong pane does not hold no-ops (Split-12's dead
-// first click) or activates that pane's same-path twin
-// (Split-11's swapped editor). Expected failure until activation
-// is routed by the tab's owning pane (pane index through
-// TabBar, as moveTab already receives).
+// 2026-12-16, phase 1 static; trigger corrected by the batch-e
+// review, F4): the first click on pane 2's tab after focusing
+// pane 1 was ignored (Split-12), and clicking pane 1's tab
+// swapped pane 2's editor to pane 1's document (Split-11).
+// Cause (holds): tab activation never learns WHICH pane the tab
+// belongs to — TabBar calls onActivateTab(tabId) only
+// (packages/ui/src/components/tab-bar.tsx wiring), and the host
+// resolves the pane from global active state at click time via
+// paneManager.activePane() (apps/desktop/src/app.tsx:3308).
+// Trigger correction (F4): a POINTER tap cannot expose this in
+// the engine (or normally in the browser): tap fires
+// pointerdown→mousedown→click (tools/e2e-engine-tauri/src/perform.ts:718),
+// and the pane's mousedown flip (packages/ui/src/components/pane-view.tsx:472
+// → setActivePane) runs BEFORE the tab click reads activePane().
+// Activation WITHOUT that mousedown — keyboard Enter/Space on
+// the tab (tab-bar.tsx onKeyDown Enter/Space calls onActivate
+// with no pane flip) or a programmatic .click() — resolves the
+// wrong pane: an id the wrong pane lacks no-ops (Split-12), a
+// same-path twin there swaps its editor (Split-11). The pointer
+// case is kept below as a plain PIN (passes on current code by
+// design); the two keyboard cases are the fail-marked
+// discriminating drafts. Space shares the same onKeyDown handler
+// as Enter; Enter is used here (engine press focuses the tab
+// without any mousedown, then dispatches the keydown). Whether
+// dnd-kit's pointerdown suppresses the compat mousedown for a
+// REAL pointer (which would make the run's pointer symptom
+// genuine on hardware while still unreproducible via engine tap)
+// is a phase-2 question — flagged in the batch-e doc.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts, confirms the click
+// busy — phase 2 runs these drafts, confirms the keyboard
 // interleaving on the real app, and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -77,58 +84,88 @@ const paneEditorText = async (
     ),
   );
 
+const GUIDE_TEXT = "AsciiDoc file used by the desktop E2E harness";
+
 describe("bugbash Split-11/Split-12 split tab activation", () => {
   test(
-    "first click on pane 2's guide tab (after focusing pane 1) shows the guide in pane 2",
-    {
-      platforms: ["tauri"],
-      tags: ["bugbash"],
-      fail: "Split-12 app defect: handleActivateTab resolves the pane via activePane() (app.tsx:3308) instead of the tab's owning pane, so a click landing before the mousedown flip activates in pane 1 and no-ops (first click dead)",
-    },
+    "PIN pointer tap on pane 2's guide tab (after focusing pane 1) shows the guide on the first click",
+    { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("guide.adoc").tap();
-      await screen.getByRole("tab", "Edit").tap();
+      await screen.getByRole("tab", "Edit & Preview").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
-      // Focus pane 1 via its tab, then click pane 2's guide tab ONCE.
+      // Pointer path PIN: the tap's mousedown flips the active
+      // pane to pane 2 before the click resolves it, so the first
+      // click already works on current code (review F4). Phase 2
+      // also answers whether a real pointer behaves this way or
+      // dnd-kit suppresses the compat mousedown.
       await screen.getByRole("button", "notes.md").first().tap();
       await screen.getByRole("button", /^guide\.adoc/).tap();
 
-      expect(await paneEditorText(tauri, 1)).toContain("AsciiDoc file used by the desktop E2E harness");
+      expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
     },
   );
 
   test(
-    "clicking pane 1's notes tab does not swap pane 2's editor away from the guide",
+    "keyboard Enter on pane 2's guide tab (after focusing pane 1) shows the guide on the first activation",
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-11 app defect: same wrong-pane activation (app.tsx:3308) — clicking pane 1's tab while pane 2 is active activates pane 2's same-path notes twin and swaps its editor content",
+      fail: "Split-12 app defect (keyboard trigger): handleActivateTab resolves the pane via activePane() (app.tsx:3308); keyboard activation never flips it (tab-bar onKeyDown), so Enter on pane 2's tab activates in pane 1 and no-ops",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
       await screen.getByRole("button", /split editor/i).tap();
-      // Guide lands in pane 2; a tree click on notes.md then adds
-      // a notes tab beside it in pane 2.
       await nav.getByText("guide.adoc").tap();
-      await screen.getByRole("tab", "Edit").tap();
-      await nav.getByText("notes.md").tap();
-      // Pane 2 back to its guide tab (already active-pane).
-      await screen.getByRole("button", /^guide\.adoc/).tap();
-      await screen.getByRole("tab", "Edit").tap();
-      expect(await paneEditorText(tauri, 1)).toContain("AsciiDoc file used");
+      await screen.getByRole("tab", "Edit & Preview").tap();
+      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
-      // Now click pane 1's own notes.md tab (the first in
-      // document order) and re-read pane 2.
+      // Focus pane 1 (pointer tap on its tab), then activate
+      // pane 2's guide tab BY KEYBOARD: engine press focuses the
+      // tab and dispatches Enter with no mousedown, so no pane
+      // flip happens before the activation resolves pane 1.
       await screen.getByRole("button", "notes.md").first().tap();
+      await screen.getByRole("button", /^guide\.adoc/).press("Enter");
 
-      expect(await paneEditorText(tauri, 1)).toContain("AsciiDoc file used");
+      expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
+    },
+  );
+
+  test(
+    "keyboard Enter on pane 1's notes tab does not swap pane 2's editor away from the guide",
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "Split-11 app defect (keyboard trigger): same wrong-pane activation (app.tsx:3308) — Enter on pane 1's tab while pane 2 is active activates pane 2's same-path notes twin and swaps its editor content",
+    },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("notes.md").tap();
+      await screen.getByRole("button", /split editor/i).tap();
+      // Pin guide in pane 2 first (double-click) so the following
+      // tree tap on notes ADDS a notes tab beside it instead of
+      // recycling the pane-2 preview slot away (review sweep).
+      await nav.getByText("guide.adoc").doubleTap();
+      await nav.getByText("notes.md").tap();
+      // Pane 2 back to its guide tab (pointer is fine here: pane
+      // 2 is already the active pane).
+      await screen.getByRole("button", /^guide\.adoc/).tap();
+      await screen.getByRole("tab", "Edit & Preview").tap();
+      expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
+
+      // Keyboard-activate pane 1's notes tab (first in document
+      // order) with NO mousedown flip: pane 2 stays active.
+      await screen.getByRole("button", "notes.md").first().press("Enter");
+
+      expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
     },
   );
 });

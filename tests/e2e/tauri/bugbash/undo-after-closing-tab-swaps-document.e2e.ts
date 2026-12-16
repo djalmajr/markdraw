@@ -77,10 +77,14 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
-      await nav.getByText("notes.md").tap();
+      // Pin notes.md FIRST (double-click from clean state), then
+      // tap guide.adoc as a preview tab beside it — mirroring
+      // undo-enabled-after-switch.e2e.ts. A single tap on notes
+      // would leave only the preview slot, which the guide open
+      // would recycle away, leaving no notes survivor (review F3).
+      await nav.getByText("notes.md").doubleTap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
-      // Pin guide.adoc as a second tab (double-click), without editing either.
-      await nav.getByText("guide.adoc").doubleTap();
+      await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
       // Close the guide tab (draft locator via DOM, as in PV-13):

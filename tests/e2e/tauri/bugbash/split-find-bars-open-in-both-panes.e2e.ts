@@ -64,13 +64,18 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
-const countInputs = async (
+// Count only VISIBLE find inputs: both panes always MOUNT their
+// SearchOverlay (visibility is the `.search-overlay-hidden` CSS
+// class on the wrapper), so a raw DOM count is 2 before and after
+// any per-pane-visibility fix (review F2). Excluding inputs under
+// a hidden wrapper makes the count discriminate.
+const countVisibleInputs = async (
   tauri: TauriFixtures["tauri"],
   placeholder: string,
 ): Promise<number> =>
   Number(
     await tauri.evalJs(
-      `document.querySelectorAll('input[placeholder="${placeholder}"]').length`,
+      `Array.prototype.slice.call(document.querySelectorAll('input[placeholder="${placeholder}"]')).filter(function (i) { return !i.closest('.search-overlay-hidden'); }).length`,
     ),
   );
 
@@ -86,17 +91,19 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
-      await screen.getByRole("tab", "Edit").tap();
+      await screen.getByRole("tab", "Edit & Preview").tap();
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("guide.adoc").tap();
-      await screen.getByRole("tab", "Edit").tap();
+      // Edit & Preview (not pure Edit): the heading assert below
+      // lives in the preview panel, unmounted in pure Edit (F5).
+      await screen.getByRole("tab", "Edit & Preview").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
       const finds = screen.getByRole("button", { name: /find in editor/i });
       await expect(finds).toHaveCount(2);
       await finds.nth(1).tap();
 
-      expect(await countInputs(tauri, "Find in editor...")).toBe(1);
+      expect(await countVisibleInputs(tauri, "Find in editor...")).toBe(1);
     },
   );
 
@@ -120,7 +127,7 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
       await expect(finds).toHaveCount(2);
       await finds.nth(0).tap();
 
-      expect(await countInputs(tauri, "Find in page...")).toBe(1);
+      expect(await countVisibleInputs(tauri, "Find in page...")).toBe(1);
     },
   );
 });

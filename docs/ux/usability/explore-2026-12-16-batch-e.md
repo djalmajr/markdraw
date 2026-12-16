@@ -3,8 +3,8 @@
 - **Fluxos:** [`ai-model-and-mode-selection`](../flows/ai-panel/ai-model-and-mode-selection.md) · [`command-palette-run`](../flows/navigation/command-palette-run.md) · [`close-and-reopen-tab`](../flows/files-and-tabs/close-and-reopen-tab.md) · [`split-panes`](../flows/navigation/split-panes.md) — **Cartas:** [`ai-model-and-mode-selection`](../charters/ai-model-and-mode-selection.md) · [`command-palette-run`](../charters/command-palette-run.md) · [`close-and-reopen-tab`](../charters/close-and-reopen-tab.md) · [`split-panes`](../charters/split-panes.md)
 - **Personas:** conforme cada carta · **Data:** 2026-12-16 (execução do `e2e explore`); triagem estática em 2026-12-16
 - **Entrada:** janela “Markdraw (e2e)” (engine tauri, modo spawn), cópia descartável da fixture `apps/desktop/e2e/fixtures/sample-workspace`
-- **Método:** fase 1 **estática** — o `e2e explore` levantou 71 hipóteses nas quatro cartas (`run.explore.findings`: 11 + 20 + 18 + 22); cada uma foi classificada lendo o caminho do app e o caminho da engine, sem rodar o app (a instância e2e está ocupada por uma fila de explores). Os repros foram escritos como drafts em `tests/e2e/tauri/bugbash/` (tag `bugbash`), no estilo das triagens anteriores; **nenhum draft rodou no app ainda** — a fase 2 roda os 22 arquivos novos (29 testes), confirma os locators/setups e decide os `undecidable`. Relatórios brutos: `.tmp/e2e-cli/explore/<carta>-report.json` (fora do repositório).
-- **Veredito:** ⚠️ completável com atrito — 21 achados de defeito de app (11 causas/cartões), 2 artefatos de engine (1 já corrigido no baseline), 15 não-defeitos (vários pinados), 5 undecidable, 28 duplicados
+- **Método:** fase 1 **estática** — o `e2e explore` levantou 71 hipóteses nas quatro cartas (`run.explore.findings`: 11 + 20 + 18 + 22); cada uma foi classificada lendo o caminho do app e o caminho da engine, sem rodar o app (a instância e2e está ocupada por uma fila de explores). Os repros foram escritos como drafts em `tests/e2e/tauri/bugbash/` (tag `bugbash`), no estilo das triagens anteriores; **nenhum draft rodou no app ainda** — a fase 2 roda os 22 arquivos novos (30 testes), confirma os locators/setups e decide os `undecidable`. Relatórios brutos: `.tmp/e2e-cli/explore/<carta>-report.json` (fora do repositório).
+- **Veredito:** ⚠️ completável com atrito — 18 achados de defeito de app (10 causas/cartões), 2 artefatos de engine (1 já corrigido no baseline), 17 não-defeitos (vários pinados), 8 undecidable, 26 duplicados (total 71; AI-10 contado uma vez em não-defeitos e citado na linha de engine do CP-7)
 
 ## Achados (priorizados)
 
@@ -13,9 +13,9 @@
 | ai-model / command-palette | AI-4, CP-17, CP-18 | média | “Add to chat” em documento rouba o editor e duplica o chip | **defeito de app** (classe MRK-46, manifestação composta própria) | o clique do item borbulha para o `handleClick` da linha (`packages/ui/src/components/file-tree-item.tsx:346`, `:696`), abrindo o arquivo; ele vira o documento ativo e ganha o chip de documento ativo (`activeFileContext`, `packages/ui/src/composables/create-app-state.ts:669`) por cima da menção explícita do handler (dedupe só dentro de `aiContextItems`, `:683`); o envio ignora a duplicata (`:931`), mas o roubo de editor e o chip dobrado são visíveis. Precedente PV-10: mesma classe do MRK-46, repro próprio pela manifestação composta; a variante PNG segue em `add-to-chat-png.e2e.ts` (OM12) | `add-to-chat-steals-editor.e2e.ts` (esperado falhar) |
 | ai-model | AI-7 | média | abrir/fechar uma segunda aba de chat perde o rascunho do composer permanentemente | **defeito de app** | o `AiPanel` é instância única alimentada pelo store ativo (`packages/ui/src/components/ai-panel.tsx:229`) e o sinal `input` é local do componente (`:220`); o efeito de troca de store roda `cancelEditing()` (`:263`), que zera o input — desenho para matar o índice do edit-and-resend (`:229`), efeito colateral de apagar todo rascunho simples a cada troca de aba | `chat-composer-draft-lost-on-switch.e2e.ts` (esperado falhar) |
 | command-palette | CP-13, CP-14 | média / baixa | busca do Chat history nunca acha os “New chat”; “No chats yet” para query sem match | **defeito de app** (um diálogo, duas faces) | sessões sem título têm `title: ""` (`packages/ui/src/composables/create-ai-chat-sessions.ts:350`); o menu exibe o fallback via `s.title \|\| defaultTitle` (`packages/ui/src/components/chat-history-menu.tsx:63`), mas `searchChatSessions` filtra o título cru (`packages/core/src/ai-chat-sessions.ts:390`, filtro em `:396`) — `""` nunca contém “new”; e o parágrafo de vazio é incondicional sobre o agrupamento filtrado (`chat-history-menu.tsx:150`) | `chat-history-search-untitled.e2e.ts` (2 casos, esperado falhar) |
-| close-tab | Close-3, Close-4, Close-5 | média | “Close Others” não fecha nada; “Close to the Right” fecha tudo; “Move to Other Pane” orfana a origem — com abas duplicadas de mesmo id | **defeito de app** (uma causa de identidade, três operações) | `closeOtherTabs` calcula alvos por `tab.id !== tabId` (`packages/ui/src/composables/create-tab-store.ts:411`) — com todos os ids iguais, a lista é vazia; `closeTabs` publica filtrando por id (`:392`), removendo todo gêmeo mesmo quando a lista de trabalho cortou um só — morde o Close to the Right (`:433`) e o `closeTab` da origem no move (`apps/desktop/src/lib/tab-actions.ts:379`). O Close Tab simples já está draftado como PV-13 | `duplicate-tab-bulk-close.e2e.ts` (3 casos, esperado falhar) |
+| close-tab | Close-3, Close-4, Close-5 | — | “Close Others” não fecha nada; “Close to the Right” fecha tudo; “Move to Other Pane” orfana a origem — com abas duplicadas (`guide.adoc` ×3, `README.md` ×2) | **undecidable estaticamente** (rebaixado na revisão F1: o regime de ids dos gêmeos não está provado) | as operações endereçam por id (`closeOtherTabs` em `packages/ui/src/composables/create-tab-store.ts:411`; publicação por filtro de id em `:392`; move em `apps/desktop/src/lib/tab-actions.ts:379`) — quebram SE os gêmeos compartilham o id; mas os caminhos produtores citados sufixam duplicados (`openTab` em `:344`) e reaberturas pinadas não criam aba, regime em que as operações por id estão corretas (testadas unitariamente). Nenhum caminho produtor de mesmo id foi citável estaticamente (único candidato: o composto de leitura obsoleta em `loadInActiveTab` `:247`, não provado). O draft reusa a cadeia provada do PV-13, assert a existência dos gêmeos e lê nomes + `data-tab-id` antes de agir: fase 2 mostra o regime (ids distintos = pin; ids iguais = defeito reproduzido) | `duplicate-tab-bulk-close.e2e.ts` (3 casos, plain — sondas de regime) |
 | close-tab / split | Close-11, Split-3 | média | colapsar o split descarta as abas do painel 2 (variante Close-11 perde tudo) | **defeito de app** | o contrato de `collapseRightPane` exige que o chamador feche/avance as abas antes (`packages/ui/src/composables/create-pane-manager.ts:40`, descarte em `:116`); nenhum chamador o faz: o toggle da toolbar (`packages/ui/src/components/app-shell.tsx:888`) e o atalho (`apps/desktop/src/app.tsx:3490`) chamam puro — as abas somem sem merge e sem pilha de reabertura (a run do Split-3 já observou merge uma vez: comportamento inconsistente por caminho) | `split-collapse-drops-pane-tabs.e2e.ts` (esperado falhar; merge assertado — fase 2/produto decide merge vs. pilha de reabertura) |
-| split | Split-11, Split-12 | média | clique em aba do outro painel ativa no painel errado: 1º clique morto (Split-12) / editor trocado (Split-11) | **defeito de app** (uma causa) | a ativação nunca recebe o painel dono da aba: `TabBar` chama `onActivateTab(tabId)` e o host resolve por `paneManager.activePane()` no clique (`apps/desktop/src/app.tsx:3308`); a correção depende do `mousedown` do `PaneView` ter virado o painel antes (`pane-view.tsx:472` → `app-shell.tsx:1055`) — clique que chega antes/sem a virada ativa no painel errado: id ausente vira no-op (Split-12), gêmeo de mesmo path troca o editor (Split-11) | `split-tab-click-wrong-pane.e2e.ts` (2 casos, esperado falhar) |
+| split | Split-11, Split-12 | média | ativação por teclado (Enter/Espaço) em aba do outro painel ativa no painel errado: 1ª ativação morta (Split-12) / editor trocado (Split-11) | **defeito de app** (uma causa; gatilho corrigido na revisão F4) | a ativação nunca recebe o painel dono da aba: `TabBar` chama `onActivateTab(tabId)` e o host resolve por `paneManager.activePane()` no clique (`apps/desktop/src/app.tsx:3308`). O clique de PONTEIRO está a salvo por acidente: o `mousedown` do `PaneView` vira o painel antes do clique ler o estado (`pane-view.tsx:472` → `app-shell.tsx:1055`; o `tap` da engine segue a mesma ordem, `perform.ts:718`) — o caminho provado é o teclado/programático, que aciona `onActivate` sem mousedown nenhum (`tab-bar.tsx` onKeyDown Enter/Space): id ausente no painel errado vira no-op (Split-12), gêmeo de mesmo path troca o editor (Split-11). O caso ponteiro fica como pin plain no mesmo arquivo | `split-tab-click-wrong-pane.e2e.ts` (pin ponteiro plain + 2 casos de teclado, esperado falhar) |
 | split | Split-9, Split-16 | média | “Find in editor/preview” num painel abre (e fecha) a barra nos dois | **defeito de app** (uma causa por tipo de barra) | a visibilidade é um sinal único por tipo — `editorSearchOpen` (`packages/ui/src/composables/create-app-state.ts:359`), `previewSearchOpen` (`:481`) — lido pelas duas panes (`packages/ui/src/components/pane-view.tsx:538`, `:391`); as queries são por instância (`search-overlay.tsx:109`), por isso a run viu contadores independentes com barras gêmeas acopladas. Contraste: as *preferências* globais do Split-7/10/15 abaixo são desenho; find é widget por editor | `split-find-bars-open-in-both-panes.e2e.ts` (2 casos, esperado falhar) |
 | split | Split-8 | alta | Undo no painel sobrevivente troca o documento: conteúdo do arquivo fechado entra no buffer atual | **defeito de app** (mesma causa do PV-15/TB5, manifestação de corrupção) | o swap de conteúdo (`packages/ui/src/components/editor.tsx:595`) anota só `externalContentSwap` (`:56`) sem `Transaction.addToHistory === false`; fechar a aba guia restaura o sobrevivente no mesmo editor (`create-tab-store.ts` closeTabs), o Undo fantasma desfaz para o texto do arquivo anterior — e o autosave persiste a troca cruzada. O cartão é o nº 3 do lote c (PV-15); este draft cobre o caminho de FECHAR, que PV-15/TB5 não cobrem | `undo-after-closing-tab-swaps-document.e2e.ts` (esperado falhar; não clica Undo de propósito — o assert é o pré-requisito disabled) |
 | ai-model | AI-2 | baixa | “Context usage” fica em “2% context” após anexar vários arquivos | **defeito de app** (estimativa) | o total conta só sistema + ferramentas + mensagens (`packages/ui/src/components/ai-panel.tsx:1535`); chips de contexto explícito (conteúdo resolvido que será injetado) nunca entram. Os arquivos da run eram pequenos, mas `sketch.excalidraw` tem ~15 KB (~3,8k tokens estimados a chars/4) sobre uma base de ~3,1k — chegaria a ~5% dos 128k (`context.tsx:67`) se contasse: o “2%” cravado discrimina exclusão, não arredondamento | `context-usage-ignores-attachments.e2e.ts` (esperado falhar) |
@@ -37,7 +37,7 @@
 | close-tab / split | Close-12, Split-4, Split-21, CP-9 | — | status bar/tabs de modo seguem um painel só; Close All no split apaga a status bar com documento no outro painel; clicar entre painéis vira a aba de modo do banner | **não é defeito** (modelo de painel ativo, já pinado) | footer e tabs leem o painel ativo (`supportsEdit`/`canEdit` em `app-shell.tsx:895`, rodapé `:1124`); qualquer interação num painel o ativa (`pane-view.tsx:472`). É o TB4 (`split-pane-activation.e2e.ts`) com outras roupas em quatro achados | — (sem teste novo) |
 | ai-model | AI-1, CP-1, Close-15, Split-14 | — | “Toggle table of contents” esconde o painel de chat; TOC nunca aparece | **duplicado do F5** (edit-save-document) | mesmo toggle do painel direito (`app-shell.tsx:918`); coberto por `toc-toggle-hides-chat.e2e.ts` — sem teste novo | — |
 | ai-model / close-tab | AI-5, Close-1, Close-2, Split-2 | — | clique na árvore recicla a aba; “Open in New Tab” derruba outra aba e duplica a sua | **duplicado — intencional já pinado / PV-10** | reciclagem da aba preview (máx. uma por painel, `create-tab-store.ts:290`) pinada por `tree-click-replaces-preview-tab.e2e.ts`; o composto Open-in-New-Tab é o PV-10 (`open-in-new-tab-duplicates.e2e.ts`), cuja correção (não borbulhar) também cobre estas ocorrências | — |
-| ai-model / close-tab | AI-6, Close-10, Close-16 | — | fechar UMA aba duplicada remove todas e orfana o documento | **duplicado do PV-13** (lote c) | mesmo `closeTabs` com filtro por id (`create-tab-store.ts:392`); coberto por `close-duplicate-tab-orphans-pane.e2e.ts` — sem teste novo (Close-3/4/5 acima são as operações irmãs ainda não draftadas) | — |
+| ai-model / close-tab | AI-6, Close-10, Close-16 | — | fechar UMA aba duplicada remove todas e orfana o documento | **duplicado do PV-13** (lote c) | mesmo `closeTabs` com filtro por id (`create-tab-store.ts:392`); coberto por `close-duplicate-tab-orphans-pane.e2e.ts` — sem teste novo (as operações irmãs Close-3/4/5 estão rebaixadas a undecidable acima, F1) | — |
 | ai-model | AI-3 | — | “Add to chat” em sample.png não anexa nada, sem feedback | **duplicado do OM12** (lote d) | mesmo PNG, mesmo `readFileContent` UTF-8 com catch silencioso (`apps/desktop/src/app.tsx:2812` area); coberto por `add-to-chat-png.e2e.ts` — sem teste novo (o abrir-no-editor junto é o MRK-46) | — |
 | command-palette | CP-2 | — | find do editor perde query/contador ao trocar de aba de modo | **duplicado do PV-5/PV-12** (lote c) | mesmo unmount do Preview; coberto por `find-query-lost-on-unmount.e2e.ts` — sem teste novo | — |
 | command-palette | CP-8, Close-9, Split-19 | — | “Go back” acumula abas / ressuscita aba fechada no estado vazio / salta entre painéis | **duplicado do TB2** (lote d) | um único `navStack` global (`create-app-state.ts:483`); navegar abre aba pinada no painel ativo quando o alvo saiu da strip (`apps/desktop/src/lib/navigation.ts:140`, ramo pinado `:161`) — os três sintomas são esse mecanismo (no vazio, o histórico global sobrevive ao Close All e reabre; entre painéis, a pilha única mistura entradas dos dois). A decisão merge-vs-reciclar é a do TB2; coberto por `go-back-tab-accumulation.e2e.ts` — sem teste novo | — |
@@ -80,56 +80,49 @@ Limites honestos: estaticamente não dá para fechar (a) se o “New Tab” subs
 - **Atual:** qualquer query esconde os chats sem título (busca lê o título cru `""`, não o rótulo exibido) e o vazio reutiliza “No chats yet” havendo chats.
 - **Severidade:** medium
 
-### 4. [app] Close Others / Close to the Right / Move quebram com abas duplicadas do mesmo arquivo
-
-- **Passos:** acumular 3 abas de `guide.adoc` (via “Open in New Tab”) → “Close Others” numa delas; repetir com “Close to the Right” na primeira; e “Move to Other Pane” com duas `README.md`.
-- **Esperado:** Close Others mantém só a clicada; Close to the Right mantém a primeira e a strip; Move deixa a outra aba na origem.
-- **Atual:** Close Others não fecha nada (alvos calculados por id, todos iguais); Close to the Right fecha tudo e some com a strip mantendo o documento; Move remove a gêmea que ficou e orfana a origem. Endereçamento por id não distingue instâncias.
-- **Severidade:** medium
-
-### 5. [app] Colapsar o split perde as abas do painel 2
+### 4. [app] Colapsar o split perde as abas do painel 2
 
 - **Passos:** notas no painel 1 → Split → guide no painel 2 → Split de novo para colapsar.
 - **Esperado:** as abas dos dois painéis sobrevivem na strip única (ou ficam reabríveis pela pilha de fechadas).
 - **Atual:** o store do painel 2 é descartado com a sessão; nenhuma aba dele volta — nem pela pilha de reabertura.
 - **Severidade:** medium
 
-### 6. [app] Clique em aba do outro painel ativa no painel errado
+### 5. [app] Ativação por teclado em aba do outro painel ativa no painel errado
 
-- **Passos:** split com notas (painel 1) e guide (painel 2) → focar o painel 1 → clicar a aba do guide no painel 2 uma vez; e o inverso clicando a aba do painel 1 com o 2 ativo.
-- **Esperado:** o primeiro clique já troca o documento daquele painel, sem tocar no outro.
-- **Atual:** a ativação resolve o painel pelo estado ativo global no instante do clique, não pelo dono da aba — 1º clique morto ou editor do outro painel trocado pelo documento errado.
+- **Passos:** split com notas (painel 1) e guide (painel 2) → focar o painel 1 → Enter na aba do guide no painel 2; e o inverso com Enter na aba do painel 1 com o 2 ativo. (O clique de ponteiro não dispara: o mousedown vira o painel antes — pin no mesmo draft.)
+- **Esperado:** a primeira ativação já troca o documento daquele painel, sem tocar no outro.
+- **Atual:** a ativação resolve o painel pelo estado ativo global, não pelo dono da aba, e o teclado nunca vira o painel — ativação morta ou editor do outro painel trocado pelo documento errado.
 - **Severidade:** medium
 
-### 7. [app] Find está acoplado entre painéis no split
+### 6. [app] Find está acoplado entre painéis no split
 
 - **Passos:** split com dois documentos → “Find in editor” (ou “Find in preview”) num painel.
 - **Esperado:** a barra abre só naquele painel.
 - **Atual:** a visibilidade é um sinal global por tipo de barra — os dois painéis abrem/pressionam/fecham juntos (as queries, essas, são independentes).
 - **Severidade:** medium
 
-### 8. [app] Fechar a única aba de chat deixa casca vazia
+### 7. [app] Fechar a única aba de chat deixa casca vazia
 
 - **Passos:** fechar a aba do único chat pelo botão Close da aba.
 - **Esperado:** um chat novo de frente (invariante do boot) ou o painel fechado por inteiro.
 - **Atual:** strip vazia com botões órfãos (New chat/History/More options) e nenhum conteúdo.
 - **Severidade:** low
 
-### 9. [app] “Context usage” ignora anexos do contexto
+### 8. [app] “Context usage” ignora anexos do contexto
 
 - **Passos:** anexar um arquivo grande (ex.: o sketch de ~15 KB) via “Add to chat” e ler o percentual.
 - **Esperado:** o percentual reflete sistema + ferramentas + conversa + anexos.
 - **Atual:** cravado na base de sistema+ferramentas+mensagens; anexos nunca entram na estimativa.
 - **Severidade:** low
 
-### 10. [app] Busca do seletor de modelo sobrevive entre aberturas
+### 9. [app] Busca do seletor de modelo sobrevive entre aberturas
 
 - **Passos:** abrir “Select…”, digitar uma query, fechar com Escape, reabrir.
 - **Esperado:** campo de busca vazio na abertura fresca.
 - **Atual:** a query anterior continua no campo (e filtrando) em toda reabertura.
 - **Severidade:** low
 
-### 11. [app] Copy do chat sempre no singular (“this document”)
+### 10. [app] Copy do chat sempre no singular (“this document”)
 
 - **Passos:** olhar o placeholder/título do chat sem documento aberto, e com vários documentos em contexto.
 - **Esperado:** a copy reflete o estado (nenhum documento / vários documentos).
@@ -140,15 +133,15 @@ _Nota (sem cartão novo): o Undo cruzado do Split-8 é a manifestação mais gra
 
 ## Phase 2 — to confirm on the app
 
-- [ ] Rodar os 22 drafts novos no app real (`bugbash`, 29 testes): os `fail` de defeito de app devem falhar pelo motivo certo; os plain devem passar (AI-0/AI-8 Escape, CP-0 paleta, CP-3/CP-4 radio, CP-5 filtro, CP-7/AI-10 hovercard, Close-6 reabrir, Split-7/10/15 settings, CP-16 find — este decide o undecidable).
-- [ ] Setups de abas duplicadas (Close-3/4/5): confirmar o loop “Open in New Tab” ×3 produz ≥2–3 gêmeos; se a contagem divergir, documentar a sequência real nos headers (o draft do PV-13 encadeia PV-10→árvore).
-- [ ] Split-11/12: confirmar na WebKitGTK real a interleaving clique-antes-da-virada (mousedown do painel vs. clique da aba/dnd-kit); se o `tap` da engine sempre virar o painel antes, o sintoma pode virar artefato de engine — a sonda é o texto do editor do painel 2 após UM clique.
+- [ ] Rodar os 22 drafts novos no app real (`bugbash`, 30 testes): os `fail` de defeito de app devem falhar pelo motivo certo; os plain devem passar (AI-0/AI-8 Escape, CP-0 paleta, CP-3/CP-4 radio, CP-5 filtro, CP-7/AI-10 hovercard, Close-6 reabrir, Split-7/10/15 settings, CP-16 find e as sondas de regime Close-3/4/5 — estes decidem os undecidable).
+- [ ] Close-3/4/5 (F1): registrar o regime de ids dos gêmeos (nomes de exibição + `data-tab-id` lidos no draft, cadeia PV-13): ids sufixados/distintos viram pin (operações por id corretas nesse regime); ids iguais/repetidos reproduzem o defeito e reabrem o cartão com o caminho produtor a citar. Se a cadeia produzir contagem ≠ 2, documentar a sequência real.
+- [ ] Split-11/12 (F4): os casos de teclado devem falhar pelo motivo certo; o pin de ponteiro deve passar. Pergunta aberta: o ponteiro real (dnd-kit suprimindo o mousedown de compatibilidade?) reproduz o sintoma da run no hardware, embora o `tap` da engine não consiga — só interessa se o produto quiser tratar o ponteiro também.
 - [ ] Close-17/Split-1: decidir defeito vs. leitura truncada (código lê soma de abas); se passar, remover os `fail` e manter como pin.
 - [ ] Split-5/13: se os drafts simples passarem, os sintomas da run eram do retype via engine (registrar e encerrar); se falharem, sondar onde a conversão pousa (painel errado) antes de abrir cartão.
 - [ ] CP-16: passar = timing do debounce de 120 ms pinado; falhar após polling = contador obsoleto vira defeito (reavaliar o sinal do draft).
 - [ ] AI-2: confirmar o percentual exato com o sketch anexado (esperado ~5%); se a base carregar diferente, ajustar o assert para “≠ baseline”.
 - [ ] Decisões de produto antes de manter os `fail`: Close-11/Split-3 (merge vs. pilha de reabertura vs. fechar abas do painel 2 por desenho), Close-14 (chat novo vs. fechar o painel), CP-6/CP-19 (wording substituta). MRK-46: incluir o item “Add to chat” entre os cobertos pela correção do borbulhamento (cartão nº 1).
-- [ ] Locators a confirmar/ajustar: texto do editor do painel 2 via DOM (`.cm-content`); contagem de inputs de find por placeholder; dispatch de `contextmenu` via DOM nas abas (Close-3/4/5); leitura da lista do histórico via DOM (`.rp-history-list`, o nome “New chat” colide com a aba); placeholder do composer via DOM no CP-6.
+- [ ] Locators a confirmar/ajustar: texto do editor do painel 2 via DOM (`.cm-content`); contagem de inputs de find VISÍVEIS por placeholder (overlays montados escondidos não contam); dispatch de `contextmenu` via DOM nas abas (Close-3/4/5); leitura da lista do histórico via DOM (`.rp-history-list`, o nome “New chat” colide com a aba); placeholder do composer via DOM no CP-6.
 - [ ] Batch (f) em paralelo tria outras cartas no mesmo baseline; duplicados entre os lotes são esperados — a deduplicação é do orquestrador no merge.
 
 ## Key screens

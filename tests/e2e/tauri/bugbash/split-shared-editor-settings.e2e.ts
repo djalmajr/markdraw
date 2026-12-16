@@ -72,14 +72,17 @@ describe("bugbash Split-7/10/15 shared editor settings", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
-      await screen.getByRole("tab", "Edit").tap();
+      // Edit & Preview (not pure Edit): the heading asserts live
+      // in the preview panel, unmounted in pure Edit (review F5);
+      // the editor toolbar is mounted in both modes.
+      await screen.getByRole("tab", "Edit & Preview").tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
       await screen.getByRole("button", /split editor/i).tap();
-      // Guide lands in the new active pane 2; put it in Edit too
-      // (banner tabs follow the active pane).
+      // Guide lands in the new active pane 2; put it in Edit &
+      // Preview too (banner tabs follow the active pane).
       await nav.getByText("guide.adoc").tap();
-      await screen.getByRole("tab", "Edit").tap();
+      await screen.getByRole("tab", "Edit & Preview").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
       const wraps = screen.getByRole("button", { name: /wrap text/i });

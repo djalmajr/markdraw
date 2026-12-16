@@ -99,11 +99,14 @@ describe("bugbash Split-5/Split-13 split guide preview and count", () => {
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("guide.adoc").tap();
       await screen.getByRole("tab", "Edit").tap();
-      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+      // No heading assert here: in pure Edit the preview panel
+      // (and its heading) is unmounted (review F5) — the editor
+      // textbox below is the setup proof.
 
       // Minimal edit in pane 2's editor (second textbox), then
       // preview: every AsciiDoc section must survive conversion.
       const pane2Editor = screen.getByRole("textbox").nth(1);
+      await expect(pane2Editor).toBeVisible();
       await pane2Editor.pressSequentially("x");
       await screen.getByRole("tab", "Preview").tap();
 
