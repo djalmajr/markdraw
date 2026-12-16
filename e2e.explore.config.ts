@@ -153,36 +153,55 @@ function throwawayWorkspace(): string {
 }
 
 // Each run starts from empty app data. The isolated instance
-// (`app.markdraw-e2e`) keeps its web storage between runs, so a run used to
-// inherit the previous runs' workspace roots, tabs and chat context; a
-// storage wipe through a page reload did not drop the roots. So, on the
-// first load of a run only (before the engine spawns the instance), remove
-// the instance's web storage for its Vite origin and the earlier runs'
-// workspace copies. Refused while the e2e Vite port is bound: an instance
-// is alive and its storage is in use.
-const E2E_VITE_PORT = 2446;
+// (`app.markdraw-e2e`) keeps its data between runs, so a run used to inherit
+// the previous runs' workspace roots, tabs and chat context; a storage wipe
+// through a page reload did not drop the roots. So, on the first load of a
+// run only (before the engine spawns the instance), remove the instance's
+// web storage for its Vite origin, its AI config (`ai.json`: providers and
+// MCP servers, which the app auto-connects at start; API keys live in the
+// keyring, not there) and the earlier runs' workspace copies. Refused, with
+// a warning, while an e2e instance may be alive: its data is in use.
+const E2E_IDENTITY = "app.markdraw-e2e";
+const E2E_VITE_PORT = (() => {
+  const raw = process.env.MARKDRAW_VITE_PORT ?? "2446";
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(
+      `MARKDRAW_VITE_PORT must be an integer in 1..65535, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return port;
+})();
 function e2eInstanceAlive(): boolean {
   try {
     const out = execFileSync("ss", ["-ltnH", `sport = :${E2E_VITE_PORT}`], {
       encoding: "utf8",
     });
     return out.trim() !== "";
-  } catch {
-    return true; // cannot tell: assume alive and leave the storage alone
+  } catch (err) {
+    console.warn(
+      `e2e.explore.config.ts: cannot tell whether an e2e instance is alive (${(err as Error).message}); keeping its app data, so this run may inherit state`,
+    );
+    return true;
   }
 }
 function freshAppState(copiesDir: string): void {
-  if (e2eInstanceAlive()) return;
-  const storageDir = join(
-    homedir(),
-    ".local/share/app.markdraw-e2e/localstorage",
-  );
+  if (e2eInstanceAlive()) {
+    console.warn(
+      `e2e.explore.config.ts: port ${E2E_VITE_PORT} is bound; keeping the e2e app data, so this run may inherit state`,
+    );
+    return;
+  }
+  const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
+  const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  const storageDir = join(dataHome, E2E_IDENTITY, "localstorage");
   if (existsSync(storageDir)) {
     const origin = `http_127.0.0.1_${E2E_VITE_PORT}.localstorage`;
     for (const name of readdirSync(storageDir)) {
       if (name.startsWith(origin)) rmSync(join(storageDir, name), { force: true });
     }
   }
+  rmSync(join(configHome, E2E_IDENTITY, "ai.json"), { force: true });
   if (existsSync(copiesDir)) {
     for (const name of readdirSync(copiesDir)) {
       if (name.startsWith("workspace-")) {
