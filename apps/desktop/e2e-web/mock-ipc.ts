@@ -20,7 +20,7 @@ const snap = snapshot as unknown as Snapshot;
 
 const served = new Set<string>();
 const unknown = new Set<string>();
-const unknownPlugin = new Set<string>();
+let nextResourceRid = 1000;
 
 function servedOnce(cmd: string): void {
   if (!served.has(cmd)) {
@@ -28,12 +28,16 @@ function servedOnce(cmd: string): void {
     console.info(`[e2e-web-mock] IPC served: ${cmd}`);
   }
 }
-function unknownOnce(key: string): undefined {
-  if (!unknown.has(key)) {
-    unknown.add(key);
-    console.warn(`[e2e-web-mock] unknown IPC command: ${key}`);
+// Unknown commands reject loudly (mockIPC's invoke is async, so a throw in
+// the handler becomes a rejected invoke) instead of resolving undefined,
+// which let an unimplemented command look successful and corrupted app
+// state at boot (F1). The command is still recorded in `unknown` first.
+function unknownCommand(cmd: string): never {
+  if (!unknown.has(cmd)) {
+    unknown.add(cmd);
+    console.warn(`[e2e-web-mock] unknown IPC command: ${cmd}`);
   }
-  return undefined;
+  throw new Error(`[e2e-web-mock] unknown IPC command: ${cmd}`);
 }
 
 // The fixture is served from a virtual absolute root so the app's own
@@ -138,6 +142,83 @@ export function installE2eWebMock(): void {
         servedOnce(cmd);
         return "light";
       }
+      // Boot/smoke stubs for commands the previous default branch resolved
+      // to undefined (F1). Shapes are what the real command returns for an
+      // empty environment, per its Rust signature / TS caller:
+      // `ai_mcp_list_servers -> Result<Vec<McpServerStatus>, String>` and
+      // `ai_mcp_list_tools -> Result<Vec<McpToolInfo>, String>`
+      // (src-tauri/src/ai_mcp.rs) — no servers connected, so `[]`.
+      // `skills_discover -> Result<Vec<DiscoveredSkillFile>, String>`
+      // (src-tauri/src/skill_discovery.rs) — none treated as present.
+      case "ai_mcp_list_servers":
+      case "ai_mcp_list_tools":
+      case "skills_discover": {
+        servedOnce(cmd);
+        return [];
+      }
+      // `window_is_maximized(window) -> Result<bool, String>`
+      // (src-tauri/src/lib.rs); callers invoke<boolean> it.
+      case "window_is_maximized": {
+        servedOnce(cmd);
+        return false;
+      }
+      // `ai_index_staleness -> Result<StalenessResponse, String>`
+      // (src-tauri/src/ai_index/mod.rs: {needs_reindex, stale_in_index}).
+      // Both lists empty: no pending index work, so the boot path never
+      // reaches the mutating ai_index_sync/ai_index_delete commands.
+      case "ai_index_staleness": {
+        servedOnce(cmd);
+        return { needsReindex: [], staleInIndex: [] };
+      }
+      // `ai_http_get_json -> Result<GetJsonResponse, ModelListError>`
+      // (src-tauri/src/model_list.rs: {status: u16, body: String});
+      // TS caller `getJson` in lib/model-refresh.ts parses `body`.
+      case "ai_http_get_json": {
+        servedOnce(cmd);
+        return { status: 200, body: "{}" };
+      }
+      // `@tauri-apps/api/menu` `newMenu` (menu/base.js) destructures the
+      // plugin:menu|new invoke result as `[rid, id]` for Menu/MenuItem/
+      // Submenu/PredefinedMenuItem construction; the setters are void.
+      case "plugin:menu|new": {
+        servedOnce(cmd);
+        const opts = (a.options ?? {}) as { id?: unknown };
+        const id = typeof opts.id === "string" ? opts.id : typeof a.kind === "string" ? a.kind : "menu";
+        return [nextResourceRid++, id];
+      }
+      case "plugin:menu|set_as_app_menu":
+      case "plugin:menu|set_as_window_menu": {
+        servedOnce(cmd);
+        return undefined;
+      }
+      // `@tauri-apps/plugin-http` fetch: `plugin:http|fetch` returns a rid,
+      // `plugin:http|fetch_send` returns {status, statusText, url, headers,
+      // rid}, and the body streams via `plugin:http|fetch_read_body` chunks
+      // whose last byte 1 closes. An empty environment is a failed request
+      // the app already tolerates at boot (models.dev catalog warn).
+      case "plugin:http|fetch": {
+        servedOnce(cmd);
+        return nextResourceRid++;
+      }
+      case "plugin:http|fetch_send": {
+        servedOnce(cmd);
+        return { status: 503, statusText: "Service Unavailable", url: "", headers: [], rid: nextResourceRid++ };
+      }
+      case "plugin:http|fetch_read_body": {
+        servedOnce(cmd);
+        return [1];
+      }
+      case "plugin:http|fetch_cancel":
+      case "plugin:http|fetch_cancel_body": {
+        servedOnce(cmd);
+        return undefined;
+      }
+      // `@tauri-apps/api/path` resolve_directory returns a string path;
+      // its callers then read_dir under it (a miss is caught there).
+      case "plugin:path|resolve_directory": {
+        servedOnce(cmd);
+        return "/__markdraw_e2e__/config";
+      }
       case "plugin:app|version": {
         servedOnce(cmd);
         return "0.0.0-e2e-web";
@@ -193,22 +274,23 @@ export function installE2eWebMock(): void {
         return null;
       }
       default: {
-        if (cmd.startsWith("plugin:")) {
-          if (!unknownPlugin.has(cmd)) {
-            unknownPlugin.add(cmd);
-            console.warn(`[e2e-web-mock] unknown plugin IPC: ${cmd}`);
-          }
-          return undefined;
-        }
-        return unknownOnce(cmd);
+        // Mutating fs commands (write_file and the like) and every other
+        // unimplemented command stay here: recorded, then rejected.
+        return unknownCommand(cmd);
       }
     }
   }, { shouldMockEvents: true });
 
+  // Live views (F2): getters read the sets at access time, not spreads
+  // frozen at install time when both were still empty.
   (window as unknown as { __E2E_WEB_MOCK__?: unknown }).__E2E_WEB_MOCK__ = {
     root: E2E_FIXTURE_ROOT,
-    served: [...served],
-    unknown: [...unknown],
+    get served() {
+      return [...served];
+    },
+    get unknown() {
+      return [...unknown];
+    },
   };
   console.info("[e2e-web-mock] MARKDRAW_E2E_WEB_MOCK_IPC installed");
 }

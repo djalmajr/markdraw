@@ -10,9 +10,11 @@ target. Porting specs comes in later stages.
 Why hybrid, and why these two targets:
 
 - The e2e `desktop` engine is macOS-only and does not read web views.
-- The e2e `web` engine launches Chromium or attaches over CDP (Chromium
-  only). Tauri on Linux is WebKitGTK, so the real desktop app cannot be
-  driven by the web engine.
+- The e2e `web` engine launches Chromium by default (Firefox/WebKit
+  selectable) or attaches over CDP (Chromium only). Tauri on Linux is
+  WebKitGTK, so the real desktop app cannot be driven by the web engine.
+- A Playwright WebKit target is therefore possible for the desktop
+  frontend (`desktop-web`); not configured in this stage.
 - Therefore the e2e CLI covers what it can drive on this Linux machine:
   - `site` — the marketing site (`apps/site`, Astro) in Chromium;
   - `desktop-web` — the desktop **frontend** in Chromium (Vite mode
@@ -82,13 +84,23 @@ Browsers for the web engine: `bunx @e2e-dev/web install chromium`
   `system_theme`, `plugin:app|version`, watch commands (`watch_dirs`,
   `watch_paths`, `stop_watching`, `stop_watching_dirs`), window
   hide/show/drag/focus calls, and `plugin:window|is_*` / size / position /
-  theme queries. Everything else resolves to `undefined` and is logged once
-  per command as `[e2e-web-mock] unknown…` in the browser console (visible
-  in `.e2e/results/*/trace.md` app log on failure). Unknowns seen at boot in
-  stage A: `ai_http_get_json`, `ai_index_staleness`, `ai_mcp_list_servers`,
-  `ai_mcp_list_tools`, `skills_discover`, `window_is_maximized`,
-  `plugin:http|fetch`, `plugin:http|fetch_send`, `plugin:menu|new`,
-  `plugin:path|resolve_directory`.
+  theme queries. Commands the app calls during boot are stubbed with the
+  shape the real Rust command returns for an empty environment:
+  `ai_mcp_list_servers`/`ai_mcp_list_tools`/`skills_discover` → `[]`,
+  `window_is_maximized` → `false`, `ai_index_staleness` →
+  `{needsReindex: [], staleInIndex: []}`, `ai_http_get_json` →
+  `{status: 200, body: "{}"}`, `plugin:menu|new` → `[rid, id]` (the tuple
+  `@tauri-apps/api/menu` destructures), `plugin:http|fetch`/`fetch_send`/
+  `fetch_read_body` → a 503-shaped response the app tolerates at boot,
+  `plugin:path|resolve_directory` → a string path. Everything else —
+  including mutating fs commands such as `write_file` — is recorded in the
+  live `__E2E_WEB_MOCK__.unknown` registry, logged once per command as
+  `[e2e-web-mock] unknown…`, and **rejects** with an `Error` naming the
+  command (never resolves to `undefined`). The shell smoke fails on any
+  recorded unknown, uncaught page error, or a `write_file` probe that
+  resolves instead of rejecting; the browser fixture has no
+  documented console-error assertion API, so the test captures errors
+  with `browser.addInitScript` and reads the live mock registries.
 
 ## Existing bun specs — where each would go
 
