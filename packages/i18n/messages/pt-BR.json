@@ -341,7 +341,6 @@
   "ai_tool_running": "Executando…",
   "ai_tool_error": "Falha na ferramenta",
   "shortcut_ai_open_chat": "Abrir chat de IA",
-  "shortcut_ai_inline_action": "IA inline na seleção",
   "ai_action_rewrite": "Reescrever",
   "ai_action_fix_grammar": "Corrigir gramática",
   "ai_action_translate": "Traduzir",
