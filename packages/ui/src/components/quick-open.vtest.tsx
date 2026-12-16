@@ -1,8 +1,11 @@
-import { flush } from "solid-js";
+import { flush, createComponent, createRoot } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import type { IndexedFile } from "@markdraw/core/file-index.ts";
+import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { QuickOpen } from "./quick-open.tsx";
+import { AppShell } from "./app-shell.tsx";
+import { createAppState } from "../composables/create-app-state.ts";
 
 // QuickOpen mounts its content via <Portal> (default target: document.body),
 // so the rendered nodes live OUTSIDE the container that `render()` returns.
@@ -231,5 +234,114 @@ describe("QuickOpen", () => {
     // 6 contiguous chars must collapse to exactly one <mark>, not six.
     expect(marks.length).toBe(1);
     expect(marks[0]?.textContent).toBe("metric");
+  });
+});
+
+// MRK-96 (Q5): the Quick Open file source honours the tree's "Show All
+// Files" preference — with it off, only the file types the tree shows are
+// listed (bugbash QO4). These mount the real AppShell so the test walks the
+// production path state → quickOpenFiles memo → <QuickOpen files>.
+describe("QuickOpen file source honours Show All Files (MRK-96)", () => {
+  function makeState(): ReturnType<typeof createAppState> {
+    return createAppState({
+      applyTheme: () => {},
+      convertAdoc: async () => ({ html: "", frontmatter: null }),
+      convertMarkdown: async () => ({ html: "", frontmatter: null }),
+      getStoredTheme: () => "system",
+    });
+  }
+
+  function mixedRoot(): WorkspaceRoot {
+    const entries: FSEntry[] = [
+      { kind: "file", name: "guide.adoc", path: "guide.adoc" },
+      { kind: "file", name: "scene.excalidraw", path: "scene.excalidraw" },
+      {
+        kind: "directory",
+        name: "media",
+        path: "media",
+        children: [{ kind: "file", name: "sample.png", path: "media/sample.png" }],
+      },
+    ];
+    return { id: "r1", name: "vault", collapsed: false, entries };
+  }
+
+  // Solid 2 scope rules: createAppState's cleanup-returning effects need an
+  // owner (createRoot provides one), but signal WRITES (addRoot, pref
+  // toggles) must happen outside any owned scope's execution. So the state
+  // is born in a throwaway root and mutated from the test body.
+  function mountShell(
+    mutate?: (state: ReturnType<typeof createAppState>) => void,
+    hasRoot = true,
+  ): ReturnType<typeof createAppState> {
+    let state!: ReturnType<typeof createAppState>;
+    createRoot(() => {
+      state = makeState();
+    });
+    mutate?.(state);
+    render(() =>
+      createComponent(AppShell, {
+        state, showToolbar: false, showWindowControls: false, windowFrameToolbar: true,
+        hasRoot, showEditorTabs: true, showNavButtons: false, showSidebar: false,
+        toolbarFilePath: null, toolbarRootName: "", onGoBack: vi.fn(), onGoForward: vi.fn(),
+        onLoadFile: vi.fn(), onOpenFolder: vi.fn(),
+        quickOpenOpen: true,
+      }),
+    );
+    return state;
+  }
+
+  function optionTexts(): string[] {
+    return screen.getAllByRole("option").map((el) => el.textContent ?? "");
+  }
+
+  it("first render with the pref on lists every file type, nested ones included", () => {
+    mountShell((s) => {
+      s.addRoot(mixedRoot());
+      s.setShowAllFiles(true);
+    });
+    flush();
+
+    const texts = optionTexts();
+    expect(texts.some((t) => t.includes("guide.adoc"))).toBe(true);
+    expect(texts.some((t) => t.includes("scene.excalidraw"))).toBe(true);
+    expect(texts.some((t) => t.includes("sample.png"))).toBe(true);
+  });
+
+  it("first render with the pref off lists only the types the tree shows", () => {
+    mountShell((s) => {
+      s.addRoot(mixedRoot());
+      s.setShowAllFiles(false);
+    });
+    flush();
+
+    const texts = optionTexts();
+    // Documents and excalidraw/html stay; images and other kinds go.
+    expect(texts.some((t) => t.includes("guide.adoc"))).toBe(true);
+    expect(texts.some((t) => t.includes("scene.excalidraw"))).toBe(true);
+    expect(texts.some((t) => t.includes("sample.png"))).toBe(false);
+  });
+
+  it("toggling the pref while the overlay is open updates the list both ways", () => {
+    const state = mountShell((s) => {
+      s.addRoot(mixedRoot());
+      s.setShowAllFiles(true);
+    });
+    flush();
+    expect(optionTexts().some((t) => t.includes("sample.png"))).toBe(true);
+
+    state.setShowAllFiles(false);
+    flush();
+    expect(optionTexts().some((t) => t.includes("sample.png"))).toBe(false);
+    expect(optionTexts().some((t) => t.includes("guide.adoc"))).toBe(true);
+
+    state.setShowAllFiles(true);
+    flush();
+    expect(optionTexts().some((t) => t.includes("sample.png"))).toBe(true);
+  });
+
+  it("empty case: no roots and the overlay open renders 'No files in workspace'", () => {
+    mountShell(undefined, false);
+    flush();
+    expect(screen.getByText(/No files in workspace/i)).not.toBeNull();
   });
 });

@@ -7,8 +7,10 @@
 // into an empty composer ("fills the composer from an
 // empty-state suggestion without sending", ai-panel.vtest.tsx),
 // with no guard for a non-empty draft: an unrelated typed draft
-// is overwritten with no confirmation and no way back. The
-// assertion is preservation, not a specific remedy: appending,
+// is overwritten with no confirmation and no way back.
+// Fixed by MRK-63: fillComposer appends the suggestion on a new line
+// after a non-empty draft (caret at the end) instead of replacing it.
+// The assertion is preservation, not a specific remedy: appending,
 // completing-at-caret, or asking first all keep the user's text
 // in the composer value.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
@@ -69,7 +71,6 @@ describe("bugbash AE10 suggestion activation vs an unsent draft", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AE10 app defect: fillComposer unconditionally replaces the composer input (ai-panel.tsx:255), discarding a non-empty draft when a suggestion is activated",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

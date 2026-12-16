@@ -6,6 +6,7 @@ import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts";
+import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import type { AppState } from "../composables/create-app-state.ts";
 import type { PaneStore } from "../composables/create-pane-store.ts";
@@ -209,6 +210,9 @@ interface AppShellProps {
   onUnresolvedFragment?: (id: string) => void;
   onOpenExternal?: (url: string) => void;
   onOpenFolder?: () => void;
+  /** MRK-106: closes every workspace root (the file tree's free-area menu
+   *  confirms first). Desktop-only; omitted elsewhere. */
+  onCloseAllWorkspaces?: () => void | Promise<void>;
   onOpenRecentFile?: (recentFile: RecentFile) => void | Promise<void>;
   onOpenRecentFolder?: (path: string) => void | Promise<void>;
   /**
@@ -383,6 +387,28 @@ export function aiDirectoryContextLabel(entry: Pick<FSEntry, "name" | "path">): 
   return entry.path ? `${entry.path}/` : `${entry.name}/`;
 }
 
+/** The slice of app state the "Toggle table of contents" command acts on. */
+export type TocToggleState = Pick<
+  AppState,
+  "tocVisible" | "setTocVisible" | "aiActiveTab" | "openSpecial"
+>;
+
+/** MRK-80: the single implementation of "Toggle table of contents" — every
+ *  entry point (toolbar button, native menu) routes through it. The
+ *  accessible name promises a table of contents, so the command shows the
+ *  right panel AND fronts the Outline tab (opening it when closed); the old
+ *  behaviour only flipped the panel's visibility, whose default tab is the AI
+ *  chat, so no TOC ever appeared. When the Outline tab is already fronted and
+ *  the panel is visible, the command hides the panel again. */
+export function toggleTocPanel(s: TocToggleState): void {
+  if (s.tocVisible() && s.aiActiveTab() === "toc") {
+    s.setTocVisible(false);
+    return;
+  }
+  s.setTocVisible(true);
+  s.openSpecial("toc");
+}
+
 export function AppShell(props: AppShellProps) {
   let tocContainerRef: HTMLDivElement | undefined;
   let tocPanelRef: HTMLElement | undefined;
@@ -514,9 +540,13 @@ export function AppShell(props: AppShellProps) {
   // Lazily flatten the workspace only while the Quick Open overlay is open.
   // `state.rootsList` is reactive, so the memo refreshes when files are
   // added or roots change underneath an open overlay.
+  // MRK-96 (Q5): Quick Open honours the tree's "Show All Files" preference —
+  // with it off, list only the file types the tree shows, through the same
+  // shared predicate the tree uses (no duplicated extension list).
   const quickOpenFiles = createMemo<IndexedFile[]>(() => {
     if (!props.quickOpenOpen) return [];
-    return flattenWorkspace(s.rootsList());
+    const files = flattenWorkspace(s.rootsList());
+    return s.showAllFiles() ? files : files.filter((f) => isTreeVisibleFileType(f.name));
   });
 
   // Workspace files + folders for @-mention autocomplete in the chat composer.
@@ -915,7 +945,7 @@ export function AppShell(props: AppShellProps) {
               props.showCloseBehaviorToggle ? s.handleCloseBehaviorChange : undefined
             }
             onToggleSidebar={() => s.setSidebarVisible((v) => !v)}
-            onToggleToc={() => s.setTocVisible((v) => !v)}
+            onToggleToc={() => toggleTocPanel(s)}
             onReload={props.onReload}
             onCopySource={props.onCopySource}
             onCopyContent={props.onCopyContent}
@@ -936,6 +966,8 @@ export function AppShell(props: AppShellProps) {
                 showAllFiles={s.showAllFiles()}
                 respectGitignore={s.respectGitignore()}
                 onCloseRoot={props.onCloseRoot}
+                onOpenFolder={props.onOpenFolder}
+                onCloseAllWorkspaces={props.onCloseAllWorkspaces}
                 onCopyPath={props.onCopyPath}
                 onRevealInFileManager={props.onRevealInFileManager}
                 onRename={props.onRename}
@@ -944,7 +976,18 @@ export function AppShell(props: AppShellProps) {
                 onMove={props.onMove}
                 onCopy={props.onCopy}
                 onReorderRoots={props.onReorderRoots}
-                onSelect={(entry, rootId) => props.onLoadFile(entry, rootId)}
+                onSelect={(entry, rootId) => {
+                  // MRK-66: a plain tree click on the already-selected file is
+                  // the only gesture that re-shows the dismissed active-file
+                  // chip (owner decision 2026-12-16). Do it before the load:
+                  // the loader short-circuits on the same file (and for an
+                  // open .excalidraw never reaches the history push), so the
+                  // click leaves no other AppState trace of itself.
+                  if (entry.path === s.selectedFile()?.path) {
+                    s.reshowActiveFileContext();
+                  }
+                  props.onLoadFile(entry, rootId);
+                }}
                 onOpenInNewTab={props.onOpenInNewTab}
                 onAddToChat={(entry, rootId) => {
                   // Registers a context chip; front the chat so the chip is seen.

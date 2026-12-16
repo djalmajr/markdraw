@@ -16,7 +16,7 @@ coverage:
 Perguntar algo sobre o documento aberto.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. **Pressionar `Ctrl+L`** → o painel direito mostra um chat; vazio, ele exibe "Ask anything about this document" e as sugestões "Summarize this document", "Outline the main sections" e "Find open TODOs in the workspace".
+1. **Pressionar `Ctrl+L`** → o painel direito mostra um chat; vazio, ele exibe o título do estado vazio conforme o contexto (MRK-56): "Ask anything" sem documento, "Ask anything about this document" com um documento, "Ask anything about these documents" com vários — e as sugestões "Summarize this document", "Outline the main sections" e "Find open TODOs in the workspace". O placeholder do composer varia igual: "Ask anything…" / "Ask about this document…" / "Ask about these documents…".
 2. **Clicar numa sugestão** → o texto preenche o composer sem enviar.
 3. **Digitar uma pergunta e pressionar Enter** (ou clicar em "Send") → a bolha do usuário aparece, surge o estado "Thinking" e a resposta do mock chega em fluxo.
 4. **Rolar para cima durante o streaming e deixar a resposta crescer** → a vista mantém a posição.

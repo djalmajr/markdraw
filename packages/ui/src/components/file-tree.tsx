@@ -14,6 +14,12 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
 import { Switch, SwitchControl, SwitchThumb } from "./ui/switch.tsx";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+} from "./ui/context-menu.tsx";
+import { confirm } from "./confirm-dialog.tsx";
 import IconChevronRight from "~icons/lucide/chevron-right";
 import CollapseIcon from "~icons/fluent/arrow-between-up-20-filled";
 import ExpandIcon from "~icons/fluent/arrow-between-down-20-filled";
@@ -29,7 +35,7 @@ import IconClipboard from "~icons/lucide/clipboard-copy";
 import IconClipboardPaste from "~icons/lucide/clipboard-paste";
 import IconSparkles from "~icons/lucide/sparkles";
 import IconFolderX from "~icons/lucide/folder-x";
-import { fileKind, isSupportedFile } from "@markdraw/core/utils.ts";
+import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 
 export interface ExpandAction {
@@ -50,6 +56,13 @@ interface FileTreeProps {
    *  (no FS access) and the toggle is hidden. */
   respectGitignore?: boolean;
   onCloseRoot?: (rootId: string) => void;
+  /** MRK-106: runs the existing Open Folder command from the tree's
+   *  free-area context menu. When omitted the item is hidden. */
+  onOpenFolder?: () => void;
+  /** MRK-106: closes every workspace root — the free-area menu confirms
+   *  with the workspace count first. Desktop-only; when omitted, or with
+   *  no workspace open, the Close All Workspaces item is hidden. */
+  onCloseAllWorkspaces?: () => void | Promise<void>;
   onCopyPath?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   onRevealInFileManager?: (entry: FSEntry, rootId: string) => void | Promise<void>;
   onRename?: (entry: FSEntry, rootId: string, newName: string) => Promise<void>;
@@ -88,6 +101,11 @@ interface FileTreeProps {
  * Walk the tree and produce a Set of paths that should be visible given the
  * current filter flags and search text.
  *
+ * The search text matches each entry's NAME or its workspace-relative PATH
+ * (MRK-98), so a query containing "/" ("media/sample.png") finds the file;
+ * the ancestor folders of a match stay visible through the `childrenVisible`
+ * propagation below, exactly as they do for name matches.
+ *
  * Returning a Set instead of transforming the entries keeps every FSEntry
  * reference stable across toggles — Solid's `<For>` reuses the existing
  * `FileTreeItem` instances, and we just flip a `Show` per item. Without
@@ -110,16 +128,25 @@ function computeVisiblePaths(
       if (entry.kind === "directory") {
         const childrenVisible = entry.children ? walk(entry.children) : false;
         const dirAllowed = showAllDirs || childrenVisible;
-        const dirMatchesSearch = !lowerSearch || entry.name.toLowerCase().includes(lowerSearch);
+        const lowerPath = entry.path.toLowerCase();
+        const dirMatchesSearch =
+          !lowerSearch ||
+          entry.name.toLowerCase().includes(lowerSearch) ||
+          lowerPath.includes(lowerSearch);
         if (dirAllowed && (!lowerSearch || childrenVisible || dirMatchesSearch)) {
           result.add(entry.path);
           anyVisible = true;
         }
       } else {
-        const kind = fileKind(entry.name);
-        const typeAllowed =
-          showAllFiles || isSupportedFile(entry.name) || kind === "excalidraw" || kind === "html";
-        const matchesSearch = !lowerSearch || entry.name.toLowerCase().includes(lowerSearch);
+        // MRK-96: the visible-type rule lives in the shared predicate so
+        // Quick Open (app-shell.tsx `quickOpenFiles`) honours the same
+        // "Show All Files" preference instead of re-listing extensions.
+        const typeAllowed = showAllFiles || isTreeVisibleFileType(entry.name);
+        const lowerPath = entry.path.toLowerCase();
+        const matchesSearch =
+          !lowerSearch ||
+          entry.name.toLowerCase().includes(lowerSearch) ||
+          lowerPath.includes(lowerSearch);
         if (typeAllowed && matchesSearch) {
           result.add(entry.path);
           anyVisible = true;
@@ -234,6 +261,50 @@ export function FileTree(props: FileTreeProps) {
 
   let suppressRootClickUntil = 0;
   let navRef: HTMLDivElement | undefined;
+
+  // ── Free-area context menu (MRK-106) ─────────────────────────────────
+  // Right-click outside every row and root header (or Shift+F10 / the Menu
+  // key with the tree focused) opens this menu: Open Folder… and — with at
+  // least one workspace open — Close All Workspaces behind a confirmation
+  // dialog. Rows and root headers keep their own right-click behaviour.
+  const [freeAreaMenuOpen, setFreeAreaMenuOpen] = createSignal(false);
+  const [freeAreaMenuAnchor, setFreeAreaMenuAnchor] = createSignal<
+    HTMLElement | { x: number; y: number } | null
+  >(null);
+
+  function openFreeAreaMenu(anchor: HTMLElement | { x: number; y: number }) {
+    setFreeAreaMenuAnchor(anchor);
+    setFreeAreaMenuOpen(true);
+  }
+
+  function handleListContextMenu(e: MouseEvent) {
+    // The row's own ContextMenu (and the root header's absence of one)
+    // wins inside rows and root blocks; only the free area opens this menu.
+    if ((e.target as Element | null)?.closest(".tree-item, .workspace-root-block")) return;
+    e.preventDefault();
+    openFreeAreaMenu({ x: e.clientX, y: e.clientY });
+  }
+
+  function openFreeAreaMenuFromKeyboard() {
+    // Anchor to the list itself: the menu opens beside the tree area.
+    if (navRef) openFreeAreaMenu(navRef);
+  }
+
+  async function handleFreeAreaCloseAll() {
+    const count = props.roots.length;
+    const confirmed = await confirm({
+      title: m.tree_close_all_workspaces(),
+      description: count === 1
+        ? m.tree_close_all_workspaces_count_one()
+        : m.tree_close_all_workspaces_count({ count }),
+      confirmLabel: m.tree_close_all_workspaces_confirm(),
+      cancelLabel: m.dialog_cancel(),
+      variant: "destructive",
+    });
+    // Cancel (or a dismissed dialog) changes nothing.
+    if (!confirmed) return;
+    await props.onCloseAllWorkspaces?.();
+  }
 
   const defaultExpandAction: ExpandAction = { action: "collapse", version: 0 };
 
@@ -720,6 +791,18 @@ export function FileTree(props: FileTreeProps) {
       return;
     }
 
+    // MRK-106: Shift+F10 / the Menu key open the free-area context menu
+    // from the keyboard. Handled before the empty-tree bail-out below:
+    // with no workspace open the menu still offers Open Folder….
+    if (
+      e.key === "ContextMenu"
+      || (e.key === "F10" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)
+    ) {
+      e.preventDefault();
+      openFreeAreaMenuFromKeyboard();
+      return;
+    }
+
     const items = getVisibleItems();
     if (items.length === 0) return;
 
@@ -989,7 +1072,7 @@ export function FileTree(props: FileTreeProps) {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <div class="file-tree-list" ref={navRef}>
+      <div class="file-tree-list" ref={navRef} onContextMenu={handleListContextMenu}>
         <Show when={hasAnyEntries()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
           <DragDropProvider
             onDragStart={handleProviderDragStart}
@@ -1038,6 +1121,30 @@ export function FileTree(props: FileTreeProps) {
           </DragDropProvider>
         </Show>
       </div>
+      <ContextMenu
+        open={freeAreaMenuOpen()}
+        onOpenChange={(open: boolean) => setFreeAreaMenuOpen(open)}
+      >
+        <ContextMenuContent
+          class="tree-context-menu min-w-48"
+          anchor={freeAreaMenuAnchor() ?? undefined}
+        >
+          <Show when={props.onOpenFolder}>
+            <ContextMenuItem class="gap-2" onSelect={() => props.onOpenFolder?.()}>
+              <span class="flex items-center gap-2">
+                <IconFolderOpen width={14} height={14} /> {(useLocale(), m.command_open_folder())}
+              </span>
+            </ContextMenuItem>
+          </Show>
+          <Show when={props.roots.length > 0 && props.onCloseAllWorkspaces}>
+            <ContextMenuItem class="gap-2" onSelect={() => void handleFreeAreaCloseAll()}>
+              <span class="flex items-center gap-2">
+                <IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_all_workspaces())}
+              </span>
+            </ContextMenuItem>
+          </Show>
+        </ContextMenuContent>
+      </ContextMenu>
     </nav>
   );
 }

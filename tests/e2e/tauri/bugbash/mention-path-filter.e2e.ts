@@ -12,8 +12,8 @@
 // host attaches a subtree listing (addFileMention "dir" branch
 // in apps/desktop/src/app.tsx; unit test "offers folders … with
 // a trailing slash" in ai-panel.vtest.tsx) — no drill-down list
-// exists to ask for. Expected failure until the query also
-// matches entry paths.
+// exists to ask for — fixed by MRK-67: the mention filter also matches
+// each row's relative path.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -66,11 +66,13 @@ describe("bugbash AT2 mention path filter", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AT2 app defect: mention filter matches entry labels only, so a path query hides the files whose paths it names",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
-      await screen.getByPlaceholder("Ask about this document…").fill("@media/");
+      // No document is opened in this test, so the placeholder is the
+      // state-aware no-document wording (MRK-56) — match any of the three
+      // composer wordings instead of the old static string.
+      await screen.getByPlaceholder(/ask about|ask anything/i).fill("@media/");
       await expect(screen.getByRole("button", /sample\.png/)).toBeVisible();
     },
   );

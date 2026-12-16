@@ -4126,3 +4126,65 @@ describe("open-file-from-tree", () => {
     expect(pane.tabs.tabs()[0]!.isPinned).toBe(true);
   });
 });
+
+describe("createNavigation — MRK-71: voltar/avançar não acumulam abas (browser build)", () => {
+  // Moved from apps/desktop/src/lib/navigation.test.ts (review F2): this
+  // file is the vitest setup that covers the desktop tab/navigation code
+  // (the packages/ui vitest config includes only packages/ui/src), and it
+  // runs under the browser conditions where signal writes are staged —
+  // hence the flush between steps. The bun version of this test ran on
+  // solid-js's server build, where writes apply at once, so it could not
+  // see read-after-write timing.
+  it("back e forward reciclam a aba de preview em vez de pinar uma aba por alvo", () => {
+    const notes: FSEntry = { name: "notes.md", path: "notes.md", kind: "file" };
+    const readme: FSEntry = { name: "README.md", path: "README.md", kind: "file" };
+    const stack = [
+      { path: "notes.md", rootId: "root" },
+      { path: "README.md", rootId: "root" },
+    ];
+    // No createRoot here: the browser build rejects signal writes inside
+    // an owned scope, and the file's afterEach clears the persist timers.
+    const pane = createPaneStore("mrk71-pane");
+    // Cliques simples na árvore: cada abertura recicla o único slot
+    // de preview — o estado anterior ao "voltar" do bugbash TB2.
+    pane.tabs.loadInActiveTab(notes, "root");
+    flush();
+    pane.tabs.loadInActiveTab(readme, "root");
+    flush();
+    expect(pane.tabs.tabs().map((tab) => tab.filePath)).toEqual(["README.md"]);
+
+    const [navIndex, setNavIndex] = createSignal(1);
+    const state = {
+      paneManager: { activePane: () => pane },
+      navStack: () => stack,
+      navIndex,
+      setNavIndex,
+      findEntryByPath: (path: string): FSEntry | null =>
+        path === "notes.md" ? notes : path === "README.md" ? readme : null,
+    } as unknown as AppState;
+    const navigation = createNavigation({
+      loadFileContent: () => Promise.resolve(),
+      rootPaths: () => new Map([["root", "/work/root"]]),
+      state,
+      tabStore: () => pane.tabs,
+      onActivateTab: (tabId) => { pane.tabs.activateTab(tabId); },
+      // A mesma bifurcação que o app liga a tabActions.openFile.
+      onOpenFile: (entry, rootId, pinned) => {
+        if (pinned) pane.tabs.openTab(entry, rootId);
+        else pane.tabs.loadInActiveTab(entry, rootId);
+      },
+    });
+
+    navigation.handleGoBack();
+    flush();
+    // Bugbash TB2: depois do "voltar", notes.md é a única aba — o
+    // slot de preview do README.md foi reciclado, não empilhado.
+    expect(pane.tabs.tabs().map((tab) => tab.filePath)).toEqual(["notes.md"]);
+
+    navigation.handleGoForward();
+    flush();
+    // E de novo: a faixa continua com uma aba, nenhuma pinada.
+    expect(pane.tabs.tabs().map((tab) => tab.filePath)).toEqual(["README.md"]);
+    expect(pane.tabs.tabs().every((tab) => !tab.isPinned)).toBe(true);
+  });
+});

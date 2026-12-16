@@ -250,6 +250,7 @@ describe("createNavigation — voltar e avançar com abas de id com sufixo", () 
   function setup(tabs: Array<{ id: string; rootId: string; filePath: string }>) {
     const activated: string[] = [];
     const historyOpened: string[] = [];
+    const openedFiles: Array<{ path: string; rootId: string; pinned: boolean; pushHistory: boolean }> = [];
     const state = {
       navStack: () => [{ path: "sub/page.html", rootId: "/other" }, { path: "b.md", rootId: "/other" }],
       navIndex: () => 1,
@@ -269,10 +270,15 @@ describe("createNavigation — voltar e avançar com abas de id com sufixo", () 
           ?? tabs.find((tab) => tab.rootId === rootId && tab.filePath === path),
       }) as never,
       onActivateTab: (id) => { activated.push(id); },
+      // O host ainda injeta o hook, mas a navegação de histórico não o
+      // chama mais (MRK-71); o stub fica para provar que não é chamado.
       onOpenHistoryTab: (entry) => { historyOpened.push(entry.path); },
-      onOpenFile: () => Promise.resolve(),
+      onOpenFile: (entry, rootId, pinned, pushHistory) => {
+        openedFiles.push({ path: entry.path, rootId, pinned, pushHistory });
+        return Promise.resolve();
+      },
     });
-    return { navigation, activated, historyOpened };
+    return { navigation, activated, historyOpened, openedFiles };
   }
 
   it("ativa a única aba do caminho mesmo quando o id dela tem sufixo", () => {
@@ -293,11 +299,16 @@ describe("createNavigation — voltar e avançar com abas de id com sufixo", () 
     expect(activated).toEqual(["/other::sub/page.html"]);
   });
 
-  it("sem aba do caminho, abre pelo histórico", () => {
-    const { navigation, activated, historyOpened } = setup([]);
+  it("sem aba do caminho, mostra o alvo pela superfície de preview, não por aba pinada de histórico (MRK-71)", () => {
+    const { navigation, activated, historyOpened, openedFiles } = setup([]);
     navigation.handleGoBack();
     expect(activated).toEqual([]);
-    expect(historyOpened).toEqual(["sub/page.html"]);
+    // O hook de aba de histórico não é mais chamado; o alvo sai por
+    // onOpenFile como preview — não pinado e sem empurrar histórico.
+    expect(historyOpened).toEqual([]);
+    expect(openedFiles).toEqual([
+      { path: "sub/page.html", rootId: "/other", pinned: false, pushHistory: false },
+    ]);
   });
 });
 

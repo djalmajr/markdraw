@@ -694,6 +694,155 @@ describe("open roots persistence and reload restore", () => {
     expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
   });
 
+  it("handleCloseAllRoots closes every root in order and empties the persisted inventory", async () => {
+    const { folder, roots } = setup();
+    const first = folder.openFolderPath("/notes");
+    resolveReadTree!([]);
+    await first;
+    const second = folder.openFolderPath("/plans");
+    resolveReadTree!([]);
+    await second;
+    expect(roots().size).toBe(2);
+
+    // Awaiting the bulk close means every close has finished when it
+    // resolves: the inventory is already empty here, and the two snapshots
+    // the closes sent went out in tree order (/notes closed first, so the
+    // snapshot after it holds only /plans; the last one is empty).
+    await folder.handleCloseAllRoots();
+
+    expect(roots().size).toBe(0);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
+    expect(mcpRootsCalls.slice(-2)).toEqual([
+      [{ path: "/plans", name: "plans" }],
+      [],
+    ]);
+  });
+
+  it("handleCloseAllRoots stops at the root whose close was refused, leaving the rest open", async () => {
+    const { folder, roots } = setup();
+    const first = folder.openFolderPath("/notes");
+    resolveReadTree!([]);
+    await first;
+    const second = folder.openFolderPath("/plans");
+    resolveReadTree!([]);
+    await second;
+
+    // Closing /notes publishes the snapshot of the roots that stay open —
+    // [/plans]. Refuse that snapshot and the bulk close must stop at /notes
+    // (its close not applied) and never touch /plans.
+    rejectMcpPath = "/plans";
+    await folder.handleCloseAllRoots();
+
+    expect(roots().size).toBe(2);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([
+      { id: "/notes", path: "/notes" },
+      { id: "/plans", path: "/plans" },
+    ]);
+  });
+
+  it("handleCloseAllRoots empties the whole inventory, including a root that never opened (MRK-106 F1)", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" },
+      { id: "/locked", path: "/locked" },
+    ]));
+    const { folder, roots } = setup();
+    readTreeFor = async (path) => {
+      if (path === "/locked") throw "Permission denied (os error 13)";
+      return [];
+    };
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    expect(await folder.restoreOpenRoots()).toEqual(["/notes"]);
+    warnSpy.mockRestore();
+
+    // /locked never showed in the tree: only /notes is open, and the
+    // inventory still names both.
+    expect(Array.from(roots().keys())).toEqual(["/notes"]);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([
+      { id: "/notes", path: "/notes" },
+      { id: "/locked", path: "/locked" },
+    ]);
+
+    await folder.handleCloseAllRoots();
+
+    expect(roots().size).toBe(0);
+    // Close All ends the whole saved inventory, not just the visible roots:
+    // a root the user never saw must not reopen on the next start.
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
+  });
+
+  it("handleCloseAllRoots during a restore keeps a pending root from opening afterwards (MRK-106 F1)", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" },
+      { id: "/plans", path: "/plans" },
+    ]));
+    const { folder, roots } = setup();
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = (path) => (path === "/plans" ? held.promise : Promise.resolve([]));
+
+    const restoring = folder.restoreOpenRoots();
+    await settle();
+    // /notes is open; /plans is still reading when Close All runs.
+    expect(Array.from(roots().keys())).toEqual(["/notes"]);
+
+    await folder.handleCloseAllRoots();
+    expect(roots().size).toBe(0);
+
+    // The restore's read finishes after Close All: /plans must not end up
+    // open nor back in the inventory. The return lists what the restore
+    // opened: /notes (which Close All then closed), not /plans.
+    held.resolve([]);
+    expect(await restoring).toEqual(["/notes"]);
+    expect(Array.from(roots().keys())).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
+  });
+
+  it("handleCloseAllRoots on a refused close leaves the rest of the inventory untouched (MRK-106 F1)", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" },
+      { id: "/locked", path: "/locked" },
+    ]));
+    const { folder, roots } = setup();
+    readTreeFor = async (path) => {
+      if (path === "/locked") throw "Permission denied (os error 13)";
+      return [];
+    };
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    expect(await folder.restoreOpenRoots()).toEqual(["/notes"]);
+    warnSpy.mockRestore();
+    expect(Array.from(roots().keys())).toEqual(["/notes"]);
+
+    // The only open root's close is refused by the registry: the bulk close
+    // stops and the inventory — including the root that never opened — stays
+    // as it is.
+    rejectMcpRoots = true;
+    const closeWarnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    await folder.handleCloseAllRoots();
+    closeWarnSpy.mockRestore();
+
+    expect(roots().size).toBe(1);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([
+      { id: "/notes", path: "/notes" },
+      { id: "/locked", path: "/locked" },
+    ]);
+  });
+
+  it("handleCloseRoot reports whether the close was applied", async () => {
+    const { folder, roots } = setup();
+    const opening = folder.openFolderPath("/notes");
+    resolveReadTree!([]);
+    await opening;
+
+    expect(await folder.handleCloseRoot("/notes")).toBe(true);
+
+    const reopened = folder.openFolderPath("/notes");
+    resolveReadTree!([]);
+    await reopened;
+    rejectMcpRoots = true;
+    expect(await folder.handleCloseRoot("/notes")).toBe(false);
+    // A refused close leaves the root open.
+    expect(roots().size).toBe(1);
+  });
+
   it("reopens the persisted roots in order", async () => {
     localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
       { id: "/notes", path: "/notes" },

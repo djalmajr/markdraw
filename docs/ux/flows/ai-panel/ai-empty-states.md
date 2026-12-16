@@ -15,7 +15,7 @@ coverage:
 Entender o que o painel pode fazer antes da primeira pergunta.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. **Abrir um chat sem mensagens** → "Ask anything about this document" e "Chat about the document you're editing. Configure a provider to go live." aparecem, junto com as sugestões.
+1. **Abrir um chat sem mensagens** → o estado vazio acompanha o contexto de documentos (MRK-56): sem documento, "Ask anything" + "Chat with the assistant. Configure a provider to go live."; com um documento, "Ask anything about this document" + "Chat about the document you're editing. Configure a provider to go live."; com vários, "Ask anything about these documents" + "Chat about the documents in context. Configure a provider to go live." As sugestões aparecem junto, em qualquer caso. O placeholder do composer segue a mesma lógica: "Ask anything…" / "Ask about this document…" / "Ask about these documents…".
 2. **Variante sem provedor (build de release)** → "No AI provider configured" e "Add a provider and model in Settings to start chatting." aparecem, com o CTA "Open Settings"; na instância e2e de DEV esse ramo é inalcançável porque o mock assume — por isso o fluxo é parcial.
 3. Variação: histórico vazio mostra "No chats yet".
 

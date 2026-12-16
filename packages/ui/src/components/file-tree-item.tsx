@@ -1,7 +1,7 @@
 import { createMemo, Show, For, onSettled, createEffect } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
-import { fileKind, fileManagerKind } from "@markdraw/core/utils.ts";
+import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import type { ExpandAction } from "./file-tree.tsx";
@@ -227,7 +227,9 @@ export function FileTreeItem(props: FileTreeItemProps) {
     };
     const onPasteEvt = () => doPaste();
     const onTrashEvt = () => props.onDelete?.(props.entry, props.rootId);
-    const onAddToChatEvt = () => props.onAddToChat?.(props.entry);
+    const onAddToChatEvt = () => {
+      if (addToChatAvailable()) props.onAddToChat?.(props.entry);
+    };
     const onRevealEvt = () => revealInFileManager();
     itemRef.addEventListener("tree-expand", onExpand);
     itemRef.addEventListener("tree-collapse", onCollapse);
@@ -256,6 +258,14 @@ export function FileTreeItem(props: FileTreeItemProps) {
   const isFocused = () => props.focusedPath === props.entry.path;
   const isSelected = () => props.selectedPath === props.entry.path;
   const isDirectory = () => props.entry.kind === "directory";
+  /** "Add to chat" availability for this row (MRK-55/Q10): folders always
+   *  qualify — a folder mention carries a subtree listing, not file content —
+   *  while files only when the chat can read them. Images are excluded by the
+   *  shared `isChatReadableFile` predicate the desktop addFileMention handler
+   *  also uses, so the row menu, the ⌘⇧A shortcut (which dispatches the
+   *  `tree-add-to-chat` event guarded here) and the handler agree. */
+  const addToChatAvailable = (): boolean =>
+    !!props.onAddToChat && (isDirectory() || isChatReadableFile(props.entry.name));
   /** This entry is on the clipboard. Cut → italic/dimmed (it will move away);
    *  Copy → a subtle marked outline (the original stays put). */
   const onClipboard = (mode: "cut" | "copy") => {
@@ -512,7 +522,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
       });
     }
     // Files AND folders: a folder mention attaches its subtree listing.
-    if (props.onAddToChat) {
+    // Images are not chat-readable (the AI layer sends no image parts), so
+    // the command is not offered for them — shared predicate with the
+    // desktop handler (MRK-55/Q10).
+    if (addToChatAvailable()) {
       list.push({
         id: "add-to-chat",
         icon: <IconSparkles width={14} height={14} />,

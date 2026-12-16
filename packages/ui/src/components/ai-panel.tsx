@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -14,6 +14,7 @@ import { isSupportedFile } from "@markdraw/core/utils.ts";
 import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
+import { getAiDraftRegistry } from "../composables/create-ai-drafts.ts";
 import type { AiInlineReferenceHost } from "../composables/create-app-state.ts";
 import { Button } from "./ui/button.tsx";
 import {
@@ -71,8 +72,10 @@ export interface AiSkillEntry {
 
 /** A tracked composer token: an @-mention (whose context item the host
  *  resolves ASYNC) or a direct context-item reference (selection chips — the
- *  item exists synchronously when the token is born). */
-type TrackedRef = { entry: AiMentionEntry; kind: "mention" } | { itemId: string; kind: "item" };
+ *  item exists synchronously when the token is born). Exported for the draft
+ *  registry (type-only), which parks and restores the composer's tracked
+ *  tokens as-is. */
+export type TrackedRef = { entry: AiMentionEntry; kind: "mention" } | { itemId: string; kind: "item" };
 type SlashMatch =
   | { command: SlashCommandDef; description?: string; kind: "command"; name: string }
   | { description?: string; kind: "skill"; name: string; skill: AiSkillEntry };
@@ -228,11 +231,67 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // The panel is a single instance fed the ACTIVE session's store — a pending
   // edit must die on chat switch or its index would truncate the wrong chat.
+  // MRK-104: the TYPED DRAFT must survive ANY way of leaving the chat and
+  // coming back while the app runs — switching chats, switching the right
+  // panel to Outline/References (which unmounts this pane) or closing it — so
+  // the draft does NOT live here: it lives in the app-state draft registry
+  // (create-ai-drafts.ts), keyed by the store's SESSION id — stable per
+  // conversation, so a chat closed and reopened from history (a NEW store
+  // object) gets its draft back, and the registry holds no reference to any
+  // disposed store. An in-progress edit is still cancelled on switch, and the
+  // turn text it loaded is NOT parked as a draft — only plain typed drafts
+  // survive. In-memory only: drafts do not survive an app restart.
+  const draftRegistry = getAiDraftRegistry();
+  // The store at setup — a switch that beats the effect's first run still
+  // parks the setup-time session's composer state.
+  let outgoingStore: AiChatStore = props.store;
+  let firstRun = true;
+  // NOT deferred: a deferred effect never runs until its source changes
+  // (probe: reports/decchatfix-impl-20261216T143606.probe-defer.txt), and
+  // the MOUNT restore below needs the initial run. The initial run happens
+  // on the first flush after mount; effect callbacks may write signals.
   createEffect(
       () => props.store,
-      () => untrack(() => cancelEditing()),
-      { defer: true },
+      (store) =>
+        untrack(() => {
+          const from = outgoingStore;
+          outgoingStore = store;
+          const first = firstRun;
+          firstRun = false;
+          if (first) {
+            if (from === store) {
+              // Mount with no switch before the first run: restore any draft
+              // parked under this session's id — the pane may have mounted
+              // AFTER the draft was parked (the Outline/References unmount).
+              restoreDraft(store);
+              return;
+            }
+            // A switch beat the first run: park the setup-time session's
+            // composer state (it was showing when the pane mounted) and
+            // restore the incoming one.
+            parkDraft(from);
+            restoreDraft(store);
+            return;
+          }
+          if (from === store) return;
+          // Park the outgoing chat's draft (text + tokens + the context items
+          // behind them — F1: those items LEAVE the global context with the
+          // draft), then restore the incoming chat's own draft (or none).
+          parkDraft(from);
+          setEditing(null);
+          restoreDraft(store);
+          // The autocomplete popovers close on every switch: they belong to
+          // the outgoing caret state, not to the draft text.
+          setMentionQuery(null);
+          setSlashQuery(null);
+          setSkillQuery(null);
+        }),
     );
+
+  // The pane unmounts when the right panel leaves the chat tab (or closes):
+  // park the live composer state on the way out, keyed by the session id —
+  // it comes back when the pane mounts again (restoreDraft below).
+  onCleanup(() => parkDraft(props.store));
 
   function startEditing(index: number, content: string): void {
     setEditing({ index });
@@ -251,13 +310,31 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // Empty-state suggestion: load the text into the composer WITHOUT sending,
   // through the same steps startEditing uses to load a turn (set the input,
-  // close the bypassed autocomplete popovers, drop tracked tokens, focus).
+  // close the bypassed autocomplete popovers, focus). MRK-63: a suggestion
+  // must never discard an unsent draft — a non-empty composer gets the
+  // suggestion APPENDED on a new line (the draft's tracked tokens ride along
+  // with its text), caret at the end.
   function fillComposer(text: string): void {
-    setInput(text);
+    const draft = untrack(input);
+    if (draft.trim()) {
+      setInput(`${draft}\n${text}`);
+    } else {
+      setInput(text);
+      // The empty draft has no tokens of its own to keep; a stale tracked
+      // set (if any) still dies with the fill.
+      clearTrackedTokens();
+    }
     setSlashQuery(null);
     setSkillQuery(null);
-    clearTrackedTokens();
-    textarea?.focus();
+    // The value commits on flush — place the caret at the END of the merged
+    // text from a microtask, after the write lands (the insertItemToken
+    // pattern); a synchronous focus() would run against the old value.
+    queueMicrotask(() => {
+      if (!textarea) return;
+      textarea.focus();
+      const end = textarea.value.length;
+      textarea.setSelectionRange(end, end);
+    });
   }
 
   function cancelEditing(): void {
@@ -546,20 +623,26 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       ? `${item.kind}\n${item.rootId}\n${item.path}`
       : null;
 
+  /** The resolved context item behind a mention entry — matched by identity
+   *  (label+kind only for items the host attached without path/rootId) — or
+   *  undefined while the host's async resolution has not landed it. */
+  function findMentionItem(entry: AiMentionEntry): AiContextItem | undefined {
+    const identity = mentionIdentity(entry);
+    return props.contextItems?.find((i) =>
+      itemIdentity(i) === null
+        ? i.kind === mentionItemKind(entry) && i.label === entry.label
+        : itemIdentity(i) === identity,
+    );
+  }
+
   /** Remove the resolved context item behind `entry` — matched by identity
    *  (label+kind only for items without path/rootId) — or, when the host
    *  hasn't landed it yet, queue the identity so the contextItems effect
    *  below removes it on arrival. */
   function removeMentionItem(entry: AiMentionEntry): void {
-    const identity = mentionIdentity(entry);
-    const kind = mentionItemKind(entry);
-    const item = props.contextItems?.find((i) =>
-      itemIdentity(i) === null
-        ? i.kind === kind && i.label === entry.label
-        : itemIdentity(i) === identity,
-    );
+    const item = findMentionItem(entry);
     if (item) props.onRemoveContext?.(item.id);
-    else setPendingRemovals((prev) => new Set(prev).add(identity));
+    else setPendingRemovals((prev) => new Set(prev).add(mentionIdentity(entry)));
   }
 
   /** Remove the context item behind a tracked ref. Item refs remove by id
@@ -569,6 +652,92 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     if (ref.kind === "mention") removeMentionItem(ref.entry);
     else props.onRemoveContext?.(ref.itemId);
   }
+
+  // ── Draft parking (MRK-104 + review F1/F3) ───────────────────────────────
+  /** The resolved context items behind `refs` — the exact objects the parked
+   *  draft keeps, so they come back verbatim (selection text included) when
+   *  the draft is restored. A mention whose item has not landed yet (the host
+   *  resolves it ASYNC) has nothing to capture here; parkDraft queues its
+   *  identity into the pending-removal sweep instead. */
+  function itemsBehindTokens(refs: Iterable<TrackedRef>): AiContextItem[] {
+    const items: AiContextItem[] = [];
+    for (const ref of refs) {
+      const item =
+        ref.kind === "item"
+          ? props.contextItems?.find((i) => i.id === ref.itemId)
+          : findMentionItem(ref.entry);
+      if (item) items.push(item);
+    }
+    return items;
+  }
+
+  /** Park the composer's current state under `store`'s session id: text +
+   *  tracked tokens + the items behind those tokens. F1: the items LEAVE the
+   *  global context with the draft (the host drops them via the tracked-ref
+   *  removal — an unresolved mention queues its identity, so the late arrival
+   *  is swept instead of leaking into whatever chat is open) and are kept
+   *  with the draft to be re-attached verbatim on restore. F3: leaving a chat
+   *  WHILE EDITING a sent turn clears any stale entry instead — the loaded
+   *  turn text is not a draft, and a parked one must never resurface behind
+   *  the edit. An empty composer with no tokens drops the entry too (a
+   *  cleared draft must not ride back). */
+  function parkDraft(store: AiChatStore): void {
+    const sessionId = store.sessionId;
+    if (editing()) {
+      draftRegistry.drop(sessionId);
+      return;
+    }
+    const text = input();
+    const refs = inlineRefs();
+    if (!text && refs.size === 0) {
+      draftRegistry.drop(sessionId);
+      return;
+    }
+    const items = itemsBehindTokens(refs.values());
+    // Detach the tokens' items from the global context with the draft.
+    for (const ref of refs.values()) removeTrackedRef(ref);
+    draftRegistry.set(sessionId, {
+      text,
+      tokens: [...refs].map(([token, ref]): { token: string; ref: TrackedRef } => ({ token, ref })),
+      items,
+    });
+  }
+
+  /** Restore the draft parked under `store`'s session id (if any): the text
+   *  and tokens take the composer, and the registry has re-attached the items
+   *  parked WITH the draft to the global context — the same item objects, with
+   *  their tokens (F1). A mention whose item was NOT captured at park time
+   *  (the host's async resolution had not landed; its late arrival was swept)
+   *  is re-resolved through the host's onMention so the token has its content
+   *  again. */
+  function restoreDraft(store: AiChatStore): void {
+    const draft = draftRegistry.take(store.sessionId);
+    if (!draft) {
+      setInput("");
+      setInlineRefs(new Map());
+      return;
+    }
+    setInput(draft.text);
+    setInlineRefs(
+      new Map(draft.tokens.map(({ token, ref }): [string, TrackedRef] => [token, ref])),
+    );
+    for (const { ref } of draft.tokens) {
+      if (ref.kind !== "mention") continue;
+      const captured = draft.items.some(
+        (item) =>
+          itemIdentity(item) === mentionIdentity(ref.entry) ||
+          (itemIdentity(item) === null &&
+            item.kind === mentionItemKind(ref.entry) &&
+            item.label === ref.entry.label),
+      );
+      if (!captured) props.onMention?.(ref.entry);
+    }
+  }
+
+  // (The mount restore lives in the switch effect's deferred first run above:
+  // a write during the component body is rejected by Solid 2 strict mode —
+  // REACTIVE_WRITE_IN_OWNED_SCOPE — and the effect callback is where the
+  // composer state is allowed to move.)
 
   // Async-orphan sweep: a token died before its item resolved — drop the item
   // the moment the host lands it. Matched by identity, so a twin (same label,
@@ -769,6 +938,29 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }),
   );
 
+  // MRK-56: how many DOCUMENTS are in context, from the same source the
+  // context chip row uses — the active-document chip + the visible context
+  // items. A selection is a fragment of a document, not a document, so it
+  // does not count; tokened mentions are hidden from the chip row by design
+  // (visibleContextItems is the chip row's exact source), so they do not
+  // count either.
+  const documentCount = createMemo(
+    () =>
+      visibleContextItems().filter((item) => item.kind !== "selection").length +
+      (props.activeFileContext ? 1 : 0),
+  );
+
+  /** The composer placeholder follows the context (MRK-56): no document →
+   *  wording that promises none; exactly one → "this document"; several →
+   *  the plural. */
+  function composerPlaceholder(): string {
+    useLocale();
+    const count = documentCount();
+    if (count === 0) return m.ai_composer_placeholder_no_docs();
+    if (count === 1) return m.ai_composer_placeholder();
+    return m.ai_composer_placeholder_many_docs();
+  }
+
   /** Insert "@token " for a host-requested item reference at the caret (or
    *  appended when the textarea isn't focused — an unfocused textarea's caret
    *  is stale), track it as an item ref, and focus with the caret after the
@@ -886,7 +1078,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     if (q === null || !props.mentionFiles?.length) return [];
     const ql = q.toLowerCase();
     return props.mentionFiles
-      .filter((f) => f.path !== "" && f.label.toLowerCase().includes(ql))
+      // MRK-67: match the label AND the relative path shown on the row —
+      // a path-shaped query ("media/") must list the files under that path,
+      // not only the folder entry whose label carries the slash.
+      .filter(
+        (f) =>
+          f.path !== "" &&
+          (f.label.toLowerCase().includes(ql) || f.path.toLowerCase().includes(ql)),
+      )
       .slice(0, 8);
   });
 
@@ -1090,7 +1289,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         <MessageScroller controller={scrollerController} class="h-full min-h-0">
           <MessageScrollerViewport onClick={onMessagesClick}>
             <MessageScrollerContent class="gap-2.5 p-3">
-          <Show when={hasConversation()} fallback={<AiEmptyState store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
+          <Show when={hasConversation()} fallback={<AiEmptyState documentCount={documentCount} store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
             <For each={props.store.messages()}>
               {(msg, i) => (
                 <AiMessage
@@ -1373,7 +1572,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               ref={(el) => (textarea = el)}
               class="ai-composer-input min-h-0 relative w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-0.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-normal [overflow-wrap:break-word] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
               rows={2}
-              placeholder={(useLocale(), m.ai_composer_placeholder())}
+              placeholder={composerPlaceholder()}
               value={input()}
               onInput={(e) => {
                 setInput(e.currentTarget.value);
@@ -1566,9 +1765,25 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
 
 function AiEmptyState(
   props: Pick<AiPanelProps, "store" | "onOpenSettings"> & {
+    documentCount: () => number;
     onSuggestion: (text: string) => void;
   },
 ): JSX.Element {
+  // MRK-56: the empty-state copy follows the document context like the
+  // placeholder — no document promises none, exactly one is singular,
+  // several is plural.
+  function emptyCopy(): { body: string; title: string } {
+    useLocale();
+    const count = props.documentCount();
+    if (count === 0) {
+      return { title: m.ai_empty_title_no_docs(), body: m.ai_empty_body_no_docs() };
+    }
+    if (count === 1) {
+      return { title: m.ai_empty_title(), body: m.ai_empty_body() };
+    }
+    return { title: m.ai_empty_title_many_docs(), body: m.ai_empty_body_many_docs() };
+  }
+
   const suggestions = () => [
     (useLocale(), m.ai_panel_suggestion_summarize()),
     (useLocale(), m.ai_panel_suggestion_outline()),
@@ -1589,8 +1804,8 @@ function AiEmptyState(
             </>
           }
         >
-          <EmptyTitle>{(useLocale(), m.ai_empty_title())}</EmptyTitle>
-          <EmptyDescription>{(useLocale(), m.ai_empty_body())}</EmptyDescription>
+          <EmptyTitle>{emptyCopy().title}</EmptyTitle>
+          <EmptyDescription>{emptyCopy().body}</EmptyDescription>
         </Show>
       </EmptyHeader>
       <Show

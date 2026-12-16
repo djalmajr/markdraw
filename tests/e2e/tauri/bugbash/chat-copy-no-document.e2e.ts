@@ -10,13 +10,12 @@
 // selected file or context count
 // (packages/ui/src/components/ai-panel.tsx:1592 area) and the
 // placeholder is a static i18n string (:1376;
-// packages/i18n/messages/en.json:248, :249, :256). Expected
-// failure until the copy reflects state (no document / several
-// documents). The replacement wording is a product decision for
-// the fix; this draft asserts the discriminating property for
-// the no-document state only (same static-string cause covers
-// CP-19's multi-document state — phase 2 confirms the fix
-// wording covers both).
+// packages/i18n/messages/en.json:248, :249, :256).
+// Fixed by MRK-56: the placeholder and the empty-state copy now follow the
+// document context (none / one / several — ai-panel.tsx documentCount +
+// composerPlaceholder); this draft asserts the discriminating property for
+// the no-document state only (the same state-aware copy covers CP-19's
+// multi-document state — phase 2 confirms the fix wording covers both).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -69,7 +68,6 @@ describe("bugbash CP-6/CP-19 chat copy vs document state", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "CP-6/CP-19 app defect (copy, low): placeholder/empty-state strings are unconditional (ai-panel.tsx:1376, :1592; en.json:248-256) and say 'this document' with no file open or several in context",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

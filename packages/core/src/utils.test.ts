@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   ADOC_EXTENSIONS,
+  chatReadFailureToast,
   cn,
   escapeHtml,
   fileKind,
@@ -9,6 +10,7 @@ import {
   IGNORED_DIRS,
   IMAGE_EXTENSIONS,
   isAdocFile,
+  isChatReadableFile,
   isHtmlFile,
   isMdFile,
   isSupportedFile,
@@ -95,6 +97,56 @@ describe("fileKind", () => {
   it("classifies by suffix so directory paths work", () => {
     expect(fileKind("/abs/path/diagram.svg")).toBe("image");
     expect(fileKind("a/b/c/manual.pdf")).toBe("pdf");
+  });
+});
+
+describe("isChatReadableFile (MRK-55/Q10, SVG owner decision 2026-12-16)", () => {
+  it("keeps SVG attachable — an image to the viewer but text to the chat", () => {
+    // Mutation: dropping the .svg exception would hide "Add to chat" for SVG
+    // rows again, although its XML source is readable UTF-8.
+    expect(isChatReadableFile("diagram.svg")).toBe(true);
+    expect(isChatReadableFile("LOGO.SVG")).toBe(true);
+    expect(isChatReadableFile("assets/icon.svg")).toBe(true);
+  });
+
+  it("excludes every other image kind and keeps the readable kinds", () => {
+    for (const ext of IMAGE_EXTENSIONS) {
+      if (ext === ".svg") continue;
+      expect(isChatReadableFile(`sample${ext}`)).toBe(false);
+    }
+    for (const name of ["notes.md", "guide.adoc", "sample.pdf", "sketch.excalidraw", "data.json"]) {
+      expect(isChatReadableFile(name)).toBe(true);
+    }
+  });
+
+  it("keeps unclassified binaries attachable — the handler's read failure toasts, not silence (MRK-55/F2)", () => {
+    // The predicate cannot know whether a read will fail, so a .zip stays
+    // offered; the addFileMention catch raises the named error toast instead
+    // of the old silent skip.
+    expect(isChatReadableFile("backup.zip")).toBe(true);
+    expect(isChatReadableFile("setup.exe")).toBe(true);
+  });
+});
+
+describe("chatReadFailureToast (MRK-55/F2)", () => {
+  it("names the file in an error payload — the catch never skips in silence", () => {
+    // Mutation: returning duration 0 or variant "default" would surface the
+    // failure as a quiet, generic notice.
+    const toast = chatReadFailureToast("backup.zip", (name) => `Can't add “${name}” to the chat`);
+    expect(toast).toEqual({
+      title: "Can't add “backup.zip” to the chat",
+      variant: "error",
+      duration: 4000,
+    });
+  });
+
+  it("passes the clicked file's name through to the localized message", () => {
+    const seen: string[] = [];
+    chatReadFailureToast("setup.exe", (name) => {
+      seen.push(name);
+      return "x";
+    });
+    expect(seen).toEqual(["setup.exe"]);
   });
 });
 

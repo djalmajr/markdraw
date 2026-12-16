@@ -471,6 +471,15 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   overflow: hidden;
 }
 
+/* MRK-69 — zero tabs: the strip keeps its place so the New Tab button
+   stays reachable when the last tab closes. The min-height matches the
+   26px tab row (.tab-bar-item) so the layout does not jump when the
+   strip empties; the colors come from the theme tokens already on
+   .tab-bar, so both themes render the same empty strip. */
+.tab-bar-empty {
+  min-height: 26px;
+}
+
 .tab-bar-list {
   display: flex;
   overflow-x: auto;

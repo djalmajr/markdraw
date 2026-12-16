@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRoot, createSignal, flush, OBSERVE } from "solid-js";
 import { attribution } from "solid-js/attribution";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
@@ -9,6 +9,10 @@ import type { SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import type { AIMessage, AIProvider } from "@markdraw/ai/types.ts";
 import { createAiChatStore, type AiChatStore } from "../composables/create-ai-chat-store.ts";
 import { createAppState, type ThemeMode } from "../composables/create-app-state.ts";
+import {
+  installAiDraftRegistry,
+  resetAiDraftRegistry,
+} from "../composables/create-ai-drafts.ts";
 import {
   buildContextPreamble,
   type AiContextItem,
@@ -85,6 +89,10 @@ vi.mock("./ai-plan.tsx", async (importOriginal) => {
 });
 
 afterEach(cleanup);
+// The draft registry is a module-level singleton (created by createAppState,
+// read by AiPanel): reset it between tests so each render starts bare or with
+// exactly what ITS test installed.
+beforeEach(() => resetAiDraftRegistry());
 
 // Solid 2 commits signal writes on the next flush. Firing an event is the test
 // equivalent of a user interaction: dispatch it, then drain the reactive writes
@@ -127,23 +135,81 @@ function readyStore(reply = "hello there") {
 }
 
 describe("AiPanel", () => {
-  it("clears a draft on session change without reading inlineRefs in the effect callback", () => {
+  it("keeps a per-chat draft across a session change without reading inlineRefs in the effect callback", () => {
     const warn = vi.spyOn(console, "warn");
     const error = vi.spyOn(console, "error");
     try {
       const [store, setStore] = createSignal(readyStore());
+      const first = store();
       const { container } = render(() => <AiPanel store={store()} providerLabel="Mock" />);
       const textarea = container.querySelector("textarea")!;
-      fire.input(textarea, { target: { value: "draft" } });
+      textarea.value = "draft";
+      fire.input(textarea);
       setStore(readyStore());
       flush();
+      // MRK-104: the incoming (fresh) session starts empty — the outgoing
+      // draft was PARKED under its store, not dropped.
       expect(textarea.value).toBe("");
+      // Returning to the first session restores its draft.
+      setStore(first);
+      flush();
+      expect(textarea.value).toBe("draft");
       expect(warn.mock.calls.flat().join(" ")).not.toMatch(/STRICT_READ_UNTRACKED[^\n]*inlineRefs/);
       expect(error.mock.calls.flat().join(" ")).not.toMatch(/PRIMITIVE_|REACTIVE_WRITE/);
     } finally {
       warn.mockRestore();
       error.mockRestore();
     }
+  });
+
+  it("keeps each chat's own draft: two sessions never see each other's text", () => {
+    const [store, setStore] = createSignal(readyStore());
+    const first = store();
+    const second = readyStore();
+    const { container } = render(() => <AiPanel store={store()} providerLabel="Mock" />);
+    const textarea = container.querySelector("textarea")!;
+    textarea.value = "first chat draft";
+    fire.input(textarea);
+    setStore(second);
+    flush();
+    expect(textarea.value).toBe("");
+    textarea.value = "second chat draft";
+    fire.input(textarea);
+    setStore(first);
+    flush();
+    expect(textarea.value).toBe("first chat draft");
+    setStore(second);
+    flush();
+    expect(textarea.value).toBe("second chat draft");
+  });
+
+  it("cancels an in-progress edit on chat switch and does not park the loaded turn text as a draft", () => {
+    const [store, setStore] = createSignal(
+      createAiChatStore({
+        getProvider: () => createMockProvider({ reply: () => "x", chunkDelayMs: 0 }),
+        initialMessages: [
+          { role: "user", content: "q1" },
+          { role: "assistant", content: "a1" },
+        ],
+      }),
+    );
+    const first = store();
+    const { baseElement } = render(() => <AiPanel store={store()} providerLabel="Mock" />);
+    const ta = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    fire.click(baseElement.querySelector('[aria-label="Edit and resend"]')!);
+    expect(baseElement.querySelector(".ai-editing-bar")).not.toBeNull();
+    expect(ta.value).toBe("q1");
+    setStore(readyStore());
+    flush();
+    // The edit dies with the switch (its index belongs to the first chat)...
+    expect(baseElement.querySelector(".ai-editing-bar")).toBeNull();
+    const fresh = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    expect(fresh.value).toBe("");
+    // ...and the loaded turn text is NOT parked as a draft of the first chat.
+    setStore(first);
+    flush();
+    const back = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    expect(back.value).toBe("");
   });
   it("shows the empty state with no messages and no provider", () => {
     const store = createAiChatStore({ getProvider: () => null });
@@ -235,6 +301,22 @@ describe("AiPanel", () => {
     // Filling is not sending: nothing reached the store.
     expect(store.messages()).toHaveLength(0);
     expect(store.streaming()).toBe(false);
+  });
+
+  it("appends a suggestion to a non-empty draft on a new line instead of replacing it", async () => {
+    const store = readyStore();
+    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    const ta = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    ta.value = "my own question draft";
+    fire.input(ta);
+    fire.click(screen.getByRole("button", { name: "Outline the main sections" }));
+    // MRK-63: the unsent draft survives — the suggestion lands on a new
+    // line after it instead of overwriting it.
+    expect(ta.value).toBe("my own question draft\nOutline the main sections");
+    // Filling is not sending: nothing reached the store.
+    expect(store.messages()).toHaveLength(0);
+    // The caret ends up at the end of the merged text.
+    await waitFor(() => expect(ta.selectionStart).toBe(ta.value.length));
   });
 
   it("passes completed-turn reasoning/sources/incomplete to each AiMessage and no checkpoint restore to any turn", () => {
@@ -445,6 +527,36 @@ describe("AiPanel", () => {
     // "@alpha.md " token in the composer text, and the list closes.
     expect(ta.value).toBe("@alpha.md ");
     expect(baseElement.querySelectorAll(".ai-mention-item")).toHaveLength(0);
+  });
+
+  it("matches the @-mention filter against the row's relative path, not only the label", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={store}
+        mentionFiles={[
+          { label: "alpha.md", path: "docs/alpha.md", rootId: "r" },
+          { label: "beta.png", path: "media/beta.png", rootId: "r" },
+          { kind: "dir", label: "media/", path: "media", rootId: "r" },
+        ]}
+      />
+    ));
+    const ta = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    // A path-shaped query lists the folder AND the file under that path —
+    // the label-only filter hid every file whose path hint it named.
+    ta.value = "@media/";
+    ta.setSelectionRange(7, 7);
+    fire.input(ta);
+    let names = [...baseElement.querySelectorAll(".ai-mention-name")].map((n) => n.textContent);
+    expect(names).toContain("beta.png"); // path "media/beta.png" matches
+    expect(names).toContain("media/"); // the folder entry (label match)
+    expect(names).not.toContain("alpha.md"); // "docs/alpha.md" does not match
+    // The label still matches too (the pre-existing behavior).
+    ta.value = "@beta";
+    ta.setSelectionRange(5, 5);
+    fire.input(ta);
+    names = [...baseElement.querySelectorAll(".ai-mention-name")].map((n) => n.textContent);
+    expect(names).toEqual(["beta.png"]);
   });
 
   it("offers folders (and the workspace root itself) in the @-mention list with a trailing slash", () => {
@@ -1227,6 +1339,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       restoreCheckpoint: () => {},
       retryLast: async () => {},
       sendMessage: async () => {},
+      sessionId: "stub-session",
       streaming: () => false,
       streamingReasoning: () => "",
       streamingSources: () => [],
@@ -1316,6 +1429,55 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     expect(chips[0]!.textContent).toContain("beta.md");
   });
 
+  it("a mention whose item had not landed at park time is swept in the other chat and re-resolved on restore", async () => {
+    const [store, setStore] = createSignal(readyStore());
+    const first = store();
+    const [items, setItems] = createSignal<AiContextItem[]>([]);
+    // The host resolves the mention ASYNC — it has NOT landed when the
+    // switch parks the draft (the first onMention call is still reading);
+    // the re-resolve on restore (the second call) lands the item.
+    let mentionCalls = 0;
+    const onMention = vi.fn(() => {
+      mentionCalls += 1;
+      if (mentionCalls < 2) return;
+      setItems((prev) =>
+        prev.some((i) => i.id === ALPHA_ITEM.id)
+          ? prev
+          : [...prev, { ...ALPHA_ITEM }],
+      );
+    });
+    installAiDraftRegistry({
+      addContextItem: (item) =>
+        setItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item])),
+    });
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={store()}
+        contextItems={items()}
+        mentionFiles={FILES}
+        onMention={onMention}
+        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
+      />
+    ));
+    typeText(baseElement, "@al");
+    pickMention(baseElement);
+    expect(items()).toHaveLength(0);
+    setStore(readyStore());
+    flush();
+    // The late arrival must not leak into the other chat: the park queued
+    // the identity, so the pending-removal sweep drops it on arrival.
+    setItems([ALPHA_ITEM]);
+    flush();
+    await waitFor(() => expect(items()).toHaveLength(0));
+    // Back to A: the draft rides back and the token is re-resolved through
+    // the host (onMention fires a second time), its item landing again.
+    setStore(first);
+    flush();
+    expect(onMention).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(items()).toHaveLength(1));
+    expect(baseElement.querySelector(".ai-inline-mention")?.textContent).toBe("@alpha.md");
+  });
+
   it("submit keeps tokens verbatim, reorders to textual order, and removes items only after the send resolves", async () => {
     const send = deferred();
     const sendMessage = vi.fn(() => send.promise);
@@ -1356,26 +1518,42 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     });
   });
 
-  it("a chat switch with a live token removes its item and empties the composer", async () => {
+  it("a chat switch with a live token takes its item out of the context and the draft rides back on return (F1)", async () => {
     const [store, setStore] = createSignal(readyStore());
-    const onRemoveContext = vi.fn();
+    const first = store();
+    const [items, setItems] = createSignal<AiContextItem[]>([ALPHA_ITEM]);
+    // The registry the panel parks into / restores from — wired like the app
+    // state does (take() re-attaches items through the host's add path).
+    installAiDraftRegistry({
+      addContextItem: (item) =>
+        setItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item])),
+    });
     const { baseElement } = render(() => (
       <AiPanel
         store={store()}
-        contextItems={[ALPHA_ITEM]}
+        contextItems={items()}
         mentionFiles={FILES}
-        onRemoveContext={onRemoveContext}
+        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
       />
     ));
     typeText(baseElement, "@al");
     pickMention(baseElement);
+    const tokened = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value;
+    expect(tokened).toContain("@alpha.md");
     setStore(readyStore());
     flush();
-    await waitFor(() => {
-      expect(onRemoveContext).toHaveBeenCalledWith("mention:r:a/alpha.md");
-    });
-    const ta = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
-    expect(ta.value).toBe("");
+    // MRK-104 + F1: the switch parks the draft + token TOGETHER and the item
+    // LEAVES the global context with them — it cannot surface in the other
+    // chat's chips or ride its sends.
+    expect(items()).toHaveLength(0);
+    expect(baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value).toBe("");
+    setStore(first);
+    flush();
+    // The draft rides back with its token — pill and all — and the SAME item
+    // object re-attaches to the context.
+    expect(baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value).toBe(tokened);
+    expect(baseElement.querySelector(".ai-inline-mention")?.textContent).toBe("@alpha.md");
+    expect(items()).toEqual([ALPHA_ITEM]);
   });
 
   it("a label collision falls back to a path-qualified token for the second entry", () => {
@@ -1584,6 +1762,7 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
       restoreCheckpoint: () => {},
       retryLast: async () => {},
       sendMessage: async () => {},
+      sessionId: "stub-session",
       streaming: () => false,
       streamingReasoning: () => "",
       streamingSources: () => [],
@@ -1869,27 +2048,36 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
     expect(outgoing[0]!.at(-1)?.content).toBe("A,B\n\n@A @B");
   });
 
-  it("a chat switch with a live selection token removes its item and empties the composer", async () => {
+  it("a chat switch with a live selection token takes its item out of the context and back on return (F1)", async () => {
     const [store, setStore] = createSignal(readyStore());
-    const onRemoveContext = vi.fn();
+    const first = store();
     const state = inlineReferenceState();
+    // The item goes through the REAL app state (addAiContext) and the panel
+    // reads/mutates it through the real accessors — the registry
+    // createAppState installed re-attaches on restore.
+    state.addAiContext(SEL_ITEM);
     const { baseElement } = render(() => (
       <AiPanel
-        contextItems={[SEL_ITEM]}
+        contextItems={state.aiContextItems()}
         inlineReferenceHost={state.aiInlineReferenceHost}
         store={store()}
-        onRemoveContext={onRemoveContext}
+        onRemoveContext={state.removeAiContext}
       />
     ));
     state.requestAiInlineReference(SEL_ITEM.id, SEL_ITEM.label);
     flush();
+    const tokened = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value;
+    expect(tokened).toContain("@doc.md:3-7");
     setStore(readyStore());
     flush();
-    await waitFor(() => {
-      expect(onRemoveContext).toHaveBeenCalledWith("selection:doc.md:10-20");
-    });
-    const ta = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
-    expect(ta.value).toBe("");
+    // MRK-104 + F1: the switch parks the draft + token and the item LEAVES
+    // the global context with them (F1 variant: a selection token).
+    expect(state.aiContextItems()).toHaveLength(0);
+    expect(baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value).toBe("");
+    setStore(first);
+    flush();
+    expect(baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value).toBe(tokened);
+    expect(state.aiContextItems()).toEqual([SEL_ITEM]);
   });
 
   it("closes an open @-mention list when the trigger fires, so Enter submits instead of selecting", () => {
@@ -2190,14 +2378,16 @@ describe("AiPanel — slash commands (omp#1)", () => {
     });
   });
 
-  it("closes the open list when the store prop swaps (chat switch resets the draft)", async () => {
+  it("closes the open list when the store prop swaps (the incoming chat's own draft takes the composer)", async () => {
     const [store, setStore] = createSignal(readyStore());
     const { baseElement } = render(() => <AiPanel store={store()} slashCommands={SLASH_COMMANDS} />);
     typeIntoComposer(baseElement, "/");
     expect(baseElement.querySelectorAll(".ai-slash-item")).toHaveLength(2);
     // The panel is one instance fed the ACTIVE session's store — switching
-    // chats must drop the previous draft's popover too, or it would keep
-    // capturing Enter over the new chat's empty composer.
+    // chats must drop the outgoing draft's popover too, or it would keep
+    // capturing Enter over the new chat's composer. The outgoing draft is
+    // parked per chat (MRK-104); this incoming session is fresh, so its own
+    // (empty) draft is what the composer shows.
     setStore(readyStore());
     flush();
     await waitFor(() => {
@@ -2309,5 +2499,336 @@ describe("AiPanel — slash commands (omp#1)", () => {
     typeIntoComposer(baseElement, "@al");
     fire.mouseDown(baseElement.querySelector(".ai-mention-item")!);
     expect(onMention).toHaveBeenCalledWith({ label: "alpha.md", path: "a/alpha.md", rootId: "r" });
+  });
+});
+
+describe("AiPanel — context-aware copy (MRK-56)", () => {
+  function composerPlaceholderOf(baseElement: HTMLElement): string {
+    return (baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement).placeholder;
+  }
+
+  it("promises no document when nothing is in context (placeholder + empty-state copy)", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    expect(composerPlaceholderOf(baseElement)).toBe("Ask anything…");
+    // The empty-state copy follows the same state: no promise of a document.
+    expect(baseElement.querySelector('[data-slot="empty-title"]')?.textContent).toBe("Ask anything");
+    expect(baseElement.querySelector('[data-slot="empty-description"]')?.textContent).toBe(
+      "Chat with the assistant. Configure a provider to go live.",
+    );
+  });
+
+  it("keeps the singular wording for exactly one document in context", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} activeFileContext={{ label: "doc.md" }} providerLabel="Mock" />
+    ));
+    expect(composerPlaceholderOf(baseElement)).toBe("Ask about this document…");
+    expect(baseElement.querySelector('[data-slot="empty-title"]')?.textContent).toBe(
+      "Ask anything about this document",
+    );
+  });
+
+  it("uses the plural wording for several documents in context", () => {
+    const store = readyStore();
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={store}
+        activeFileContext={{ label: "doc.md" }}
+        contextItems={[{ id: "f1", kind: "file", label: "other.md", content: "x" }]}
+        providerLabel="Mock"
+      />
+    ));
+    expect(composerPlaceholderOf(baseElement)).toBe("Ask about these documents…");
+    expect(baseElement.querySelector('[data-slot="empty-title"]')?.textContent).toBe(
+      "Ask anything about these documents",
+    );
+  });
+
+  it("counts from the chip row's source: a selection is not a document, and the copy reacts to context changes", () => {
+    const store = readyStore();
+    const [contextItems, setContextItems] = createSignal<AiContextItem[]>([
+      { id: "s1", kind: "selection", label: "doc.md:3-7", content: "sel" },
+    ]);
+    const { baseElement } = render(() => (
+      <AiPanel store={store} contextItems={contextItems()} providerLabel="Mock" />
+    ));
+    // A selection alone is a fragment, not a document: no promise.
+    expect(composerPlaceholderOf(baseElement)).toBe("Ask anything…");
+    // Attaching a document flips the copy live — same source as the chip row.
+    setContextItems([
+      { id: "s1", kind: "selection", label: "doc.md:3-7", content: "sel" },
+      { id: "f1", kind: "file", label: "doc.md", content: "x", path: "doc.md" },
+    ]);
+    flush();
+    expect(composerPlaceholderOf(baseElement)).toBe("Ask about this document…");
+  });
+});
+
+describe("AiPanel — draft registry: context never leaks across chats, drafts outlive the pane (MRK-104, review F1/F3/F4)", () => {
+  const FILES: AiMentionEntry[] = [
+    { label: "alpha.md", path: "a/alpha.md", rootId: "r" },
+  ];
+  const ALPHA_ITEM: AiContextItem = {
+    content: "ALPHA-CONTENT",
+    id: "mention:r:a/alpha.md",
+    kind: "file",
+    label: "alpha.md",
+    path: "a/alpha.md",
+    rootId: "r",
+  };
+  const SEL_ITEM: AiContextItem = {
+    content: "SEL-CONTENT",
+    id: "selection:doc.md:10-20",
+    kind: "selection",
+    label: "doc.md:3-7",
+    path: "doc.md",
+  };
+
+  function typeText(baseElement: HTMLElement, value: string, caret?: number): HTMLTextAreaElement {
+    const ta = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    ta.value = value;
+    const at = caret ?? value.length;
+    ta.setSelectionRange(at, at);
+    fire.input(ta);
+    return ta;
+  }
+
+  function pickMention(baseElement: HTMLElement, index = 0): void {
+    fire.mouseDown(baseElement.querySelectorAll(".ai-mention-item")[index]!);
+  }
+
+  /** App state with a recording provider: the REAL aiSessions + the REAL
+   *  getContext (create-app-state.ts) — the send path the F1 decision is
+   *  about. createAppState installs the draft registry wired to addAiContext. */
+  function draftAppState() {
+    const outgoing: AIMessage[][] = [];
+    const provider: AIProvider = {
+      async *chat(messages) {
+        outgoing.push([...messages]);
+        yield { type: "text-delta", text: "ok" };
+        yield { type: "done" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+    const deps = {
+      applyTheme: vi.fn(),
+      convertAdoc: vi.fn(async () => ({ html: "", frontmatter: null })),
+      convertMarkdown: vi.fn(async () => ({ html: "", frontmatter: null })),
+      getStoredTheme: vi.fn<() => ThemeMode>(() => "system" as ThemeMode),
+      createAIProvider: () => provider,
+    };
+    const { state, dispose } = createRoot((d) => ({ state: createAppState(deps), dispose: d }));
+    flush();
+    onTestFinished(dispose);
+    return { state, outgoing };
+  }
+
+  /** The host half of a mention: resolve + attach the item like the app's
+   *  onAddFileMention does (synchronously in the test). */
+  function mentionHost(state: ReturnType<typeof draftAppState>["state"]) {
+    return (f: AiMentionEntry) =>
+      state.addAiContext({
+        id: `mention:${f.rootId}:${f.path}`,
+        kind: f.kind === "dir" ? "folder" : "file",
+        label: f.label,
+        path: f.path,
+        rootId: f.rootId,
+        content: ALPHA_ITEM.content,
+      });
+  }
+
+  it("F1(a): parking a draft in chat A takes its mention item out of the global context — B's chips and B's send never see it", async () => {
+    const { state, outgoing } = draftAppState();
+    // The app boots onto a usable chat (create-app-state AI-first default):
+    // that boot session IS chat A — the panel is bound to its store.
+    const aId = state.aiSessions.activeId()!;
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={state.aiSessions.activeStore()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={FILES}
+        onRemoveContext={state.removeAiContext}
+        onMention={mentionHost(state)}
+      />
+    ));
+    // Chat A: mention alpha.md — the host lands its item.
+    typeText(baseElement, "@al");
+    pickMention(baseElement);
+    flush();
+    expect(state.aiContextItems()).toHaveLength(1);
+    // Switch to chat B: the switch parks A's draft AND its item.
+    const bId = state.aiSessions.createSession();
+    flush();
+    expect(state.aiSessions.activeId()).toBe(bId);
+    // F1: the item left the global context — B's chip bar shows no chip for
+    // it, and aiContextItems (the source getContext reads for EVERY send,
+    // create-app-state.ts) excludes it.
+    expect(state.aiContextItems()).toHaveLength(0);
+    expect(
+      [...baseElement.querySelectorAll(".ai-context-chip")].some((c) =>
+        c.textContent?.includes("alpha.md"),
+      ),
+    ).toBe(false);
+    // B sends: the outgoing message carries no alpha content.
+    const taB = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    taB.value = "hi from B";
+    fire.input(taB);
+    fire.keyDown(taB, { key: "Enter" });
+    await waitFor(() => expect(outgoing).toHaveLength(1));
+    expect(outgoing[0]!.at(-1)?.content).toContain("hi from B");
+    expect(outgoing[0]!.at(-1)?.content).not.toContain("ALPHA-CONTENT");
+    // F1(b): back to A — the draft rides back with its token AND the same
+    // item re-attaches to the global context.
+    state.aiSessions.activateSession(aId);
+    flush();
+    const taA = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    expect(taA.value).toContain("@alpha.md");
+    expect(baseElement.querySelector(".ai-inline-mention")?.textContent).toBe("@alpha.md");
+    expect(state.aiContextItems()).toEqual([ALPHA_ITEM]);
+  });
+
+  it("F1(c): a parked selection token's item leaves the context too — it comes back with the draft", () => {
+    const { state } = draftAppState();
+    const aId = state.aiSessions.activeId()!; // the boot session is chat A
+    state.addAiContext(SEL_ITEM);
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={state.aiSessions.activeStore()}
+        contextItems={state.aiContextItems()}
+        inlineReferenceHost={state.aiInlineReferenceHost}
+        onRemoveContext={state.removeAiContext}
+      />
+    ));
+    state.requestAiInlineReference(SEL_ITEM.id, SEL_ITEM.label);
+    flush();
+    const tokened = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value;
+    expect(tokened).toContain("@doc.md:3-7");
+    const bId = state.aiSessions.createSession();
+    flush();
+    expect(state.aiSessions.activeId()).toBe(bId);
+    // F1 variant (c): the selection token's item left the global context.
+    expect(state.aiContextItems()).toHaveLength(0);
+    state.aiSessions.activateSession(aId);
+    flush();
+    const ta = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    expect(ta.value).toBe(tokened);
+    expect(state.aiContextItems()).toEqual([SEL_ITEM]);
+  });
+
+  it("MRK-104(d): unmounting the pane (Outline/References) parks the draft; remounting restores it with its items", () => {
+    const store = readyStore();
+    const [items, setItems] = createSignal<AiContextItem[]>([ALPHA_ITEM]);
+    installAiDraftRegistry({
+      addContextItem: (item) =>
+        setItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item])),
+    });
+    const first = render(() => (
+      <AiPanel
+        store={store}
+        contextItems={items()}
+        mentionFiles={FILES}
+        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
+      />
+    ));
+    const ta = typeText(first.baseElement, "draft @al");
+    pickMention(first.baseElement);
+    const tokened = first.baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value;
+    expect(tokened).toBe("draft @alpha.md ");
+    // The pane unmounts with a live draft + token: parked, and F1 — the item
+    // left the global context with them.
+    first.unmount();
+    flush();
+    expect(items()).toHaveLength(0);
+    // Back to the chat: the pane mounts, the draft (text + token) and the
+    // SAME item come back.
+    const second = render(() => (
+      <AiPanel
+        store={store}
+        contextItems={items()}
+        mentionFiles={FILES}
+        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
+      />
+    ));
+    flush();
+    const ta2 = second.baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    expect(ta2.value).toBe(tokened);
+    expect(second.baseElement.querySelector(".ai-inline-mention")?.textContent).toBe("@alpha.md");
+    expect(items()).toEqual([ALPHA_ITEM]);
+  });
+
+  it("F3: leaving a chat while editing a sent turn clears the stale parked draft — it never rides back", () => {
+    const [store, setStore] = createSignal(
+      createAiChatStore({
+        getProvider: () => createMockProvider({ reply: () => "x", chunkDelayMs: 0 }),
+        initialMessages: [
+          { role: "user", content: "q1" },
+          { role: "assistant", content: "a1" },
+        ],
+      }),
+    );
+    const first = store();
+    const { baseElement } = render(() => <AiPanel store={store()} providerLabel="Mock" />);
+    const composer = () =>
+      baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    typeText(baseElement, "draft foo");
+    setStore(readyStore());
+    flush();
+    setStore(first);
+    flush();
+    // The draft was parked on the way out and restored on the way back...
+    expect(composer().value).toBe("draft foo");
+    // ...then cleared, and a past turn loaded for editing...
+    typeText(baseElement, "");
+    fire.click(baseElement.querySelector('[aria-label="Edit and resend"]')!);
+    expect(baseElement.querySelector(".ai-editing-bar")).not.toBeNull();
+    // ...and the chat left WHILE EDITING: the stale entry must be dropped,
+    // not survive to resurface (the review probe, inverted).
+    setStore(readyStore());
+    flush();
+    setStore(first);
+    flush();
+    expect(composer().value).toBe("");
+  });
+
+  it("MRK-104/F4: closing a chat and reopening it from history restores its draft — keyed by session id, not by the store object", () => {
+    const { state } = draftAppState();
+    // The boot session (the app's AI-first default) is the chat being closed
+    // and reopened — the panel is bound to its store from mount.
+    const aId = state.aiSessions.activeId()!;
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={state.aiSessions.activeStore()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={FILES}
+        onRemoveContext={state.removeAiContext}
+        onMention={mentionHost(state)}
+      />
+    ));
+    typeText(baseElement, "remember me @al");
+    pickMention(baseElement);
+    flush();
+    expect(state.aiContextItems()).toHaveLength(1);
+    const storeBefore = state.aiSessions.activeStore();
+    // Close the chat (teardown disposes its store) — the draft parks on the
+    // switch to the no-chat store.
+    state.aiSessions.closeSession(aId);
+    flush();
+    expect(state.aiSessions.activeId()).toBeNull();
+    // Reopen from history: a NEW store object, the SAME conversation id.
+    state.aiSessions.openFromHistory(aId);
+    flush();
+    const storeAfter = state.aiSessions.activeStore();
+    expect(storeAfter).not.toBe(storeBefore);
+    expect(storeAfter.sessionId).toBe(storeBefore.sessionId);
+    const taBack = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    expect(taBack.value).toContain("remember me @alpha.md");
+    expect(baseElement.querySelector(".ai-inline-mention")?.textContent).toBe("@alpha.md");
+    expect(state.aiContextItems()).toEqual([ALPHA_ITEM]);
   });
 });

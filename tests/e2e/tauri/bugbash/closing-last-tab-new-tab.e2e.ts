@@ -10,11 +10,10 @@
 // creating a tab vanishes at exactly zero tabs, the state
 // where starting a new tab is the only toolbar gesture left
 // (open-from-tree and Ctrl+P still work, but the strip control
-// the user just used disappears). Expected failure until the
-// strip (or at least its New Tab control) renders in the empty
-// state too; rendering it disabled would also pass the
-// visibility half only if the fix keeps it visible — phase 2 /
-// product decides visible-enabled vs visible-disabled.
+// the user just used disappears). Fixed by MRK-69: PaneView keeps
+// the tab strip mounted at zero tabs whenever the host wires
+// onNewTab, so the New Tab button stays visible and enabled after
+// the last tab closes (visible-enabled, not disabled).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -67,7 +66,6 @@ describe("bugbash OF2/QO8 New Tab after closing the last tab", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OF2/QO8 app defect: PaneView mounts TabBar only when tabs().length > 0 (pane-view.tsx:474), so the New Tab button inside it (tab-bar.tsx:312) disappears with the last tab",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

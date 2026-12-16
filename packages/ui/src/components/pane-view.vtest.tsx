@@ -39,7 +39,7 @@ afterEach(async () => {
 });
 vi.mock("./editor-toolbar.tsx", () => ({ EditorToolbar: () => null }));
 vi.mock("./content-toolbar.tsx", () => ({ ContentToolbar: () => null }));
-vi.mock("./tab-bar.tsx", () => ({ TabBar: () => null, fromTabDndId: () => null }));
+vi.mock("./tab-bar.tsx", () => ({ TabBar: () => <div data-testid="tab-bar-stub" />, fromTabDndId: () => null }));
 vi.mock("./empty-state.tsx", () => ({ EmptyState: () => null }));
 vi.mock("../lib/dnd/index.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/dnd/index.ts")>(),
@@ -652,6 +652,44 @@ describe("PaneView — origem e dono do fragmento", () => {
       id: "alvo", rootId: "root-a", path: "fonte.adoc", paneId: "pane-1", tabId: "tab-a",
     });
     expect(Object.isFrozen(onUnresolvedFragment.mock.calls[0]![1])).toBe(true);
+  });
+});
+
+describe("PaneView — MRK-69: the tab strip survives zero tabs", () => {
+  it("keeps the strip mounted at zero tabs when the host wires onNewTab", () => {
+    // Mutation captured: restoring the `tabs().length > 0`-only mount
+    // condition removes the strip (and the New Tab button) with the last
+    // tab — the assertion below fails (bugbash OF2/QO8).
+    const pane = makePane();
+    const state = makeState(() => {});
+    const { container } = render(() => (
+      <PaneView pane={pane} state={state} paneIndex={0} isActive={true} showEditorTabs onNewTab={() => {}} />
+    ));
+    expect(container.querySelector('[data-testid="tab-bar-stub"]')).not.toBeNull();
+  });
+
+  it("still hides the strip at zero tabs when no host provides onNewTab", () => {
+    const pane = makePane();
+    const state = makeState(() => {});
+    const { container } = render(() => (
+      <PaneView pane={pane} state={state} paneIndex={0} isActive={true} showEditorTabs />
+    ));
+    expect(container.querySelector('[data-testid="tab-bar-stub"]')).toBeNull();
+  });
+
+  it("keeps the strip mounted when the last tab closes (real store, reactive)", () => {
+    const [pane, dispose] = createRoot((rootDispose) => [createPaneStore("mrk69-pane"), rootDispose] as const);
+    disposers.push(dispose);
+    pane.tabs.openTab(fileEntry("gone.md"), "root");
+    const state = makeState(() => {});
+    const { container } = render(() => (
+      <PaneView pane={pane} state={state} paneIndex={0} isActive={true} showEditorTabs onNewTab={() => {}} />
+    ));
+    expect(container.querySelector('[data-testid="tab-bar-stub"]')).not.toBeNull();
+    pane.tabs.closeTab("root::gone.md");
+    flush();
+    expect(pane.tabs.tabs()).toHaveLength(0);
+    expect(container.querySelector('[data-testid="tab-bar-stub"]')).not.toBeNull();
   });
 });
 

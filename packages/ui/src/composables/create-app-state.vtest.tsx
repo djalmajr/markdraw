@@ -1,11 +1,14 @@
 import { appendFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoot, createSignal, flush, runWithOwner } from "solid-js";
-import type { FSEntry } from "@markdraw/core/types.ts";
+import { createRoot, createSignal, createComponent, flush, runWithOwner } from "solid-js";
+import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { setChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
 import { UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import type { AITool, ToolApprovalRequest } from "@markdraw/ai/types.ts";
 import { createAppState, type ThemeMode } from "./create-app-state.ts";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { AppShell } from "../components/app-shell.tsx";
+import { RightPanelTabs } from "../components/right-panel-tabs.tsx";
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import { createPaneManager } from "./create-pane-manager.ts";
 import { createPaneStore } from "./create-pane-store.ts";
@@ -542,6 +545,140 @@ describe("AppState — active-file context chip (gate by file kind)", () => {
     state.setSelectedFile(f("b.excalidraw"));
     expect(state.activeFileContext()).toEqual({ label: "b.excalidraw", path: "b.excalidraw" });
   });
+
+  it("the tree re-click action re-shows the dismissed chip — .md and .excalidraw (MRK-66)", () => {
+    // Owner decision 2026-12-16: a plain click on the already-open file in
+    // the file tree is the only gesture that re-adds the chip. The app-shell
+    // onSelect wiring calls reshowActiveFileContext BEFORE the load, which
+    // short-circuits on the same file (file-loader.ts) — the .excalidraw case
+    // the old nav-history reset could never reach (its tab keeps empty html,
+    // review F1). An empty document short-circuits the same way.
+    for (const name of ["README.md", "flow.excalidraw"]) {
+      const state = withState((s) => s);
+      const entry = f(name);
+      state.setSelectedFile(entry);
+      state.dismissActiveFileContext();
+      expect(state.activeFileContext()).toBeNull();
+      state.reshowActiveFileContext();
+      expect(state.activeFileContext()).toEqual({ label: name, path: name });
+    }
+  });
+
+  it("a nav-history push (symbol jump / openFile pushHistory=true) does NOT re-show the chip (MRK-66)", () => {
+    // Find in Files, the symbol palette, backlinks and wikilinks all funnel
+    // through openFile(..., pushHistory=true) → pushNavHistory. The owner's
+    // decision: none of them re-adds the chip — the reset lives in the tree
+    // gesture (reshowActiveFileContext), not in the history push (review F3).
+    const state = withState((s) => s);
+    const readme = f("README.md");
+    state.setSelectedFile(readme);
+    state.dismissActiveFileContext();
+    expect(state.activeFileContext()).toBeNull();
+    state.pushNavHistory({ entry: readme, rootId: "r1" });
+    expect(state.activeFileContext()).toBeNull();
+  });
+
+  it("a tree click on the already-open file re-shows the chip through the app-shell wiring (MRK-66)", () => {
+    // The wiring is the fix: FileTree's onSelect in app-shell.tsx calls
+    // reshowActiveFileContext when the clicked entry IS the selected file,
+    // before the load (which short-circuits). Rendered outside withState
+    // because the proxy's flush would run inside the tracked render
+    // computation (precedent: the right-panel pin vtest); the setup calls
+    // still run the way the withState proxy drives them — outside any
+    // owner, settled by a flush before each read-back.
+    let dispose!: () => void;
+    const state = createRoot((stop) => {
+      dispose = stop;
+      return createAppState(makeConfig());
+    });
+    flush();
+    const root: WorkspaceRoot = {
+      id: "r1",
+      name: "vault",
+      collapsed: false,
+      entries: [f("README.md"), f("flow.excalidraw")],
+    };
+    const settle = (fn: () => void) => {
+      runWithOwner(null, fn);
+      flush();
+    };
+    settle(() => state.addRoot(root));
+    settle(() => state.setSelectedFile(f("README.md")));
+    settle(() => state.dismissActiveFileContext());
+    expect(state.activeFileContext()).toBeNull();
+    const onLoadFile = vi.fn();
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      view = render(() =>
+        createComponent(AppShell, {
+          state,
+          hasRoot: true,
+          showEditorTabs: true,
+          showNavButtons: false,
+          showToolbar: true,
+          showSidebar: true,
+          toolbarFilePath: null,
+          toolbarRootName: root.name,
+          onGoBack: () => {},
+          onGoForward: () => {},
+          onLoadFile,
+          onOpenFolder: () => {},
+        }),
+      );
+      flush();
+      const row = view.container.querySelector('.tree-item[data-path="README.md"]');
+      expect(row).not.toBeNull();
+      fireEvent.click(row!);
+      flush();
+      expect(state.activeFileContext()).toEqual({ label: "README.md", path: "README.md" });
+      expect(onLoadFile).toHaveBeenCalledTimes(1);
+      // The same wiring re-adds the chip for an .excalidraw selection — the
+      // case the review's F1 probe found broken (its load short-circuits on
+      // the empty-html tab before any history push).
+      settle(() => state.setSelectedFile(f("flow.excalidraw")));
+      settle(() => state.dismissActiveFileContext());
+      expect(state.activeFileContext()).toBeNull();
+      const diagramRow = view.container.querySelector('.tree-item[data-path="flow.excalidraw"]');
+      expect(diagramRow).not.toBeNull();
+      fireEvent.click(diagramRow!);
+      flush();
+      expect(state.activeFileContext()).toEqual({ label: "flow.excalidraw", path: "flow.excalidraw" });
+      expect(onLoadFile).toHaveBeenCalledTimes(2);
+    } finally {
+      view?.unmount();
+      dispose();
+      cleanup();
+    }
+  });
+
+  it("non-selection state changes do not re-show a dismissed chip (MRK-66)", () => {
+    // "Nothing else re-adds it while the active file is unchanged": chat and
+    // tab activity must leave the dismissal alone.
+    withState((state) => {
+      state.setSelectedFile(f("notes.md"));
+      flush();
+      state.dismissActiveFileContext();
+      expect(state.activeFileContext()).toBeNull();
+      const b = state.newChat();
+      state.setAiActiveTab("toc");
+      state.openSpecial("backlinks");
+      state.closeRightPanelTab("backlinks");
+      state.togglePinRightPanelTab(`chat:${b}`);
+      expect(state.activeFileContext()).toBeNull();
+    }, {
+      createAIProvider: () => ({
+        async *chat() {
+          yield { type: "done" as const };
+        },
+        async complete() {
+          return "";
+        },
+        async embed() {
+          return [];
+        },
+      }),
+    });
+  });
 });
 
 describe("AppState — reader mode slice (DJA-42)", () => {
@@ -852,17 +989,41 @@ describe("AppState — AI multi-chat tab routing", () => {
     }, { createAIProvider: () => provider });
   });
 
-  it("closing the active chat falls back to a neighbor, then to empty", () => {
+  it("closing the active chat falls back to a neighbor; the last close fronts a fresh chat", () => {
     // closeChat reconciles synchronously: it falls back to a remaining chat,
-    // and only when nothing is left does the active tab become "".
+    // and with nothing left MRK-60/Q8 fronts a fresh chat (the boot
+    // invariant) instead of an empty shell.
     withState((state) => {
       const boot = state.aiSessions.sessions()[0]!.id;
       const b = state.newChat();
       expect(state.aiActiveTab()).toBe(`chat:${b}`);
       state.closeChat(b);
       expect(state.aiActiveTab()).toBe(`chat:${boot}`);
+      // A neighbor is still open — closing must NOT spawn a fresh chat.
+      expect(state.aiSessions.sessions()).toHaveLength(1);
       state.closeChat(boot);
-      expect(state.aiActiveTab()).toBe("");
+      expect(state.aiActiveTab().startsWith("chat:")).toBe(true);
+      const fresh = state.aiActiveTab().slice(5);
+      expect(fresh).not.toBe(boot);
+      expect(fresh).not.toBe(b);
+      expect(state.aiSessions.sessions().map((s) => s.id)).toEqual([fresh]);
+      expect(state.rightPanelTabs()).toHaveLength(1);
+    }, aiConfig);
+  });
+
+  it("archiving the last chat tab fronts a fresh chat (MRK-60)", () => {
+    withState((state) => {
+      const boot = state.aiSessions.sessions()[0]!.id;
+      state.archiveChat(boot);
+      // The archived chat leaves the open set; a fresh one fronts instead
+      // of an empty panel.
+      expect(state.aiActiveTab().startsWith("chat:")).toBe(true);
+      const fresh = state.aiActiveTab().slice(5);
+      expect(fresh).not.toBe(boot);
+      expect(state.aiSessions.sessions().map((s) => s.id)).toEqual([fresh]);
+      expect(
+        state.aiSessions.allSessions().some((s) => s.id === boot && s.isArchived),
+      ).toBe(true);
     }, aiConfig);
   });
 });
@@ -913,6 +1074,56 @@ describe("AppState — right-panel tab model (specials + pin)", () => {
       expect(state.rightPanelTabs()[0]!.id).toBe(b);
       expect(state.rightPanelTabs()[0]!.pinned).toBe(true);
     }, aiConfig);
+  });
+
+  it("pinning the second chat tab renders it first in the strip (HI4)", () => {
+    // HI4/Q18 end-to-end at unit level: the state model feeds the REAL strip
+    // component, so a pin must reorder the rendered tabs, not just the
+    // model. Rendered outside withState because the proxy's flush would run
+    // inside the tracked render computation.
+    let dispose!: () => void;
+    const state = createRoot((stop) => {
+      dispose = stop;
+      return createAppState(makeConfig(aiConfig));
+    });
+    flush();
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      const boot = state.aiSessions.sessions()[0]!.id;
+      const b = state.newChat();
+      view = render(() => (
+        <RightPanelTabs
+          tabs={state.rightPanelTabs()}
+          activeId={state.aiActiveTab()}
+          onSelect={() => {}}
+          onClose={() => {}}
+          onCloseOthers={() => {}}
+          onCloseToRight={() => {}}
+          onCloseAll={() => {}}
+          onTogglePin={(id) => state.togglePinRightPanelTab(id)}
+          overflowItems={[]}
+        />
+      ));
+      flush();
+      const ids = () =>
+        [...view!.baseElement.querySelectorAll<HTMLElement>(".rp-tab")].map(
+          (el) => el.getAttribute("data-rp-tab"),
+        );
+      // Default order: boot (older) before b (newer), neither pinned.
+      expect(ids()).toEqual([`chat:${boot}`, `chat:${b}`]);
+      // HI4/Q18: pinning the second tab moves it first in the rendered strip.
+      state.togglePinRightPanelTab(`chat:${b}`);
+      flush();
+      expect(ids()[0]).toBe(`chat:${b}`);
+      // The moved tab carries the pin glyph.
+      const moved = view!.baseElement.querySelector(
+        `[data-rp-tab="chat:${b}"] .rp-tab-pin`,
+      );
+      expect(moved).not.toBeNull();
+    } finally {
+      view?.unmount();
+      dispose();
+    }
   });
 
   it("Close all spares pinned tabs", () => {
@@ -1767,6 +1978,28 @@ describe("conversion cost", () => {
       },
     };
   }
+
+  it("re-opening the same file through openFile (the Find-in-Files / symbol-jump path) does not re-show a dismissed chip (MRK-66)", async () => {
+    // The owner's decision (2026-12-16): only a plain tree click on the
+    // already-open file re-adds the chip. Every openFile(..., pushHistory=true)
+    // gesture ends in pushNavHistory, which deliberately no longer resets the
+    // dismissal — the reset lives in the app-shell tree-click wiring.
+    const h = await makeApp();
+    try {
+      await h.app.actions.openFile(entry, ROOT, true);
+      flush();
+      expect(h.app.state.activeFileContext()).not.toBeNull();
+      h.app.state.dismissActiveFileContext();
+      flush();
+      expect(h.app.state.activeFileContext()).toBeNull();
+      // The symbol-jump gesture: open the SAME file again, with history.
+      await h.app.actions.openFile(entry, ROOT, true);
+      flush();
+      expect(h.app.state.activeFileContext()).toBeNull();
+    } finally {
+      await h.close();
+    }
+  });
 
   it("r4 regression: an older failed watcher read cannot replace a newer preview", async () => {
     let block = false;

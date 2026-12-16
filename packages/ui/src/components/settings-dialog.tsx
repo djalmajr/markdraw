@@ -68,6 +68,15 @@ const SETTINGS_LABEL_FALLBACKS: Record<string, string> = {
 };
 const label = (key: string): string => messages[key]?.() ?? SETTINGS_LABEL_FALLBACKS[key] ?? key;
 
+/** Short git SHA of the built commit, injected at build time by the desktop
+ *  vite config (`define` on `import.meta.env.__MARKDRAW_BUILD_COMMIT__`, see
+ *  apps/desktop/vite.config.ts). `undefined` when the build tree had no git
+ *  metadata — callers hide the commit row then (MRK-89). */
+function injectedBuildCommit(): string | undefined {
+  const sha = import.meta.env.__MARKDRAW_BUILD_COMMIT__;
+  return typeof sha === "string" && sha.length > 0 ? sha : undefined;
+}
+
 type TrayLocation = "mac" | "windows" | "linux";
 
 /** The OS name for the tray location, mirroring the platform checks used by
@@ -319,6 +328,42 @@ function navLabel(key: string): string {
   return label(key);
 }
 
+/** MRK-86: the last visited Settings section, remembered across opens in the
+ *  app's existing preference mechanism — a `markdraw-*` localStorage key, the
+ *  same shape the `*-prefs` modules in packages/core use (the dialog is the
+ *  key's only reader and writer, so it owns the key inline). */
+const LAST_SECTION_KEY = "markdraw-settings-last-section";
+
+const SECTION_IDS: readonly string[] = NAV.map((item) => item.id);
+
+/** A stored value that is not a known section id (corrupt, renamed or an
+ *  older app's value) falls back to the first section — the same state as a
+ *  first-ever open. */
+export function parseStoredSettingsSection(
+  raw: string | null | undefined,
+): SettingsSection {
+  return raw !== null && raw !== undefined && SECTION_IDS.includes(raw)
+    ? (raw as SettingsSection)
+    : "ai";
+}
+
+function getStoredSettingsSection(): SettingsSection {
+  try {
+    return parseStoredSettingsSection(localStorage.getItem(LAST_SECTION_KEY));
+  } catch {
+    // Storage unavailable (SSR, blocked storage) — behave like a first open.
+    return "ai";
+  }
+}
+
+function setStoredSettingsSection(section: SettingsSection): void {
+  try {
+    localStorage.setItem(LAST_SECTION_KEY, section);
+  } catch {
+    // Storage unavailable — the section still works for this open.
+  }
+}
+
 /** Discreet, informational breadcrumb shown ABOVE an AI sub-page's title — the
  *  ancestor trail that led here (e.g. "Manage models › Connect provider"), so
  *  you can see where you are. Plain text, not clickable: the back button (and
@@ -341,9 +386,14 @@ function SettingsBreadcrumb(props: { segments: string[] }): JSX.Element {
 }
 
 export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
+  // MRK-86: reopen on the last visited section. An explicit `initialSection`
+  // still wins (callers that force a section keep doing so); with none, the
+  // stored section — or "ai" on a first open or a corrupt stored value.
   const [section, setSection] = createSignal<SettingsSection>(
-    props.initialSection ?? "ai",
+    props.initialSection ?? getStoredSettingsSection(),
   );
+  // MRK-89: the build commit for the About section (constant per build).
+  const buildCommit = injectedBuildCommit();
   const trayKeys = () => traySettingKeys(
     typeof navigator === "undefined" ? "" : navigator.platform,
   );
@@ -377,7 +427,11 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                   aria-selected={section() === item.id ? "true" : "false"}
                   class={["settings-nav-item", { "settings-nav-item-active": section() === item.id }]}
                   
-                  onClick={() => setSection(item.id)}
+                  onClick={() => {
+                    setSection(item.id);
+                    // MRK-86: remember the choice so the next open lands here.
+                    setStoredSettingsSection(item.id);
+                  }}
                 >
                   {item.icon()}
                   <span>{(useLocale(), navLabel(item.key))}</span>
@@ -412,6 +466,14 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
               <Match when={section() === "about"}>
                 <div class="settings-prose">
                   <p class="font-semibold">Markdraw{props.appVersion ? ` v${props.appVersion}` : ""}</p>
+                  {/* MRK-89: the build commit, when the build injected one.
+                      No SHA (source archive, git missing) → no row at all. */}
+                  <Show when={buildCommit}>
+                    <p class="text-xs text-muted-foreground">
+                      {(useLocale(), label("about_commit_label"))}:{" "}
+                      <code class="font-mono">{buildCommit}</code>
+                    </p>
+                  </Show>
                   <p>{(useLocale(), label("about_tagline"))}</p>
                   {/* Privacy lives here rather than in its own tab: a short
                       guarantee plus a link to the canonical policy on the site. */}

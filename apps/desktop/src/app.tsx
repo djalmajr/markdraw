@@ -149,7 +149,7 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { providerHttpFetch } from "./lib/ai-engine-options.ts";
 import { modelRefOnConnect } from "./lib/ai-default-model.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
-import { AppShell } from "@markdraw/ui/components/app-shell.tsx";
+import { AppShell, toggleTocPanel } from "@markdraw/ui/components/app-shell.tsx";
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
 import { SHORTCUTS } from "@markdraw/core/keyboard-shortcuts.ts";
 import { effectiveKeys, getStoredKeybindings, matchBinding } from "@markdraw/core/keybindings.ts";
@@ -169,7 +169,7 @@ import {
   type ExcalidrawWriteInput,
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
-import { fileKind, isSupportedFile } from "@markdraw/core/utils.ts";
+import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
 import { buildAnchorIndex } from "@markdraw/core/asciidoc-anchors.ts";
@@ -1892,7 +1892,10 @@ export function App() {
       },
       onEditorMode: (m) => state.setEditorMode(m),
       onToggleSidebar: () => state.setSidebarVisible((v) => !v),
-      onToggleToc: () => state.setTocVisible((v) => !v),
+      // MRK-80: same single implementation as the toolbar button — front the
+      // Outline tab (opening it when closed) instead of only flipping the
+      // panel, whose default tab is the AI chat.
+      onToggleToc: () => toggleTocPanel(state),
       onThemeChange: (mode) => state.handleThemeChange(mode),
       onFind: () => state.triggerPreviewFind(),
     })
@@ -2792,6 +2795,11 @@ export function App() {
       return;
     }
     if (!rootPath) return;
+    // MRK-55/Q10: the tree menu no longer offers "Add to chat" for files
+    // the chat cannot read, but the shared predicate guards the handler too
+    // (stale menus, programmatic mentions): the AI layer sends no image
+    // parts, so an image never becomes a chip.
+    if (!isChatReadableFile(file.path)) return;
     // PDFs aren't readable as UTF-8 — route them through pdf.js extraction.
     // Chip content goes straight into the prompt, so scrub it here (folder
     // listings above are names only and stay unscrubbed).
@@ -2818,7 +2826,12 @@ export function App() {
         ...(absolutePath ? { absolutePath } : {}),
       });
     } catch {
-      // Unreadable (binary / deleted) — silently skip.
+      // MRK-55/F2: unreadable (binary no classifier marks, deleted, …) —
+      // name the file in an error toast instead of skipping in silence.
+      // Covers the menu, the Ctrl/Cmd+Shift+A shortcut and @-mentions:
+      // they all land in this handler. The payload builder is pure and
+      // tested (packages/core utils.test.ts).
+      showToast(chatReadFailureToast(file.label, (name) => m.ai_add_to_chat_unreadable({ name })));
     }
   }
 
@@ -3690,6 +3703,9 @@ export function App() {
       onShortcutsHelpClose={() => setShortcutsHelpVisible(false)}
       aboutOpen={aboutOpen()}
       aboutVersion={appVersion()}
+      // MRK-89: build-time short SHA (undefined without git metadata — the
+      // About surfaces hide the commit row then).
+      aboutCommit={import.meta.env.__MARKDRAW_BUILD_COMMIT__}
       onAboutOpen={() => setAboutOpen(true)}
       onAboutClose={() => setAboutOpen(false)}
       commandPaletteOpen={commandPaletteVisible()}
@@ -3706,6 +3722,7 @@ export function App() {
       }
       onFindInFilesClose={() => setFindInFilesVisible(false)}
       onCloseRoot={(rootId) => folder.handleCloseRoot(rootId)}
+      onCloseAllWorkspaces={() => folder.handleCloseAllRoots()}
       onCopyPath={folder.handleCopyPath}
       onRevealInFileManager={folder.handleRevealInFileManager}
       onGoBack={navigation.handleGoBack}

@@ -11,10 +11,13 @@
 // (no commit define in the desktop vite config or CI), while the
 // Settings About section renders version only
 // (settings-dialog.tsx, appVersion). So no About surface can ever
-// show the commit the design promised. Expected failure until a
-// commit is injected and shown (or the dead prop/expectation is
-// deliberately removed — orchestrator decision, see the batch-d
-// report's open questions).
+// show the commit the design promised.
+// Fixed (MRK-89, 2026-12-16): the desktop vite config
+// (apps/desktop/vite.config.ts) injects the short git SHA at build time as
+// import.meta.env.__MARKDRAW_BUILD_COMMIT__ (no SHA — git missing or no
+// .git — leaves the key undefined and the row unrendered), app.tsx passes
+// it as aboutCommit (AboutDialog already rendered the row) and the
+// Settings > About section renders the same commit (settings-dialog.tsx).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -67,7 +70,6 @@ describe("bugbash AB2 About commit", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AB2 app defect (low): the commit row was designed into AboutDialog (build-time SHA) but nothing injects or passes a commit, and Settings About shows version only — no commit can appear",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

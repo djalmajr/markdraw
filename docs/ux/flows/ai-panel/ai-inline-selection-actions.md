@@ -1,6 +1,6 @@
 ---
 id: ai-inline-selection-actions
-name: Reescrever a seleção com Ctrl+I
+name: Anexar a seleção ao chat com Ctrl+I
 persona: novice
 entry: "Markdraw (e2e) window, empty app data"
 preconditions:
@@ -14,14 +14,13 @@ coverage:
 ---
 
 ## Objetivo do usuário
-Corrigir, traduzir ou resumir o texto selecionado no lugar.
+Levar o texto selecionado ao chat de IA para pedir correção, tradução ou resumo.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. **Selecionar um parágrafo e pressionar `Ctrl+I`** → o overlay inline abre sobre a seleção.
-2. **Escolher uma ação** — "Fix grammar", "Rewrite", "Summarize" ou "Translate" → a proposta chega em fluxo por cima da seleção.
-3. **Clicar em "Accept"** → o texto proposto substitui a seleção; **"Reject" descarta**; os recursos de diff "Keep", "Keep all" e "Undo" controlam trechos aceitos.
-4. Variação de diagrama: no modo diagrama, o overlay mostra "Describe the diagram…" → **"Generate"** → **"Insert into block"**.
-5. Variação: sem seleção, o overlay é inalcançável e `Ctrl+L` anexa o contexto ao chat; com o mock roteirizado, o texto produzido é o texto roteirizado, não uma reescrita real — por isso o fluxo é parcial.
+1. **Selecionar um parágrafo e pressionar `Ctrl+I`** → a seleção é anexada ao chat como chip de contexto ("@notes.md:1-2") e o composer do chat ganha o foco; nenhum overlay inline abre sobre a seleção (o componente existe mas não está montado — rastreado pelo MRK-3; se um overlay aparecer, reportar como defeito contra a decisão IN0/Q2 de 2026-12-16).
+2. **Escrever um pedido** — por exemplo "Fix grammar" — e enviar → o chat responde sobre a seleção anexada com o texto do mock de DEV, não uma reescrita real.
+3. Variação: sem seleção, `Ctrl+I` não anexa nada e não muda nada (`Ctrl+L` é a tecla do dia a dia para abrir o chat).
+4. Variação: pressionado de dentro do composer do chat, `Ctrl+I` não faz nada; não reanexa uma seleção antiga (quem recoloca o foco no composer é o `Ctrl+L`).
 
 ## Resultado esperado
-O texto aceito substitui a seleção no documento; o rejeitado não muda nada.
+O chip "@notes.md" aparece no composer do chat e o chat responde sobre ele; o texto do documento não muda em nenhum momento.

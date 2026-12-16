@@ -9,11 +9,9 @@
 // closeChat -> closeSession + reconcileActiveTab
 // (create-app-state.ts:1165) falls back to "no active tab" when
 // neither chats nor specials remain, and the panel shell renders
-// its strip/header around nothing. Expected failure until
-// closing the last chat either fronts a fresh chat (the boot
-// invariant, asserted here) or closes the panel entirely —
-// phase 2/the product decides which; an empty shell with orphan
-// buttons is the one wrong outcome either way.
+// its strip/header around nothing.
+// Fixed by MRK-60/Q8: reconcileActiveTab fronts a fresh chat when no
+// chat or special remains, keeping the boot invariant.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -66,7 +64,6 @@ describe("bugbash Close-14 closing the last chat tab", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Close-14 app defect: closeChat/reconcileActiveTab (create-app-state.ts:1165) can leave the panel with no active tab — strip and header buttons around empty content, breaking the boot invariant (:1029)",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

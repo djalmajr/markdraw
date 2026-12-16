@@ -57,10 +57,13 @@ export function fuzzyFilter(
 
   // Match against basename first — most Quick Open queries are filename-based
   // ("readme", "app.tsx") rather than path fragments ("src/components/app").
+  // MRK-97 (Q4): always case-insensitive, like the sidebar filter — fzf
+  // smart-case would turn an all-uppercase query (caps lock) into a
+  // case-SENSITIVE search that finds nothing.
   const nameFzf = new Fzf(fileList, {
     selector: (f) => f.name,
     fuzzy: "v2",
-    casing: "smart-case",
+    casing: "case-insensitive",
     normalize: true,
   });
   const nameMatches = nameFzf.find(query);
@@ -72,7 +75,7 @@ export function fuzzyFilter(
   const pathFzf = new Fzf(remaining, {
     selector: (f) => f.path,
     fuzzy: "v2",
-    casing: "smart-case",
+    casing: "case-insensitive",
     normalize: true,
   });
   const pathMatches = pathFzf.find(query);

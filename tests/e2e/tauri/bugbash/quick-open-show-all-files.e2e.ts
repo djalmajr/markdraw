@@ -16,7 +16,11 @@
 // the workspace reasonably expects the file finder to agree.
 // Phase 2/produto note: if "Quick Open searches everything"
 // is the intended product rule, this draft flips to a plain
-// pin of the current listing instead of being fixed.
+// pin of the current listing instead of being fixed. Resolved by
+// MRK-96 (Q5): the owner decided Quick Open honours the pref —
+// quickOpenFiles now filters through the tree's shared typeAllowed
+// predicate (packages/core/src/file-type-visibility.ts), so hidden
+// files leave Ctrl+P too.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators; the
 // toggle uses the menuitem row tap, the known workaround for
@@ -74,7 +78,6 @@ describe("bugbash QO4 Quick Open vs Show All Files off", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "QO4 app defect: quickOpenFiles flattens the roots unconditionally (app-shell.tsx:517) and never applies the showAllFiles pref the tree honors, so hidden files stay listed in Ctrl+P",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

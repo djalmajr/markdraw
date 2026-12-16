@@ -8,6 +8,7 @@ import type { WorkspaceRoot, FSEntry } from "@markdraw/core/types.ts";
 import { AppProvider } from "../context/app-context.tsx";
 import type { AppState } from "../composables/create-app-state.ts";
 import { FileTree } from "./file-tree.tsx";
+import { ConfirmDialog } from "./confirm-dialog.tsx";
 
 // Minimal AppState stub — only the fields FileTreeItem actually reads.
 function makeAppStub(): AppState {
@@ -144,6 +145,97 @@ describe("FileTree", () => {
     expect(visibleNames).toContain("README.md");
     expect(visibleNames).not.toContain("a.md");
     expect(visibleNames).not.toContain("b.md");
+  });
+
+  // MRK-98 (Q16): the sidebar filter matches the workspace-relative PATH
+  // as well as the name, so a query containing "/" finds the file and its
+  // ancestor folders stay visible (bugbash QO2).
+  describe("filter matches the full relative path", () => {
+    const PATH_ROOT: WorkspaceRoot[] = [
+      makeRoot("r1", "vault", [
+        dir("media", [file("sample.png", "media/sample.png")], "media"),
+        dir("notes", [file("guide.md", "notes/guide.md")], "notes"),
+      ]),
+    ];
+
+    function visibleNames(container: HTMLElement): string[] {
+      return Array.from(
+        container.querySelectorAll<HTMLElement>(".tree-item-wrapper"),
+      )
+        .filter((el) => el.style.display !== "none")
+        .map((el) => el.querySelector(".tree-name")?.textContent?.trim() ?? "");
+    }
+
+    function renderPathTree() {
+      return render(() => (
+        <AppProvider state={makeAppStub()}>
+          <FileTree
+            roots={PATH_ROOT}
+            selectedPath={null}
+            selectedRootId={null}
+            showAllFiles
+            onSelect={() => {}}
+          />
+        </AppProvider>
+      ));
+    }
+
+    it("a full-path query keeps the file and its ancestor folders visible", () => {
+      const { container, getByPlaceholderText } = renderPathTree();
+      const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "media/sample.png" } });
+      flush();
+
+      const visible = visibleNames(container);
+      expect(visible).toContain("sample.png");
+      // The ancestor folder stays visible, exactly as it does for name
+      // matches (childrenVisible propagation in computeVisiblePaths).
+      expect(visible).toContain("media");
+      expect(visible).not.toContain("guide.md");
+      expect(visible).not.toContain("notes");
+    });
+
+    it("a partial path query matches, case-insensitively", () => {
+      const { container, getByPlaceholderText } = renderPathTree();
+      const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "MEDIA/Samp" } });
+      flush();
+
+      const visible = visibleNames(container);
+      expect(visible).toContain("sample.png");
+      expect(visible).not.toContain("guide.md");
+    });
+
+    it("a path query that matches nothing hides every entry (empty state)", () => {
+      const { container, getByPlaceholderText, getByText } = renderPathTree();
+      const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "notes/none" } });
+      flush();
+
+      expect(visibleNames(container)).toEqual([]);
+      expect(getByText(/No supported files found/i)).not.toBeNull();
+    });
+
+    it("clearing the filter restores the unfiltered tree", () => {
+      const { container, getByPlaceholderText } = renderPathTree();
+      const input = getByPlaceholderText(/Filter files/i) as HTMLInputElement;
+      fireEvent.input(input, { target: { value: "media/sample.png" } });
+      flush();
+      // While filtering, only the matched branch shows (children are
+      // force-expanded during a filter).
+      let visible = visibleNames(container);
+      expect(visible).toContain("sample.png");
+      expect(visible).not.toContain("notes");
+
+      fireEvent.input(input, { target: { value: "" } });
+      flush();
+      // Back to the unfiltered tree: both top-level folders render again,
+      // children collapsed exactly as before the filter.
+      visible = visibleNames(container);
+      expect(visible).toContain("media");
+      expect(visible).toContain("notes");
+      expect(visible).not.toContain("sample.png");
+    });
   });
 
   it("renders the empty state when no roots have visible entries", () => {
@@ -640,5 +732,193 @@ describe("FileTree", () => {
     ));
     expect(getByText("README.md")).not.toBeNull();
     expect(getByText("other.md")).not.toBeNull();
+  });
+});
+
+// MRK-106 — the file tree's free-area context menu: right-click outside
+// every row and root header opens Open Folder… and (with a workspace open)
+// Close All Workspaces behind a confirmation dialog.
+describe("FileTree free-area context menu", () => {
+  // happy-dom has no native context-menu positioning; the tests dispatch
+  // `contextmenu` on the free area and assert the menu items (the brief's
+  // [test-env] note). Real right-click placement is left to the e2e run.
+  const OPEN_FOLDER_RE = /open folder|abrir pasta|abrir carpeta/i;
+  const CLOSE_ALL_RE = /close all workspaces|fechar todos os workspaces|cerrar todos los espacios/i;
+
+  function renderTree(opts: {
+    roots?: WorkspaceRoot[];
+    onOpenFolder?: () => void;
+    onCloseAllWorkspaces?: () => void | Promise<void>;
+  } = {}) {
+    return render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree
+          roots={opts.roots ?? SINGLE_ROOT}
+          selectedPath={null}
+          selectedRootId={null}
+          onSelect={() => {}}
+          onOpenFolder={opts.onOpenFolder}
+          onCloseAllWorkspaces={opts.onCloseAllWorkspaces}
+        />
+        {/* Mounted as the app shell does, so imperative confirm() calls
+            render a real in-DOM dialog. */}
+        <ConfirmDialog />
+      </AppProvider>
+    ));
+  }
+
+  function freeArea(container: HTMLElement): HTMLElement {
+    const list = container.querySelector<HTMLElement>(".file-tree-list");
+    expect(list, "the tree list fills the sidebar and hosts the free area").not.toBeNull();
+    return list!;
+  }
+
+  function openFreeAreaMenu(container: HTMLElement) {
+    fireEvent.contextMenu(freeArea(container));
+    flush();
+  }
+
+  function clickMenuItem(label: RegExp) {
+    const item = screen.getByText(label);
+    fireEvent.pointerDown(item, { button: 0, pointerType: "mouse" });
+    flush();
+    fireEvent.pointerUp(item, { button: 0, pointerType: "mouse" });
+    flush();
+    fireEvent.click(item);
+    flush();
+  }
+
+  function alertDialog(baseElement: HTMLElement): HTMLElement | null {
+    return (
+      [...baseElement.querySelectorAll('[data-slot="alert-dialog-content"]')].find(
+        (el) => CLOSE_ALL_RE.test(el.textContent ?? ""),
+      ) ?? null
+    );
+  }
+
+  it("offers Open Folder… and Close All Workspaces on the free area when a workspace is open", () => {
+    const { container } = renderTree({ onOpenFolder: () => {}, onCloseAllWorkspaces: () => {} });
+    openFreeAreaMenu(container);
+    expect(screen.getByText(OPEN_FOLDER_RE)).not.toBeNull();
+    expect(screen.getByText(CLOSE_ALL_RE)).not.toBeNull();
+  });
+
+  it("shows only Open Folder… on the free area when no workspace is open", () => {
+    const { container } = renderTree({ roots: [], onOpenFolder: () => {}, onCloseAllWorkspaces: () => {} });
+    openFreeAreaMenu(container);
+    expect(screen.getByText(OPEN_FOLDER_RE)).not.toBeNull();
+    expect(screen.queryByText(CLOSE_ALL_RE)).toBeNull();
+  });
+
+  it("hides Close All Workspaces when the host passes no close-all handler", () => {
+    const { container } = renderTree({ onOpenFolder: () => {} });
+    openFreeAreaMenu(container);
+    expect(screen.getByText(OPEN_FOLDER_RE)).not.toBeNull();
+    expect(screen.queryByText(CLOSE_ALL_RE)).toBeNull();
+  });
+
+  it("opens the free-area menu from the keyboard: Shift+F10 with the tree focused", () => {
+    const { container } = renderTree({ onOpenFolder: () => {}, onCloseAllWorkspaces: () => {} });
+    const nav = container.querySelector<HTMLElement>("nav.file-tree")!;
+    fireEvent.keyDown(nav, { key: "F10", shiftKey: true });
+    flush();
+    expect(screen.getByText(OPEN_FOLDER_RE)).not.toBeNull();
+    expect(screen.getByText(CLOSE_ALL_RE)).not.toBeNull();
+  });
+
+  it("opens the free-area menu from the keyboard: the Menu key with the tree focused", () => {
+    const { container } = renderTree({ onOpenFolder: () => {}, onCloseAllWorkspaces: () => {} });
+    const nav = container.querySelector<HTMLElement>("nav.file-tree")!;
+    fireEvent.keyDown(nav, { key: "ContextMenu" });
+    flush();
+    expect(screen.getByText(OPEN_FOLDER_RE)).not.toBeNull();
+  });
+
+  it("Open Folder… on the free area runs the existing command", () => {
+    const onOpenFolder = vi.fn();
+    const { container } = renderTree({ onOpenFolder, onCloseAllWorkspaces: () => {} });
+    openFreeAreaMenu(container);
+    clickMenuItem(OPEN_FOLDER_RE);
+    expect(onOpenFolder).toHaveBeenCalledTimes(1);
+  });
+
+  it("Close All Workspaces asks for confirmation; Cancel changes nothing", () => {
+    const onCloseAllWorkspaces = vi.fn();
+    const { container, baseElement } = renderTree({
+      onOpenFolder: () => {},
+      onCloseAllWorkspaces,
+    });
+    openFreeAreaMenu(container);
+    clickMenuItem(CLOSE_ALL_RE);
+
+    const dialog = alertDialog(baseElement);
+    expect(dialog, "the confirmation dialog opened").not.toBeNull();
+    // The body states how many workspaces close (plural for two… here one
+    // root is open in SINGLE_ROOT; the plural form is asserted separately).
+    expect(dialog!.textContent).toMatch(/1 workspace will be closed|1 workspace será fechado|1 espacio de trabajo se cerrará/);
+
+    const cancel = [...dialog!.querySelectorAll("button")].find((b) =>
+      /cancel|cancelar/i.test(b.textContent ?? ""),
+    );
+    expect(cancel, "the dialog has a Cancel button").toBeTruthy();
+    fireEvent.click(cancel!);
+    flush();
+
+    expect(onCloseAllWorkspaces).not.toHaveBeenCalled();
+    expect(alertDialog(baseElement)).toBeNull();
+  });
+
+  it("confirming Close All Workspaces closes every root, with the count pluralised", async () => {
+    const onCloseAllWorkspaces = vi.fn();
+    const TWO_ROOTS: WorkspaceRoot[] = [
+      ...SINGLE_ROOT,
+      makeRoot("r2", "second", [file("other.md")]),
+    ];
+    const { container, baseElement } = renderTree({
+      roots: TWO_ROOTS,
+      onOpenFolder: () => {},
+      onCloseAllWorkspaces,
+    });
+    openFreeAreaMenu(container);
+    clickMenuItem(CLOSE_ALL_RE);
+
+    const dialog = alertDialog(baseElement);
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toMatch(/2 workspaces will be closed|2 workspaces serão fechados|2 espacios de trabajo se cerrarán/);
+
+    const confirmBtn = [...dialog!.querySelectorAll("button")].find((b) =>
+      /close all|fechar todos|cerrar todos/i.test(b.textContent ?? ""),
+    );
+    expect(confirmBtn, "the dialog has a destructive confirm button").toBeTruthy();
+    fireEvent.click(confirmBtn!);
+    // confirm() settles through a promise chain; wait for the continuation.
+    await waitFor(() => {
+      expect(onCloseAllWorkspaces).toHaveBeenCalledTimes(1);
+    });
+    flush();
+    expect(alertDialog(baseElement)).toBeNull();
+  });
+
+  it("right-click on a row opens the row menu, not the free-area menu", () => {
+    const { container } = renderTree({ onOpenFolder: () => {}, onCloseAllWorkspaces: () => {} });
+    const row = container.querySelector<HTMLElement>(".tree-item")!;
+    expect(row).not.toBeNull();
+    fireEvent.contextMenu(row);
+    flush();
+    // The row's own menu opened…
+    expect(screen.getByText(/copy path|copiar caminho|copiar ruta/i)).not.toBeNull();
+    // …and not the free-area one.
+    expect(screen.queryByText(CLOSE_ALL_RE)).toBeNull();
+    expect(screen.queryByText(OPEN_FOLDER_RE)).toBeNull();
+  });
+
+  it("right-click on a root header does not open the free-area menu", () => {
+    const { container } = renderTree({ onOpenFolder: () => {}, onCloseAllWorkspaces: () => {} });
+    const header = container.querySelector<HTMLElement>(".workspace-root-header")!;
+    expect(header).not.toBeNull();
+    fireEvent.contextMenu(header);
+    flush();
+    expect(screen.queryByText(CLOSE_ALL_RE)).toBeNull();
+    expect(screen.queryByText(OPEN_FOLDER_RE)).toBeNull();
   });
 });

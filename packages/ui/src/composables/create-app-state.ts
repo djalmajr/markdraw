@@ -7,6 +7,7 @@ import type { PaneStore } from "./create-pane-store.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
 import type { ChatTurn } from "./create-ai-chat-store.ts";
 import { createAiInlineStore } from "./create-ai-inline-store.ts";
+import { installAiDraftRegistry } from "./create-ai-drafts.ts";
 import {
   type AiContextItem,
   type AiInlineReference,
@@ -703,6 +704,13 @@ export function createAppState(config: AppStateConfig) {
     });
   }
 
+  // MRK-104 (review F1/F4): the composer DRAFT registry outlives the chat
+  // pane's mount (Outline/References unmount it; a history reopen swaps the
+  // store). Created here once, keyed by the chat's session id, and wired so
+  // a restored draft's context items are re-attached through addAiContext
+  // (id-deduped). AiPanel reads it through getAiDraftRegistry().
+  const aiDrafts = installAiDraftRegistry({ addContextItem: addAiContext });
+
   // Inline composer references: a selection chip becomes an inline "@token"
   // in the chat composer with the same per-message lifecycle as @-mentions.
   // Handed to the mounted composer explicitly (see AiInlineReferenceHost):
@@ -740,6 +748,16 @@ export function createAppState(config: AppStateConfig) {
   }
   function dismissActiveFileContext(): void {
     setActiveFileContextDismissed(true);
+  }
+  /** MRK-66: re-show the dismissed active-file chip. The file tree's
+   *  selection path calls this when the clicked entry IS the selected file
+   *  — the owner's decision (2026-12-16) makes a plain tree click on the
+   *  already-open file the ONLY gesture that brings the chip back; symbol
+   *  jumps, Find in Files, backlinks, wikilinks and history navigation do
+   *  not. It runs BEFORE the load, which short-circuits on the same file
+   *  (file-loader.ts), so the click leaves no other AppState trace. */
+  function reshowActiveFileContext(): void {
+    setActiveFileContextDismissed(false);
   }
 
   // Selection popover (Add to chat / Quick Edit) — the editor (CodeMirror
@@ -1158,7 +1176,12 @@ export function createAppState(config: AppStateConfig) {
     if (firstChat) setActiveTabSig(`chat:${firstChat.id}`);
     else if (rpSpecials().toc.open) setActiveTabSig("toc");
     else if (rpSpecials().backlinks.open) setActiveTabSig("backlinks");
-    else setActiveTabSig("");
+    else {
+      // MRK-60/Q8: keep the boot invariant after a close — never leave the
+      // panel without a usable chat. Closing or archiving the last chat tab
+      // fronts a fresh one instead of an empty shell.
+      setActiveTabSig(`chat:${aiSessions.createSession()}`);
+    }
   }
 
   /** Close a chat tab (keeps it in history) and reconcile the active tab. */
@@ -1413,6 +1436,13 @@ export function createAppState(config: AppStateConfig) {
     stack.push({ path: entry.path, rootId });
     setNavStack(stack);
     setNavIndex(stack.length - 1);
+    // MRK-66: deliberately NO chip reset here. pushNavHistory runs for every
+    // openFile(..., pushHistory=true) — Find in Files, the symbol palette,
+    // backlinks, wikilinks — and the owner's decision (2026-12-16) re-shows
+    // the dismissed active-file chip only on a plain tree click on the
+    // already-open file (the app-shell onSelect wiring calls
+    // reshowActiveFileContext). Re-clicking an open .excalidraw never gets
+    // here anyway: the loader short-circuits on the same file.
   }
 
   function pushRecentFile({
@@ -2093,9 +2123,11 @@ export function createAppState(config: AppStateConfig) {
     addAiContext,
     removeAiContext,
     reorderAiContext,
+    aiDrafts,
     aiInlineReferenceHost,
     requestAiInlineReference,
     dismissActiveFileContext,
+    reshowActiveFileContext,
     addSelectionToContext,
     addPreviewSelectionToContext,
     addFileMention,
