@@ -3722,6 +3722,7 @@ export function App() {
       }
       onFindInFilesClose={() => setFindInFilesVisible(false)}
       onCloseRoot={(rootId) => folder.handleCloseRoot(rootId)}
+      onCloseAllWorkspaces={() => folder.handleCloseAllRoots()}
       onCopyPath={folder.handleCopyPath}
       onRevealInFileManager={folder.handleRevealInFileManager}
       onGoBack={navigation.handleGoBack}
