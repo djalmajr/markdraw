@@ -284,6 +284,15 @@ bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run
 
 Release the copy with `soho copies release <copy>`.
 
+## Files
+
+- `ai-panel-scroll.tear.tsx` — the test + `mount()` (real panel, mock provider).
+- `editor-swap-undo.tear.tsx` — the MRK-75 test + `mount()` (real Editor,
+  real `createFileAutosave`, in-memory file API).
+- `vite.config.ts` — tear Vite build (solid + tailwind + icons).
+- `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs of both tests.
+- `tear.pins.json` — pinned token record (`tear pin`).
+
 # Tear: conversion-generation
 
 Deterministic race test for the edit-conversion generation contract of
@@ -513,17 +522,9 @@ run the plant with
 
 ## Files
 
-- `ai-panel-scroll.tear.tsx` — the test + `mount()` (real panel, mock provider).
-- `editor-swap-undo.tear.tsx` — the MRK-75 test + `mount()` (real Editor,
-  real `createFileAutosave`, in-memory file API).
-- `vite.config.ts` — tear Vite build (solid + tailwind + icons).
-- `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs of both tests.
-- `tear.pins.json` — pinned token record (`tear pin`).
 - `conversion-generation.tear.ts` — the generation/carry race test + host.
 - `conversion-generation-dom.ts` — DOM globals for the test (happy-dom).
 - `gate-conversion-generation.sh` — fast gate: pinned MRK-102 replay (PASS|stale) + 25 runs, `--conditions browser`.
-- `chat-steering-queue.tear.ts` — the chat steering-queue model test (real store, local host).
-- `gate-chat-steering-queue.sh` — fast gate for the steering queue: 25 runs.
 
 # Tear: external-reload
 
@@ -620,8 +621,8 @@ bash tests/gate-external-reload.sh    # from packages/ui-races
 
 One stage: a short search round (25 runs, default mask); the test's
 reachability assertions keep every completed run from passing vacuously, and
-the negative control below is its proof. The gate is not wired into the
-package scripts; the orchestrator wires it in at integration.
+the negative control below is its proof. `test:tear` runs this gate after
+`gate.sh` and stops on its failure.
 
 ## Negative control (the planted-defect proof)
 
@@ -827,6 +828,11 @@ killed):
 | `drainQueue`: call `settle?.()` twice in `finally` (settle resolver called twice) | settle-exactly-once | `settled-unique` (resolver-call count) |
 
 Release the copy with `soho copies release <copy>` when done.
+
+## Files
+
+- `chat-steering-queue.tear.ts` — the chat steering-queue model test (real store, local host).
+- `gate-chat-steering-queue.sh` — fast gate for the steering queue: 25 runs.
 
 ## Tear: duplicate-tab-ids (MRK-68)
 
