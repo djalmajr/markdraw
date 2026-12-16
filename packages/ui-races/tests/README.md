@@ -73,9 +73,12 @@ bun run --cwd packages/ui-races test:tear
 
 `test:tear` runs every gate in turn: `tests/gate.sh` (the two browser
 component tests below), then `gate-external-reload.sh`,
-`gate-chat-steering-queue.sh` and `gate-duplicate-tab-ids.sh` (the
-model tests, each described in its own section). It stops at the first
-gate that fails.
+`gate-chat-steering-queue.sh`, `gate-duplicate-tab-ids.sh` and
+`gate-conversion-generation.sh` (the model tests, each described in its
+own section). It stops at the first gate that fails. A replay stage
+accepts a stale token only on tear's exact message (`stale token: the
+test's choices changed, so it can't replay;`), never on the bare word
+"stale", which can also appear in a test's own id.
 
 **Runtime build.** A `*.tear.ts` model test that imports Solid must run
 with `--conditions browser`. Without it Bun resolves `solid-js` to its
@@ -281,6 +284,233 @@ bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run
 
 Release the copy with `soho copies release <copy>`.
 
+# Tear: conversion-generation
+
+Deterministic race test for the edit-conversion generation contract of
+`packages/ui/src/composables/create-app-state.ts` — "Every edit takes a
+generation; only a result of the newest generation, for the document the
+pane still shows, is published" — driven through the REAL machinery:
+`createAppState` (real `scheduleEdit`, `runEditConverts`, `carryEdit`,
+`debouncedConvert`), the real pane/tab stores, and the real rename/move/
+activate flows from `apps/desktop/src/lib/tab-actions.ts`. The converter is
+a test double whose completions are actions, so a conversion can finish in
+any order. Model test (`*.tear.ts`, local host, `clock: "virtual"` — the
+300 ms debounce fires through `ctx.clock.advanceMs`); DOM globals come from
+`conversion-generation-dom.ts` (happy-dom resolved by relative path into
+`packages/ui/node_modules` — this package adds no dependency; timers are
+deliberately not copied so tear's virtual clock owns the app's time).
+
+The model runs on Solid's **browser build**: the gate passes
+`--conditions browser`, so `bunx tear test` resolves `solid-js` to
+`dist/solid.js` — the build the desktop app ships (`vite.config.ts` and
+`packages/ui/vitest.config.ts` use the same `["development", "browser"]`
+conditions). With no export condition Bun resolves the **server (SSR)**
+build (`dist/server.js`), where signal writes are synchronous; in the
+browser build writes are **staged** and a read in the same task sees the
+pre-write value until Solid's scheduling point publishes them
+(`schedule()` queues `queueMicrotask(flush)`,
+`@solidjs/signals` prod `scheduler.js:618`). A no-condition run therefore
+tests a different runtime than the app — the same class of error as the
+duplicate-tab-ids gate's SSR-build finding. The model mirrors the app's
+task delivery: one action is one event dispatch — its production calls run
+in one staged task with no flush inside — and each action ends at Solid's
+post-dispatch flush. Where the app delivers two calls in separate
+dispatches (a pane mousedown activating before a LATER typing dispatch;
+`repointTabs` before the tree refresh — `folder.ts:591-592`), the model keeps
+the dispatch boundary; where the app runs them in one dispatch (the
+`repointTabs` loop; the editor onChange's activate + convert), the model
+runs them in one staged task exactly as production does.
+
+Keyboard focus is modelled as its own concern because of **MRK-102**. The
+app has two ways to make a pane active and they differ in DOM focus: a pane
+mousedown (`pane-view.tsx:472` -> `onActivate`) activates AND focuses that
+pane's editor, while the Ctrl+1/Ctrl+2 "Focus first/second pane" command
+(`apps/desktop/src/app.tsx:3493-3501`, menu `:3043-3060`) calls only
+`setActivePane` — it never moves DOM focus (`create-pane-manager.ts:89-94`
+writes the signal only). So the ACTIVE pane and the DOM-FOCUSED editor can be
+different panes. The model tracks the split — `pointerFocus(pane)` is the
+mousedown dispatch (sets active pane AND DOM focus), `shortcutFocus(pane)` is
+the Ctrl+1/2 command (sets the active pane, leaves DOM focus behind) — and
+`edit` types into the editor that HOLDS DOM focus, running in ONE staged task
+with no inner flush what the editor onChange runs (`pane-view.tsx:580-596`):
+`props.onActivate?.()` -> `setActivePane`, the preview-tab pin, then
+`s.debouncedConvert`. Because the activate write is staged,
+`debouncedConvert`'s `activePane()` read (`create-app-state.ts:1935-1942`)
+sees the PREVIOUS active pane, so when the DOM-focused pane is not the active
+pane the edit lands in the wrong pane's buffer and its conversion is dropped.
+The earlier model pre-activated every edit with a flush, inventing a dispatch
+boundary the keyboard path does not have and hiding this (review F1). The
+search now finds it and the test masks it with
+`knownBug("mrk102-edit-routed-to-previous-active-pane", { issue: "MRK-102" })`,
+scoped to an edit whose DOM-focused pane is not the active pane before the
+edit; any OTHER cross-pane landing still fails hard (`no-cross-pane-edit`).
+A tab move does NOT desynchronise the two: its gestures are pointer
+interactions on the tab — the pointerdown focuses the focusable tab element
+(`tab-bar.tsx:121-126`, a `div role="button" tabIndex={0}` carrying the drag
+handlers) and `moveTab`'s `closeTab` (`tab-actions.ts:379`) removes that
+focused element, so DOM focus drops to the page, never into an editor (the
+Move-to-Other-Pane menu gesture returns focus to the removed trigger,
+likewise not an editor). The model therefore clears `domFocus` on `move`
+(no editor holds focus) and offers `edit` again only after a `pointerFocus`.
+The real MRK-102 trigger is the Ctrl/Cmd+1/2 `shortcutFocus` command alone,
+and the pinned reproducer reaches MRK-102 through `shortcutFocus` → `edit`.
+
+It settles the explore-round open question for Split-5/Split-13
+(`docs/ux/usability/explore-2026-12-16-batch-e.md`, probe
+`tests/e2e/tauri/bugbash/split-guide-preview-and-count.e2e.ts`): the
+generation/carry machinery does NOT contradict itself — the guide preview
+and word count in a split pane cannot be explained by a conversion landing
+in the wrong pane or a stale generation publishing. The first verdict on
+2026-12-16 (25/25 gate + 200-run search) was REVIEWED AND REVISED: the
+oracle was unsound (F1 — the `rename` action renamed only the active
+pane's tab while moving the oracle path globally, so a correct product
+code failed a deterministic `--runs 500 --seed 1` reproducer at step 38;
+F2 — the oracle keyed buffers per path while production keys them per tab,
+misflagging a legitimate background-tab publication). Fixed the same day:
+the `rename` action now mirrors production `handleRename` -> `repointTabs`
+(`apps/desktop/src/lib/folder.ts:540-556`) — every tab in every pane whose
+path matches takes the new identity, active tab first — and the oracle
+tracks text per tab identity (pane + `editKey(tabId, rootId, filePath)`,
+`create-app-state.ts:1806-1809`): every scheduleEdit records the job's
+identity + text, every conversion is tagged with its record, and staleness
+is judged against the job's OWN tab. Post-fix evidence (same day,
+throwaway copy): the 500-run seed-1 reproducer PASSES (500/500, 32000
+steps), the free phase is 32 steps (was 8 — too narrow to explore), and a
+200-run search PASSES: no real defect found, so still no pinned token and
+no `knownBug`. The Split-5/Split-13 verdict therefore stands — the
+machinery is not the cause — but now on a sound per-tab oracle and a wider
+search instead of a short one. The verdict was then re-checked on the
+production runtime: under `--conditions browser` the model first failed at
+step 0 (`no-cross-pane`) — a MODEL artifact, not a defect: the seeding read
+`activePane()` while `splitFromActive`'s write was still staged, so doc B
+was seeded into pane 0. With the task boundaries above the model passes on
+the browser build: the 25-run gate, 200-run searches on seeds 1/42/7 and
+the 500-run seed-1 reproducer (1325 runs, 84500 steps, zero failures) —
+still no real defect, so still no pinned token and no `knownBug`. The
+Split-5/Split-13 verdict stands on the build the app actually runs, not
+only on the SSR build.
+
+**Update — MRK-102 (this slice).** The focus model above revised that
+verdict. Once `edit` typed into the DOM-focused editor in one staged
+dispatch instead of pre-activating with a flush (review F1), the search
+found a real defect: **MRK-102** — an edit whose text lands in the other
+pane's buffer, or whose preview never converts, because
+`debouncedConvert` reads the staged `activePane()` in the same dispatch.
+That IS a conversion landing in the wrong pane — the class of cause
+Split-5/Split-13 hypothesised. So Split-5/Split-13 (the guide preview and
+word count in split pane 2 contradicting its editor) is **probably
+MRK-102**: when the user focuses a pane with Ctrl/Cmd+1/2 and types, the
+edit routes to the previous active pane, overwriting that pane's buffer
+while the focused pane's preview is never converted. A tab move is NOT a
+trigger: its gesture's focused tab element is removed by `closeTab`, so
+DOM focus never stays in the source editor (see the focus model above). The
+defect is filed and the test masks it with
+`knownBug("mrk102-edit-routed-to-previous-active-pane", { issue:
+"MRK-102" })` and pins its shrunk reproducer in the gate. The
+generation/carry machinery itself (generations, staleness, carry) still
+does not contradict itself — that part of the earlier verdict stands — but
+the cross-pane landing the explore round suspected is real, and its cause
+is focus routing, not the generation arithmetic.
+
+Invariants (asserted in `check` after every settled step):
+
+- `stale-dropped` — inside the `complete` step: a superseded completion
+  (newer text for the same tab, or a new identity since the job started)
+  changes no pane html and no background-tab snapshot (byte-identical
+  before/after). Judged per TAB (pane + tabId + rootId + path — the shape
+  of production's `editKey`), not per path: two tabs of one path hold
+  independent generations, so a completion that publishes to its own tab's
+  background snapshot is current, never stale.
+- `preview-matches-editor` / `newest-published` — at quiet (no pending
+  conversion, no pending debounce timer): each pane's preview renders its
+  own editor buffer for the shown document (the Split-5 contract: the
+  preview never contradicts the editor), under a name that document holds;
+  when the text was typed in that pane and not disturbed since, the preview
+  carries exactly that text (a carry rename republishes under the new name).
+- `no-cross-pane` — every step: the identity embedded in each pane's html
+  is a name one of that pane's shown documents holds — never another
+  pane's document.
+- `no-cross-pane-edit` / **MRK-102** — inside the `edit` step: the text the
+  user typed must land in the buffer of the editor that held DOM focus. When
+  it lands in another pane because the DOM-focused pane was not the active
+  pane before the edit, that is the filed MRK-102 defect and the step ends
+  as `knownBug("mrk102-edit-routed-to-previous-active-pane", { issue:
+  "MRK-102" })` (masked, so the search keeps exploring); any other
+cross-pane landing — the DOM-focused pane WAS the active pane — fails hard.
+
+Reachability is structural: the first 38 steps of every run walk a
+deterministic prefix (focus-aware: each pane-switching edit is preceded by
+its `pointerFocus` mousedown, so the prefix never walks into MRK-102;
+then out-of-order completions, superseded completions, carry rename and
+carry move while a job runs, a completion routed while another pane is
+active, switch-away-and-back across a running job), then 32 free-search
+steps (the free phase was 8 until the review F1/F2 found it too narrow to
+explore) that also offer `shortcutFocus`, the Ctrl+1/2 desynchronisation
+that finds MRK-102. The final step asserts every mechanism was
+exercised (`reach-*` assertions) and that every completion was tagged with
+its schedule record (`reach-schedule-tagging` — the per-tab staleness
+check had no blind spot).
+
+## Run the fast gate
+
+```sh
+bash tests/gate-conversion-generation.sh   # replay + 25 runs on the browser build
+```
+
+The gate has two stages, mirroring `gate.sh`. (1) It replays the pinned
+MRK-102 reproducer (`--replay`, `--conditions browser`), accepting PASS or
+"stale" — stale once production routes the edit to the editing pane and the
+`knownBug` branch is unreachable. (2) It runs a 25-run search on the browser
+build. MRK-102 is a real, filed defect, so runs that hit it are masked (the
+default `--masks skip`) and the gate stays ok while the bug stays pinned;
+any OTHER cross-pane landing still fails the gate. The gate passes
+`--conditions browser` — keep it: without the condition the test silently
+exercises the SSR build instead of the app's runtime, and MRK-102 (a staged-
+write defect) does not reproduce there.
+The Vite build cache does not apply (model test, no browser); a run is
+~70 ms, so the long search is cheap too:
+
+```sh
+bunx tear test tests/conversion-generation.tear.ts --runs 200 --seed 42 --conditions browser   # ~7 s
+bunx tear test tests/conversion-generation.tear.ts --runs 500 --seed 1 --conditions browser    # ~18 s, the review's reproducer
+```
+
+## Negative controls (proving the test bites)
+
+Run in a throwaway copy (`soho mutation-copy --print-path`, then
+`bun install --ignore-scripts` inside the copy — puppeteer's postinstall
+fails there but node_modules lands — and `bun run compile` in
+`packages/i18n`: the generated `src/paraglide` output is git-ignored, so
+the copy lacks it and the test's import graph needs `@markdraw/i18n`).
+One plant per invariant, in
+`packages/ui/src/composables/create-app-state.ts`. All three killed
+plants were re-verified against the fixed per-tab oracle (2026-12-16,
+post-F1/F2) AND under the browser build (`--conditions browser`,
+2026-12-16, browser-build model fix — kill signatures unchanged):
+run the plant with
+`bunx tear test tests/conversion-generation.tear.ts --runs 3 --conditions browser`.
+
+1. **stale-dropped** — `stillShown` returns `true` (identity check skipped):
+   KILLED — `preview-matches-editor` fails at the switch-away-and-back
+   segment (the background publication is skipped, so the restored preview
+   no longer renders the restored buffer).
+2. **no-cross-pane** — `pane.setHtml(result.html)` routed to
+   `paneManager.activePane().setHtml(...)`: KILLED — `no-cross-pane` fails
+   at the cross-pane-routing prefix step ("pane 0 shows a conversion of
+   guide-r1.adoc (doc B), which pane 0 never showed").
+3. **newest-published** — `carryEdit` does not re-convert under the new
+   identity (drop the trailing `scheduleEdit` call): KILLED —
+   `preview-matches-editor` fails (the moved document's preview keeps its
+   pre-move text while the buffer holds a newer edit).
+4. **`carryEdit` does not bump `gen`** (the brief's first example): SURVIVED
+   25/25 — an EQUIVALENT mutant in the reachable space: every identity
+   change goes through `carryEdit`, which changes the identity the old
+   job's completion is checked against (`stillShown`/`backgroundTab` drop
+   it regardless of gen), and every content change empties the buffer-match
+   gate (`pane.editorContent() === current.content`) — when the content is
+   equal, the publish would be byte-identical. The carry chains run in
+   every trial (the deterministic prefix), with identical results.
+
 ## Files
 
 - `ai-panel-scroll.tear.tsx` — the test + `mount()` (real panel, mock provider).
@@ -289,6 +519,9 @@ Release the copy with `soho copies release <copy>`.
 - `vite.config.ts` — tear Vite build (solid + tailwind + icons).
 - `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs of both tests.
 - `tear.pins.json` — pinned token record (`tear pin`).
+- `conversion-generation.tear.ts` — the generation/carry race test + host.
+- `conversion-generation-dom.ts` — DOM globals for the test (happy-dom).
+- `gate-conversion-generation.sh` — fast gate: pinned MRK-102 replay (PASS|stale) + 25 runs, `--conditions browser`.
 - `chat-steering-queue.tear.ts` — the chat steering-queue model test (real store, local host).
 - `gate-chat-steering-queue.sh` — fast gate for the steering queue: 25 runs.
 
