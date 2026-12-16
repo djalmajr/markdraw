@@ -152,9 +152,103 @@ PASS — the search did not isolate a new cause beyond the planted one
 in that round; the original 2-of-5 manual flake remains explained only
 by the send-path class above.
 
+# Tear: conversion-generation
+
+Deterministic race test for the edit-conversion generation contract of
+`packages/ui/src/composables/create-app-state.ts` — "Every edit takes a
+generation; only a result of the newest generation, for the document the
+pane still shows, is published" — driven through the REAL machinery:
+`createAppState` (real `scheduleEdit`, `runEditConverts`, `carryEdit`,
+`debouncedConvert`), the real pane/tab stores, and the real rename/move/
+activate flows from `apps/desktop/src/lib/tab-actions.ts`. The converter is
+a test double whose completions are actions, so a conversion can finish in
+any order. Model test (`*.tear.ts`, local host, `clock: "virtual"` — the
+300 ms debounce fires through `ctx.clock.advanceMs`); DOM globals come from
+`conversion-generation-dom.ts` (happy-dom resolved by relative path into
+`packages/ui/node_modules` — this package adds no dependency; timers are
+deliberately not copied so tear's virtual clock owns the app's time).
+
+It settles the explore-round open question for Split-5/Split-13
+(`docs/ux/usability/explore-2026-12-16-batch-e.md`, probe
+`tests/e2e/tauri/bugbash/split-guide-preview-and-count.e2e.ts`): the
+generation/carry machinery does NOT contradict itself — the guide preview
+and word count in a split pane cannot be explained by a conversion landing
+in the wrong pane or a stale generation publishing. Result on 2026-12-16:
+25/25 gate runs and a 200-run search PASS on the real code; no real defect
+found (so no pinned token and no `knownBug`). If the bugbash drafts still
+reproduce Split-5/Split-13, the cause is elsewhere (the engine-retype class,
+or the tab never finishing its load), not this machinery.
+
+Invariants (asserted in `check` after every settled step):
+
+- `stale-dropped` — inside the `complete` step: a superseded completion
+  (newer text, or a new identity since the job started) changes no pane
+  html and no background-tab snapshot (byte-identical before/after).
+- `preview-matches-editor` / `newest-published` — at quiet (no pending
+  conversion, no pending debounce timer): each pane's preview renders its
+  own editor buffer for the shown document (the Split-5 contract: the
+  preview never contradicts the editor), under a name that document holds;
+  when the text was typed in that pane and not disturbed since, the preview
+  carries exactly that text (a carry rename republishes under the new name).
+- `no-cross-pane` — every step: the identity embedded in each pane's html
+  is a name one of that pane's shown documents holds — never another
+  pane's document.
+
+Reachability is structural: the first 32 steps of every run walk a
+deterministic prefix (out-of-order completions, superseded completions,
+carry rename and carry move while a job runs, a completion routed while
+another pane is active, switch-away-and-back across a running job), then
+8 free-search steps. The final step asserts every mechanism was exercised
+(`reach-*` assertions).
+
+## Run the fast gate
+
+```sh
+bash tests/gate-conversion-generation.sh   # 25 runs, ~1 s on this machine
+```
+
+The Vite build cache does not apply (model test, no browser); a run is
+~40 ms, so the long search is cheap too:
+
+```sh
+bunx tear test tests/conversion-generation.tear.ts --runs 200 --seed 42
+```
+
+## Negative controls (proving the test bites)
+
+Run in a throwaway copy (`soho mutation-copy --print-path`, then
+`PUPPETEER_SKIP_DOWNLOAD=1 bun install` inside the copy — lefthook's
+prepare fails there, node_modules still lands). One plant per invariant,
+in `packages/ui/src/composables/create-app-state.ts`:
+
+1. **stale-dropped** — `stillShown` returns `true` (identity check skipped):
+   KILLED — `preview-matches-editor` fails at the switch-away-and-back
+   segment (the background publication is skipped, so the restored preview
+   no longer renders the restored buffer).
+2. **no-cross-pane** — `pane.setHtml(result.html)` routed to
+   `paneManager.activePane().setHtml(...)`: KILLED — `no-cross-pane` fails
+   at the cross-pane-routing prefix step ("pane 0 shows a conversion of
+   guide-r1.adoc (doc B), which pane 0 never showed").
+3. **newest-published** — `carryEdit` does not re-convert under the new
+   identity (drop the trailing `scheduleEdit` call): KILLED —
+   `preview-matches-editor` fails after the carry rename (the preview keeps
+   the pre-rename text while the buffer holds the edit).
+4. **`carryEdit` does not bump `gen`** (the brief's first example): SURVIVED
+   25/25 — an EQUIVALENT mutant in the reachable space: every identity
+   change goes through `carryEdit`, which changes the identity the old
+   job's completion is checked against (`stillShown`/`backgroundTab` drop
+   it regardless of gen), and every content change empties the buffer-match
+   gate (`pane.editorContent() === current.content`) — when the content is
+   equal, the publish would be byte-identical. The carry chains run in
+   every trial (the deterministic prefix), with identical results.
+
 ## Files
 
 - `ai-panel-scroll.tear.tsx` — the test + `mount()` (real panel, mock provider).
 - `vite.config.ts` — tear Vite build (solid + tailwind + icons).
 - `gate.sh` — fast gate: pinned replay (PASS|stale) + 25 runs.
 - `tear.pins.json` — pinned token record (`tear pin`).
+- `conversion-generation.tear.ts` — the generation/carry race test + host.
+- `conversion-generation-dom.ts` — DOM globals for the test (happy-dom).
+- `gate-conversion-generation.sh` — fast gate: 25 runs.
+

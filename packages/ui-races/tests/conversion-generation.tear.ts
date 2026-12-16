@@ -1,0 +1,675 @@
+/**
+ * conversion-generation: the edit-conversion generation contract of
+ * `packages/ui/src/composables/create-app-state.ts` —
+ *
+ *   "Every edit takes a generation; only a result of the newest generation,
+ *    for the document the pane still shows, is published" (:1767-1769)
+ *
+ * driven through the REAL machinery: `createAppState` (real `scheduleEdit`,
+ * `runEditConverts`, `carryEdit`, `debouncedConvert`), the real pane/tab
+ * stores, and the real rename/move/activate flows from
+ * `apps/desktop/src/lib/tab-actions.ts` (`renameOpenTab`, `moveTab`,
+ * `activateTab`). The converter (`config.convertMarkdown` / `convertAdoc`)
+ * is a test double whose completions are actions, so a conversion can
+ * finish in any order, out of order, or after its document was
+ * renamed/moved/switched away.
+ *
+ * The open question this settles (explore 2026-12-16 batch e, Split-5 /
+ * Split-13, probe `tests/e2e/tauri/bugbash/split-guide-preview-and-count.e2e.ts`):
+ * does the guide preview and word count in split pane 2 contradict its
+ * editor? The hypothesis under test was a conversion result landing in the
+ * wrong pane. Invariants, per the brief:
+ *
+ *   1. stale-dropped — a completion of an older generation, or one for a
+ *      document the pane no longer shows, never reaches the preview
+ *      (asserted inside the `complete` step: every pane's html and every
+ *      tab snapshot are byte-identical before and after a superseded
+ *      completion resolves);
+ *   2. newest-published — once all jobs settle (no pending conversion and
+ *      no pending debounce timer), each pane's preview is the conversion of
+ *      the text its editor buffer holds for the document it shows (the
+ *      preview never contradicts the editor — the Split-5 contract), and
+ *      when the newest text of a document was typed in that pane since the
+ *      last tab disturbance, the preview carries exactly that text under a
+ *      name the document holds (carry renames republish under the new name);
+ *   3. no-cross-pane — a result never lands in the other pane (the identity
+ *      embedded in each pane's html must be a name one of that pane's shown
+ *      documents holds; asserted in `check` every step).
+ *
+ * Reachability is asserted once at the final step: completions that arrived
+ * while the job was running across a rename/move (`carryWhileRunning`),
+ * superseded (stale) completions, out-of-order completions, both panes
+ * edited, rename, move and tab switch each exercised at least once.
+ *
+ * Run: `bunx tear test tests/conversion-generation.tear.ts --runs 25`
+ * (from packages/ui-races) or `bash tests/gate-conversion-generation.sh`.
+ * DOM globals come from `conversion-generation-dom.ts` (happy-dom via
+ * @markdraw/ui's devDependency, resolved by relative path — this package
+ * adds no dependency). Timers stay with tear's virtual clock
+ * (`clock: "virtual"`): the 300 ms edit debounce fires through
+ * `ctx.clock.advanceMs`.
+ */
+import { assert, choice, expect, host, test } from "@anomaly/tear/mbt";
+import type { Choice, World } from "@anomaly/tear/mbt";
+import type { VirtualHostClock } from "@anomaly/tear/host";
+// DOM globals must exist before the app-state graph loads (it reads
+// document/localStorage/matchMedia at module scope and at creation).
+import "./conversion-generation-dom.ts";
+import { createRoot, flush, runWithOwner } from "solid-js";
+import { createAppState } from "@markdraw/ui/composables/create-app-state.ts";
+import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
+import type { PaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
+import type { PaneStore } from "../../ui/src/composables/create-pane-store.ts";
+import { createTabActions } from "../../../apps/desktop/src/lib/tab-actions.ts";
+import type { FSEntry } from "../../core/src/types.ts";
+
+const ROOT = "root";
+const MAX_STEPS = 40;
+/** The deterministic prefix (steps 1..32): one fixed chain that exercises
+ * every mechanism this test exists for — out-of-order completions, a
+ * superseded (stale) completion, a carry rename while a job runs, a carry
+ * move while a job runs, a completion routed while another pane is active,
+ * and a switch-away-and-back across a running job — so the reachability
+ * counters at the final step hold in EVERY run, and each planted defect in
+ * the negative controls has a discriminating step. The steps after the
+ * prefix are the free search: any interleaving of the same actions, with
+ * the invariants asserted at every step. */
+const PREFIX_STEPS = 32;
+const PREFIX: Act[] = [
+  // pane 1 edits B; its job starts.
+  { kind: "edit", pane: 1 },
+  { kind: "advance", ms: 300 },
+  // pane 0 edits A; its job starts — two jobs pending at once.
+  { kind: "edit", pane: 0 },
+  { kind: "advance", ms: 300 },
+  // Complete the NEWER job first: out of order (the older B job still runs).
+  { kind: "complete", which: "newest" },
+  // A second edit supersedes the still-running B job.
+  { kind: "edit", pane: 1 },
+  // Complete the older (now superseded) B job: stale — it must drop.
+  // The queued B job starts from the same completion.
+  { kind: "complete", which: "oldest" },
+  { kind: "complete", which: "oldest" },
+  // Rename carry: edit B, start its job, rename mid-flight.
+  { kind: "edit", pane: 1 },
+  { kind: "advance", ms: 300 },
+  { kind: "rename" },
+  // The carried job (new identity) starts; the old one is still pending.
+  { kind: "advance", ms: 300 },
+  // Complete the old-identity job: stale — it must drop.
+  { kind: "complete", which: "oldest" },
+  // The carried job publishes under the new name.
+  { kind: "complete", which: "oldest" },
+  // Move carry: edit A, start its job, move the tab mid-flight.
+  { kind: "edit", pane: 0 },
+  { kind: "advance", ms: 300 },
+  { kind: "move" },
+  // The carried job in the target pane starts; the old-pane job is pending.
+  { kind: "advance", ms: 300 },
+  // Complete the old-pane job: the tab is gone there — it must drop.
+  { kind: "complete", which: "oldest" },
+  // The carried job publishes in the target pane.
+  { kind: "complete", which: "oldest" },
+  // Switch the active tab (background-tab publication path).
+  { kind: "switchTab" },
+  // A completion routed while the OTHER pane is active: the B job of pane 1
+  // completes while pane 0 is active (it was activated by the C edit). The
+  // result belongs to pane 1 only — a cross-pane landing shows here.
+  { kind: "edit", pane: 1 },
+  { kind: "advance", ms: 300 },
+  { kind: "edit", pane: 0 },
+  { kind: "advance", ms: 300 },
+  { kind: "complete", which: "oldest" },
+  { kind: "complete", which: "oldest" },
+  // Switch-away-and-back across a running job: the job publishes to the
+  // background tab's snapshot while the pane shows another document; coming
+  // back must restore a preview that matches the restored buffer.
+  { kind: "edit", pane: 1 },
+  { kind: "advance", ms: 300 },
+  { kind: "switchTab" },
+  { kind: "complete", which: "oldest" },
+  { kind: "switchTab" },
+];
+
+/** The render double: embeds the content AND the file path it converted
+ * under, so a stale identity (an old name) or stale content is observable
+ * in the pane's html. */
+const render = (filePath: string, content: string) => `<p>${content}</p><!--${filePath}-->`;
+const identityOf = (html: string): string | null => {
+  const m = html.match(/<!--(.*)-->$/);
+  return m ? m[1]! : null;
+};
+/** Splits a render-double html into its content and identity parts. */
+const parseRendered = (html: string): { content: string; identity: string } | null => {
+  const m = html.match(/^<p>([\s\S]*)<\/p><!--(.*)-->$/);
+  return m ? { content: m[1]!, identity: m[2]! } : null;
+};
+
+const ENTRY_A: FSEntry = { kind: "file", path: "notes.md", name: "notes.md" };
+const ENTRY_B: FSEntry = { kind: "file", path: "guide.adoc", name: "guide.adoc" };
+const ENTRY_C: FSEntry = { kind: "file", path: "other.md", name: "other.md" };
+const TEXT_A = "alpha base\n";
+const TEXT_B = "beta base\n";
+const TEXT_C = "gamma base\n";
+
+type Act =
+  | { kind: "edit"; pane: 0 | 1 }
+  | { kind: "advance"; ms: 300 | 700 }
+  | { kind: "complete"; which: "oldest" | "newest" }
+  | { kind: "rename" }
+  | { kind: "move" }
+  | { kind: "switchTab" };
+
+interface Counters {
+  edits0: number;
+  edits1: number;
+  completedOldest: number;
+  completedNewest: number;
+  renames: number;
+  moves: number;
+  switches: number;
+  /** A rename or move arrived while the document's conversion job was still
+   * running — the carryEdit path with something to carry. */
+  carryWhileRunning: number;
+  /** A completion whose job was superseded: newer text, or a new identity
+   * (rename/move) since the job started. Its result must never publish. */
+  staleCompletions: number;
+  /** A completion that skipped an older still-pending job (out of order). */
+  outOfOrder: number;
+  /** A completion that landed in a background tab's snapshot instead of the
+   * pane (the document became a background tab while its job ran). */
+  backgroundPublishes: number;
+}
+
+interface PendingJob {
+  seq: number;
+  filePath: string;
+  content: string;
+  resolve: (result: { html: string; frontmatter: null }) => void;
+}
+
+interface DocOracle {
+  path: string;
+  content: string;
+  /** Every name this document has held (newest last). A pane's html may
+   * carry any of them: a clean rename (no pending job) does not republish,
+   * so the on-screen preview legitimately keeps the name it converted
+   * under — the real render does not embed the path at all. */
+  pathHistory: string[];
+}
+
+interface PaneSnap {
+  html: string;
+  editorContent: string;
+  shownPath: string | null;
+}
+interface Snap {
+  pendingJobs: number;
+  pendingTimers: number;
+  activePaneIndex: number;
+  activePaneTabs: number;
+  panes: PaneSnap[];
+}
+
+interface App {
+  state: ReturnType<typeof createAppState>;
+  paneManager: PaneManager;
+  actions: ReturnType<typeof createTabActions>;
+  jobs: PendingJob[];
+  clock: VirtualHostClock | undefined;
+  /** Stable doc key -> oracle (current name, newest text). */
+  docs: Map<string, DocOracle>;
+  /** Every path a document ever had -> its doc key (stale jobs resolve
+   * through it). Paths are unique per document: renames mint new ones. */
+  pathIndex: Map<string, string>;
+  /** Per pane index: the doc keys that pane has shown (active tab). */
+  paneDocs: Set<string>[];
+  tree: FSEntry[];
+  editCounter: number;
+  renameCounts: Map<string, number>;
+  /** Per pane: the doc key + text typed via `edit` in that pane, valid
+   * until a tab switch or move disturbs the pane's buffer (the tab-cache
+   * restore then owns the buffer, and this test does not model it). */
+  lastTyped: ({ key: string; content: string } | null)[];
+  /** Flags the host act sets for the last step; the test's `reply` reads
+   * them into the counters (the tape records them as step facts). */
+  lastCarryWhileRunning: boolean;
+  lastStaleCompletion: boolean;
+  lastBackgroundPublish: boolean;
+  dispose: () => void;
+}
+
+function openLoadedPaneDoc(pane: PaneStore, entry: FSEntry, text: string) {
+  const tabId = pane.tabs.openTab(entry, ROOT);
+  pane.setEditorContent(text);
+  pane.setSavedContent(text);
+  pane.setHtml(render(entry.path, text));
+  pane.setFrontmatter(null);
+  pane.setSelectedFile(entry);
+  pane.setSelectedRootId(ROOT);
+  pane.setEditorMode("split");
+  pane.tabs.updateTabContent(tabId, {
+    editorContent: text,
+    savedContent: text,
+    html: render(entry.path, text),
+    frontmatter: null,
+    includePaths: [],
+    needsLoad: false,
+  });
+  flush();
+}
+
+const conversionGeneration = host<App, Act, void, Snap>({
+  clock: "virtual",
+  open: (ctx) => {
+    localStorage.clear();
+    const jobs: PendingJob[] = [];
+    let seq = 0;
+    // The converter double: one pending completion per conversion, resolved
+    // by the `complete` action — completions can land in any order.
+    const convert = (opts: { filePath: string; fileContent: string }) =>
+      new Promise<{ html: string; frontmatter: null }>((resolve) => {
+        jobs.push({ seq: seq++, filePath: opts.filePath, content: opts.fileContent, resolve });
+      });
+    const paneManager = createPaneManager();
+    let disposeFn = (): void => {};
+    const state = createRoot((dispose) => {
+      disposeFn = dispose;
+      return createAppState({
+        applyTheme: () => {},
+        convertAdoc: convert as never,
+        convertMarkdown: convert as never,
+        getStoredTheme: () => "system" as never,
+        paneManager,
+      });
+    });
+    const tree: FSEntry[] = [
+      { ...ENTRY_A },
+      { ...ENTRY_B },
+      { ...ENTRY_C },
+    ];
+    state.addRoot({ collapsed: false, entries: tree, id: ROOT, name: "ws" });
+    flush();
+    // The real rename/move/activate flows (apps/desktop/src/lib/tab-actions.ts).
+    // The loader and watcher stubs are never reached: the seeded tabs are
+    // loaded (needsLoad false), so neither renameOpenTab nor moveTab calls
+    // them.
+    const actions = createTabActions({
+      state,
+      rootPaths: () => new Map([[ROOT, "/virtual/ws"]]),
+      syncWatcher: (() => {}) as never,
+      loadTabContent: (async () => {}) as never,
+      loadFileContent: (async () => {}) as never,
+    });
+    const pane0 = paneManager.panes()[0]!;
+    openLoadedPaneDoc(pane0, ENTRY_A, TEXT_A);
+    paneManager.splitFromActive();
+    openLoadedPaneDoc(paneManager.activePane(), ENTRY_B, TEXT_B);
+    // A second (background) tab in each pane: the "switch the active tab"
+    // action and the background-tab publication path.
+    for (const pane of paneManager.panes()) {
+      const cTabId = pane.tabs.openTab(ENTRY_C, ROOT, { background: true });
+      pane.tabs.updateTabContent(cTabId, {
+        editorContent: TEXT_C,
+        savedContent: TEXT_C,
+        html: render(ENTRY_C.path, TEXT_C),
+        frontmatter: null,
+        includePaths: [],
+        needsLoad: false,
+      });
+    }
+    flush();
+    const docs = new Map<string, DocOracle>([
+      ["A", { path: ENTRY_A.path, content: TEXT_A, pathHistory: [ENTRY_A.path] }],
+      ["B", { path: ENTRY_B.path, content: TEXT_B, pathHistory: [ENTRY_B.path] }],
+      ["C", { path: ENTRY_C.path, content: TEXT_C, pathHistory: [ENTRY_C.path] }],
+    ]);
+    const pathIndex = new Map<string, string>([
+      [ENTRY_A.path, "A"],
+      [ENTRY_B.path, "B"],
+      [ENTRY_C.path, "C"],
+    ]);
+    return {
+      state,
+      paneManager,
+      actions,
+      jobs,
+      clock: ctx.clock,
+      docs,
+      pathIndex,
+      paneDocs: [new Set(["A", "C"]), new Set(["B", "C"])],
+      tree,
+      editCounter: 0,
+      renameCounts: new Map(),
+      lastTyped: [null, null],
+      lastCarryWhileRunning: false,
+      lastStaleCompletion: false,
+      lastBackgroundPublish: false,
+      dispose: disposeFn,
+    };
+  },
+  act: async (app, a) => {
+    app.lastCarryWhileRunning = false;
+    app.lastStaleCompletion = false;
+    app.lastBackgroundPublish = false;
+    const shownDocOf = (pane: PaneStore): { key: string; doc: DocOracle } | null => {
+      const path = pane.selectedFile()?.path;
+      if (!path) return null;
+      const key = app.pathIndex.get(path);
+      if (!key) return null;
+      return { key, doc: app.docs.get(key)! };
+    };
+    if (a.kind === "edit") {
+      const pane = app.paneManager.panes()[a.pane]!;
+      const shown = shownDocOf(pane);
+      if (!shown) return;
+      // The edited pane is the focused one: debouncedConvert routes by the
+      // active pane at call time (create-app-state.ts:1935-1942).
+      app.paneManager.setActivePane(a.pane);
+      const content = `${shown.doc.content}#${app.editCounter++}`;
+      shown.doc.content = content;
+      app.lastTyped[a.pane] = { key: shown.key, content };
+      runWithOwner(null, () => {
+        app.state.debouncedConvert(content, shown.doc.path, async () => null);
+      });
+      flush();
+      return;
+    }
+    if (a.kind === "advance") {
+      await app.clock!.advanceMs(a.ms);
+      flush();
+      return;
+    }
+    if (a.kind === "complete") {
+      const jobs = app.jobs;
+      if (jobs.length === 0) return;
+      const target = a.which === "oldest" ? jobs[0]! : jobs[jobs.length - 1]!;
+      const jobKey = app.pathIndex.get(target.filePath);
+      const jobDoc = jobKey ? app.docs.get(jobKey) : undefined;
+      // Superseded: newer text, or a new identity (rename/move) since the
+      // job started. Such a completion must never publish (stale-dropped).
+      const stale = !jobDoc || jobDoc.content !== target.content || jobDoc.path !== target.filePath;
+      const beforePanes = app.paneManager.panes().map((p) => p.html());
+      const beforeTabs = app.paneManager
+        .panes()
+        .map((p) => p.tabs.tabs().map((t) => `${t.id}:${t.html}`));
+      jobs.splice(jobs.indexOf(target), 1);
+      target.resolve({ html: render(target.filePath, target.content), frontmatter: null });
+      // Let the runEditConverts continuation (a microtask chain) publish.
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      flush();
+      const afterPanes = app.paneManager.panes().map((p) => p.html());
+      const afterTabs = app.paneManager
+        .panes()
+        .map((p) => p.tabs.tabs().map((t) => `${t.id}:${t.html}`));
+      const paneChanged = afterPanes.some((h, i) => h !== beforePanes[i]);
+      const tabChanged = afterTabs.some((list, i) => list.some((v, j) => v !== beforeTabs[i]![j]));
+      if (stale) {
+        // stale-dropped: a superseded completion changes no preview and no
+        // background tab snapshot.
+        for (let i = 0; i < afterPanes.length; i++) {
+          expect(afterPanes[i], "stale-dropped").toEqual(beforePanes[i]);
+        }
+        for (let i = 0; i < afterTabs.length; i++) {
+          for (let j = 0; j < afterTabs[i]!.length; j++) {
+            expect(afterTabs[i]![j], "stale-dropped").toEqual(beforeTabs[i]![j]);
+          }
+        }
+        app.lastStaleCompletion = true;
+      } else {
+        if (paneChanged || tabChanged) {
+          if (!paneChanged && tabChanged) app.lastBackgroundPublish = true;
+        }
+      }
+      return;
+    }
+    if (a.kind === "rename") {
+      const pane = app.paneManager.activePane();
+      const shown = shownDocOf(pane);
+      if (!shown) return;
+      const k = (app.renameCounts.get(shown.key) ?? 0) + 1;
+      app.renameCounts.set(shown.key, k);
+      const ext = shown.doc.path.endsWith(".adoc") ? ".adoc" : ".md";
+      const stem = shown.doc.path.replace(/\.(adoc|md)$/, "");
+      const newPath = `${stem}-r${k}${ext}`;
+      const entry: FSEntry = { kind: "file", path: newPath, name: newPath };
+      const running = app.jobs.some((j) => app.pathIndex.get(j.filePath) === shown.key);
+      app.lastCarryWhileRunning = running;
+      shown.doc.pathHistory.push(newPath);
+      // The tree follows the rename (moveTab looks the file up in it).
+      app.tree = app.tree.map((e) => (e.path === shown.doc.path ? entry : e));
+      runWithOwner(null, () => {
+        app.state.addRoot({ collapsed: false, entries: app.tree, id: ROOT, name: "ws" });
+      });
+      flush();
+      runWithOwner(null, () => {
+        app.actions.renameOpenTab(pane, ROOT, shown.doc.path, entry);
+      });
+      flush();
+      shown.doc.path = newPath;
+      app.pathIndex.set(newPath, shown.key);
+      return;
+    }
+    if (a.kind === "move") {
+      const paneIndex = app.paneManager.activePaneIndex();
+      const pane = app.paneManager.panes()[paneIndex]!;
+      const tabId = pane.tabs.activeTabId();
+      if (!tabId) return;
+      const tab = pane.tabs.getTab(tabId);
+      if (!tab) return;
+      const key = app.pathIndex.get(tab.filePath);
+      const running =
+        key !== undefined && app.jobs.some((j) => app.pathIndex.get(j.filePath) === key);
+      app.lastCarryWhileRunning = running;
+      runWithOwner(null, () => {
+        app.actions.moveTab(tabId, paneIndex);
+      });
+      flush();
+      if (key !== undefined) {
+        // The pane histories are monotonic: the moved document joins the
+        // target pane's history, and the source keeps it (the source pane
+        // may still show it — moveTab opens the file in the target even
+        // when the target already holds it as another tab, and closing the
+        // moved tab there can restore a remaining tab of the same file).
+        app.paneDocs[1 - paneIndex]!.add(key);
+      }
+      // Both panes' buffers came from tab caches now: the typed-text
+      // expectation no longer holds for either.
+      app.lastTyped[paneIndex] = null;
+      app.lastTyped[1 - paneIndex] = null;
+      return;
+    }
+    if (a.kind === "switchTab") {
+      const pane = app.paneManager.activePane();
+      const tabs = pane.tabs.tabs();
+      if (tabs.length < 2) return;
+      const activeId = pane.tabs.activeTabId();
+      const other = tabs.find((t) => t.id !== activeId);
+      if (!other) return;
+      runWithOwner(null, () => {
+        app.actions.activateTab(pane, other.id);
+      });
+      flush();
+      // The buffer now comes from the target tab's cache: the typed-text
+      // expectation no longer holds for this pane.
+      app.lastTyped[app.paneManager.activePaneIndex()] = null;
+      return;
+    }
+  },
+  observe: (app) => {
+    flush();
+    return {
+      pendingJobs: app.jobs.length,
+      pendingTimers: app.clock?.pendingTimers().length ?? 0,
+      activePaneIndex: app.paneManager.activePaneIndex(),
+      activePaneTabs: app.paneManager.activePane().tabs.tabs().length,
+      panes: app.paneManager.panes().map((p) => ({
+        html: p.html(),
+        editorContent: p.editorContent(),
+        shownPath: p.selectedFile()?.path ?? null,
+      })),
+    };
+  },
+  close: (app) => {
+    app.dispose();
+  },
+});
+
+export default test<Act, Counters>({
+  id: "conversion-generation: stale results dropped, newest published per pane, no cross-pane landing",
+  description:
+    "edit conversions vs rename/move/tab-switch vs out-of-order completions; only the newest generation of the shown document publishes, in its own pane",
+  maxSteps: MAX_STEPS,
+  hosts: { app: conversionGeneration },
+  state: (): Counters => ({
+    edits0: 0,
+    edits1: 0,
+    completedOldest: 0,
+    completedNewest: 0,
+    renames: 0,
+    moves: 0,
+    switches: 0,
+    carryWhileRunning: 0,
+    staleCompletions: 0,
+    outOfOrder: 0,
+    backgroundPublishes: 0,
+  }),
+  choices: (w: World<Counters>): Choice<Act>[] => {
+    // The deterministic prefix first: every run walks the full chain, so
+    // the reachability assertions at the final step hold without luck.
+    // w.step is 1-based per step (0 at boot): step k walks PREFIX[k - 1].
+    if (w.step >= 1 && w.step <= PREFIX_STEPS) {
+      return [choice<Act>(PREFIX[w.step - 1]!)];
+    }
+    const s = w.snapshots.app as Snap;
+    const c = w.state;
+    const out: Choice<Act>[] = [];
+    for (const pane of [0, 1] as const) {
+      const shown = s.panes[pane]?.shownPath;
+      if (shown === null || shown === undefined) continue;
+      const done = pane === 0 ? c.edits0 : c.edits1;
+      // Both panes must get edited at least once; weight the un-edited pane up.
+      out.push(choice<Act>({ kind: "edit", pane }, done === 0 ? 3 : 1));
+    }
+    // The clock: fire the 300 ms debounce (300) or flush the tab-session
+    // persist timer too (700). Always offered — it is how jobs start.
+    out.push(
+      choice<Act>({ kind: "advance", ms: 300 }, s.pendingJobs > 0 || s.pendingTimers > 0 ? 3 : 1),
+    );
+    out.push(choice<Act>({ kind: "advance", ms: 700 }, s.pendingTimers > 0 ? 2 : 1));
+    if (s.pendingJobs > 0) {
+      out.push(choice<Act>({ kind: "complete", which: "oldest" }, 3));
+      out.push(choice<Act>({ kind: "complete", which: "newest" }, s.pendingJobs >= 2 ? 3 : 1));
+    }
+    const active = s.panes[s.activePaneIndex];
+    if (active && active.shownPath) {
+      out.push(choice<Act>({ kind: "rename" }, c.renames === 0 || c.carryWhileRunning === 0 ? 3 : 1));
+      out.push(choice<Act>({ kind: "move" }, c.moves === 0 || c.carryWhileRunning === 0 ? 3 : 1));
+    }
+    if (s.activePaneTabs >= 2) {
+      out.push(choice<Act>({ kind: "switchTab" }, c.switches === 0 ? 3 : 1));
+    }
+    return out;
+  },
+  act: (w: World<Counters>, a: Act) => {
+    const c = w.state;
+    if (a.kind === "edit") {
+      if (a.pane === 0) c.edits0 += 1;
+      else c.edits1 += 1;
+    } else if (a.kind === "complete") {
+      if (a.which === "oldest") c.completedOldest += 1;
+      else {
+        c.completedNewest += 1;
+        if ((w.snapshots.app as Snap).pendingJobs >= 2) c.outOfOrder += 1;
+      }
+    } else if (a.kind === "rename") {
+      c.renames += 1;
+    } else if (a.kind === "move") {
+      c.moves += 1;
+    } else if (a.kind === "switchTab") {
+      c.switches += 1;
+    }
+    w.hosts.app.send(a);
+  },
+  reply: (w: World<Counters>, sent) => {
+    const app = w.apps.app;
+    if (sent.action.kind === "rename" || sent.action.kind === "move") {
+      if (app.lastCarryWhileRunning) w.state.carryWhileRunning += 1;
+    }
+    if (sent.action.kind === "complete") {
+      if (app.lastStaleCompletion) w.state.staleCompletions += 1;
+      if (app.lastBackgroundPublish) w.state.backgroundPublishes += 1;
+    }
+  },
+  check: (w: World<Counters>) => {
+    const app = w.apps.app;
+    const s = w.snapshots.app as Snap;
+    // no-cross-pane: every pane's html carries the identity of a document
+    // that pane has shown — never another pane's document.
+    for (let i = 0; i < s.panes.length; i++) {
+      const identity = identityOf(s.panes[i]!.html);
+      if (identity !== null) {
+        const key = app.pathIndex.get(identity);
+        assert(
+          key !== undefined && app.paneDocs[i]!.has(key),
+          "no-cross-pane",
+          `pane ${i} shows a conversion of ${identity} (doc ${key ?? "?"}), which pane ${i} never showed`,
+        );
+      }
+    }
+    // newest-published at quiet: no pending conversion, no pending debounce.
+    if (s.pendingJobs === 0 && s.pendingTimers === 0) {
+      for (let i = 0; i < s.panes.length; i++) {
+        const shownPath = s.panes[i]!.shownPath;
+        if (!shownPath) continue;
+        const key = app.pathIndex.get(shownPath);
+        const doc = key ? app.docs.get(key) : undefined;
+        if (!doc) continue;
+        const html = s.panes[i]!.html;
+        const parsed = parseRendered(html);
+        // The preview never contradicts the editor: it is the conversion of
+        // the text this pane's buffer holds for the shown document (the
+        // Split-5 contract). Conversions only ever write html/frontmatter,
+        // never the buffer, so the buffer is an independent oracle here.
+        assert(
+          parsed !== null && parsed.content === s.panes[i]!.editorContent,
+          "preview-matches-editor",
+          `pane ${i} preview ${JSON.stringify(html)} does not render its editor buffer ${JSON.stringify(s.panes[i]!.editorContent)}`,
+        );
+        // Its identity is one of the names this document has held (never
+        // another document's — that is the no-cross-pane check above).
+        assert(
+          parsed !== null && doc.pathHistory.includes(parsed.identity),
+          "newest-published-identity",
+          `pane ${i} shows identity ${parsed?.identity ?? "(none)"}, not a name of doc ${key}`,
+        );
+        // The text typed in this pane (and not disturbed since) is what the
+        // preview carries: the newest edit published under a name of the
+        // document — a carry rename republishes under the new name
+        // (carryEdit reschedules), so at quiet the typed text is on screen.
+        const typed = app.lastTyped[i];
+        if (typed && typed.key === key) {
+          assert(
+            parsed !== null && parsed.content === typed.content,
+            "newest-published",
+            `pane ${i} preview is not the conversion of the newest text of doc ${key}: ${JSON.stringify(html)}`,
+          );
+        }
+      }
+    }
+    // Reachability: once at the final step, the search must have exercised
+    // every mechanism this test exists for.
+    if (w.step >= MAX_STEPS) {
+      const c = w.state;
+      assert(c.edits0 >= 1 && c.edits1 >= 1, "reach-edit-both-panes", `edits0=${c.edits0} edits1=${c.edits1}`);
+      assert(c.completedOldest >= 1, "reach-complete-oldest", `completedOldest=${c.completedOldest}`);
+      assert(c.completedNewest >= 1, "reach-complete-newest", `completedNewest=${c.completedNewest}`);
+      assert(c.carryWhileRunning >= 1, "reach-carry-while-running", `carryWhileRunning=${c.carryWhileRunning}`);
+      assert(c.staleCompletions >= 1, "reach-stale-completion", `staleCompletions=${c.staleCompletions}`);
+      assert(c.outOfOrder >= 1, "reach-out-of-order", `outOfOrder=${c.outOfOrder}`);
+      assert(c.renames >= 1, "reach-rename", `renames=${c.renames}`);
+      assert(c.moves >= 1, "reach-move", `moves=${c.moves}`);
+      assert(c.switches >= 1, "reach-switch-tab", `switches=${c.switches}`);
+    }
+  },
+});
