@@ -33,6 +33,12 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
   }
 });
 
+// e2e-web mode only (Chromium + mocked Tauri IPC; see ../e2e-web/mock-ipc.ts).
+// Statically replaced by Vite in other modes, so production builds drop it.
+if (import.meta.env.MODE === "e2e-web") {
+  await import("../e2e-web/mock-ipc.ts").then((m) => m.installE2eWebMock());
+}
+
 export { getStoredTheme, applyTheme, STORAGE_KEY };
 
 const root = document.getElementById("root");

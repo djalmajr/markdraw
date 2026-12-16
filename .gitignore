@@ -133,3 +133,6 @@ apps/desktop/src-tauri/playwright/
 # Paraglide/inlang plugin cache (generated on compile)
 packages/i18n/project.inlang/cache/
 .worktrees/
+
+# e2e CLI local output (e2e.config.ts `output` default)
+.e2e/

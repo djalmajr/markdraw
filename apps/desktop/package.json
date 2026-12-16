@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test e2e/specs",
     "test:e2e": "bun test e2e/specs",
-    "test:memlab": "bunx memlab run --scenario e2e/memory/scenario.cjs"
+    "test:memlab": "bunx memlab run --scenario e2e/memory/scenario.cjs",
+    "dev:e2e-web": "bun run --filter @markdraw/i18n compile && bun run prepare:excalidraw && vite --mode e2e-web --port 2457 --strictPort --host 127.0.0.1"
   },
   "dependencies": {
     "@markdraw/ai": "workspace:*",
