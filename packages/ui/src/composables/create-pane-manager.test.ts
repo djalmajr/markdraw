@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { FSEntry } from "@markdraw/core/types.ts";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "./create-pane-manager.ts";
 
@@ -163,5 +164,96 @@ describe("createPaneManager", () => {
     const m = createPaneManager();
     expect(m.panes()).toHaveLength(1);
     expect(m.activePaneIndex()).toBe(0);
+  });
+});
+
+describe("createPaneManager — collapseRightPane merges the closing pane's tabs (MRK-72)", () => {
+  function fileEntry(name: string): FSEntry {
+    return { name, path: name, kind: "file" };
+  }
+
+  it("appends the closing pane's tabs to the survivor's strip in order, skipping files it already holds", () => {
+    // Mutation captured: dropping the `mergeTabsInto` call from
+    // `collapseRightPane` leaves the closing pane's tabs discarded and
+    // the assertion below fails (bugbash Split-3/Close-11).
+    const m = createPaneManager();
+    m.splitFromActive();
+    const [left, right] = m.panes();
+    left!.tabs.openTab(fileEntry("notes.md"), "root");
+    right!.tabs.openTab(fileEntry("guide.adoc"), "root");
+    right!.tabs.openTab(fileEntry("notes.md"), "root"); // já aberto no painel 1 — skip
+    right!.tabs.openTab(fileEntry("extra.md"), "root", { background: true });
+
+    m.collapseRightPane();
+
+    expect(m.panes()).toHaveLength(1);
+    expect(m.panes()[0]!.tabs.tabs().map((tab) => tab.filePath))
+      .toEqual(["notes.md", "guide.adoc", "extra.md"]);
+  });
+
+  it("keeps unsaved edits — the tab list's buffers and the closing pane's live working copy", () => {
+    const m = createPaneManager();
+    m.splitFromActive();
+    const [left, right] = m.panes();
+    right!.tabs.openTab(fileEntry("background.md"), "root");
+    right!.tabs.openTab(fileEntry("active.md"), "root");
+    // Aba em segundo plano: as edições vivem na lista de abas.
+    right!.tabs.updateTabContent("root::background.md", { editorContent: "bg edit", savedContent: "bg disk" });
+    // Aba ativa: a cópia de trabalho vive nos signals do painel até o
+    // merge publicar via snapshot.
+    right!.setEditorContent("live edit");
+    right!.setSavedContent("active disk");
+    right!.setEditorMode("edit");
+
+    m.collapseRightPane();
+
+    const tabs = m.panes()[0]!.tabs.tabs();
+    const background = tabs.find((tab) => tab.filePath === "background.md")!;
+    expect([background.editorContent, background.savedContent]).toEqual(["bg edit", "bg disk"]);
+    const active = tabs.find((tab) => tab.filePath === "active.md")!;
+    expect(active.editorContent).toBe("live edit");
+    expect(active.savedContent).toBe("active disk");
+    expect(active.editorMode).toBe("edit");
+  });
+
+  it("skips the empty placeholder tab and carries needsLoad tabs through", () => {
+    const m = createPaneManager();
+    m.splitFromActive();
+    const right = m.panes()[1]!;
+    // O placeholder vazio do "New Tab" não é um arquivo.
+    right.tabs.openTab({ name: "New Tab", kind: "file", path: "" }, "root");
+    right.tabs.openTab(fileEntry("later.md"), "root", { background: true });
+    right.tabs.markTabNeedsLoad("root::later.md");
+
+    m.collapseRightPane();
+
+    const tabs = m.panes()[0]!.tabs.tabs();
+    expect(tabs.map((tab) => tab.filePath)).toEqual(["later.md"]);
+    expect(tabs[0]!.needsLoad).toBe(true);
+  });
+
+  it("keeps the survivor's active tab — merged tabs land in the background", () => {
+    const m = createPaneManager();
+    m.splitFromActive();
+    const [left, right] = m.panes();
+    left!.tabs.openTab(fileEntry("left-a.md"), "root");
+    left!.tabs.openTab(fileEntry("left-b.md"), "root");
+    left!.tabs.activateTab("root::left-a.md");
+    right!.tabs.openTab(fileEntry("right.md"), "root");
+    const survivorActive = left!.tabs.activeTabId();
+
+    m.collapseRightPane();
+
+    expect(m.panes()[0]!.tabs.activeTabId()).toBe(survivorActive);
+    expect(m.panes()[0]!.tabs.tabs().map((tab) => tab.filePath))
+      .toEqual(["left-a.md", "left-b.md", "right.md"]);
+  });
+
+  it("drops the closing pane's persisted session key", () => {
+    localStorage.setItem("markdraw-tab-session-pane-1", "stale");
+    const m = createPaneManager();
+    m.splitFromActive();
+    m.collapseRightPane();
+    expect(localStorage.getItem("markdraw-tab-session-pane-1")).toBeNull();
   });
 });

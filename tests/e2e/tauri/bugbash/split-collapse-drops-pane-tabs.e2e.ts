@@ -14,11 +14,10 @@
 // (packages/ui/src/components/app-shell.tsx:888) and the
 // view.splitEditor shortcut (apps/desktop/src/app.tsx:3490) call
 // it bare — so pane 2's tabs vanish unrecoverably (not even the
-// reopen stack gets them). Expected failure until collapse
-// merges the discarded pane's tabs into the survivor (the
-// behavior Split-3's run once observed) or forwards them to the
-// closed-tabs stack; this draft asserts the merge. Phase 2
-// decides merge-vs-reopenable if the product prefers the stack.
+// reopen stack gets them). Fixed by MRK-72: collapseRightPane now
+// merges the closing pane's tabs into the survivor's strip in their
+// order — skipping files it already holds and keeping every buffer,
+// including unsaved edits — before discarding the pane's session.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -71,7 +70,6 @@ describe("bugbash Close-11/Split-3 split collapse", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Close-11/Split-3 app defect: both collapse callers (app-shell.tsx:888, app.tsx:3490) invoke collapseRightPane bare, discarding pane 2's store and session (create-pane-manager.ts:116) without merging or forwarding its tabs",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

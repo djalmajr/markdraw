@@ -1,5 +1,7 @@
 import { createSignal } from "solid-js";
+import type { FSEntry } from "@markdraw/core/types.ts";
 import { createPaneStore, type OnPaneTabSelected, type PaneStore } from "./create-pane-store.ts";
+import type { TabStore } from "./create-tab-store.ts";
 
 /**
  * Single pane = single column. Two panes = vertical split with the
@@ -36,9 +38,11 @@ export interface PaneManager {
   /** Open and focus the second pane. Returns the new pane when created. */
   splitFromActive: () => PaneStore | undefined;
 
-  /** Close the right pane and re-collapse to single-pane. Caller is
-   *  responsible for closing the right pane's tabs first (or
-   *  forwarding them to the closed-tabs stack). */
+  /** Close the right pane and re-collapse to single-pane. The closing
+   *  pane's tabs are merged into the remaining pane's strip in their
+   *  order (MRK-72): files the survivor already holds are skipped and
+   *  every other tab keeps its buffers — unsaved edits included — so a
+   *  collapse never loses a tab or an edit. No confirmation dialog. */
   collapseRightPane: () => void;
 }
 
@@ -116,6 +120,10 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
   function collapseRightPane(): void {
     const list = paneList();
     if (list.length <= 1) return;
+    // MRK-72: merge the closing pane's tabs into the survivor's strip
+    // BEFORE the store is discarded — both collapse callers rely on the
+    // manager for this (they invoke `collapseRightPane` bare).
+    mergeTabsInto(list[0]!.tabs, list[list.length - 1]!.tabs);
     const next = list.slice(0, -1);
     const index = Math.min(activeIndex(), next.length - 1);
     // Its store must not write the key again (a debounced write may be waiting).
@@ -159,6 +167,37 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
 function clamp(ratio: number): number {
   if (Number.isNaN(ratio)) return DEFAULT_SPLIT_RATIO;
   return Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio));
+}
+
+/** MRK-72: move every tab of the closing pane into the survivor's tab
+ *  store, in their order. A file the survivor already holds is skipped
+ *  (the decision keeps one tab per file); every other tab is appended in
+ *  the background with its full state — buffers included, so unsaved
+ *  edits survive the collapse. The closing pane's active tab may still
+ *  hold its working copy in the pane signals, so its buffer is published
+ *  into the tab list before reading it. Merged tabs land pinned: the tab
+ *  store can pin but not unpin, and keeping a merged tab out of the
+ *  preview slot can never displace one of the survivor's own tabs. */
+function mergeTabsInto(target: TabStore, source: TabStore): void {
+  source.snapshotActiveTab();
+  for (const tab of source.tabs()) {
+    // The empty "+" placeholder is not a file; the survivor's own
+    // passthrough behaviour recreates one when needed.
+    if (!tab.filePath) continue;
+    if (target.findTabByFile(tab.filePath, tab.rootId)) continue;
+    const entry: FSEntry = { name: tab.fileName, path: tab.filePath, kind: "file" };
+    const id = target.openTab(entry, tab.rootId, { background: true, append: true });
+    target.updateTabContent(id, {
+      editorContent: tab.editorContent,
+      savedContent: tab.savedContent,
+      html: tab.html,
+      frontmatter: tab.frontmatter,
+      editorMode: tab.editorMode,
+      includePaths: tab.includePaths,
+      needsLoad: tab.needsLoad,
+      diskChange: tab.diskChange,
+    });
+  }
 }
 
 function readStoredSplitRatio(): number | undefined {

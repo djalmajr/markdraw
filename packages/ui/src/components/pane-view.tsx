@@ -471,7 +471,11 @@ export function PaneView(props: PaneViewProps) {
       style={props.flexBasis !== undefined ? { flex: props.flexBasis } : undefined}
       onMouseDown={() => props.onActivate?.()}
     >
-      <Show when={props.showEditorTabs && pane().tabs.tabs().length > 0}>
+      {/* MRK-69: keep the strip mounted at zero tabs when the host wires
+          onNewTab — closing the last tab must not take the only gesture
+          that starts a new one with it. Hosts without onNewTab keep the
+          old behaviour: an empty strip would be a bare artifact. */}
+      <Show when={props.showEditorTabs && (pane().tabs.tabs().length > 0 || !!props.onNewTab)}>
         <TabBar
           tabStore={pane().tabs}
           paneIndex={props.paneIndex}

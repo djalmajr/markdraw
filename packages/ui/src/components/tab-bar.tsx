@@ -261,7 +261,7 @@ export function TabBar(props: TabBarProps) {
   });
 
   return (
-    <div class="tab-bar">
+    <div class={["tab-bar", { "tab-bar-empty": tabs().length === 0 }]}>
       <Show when={hasOverflow()}>
         <button
           class={["tab-bar-scroll tab-bar-scroll-left", { "tab-bar-scroll-disabled": !canScrollLeft() }]}
