@@ -168,17 +168,29 @@ overlap keeps local, early refresh waits`). It drives the **real**
 `apps/desktop/src/lib/external-reload.ts` through a simulated file: an
 autosave that marks its own writes before the write (the echo wiring of
 `file-autosave.ts`), a watcher that delivers events after a delay (the
-`flush` action ends the delay), and external writers. It models the
-decision and the own-write mark, not the loader's whole refresh pipeline
-(the re-read loop of `file-loader.ts`). The property-test sibling — the
-branch table for every `(disk, saved, current)` triple — runs under
-`bun test` beside the code at
+`flush` action ends the delay), and external writers. The refresh mirrors
+production's order exactly (`file-loader.ts`): `decideExternalReload` runs
+first, `keep-local` returns immediately, and the own-write check
+(`eventIsOnly` + `OwnWrites.matches`) is consulted only inside the `rerender`
+branch. A save is modelled as its three production steps — mark
+(`file-autosave.ts`), write (`folder.ts` `writeFile`), commit (`folder.ts`
+`setSavedContent`) — and a watcher event can be delivered **between the
+write and the commit**, the window production really has. It models the
+decision and the own-write mark, not the loader's whole refresh pipeline (the
+re-read loop of `file-loader.ts`). The property-test sibling — the branch
+table for every `(disk, saved, current)` triple — runs under `bun test`
+beside the code at
 `apps/desktop/src/lib/external-reload.property.test.ts`.
 
-Competing actions, one per step: **type**, **save** (event delivered later),
-**saveAndRefreshNow** (the same save with the event arriving in the same tick
-— while the mark's digest is still pending), **external write**, **flush**
-(deliver the queued events). Invariants asserted in `reply`/`check`:
+Competing actions, one per step: **type**, **save** (the three steps with no
+interleaving; event delivered later), **saveAndRefreshNow** (the same save
+with the event arriving in the same tick — while the mark's digest is still
+pending), **saveMark / saveWrite / saveCommit** (the three steps separately,
+so the event can be delivered before the commit), **external write** (the
+alphabet includes texts equal to a prior mark and to the current buffer),
+**flush** (deliver the queued events). Actions production could not run (a
+save on a clean buffer, a write/commit with no save in flight, a commit
+before the write lands) are not offered. Invariants asserted in `reply`/`check`:
 
 - `save-echo-stays-echo` / `echo-no-reconvert` / `echo-no-buffer-change` —
   the echo of the app's own save never reloads and never reconverts (the
@@ -187,20 +199,60 @@ Competing actions, one per step: **type**, **save** (event delivered later),
   never the event's origin).
 - `external-dirty-keeps-local` / `keep-local-holds-buffer` /
   `keep-local-no-reconvert` — an external change while the buffer holds
-  unsaved edits resolves `keep-local`: the buffer is untouched.
+  unsaved edits (and the disk holds neither the saved nor the buffer text)
+  resolves `keep-local`: the buffer is untouched.
 - `next-autosave-writes-local` — after such a keep-local, the next autosave
-  writes the local text over the external change.
+  captures the local text (the write lands exactly what the mark captured),
+  so it writes the local text over the external change. An in-flight save —
+  marked before the keep-local — legitimately writes its older captured
+  text; the capture is where the invariant bites.
 - `racing-refresh-waits-for-digest` — a refresh that arrives before the
   mark's digest settles waits for it (`OwnWrites.mark` stores the hash as a
   promise) and still confirms the echo.
-- `reach-echo` / `reach-overlap` / `reach-early-refresh` — at the last step
-  the search must have produced each scenario at least once, so a run cannot
-  pass vacuously.
+- `external-clean-adopts-disk` / `external-clean-buffer-equals-disk` — an
+  external change on a clean buffer (`current === saved`, `disk !== saved`)
+  resolves `reload` and the buffer adopts the disk.
+- `external-matches-buffer-adopts` / `external-matches-buffer-equals-disk` —
+  a disk that already equals the dirty buffer (`disk === current`, external
+  write of the buffer's own text) resolves `reload` and adopts it, clearing
+  the dirty mark.
+- `reach-echo` / `reach-overlap` / `reach-early-refresh` / `reach-reload` —
+  at the last step the search must have produced each scenario at least once,
+  so a run cannot pass vacuously.
 
-Steps 1-6 are a scripted chain (one canonical pass through every scenario —
+Steps 1-14 are a scripted chain (one canonical pass through every scenario —
 a free-only search of the same length misses the echo scenario often enough
-to make the gate flaky); from step 7 the search is free, so the
-interleavings after the chain are what it explores.
+to make the gate flaky; it ends with a dirty buffer so the free phase can
+start straight into a save); from step 15 the search is free, so the
+interleavings after the chain are what it explores — including the production
+race below.
+
+## Known production race (the pinned known bug, MRK-101)
+
+With production's order, an own-save echo whose watcher event is decided
+**before** `setSavedContent` lands sees a stale `saved`: `decideExternalReload`
+matches `disk === current` (the write it is echoing) and returns `reload`, so
+the app's own write reloads and reconverts — the own-write check, which only
+the `rerender` branch consults, never confirms. Production:
+`file-loader.ts:480-485` (decision first, `keep-local` returns),
+`file-loader.ts:486-509` (own-write check only inside `rerender`),
+`folder.ts:499-503` (`await writeFile`, then `setSavedContent`),
+`file-autosave.ts:43` (mark before the save). The shrunk sequence (replay
+token in `gate-external-reload.sh`): `type t2` → `saveMark` → `saveWrite` →
+`flush` — at the flush the disk holds the marked text, `saved` is the older
+text, and the outcome is `reload` (a reconversion), not `echo`.
+
+The test marks that outcome with `knownBug("own-save-echo-reloads-before-saved-update")`
+(Tear 0.3.1): with the default mask the trial is skipped and the gate stays
+green while the search explores past it; `--masks run` fails on it (that is
+how the token above was captured). The gate replays the token with
+`--masks run` and **flips (fails) when the bug stops reproducing** — i.e.
+when the race is fixed. On the fix: update the model's `refresh()` to mirror
+the fixed production order, remove the `knownBug` marker and the gate's
+replay stage + token, and let the plain assertions prove the fixed behaviour.
+The token is kept in `gate-external-reload.sh` (the `gate.sh` precedent), not
+in `tear.pins.json`: `tear pin --kind bug` replays with the default mask,
+which skips known bugs, so the pins file cannot record this token.
 
 ## Run the fast gate
 
@@ -208,18 +260,20 @@ interleavings after the chain are what it explores.
 bash tests/gate-external-reload.sh    # from packages/ui-races
 ```
 
-Same policy as `gate.sh` (25 runs) minus the pinned-token replay: there is
-no historical failure path to pin — the negative control below is what keeps
-the test honest. The gate is not wired into the package scripts; the
-orchestrator wires it in at integration.
+Two stages: the pinned known-bug replay (`--masks run`; expected outcome:
+the known-bug failure reproduces — see "Known production race" for the flip)
+and a short search round (25 runs, default mask). The gate is not wired into
+the package scripts; the orchestrator wires it in at integration.
 
 ## Negative control (the planted-defect proof)
 
-Two mutations, each in a throwaway copy — never in the working tree
+Four mutations, each in a throwaway copy — never in the working tree
 (`soho mutation-copy --print-path --source <worktree>`, then
 `soho mutation-guard <copy> --source <worktree>`, then
-`cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install`; release the copy with
-`soho copies release <copy>`):
+`cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install --ignore-scripts`;
+release the copy with `soho copies release <copy>`). The first two guard the
+keep-local and echo paths; the last two (plants D and E from the
+review of this test) guard the reload-branch assertions:
 
 1. **The rule** — in `apps/desktop/src/lib/external-reload.ts`, make
    `decideExternalReload` return `reload` whenever `disk !== saved` (drop the
@@ -252,6 +306,32 @@ Two mutations, each in a throwaway copy — never in the working tree
    test fails at the scripted chain: `racing-refresh-waits-for-digest` (step
    2's immediate refresh becomes `rerender`) and `save-echo-stays-echo` (a
    flushed save event stops confirming); `reach-echo` also stays 0.
+3. **Plant D — the `disk === current` branch** — in the rule, drop
+   `state.disk === current` from the `reload` condition, so a dirty buffer
+   equal to the disk resolves `keep-local`:
+
+   ```ts
+   if (state.current === state.saved) return "reload";
+   return "keep-local"; // PLANTED: disk === current no longer adopts
+   ```
+
+   The property test fails on the `reload-disk-already-holds-buffer`
+   triples; the model test turns red on `external-matches-buffer-adopts`
+   (the scripted chain's step 11 flush: the external write of the dirty
+   buffer's own text must adopt, and the free phase can reach the same case
+   with the dynamic external write of the current buffer).
+4. **Plant E — the clean-buffer branch** — in the rule, make
+   `current === saved` resolve `rerender` instead of `reload`:
+
+   ```ts
+   if (state.current === state.saved) return "rerender"; // PLANTED
+   ```
+
+   The property test fails on the `reload-no-unsaved-edits` triples; the
+   model test turns red on `external-clean-adopts-disk`: with the plant, the
+   chain's step 8 save event no longer adopts, so the flush's second
+   (external) event meets the clean buffer unadopted and resolves `rerender`
+   instead of `reload`.
 
 Restore the file after each run (compare the sha256 you saved before
 editing) and confirm the test passes again before leaving the copy.
@@ -265,12 +345,15 @@ bunx tear test tests/external-reload.tear.ts --runs 200 --seed 42
 
 Measured on this machine (2026-12-16): the search is pure logic — 30 runs
 ≈ 0.4 s, so `--runs 200` is a few seconds; no browser, no CI job (local-only
-by decision, like the panel race test).
+by decision, like the panel race test). With the current weights the free
+phase stumbles on the production race in a few percent of runs (the gate's
+`masked:` line reports it); to capture a fresh token or re-verify the pinned
+one, run `--masks run` until the known-bug failure prints its `replay:` line.
 
 ## Files
 
 - `external-reload.tear.ts` — the model test (real `OwnWrites` +
-  `decideExternalReload`, simulated disk, delayed watcher, external writers).
-- `gate-external-reload.sh` — fast gate: 25 runs (no pinned token; see the
-  negative control above).
-
+  `decideExternalReload`, production-order refresh, simulated disk, delayed
+  watcher, three-step saves, external writers, pinned known bug).
+- `gate-external-reload.sh` — fast gate: pinned known-bug replay
+  (`--masks run`, flips on a fix) + 25 runs (see above).
