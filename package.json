@@ -40,7 +40,8 @@
     "test:approve": "APPROVE=1 bun test packages/core/src/__golden__",
     "test:contract": "bash scripts/check-ipc-contract.sh",
     "prepare": "lefthook install",
-    "e2e:cli": "bunx e2e run"
+    "e2e:cli": "bunx e2e run",
+    "e2e:explore": "bunx e2e explore --config e2e.explore.config.ts --target tauri --max-steps 20 --timeout 3600000"
   },
   "devDependencies": {
     "@ai-sdk/openai-compatible": "3.0.106",

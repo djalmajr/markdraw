@@ -4,5 +4,10 @@
     "typeRoots": ["./node_modules/@types", "./apps/desktop/node_modules/@types"],
     "types": ["node", "bun"]
   },
-  "include": ["e2e.config.ts", "tests/e2e/**/*.ts", "tools/e2e-engine-tauri/**/*.ts"]
+  "include": [
+    "e2e.config.ts",
+    "e2e.explore.config.ts",
+    "tests/e2e/**/*.ts",
+    "tools/e2e-engine-tauri/**/*.ts"
+  ]
 }

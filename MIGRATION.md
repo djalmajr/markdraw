@@ -272,3 +272,56 @@ Unit tests for the engine (options/identity, typing plan, expression
 matching, bridge client against a fake bridge, spawn lifecycle
 against fake scripts) run with no app:
 `bun test tools/e2e-engine-tauri`.
+
+## Explore on the real app — stage C1
+
+`e2e explore` runs against the real app through a **separate** config,
+`e2e.explore.config.ts` (the regular `e2e.config.ts` stays model-optional
+and fast). Both `doctor` and `explore` must name it with
+`--config e2e.explore.config.ts`; doctoring one file and exploring
+another would approve a model and target the run does not use. Only the
+`tauri` target exists there, in spawn mode, one worker, with the engine's
+`openFolder` option (see above) pointing at a throwaway copy of the
+sample fixture made under `.tmp/e2e-explore/workspace-<ts>/` when the
+config loads — the tracked fixture is never opened by this config. After
+start and after every restart/reset the engine reopens that copy, so the
+agent always starts with the workspace in the tree and can never reach
+the native folder dialog.
+
+The model is `qwen4-35b-a3b` on
+`https://applianceai01.centralit.com.br/v1`, with structured outputs on
+(the planner is an `agent.extract` call). The key comes **only** from
+`MARKDRAW_E2E_MODEL_API_KEY`, read at call time — never a file, never a
+default: with the variable unset, config load warns naming it, the
+config/target/engine checks still pass in `doctor`, and the first model
+call fails with that message. `MARKDRAW_E2E_MAX_INPUT_TOKENS` overrides
+the assumed input ceiling (default 128000) without editing the file.
+`planner-envelope.mjs` sits beside the config: for this model family the
+planner can answer the extract envelope with `found: false`; the adapter
+asks for the plan object itself and wraps it back (only for planner
+calls, `E2E_PLANNER_ENVELOPE=off` disables it). The tauri engine offers
+no screenshots, so the prompts carry no screenshot instruction: findings
+quote the semantic tree and the window location (the `Markdraw (e2e)`
+title), under the operator policy written into both `system` and
+`context` (workspace-copy writes only; no other folders, no export
+outside it, no Settings/provider or AI-panel changes, no quit).
+
+```bash
+# Dry run, no key needed (no model call is made):
+bunx e2e doctor --config e2e.explore.config.ts
+
+# With the key exported by whoever holds it (never committed):
+export MARKDRAW_E2E_MODEL_API_KEY=…
+bunx e2e doctor --config e2e.explore.config.ts --check-model   # one short call
+bun run e2e:explore "$(awk 'BEGIN{n=0} /^---$/{n++;next} n>=2' docs/ux/charters/create-rename-delete-in-tree.md)"
+```
+
+The `e2e:explore` script runs `bunx e2e explore --config
+e2e.explore.config.ts --target tauri --max-steps 20 --timeout 3600000`
+with the charter text as its argument; charters live in
+`docs/ux/charters/` (one per flow, goal text after the frontmatter,
+within the runner's 2000-character goal limit). Reports land in
+`.e2e/explore/`: `report.json` carries `run.explore` (goal, `ended`,
+steps, findings) and per-finding artifacts go to
+`.e2e/explore/results/explore-…/`. An `issue` finding exits 1; read
+`ended` with the findings, an early end proves only the steps completed.
