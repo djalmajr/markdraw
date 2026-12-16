@@ -83,11 +83,17 @@ describe("bugbash QO3 palette Ctrl+Home/Ctrl+End jumps (pin)", () => {
       // (the empty-query list would otherwise be captured as
       // first/last and the jump assertions could not
       // discriminate).
+      // guide.adoc is in the empty-query list but cannot match "sample",
+      // so its absence (with a media row present) marks the filtered list.
       await expect
-        .poll(async () => String(await tauri.evalJs(READ_ROWS_TEXT)), {
-          timeout: 10_000,
-        })
-        .toContain("sample.avif");
+        .poll(
+          async () => {
+            const rows = String(await tauri.evalJs(READ_ROWS_TEXT));
+            return rows.includes("sample.avif") && !rows.includes("guide.adoc");
+          },
+          { timeout: 10_000 },
+        )
+        .toBe(true);
 
       const first = String(await tauri.evalJs(READ_FIRST_ROW));
       const last = String(await tauri.evalJs(READ_LAST_ROW));
