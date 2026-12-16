@@ -4,7 +4,7 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test:tear": "bash tests/gate.sh && bash tests/gate-external-reload.sh && bash tests/gate-chat-steering-queue.sh && bash tests/gate-duplicate-tab-ids.sh",
+    "test:tear": "bash tests/gate.sh && bash tests/gate-external-reload.sh && bash tests/gate-chat-steering-queue.sh && bash tests/gate-duplicate-tab-ids.sh && bash tests/gate-conversion-generation.sh",
     "test:tear:install": "bunx playwright-core@1.62.1 install chromium-headless-shell"
   },
   "dependencies": {

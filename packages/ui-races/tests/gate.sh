@@ -24,7 +24,7 @@ replay_out="$(bunx tear test "$FILE" --test "$ID" --replay "$TOKEN" 2>&1)"
 replay_code=$?
 printf '%s\n' "$replay_out"
 if [ "$replay_code" -ne 0 ]; then
-  if printf '%s' "$replay_out" | grep -qi "stale"; then
+  if printf '%s' "$replay_out" | grep -qF "stale token: the test's choices changed, so it can't replay;"; then
     echo "replay: stale token accepted (path gone on current code/model)"
   else
     echo "replay: FAILED (exit $replay_code)"
