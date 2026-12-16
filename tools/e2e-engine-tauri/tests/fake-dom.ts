@@ -10,6 +10,9 @@
 export class FakeEvent {
   readonly type: string;
   readonly key?: string;
+  readonly code?: string;
+  readonly bubbles: boolean;
+  readonly relatedTarget?: unknown;
   readonly data?: unknown;
   readonly inputType?: string;
   readonly ctrlKey: boolean;
@@ -20,6 +23,9 @@ export class FakeEvent {
   constructor(type: string, init: Record<string, unknown> = {}) {
     this.type = type;
     if (typeof init.key === "string") this.key = init.key;
+    if (typeof init.code === "string") this.code = init.code;
+    this.bubbles = init.bubbles === true;
+    if ("relatedTarget" in init) this.relatedTarget = init.relatedTarget;
     if ("data" in init) this.data = init.data;
     if (typeof init.inputType === "string") this.inputType = init.inputType;
     this.ctrlKey = init.ctrlKey === true;
@@ -47,7 +53,11 @@ export interface FakeWindowLike {
   frameElement: unknown;
   innerWidth: number;
   innerHeight: number;
-  getComputedStyle: (el?: FakeEl) => { display: string; visibility: string };
+  getComputedStyle: (el?: FakeEl) => {
+    display: string;
+    visibility: string;
+    opacity: string;
+  };
 }
 
 export function makeFakeWindow(): FakeWindowLike {
@@ -72,6 +82,7 @@ export function makeFakeWindow(): FakeWindowLike {
     getComputedStyle: (el?: FakeEl) => ({
       display: el?.display ?? "block",
       visibility: el?.visibility ?? "visible",
+      opacity: el?.opacity ?? "1",
     }),
   };
 }
@@ -153,6 +164,7 @@ interface FakeElOptions {
   readonly inert?: boolean;
   readonly display?: string;
   readonly visibility?: string;
+  readonly opacity?: string;
   readonly scrollHeight?: number;
   readonly clientHeight?: number;
   readonly scrollWidth?: number;
@@ -188,6 +200,7 @@ export class FakeEl {
   inert: boolean;
   display: string;
   visibility: string;
+  opacity: string;
   scrollHeight: number;
   clientHeight: number;
   scrollWidth: number;
@@ -237,6 +250,7 @@ export class FakeEl {
     this.inert = options.inert ?? this.#attrs.has("inert");
     this.display = options.display ?? "block";
     this.visibility = options.visibility ?? "visible";
+    this.opacity = options.opacity ?? "1";
     this.scrollHeight = options.scrollHeight ?? 0;
     this.clientHeight = options.clientHeight ?? 0;
     this.scrollWidth = options.scrollWidth ?? 0;
@@ -441,6 +455,10 @@ export interface FakeDomEnv {
 }
 
 export function installFakeDom(): FakeDomEnv {
+  // A fresh fake page has no pointer anywhere: drop any hover target
+  // a previous test in this process parked on the shared global.
+  delete (globalThis as unknown as Record<string, unknown | undefined>)
+    .__e2eTauriHoveredEl;
   const log: string[] = [];
   const documentElement = new FakeEl("html", log);
   const body = new FakeEl("body", log);
@@ -468,6 +486,7 @@ export function installFakeDom(): FakeDomEnv {
   const fakeGetComputedStyle = (el?: FakeEl) => ({
     display: el?.display ?? "block",
     visibility: el?.visibility ?? "visible",
+    opacity: el?.opacity ?? "1",
   });
   const window = {
     HTMLInputElement: class {},

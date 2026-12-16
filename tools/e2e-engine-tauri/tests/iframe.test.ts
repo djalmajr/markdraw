@@ -84,6 +84,7 @@ function guestFrame(
     rect?: { x: number; y: number; width: number; height: number };
     display?: string;
     visibility?: string;
+    opacity?: string;
     inert?: boolean;
     ownerDocument?: FakeDocumentLike;
   } = {},
@@ -688,6 +689,51 @@ describe("F3: own-window dispatch, own-document execCommand, cross-boundary Tab"
     env.document.body.append(new FakeEl("button", env.log));
     expect(pressOn("n9", "Shift+Tab")).toEqual({ ok: true });
     expect(env.document.activeElement).toBe(before);
+  });
+
+  test("engf fix4: an opacity-0 iframe element hides the whole frame subtree", () => {
+    const guest = makeFrameDoc();
+    frameButton(guest, "Draw");
+    guestFrame(guest, env.document.body, { opacity: "0" });
+    expect(findAll(readTree(), (n) => n.role === "iframe")).toHaveLength(0);
+    expect(findAll(readTree(), (n) => n.name === "Draw")).toHaveLength(0);
+  });
+
+  test("engf fix4: an opacity-0 host ancestor hides frame contents (crossing frames)", () => {
+    const guest = makeFrameDoc();
+    frameButton(guest, "Draw");
+    const wrap = new FakeEl("div", env.log, { opacity: "0" });
+    env.document.body.append(wrap);
+    guestFrame(guest, wrap);
+    expect(findAll(readTree(), (n) => n.role === "iframe")).toHaveLength(0);
+  });
+
+  test("engf fix4: an opacity-0 wrapper inside the frame hides only its subtree", () => {
+    const guest = makeFrameDoc();
+    const wrap = new FakeEl("div", env.log, {
+      opacity: "0",
+      ownerDocument: guest,
+    });
+    const hidden = new FakeEl("button", env.log, { ownerDocument: guest });
+    hidden.appendText("HiddenGuest");
+    wrap.append(hidden);
+    guest.body.append(wrap);
+    frameButton(guest, "VisibleGuest");
+    guestFrame(guest, env.document.body);
+    const names = findAll(readTree(), () => true).map((n) => n.name);
+    expect(names).not.toContain("HiddenGuest");
+    expect(names).toContain("VisibleGuest");
+  });
+
+  test("engf fix4: an opacity-0 frame body leaves the iframe node childless (not unreadable)", () => {
+    const guest = makeFrameDoc();
+    frameButton(guest, "Draw");
+    guestFrame(guest, env.document.body);
+    guest.body.opacity = "0";
+    const [node] = readTree().filter((n) => n.role === "iframe");
+    expect(node).toBeDefined();
+    expect(node?.children).toBeUndefined();
+    expect(node?.text).not.toBe("(frame content not readable)");
   });
 
   test("Shift+Tab crosses host -> guest (backward)", () => {

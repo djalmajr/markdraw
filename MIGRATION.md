@@ -189,7 +189,11 @@ against a held instance. Spawn-mode lifecycle unit tests
   textbox per HTML-AAM) run through one `execute_js`, node-capped
   (`truncated` when capped), elements stamped with
   `Symbol.for('e2e.observation.ref')` so `perform` can re-find them.
-  Matching is `resolveExpression` over that tree.
+  Matching is `resolveExpression` over that tree. An element whose
+  computed `opacity` is `0` — on itself or any ancestor, crossing
+  same-origin frames like the inert/hidden walk — is excluded as
+  hidden (a mid-transition opacity above `0` stays visible); Tab
+  order skips opacity-0 subtrees the same way.
 - Iframes: an `IFRAME` is kept as an `iframe` boundary node (name from
   `aria-label`/`aria-labelledby`, else `title`; `src` reported as an
   attribute). A **same-origin** frame's `contentDocument` is read into
@@ -215,14 +219,28 @@ against a held instance. Spawn-mode lifecycle unit tests
   (the runner's `app.open()` falls back to restart).
 
 **Synthetic-input limit.** The bridge has no keyboard/mouse commands,
-so actions are synthetic DOM events (`isTrusted === false`): `tap`/
-`doubleTap` dispatch `pointerdown → mousedown → pointerup → mouseup
+so actions are synthetic DOM events (`isTrusted === false`): `hover`
+and the pointer path of `tap`/`doubleTap` first move the pointer onto
+the target with the real boundary sequence (`pointerout`/`leave` on
+elements left, `pointerover`/`enter` — enter non-bubbling,
+outer-to-inner — on the entered chain, then `pointermove`; the
+previously hovered element is remembered across calls, so hover-driven
+UI such as HoverCards opens), and `tap`/`doubleTap` then dispatch
+`pointerdown → mousedown → pointerup → mouseup
 → click` with the native mousedown focus default between `mousedown`
 and `pointerup` (skipped when `mousedown` is defaultPrevented; focus
 moves to the nearest focusable ancestor, or the previously focused
 element blurs to `<body>`), and `fill`/`keyboard.type` dispatch per character
 `keydown → keypress → beforeinput → input → keyup`, setting the value
-through the native setter so Solid's `onInput` sees it. The focus
+through the native setter so Solid's `onInput` sees it. A clearing
+`fill` (its clear step, including `fill('')`) and the `clear` action
+announce the landed clear with an `input` event
+(`inputType: deleteContentBackward`) after the value is emptied — on
+a contenteditable only when `execCommand` took the delete, never
+faked — so signals driven by `input` drop the old text. Every
+synthetic `KeyboardEvent` also carries a US-layout `code` derived
+from its `key` (`KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…;
+empty when a character has no US position). The focus
 move synthesizes a synthetic `blur` on the previously focused
 element exactly when the webview's own `focus()` fired none (the
 Tauri WebKitGTK build fires `focusout` but never `blur` on a
@@ -240,7 +258,13 @@ never runs the native default, so `press`/`keyboard.press` either
 emulates the default below or refuses the key with
 `UNSUPPORTED_CAPABILITY` naming the key and element — never a silent
 no-op success. Page `keydown` handlers still receive every accepted
-key; only the defaults listed here are emulated.
+key; only the defaults listed here are emulated. When a `keydown`
+handler calls `preventDefault()`, the emulated default is skipped
+entirely (activation, insertion, newline, submit, caret/deletion,
+scrolling — and no `keypress`), exactly as a browser suppresses its
+default; `keyup` still fires, and preventing `keyup` likewise
+suppresses Space activation. A handler that consumes Enter (mention
+popup) or Space (keybinding recorder) therefore wins over the engine.
 
 | Key | input/textarea | button/link/summary/checkbox | contenteditable (CodeMirror) | elsewhere |
 | --- | --- | --- | --- | --- |
