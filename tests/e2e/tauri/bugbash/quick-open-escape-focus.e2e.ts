@@ -61,7 +61,7 @@ const test = base.extend<{ wsRoot: string }>({
 });
 
 const READ_ACTIVE_ELEMENT =
-  `(() => { const el = document.activeElement; if (!el || el === document.body) return 'body'; return el.classList && el.classList.contains('file-tree-search') ? 'filter' : el.tagName.toLowerCase(); })()`;
+  `(() => { const el = document.activeElement; if (!el || el === document.body) return 'body'; if (el.classList && el.classList.contains('file-tree-search')) return 'filter'; if (el.classList && el.classList.contains('file-tree')) return 'nav'; return el.tagName.toLowerCase(); })()`;
 
 describe("bugbash QO6 Quick Open Escape focus restore", () => {
   test(
@@ -73,15 +73,20 @@ describe("bugbash QO6 Quick Open Escape focus restore", () => {
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      const filter = screen.getByRole("textbox", /filtrar|filter/i);
-      await filter.tap();
+      // The pre-Ctrl+P focus target is the tree navigation itself:
+      // the filter input stopPropagation()s every keydown
+      // (file-tree.tsx search input), so in the real app Ctrl+P
+      // pressed there never reaches the window shortcut handler —
+      // the engine's refusal to claim it on the input is faithful.
+      const nav = screen.getByRole("navigation");
+      await nav.tap();
       await expect
         .poll(async () => String(await tauri.evalJs(READ_ACTIVE_ELEMENT)), {
           timeout: 10_000,
         })
-        .toBe("filter");
+        .toBe("nav");
 
-      await filter.press("Control+p");
+      await nav.press("Control+p");
       const input = screen.getByRole("combobox");
       await expect(input).toBeVisible();
 
@@ -92,7 +97,7 @@ describe("bugbash QO6 Quick Open Escape focus restore", () => {
         .poll(async () => String(await tauri.evalJs(READ_ACTIVE_ELEMENT)), {
           timeout: 10_000,
         })
-        .toBe("filter");
+        .toBe("nav");
     },
   );
 });

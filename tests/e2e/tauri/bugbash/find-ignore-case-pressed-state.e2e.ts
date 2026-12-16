@@ -66,10 +66,12 @@ describe("bugbash PV-6/PV-7 Ignore case pressed state", () => {
       tags: ["bugbash"],
       fail: "PV-6 app defect (a11y): Ignore case is active by default but exposes no aria-pressed, so its state contradicts the matching behaviour",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
 
       await screen.getByRole("button", /find in editor/i).tap();
@@ -78,14 +80,23 @@ describe("bugbash PV-6/PV-7 Ignore case pressed state", () => {
       await expect(screen.getByText("1/2")).toBeVisible();
 
       // …so the toggle must read pressed, and follow each press.
+      // Read the DOM: the toggle's state is a class today, and the
+      // reader's attribute map never carries aria-pressed either way
+      // — 'absent' here is exactly the PV-6 defect assertion.
+      const ignoreCasePressed = async (): Promise<string> =>
+        String(
+          await tauri.evalJs(
+            `(() => { const btns = Array.prototype.slice.call(document.querySelectorAll('button[aria-label="Ignore case"]')); const vis = btns.find(function (b) { return b.offsetParent !== null; }) || btns[0]; return vis ? (vis.getAttribute('aria-pressed') || 'absent') : 'none'; })()`,
+          ),
+        );
       const ignoreCase = screen.getByRole("button", "Ignore case");
-      await expect(ignoreCase).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(ignoreCasePressed, { timeout: 10_000 }).toBe("true");
       await ignoreCase.tap();
       await expect(screen.getByText("0/0")).toBeVisible();
-      await expect(ignoreCase).toHaveAttribute("aria-pressed", "false");
+      await expect.poll(ignoreCasePressed, { timeout: 10_000 }).toBe("false");
       await ignoreCase.tap();
       await expect(screen.getByText("1/2")).toBeVisible();
-      await expect(ignoreCase).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(ignoreCasePressed, { timeout: 10_000 }).toBe("true");
     },
   );
 
@@ -96,21 +107,29 @@ describe("bugbash PV-6/PV-7 Ignore case pressed state", () => {
       tags: ["bugbash"],
       fail: "PV-7 app defect (a11y): same SearchOverlay toggle in the preview bar — active by default, never exposes aria-pressed",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
 
       await screen.getByRole("button", /find in preview/i).tap();
       await screen.getByPlaceholder("Find in page...").fill("sample");
       await expect(screen.getByText("1/1")).toBeVisible();
 
+      const ignoreCasePressed = async (): Promise<string> =>
+        String(
+          await tauri.evalJs(
+            `(() => { const btns = Array.prototype.slice.call(document.querySelectorAll('button[aria-label="Ignore case"]')); const vis = btns.find(function (b) { return b.offsetParent !== null; }) || btns[0]; return vis ? (vis.getAttribute('aria-pressed') || 'absent') : 'none'; })()`,
+          ),
+        );
       const ignoreCase = screen.getByRole("button", "Ignore case");
-      await expect(ignoreCase).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(ignoreCasePressed, { timeout: 10_000 }).toBe("true");
       await ignoreCase.tap();
       await expect(screen.getByText("0/0")).toBeVisible();
-      await expect(ignoreCase).toHaveAttribute("aria-pressed", "false");
+      await expect.poll(ignoreCasePressed, { timeout: 10_000 }).toBe("false");
     },
   );
 });

@@ -64,6 +64,8 @@ describe("bugbash F13 one-word counter", () => {
       const nav = screen.getByRole("navigation");
       await nav.getByText("partials").doubleTap();
       await nav.getByText("intro.adoc").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
 
       await screen

@@ -68,7 +68,6 @@ describe("bugbash AT0 mention Enter acceptance", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AT0 engine artifact: perform.ts execPress Enter emulates the textarea newline even when the app keydown handler preventDefaulted it to accept the mention",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

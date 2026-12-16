@@ -73,7 +73,6 @@ describe("bugbash GS-6 command palette Enter on the highlighted option", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "GS-6 engine artifact: locator press Enter on the role=option row dispatches to the <li>, but the Palette Enter handler lives on the combobox input (aria-activedescendant owner)",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

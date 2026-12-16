@@ -72,15 +72,17 @@ describe("bugbash OM2 excalidraw guest", () => {
       await nav.getByText("arquitetura").doubleTap();
       await nav.getByText("sketch.excalidraw").tap();
 
-      // The guest runs in the z-frame's iframe (inside its shadow
-      // root); the semantic reader skips IFRAMEs, so read the guest
-      // document directly. Same-origin, so this is readable.
+      // The guest runs in an iframe inside nested shadow roots
+      // (the host document has no direct z-frame/iframe to query,
+      // which is why the first probe read '' for 20 s while the
+      // guest was mounted). Walk every shadow root for an iframe
+      // whose same-origin document holds the Excalidraw canvas.
       await expect
         .poll(
           async () =>
             String(
               await tauri.evalJs(
-                `(() => { try { const f = document.querySelector('z-frame'); const ifr = f && f.shadowRoot ? f.shadowRoot.querySelector('iframe') : null; const d = ifr ? ifr.contentDocument : null; if (!d) return ''; if (d.querySelector('.excalidraw')) return 'excalidraw'; if (d.querySelector('canvas')) return 'canvas'; return d.body ? 'body:' + d.body.childElementCount : ''; } catch (e) { return 'err:' + e; } })()`,
+                `(() => { try { function search(root, depth) { if (!root || depth > 8) return ''; const els = root.querySelectorAll ? root.querySelectorAll('*') : []; for (let i = 0; i < els.length; i++) { const el = els[i]; if (el.tagName === 'IFRAME') { try { const d = el.contentDocument; if (d && (d.querySelector('.excalidraw') || d.querySelector('canvas'))) return 'canvas'; } catch (e) {} } if (el.shadowRoot) { const r = search(el.shadowRoot, depth + 1); if (r) return r; } } return ''; } return search(document, 0); } catch (e) { return 'err:' + e; } })()`,
               ),
             ),
           { timeout: 20_000 },

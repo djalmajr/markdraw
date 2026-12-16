@@ -77,7 +77,6 @@ describe("bugbash OR-7/OR-8 dropdown menus expose their items", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OR-7 engine artifact: menu content mounts at opacity 0 (data-starting-style, removed on the next animation frame) and the reader excludes opacity-0 subtrees, so the opened menu reads as empty",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -95,7 +94,6 @@ describe("bugbash OR-7/OR-8 dropdown menus expose their items", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OR-8 engine artifact: same starting-style opacity-0 window hides the just-opened Tree options menu from the reader",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

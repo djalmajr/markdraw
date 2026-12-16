@@ -88,12 +88,16 @@ type Screen = {
     tap: () => Promise<void>;
     fill: (v: string) => Promise<void>;
     press: (k: string) => Promise<void>;
+    getByText: (t: string) => {
+      tap: () => Promise<void>;
+      press: (k: string) => Promise<void>;
+    };
   };
 };
 type Tauri = { evalJs: (s: string) => Promise<unknown> };
 
 async function switchToPortuguese(screen: Screen): Promise<void> {
-  await screen.getByText("notes.md").press("Control+Shift+p");
+  await screen.getByRole("navigation").getByText("notes.md").press("Control+Shift+p");
   await screen.getByPlaceholder("Type a command…").fill("Language");
   await screen.getByRole("option", /Language: Portuguese \(Brazil\)/).tap();
 }
@@ -134,6 +138,8 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     async ({ screen, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("navigation").getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
       await switchToPortuguese(screen as never);
       await expect(screen.getByRole("button", "Find in editor")).toHaveCount(0);
@@ -188,7 +194,7 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await switchToPortuguese(screen as never);
-      await screen.getByText("notes.md").press("Control+Shift+p");
+      await screen.getByRole("navigation").getByText("notes.md").press("Control+Shift+p");
       await expect(screen.getByRole("option", /Find in Files…/)).toHaveCount(0);
       await expect(screen.getByRole("option", /Refresh Workspace/)).toHaveCount(0);
       const tags = String(
@@ -212,7 +218,7 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     async ({ screen, wsRoot }) => {
       void wsRoot;
       await switchToPortuguese(screen as never);
-      await screen.getByText("notes.md").press("Control+Shift+p");
+      await screen.getByRole("navigation").getByText("notes.md").press("Control+Shift+p");
       await screen.getByPlaceholder("Digite um comando…").fill("zzzqx");
       await expect(screen.getByText("No matching command")).toHaveCount(0);
     },
@@ -228,7 +234,7 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await switchToPortuguese(screen as never);
-      await screen.getByText("notes.md").press("Control+,");
+      await screen.getByRole("navigation").getByText("notes.md").press("Control+,");
       await screen.getByRole("tab", /atalhos/i).tap();
       const headings = String(
         await tauri.evalJs(

@@ -86,7 +86,9 @@ describe("bugbash CP-3/CP-4 indent radio menu", () => {
       ).toBeVisible();
       // …and the radio list stays open by ui-sdk design.
       await expect(four).toBeVisible();
-      await expect(four).toHaveAttribute("aria-checked", "true");
+      // Checked state, not the raw attribute: the reader's attribute
+      // map does not carry aria-checked (its checked state does).
+      await expect(four).toBeChecked();
 
       await four.press("Escape");
       await expect(four).toBeHidden();

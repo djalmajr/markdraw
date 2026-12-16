@@ -61,6 +61,17 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// The workspace-actions button sits in a hover-reveal wrapper
+// (resting opacity 0, .workspace-root-actions in index.css); see
+// openRowMenu above for why a locator cannot tap it.
+async function openWorkspaceMenu(
+  tauri: TauriFixtures["tauri"],
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
+  );
+}
+
 describe("bugbash OM3 html word counter after undo", () => {
   test(
     "the counter keeps counting the html document after an edit + undo",
@@ -69,16 +80,17 @@ describe("bugbash OM3 html word counter after undo", () => {
       tags: ["bugbash"],
       fail: "OM3 app defect: editing an .html file runs it through the AsciiDoc converter, whose output drops all but the title, so the word counter reads the converted fragment (2 words) instead of the document (7)",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await screen.getByRole("button", /workspace actions/i).tap();
+      await openWorkspaceMenu(tauri);
       await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
       await screen.getByRole("menuitem", /new file/i).tap();
       const input = screen.getByPlaceholder("name.md");
       await expect(input).toBeVisible();
       await input.fill("probe.html");
       await input.press("Enter");
-
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
       // Unnamed CodeMirror textbox; phase 2 confirms its position
       // among the named filter/chat textboxes.

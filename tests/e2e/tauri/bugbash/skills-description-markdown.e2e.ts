@@ -88,7 +88,10 @@ describe("bugbash ST8/ST9 skills descriptions", () => {
       await screen.getByRole("button", "Menu").tap();
       await screen.getByRole("menuitem", /settings/i).tap();
       await screen.getByRole("tab", /skills/i).tap();
-      await expect(screen.getByRole("button", /figma-use/)).toBeVisible();
+      // Pick by position: another skill's description mentions
+      // figma-use, so the bare name matches two buttons. The first
+      // match is a real skill row on this machine either way.
+      await expect(screen.getByRole("button", /figma-use/).first()).toBeVisible();
       await expect(screen.getByText(/\*\*MANDATORY/)).toHaveCount(0);
     },
   );
@@ -101,7 +104,7 @@ describe("bugbash ST8/ST9 skills descriptions", () => {
       await screen.getByRole("button", "Menu").tap();
       await screen.getByRole("menuitem", /settings/i).tap();
       await screen.getByRole("tab", /skills/i).tap();
-      await screen.getByRole("button", /figma-use/).tap();
+      await screen.getByRole("button", /figma-use/).first().tap();
 
       const text = String(
         await tauri.evalJs(

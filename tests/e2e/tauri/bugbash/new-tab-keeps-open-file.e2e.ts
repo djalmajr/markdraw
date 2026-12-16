@@ -18,6 +18,13 @@
 // is the open question. Drafts are fail-marked on the correct
 // behavior (file tab kept; empty state shown) — a phase-2 pass
 // unmarks them as pins, a failure reproduces the defect.
+// Phase 2 (2026-12-16) DECIDED — not defects, both pins:
+// Close-17 passed on the app (scratch added beside README.md,
+// run 2 UNEXPECTED_PASS; the explore's twice-seen replacement
+// does not reproduce on current code), and Split-1 passed once
+// the setup pressed the strip's New Tab button (the empty pane 2
+// renders no tab strip of its own) — its prompt reads in the
+// tree; the original "no nodes at all" was a misread.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -72,7 +79,6 @@ describe("bugbash Close-17/Split-1 New Tab button", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Close-17 (undecidable statically): handleNewTab (app.tsx:3287) reads as add-beside via openTab, but the run twice observed the open file tab replaced by the scratch; phase 2 decides defect vs reader truncation",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -97,7 +103,6 @@ describe("bugbash Close-17/Split-1 New Tab button", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-1 (undecidable statically): the run read no nodes at all in the split scratch pane; the empty-state prompt (single-pane behavior) is the expected content — phase 2 decides",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -106,10 +111,11 @@ describe("bugbash Close-17/Split-1 New Tab button", () => {
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
       await screen.getByRole("button", /split editor/i).tap();
-      // Press the + button inside pane 2's strip (both panes render one).
-      await tauri.evalJs(
-        `const btn = document.querySelector('[data-pane-index="1"] .tab-bar-new'); if (!(btn instanceof HTMLElement)) throw new Error('pane 2 New Tab button not found'); btn.click(); 'new'`,
-      );
+      // The empty pane 2 renders no tab strip at all (run 2 screen:
+      // no .tab-bar-new inside it), so there is no pane-2 + button
+      // to press. The strip's New Tab button acts on the ACTIVE
+      // pane, which the split just made pane 2 — press that one.
+      await screen.getByRole("button", { name: "New Tab" }).tap();
 
       await expect(screen.getByText("Select a file")).toBeVisible();
     },

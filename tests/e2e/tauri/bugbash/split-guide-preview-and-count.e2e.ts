@@ -98,6 +98,8 @@ describe("bugbash Split-5/Split-13 split guide preview and count", () => {
       await nav.getByText("notes.md").tap();
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("guide.adoc").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
       // No heading assert here: in pure Edit the preview panel
       // (and its heading) is unmounted (review F5) — the editor

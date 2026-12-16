@@ -61,6 +61,8 @@ describe("bugbash F9 banner Menu and autosave", () => {
     async ({ screen, tauri, wsRoot }) => {
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
       await screen
         .getByRole("textbox")

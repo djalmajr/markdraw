@@ -71,12 +71,13 @@ type Screen = {
   getByRole: (role: string, name?: unknown) => {
     tap: () => Promise<void>;
     fill: (v: string) => Promise<void>;
+    getByText: (t: string) => { press: (k: string) => Promise<void> };
   };
 };
 type Tauri = { evalJs: (s: string) => Promise<unknown> };
 
 async function switchToPortuguese(screen: Screen): Promise<void> {
-  await screen.getByText("notes.md").press("Control+Shift+p");
+  await screen.getByRole("navigation").getByText("notes.md").press("Control+Shift+p");
   await screen.getByPlaceholder("Type a command…").fill("Language");
   await screen.getByRole("option", /Language: Portuguese \(Brazil\)/).tap();
 }

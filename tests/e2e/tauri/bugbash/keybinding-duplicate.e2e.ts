@@ -75,7 +75,12 @@ describe("bugbash ST3 duplicate keybinding", () => {
 
       const rowButton = screen.getByRole("button", "Ctrl+/");
       await rowButton.tap();
-      await rowButton.press("Control+l");
+      // Tapping enters recording and the button renames itself to
+      // "Press a key…", so the press must re-locate by that label
+      // (run-2 screen: #n136 "Press a key…" [focused]).
+      await screen
+        .getByRole("button", { name: /press a key/i })
+        .press("Control+l");
 
       await expect(
         screen.getByText(/already|conflict|duplicate|in use/i),

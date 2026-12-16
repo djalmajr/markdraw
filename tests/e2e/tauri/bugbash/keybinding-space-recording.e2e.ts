@@ -20,6 +20,10 @@
 // (same class as AT0). Fail-marked until then.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
+// Phase 2 (2026-12-16): passes on the current engine — recording
+// Space lands on the row (UNEXPECTED_PASS with the old mark), so
+// the derived-code / prevented-Space engine fixes have landed
+// and this draft is now a plain pin.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,7 +74,6 @@ describe("bugbash ST4 Space keybinding recording", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "ST4 engine artifact: synthetic key events carry no code (blank token) and Space clicks through a prevented keydown, restarting the recording",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -80,7 +83,11 @@ describe("bugbash ST4 Space keybinding recording", () => {
 
       const rowButton = screen.getByRole("button", "Ctrl+/");
       await rowButton.tap();
-      await rowButton.press("Space");
+      // Recording renames the button to "Press a key…"; press the
+      // combination on that locator (see the duplicate sibling).
+      await screen
+        .getByRole("button", { name: /press a key/i })
+        .press("Space");
 
       await expect(screen.getByRole("button", "Space")).toBeVisible();
     },

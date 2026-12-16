@@ -55,6 +55,17 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// The workspace-actions button sits in a hover-reveal wrapper
+// (resting opacity 0, .workspace-root-actions in index.css); see
+// openRowMenu above for why a locator cannot tap it.
+async function openWorkspaceMenu(
+  tauri: TauriFixtures["tauri"],
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
+  );
+}
+
 describe("bugbash F15 Workspace actions shortcut hints", () => {
   test(
     "the root menu shows the same shortcut hints as the file menu",
@@ -63,9 +74,9 @@ describe("bugbash F15 Workspace actions shortcut hints", () => {
       tags: ["bugbash"],
       fail: "F15 app defect (low): Workspace actions menu omits the shortcut hints the file-level menu shows for the same actions",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await screen.getByRole("button", /workspace actions/i).tap();
+      await openWorkspaceMenu(tauri);
 
       await expect(screen.getByRole("menuitem", /new file/i)).toContainText(
         "Ctrl+N",

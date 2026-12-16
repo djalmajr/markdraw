@@ -74,6 +74,8 @@ describe("bugbash PV-5/PV-12 find query across unmounts", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
 
       await screen.getByRole("button", /find in editor/i).tap();
@@ -101,6 +103,7 @@ describe("bugbash PV-5/PV-12 find query across unmounts", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("guide.adoc").tap();
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
 
       await screen.getByRole("button", /find in editor/i).tap();

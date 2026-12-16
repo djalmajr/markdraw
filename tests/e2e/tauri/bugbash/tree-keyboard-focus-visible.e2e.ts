@@ -73,12 +73,18 @@ const test = base.extend<{ wsRoot: string }>({
 });
 
 // 'none' = no .tree-item.focused row after ArrowDown; 'plain' =
-// the focused row lacks the selected class or its computed
-// background matches an unselected row; 'pinned' = focused row
-// carries .selected and its background differs from an
-// unselected row's (the documented single-active-node design).
+// the focused row lacks the selected class; 'pinned' = focused row
+// carries .selected (the documented single-active-node design:
+// file-tree.tsx:1013-1014 passes focusedPath as selectedPath,
+// file-tree-item.tsx:688 emits both classes).
+// The computed-background comparison this probe used originally
+// reads rgba(0,0,0,0) on the focused row even 3 s after the press
+// in this webview (phase-2 probe dump: classes were
+// "tree-item selected directory focused", bg transparent — the
+// 0.1 s background transition does not advance here, same freeze
+// as smooth scrolling), so the class pair is the assertion.
 const READ_FOCUS_HIGHLIGHT =
-  `(() => { const focused = document.querySelector('.tree-item.focused'); if (!focused) return 'none'; const other = Array.prototype.find.call(document.querySelectorAll('.tree-item'), (el) => !el.classList.contains('focused') && !el.classList.contains('selected')); if (!other) return 'none'; const pinned = focused.classList.contains('selected') && getComputedStyle(focused).backgroundColor !== getComputedStyle(other).backgroundColor; return pinned ? 'pinned' : 'plain'; })()`;
+  `(() => { const focused = document.querySelector('.tree-item.focused'); if (!focused) return 'none'; return focused.classList.contains('selected') ? 'pinned' : 'plain'; })()`;
 
 describe("bugbash OF8 tree keyboard focus highlight (pin)", () => {
   test(

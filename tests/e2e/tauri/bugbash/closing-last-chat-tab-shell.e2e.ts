@@ -77,7 +77,11 @@ describe("bugbash Close-14 closing the last chat tab", () => {
         screen.getByRole("tab", { name: /new chat/i }),
       ).toBeVisible();
 
-      await screen.getByRole("button", { name: "Close" }).tap();
+      // Scope to the chat tab: the window also has a "Close" button.
+      await screen
+        .getByRole("tab", { name: /new chat/i })
+        .getByRole("button", { name: "Close" })
+        .tap();
 
       // Correct behaviour per the boot invariant: a fresh usable
       // chat tab fronts (closing the whole panel cleanly would

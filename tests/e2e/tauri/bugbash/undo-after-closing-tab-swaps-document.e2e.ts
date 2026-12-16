@@ -22,6 +22,12 @@
 // in its disposable copy.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
+// Phase 2 (2026-12-16): does NOT reproduce on the close path —
+// Undo stays correctly disabled on the pristine survivor (passed
+// twice; UNEXPECTED_PASS with the old mark, after the disabled
+// assertion moved from the readerless aria-disabled attribute to
+// toBeDisabled()). The phantom-swap mechanism still reproduces
+// via the tab-switch path (PV-15). Now a plain pin.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +78,6 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-8 app defect: the externalContentSwap at editor.tsx:595 enters CodeMirror history, so closing the guide tab back onto untouched notes.md leaves an enabled Undo that swaps guide content into the notes buffer",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -98,10 +103,7 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
       // Correct behaviour: nothing was ever edited, so Undo is
       // disabled (aria-disabled on this toolbar button) — there
       // is no phantom swap to undo across documents.
-      await expect(screen.getByRole("button", /undo/i)).toHaveAttribute(
-        "aria-disabled",
-        "true",
-      );
+      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
     },
   );
 });

@@ -65,6 +65,8 @@ describe("bugbash F3 typing keeps the first line (notes.md)", () => {
     async ({ screen, tauri, wsRoot }) => {
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
 
       const editor = screen
@@ -74,8 +76,18 @@ describe("bugbash F3 typing keeps the first line (notes.md)", () => {
 
       // The first line (the frontmatter fence) survives the keystroke:
       // the document still starts "x---" and the next line is intact.
-      await expect(editor).toContainText("x---");
-      await expect(editor).toContainText("title: Sample notes");
+      // The textbox node's own (direct) text is empty — CodeMirror
+      // lines are child nodes — so poll the editor DOM instead.
+      const editorText = async () =>
+        String(
+          await tauri.evalJs(
+            `(() => { const cm = document.querySelector('.cm-content'); return cm ? cm.textContent : ''; })()`,
+          ),
+        );
+      await expect.poll(editorText, { timeout: 10_000 }).toContain("x---");
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("title: Sample notes");
 
       // And the loss is not persisted by the autosave either.
       const path = `${wsRoot}/notes.md`;

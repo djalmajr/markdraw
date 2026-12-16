@@ -93,6 +93,8 @@ describe("bugbash IN0 Ctrl+I decision probe", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("navigation").getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
 
       const editor = screen

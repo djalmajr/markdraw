@@ -68,13 +68,16 @@ describe("bugbash F6 guide.adoc preview rendering", () => {
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
-      const article = screen.getByRole("article");
-      // The included sentence arrives whole (its inline-code spans are
-      // separate tree nodes, not missing text).
-      await expect(article).toContainText("This text is included from");
-      await expect(article).toContainText("partials/intro.adoc");
-      await expect(article).toContainText("Body paragraph with");
-      await expect(article).toContainText("emphasis");
+      // The reader reports direct text only, so the article node
+      // itself reads empty; assert on the paragraph/text nodes
+      // (inline-code and emphasis spans are separate tree nodes,
+      // not missing text — the run's own screen shows both).
+      await expect(
+        screen.getByText(/This text is included from/),
+      ).toBeVisible();
+      await expect(screen.getByText("partials/intro.adoc")).toBeVisible();
+      await expect(screen.getByText(/Body paragraph with/)).toBeVisible();
+      await expect(screen.getByText("emphasis", { exact: true })).toBeVisible();
       await expect(screen.getByRole("heading", "First section")).toBeVisible();
       await expect(screen.getByRole("heading", "Second section")).toBeVisible();
     },

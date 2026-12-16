@@ -68,6 +68,8 @@ describe("bugbash ST6 preview find Escape", () => {
     async ({ screen, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("navigation").getByText("guide.adoc").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Preview")).toBeEnabled();
       await screen.getByRole("tab", "Preview").tap();
       await screen.getByRole("button", /find in preview/i).tap();
       const field = screen.getByPlaceholder("Find in page...");

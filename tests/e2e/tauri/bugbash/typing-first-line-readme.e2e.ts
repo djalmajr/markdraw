@@ -57,10 +57,12 @@ describe("bugbash F4 typing keeps the first line (README.md)", () => {
   test(
     "typing a marker inserts it and leaves the first line intact",
     { platforms: ["tauri"], tags: ["bugbash"] },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("README.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
 
       const editor = screen
@@ -74,8 +76,21 @@ describe("bugbash F4 typing keeps the first line (README.md)", () => {
       // "# Sample workspace" on the same line and that line is no
       // longer an ATX heading even though no text was lost. The two
       // editor assertions below are the first-line proof.
-      await expect(editor).toContainText("# Sample workspace");
-      await expect(editor).toContainText("(edited by test2)");
+      // Poll the editor DOM: the textbox node's direct text is
+      // empty (CodeMirror lines are child nodes), so a locator
+      // text assertion on it can never see the typed marker.
+      const editorText = async () =>
+        String(
+          await tauri.evalJs(
+            `(() => { const cm = document.querySelector('.cm-content'); return cm ? cm.textContent : ''; })()`,
+          ),
+        );
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("# Sample workspace");
+      await expect
+        .poll(editorText, { timeout: 10_000 })
+        .toContain("(edited by test2)");
     },
   );
 });

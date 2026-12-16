@@ -62,6 +62,8 @@ describe("bugbash PV-9 font size steps", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("README.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
 
       const increase = screen.getByRole("button", "Increase font size");

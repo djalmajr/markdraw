@@ -18,6 +18,10 @@
 // Expected failure until external swaps are excluded from history.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
+// Phase 2 (2026-12-16) split the pair: PV-15 (tab switch)
+// reproduces and keeps its fail mark; PV-17 (Go back) does NOT
+// reproduce — Undo stays correctly disabled (UNEXPECTED_PASS
+// with the old mark) — so PV-17 is now a plain pin.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,6 +79,8 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
       const nav = screen.getByRole("navigation");
 
       await nav.getByText("guide.adoc").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       // Control: a freshly opened, never-edited file starts clean.
       await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
@@ -99,13 +105,14 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "PV-17 app defect: Go-back activation swaps the document through the same external-content path, recording a phantom undo entry",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
 
       await nav.getByText("guide.adoc").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       await nav.getByText("notes.md").tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();

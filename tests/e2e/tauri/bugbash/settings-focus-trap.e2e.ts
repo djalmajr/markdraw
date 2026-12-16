@@ -23,6 +23,12 @@
 // after the engine fix signals the mark can be dropped).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
+// Phase 2 (2026-12-16): passes on the current engine — 25
+// synthetic Tabs stayed inside the dialog (UNEXPECTED_PASS with
+// the old mark), so the trap-honoring engine change has landed
+// and this draft is now a plain pin. The descriptor gained a
+// positional fallback for name-less controls (run 2 died on
+// getByRole("checkbox", "") instead).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,7 +79,6 @@ describe("bugbash AB3 settings focus trap", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AB3 engine artifact: perform.ts Tab focuses its precomputed next tabbable unconditionally, ignoring a trap keydown's preventDefault, so synthetic Tab escapes a modal dialog that traps a real user's Tab",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -89,14 +94,18 @@ describe("bugbash AB3 settings focus trap", () => {
       for (let i = 0; i < 25; i++) {
         const descriptor = String(
           await tauri.evalJs(
-            `(() => { const a = document.activeElement; if (!a || a === document.body) return ''; const role = a.getAttribute('role') || (a.tagName === 'BUTTON' ? 'button' : a.tagName === 'INPUT' ? 'checkbox' : ''); const name = (a.getAttribute('aria-label') || a.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 60); return role + '|' + name; })()`,
+            `(() => { const a = document.activeElement; if (!a || a === document.body) return ''; function roleOf(el) { const r = (el.getAttribute('role') || '').trim().split(/\\s+/)[0]; if (r) return r; if (el.tagName === 'BUTTON') return 'button'; if (el.tagName === 'INPUT') { const t = (el.getAttribute('type') || 'text').toLowerCase(); if (t === 'checkbox') return 'checkbox'; if (t === 'radio') return 'radio'; if (t === 'button' || t === 'submit' || t === 'reset' || t === 'image') return 'button'; if (t === 'range') return 'slider'; if (t === 'number') return 'spinbutton'; return 'textbox'; } if (el.tagName === 'A' && el.hasAttribute('href')) return 'link'; return ''; } const role = roleOf(a); if (!role) return ''; const name = (a.getAttribute('aria-label') || a.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 60); const idx = Array.prototype.slice.call(document.querySelectorAll('*')).filter(function (el) { return roleOf(el) === role; }).indexOf(a); return role + '|' + name + '|' + idx; })()`,
           ),
         );
-        const sep = descriptor.indexOf("|");
-        if (sep <= 0) break;
-        const role = descriptor.slice(0, sep);
-        const name = descriptor.slice(sep + 1);
-        await screen.getByRole(role as never, name).press("Tab");
+        const parts = descriptor.split("|");
+        if (parts.length < 3 || !parts[0]) break;
+        const [role, name, idxRaw] = parts as [string, string, string];
+        // Name-less controls (settings switches/checkboxes) have no
+        // accessible name to locate by; press by position instead.
+        const target = name
+          ? screen.getByRole(role as never, name)
+          : screen.getByRole(role as never).nth(Number(idxRaw));
+        await target.press("Tab");
       }
 
       const inside = await tauri.evalJs(

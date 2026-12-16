@@ -66,20 +66,32 @@ const test = base.extend<{ wsRoot: string }>({
 const FRAME_SRC_PROBE =
   `(() => { const f = document.querySelector('iframe.html-preview-frame'); return f ? (f.getAttribute('src') || '') : ''; })()`;
 
+// The workspace-actions button sits in a hover-reveal wrapper
+// (resting opacity 0, .workspace-root-actions in index.css); see
+// openRowMenu above for why a locator cannot tap it.
+async function openWorkspaceMenu(
+  tauri: TauriFixtures["tauri"],
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
+  );
+}
+
 describe("bugbash OM6+OM11 html preview frame", () => {
   test(
     "probe.html mounts its preview iframe in Preview and Edit & Preview",
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await screen.getByRole("button", /workspace actions/i).tap();
+      await openWorkspaceMenu(tauri);
       await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
       await screen.getByRole("menuitem", /new file/i).tap();
       const input = screen.getByPlaceholder("name.md");
       await expect(input).toBeVisible();
       await input.fill("probe.html");
       await input.press("Enter");
-
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
       // Unnamed CodeMirror textbox; phase 2 confirms its position.
       const editor = screen.getByRole("textbox").nth(1);

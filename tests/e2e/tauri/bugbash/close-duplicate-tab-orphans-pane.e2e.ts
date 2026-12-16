@@ -66,6 +66,21 @@ const test = base.extend<{ wsRoot: string }>({
 
 const TAB_NAMES_JS = `JSON.stringify(Array.prototype.slice.call(document.querySelectorAll('.tab-bar-item-name')).map(function (n) { return (n.textContent || '').trim(); }))`;
 
+// The row "..." button is hover-reveal only (resting opacity 0,
+// .tree-item-more in index.css) and the reader excludes resting
+// opacity-0 subtrees, so no locator can tap it (synthetic hover
+// cannot trigger CSS :hover). Click the row's own button in the DOM
+// instead — the same trigger a real user clicks (precedent:
+// chat-history-archive-row.e2e.ts).
+async function openRowMenu(
+  tauri: TauriFixtures["tauri"],
+  rowName: string,
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const items = Array.prototype.slice.call(document.querySelectorAll('.tree-item')); const row = items.find(function (el) { const n = el.querySelector('.tree-name'); return n && (n.textContent || '').trim() === ${JSON.stringify(rowName)}; }); if (!row) throw new Error('tree row not found: ' + ${JSON.stringify(rowName)}); const b = row.querySelector('button.tree-item-more'); if (!(b instanceof HTMLElement)) throw new Error('row menu button not found'); b.click(); return 'opened'; })()`,
+  );
+}
+
 describe("bugbash PV-13 close one duplicate tab", () => {
   test(
     "closing one of two guide.adoc tabs leaves the other tab owning the pane",
@@ -89,7 +104,7 @@ describe("bugbash PV-13 close one duplicate tab", () => {
       await screen
         .getByRole("textbox", /filtrar|filter/i)
         .fill("notes");
-      await nav.getByRole("button", /more options/i).tap();
+            await openRowMenu(tauri, "notes.md");
       await screen.getByRole("menuitem", /open in new tab/i).tap();
       await screen
         .getByRole("textbox", /filtrar|filter/i)

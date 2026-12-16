@@ -20,6 +20,13 @@
 // draft: same history lifecycle, opposite symptom.)
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
+// Phase 2 (2026-12-16): this exact path (Edit mounted, tree
+// round-trip) does NOT reproduce — Undo correctly stays disabled
+// (UNEXPECTED_PASS with the old fail mark), so the draft is now a
+// plain pin. The swap-recording mechanism still reproduces via
+// the tab-switch path (PV-15, undo-enabled-after-switch.e2e.ts),
+// which keeps its fail mark; tree loads apparently recreate the
+// editor/history cleanly where tab switches reuse it.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,7 +77,6 @@ describe("bugbash TB5 Undo after load", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "TB5 app defect: the external content swap on file load is recorded in CodeMirror history (no addToHistory=false), so Undo is enabled with nothing the user did to undo",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -79,6 +85,8 @@ describe("bugbash TB5 Undo after load", () => {
       // in Preview it is unmounted and no content swap ever reaches
       // CodeMirror (the state the explore run actually exercised).
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
       await nav.getByText("README.md").tap();
       await nav.getByText("notes.md").tap();

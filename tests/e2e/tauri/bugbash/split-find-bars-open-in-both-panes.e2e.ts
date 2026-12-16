@@ -91,11 +91,14 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("guide.adoc").tap();
       // Edit & Preview (not pure Edit): the heading assert below
       // lives in the preview panel, unmounted in pure Edit (F5).
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
@@ -118,6 +121,8 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("guide.adoc").tap();

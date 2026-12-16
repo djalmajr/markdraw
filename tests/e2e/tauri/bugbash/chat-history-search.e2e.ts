@@ -62,6 +62,12 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// The displayed "New chat" label exists as tab, history row and
+// elsewhere, so text locators on it are ambiguous; read the
+// history list's DOM text instead (same pattern as the untitled
+// sibling draft).
+const HISTORY_TEXT_JS = `(() => { const el = document.querySelector('.rp-history-list'); return el ? (el.textContent || '') : ''; })()`;
+
 describe("bugbash HI2 chat history search", () => {
   test(
     "searching a chat's displayed title keeps its row",
@@ -70,12 +76,12 @@ describe("bugbash HI2 chat history search", () => {
       tags: ["bugbash"],
       fail: "HI2 app defect: searchChatSessions matches the stored title only, so the displayed default title of an untitled chat is unsearchable",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", /chat history/i).tap();
-      await expect(screen.getByText("New chat")).toBeVisible();
+      expect(String(await tauri.evalJs(HISTORY_TEXT_JS))).toContain("New chat");
       await screen.getByPlaceholder("Search chats…").fill("New chat");
-      await expect(screen.getByText("New chat")).toBeVisible();
+      expect(String(await tauri.evalJs(HISTORY_TEXT_JS))).toContain("New chat");
     },
   );
 
@@ -86,10 +92,10 @@ describe("bugbash HI2 chat history search", () => {
       tags: ["bugbash"],
       fail: "AT11 app defect: the filtered-empty state reuses the no-chats-yet text, conflating no matches with no chats at all",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", /chat history/i).tap();
-      await expect(screen.getByText("New chat")).toBeVisible();
+      expect(String(await tauri.evalJs(HISTORY_TEXT_JS))).toContain("New chat");
       await screen.getByPlaceholder("Search chats…").fill("zzqx");
       await expect(screen.getByText("No chats yet")).toHaveCount(0);
     },

@@ -73,6 +73,8 @@ describe("bugbash AT10 Outline headings", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("navigation").getByText("README.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
 
       await tauri.evalJs(

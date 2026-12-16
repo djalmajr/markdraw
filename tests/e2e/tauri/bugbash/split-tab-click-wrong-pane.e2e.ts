@@ -111,8 +111,10 @@ async function setupGuideInactiveInPane2(
   await nav.getByText("guide.adoc").doubleTap();
   // Editor mode is per tab: store Edit & Preview on the guide tab so a
   // later activation of it mounts an editor (point check F1).
+    await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
   await screen.getByRole("tab", "Edit & Preview").tap();
   await nav.getByText("README.md").tap();
+  await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
   await screen.getByRole("tab", "Edit & Preview").tap();
   await expect(
     screen.getByRole("heading", "Sample workspace"),
@@ -125,20 +127,25 @@ async function setupGuideInactiveInPane2(
 describe("bugbash Split-11/Split-12 split tab activation", () => {
   test(
     "PIN pointer tap on pane 2's guide tab (after focusing pane 1) shows the guide on the first click",
-    { platforms: ["tauri"], tags: ["bugbash"] },
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "Split-12 app defect (pointer trigger): first tap on pane 2's inactive guide tab after focusing pane 1 leaves README in pane 2 — activation resolves via activePane() before any flip takes effect (phase 2: the review-F4 mousedown-flip assumption does not hold for the engine tap path)",
+    },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       // Guide present but INACTIVE in pane 2 (README active there);
       // precondition asserted inside the setup helper.
       await setupGuideInactiveInPane2(screen, tauri);
 
-      // Pointer path PIN: the tap's mousedown flips the active
-      // pane to pane 2 before the click resolves it, so the first
-      // click already works on current code (review F4) — and
-      // under this precondition a no-op would leave README on
-      // screen, so the pin discriminates the flip too (F1). Phase
-      // 2 also answers whether a real pointer behaves this way or
-      // dnd-kit suppresses the compat mousedown.
+      // Pointer path: review F4 expected the tap's mousedown to
+      // flip the active pane to pane 2 before the click resolves
+      // it, making the first click work (a pin). Phase 2 answered
+      // no: the first tap leaves README in pane 2 (assertion at
+      // the end fails by design now) — under this precondition a
+      // no-op leaves README on screen, so the case discriminates
+      // the flip either way. Split-12 therefore covers the
+      // pointer trigger too, not only the keyboard one below.
       await screen.getByRole("button", "notes.md").first().tap();
       await screen.getByRole("button", /^guide\.adoc/).tap();
 
@@ -192,6 +199,7 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
       // Pane 2 back to its guide tab (pointer is fine here: pane
       // 2 is already the active pane).
       await screen.getByRole("button", /^guide\.adoc/).tap();
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
 

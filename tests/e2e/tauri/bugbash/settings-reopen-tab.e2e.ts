@@ -71,9 +71,7 @@ describe("bugbash ST2 settings reopen tab", () => {
 
       await screen.getByRole("button", "Menu").tap();
       await screen.getByRole("menuitem", /settings/i).tap();
-      await expect(
-        screen.getByRole("tab", /keybindings/i),
-      ).toHaveAttribute("aria-selected", "true");
+      await expect(screen.getByRole("tab", /keybindings/i)).toBeSelected();
     },
   );
 });

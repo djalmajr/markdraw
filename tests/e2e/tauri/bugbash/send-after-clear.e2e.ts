@@ -71,7 +71,6 @@ describe("bugbash AT8 Send after clearing", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AT8 engine artifact: fill('') clears via the native setter without an input event, so the app's input signal keeps the stale non-empty draft and Send stays enabled",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

@@ -71,7 +71,6 @@ describe("bugbash AT6 Context usage hover card", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AT6 engine artifact: engine hover never dispatches pointerenter/mouseenter, the events the HoverCard trigger binds; a tap by design does not open a hover card",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

@@ -49,6 +49,21 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// The row "..." button is hover-reveal only (resting opacity 0,
+// .tree-item-more in index.css) and the reader excludes resting
+// opacity-0 subtrees, so no locator can tap it (synthetic hover
+// cannot trigger CSS :hover). Click the row's own button in the DOM
+// instead — the same trigger a real user clicks (precedent:
+// chat-history-archive-row.e2e.ts).
+async function openRowMenu(
+  tauri: TauriFixtures["tauri"],
+  rowName: string,
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const items = Array.prototype.slice.call(document.querySelectorAll('.tree-item')); const row = items.find(function (el) { const n = el.querySelector('.tree-name'); return n && (n.textContent || '').trim() === ${JSON.stringify(rowName)}; }); if (!row) throw new Error('tree row not found: ' + ${JSON.stringify(rowName)}); const b = row.querySelector('button.tree-item-more'); if (!(b instanceof HTMLElement)) throw new Error('row menu button not found'); b.click(); return 'opened'; })()`,
+  );
+}
+
 describe("bugbash F7 Move to Trash menu item", () => {
   test(
     "Move to Trash opens only the confirmation dialog, not the file",
@@ -57,15 +72,12 @@ describe("bugbash F7 Move to Trash menu item", () => {
       tags: ["bugbash"],
       fail: "F7 app defect: Move to Trash menu-item click bubbles to the row onClick and opens the file behind the dialog",
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen
         .getByRole("textbox", /filtrar|filter/i)
         .fill("guide");
-      await screen
-        .getByRole("navigation")
-        .getByRole("button", /more options/i)
-        .tap();
+      await openRowMenu(tauri, "guide.adoc");
       await expect(screen.getByRole("menuitem", /move to trash/i)).toBeVisible();
 
       await screen.getByRole("menuitem", /move to trash/i).tap();

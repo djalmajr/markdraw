@@ -10,6 +10,11 @@
 // Expected failure until history survives the mode switch.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
+// Phase 2 (2026-12-16): does NOT reproduce — Undo stays available
+// across the Edit → Preview → Edit round-trip on the app
+// (UNEXPECTED_PASS with the old fail mark), so this draft is now
+// a plain pin. Whatever preserves/restores history across the
+// Preview unmount on current code, the explore symptom is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,12 +65,13 @@ describe("bugbash F2 undo history across mode switch", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F2 app defect: Preview unmounts the editor and its fresh CodeMirror history returns with Undo/Redo disabled even though the edit remains",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
 
       const editor = screen

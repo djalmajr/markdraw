@@ -92,6 +92,21 @@ async function readTabs(
   }[];
 }
 
+// The row "..." button is hover-reveal only (resting opacity 0,
+// .tree-item-more in index.css) and the reader excludes resting
+// opacity-0 subtrees, so no locator can tap it (synthetic hover
+// cannot trigger CSS :hover). Click the row's own button in the DOM
+// instead — the same trigger a real user clicks (precedent:
+// chat-history-archive-row.e2e.ts).
+async function openRowMenu(
+  tauri: TauriFixtures["tauri"],
+  rowName: string,
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const items = Array.prototype.slice.call(document.querySelectorAll('.tree-item')); const row = items.find(function (el) { const n = el.querySelector('.tree-name'); return n && (n.textContent || '').trim() === ${JSON.stringify(rowName)}; }); if (!row) throw new Error('tree row not found: ' + ${JSON.stringify(rowName)}); const b = row.querySelector('button.tree-item-more'); if (!(b instanceof HTMLElement)) throw new Error('row menu button not found'); b.click(); return 'opened'; })()`,
+  );
+}
+
 /**
  * PV-13's proven chain for two guide.adoc tabs: guide (preview) →
  * README double-tap (pinned) → guide tap → "Open in New Tab" on
@@ -111,7 +126,7 @@ async function makeGuideTwins(
   await nav.getByText("README.md").doubleTap();
   await nav.getByText("guide.adoc").tap();
   await screen.getByRole("textbox", /filtrar|filter/i).fill("notes");
-  await nav.getByRole("button", /more options/i).tap();
+  await openRowMenu(tauri, "notes.md");
   await screen.getByRole("menuitem", /open in new tab/i).tap();
   await screen.getByRole("textbox", /filtrar|filter/i).fill("gu");
   await nav.getByText("guide.adoc").tap();
@@ -143,7 +158,11 @@ async function openTabContextMenu(
 describe("bugbash Close-3/4/5 duplicate-tab bulk operations (undecidable)", () => {
   test(
     "Close Others on one guide twin keeps exactly one guide tab",
-    { platforms: ["tauri"], tags: ["bugbash"] },
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "Close-3 app defect: the guide twins share one tab id (captured data-tab-id x2 identical in setup), so closeOtherTabs by id keeps both twins instead of closing the other",
+    },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const guides = await makeGuideTwins(screen, tauri);
@@ -162,7 +181,11 @@ describe("bugbash Close-3/4/5 duplicate-tab bulk operations (undecidable)", () =
 
   test(
     "Close to the Right on the first guide twin keeps it and the New Tab button",
-    { platforms: ["tauri"], tags: ["bugbash"] },
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "Close-4 app defect: the guide twins share one tab id (captured x2 identical), so Close to the Right by id removes the clicked twin too — both gone",
+    },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const guides = await makeGuideTwins(screen, tauri);
@@ -180,7 +203,11 @@ describe("bugbash Close-3/4/5 duplicate-tab bulk operations (undecidable)", () =
 
   test(
     "Move to Other Pane leaves the source pane with its remaining guide twin",
-    { platforms: ["tauri"], tags: ["bugbash"] },
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+      fail: "Close-5 app defect: the guide twins share one tab id (captured x2 identical), so Move to Other Pane by id removes both twins from the source pane",
+    },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const guides = await makeGuideTwins(screen, tauri);

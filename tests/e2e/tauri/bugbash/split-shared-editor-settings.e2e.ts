@@ -68,13 +68,14 @@ describe("bugbash Split-7/10/15 shared editor settings", () => {
   test(
     "Wrap text is one global setting: toggling it in pane 2 flips pane 1's button too",
     { platforms: ["tauri"], tags: ["bugbash"] },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
       // Edit & Preview (not pure Edit): the heading asserts live
       // in the preview panel, unmounted in pure Edit (review F5);
       // the editor toolbar is mounted in both modes.
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
@@ -82,19 +83,28 @@ describe("bugbash Split-7/10/15 shared editor settings", () => {
       // Guide lands in the new active pane 2; put it in Edit &
       // Preview too (banner tabs follow the active pane).
       await nav.getByText("guide.adoc").tap();
+      await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
       const wraps = screen.getByRole("button", { name: /wrap text/i });
       await expect(wraps).toHaveCount(2);
-      const before = await wraps.nth(0).getAttribute("aria-pressed");
+      // aria-pressed lives in the reader's state map, not its
+      // attribute map, so read the DOM per pane instead.
+      const wrapPressed = async (pane: number): Promise<string> =>
+        String(
+          await tauri.evalJs(
+            `(() => { const root = document.querySelector('[data-pane-index="${pane}"]'); const btns = root ? Array.prototype.slice.call(root.querySelectorAll('button')) : []; const b = btns.find(function (x) { return (x.getAttribute('aria-label') || x.textContent || '').trim() === 'Wrap text'; }); return b ? (b.getAttribute('aria-pressed') || 'absent') : 'none'; })()`,
+          ),
+        );
+      const before = await wrapPressed(0);
       await wraps.nth(1).tap();
       // Both panes read the single wrapText signal: pane 1's
       // button flips with pane 2's (by design — contrast the
       // documented per-pane Wrap wide tables).
       const flipped = before === "true" ? "false" : "true";
-      await expect(wraps.nth(0)).toHaveAttribute("aria-pressed", flipped);
-      await expect(wraps.nth(1)).toHaveAttribute("aria-pressed", flipped);
+      await expect.poll(() => wrapPressed(0), { timeout: 10_000 }).toBe(flipped);
+      await expect.poll(() => wrapPressed(1), { timeout: 10_000 }).toBe(flipped);
     },
   );
 });
