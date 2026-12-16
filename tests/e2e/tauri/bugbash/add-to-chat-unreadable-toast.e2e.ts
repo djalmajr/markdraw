@@ -85,8 +85,10 @@ describe("bugbash OM12 Add to chat on an unreadable binary", () => {
       await screen.getByRole("menuitem", /add to chat/i).tap();
       // MRK-55 (owner decision 2026-12-16): a file the chat cannot read
       // gives visible feedback naming it — never silence, never a chip.
+      // The toast's text is also mirrored by the live region that
+      // announces it, so two nodes match; the visible toast is the first.
       await expect(
-        screen.getByText(/can't add .archive\.bin. to the chat/i),
+        screen.getByText(/can't add .archive\.bin. to the chat/i).nth(0),
       ).toBeVisible();
       await expect(
         screen.getByRole("button", /remove from context/i),
