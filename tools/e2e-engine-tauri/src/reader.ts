@@ -192,7 +192,10 @@ export const READER_SOURCE = `(function (opts) {
       var isSecure = itype === 'password';
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
         if (!isSecure) node.value = cut(String(child.value == null ? '' : child.value), 512);
-        states.empty = String(child.value == null ? '' : child.value) === '';
+        // states.empty is never reported on a secure field (contract:
+        // absent means the engine does not say) — not even derived
+        // from the withheld value.
+        if (!isSecure) states.empty = String(child.value == null ? '' : child.value) === '';
         if (child.hasAttribute('readonly')) states.readonly = true;
       } else if (tag === 'SELECT') {
         if (child.value != null) node.value = cut(String(child.value), 512);

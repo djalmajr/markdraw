@@ -184,6 +184,27 @@ modelled; real input (e.g. `wtype` against the focused eDP-2 window) is
 a later, opt-in option. Editor-composition behaviour is not proven by
 this layer.
 
+**`press` keys: emulated or refused.** A synthetic `KeyboardEvent`
+never runs the native default, so `press`/`keyboard.press` either
+emulates the default below or refuses the key with
+`UNSUPPORTED_CAPABILITY` naming the key and element — never a silent
+no-op success. Page `keydown` handlers still receive every accepted
+key; only the defaults listed here are emulated.
+
+| Key | input/textarea | button/link/checkbox | contenteditable (CodeMirror) | elsewhere |
+| --- | --- | --- | --- | --- |
+| character (no Ctrl/Meta/Alt) | insert at caret | dispatched to handlers | insert via `beforeinput` + `execCommand('insertText')`; refused if the editor refuses insertion | dispatched |
+| `Space` | insert a space (text-like) | activate: click after `keyup` (link refused — native scrolls) | insert a space | refused (native default is page scroll) |
+| `Enter` | form single-line input: `requestSubmit()`; textarea: newline; no form: dispatched | activate via click (checkbox/radio: dispatched only, native does not activate) | refused | dispatched |
+| `Tab` / `Shift+Tab` | move focus in tab order (refused when no successor/predecessor) | same | refused | same |
+| `Backspace` / `Delete` | edit at caret (text-like) | dispatched | refused | dispatched |
+| arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs | dispatched | refused | dispatched (menus/trees handle the events) |
+| Ctrl/Cmd+A | select all | refused | refused | refused |
+| `PageUp` / `PageDown` | refused everywhere — use swipe/scrollIntoView | refused | refused | refused |
+| `Insert` | refused (overstrike not modelled) | dispatched | refused | dispatched |
+| `Escape`, `F1`–`F12` | dispatched (no browser default emulated) | dispatched | refused | dispatched |
+| other Ctrl/Meta/Alt combos | refused | refused | refused | refused |
+
 ### Running the tauri target
 
 ```bash

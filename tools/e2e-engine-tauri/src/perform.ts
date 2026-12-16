@@ -12,6 +12,26 @@ import type {
  * `keydown -> keypress -> beforeinput -> input -> keyup`, setting the
  * value through the native setter between `beforeinput` and `input` so
  * frameworks reading `currentTarget.value` on `input` (Solid) see it.
+ *
+ * `press`/`keyboard.press` (`execPress`): a synthetic KeyboardEvent
+ * never runs the native default, so the defaults below are emulated
+ * explicitly or the key is refused with UNSUPPORTED_CAPABILITY —
+ * never a silent no-op success. Emulated: characters and Space as
+ * text insertion in input/textarea/contenteditable; Enter on a
+ * button/link/input-button (click), Enter in a form's single-line
+ * input (`requestSubmit()`), Enter-newline in textarea; Space on a
+ * button/checkbox/radio (click after keyup, as native); Tab/
+ * Shift+Tab focus movement in tab order; Backspace/Delete and
+ * caret keys (arrows/Home/End) and Ctrl/Cmd+A select-all in
+ * input/textarea; arrows/Home/End value adjustment on range/
+ * number inputs. Refused: every named key except Space on
+ * contenteditable (CodeMirror receives insertion only); PageUp/
+ * PageDown everywhere; Insert on input/textarea; Space on a link
+ * or other non-button non-editable; modifier combos other than
+ * Shift+… and Ctrl/Cmd+A. Other named keys (Escape, F1–F12,
+ * arrows on non-editable targets, Enter on generic elements) are
+ * dispatched to page handlers, which do run on synthetic events;
+ * no browser default exists or is emulated for them there.
  */
 
 /** One step of the pure per-character typing plan (unit-testable). */
@@ -119,12 +139,12 @@ export const PERFORM_SOURCE = `(function (payload) {
       try {
         if (typeof el.setRangeText === 'function') {
           el.setRangeText(ch, start, end, 'end');
-          return;
+          return true;
         }
       } catch (e) {}
       nativeSet(el, next);
       try { el.selectionStart = el.selectionEnd = start + ch.length; } catch (e) {}
-      return;
+      return true;
     }
     var ok = false;
     try { ok = document.execCommand('insertText', false, ch); } catch (e) { ok = false; }
@@ -140,7 +160,9 @@ export const PERFORM_SOURCE = `(function (payload) {
         sel.removeAllRanges();
         sel.addRange(range);
       }
+      return false;
     }
+    return true;
   }
   function clearValue(el) {
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -176,6 +198,219 @@ export const PERFORM_SOURCE = `(function (payload) {
     el.dispatchEvent(new KeyboardEvent('keydown', init));
     if (withPress) el.dispatchEvent(new KeyboardEvent('keypress', init));
     el.dispatchEvent(new KeyboardEvent('keyup', init));
+  }
+  function pressModsOf(parsed) {
+    var mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+    var list = (parsed && parsed.modifiers) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] === 'Shift') mods.shiftKey = true;
+      else if (list[i] === 'Control' || list[i] === 'ControlOrMeta') mods.ctrlKey = true;
+      else if (list[i] === 'Alt') mods.altKey = true;
+      else if (list[i] === 'Meta') mods.metaKey = true;
+    }
+    return mods;
+  }
+  function pressRawKey(parsed) { return parsed && parsed.key.kind === 'char' ? parsed.key.char : (parsed ? parsed.key.name : ''); }
+  function inputTypeOf(el) { return el && el.tagName === 'INPUT' ? String(el.getAttribute('type') || 'text').toLowerCase() : ''; }
+  function isTextLikeEl(el) {
+    if (!el) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName !== 'INPUT') return false;
+    var t = inputTypeOf(el);
+    return t === 'text' || t === 'search' || t === 'tel' || t === 'url' || t === 'email' || t === 'password';
+  }
+  function isCEEl(el) { return !!el && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !!el.isContentEditable; }
+  function isLinkEl(el) { return !!el && el.tagName === 'A' && typeof el.hasAttribute === 'function' && el.hasAttribute('href'); }
+  function isButtonLikeEl(el) {
+    if (!el) return false;
+    if (el.tagName === 'BUTTON') return true;
+    if (el.tagName === 'INPUT') { var t = inputTypeOf(el); return t === 'button' || t === 'submit' || t === 'reset' || t === 'image'; }
+    if (isLinkEl(el)) return true;
+    var r = el.getAttribute ? el.getAttribute('role') : null;
+    return r === 'button' || r === 'link';
+  }
+  function isCheckableEl(el) { var t = inputTypeOf(el); return t === 'checkbox' || t === 'radio'; }
+  function describeEl(el) {
+    if (!el) return 'none';
+    var d = String(el.tagName || '?');
+    var t = inputTypeOf(el);
+    if (t) d += '[type=' + t + ']';
+    if (isCEEl(el)) d += '[contenteditable]';
+    return d;
+  }
+  function unsupportedPress(keyLabel, el, why) { return err('UNSUPPORTED_CAPABILITY', 'press: key ' + JSON.stringify(keyLabel) + ' on <' + describeEl(el) + '> is not supported: ' + why); }
+  function formOfEl(el) {
+    try { if (el.form) return el.form; } catch (e) {}
+    try { return el.closest ? el.closest('form') : null; } catch (e) { return null; }
+  }
+  function insertTextWithEvents(el, text) {
+    var proceed = true;
+    try { proceed = el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); } catch (e) { proceed = true; }
+    if (proceed === false) return true;
+    var insertedOk = insertAtCursor(el, text);
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' })); }
+    catch (e) { try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (e2) {} }
+    return insertedOk !== false;
+  }
+  function setCaret(el, start, end) { try { el.selectionStart = start; el.selectionEnd = end; } catch (e) {} }
+  function caretOf(el) {
+    var v = String(el.value == null ? '' : el.value);
+    var s = typeof el.selectionStart === 'number' ? el.selectionStart : v.length;
+    var en = typeof el.selectionEnd === 'number' ? el.selectionEnd : s;
+    return { value: v, start: s, end: en };
+  }
+  function deleteAtCaret(el, keyName) {
+    var c = caretOf(el);
+    var v = c.value;
+    var nv;
+    var pos;
+    if (c.start !== c.end) { nv = v.slice(0, c.start) + v.slice(c.end); pos = c.start; }
+    else if (keyName === 'Backspace') { nv = v.slice(0, Math.max(0, c.start - 1)) + v.slice(c.start); pos = Math.max(0, c.start - 1); }
+    else { nv = v.slice(0, c.start) + v.slice(c.start + 1); pos = c.start; }
+    nativeSet(el, nv);
+    setCaret(el, pos, pos);
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: null, inputType: keyName === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward' })); } catch (e) {}
+  }
+  function moveCaret(el, keyName) {
+    var c = caretOf(el);
+    var v = c.value;
+    var ns = c.start;
+    var ne = c.end;
+    if (keyName === 'ArrowLeft') { if (c.start !== c.end) { ns = ne = c.start; } else { ns = ne = Math.max(0, c.start - 1); } }
+    else if (keyName === 'ArrowRight') { if (c.start !== c.end) { ns = ne = c.end; } else { ns = ne = Math.min(v.length, c.start + 1); } }
+    else if (keyName === 'Home') { ns = ne = 0; }
+    else if (keyName === 'End') { ns = ne = v.length; }
+    else if (keyName === 'ArrowUp') {
+      if (el.tagName === 'TEXTAREA') {
+        var uptoUp = v.slice(0, c.start);
+        var nlUp = uptoUp.lastIndexOf(String.fromCharCode(10));
+        if (nlUp < 0) ns = ne = 0;
+        else { var lsUp = uptoUp.lastIndexOf(String.fromCharCode(10), nlUp - 1) + 1; var colUp = c.start - (nlUp + 1); ns = ne = lsUp + Math.min(colUp, nlUp - lsUp); }
+      } else ns = ne = 0;
+    } else if (keyName === 'ArrowDown') {
+      if (el.tagName === 'TEXTAREA') {
+        var nlDn = v.indexOf(String.fromCharCode(10), c.end);
+        if (nlDn < 0) ns = ne = v.length;
+        else { var lsDn = v.lastIndexOf(String.fromCharCode(10), c.start) + 1; var colDn = c.start - lsDn; var nextNl = v.indexOf(String.fromCharCode(10), nlDn + 1); var lineEndDn = nextNl < 0 ? v.length : nextNl; ns = ne = nlDn + 1 + Math.min(colDn, lineEndDn - (nlDn + 1)); }
+      } else ns = ne = v.length;
+    } else return false;
+    setCaret(el, ns, ne);
+    return true;
+  }
+  function adjustValueInput(el, keyName) {
+    var t = inputTypeOf(el);
+    if (t !== 'range' && t !== 'number') return false;
+    var cur = parseFloat(String(el.value));
+    if (!isFinite(cur)) cur = 0;
+    var minAttr = el.getAttribute ? el.getAttribute('min') : null;
+    var maxAttr = el.getAttribute ? el.getAttribute('max') : null;
+    var stepAttr = el.getAttribute ? el.getAttribute('step') : null;
+    var min = minAttr !== null && isFinite(parseFloat(minAttr)) ? parseFloat(minAttr) : (t === 'range' ? 0 : -Infinity);
+    var max = maxAttr !== null && isFinite(parseFloat(maxAttr)) ? parseFloat(maxAttr) : (t === 'range' ? 100 : Infinity);
+    var step = stepAttr !== null && isFinite(parseFloat(stepAttr)) && parseFloat(stepAttr) > 0 ? parseFloat(stepAttr) : 1;
+    var nv = cur;
+    if (keyName === 'ArrowRight' || keyName === 'ArrowUp') nv = cur + step;
+    else if (keyName === 'ArrowLeft' || keyName === 'ArrowDown') nv = cur - step;
+    else if (keyName === 'Home') nv = min === -Infinity ? cur : min;
+    else if (keyName === 'End') nv = max === Infinity ? cur : max;
+    else return false;
+    if (nv < min) nv = min;
+    if (nv > max) nv = max;
+    nativeSet(el, String(nv));
+    try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true })); } catch (e) {}
+    try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) {}
+    return true;
+  }
+  function isTabbableEl(el) {
+    if (!el || el.disabled === true) return false;
+    if (el.hidden === true) return false;
+    var tag = el.tagName;
+    var ti = typeof el.tabIndex === 'number' ? el.tabIndex : -1;
+    if (ti < 0) return false;
+    if (tag === 'INPUT' && inputTypeOf(el) === 'hidden') return false;
+    try { var st = getComputedStyle(el); if (st.display === 'none' || st.visibility === 'hidden') return false; } catch (e) {}
+    return true;
+  }
+  function tabbableList() {
+    var all = collectAll();
+    var positives = [];
+    var zeros = [];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!isTabbableEl(el)) continue;
+      if (el.tabIndex > 0) positives.push(el); else zeros.push(el);
+    }
+    positives.sort(function (a, b) { return a.tabIndex - b.tabIndex; });
+    return positives.concat(zeros);
+  }
+  function execPress(el, parsed) {
+    var mods = pressModsOf(parsed);
+    var rawKey = pressRawKey(parsed);
+    var isChar = !!(parsed && parsed.key.kind === 'char');
+    var evName = rawKey === 'Space' ? ' ' : rawKey;
+    var selectAll = (mods.ctrlKey || mods.metaKey) && !mods.altKey && isChar && (rawKey === 'a' || rawKey === 'A');
+    if ((mods.ctrlKey || mods.metaKey || mods.altKey) && !selectAll) return unsupportedPress(rawKey, el, 'modifier combinations other than Ctrl/Cmd+A (select-all) and Shift+key are not emulated');
+    var ce = isCEEl(el);
+    if (ce) {
+      var ceInsert = (!selectAll && mods.ctrlKey === false && mods.metaKey === false && mods.altKey === false && (isChar || rawKey === 'Space'));
+      if (!ceInsert) return unsupportedPress(rawKey, el, 'on contenteditable only text insertion (characters and Space) is emulated; Enter, Tab, navigation, deletion and select-all keys are refused');
+    }
+    if (rawKey === 'PageUp' || rawKey === 'PageDown') return unsupportedPress(rawKey, el, 'page scrolling keys are refused; use swipe or scrollIntoView');
+    if (rawKey === 'Insert' && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return unsupportedPress(rawKey, el, 'Insert (overstrike toggle) cannot be emulated in an editable field');
+    if (rawKey === 'Space' && isLinkEl(el)) return unsupportedPress(rawKey, el, 'Space on a link scrolls the page natively and does not activate it; that default is not emulated');
+    if (rawKey === 'Space' && !ce && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && !isCheckableEl(el) && !isButtonLikeEl(el)) return unsupportedPress(rawKey, el, 'Space is only emulated as text insertion in an editable field or as activation of a button/checkbox/radio; on this element its native default is page scrolling, which is not emulated');
+    if (selectAll && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return unsupportedPress(rawKey, el, 'select-all is only emulated in input/textarea');
+    var isTab = rawKey === 'Tab';
+    var tabTarget = null;
+    if (isTab) {
+      var list = tabbableList();
+      var idx = -1;
+      for (var ti2 = 0; ti2 < list.length; ti2++) { if (list[ti2] === el) { idx = ti2; break; } }
+      if (mods.shiftKey) tabTarget = idx > 0 ? list[idx - 1] : (idx === -1 && list.length > 0 ? list[list.length - 1] : null);
+      else tabTarget = idx >= 0 ? (idx + 1 < list.length ? list[idx + 1] : null) : (list.length > 0 ? list[0] : null);
+      if (!tabTarget) return unsupportedPress(rawKey, el, 'no ' + (mods.shiftKey ? 'previous' : 'next') + ' focusable element in tab order');
+    }
+    var withPress = isChar || rawKey === 'Enter';
+    var keyInit = { key: evName, bubbles: true, cancelable: true, shiftKey: !!mods.shiftKey, ctrlKey: !!mods.ctrlKey, altKey: !!mods.altKey, metaKey: !!mods.metaKey };
+    el.dispatchEvent(new KeyboardEvent('keydown', keyInit));
+    if (withPress) el.dispatchEvent(new KeyboardEvent('keypress', keyInit));
+    var activateAfterKeyup = false;
+    var insertFailed = false;
+    var lateError = null;
+    if (isTab) {
+      try { tabTarget.focus(); } catch (e) {}
+    } else if (selectAll) {
+      setCaret(el, 0, String(el.value == null ? '' : el.value).length);
+    } else if (isChar) {
+      if (isTextLikeEl(el) || ce) { if (!insertTextWithEvents(el, rawKey)) insertFailed = true; }
+    } else if (rawKey === 'Space') {
+      if (ce) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
+      else if (isCheckableEl(el) || isButtonLikeEl(el)) { activateAfterKeyup = true; }
+      else if (isTextLikeEl(el)) { if (!insertTextWithEvents(el, ' ')) insertFailed = true; }
+    } else if (rawKey === 'Enter') {
+      if (isCheckableEl(el)) {
+      } else if (isButtonLikeEl(el)) {
+        if (typeof el.click === 'function') el.click();
+      } else if (el.tagName === 'TEXTAREA') {
+        insertTextWithEvents(el, String.fromCharCode(10));
+      } else if (el.tagName === 'INPUT' && isTextLikeEl(el)) {
+        var form = formOfEl(el);
+        if (form) {
+          if (typeof form.requestSubmit === 'function') form.requestSubmit();
+          else lateError = unsupportedPress(rawKey, el, 'Enter in a form input needs form.requestSubmit(), which this form does not provide');
+        }
+      }
+    } else if (rawKey === 'Backspace' || rawKey === 'Delete') {
+      if (isTextLikeEl(el)) deleteAtCaret(el, rawKey);
+    } else if (rawKey === 'ArrowLeft' || rawKey === 'ArrowRight' || rawKey === 'ArrowUp' || rawKey === 'ArrowDown' || rawKey === 'Home' || rawKey === 'End') {
+      if (isTextLikeEl(el)) moveCaret(el, rawKey);
+      else adjustValueInput(el, rawKey);
+    }
+    el.dispatchEvent(new KeyboardEvent('keyup', keyInit));
+    if (activateAfterKeyup && typeof el.click === 'function') el.click();
+    if (lateError) return lateError;
+    if (insertFailed) return unsupportedPress(rawKey, el, 'text insertion into this contenteditable was refused by the editor (insertText failed)');
+    return { ok: true };
   }
   function scrollMain(direction) {
     var delta = direction === 'down' ? 400 : direction === 'up' ? -400 : direction === 'right' ? 400 : -400;
@@ -217,10 +452,10 @@ export const PERFORM_SOURCE = `(function (payload) {
     var opts = { bubbles: true, cancelable: true };
     el.dispatchEvent(new PointerEvent('pointerdown', opts));
     el.dispatchEvent(new MouseEvent('mousedown', opts));
-    if (typeof el.click === 'function') el.click();
-    else el.dispatchEvent(new MouseEvent('click', opts));
     el.dispatchEvent(new PointerEvent('pointerup', opts));
     el.dispatchEvent(new MouseEvent('mouseup', opts));
+    if (typeof el.click === 'function') el.click();
+    else el.dispatchEvent(new MouseEvent('click', opts));
   }
   var action = payload.action;
   var kind = action.kind;
@@ -236,24 +471,7 @@ export const PERFORM_SOURCE = `(function (payload) {
   }
   if (kind === 'keyboard-press') {
     var kt = document.activeElement || document.body;
-    var parsed = payload.parsedKey;
-    var mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
-    var list = (parsed && parsed.modifiers) || [];
-    for (var mi = 0; mi < list.length; mi++) {
-      if (list[mi] === 'Shift') mods.shiftKey = true;
-      else if (list[mi] === 'Control' || list[mi] === 'ControlOrMeta') mods.ctrlKey = true;
-      else if (list[mi] === 'Alt') mods.altKey = true;
-      else if (list[mi] === 'Meta') mods.metaKey = true;
-    }
-    var keyName = parsed && parsed.key.kind === 'char' ? parsed.key.char : (parsed ? parsed.key.name : '');
-    if (keyName === 'Space') keyName = ' ';
-    var isChar = parsed && parsed.key.kind === 'char';
-    dispatchKey(kt, keyName, mods, isChar || keyName === 'Enter');
-    if (isChar && isEditable(kt) && !mods.ctrlKey && !mods.metaKey && !mods.altKey) {
-      insertAtCursor(kt, keyName);
-      try { kt.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: keyName, inputType: 'insertText' })); } catch (e) {}
-    }
-    return { ok: true };
+    return execPress(kt, payload.parsedKey);
   }
   var el = findById(payload.refId);
   if (!el) return err('NODE_STALE', 'node ' + payload.refId + ' is gone');
@@ -301,35 +519,7 @@ export const PERFORM_SOURCE = `(function (payload) {
       return { ok: true };
     case 'press': {
       try { el.focus(); } catch (e) {}
-      var pp = payload.parsedKey;
-      var pm = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
-      var pl = (pp && pp.modifiers) || [];
-      for (var pi = 0; pi < pl.length; pi++) {
-        if (pl[pi] === 'Shift') pm.shiftKey = true;
-        else if (pl[pi] === 'Control' || pl[pi] === 'ControlOrMeta') pm.ctrlKey = true;
-        else if (pl[pi] === 'Alt') pm.altKey = true;
-        else if (pl[pi] === 'Meta') pm.metaKey = true;
-      }
-      var pk = pp && pp.key.kind === 'char' ? pp.key.char : (pp ? pp.key.name : '');
-      if (pk === 'Space') pk = ' ';
-      var pIsChar = pp && pp.key.kind === 'char';
-      dispatchKey(el, pk, pm, pIsChar || pk === 'Enter');
-      if (pIsChar && isEditable(el) && !pm.ctrlKey && !pm.metaKey && !pm.altKey) {
-        insertAtCursor(el, pk);
-        try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: pk, inputType: 'insertText' })); } catch (e) {}
-      } else if (isEditable(el) && (pk === 'Backspace' || pk === 'Delete') && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
-        var v = el.value;
-        var s = (typeof el.selectionStart === 'number') ? el.selectionStart : v.length;
-        var en = (typeof el.selectionEnd === 'number') ? el.selectionEnd : s;
-        var nv;
-        if (s !== en) nv = v.slice(0, s) + v.slice(en);
-        else if (pk === 'Backspace') nv = v.slice(0, Math.max(0, s - 1)) + v.slice(s);
-        else nv = v.slice(0, s) + v.slice(s + 1);
-        nativeSet(el, nv);
-        try { el.selectionStart = el.selectionEnd = pk === 'Backspace' ? Math.max(0, s - 1) : s; } catch (e) {}
-        try { el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: null, inputType: pk === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward' })); } catch (e) {}
-      }
-      return { ok: true };
+      return execPress(el, payload.parsedKey);
     }
     case 'swipe':
       scrollContainerOf(el, action.direction);

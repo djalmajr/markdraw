@@ -13,7 +13,11 @@ import type {
   OperationContext,
   SemanticNode,
 } from "e2e/engine";
-import { BridgeError, TauriBridgeClient } from "./bridge.ts";
+import {
+  BridgeError,
+  BridgeTimeoutError,
+  TauriBridgeClient,
+} from "./bridge.ts";
 import {
   assertE2eWindow,
   resolveTauriOptions,
@@ -78,7 +82,10 @@ export function tauri(
   const evalBounded = async (
     script: string,
     context?: OperationContext,
-    timeoutCode: "ENGINE_FAILURE" | "ACTION_MAY_HAVE_COMMITTED" = "ENGINE_FAILURE",
+    timeoutCode:
+      | "ENGINE_FAILURE"
+      | "ACTION_MAY_HAVE_COMMITTED"
+      | "OPERATION_TIMEOUT" = "ENGINE_FAILURE",
   ): Promise<unknown> => {
     const budget = context?.timeoutMs;
     const timeoutMs =
@@ -90,12 +97,24 @@ export function tauri(
     } catch (err) {
       if (err instanceof EngineError) throw err;
       const message = (err as Error).message;
-      if (timeoutCode === "ACTION_MAY_HAVE_COMMITTED" && /timeout/i.test(message)) {
-        throw new EngineError(
-          "ACTION_MAY_HAVE_COMMITTED",
-          `tauri bridge execute_js timed out; the action may already have reached the app: ${message}`,
-          { retryable: false, cause: err },
-        );
+      // Structured signal only: BridgeTimeoutError is raised solely by
+      // this client's own timer. A page/bridge error that merely says
+      // "timeout" is an ENGINE_FAILURE, never a timeout.
+      if (err instanceof BridgeTimeoutError) {
+        if (timeoutCode === "OPERATION_TIMEOUT") {
+          throw new EngineError(
+            "OPERATION_TIMEOUT",
+            `tauri bridge read timed out after ${timeoutMs}ms: ${message}`,
+            { retryable: false, cause: err },
+          );
+        }
+        if (timeoutCode === "ACTION_MAY_HAVE_COMMITTED") {
+          throw new EngineError(
+            "ACTION_MAY_HAVE_COMMITTED",
+            `tauri bridge execute_js timed out; the action may already have reached the app: ${message}`,
+            { retryable: false, cause: err },
+          );
+        }
       }
       throw new EngineError(
         "ENGINE_FAILURE",
@@ -138,18 +157,51 @@ export function tauri(
 
   const reloadAndWait = async (prepareScript: string): Promise<void> => {
     const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    // Freshness is only decidable when the mark was actually written:
+    // a missing mark on old-page probe answers (mark: null) must never
+    // count as a fresh page. A failed mark write is an error. The
+    // plugin's execute_js does not reliably return the script's
+    // completion value, so confirm by reading the mark back.
     try {
       await requireClient().evalJs(
         `${prepareScript} window.__e2eTauriPageMark = ${JSON.stringify(token)}; 'marked'`,
         2_000,
       );
-    } catch {
-      // Page may already be gone; the fresh-page poll decides.
+    } catch (err) {
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark write failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
+    let readBack: unknown;
+    try {
+      readBack = await requireClient().evalJs(
+        "window.__e2eTauriPageMark || null",
+        2_000,
+      );
+    } catch (err) {
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark read-back failed, refusing to treat the current page as fresh after reload: ${(err as Error).message}`,
+        { retryable: false, cause: err },
+      );
+    }
+    if (readBack !== token) {
+      throw new EngineError(
+        "INVALID_STATE",
+        `tauri engine: reload mark was not written (read back ${JSON.stringify(readBack)}), refusing to treat the current page as fresh after reload`,
+        { retryable: false },
+      );
     }
     try {
       await evalBounded("location.reload(); 'reloading'");
     } catch {
-      // A reload can interrupt the script_result round-trip.
+      // A reload dispatch can interrupt its own script_result
+      // round-trip; that is only accepted together with the written
+      // mark above — the fresh-page poll then requires mark !== token
+      // (old page answers mark === token), and times out as an error
+      // if the reload never happened.
     }
     await waitForFreshPage(token);
   };
@@ -197,6 +249,7 @@ export function tauri(
     const data = await evalBounded(
       readerScript(resolved.nodeCap),
       context,
+      "OPERATION_TIMEOUT",
     );
     const payload = parseReaderPayload(data);
     const root: SemanticNode = {
@@ -287,11 +340,24 @@ export function tauri(
           { retryable: false },
         );
       }
+      // Identity guard first: the bridge is assigned to `client` only
+      // after the handshake title proves it is the e2e instance. On
+      // any guard failure it is closed and never reachable.
+      try {
+        const windows = await connected.listWindows();
+        assertE2eWindow(windows, resolved.windowLabel);
+      } catch (err) {
+        connected.close();
+        throw err;
+      }
       client = connected;
-      // Identity guard: handshake title must be the e2e instance's.
-      const windows = await connected.listWindows();
-      assertE2eWindow(windows, resolved.windowLabel);
-      await waitForDev(resolved.readyTimeoutMs, info.signal);
+      try {
+        await waitForDev(resolved.readyTimeoutMs, info.signal);
+      } catch (err) {
+        client = null;
+        connected.close();
+        throw err;
+      }
       info.log(
         `tauri bridge connected at ${resolved.bridgeHost}:${resolved.bridgePort} (window "${resolved.windowLabel}")`,
       );
@@ -309,18 +375,11 @@ export function tauri(
       return toSnapshot(internal);
     },
     async locate(expression, context) {
-      let internal: SnapshotInternal;
-      try {
-        internal = await readSnapshot(context);
-      } catch (err) {
-        // One immediate read: a transient bridge timeout is an empty
-        // result, not a run error — the runner polls again until its
-        // own deadline and only then reports LOCATOR_NOT_FOUND.
-        if (err instanceof EngineError && /timed out|timeout/i.test(err.message)) {
-          return [];
-        }
-        throw err;
-      }
+      // No timeout swallowing: a read that times out throws
+      // OPERATION_TIMEOUT from readSnapshot (see evalBounded). `[]`
+      // means only a completed read with no matches, so hidden/absent
+      // assertions can never pass on a slow or hung app.
+      const internal = await readSnapshot(context);
       return resolveExpression(expression, [internal.root]);
     },
     actions: [

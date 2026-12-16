@@ -21,6 +21,14 @@ interface PendingRequest {
 
 export class BridgeError extends Error {}
 
+/**
+ * Raised only when this client's own request timer fires — a structured
+ * signal, distinct from a page/bridge error whose text merely mentions
+ * a timeout. Callers classify `instanceof BridgeTimeoutError`, never
+ * the message wording.
+ */
+export class BridgeTimeoutError extends BridgeError {}
+
 export class TauriBridgeClient {
   readonly #ws: WebSocket;
   readonly #pending = new Map<string, PendingRequest>();
@@ -85,7 +93,7 @@ export class TauriBridgeClient {
             // already closing
           }
           reject(
-            new BridgeError(
+            new BridgeTimeoutError(
               `timeout connecting to bridge at ${url} (${handshakeTimeoutMs}ms)`,
             ),
           );
@@ -141,7 +149,7 @@ export class TauriBridgeClient {
       req.timer = setTimeout(() => {
         if (this.#pending.delete(id)) {
           reject(
-            new BridgeError(
+            new BridgeTimeoutError(
               `bridge timeout after ${timeoutMs}ms waiting for "${command}"`,
             ),
           );
@@ -200,6 +208,7 @@ export class TauriBridgeClient {
     try {
       return await this.evalJs(script, timeoutMs);
     } catch (err) {
+      if (err instanceof BridgeTimeoutError) throw err;
       throw new BridgeError(
         `tauri invoke ${command} failed: ${(err as Error).message}`,
       );

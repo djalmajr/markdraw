@@ -1,0 +1,256 @@
+/**
+ * Minimal fake DOM that executes the shipped in-page reader/perform
+ * sources (`READER_SOURCE`, `PERFORM_SOURCE`) under `bun test`, where
+ * no DOM exists. Only the surface those two sources touch is modeled:
+ * element tree, attributes, events (recorded in a shared ordered log),
+ * focus, click, caret/selection, `setRangeText`, `execCommand`.
+ * This runs the real source strings, not a reimplementation.
+ */
+
+export class FakeEvent {
+  readonly type: string;
+  readonly key?: string;
+  readonly data?: unknown;
+  readonly inputType?: string;
+  constructor(type: string, init: Record<string, unknown> = {}) {
+    this.type = type;
+    if (typeof init.key === "string") this.key = init.key;
+    if ("data" in init) this.data = init.data;
+    if (typeof init.inputType === "string") this.inputType = init.inputType;
+  }
+}
+
+interface FakeElOptions {
+  readonly attrs?: Record<string, string>;
+  readonly value?: string;
+  readonly tabIndex?: number;
+  readonly isContentEditable?: boolean;
+  readonly disabled?: boolean;
+}
+
+export class FakeEl {
+  readonly tagName: string;
+  children: FakeEl[] = [];
+  readonly childNodes: Array<FakeEl | { nodeType: 3; textContent: string }> =
+    [];
+  parentElement: FakeEl | null = null;
+  readonly shadowRoot: null = null;
+  readonly #attrs = new Map<string, string>();
+  readonly #log: string[];
+  value: string;
+  tabIndex: number;
+  isContentEditable: boolean;
+  disabled: boolean;
+  readonly form: FakeEl | null = null;
+  selectionStart: number | null = null;
+  selectionEnd: number | null = null;
+  checked = false;
+  clickCount = 0;
+  readonly dispatched: FakeEvent[] = [];
+  submitCount = 0;
+
+  constructor(
+    tagName: string,
+    log: string[],
+    options: FakeElOptions = {},
+  ) {
+    this.tagName = tagName.toUpperCase();
+    this.#log = log;
+    for (const [k, v] of Object.entries(options.attrs ?? {})) {
+      this.#attrs.set(k, v);
+    }
+    this.value = options.value ?? "";
+    const natural =
+      this.tagName === "BUTTON" ||
+      this.tagName === "INPUT" ||
+      this.tagName === "TEXTAREA" ||
+      this.tagName === "SELECT" ||
+      (this.tagName === "A" && this.#attrs.has("href"));
+    this.tabIndex = options.tabIndex ?? (natural ? 0 : -1);
+    this.isContentEditable = options.isContentEditable ?? false;
+    this.disabled = options.disabled ?? false;
+  }
+
+  get id(): string {
+    return this.#attrs.get("id") ?? "";
+  }
+
+  get textContent(): string {
+    let out = "";
+    for (const node of this.childNodes) {
+      out += node.textContent;
+    }
+    return out;
+  }
+
+  getAttribute(name: string): string | null {
+    return this.#attrs.has(name) ? (this.#attrs.get(name) as string) : null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.#attrs.has(name);
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.#attrs.set(name, value);
+  }
+
+  append(child: FakeEl): FakeEl {
+    child.parentElement = this;
+    this.children.push(child);
+    this.childNodes.push(child);
+    return child;
+  }
+
+  appendText(text: string): void {
+    this.childNodes.push({ nodeType: 3, textContent: text });
+  }
+
+  stamp(id: string): this {
+    (this as unknown as Record<symbol, string>)[
+      Symbol.for("e2e.observation.ref")
+    ] = id;
+    return this;
+  }
+
+  dispatchEvent(event: FakeEvent): boolean {
+    this.#log.push(
+      `${this.tagName}:${event.type}${event.key ? `:${event.key}` : ""}`,
+    );
+    this.dispatched.push(event);
+    return true;
+  }
+
+  scrollIntoView(): void {}
+
+  focus(): void {
+    (globalThis as { document: { activeElement: FakeEl | null } }).document.activeElement =
+      this;
+  }
+
+  click(): void {
+    this.clickCount++;
+    this.#log.push(`${this.tagName}:click`);
+    const type = (this.getAttribute("type") ?? "").toLowerCase();
+    if (this.tagName === "INPUT" && (type === "checkbox" || type === "radio")) {
+      this.checked = !this.checked;
+    }
+  }
+
+  requestSubmit(): void {
+    this.submitCount++;
+  }
+
+  closest(selector: string): FakeEl | null {
+    const wanted = selector.toUpperCase();
+    let cur: FakeEl | null = this;
+    while (cur !== null) {
+      if (cur.tagName === wanted) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  getBoundingClientRect(): {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } {
+    return { x: 0, y: 0, width: 10, height: 10 };
+  }
+
+  setRangeText(
+    text: string,
+    start: number,
+    end: number,
+    mode?: string,
+  ): void {
+    this.value =
+      this.value.slice(0, start) + text + this.value.slice(end);
+    if (mode === "end") {
+      this.selectionStart = start + text.length;
+      this.selectionEnd = start + text.length;
+    }
+  }
+}
+
+export interface FakeDomEnv {
+  readonly log: string[];
+  readonly document: {
+    documentElement: FakeEl;
+    body: FakeEl;
+    activeElement: FakeEl | null;
+    title: string;
+    execCommandCalls: Array<{ command: string; value: unknown }>;
+    execCommandResult: boolean;
+    querySelector: () => null;
+    getElementById: () => null;
+  };
+  restore(): void;
+}
+
+export function installFakeDom(): FakeDomEnv {
+  const log: string[] = [];
+  const documentElement = new FakeEl("html", log);
+  const body = new FakeEl("body", log);
+  documentElement.append(body);
+  const document = {
+    documentElement,
+    body,
+    activeElement: null as FakeEl | null,
+    title: "Fake",
+    execCommandCalls: [] as Array<{ command: string; value: unknown }>,
+    execCommandResult: true,
+    querySelector: () => null,
+    getElementById: () => null,
+    execCommand(command: string, _ui?: boolean, value?: unknown): boolean {
+      this.execCommandCalls.push({ command, value });
+      return this.execCommandResult;
+    },
+    getSelection: () => ({ rangeCount: 0 }),
+    createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
+  };
+  const window = {
+    HTMLInputElement: class {},
+    HTMLTextAreaElement: class {},
+    innerWidth: 800,
+    innerHeight: 600,
+  };
+  const g = globalThis as Record<string, unknown>;
+  const saved: Record<string, unknown> = {};
+  const install: Record<string, unknown> = {
+    document,
+    window,
+    location: { href: "http://127.0.0.1:2446/" },
+    getComputedStyle: () => ({
+      display: "block",
+      visibility: "visible",
+    }),
+    KeyboardEvent: FakeEvent,
+    MouseEvent: FakeEvent,
+    PointerEvent: FakeEvent,
+    InputEvent: FakeEvent,
+    Event: FakeEvent,
+  };
+  for (const key of Object.keys(install)) {
+    saved[key] = g[key];
+    g[key] = install[key];
+  }
+  return {
+    log,
+    document,
+    restore() {
+      for (const key of Object.keys(install)) {
+        if (saved[key] === undefined) delete g[key];
+        else g[key] = saved[key];
+      }
+    },
+  };
+}
+
+/** Evaluate a shipped in-page source string against the fake DOM. */
+export function evalInFakeDom<T>(script: string): T {
+  // Indirect eval: runs in global scope where the fake DOM is installed.
+  return (0, eval)(script) as T;
+}

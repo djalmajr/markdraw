@@ -70,4 +70,57 @@ describe("tauri shell (real app, attach mode)", () => {
       await expect(screen.getByText("guide.adoc")).toBeHidden();
     },
   );
+
+  test(
+    "press('Enter') on the Toggle sidebar button activates it and hides the file tree (F2)",
+    { platforms: ["tauri"] },
+    async ({ app, screen, tauri }) => {
+      await app.clearState();
+      await openSampleWorkspace(tauri);
+
+      const notes = screen.getByText("notes.md");
+      await notes.waitFor();
+      await expect(notes).toBeVisible();
+
+      // The toolbar's real "Toggle sidebar" button (aria-label from
+      // the ui-sdk shell; English under the cleared-storage default
+      // locale, pt wording covered by the alternation). A synthetic
+      // Enter keydown runs no native default, so the engine emulates
+      // button activation (click): the sidebar hides and notes.md
+      // leaves the tree. Without the emulation this stays visible.
+      const toggle = screen.getByRole(
+        "button",
+        /toggle sidebar|alternar barra lateral/i,
+      );
+      await toggle.press("Enter");
+      await expect(notes).toBeHidden();
+    },
+  );
+
+  test(
+    "press('PageDown') on the filter textbox is refused with UNSUPPORTED_CAPABILITY (F2)",
+    { platforms: ["tauri"] },
+    async ({ app, screen, tauri }) => {
+      await app.clearState();
+      await openSampleWorkspace(tauri);
+
+      const filter = screen.getByRole("textbox", /filtrar|filter/i);
+      await filter.waitFor();
+      await expect(filter).toBeVisible();
+
+      let caught: unknown = null;
+      try {
+        await filter.press("PageDown");
+      } catch (err) {
+        caught = err;
+      }
+      if (caught === null) {
+        throw new Error(
+          "press('PageDown') resolved instead of being refused; a silent no-op success is the F2 defect",
+        );
+      }
+      const text = `${String((caught as { code?: unknown }).code ?? "")} ${(caught as Error).message ?? String(caught)}`;
+      expect(text).toMatch(/UNSUPPORTED_CAPABILITY|PageDown/);
+    },
+  );
 });
