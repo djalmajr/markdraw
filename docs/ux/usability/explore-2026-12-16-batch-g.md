@@ -4,7 +4,7 @@
 - **Personas:** conforme cada carta (novice/skeptical em ai-empty-states; as demais nas suas cartas) · **Data:** 2026-12-16 (execução dos `e2e explore`); triagem estática em 2026-12-16
 - **Entrada:** janela “Markdraw (e2e)” (engine tauri, modo spawn), cópia descartável da fixture `apps/desktop/e2e/fixtures/sample-workspace` (estado limpo; os relatórios herdados `*.inherited-state.*` ficaram fora)
 - **Método:** fase 1 **estática** — os `e2e explore` levantaram 38 hipóteses nas três cartas (`run.explore.findings`: 19 + 10 + 9); cada uma foi classificada lendo o caminho do app e o caminho da engine, sem rodar o app e sem chamadas de modelo (a instância e2e está ocupada por uma fila de explores; os achados de IA que só dizem “não consegui enviar” por política do operador seriam `not a defect (policy)` — a carta ai-empty-states proibia enviar, mas os achados são de estado da UI, nenhum é só isso). Os repros foram escritos como drafts em `tests/e2e/tauri/bugbash/` (tag `bugbash`), no estilo das triagens anteriores; **nenhum draft rodou no app ainda** — a fase 2 roda, confirma os locators e decide os `undecidable`. Os achados de IA rodaram com endpoint de modelo real, mas nenhum prompt foi enviado pelo operador. Relatórios brutos: `.tmp/e2e-cli/explore/<carta>-report.json` (fora do repositório), com o log `<carta>.log` ao lado.
-- **Veredito:** ⚠️ completável com atrito — 9 defeitos de app (9 causas), 5 artefatos de engine já corrigidos no baseline (3 causas), 7 não-defeitos, 1 undecidable, 16 duplicados de lotes anteriores (total 38)
+- **Veredito:** ⚠️ completável com atrito — 8 defeitos de app (8 causas), 5 artefatos de engine já corrigidos no baseline (3 causas), 8 não-defeitos, 1 undecidable, 16 duplicados de lotes anteriores (total 38; OF8 reclassificado na rodada de correção 1, revisão F1)
 
 ## Achados (priorizados)
 
@@ -44,7 +44,7 @@
 | OF5 | 3 | First open of a media file shows "Unable to display sample.jpg", reopening renders the image | **undecidable estaticamente** | candidatos citados sem mecanismo provado: a cópia sob `.tmp/…` (componente com ponto) força a rota blob (`routeMediaAsset`, `apps/desktop/src/lib/media-asset.ts:82`); `mediaBlob()` recria a identidade do loader a cada leitura (`pane-view.tsx:210`) enquanto o efeito de carga do viewer chaveia nela e revoga a object URL anterior (`media-viewer.tsx:71-96`) — uma corrida de revogação fixaria o erro via `onError`→`setImageError` (`:377`); um timing do read confinado no primeiro clique pousaria no mesmo ramo. Para o PDF soma-se o fetch do OM1 já corrigido (`media-viewer.tsx:161`, draft `pdf-displays.e2e.ts`) | `media-first-open.e2e.ts` (probe plain: primeiro clique no jpg; passar pina o transitório, timeout reproduz o defeito) |
 | OF6 | 2 | Tree menu item "Collapse All" leaves the folders expanded | **duplicado do MRK-48** (Expand All) | “Expand All”/“Collapse All” são o mesmo mecanismo de ação em massa (`triggerRootExpandAll`/`triggerRootCollapseAll`, `packages/ui/src/components/file-tree.tsx:408`, `:418`) aplicado por item via `setPathExpanded` read-modify-write (`:182`) — a causa do MRK-48 (cartão já conhecido) nas duas direções; a run viu o colapso parar num nível, o sintoma simétrico ao de expandir uma pasta só | `expand-all.e2e.ts` (draft do MRK-48) — sem teste novo |
 | OF7 | 3 | "Open in New Tab" on notes.md replaces the sample.png tab and creates two "notes.md" tabs | **duplicado do PV-10** (batch c) | o clique do item borbulha para o `handleClick` da linha e recicla a aba preview (`packages/ui/src/components/file-tree-item.tsx:506` area, via batch c); já draftado | `open-in-new-tab-duplicates.e2e.ts` (batch c) — sem teste novo |
-| OF8 | 2 | Keyboard tree navigation opens files with no row showing a focused or selected state | **defeito de app** (baixo, acessibilidade) | o modelo de teclado existe — `<nav tabindex="0">` (`file-tree.tsx:887`) com setas/Home/End movendo o sinal `focusedPath` (`:869`) e a classe `focused` na linha (`file-tree-item.tsx:688`) — mas a classe não renderiza nada: `.tree-item.focused { outline: none }` (`packages/ui/src/styles/index.css:1216`), sem fundo nem `aria-selected`/`role` na div da linha. Quem navega por teclado não vê qual linha o Enter vai abrir (salvo se for a já selecionada). Sub-fatos para a fase 2: Home/End ESTÃO implementados (`:869`), então o “não mudou nada” da run pode ser perda de foco DOM do nav após o Enter (clique em arquivo não chama `focusNav`, `file-tree-item.tsx:346` area — pasta chama); type-ahead por letra não existe no switch (default retorna) | `tree-keyboard-focus-visible.e2e.ts` (esperado falhar na metade visível; a metade setup — linha focada existe — passa) |
+| OF8 | 2 | Keyboard tree navigation opens files with no row showing a focused or selected state | **não é defeito** (a linha focada É a destacada; reclassificado na correção 1/F1) | o sinal único `focusedPath` é documentado como o nó ativo que dirige o highlight `.selected` e o alvo do teclado (`packages/ui/src/components/file-tree.tsx:152`); a raiz ativa passa o mesmo sinal como focusedPath E selectedPath (`:1013-1014`), a linha emite as duas classes juntas (`packages/ui/src/components/file-tree-item.tsx:688`) e `.tree-item.selected` pinta `hsl(var(--bg-selected))` (`packages/ui/src/styles/index.css:1063`, token `:127`) — o `.focused { outline: none }` (`:1216`) é redundante, não invisível. A run não viu estado porque a div da linha não expõe role/aria ao reader (cegueira do reader, não do usuário). Sub-observações para a fase 2, sem defeito draftado: Home/End ESTÃO implementados (`file-tree.tsx:869-878`); type-ahead por letra não existe no switch (default retorna, `file-tree.tsx:879`) e nenhum contrato do repo o promete; se o foco DOM do nav sobrevive ao Enter/abertura por mouse (clique em arquivo não chama `focusNav` como o de pasta, `file-tree-item.tsx:346-358`) só o app decide | `tree-keyboard-focus-visible.e2e.ts` (plain: pina o highlight da linha focada via `.selected`; era draft `fail` vácuo — passava nos dois regimes — convertido na correção 1) |
 | OF9 | 3 | Folder rows in the tree have no expand chevron and ignore a single click | **duplicado — intencional já pinado** | clique simples em pasta só seleciona/foca (“Expansion is the chevron's job (or a double-click)”, `file-tree-item.tsx:350`); o chevron é um span/svg sem nome acessível, invisível na árvore semântica do reader mas presente no DOM | `folder-row-click-expand.e2e.ts` (pin) — sem teste novo |
 
 ### quick-open-file (QO)
@@ -69,7 +69,7 @@ Nenhuma mudança de engine é necessária neste lote: os cinco achados de engine
 2. **Reader cego a `opacity: 0`** (AE5): o botão de scroll-to-end some visualmente e aparecia como presente. O baseline exclui opacidade computada 0 do reader e da ordem de Tab (`MIGRATION.md`).
 3. **`hover` sem boundary events** (AE6): HoverCard abre com `pointerenter`, que o `hover` antigo nunca despachava. O baseline despacha a sequência completa de enter/leave (`MIGRATION.md`). Clique isolado continua não abrindo HoverCard — por desenho, não por gap (AE9).
 
-Limites honestos: (a) no OF5, estaticamente não dá para fechar se a corrida é revogação de blob URL, timing do read confinado, ou transitório de leitura do explore — o probe plain separa as hipóteses no app real; (b) no OF8, se Home/End falharam por perda de foco DOM pós-Enter ou só pareceram mortos porque o estado focado é invisível — o draft lê a classe/style no DOM e o passo de Enter fica para a fase 2; (c) no AE11, o sub-passo “limpei o campo” pode ter sido contaminado pelo clear antigo, mas a retenção entre aberturas já está draftada como AI-9.
+Limites honestos: (a) no OF5, estaticamente não dá para fechar se a corrida é revogação de blob URL, timing do read confinado, ou transitório de leitura do explore — o probe plain separa as hipóteses no app real; (b) no OF8, se o foco DOM do nav sobrevive ao Enter e à abertura por mouse (Home/End estão implementados e o highlight focado=selecionado está pinado) — a sequência Enter→Home/End fica para a fase 2, sem defeito afirmado; (c) no AE11, o sub-passo “limpei o campo” pode ter sido contaminado pelo clear antigo, mas a retenção entre aberturas já está draftada como AI-9.
 
 ## Rascunhos de cartão (defeitos de app — só rascunhos; o orquestrador registra)
 
@@ -94,58 +94,53 @@ Limites honestos: (a) no OF5, estaticamente não dá para fechar se a corrida é
 - **Atual:** strip e botão somem juntos — o `TabBar` só monta com `tabs().length > 0` (`pane-view.tsx:474`).
 - **Severidade:** low
 
-### 4. [app] Linha focada por teclado na árvore é invisível
+_Cartão OF8 removido na correção 1/F1: a linha focada por teclado carrega `.selected` e é o highlight desenhado (`file-tree.tsx:152`, `:1013-1014`; `index.css:1063`) — ver a linha OF8 na tabela._
 
-- **Passos:** focar a árvore → ArrowDown algumas vezes (sem abrir nada).
-- **Esperado:** a linha que o Enter vai abrir se destaca visualmente (e/ou expõe estado acessível).
-- **Atual:** nada muda de aparência — `.tree-item.focused` é `outline: none` sem fundo (`index.css:1216`) e a linha não tem `aria-selected`.
-- **Severidade:** low
-
-### 5. [app] Sufixo do Quick Open duplica o nome quando o match é no caminho
+### 4. [app] Sufixo do Quick Open duplica o nome quando o match é no caminho
 
 - **Passos:** Ctrl+P → digitar `s`.
 - **Esperado:** o sufixo da linha `intro.adoc` continua “partials” (pasta), como nas linhas casadas pelo nome.
 - **Atual:** vira “partials/intro.adoc” — `renderRowMeta` imprime o path completo com basename para matches de caminho (`quick-open.tsx:98`).
 - **Severidade:** low
 
-### 6. [app] Quick Open não acha nada com query em maiúsculas
+### 5. [app] Quick Open não acha nada com query em maiúsculas
 
 - **Passos:** Ctrl+P → digitar `GUIDE`.
 - **Esperado:** `guide.adoc` na lista, como com `guide` minúsculo.
 - **Atual:** “No matches” — smart-case do fzf torna a query maiúscula case-sensitive (`fuzzy.ts:63`, `:75`), enquanto o filtro da sidebar é case-insensitive.
 - **Severidade:** low
 
-### 7. [app] Filtro da sidebar não busca por caminho
+### 6. [app] Filtro da sidebar não busca por caminho
 
 - **Passos:** “Filter files…” → `media/sample.png`.
 - **Esperado:** `sample.png` continua listado (o Quick Open acha a mesma query).
 - **Atual:** “No supported files found” — o filtro só casa `entry.name` (`file-tree.tsx:122`), e query com “/” nunca é substring de basename.
 - **Severidade:** low
 
-### 8. [app] Quick Open ignora o “Show All Files” desligado
+### 7. [app] Quick Open ignora o “Show All Files” desligado
 
 - **Passos:** Tree options → desligar “Show All Files” → Ctrl+P.
 - **Esperado:** a paleta concorda com a árvore (sem os arquivos ocultos).
 - **Atual:** os 14 arquivos continuam listados — a fonte da paleta (`app-shell.tsx:517`) nunca lê a preferência. **Decisão de produto pendente:** se a busca global ignorar filtros da árvore for a regra, este cartão vira pin em vez de correção.
 - **Severidade:** low
 
-### 9. [app] Escape do Quick Open joga o foco para o `<body>`
+### 8. [app] Escape do Quick Open joga o foco para o `<body>`
 
 - **Passos:** focar um campo (filtro da sidebar, composer) → Ctrl+P → Escape → digitar.
 - **Esperado:** o foco volta ao campo anterior e a digitação continua nele.
 - **Atual:** nenhum elemento focado — o Palette não registra nem restaura o foco (`palette.tsx:59` só foca ao abrir).
 - **Severidade:** low
 
-_Nota (sem cartão): AE3 tem dois vereditos conflitantes entre os lotes e (defeito, AI-7) e f (desenho, HI5) sobre o mesmo `cancelEditing` — reconciliar antes de registrar. AE13 (histórico com sessões vazias indistinguíveis) e AE0 seguem o desenho declarado (“close keeps in history”); podar sessões nunca usadas seria feature/decisão, não correção. OF5 undecidable tem probe plain na Phase 2._
+_Nota (sem cartão): AE3 tem dois vereditos conflitantes entre os lotes e (defeito, AI-7) e f (desenho, HI5) sobre o mesmo `cancelEditing` — reconciliar antes de registrar. AE13 (histórico com sessões vazias indistinguíveis) e AE0 seguem o desenho declarado (“close keeps in history”); podar sessões nunca usadas seria feature/decisão, não correção. OF5 undecidable tem probe plain na Phase 2. OF8 não é defeito (correção 1/F1): Home/End implementados, type-ahead sem contrato e sobrevivência do foco DOM pós-Enter são observações de fase 2._
 
 ## Phase 2 — to confirm on the app
 
-- [ ] Rodar os 12 arquivos draft novos (13 casos) no app real (`bugbash`): os `fail` de defeito de app devem falhar pelo motivo certo; os plain devem passar (`chat-history-search-clear-restores` ×2 — engine corrigida; `quick-open-home-end` — pin Ctrl+Home/End; `media-first-open` — probe do OF5).
+- [ ] Rodar os 12 arquivos draft novos (13 casos) no app real (`bugbash`): os `fail` de defeito de app devem falhar pelo motivo certo; os plain devem passar (`chat-history-search-clear-restores` ×2 — engine corrigida; `quick-open-home-end` — pin Ctrl+Home/End; `media-first-open` — probe do OF5; `tree-keyboard-focus-visible` — pin do highlight focado=selecionado, OF8).
 - [ ] Engine corrigida: remover o `fail` de `send-after-clear.e2e.ts` (AT8/AE2) e `context-usage-hover.e2e.ts` (AT6/AE6) ao confirmar o passe; `scroll-to-bottom-hidden.e2e.ts` (HI1/AE5) já é plain via DOM.
 - [ ] AE3: reconciliar AI-7 (defeito) × HI5 (desenho) — um dos dois drafts/vereditos cai; não manter os dois.
 - [ ] AE10: confirmar o precondition “sugestões renderizam” na instância spawn (estado provider-ready; a run do explore tinha endpoint real) antes de julgar o draft.
 - [ ] OF5: se o probe estourar o timeout na imagem, reproduziu: bisectar revogação de blob (`media-viewer.tsx:71-96`) vs read confinado; incluir o caso PDF via `pdf-displays.e2e.ts` (OM1) na mesma passada.
-- [ ] OF8: confirmar a sequência completa — setas movem `focusedPath`, Enter abre, e se o foco DOM do nav sobrevive ao Enter (senão Home/End morrem por perda de foco, segundo defeito); decidir type-ahead por letra.
+- [ ] OF8: o pin plain deve passar (linha focada com highlight `.selected`); confirmar a sequência Enter→Home/End e se o foco DOM do nav sobrevive ao Enter e à abertura por mouse; type-ahead por letra é decisão de produto, sem contrato no repo.
 - [ ] QO4: decisão de produto (paleta respeita a preferência da árvore ou busca tudo) antes de manter o `fail`; AE7 idem para o gesto de re-adicionar (reclicar a linha vs só o menu “Add to chat”).
 - [ ] OF2: decidir “New Tab” visível-habilitado vs visível-desabilitado com zero abas (o draft asserta visível).
 - [ ] Confirmar a rota `Control+p` via `press` no elemento (nenhum draft anterior usava Ctrl+P; o análogo Ctrl+Shift+P está em `command-palette-shortcut.e2e.ts`) e os reads DOM dos drafts de quick-open (`.quick-open-row`, `[aria-selected="true"]`).

@@ -1,25 +1,31 @@
 // Bugbash OF8 (open-file-from-tree explore triage, 2026-12-16,
-// phase 1 static): walking the tree with arrow keys opened
-// files on Enter, but no row ever showed a focused/selected
-// state, and Home/End/typing a letter produced nothing visible.
-// Verdict: app defect (low, accessibility). The keyboard model
-// exists: the <nav tabindex="0"> handler moves a focusedPath
-// signal with arrows AND Home/End (packages/ui/src/components/
-// file-tree.tsx:869) and applies a `focused` class to the row
-// (packages/ui/src/components/file-tree-item.tsx:688) — but the
-// class renders nothing: `.tree-item.focused { outline: none }`
-// (packages/ui/src/styles/index.css:1216) with no background,
-// and the row div carries no role/aria-selected/tabindex to
-// expose the state otherwise. A keyboard user therefore cannot
-// tell which row Enter will open unless it is also the open
-// (selected) file. Two sub-claims downgrade to phase 2: the run
-// may have lost nav DOM focus after Enter (file clicks do not
-// focusNav the way folder clicks do, file-tree-item.tsx:346),
-// and letter type-ahead is simply not implemented in the
-// handler's switch (default: return). This draft asserts the
-// settled part: after ArrowDown a focused row exists (setup,
-// passes today) and is VISUALLY distinct from an unfocused row
-// (fails until the focused style or an aria state lands).
+// phase 1 static; reclassified in fix round 1, review F1):
+// walking the tree with arrow keys opened files on Enter, but
+// no row ever showed a focused/selected state in the semantic
+// tree, and Home/End/typing a letter produced nothing visible.
+// Verdict: NOT a defect. The single focusedPath signal is
+// documented as "the single 'active' tree node — drives the
+// `.selected` highlight and keyboard target alike"
+// (packages/ui/src/components/file-tree.tsx:152), the active
+// root passes that same signal as BOTH focusedPath and
+// selectedPath (:1013-1014), rows emit both classes together
+// (packages/ui/src/components/file-tree-item.tsx:688), and
+// `.tree-item.selected` paints hsl(var(--bg-selected))
+// (packages/ui/src/styles/index.css:1063, token :127). The
+// `.focused { outline: none }` rule (:1216) is therefore
+// redundant, not invisible: the keyboard-focused row IS the
+// highlighted row. The explore saw no state because the row
+// div exposes no role/aria to the semantic reader — reader
+// blindness, not user blindness. This plain pin (replacing
+// the original fail draft, choice stated in the fix report)
+// asserts the focused row carries the selected background,
+// distinct from unselected rows. Remaining sub-claims are
+// phase-2 observations only, no defect drafted: Home/End ARE
+// implemented (file-tree.tsx:869-878); letter type-ahead is
+// absent from the handler switch with no repo contract
+// promising it; whether nav DOM focus survives Enter / a
+// mouse-open (file clicks, unlike folder clicks, never call
+// focusNav — file-tree-item.tsx:346-358) is for phase 2.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -66,38 +72,28 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
-// 'none' = no .tree-item.focused row; 'plain' = the focused row's
-// computed outline/background match an unfocused, unselected row;
-// 'visible' = they differ (or the row gained an aria state).
-const READ_FOCUS_STYLE =
-  `(() => { const focused = document.querySelector('.tree-item.focused'); if (!focused) return 'none'; const other = Array.prototype.find.call(document.querySelectorAll('.tree-item'), (el) => !el.classList.contains('focused') && !el.classList.contains('selected')); if (!other) return 'none'; const a = getComputedStyle(focused); const b = getComputedStyle(other); const distinct = a.outlineStyle !== b.outlineStyle || a.outlineWidth !== b.outlineWidth || a.backgroundColor !== b.backgroundColor || focused.getAttribute('aria-selected') === 'true'; return distinct ? 'visible' : 'plain'; })()`;
+// 'none' = no .tree-item.focused row after ArrowDown; 'plain' =
+// the focused row lacks the selected class or its computed
+// background matches an unselected row; 'pinned' = focused row
+// carries .selected and its background differs from an
+// unselected row's (the documented single-active-node design).
+const READ_FOCUS_HIGHLIGHT =
+  `(() => { const focused = document.querySelector('.tree-item.focused'); if (!focused) return 'none'; const other = Array.prototype.find.call(document.querySelectorAll('.tree-item'), (el) => !el.classList.contains('focused') && !el.classList.contains('selected')); if (!other) return 'none'; const pinned = focused.classList.contains('selected') && getComputedStyle(focused).backgroundColor !== getComputedStyle(other).backgroundColor; return pinned ? 'pinned' : 'plain'; })()`;
 
-describe("bugbash OF8 tree keyboard focus visibility", () => {
+describe("bugbash OF8 tree keyboard focus highlight (pin)", () => {
   test(
-    "the focused tree row is visually distinct from unfocused rows",
-    {
-      platforms: ["tauri"],
-      tags: ["bugbash"],
-      fail: "OF8 app defect: .tree-item.focused renders outline:none with no background or aria state (index.css:1216, file-tree-item.tsx:688), so the keyboard-focused row is indistinguishable",
-    },
+    "the keyboard-focused tree row carries the selected highlight",
+    { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.press("ArrowDown");
 
-      // Setup half: the handler did move focus to a row.
       await expect
-        .poll(async () => String(await tauri.evalJs(READ_FOCUS_STYLE)), {
+        .poll(async () => String(await tauri.evalJs(READ_FOCUS_HIGHLIGHT)), {
           timeout: 10_000,
         })
-        .not.toBe("none");
-
-      // Defect half: that row must LOOK focused.
-      await expect
-        .poll(async () => String(await tauri.evalJs(READ_FOCUS_STYLE)), {
-          timeout: 10_000,
-        })
-        .toBe("visible");
+        .toBe("pinned");
     },
   );
 });

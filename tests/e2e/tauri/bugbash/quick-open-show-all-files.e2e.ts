@@ -1,8 +1,10 @@
 // Bugbash QO4 (quick-open-file explore triage, 2026-12-16,
-// phase 1 static): with the tree's "Show All Files" switched
-// OFF (sidebar no longer listed media/ or its nine sample.*
-// rows), Quick Open (Ctrl+P) still listed all 14 files
-// including the nine media rows, with no message. Verdict:
+// phase 1 static; setup fixed in fix round 1, review F2):
+// with the tree's "Show All Files" switched OFF, the sidebar
+// no longer listed the sample.* rows under media/ in the
+// explore run, yet Quick Open (Ctrl+P) still listed all 14
+// files including the nine media rows, with no message.
+// Verdict:
 // app defect (low) — the pref is a persisted, workspace-wide
 // visibility setting (showAllFiles signal + storage effect,
 // packages/ui/src/composables/create-app-state.ts), but the
@@ -78,8 +80,19 @@ describe("bugbash QO4 Quick Open vs Show All Files off", () => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
 
-      // Switch "Show All Files" off via its menuitem row (the
-      // switch control itself is F11's dead-control defect).
+      // Setup (discriminating in both regimes): expand media so
+      // a sample.* child row is listed, then switch "Show All
+      // Files" off via its menuitem row (the switch control
+      // itself is F11's dead-control defect) and assert the
+      // CHILD row hides. The media folder row itself may stay
+      // visible as an empty row — showAllDirs defaults on and
+      // the walk admits a directory when showAllDirs ||
+      // childrenVisible (file-tree.tsx:111-114), while the
+      // sample.* children fail typeAllowed (file-tree.tsx:121)
+      // — so the folder row is deliberately not asserted.
+      await nav.getByText("media").doubleTap();
+      await expect(nav.getByText("sample.png")).toBeVisible();
+
       const treeOptions = screen.getByRole("button", /tree options/i);
       await treeOptions.tap();
       await screen
@@ -87,7 +100,7 @@ describe("bugbash QO4 Quick Open vs Show All Files off", () => {
         .filter({ hasText: /show all files/i })
         .tap();
       await treeOptions.tap();
-      await expect(nav.getByText("media")).toBeHidden();
+      await expect(nav.getByText("sample.png")).toBeHidden();
 
       await nav.press("Control+p");
       await expect(screen.getByRole("combobox")).toBeVisible();

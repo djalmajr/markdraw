@@ -65,6 +65,8 @@ const READ_FIRST_ROW =
   `(() => { const el = document.querySelector('.quick-open-row'); return el ? (el.textContent || '') : ''; })()`;
 const READ_LAST_ROW =
   `(() => { const rows = document.querySelectorAll('.quick-open-row'); const el = rows[rows.length - 1]; return el ? (el.textContent || '') : ''; })()`;
+const READ_ROWS_TEXT =
+  `(() => { const rows = document.querySelectorAll('.quick-open-row'); return Array.prototype.map.call(rows, (r) => r.textContent || '').join('\\n'); })()`;
 
 describe("bugbash QO3 palette Ctrl+Home/Ctrl+End jumps (pin)", () => {
   test(
@@ -77,6 +79,15 @@ describe("bugbash QO3 palette Ctrl+Home/Ctrl+End jumps (pin)", () => {
       const input = screen.getByRole("combobox");
       await expect(input).toBeVisible();
       await input.fill("sample");
+      // Wait until the filtered list has actually re-rendered
+      // (the empty-query list would otherwise be captured as
+      // first/last and the jump assertions could not
+      // discriminate).
+      await expect
+        .poll(async () => String(await tauri.evalJs(READ_ROWS_TEXT)), {
+          timeout: 10_000,
+        })
+        .toContain("sample.avif");
 
       const first = String(await tauri.evalJs(READ_FIRST_ROW));
       const last = String(await tauri.evalJs(READ_LAST_ROW));

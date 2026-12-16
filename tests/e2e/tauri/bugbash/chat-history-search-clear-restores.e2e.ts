@@ -81,6 +81,14 @@ describe("bugbash AE15/AE16 Chat history search clear (engine-fixed pin)", () =>
       const search = screen.getByPlaceholder("Search chats…");
       await search.fill("zzqx-no-such-chat");
       await expect(search).toHaveValue("zzqx-no-such-chat");
+      // Intermediate discriminating setup: the no-match query
+      // really did filter the rows out before the clear (else
+      // the final assertion would pass in both regimes).
+      await expect
+        .poll(async () => String(await tauri.evalJs(READ_HISTORY_ROWS)), {
+          timeout: 10_000,
+        })
+        .toBe("0");
 
       // The engine's clear now announces an `input` event, so the
       // query signal empties and the grouped list re-renders.
@@ -108,6 +116,11 @@ describe("bugbash AE15/AE16 Chat history search clear (engine-fixed pin)", () =>
 
       const search = screen.getByPlaceholder("Search chats…");
       await search.fill("zzqx-no-such-chat");
+      await expect
+        .poll(async () => String(await tauri.evalJs(READ_HISTORY_ROWS)), {
+          timeout: 10_000,
+        })
+        .toBe("0");
       await search.fill("");
 
       await trigger.tap();
