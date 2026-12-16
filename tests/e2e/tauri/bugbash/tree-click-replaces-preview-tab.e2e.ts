@@ -56,7 +56,7 @@ const test = base.extend<{ wsRoot: string }>({
 
 describe("bugbash F7 preview-tab recycling", () => {
   test(
-    "a single tree click recycles the preview tab; a double-click pins a second tab",
+    "a single tree click recycles the preview tab; a double-click pins it and the next click opens a second tab",
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -74,10 +74,20 @@ describe("bugbash F7 preview-tab recycling", () => {
       await expect(screen.getByRole("button", "notes.md")).toBeHidden();
       await expect(screen.getByRole("button", "README.md")).toBeVisible();
 
-      // A double-click pins: now both tabs stay.
+      // The engine's doubleTap is two full clicks plus a dblclick
+      // (tools/e2e-engine-tauri/src/perform.ts): the first click
+      // already recycled the README preview tab into guide.adoc,
+      // and the dblclick then pinned that guide tab in its place.
       await nav.getByText("guide.adoc").doubleTap();
-      await expect(screen.getByRole("button", "README.md")).toBeVisible();
+      await expect(screen.getByRole("button", "README.md")).toBeHidden();
       await expect(screen.getByRole("button", "guide.adoc")).toBeVisible();
+
+      // Pinned tabs are permanent: the next single click opens a
+      // fresh preview tab beside the pinned guide tab instead of
+      // replacing it, so both tabs stay.
+      await nav.getByText("notes.md").tap();
+      await expect(screen.getByRole("button", "guide.adoc")).toBeVisible();
+      await expect(screen.getByRole("button", "notes.md")).toBeVisible();
     },
   );
 });

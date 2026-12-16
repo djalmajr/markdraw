@@ -304,6 +304,31 @@ describe("F2 press defaults (executed in-page source)", () => {
     expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
   });
 
+  test("clear on a refusing contenteditable fails, announces no input, and preserves the text", () => {
+    // The `clear` caller must honour clearValue's refusal the same
+    // way fill does: ignoring the result would announce an `input`
+    // over a delete the editor never took and report success.
+    // Preserving the text also kills a restored `textContent = ''`
+    // wipe inside clearValue, which the fake DOM now models.
+    const editor = new FakeEl("div", env.log, {
+      isContentEditable: true,
+      tabIndex: 0,
+    }).stamp("n1");
+    editor.appendText("first line");
+    env.document.body.append(editor);
+    env.document.execCommandResult = false;
+    const result = evalInFakeDom<Record<string, unknown>>(
+      performScript({
+        refId: "n1",
+        action: { kind: "clear" } as never,
+      }),
+    );
+    expect(result.__e2eError).toBe("UNSUPPORTED_CAPABILITY");
+    expect(String(result.message)).toContain("clear");
+    expect(editor.dispatched.map((e) => e.type)).not.toContain("input");
+    expect(editor.textContent).toBe("first line");
+  });
+
   test("navigation/deletion keys on contenteditable are refused before any dispatch", () => {
     const editor = new FakeEl("div", env.log, {
       isContentEditable: true,

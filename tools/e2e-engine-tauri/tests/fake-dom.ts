@@ -143,6 +143,19 @@ export class FakeEl {
     return out;
   }
 
+  set textContent(value: string) {
+    // Browser-like: setting textContent replaces every child with a
+    // single text node (none for ""). A getter-only fake made a
+    // `textContent = ''` wipe a silent no-op in evaluated sources,
+    // so no test could detect the wipe returning.
+    for (const node of this.childNodes) {
+      if (node instanceof FakeEl) node.parentElement = null;
+    }
+    this.childNodes.length = 0;
+    this.children.length = 0;
+    if (value) this.childNodes.push({ nodeType: 3, textContent: value });
+  }
+
   getAttribute(name: string): string | null {
     return this.#attrs.has(name) ? (this.#attrs.get(name) as string) : null;
   }
