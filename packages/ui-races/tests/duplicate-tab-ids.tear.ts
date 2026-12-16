@@ -7,47 +7,58 @@
 // drives the REAL tab store (via the real pane store and the real app-level
 // tab actions: openFile/activateTab/closeTabs/moveTab from
 // apps/desktop/src/lib/tab-actions.ts over createPaneManager) through the
-// user actions of that finding, and asks two questions:
+// user actions of that finding.
 //
-//   1. Reachability: can the store produce same-id twins through its public
-//      actions? Every snapshot counts them (twinIds/twinCount). FINDING
-//      (2026-12-16, this model): NO — through these actions the regime is
-//      unreachable headlessly. The producer is the stale-read compound in
-//      loadInActiveTab (create-tab-store.ts:247): it judges with reads that
-//      miss tabs queued earlier in the SAME turn (Solid 2.0.1 stages signal
-//      writes in several contexts — visible only at flush), then replaces a
-//      tab in place by id, colliding with the queued tab's id. The real app
-//      opens that window with the PV-10 compound (the "Open in New Tab" menu
-//      item does not stop propagation — file-tree-item.tsx:506 onSelect +
-//      the row's onClick handleClick at :696 — so one click runs
-//      openFile(pinned) and then the bubbled row click runs openFile
-//      (unpinned)). But in THIS model's execution context the writes are
-//      visible to same-turn reads: the bubbled second openFile always sees
-//      the first call's tab and takes the activation path, never the
-//      preview-recycle path. Evidence: 25 runs x 16 steps with the MRK-68
-//      masking removed, zero violations; witness runs of the exact producer
-//      sequence (see the report). The producer therefore lives OUTSIDE the
-//      store's headless action algebra — it needs the app's runtime context
-//      (staged writes) plus the same-turn double dispatch. That changes
-//      MRK-68: the fix cannot be proven in this model alone; it needs the
-//      app-level chain (the phase-2 e2e runs) and/or the store-side
-//      hardening (re-check under the updater's prev in loadInActiveTab's
-//      recycle paths).
-//   2. Invariants: in the reachable (distinct-id) regime — and in ANY regime
-//      this test ever runs in — do close/bulk operations stay exact? The
-//      invariants below are therefore asserted UNGATED (a twin-regime gate
-//      would make them vacuous, since the regime is unreachable here): they
-//      pin the correct behaviour the fix slice must restore, and ids-unique
-//      fires if twins ever appear from any producer.
+// BUILD CONDITION — THE GATE MUST RUN WITH --conditions browser. The
+// desktop app runs Solid's BROWSER build (vite.config.ts uses the
+// ["development","browser"] conditions); there, signal writes are staged
+// until Solid's flush, and a read in the same task can miss a write queued
+// earlier in that task. Without --conditions browser, Bun resolves
+// solid-js to its SERVER (SSR) build, where every write is synchronous —
+// the stale-read window never opens, the test is vacuously green, and the
+// MRK-68 regime looks unreachable. That earlier conclusion was an artifact
+// of the wrong build (review F1, 2026-12-16): under --conditions browser
+// the producer IS inside the store's public action algebra.
 //
-// Actions (each one user gesture; the store/app calls they perform):
+// FINDING (2026-12-16, browser build): the store produces same-id twins
+// through its own public actions. The producer is the stale-read compound
+// in loadInActiveTab (create-tab-store.ts:247-296): it judges with reads
+// that miss tabs queued earlier in the SAME task (Solid 2.0.1 browser
+// build stages signal writes; the setTabList updaters chain on the staged
+// values, but direct reads stay stale until the flush), then replaces a tab
+// in place by id, colliding with the queued tab's id. The real app opens
+// that window with the PV-10 compound (the "Open in New Tab" menu item does
+// not stop propagation — file-tree-item.tsx:509 onSelect + the row's
+// onClick handleClick at :696 — so one click runs openFile(pinned) and then
+// the bubbled row click runs openFile(unpinned); app.tsx handleOpenInNewTab
+// at :2680). Shrunk reproduction (2 steps, replay token pinned in
+// tear.pins.json): open file1 (b.adoc), then openPinnedBubbled file0
+// (a.adoc) → pane holds ["r1::a.adoc","r1::a.adoc"].
+//
+// Masking policy: the ids-unique tripwire fires in every regime, but a
+// twin created BY openPinnedBubbled (the documented PV-10 producer) is
+// MRK-68 itself and ends the trial through knownBug(..., { issue:
+// "MRK-68" }) so the gate stays green until the fix slice lands (store-side
+// hardening: re-check under the updater's prev in loadInActiveTab's recycle
+// paths — the plant-flip in the 2026-12-16 fix report proves the flip).
+// A twin from ANY OTHER producer is not MRK-68 and fails the gate hard.
+//
+// Actions (each one user gesture = one task, as the app runtime delivers
+// it — one DOM event dispatch is one task and Solid flushes staged writes
+// at its own scheduling point, not inside the handler; observe()'s flush()
+// mirrors the app's reads landing after the flush, and no flush is inserted
+// or removed inside a gesture):
 //   open                 tree single click  — tabActions.openFile(entry, root)
 //   openPinned           "Open in New Tab" as intended — openFile(entry, root, true)
 //   openPinnedBubbled    "Open in New Tab" as today's app delivers it (PV-10):
-//                        openFile(pinned) + the bubbled row click in one turn
-//                        (the documented twin producer — unreachable headlessly,
-//                        kept in the model so a context change that reopens
-//                        the write-visibility window is caught, not missed)
+//                        openFile(pinned) + the bubbled row click in ONE task
+//                        — the menu handler and the row click run in the same
+//                        event dispatch (file-tree-item.tsx:509/:696), both
+//                        sync parts run before any await resumes, so both
+//                        openFile calls run in this tick with no flush between
+//                        them, exactly like the DOM event dispatch. This is
+//                        the documented twin producer; under the browser build
+//                        it reproduces MRK-68 in two steps.
 //   activate             tab bar click — tabActions.activateTab
 //   close                tab close button — pane.tabs.closeTabs([id]) (one id)
 //   closeOthers          tab context menu — pane.tabs.closeOtherTabs(id)
@@ -61,22 +72,21 @@
 //   close-active-resolves  after a close, the active tab still resolves to a
 //                        live tab (or null) — the PV-13 orphaned-pane half
 //   bulk-by-identity     bulk ops keep/remove exactly the intended entries —
-//                        never the wrong same-path sibling
-//   ids-unique           tab ids are unique within a pane's store
-//   reopen-restores      reopening restores the closed tab
+//                        never the wrong same-path sibling (and never a
+//                        `base#N`-suffixed twin of the intended tab)
+//   ids-unique           tab ids are unique within a pane's store (MRK-68
+//                        masking applies only to twins the openPinnedBubbled
+//                        producer creates — see above)
+//   reopen-restores      reopening restores the closed tab (identity-checked
+//                        against the recorded close; the record is cleared in
+//                        reply AFTER the comparison, so a consecutive reopen
+//                        cannot reuse a stale record)
 //   move-delivers        the moved file lands in the other pane
-//
-// No known-bug masking and no pinned token: the test is green on today's
-// code because the twin regime is unreachable HERE (see above) — there is no
-// failing sequence to pin. If a future context change (or the fix slice's
-// work) makes twins reachable in this model, these asserts fail loudly with
-// the MRK-68 identities; the brief's knownBug("MRK-68-…", { issue: "MRK-68" })
-// masking and `tear pin` flow then apply — see the README section.
 //
 // The distinct-id regime is additionally pinned by the fast-check stateful
 // suite (create-tab-store.stateful.test.ts); this test complements it with
 // tear's search, shrinking and replay tokens.
-import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, host, knownBug, test, type Choice } from "@anomaly/tear/mbt";
 import { createRoot, flush } from "solid-js";
 import { installLocalStorageMock } from "../../core/src/test-utils.ts";
 import { createPaneManager } from "../../ui/src/composables/create-pane-manager.ts";
@@ -354,12 +364,31 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
       out.push(choice<Act>({ op: "openPinnedBubbled", file: f }, 3));
     }
     snap.panes.forEach((pane, pi) => {
+      // Review F3: when a pane holds a `base#N` suffixed id, up-weight the
+      // identity ops (close/move and the bulk closes) — the prefix-removal
+      // mutant (M5) is discriminated exactly there: a bulk op on a suffixed
+      // tab must keep/remove by exact id, and only these ops tell the
+      // suffixed twin from the base tab. Without the bias the 25-run budget
+      // rarely reached the suffixed-twin state (it survives 25 runs, dies by
+      // --runs 500; see the fix report).
+      const hashBias = pane.tabs.some((t) => t.id.includes("#")) ? 4 : 1;
+      const other = snap.panes[pi === 0 ? 1 : 0];
       pane.tabs.forEach((_t, i) => {
+        const t = pane.tabs[i]!;
+        // MRK-68's own action set: Move to Other Pane acting on the wrong
+        // tab (explore Close-3/4/5). The discriminating state is a tab whose
+        // same file is already open in the OTHER pane — moving it there is
+        // the cross-pane collision a pane store must survive (control: a
+        // suffixed id; a suffix-loop regression: a same-id twin). Up-weight
+        // the identity ops on exactly those tabs so the search reaches the
+        // state instead of drowning in masked PV-10 trials.
+        const crossPane = other?.tabs.some((o) => o.filePath === t.filePath && o.rootId === t.rootId) ?? false;
+        const w = hashBias * (crossPane ? 4 : 1);
         out.push(choice<Act>({ op: "activate", pane: pi, index: i }, 2));
-        out.push(choice<Act>({ op: "close", pane: pi, index: i }, 3));
-        out.push(choice<Act>({ op: "closeOthers", pane: pi, index: i }, 2));
-        out.push(choice<Act>({ op: "closeToRight", pane: pi, index: i }, 2));
-        out.push(choice<Act>({ op: "move", pane: pi, index: i }, 2));
+        out.push(choice<Act>({ op: "close", pane: pi, index: i }, 3 * w));
+        out.push(choice<Act>({ op: "closeOthers", pane: pi, index: i }, 2 * w));
+        out.push(choice<Act>({ op: "closeToRight", pane: pi, index: i }, 2 * w));
+        out.push(choice<Act>({ op: "move", pane: pi, index: i }, 2 * w));
       });
     });
     for (const root of ROOTS) out.push(choice<Act>({ op: "closeByRoot", root }, 1));
@@ -369,7 +398,10 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
   act(w, a) {
     // A stack-changing action other than a single close breaks the
     // reopen-restores chain (the closed-stack no longer has a known top).
-    if (a.op === "closeOthers" || a.op === "closeToRight" || a.op === "closeByRoot" || a.op === "move" || a.op === "reopen") {
+    // `reopen` itself does NOT break the chain — it consumes the top — so
+    // it must not clear the record here: reply clears it AFTER the identity
+    // comparison (review F2 — clearing it in act made the comparison dead).
+    if (a.op === "closeOthers" || a.op === "closeToRight" || a.op === "closeByRoot" || a.op === "move") {
       w.state.closedForReopen = null;
     }
     const t = targetOf(a);
@@ -397,6 +429,10 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
     const rec = w.state.closedForReopen;
     const reopened = w.state.lastReopen;
     const pending = w.state.pending;
+    // The record is chain-scoped: one single close arms it, one reopen
+    // consumes it. Clear AFTER the comparison below so a consecutive reopen
+    // cannot reuse the stale record (review F2).
+    w.state.closedForReopen = null;
     if (rec && reopened && pending && rec.pane === pending.preActivePaneIndex) {
       // The store's documented live-tab branch (reopenClosedTab): when a live
       // tab already holds the closed id, reopen activates it instead of
@@ -495,16 +531,21 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
       );
     }
 
-    // ids-unique — asserted in every regime: the twin regime is unreachable
-    // in this model's execution context (see the header), so a gate on it
-    // would make every check above vacuous; instead this is the tripwire for
-    // twins from ANY producer, in ANY context this test runs in.
+    // ids-unique — the tripwire for twins from ANY producer, in ANY regime.
+    // A twin created by this step's openPinnedBubbled is MRK-68 itself (the
+    // documented PV-10 producer under the browser build): end the trial
+    // through knownBug so the gate stays green until the fix slice lands.
+    // Twins cannot survive a step (the check runs every step), so a twin
+    // found here was created by THIS step; a twin from any other producer
+    // is a new defect and fails hard. (Twins from a previous step are
+    // impossible: this check would already have ended that trial.)
     for (const paneSnapNow of snap.panes) {
-      assert(
-        paneSnapNow.twinCount === 0,
-        "ids-unique",
-        `pane holds duplicate tab ids ${JSON.stringify(paneSnapNow.twinIds)}: ${JSON.stringify(paneSnapNow.tabs.map((t) => t.id))}`,
-      );
+      if (paneSnapNow.twinCount === 0) continue;
+      const detail = `pane holds duplicate tab ids ${JSON.stringify(paneSnapNow.twinIds)}: ${JSON.stringify(paneSnapNow.tabs.map((t) => t.id))}`;
+      if (p?.op === "openPinnedBubbled") {
+        knownBug("MRK-68-duplicate-tab-ids:ids-unique", { issue: "MRK-68" });
+      }
+      assert(false, "ids-unique", `${detail} (created by "${p?.op ?? "?"}", not the PV-10 producer)`);
     }
   },
 });
