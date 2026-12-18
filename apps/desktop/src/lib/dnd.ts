@@ -11,6 +11,12 @@ interface TauriDndDeps {
   addRoot: (path: string) => Promise<boolean>;
   loadFileContent: (entry: FSEntry, pushHistory?: boolean, force?: boolean, rootId?: string) => Promise<void>;
   state: AppState;
+  /** Test seams (optional; the default is this module's own function).
+   * `packages/ui-races/tests/dropped-path-opener.tear.ts` injects controllable
+   * fakes so the drop queue can be driven one pending step at a time; no app
+   * caller passes them. */
+  readTree?: typeof readTree;
+  toastOpenFailed?: (droppedPath: string) => void;
 }
 
 /**
@@ -229,6 +235,8 @@ function toastDropWithoutPath(fileName?: string) {
  */
 export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => Promise<void> {
   const { addRoot, loadFileContent, state } = deps;
+  const probeDirectory = deps.readTree ?? readTree;
+  const toastFailed = deps.toastOpenFailed ?? toastOpenFailed;
   let queue: Promise<void> = Promise.resolve();
 
   const open = async (droppedPath: string): Promise<void> => {
@@ -238,14 +246,14 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
       // opens as a workspace root.
       let isDirectory = false;
       try {
-        await readTree(droppedPath, state.showHiddenEntries());
+        await probeDirectory(droppedPath, state.showHiddenEntries());
         isDirectory = true;
       } catch {
         // Not a directory; fall through to the file branch.
       }
       if (isDirectory) {
         const opened = await addRoot(droppedPath);
-        if (!opened) toastOpenFailed(droppedPath);
+        if (!opened) toastFailed(droppedPath);
         return;
       }
 
@@ -253,13 +261,13 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
       const normalized = droppedPath.replace(/\\/g, "/");
       const fileName = normalized.split("/").pop() ?? droppedPath;
       if (!isSupportedFile(fileName)) {
-        toastOpenFailed(droppedPath);
+        toastFailed(droppedPath);
         return;
       }
       const parentDir = normalized.substring(0, normalized.lastIndexOf("/"));
       const opened = await addRoot(parentDir);
       if (!opened) {
-        toastOpenFailed(droppedPath);
+        toastFailed(droppedPath);
         return;
       }
       const entry: FSEntry = { name: fileName, kind: "file", path: fileName };
@@ -270,7 +278,7 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
       });
       await loadFileContent(entry, true, false, parentDir);
     } catch {
-      toastOpenFailed(droppedPath);
+      toastFailed(droppedPath);
     }
   };
 
