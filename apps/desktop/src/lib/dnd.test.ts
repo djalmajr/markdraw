@@ -604,6 +604,27 @@ describe("createDroppedPathOpener", () => {
     expect(loadedFiles).toEqual([]);
   });
 
+  // Mutation captured: moving `pushRecentFile` after `openFile` — the open
+  // would then see no recent entry yet, and a rejected open would leave none.
+  it("records the dropped file as recent before opening it, also when the open fails", async () => {
+    readTreeImpl = async () => {
+      throw new Error("not a directory");
+    };
+    const events: string[] = [];
+    const { state, deps } = openerDeps({
+      openFile: async (entry) => {
+        events.push(`open:${entry.path}:recent=${state.recentFiles.length}`);
+        if (entry.path === "broken.md") throw new Error("open failed");
+      },
+    });
+    const open = createDroppedPathOpener(deps);
+    await open("/home/u/notes/guide.adoc");
+    await open("/home/u/notes/broken.md");
+    expect(events).toEqual(["open:guide.adoc:recent=1", "open:broken.md:recent=2"]);
+    expect(state.recentFiles.map((r) => r.entry.path)).toEqual(["guide.adoc", "broken.md"]);
+    expect(toastCalls).toHaveLength(1);
+  });
+
   it("toasts an unsupported file without opening anything", async () => {
     readTreeImpl = async () => {
       throw new Error("not a directory");
