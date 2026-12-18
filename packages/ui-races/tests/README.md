@@ -73,9 +73,10 @@ bun run --cwd packages/ui-races test:tear
 
 `test:tear` runs every gate in turn: `tests/gate.sh` (the two browser
 component tests below), then `gate-external-reload.sh`,
-`gate-chat-steering-queue.sh`, `gate-duplicate-tab-ids.sh` and
-`gate-conversion-generation.sh` (the model tests, each described in its
-own section). It stops at the first gate that fails. A replay stage
+`gate-chat-steering-queue.sh`, `gate-duplicate-tab-ids.sh`,
+`gate-conversion-generation.sh` and `gate-dropped-path-opener.sh` (the model
+tests, each described in its own section). It stops at the first gate that
+fails. A replay stage
 accepts a stale token only on tear's exact message (`stale token: the
 test's choices changed, so it can't replay;`), never on the bare word
 "stale", which can also appear in a test's own id.
@@ -916,3 +917,124 @@ makes it vacuously green (F1).
 - `duplicate-tab-ids.tear.ts` — the model test (header documents the finding, the masking policy and the task-boundary rules).
 - `gate-duplicate-tab-ids.sh` — fast gate: pinned replay (PASS|stale) + 100 runs, `--conditions browser`.
 - `tear.pins.json` — pinned token record (`tear pin`), with the recorded conditions.
+
+# Tear: dropped-path-opener (MRK-111)
+
+Model test for the dropped-path opener queue of the **real**
+`createDroppedPathOpener` (`apps/desktop/src/lib/dnd.ts`): drops are
+serialized — a second drop landing while the first is still probing/opening
+waits behind it, so two opens never interleave root state; every drop ends in
+exactly one outcome (root added, file loaded, or one failure toast); a
+rejection or throw in one drop toasts and never breaks the queue. Model test
+(`*.tear.ts`, local host, no browser) driving the real function through the
+optional `readTree`/`toastOpenFailed` deps (the injection seam in `dnd.ts`;
+the production default is the module's own function) whose promises stay
+pending until the search settles them — probe/addRoot/openFile
+outcomes land in any order. The toast module is stubbed before `dnd.ts`
+imports it (a `.tsx` whose JSX plain Bun cannot compile without a Solid JSX
+setup — the pattern `apps/desktop/src/lib/dnd.test.ts` already uses); the
+stub never fires: the test injects its own `toastOpenFailed` through the seam.
+
+Test id:
+`dropped-path-opener: opens run in drop order one at a time, every drop ends
+in exactly one outcome, a failure never stalls the queue`.
+
+Actions per step — one action per step: **drop** (a folder path, a supported
+file path or an unsupported path — paths are unique per drop, so every fake
+call attributes to exactly one drop), and the settles of the pending step:
+**settleDir**/**settleAsFile** (the readTree probe resolves/rejects — the
+branch is chosen by the probe, not by the path's name), **settleOk** (addRoot
+true / load done), **settleDenied** (addRoot false), **settleThrow** (addRoot
+/load rejects). Steps 1-19 are a scripted chain (one canonical pass through
+every scenario, including both throw paths); from there the search is free:
+any drop kind, any pending step settled in any order. Invariants asserted in
+`check` after every settled step:
+
+- `one-open-at-a-time` / `starts-in-drop-order` — opens start in drop order
+  and never overlap: at most one open in flight, starts ordered by drop id.
+- `exactly-one-outcome` / `outcome-matches-kind` / `outcome-call-evidence` /
+  `unsupported-never-opens` / `toast-count-matches` — every drop whose open
+  settled ended in exactly one outcome (root added, file loaded, or one
+  failure toast — never zero, never two), of the kind the branch that ran
+  allows, with the calls that outcome implies; an unsupported name never
+  reaches addRoot/openFile; the toast log holds exactly the failed
+  drops.
+- `queue-never-stalls` — a drop that has not started implies an earlier open
+  is still in flight: a failed drop never leaves the queue stalled.
+- `reach-rooted` / `reach-file-loaded` / `reach-toasted` /
+  `reach-queued-behind` / `reach-opened-after-failure` — reachability: no run
+  passes vacuously.
+
+## Run the gate
+
+```sh
+bash packages/ui-races/tests/gate-dropped-path-opener.sh
+```
+
+25 runs, no export conditions (the model touches no Solid signal — unlike the
+browser-build gates, there is no staged-write runtime to pick). Same policy as
+the other model gates; `test:tear` runs it last. Long search, when wanted:
+
+```sh
+bunx tear test tests/dropped-path-opener.tear.ts --runs 200
+```
+
+No pinned token: the search found no failure on the real code (200/200, 5200
+steps, 2026-12-18) — the queue held under every interleaving the search
+produced, so there is no failure to pin (same reasoning as
+external-reload/chat-steering-queue). The test's bite is the planted-defect
+proof below.
+
+## Negative controls (the planted-defect proof)
+
+Run in a throwaway copy — never in the working tree (`soho mutation-copy
+--print-path --source <worktree>`, `soho mutation-guard <copy> --source
+<worktree>`, `cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install
+--ignore-scripts`, then `bun run compile` in `packages/i18n` — the generated
+paraglide output is git-ignored, so the copy lacks it and `dnd.ts`'s i18n
+import needs it; release the copy with `soho copies release <copy>`). Then,
+from the copy's `packages/ui-races`:
+
+1. **The queue** — in `apps/desktop/src/lib/dnd.ts`, `createDroppedPathOpener`
+   returns `open(droppedPath)` directly (the queue tail removed):
+
+   ```ts
+   return (droppedPath: string) => open(droppedPath); // PLANTED: queue removed
+   ```
+
+   `bunx tear test tests/dropped-path-opener.tear.ts --runs 10` — KILLED on
+   every run at step 2: the second drop's open starts while the first is
+   still probing; `one-open-at-a-time` fails ("2 opens are in flight at
+   once"), shrunk to 2 steps. Failing token — replays only with the plant
+   (the real code serializes the same two drops):
+
+   ```
+   tpbt1_VFBCVAEBsxiADk5zZUMCAAABAAAAAAAAAQAAAABlsaxB
+   ```
+
+2. **The catch** — replace `open()`'s `catch { toastFailed(droppedPath); }`
+   with a `finally` (the error escapes without a toast):
+
+   ```ts
+   } finally {
+     // PLANTED: no catch — the error escapes open() without a toast
+   }
+   ```
+
+   Same command — KILLED at step 16: the dropped file's `openFile`
+   throw leaves the drop with zero outcomes; `exactly-one-outcome` fails
+   (copy-only replay, like above):
+
+   ```
+   tpbt1_VFBCVAEBsxiADk5zZUMQAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAAAAAAQAAAAAAAAEAAAAAAAABAAAAACth1a8
+   ```
+
+Restore the file after each run (compare the sha256 saved before editing) and
+confirm the test passes again before leaving the copy.
+
+## Files
+
+- `dropped-path-opener.tear.ts` — the model test (real
+  `createDroppedPathOpener` over the seam fakes: scripted prefix + free
+  search, unique per-drop paths for attribution).
+- `gate-dropped-path-opener.sh` — fast gate: a 25-run search round.

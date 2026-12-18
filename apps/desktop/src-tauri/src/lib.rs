@@ -1408,6 +1408,31 @@ fn should_disable_dmabuf_renderer(user_set: bool, nvidia_driver_loaded: bool) ->
     !user_set && nvidia_driver_loaded
 }
 
+/// Turn the native window drag-and-drop off for the main window on Linux.
+///
+/// WebKitGTK's GTK-level drag signals (the ones `dragDropEnabled` feeds)
+/// deliver no external file drops on native Wayland sessions, so the page
+/// handles HTML5 `dragenter`/`dragover`/`drop` instead (src/lib/dnd.ts);
+/// that needs the native drop off. macOS and Windows keep it.
+///
+/// Set on the context before the app is built rather than in
+/// `tauri.linux.conf.json`: Tauri merges the platform config over
+/// `tauri.conf.json` and then the `--config` files over everything
+/// (tauri-utils `config::parse::read_from`, then the `TAURI_CONFIG` merge in
+/// tauri-build; tauri-cli does the same in `helpers/config.rs`), and
+/// `tauri.dev.conf.json`/`tauri.e2e.conf.json` declare the `windows` array,
+/// which JSON merge patch replaces wholesale — a platform file would lose in
+/// dev and e2e. `Context::config_mut` is the documented hook for changing the
+/// config before the app is built (tauri `Context::config_mut`).
+#[cfg(target_os = "linux")]
+fn disable_main_window_native_drag_drop(config: &mut tauri::utils::config::Config) {
+    for window in &mut config.app.windows {
+        if window.label == "main" {
+            window.drag_drop_enabled = false;
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // WebKitGTK's DMA-BUF renderer alternates between old and new frames on
@@ -1660,7 +1685,12 @@ pub fn run() {
             html_preview_set_overlay,
             html_preview_clear_overlay,
         ])
-        .build(tauri_context())
+        .build({
+            let mut context = tauri_context();
+            #[cfg(target_os = "linux")]
+            disable_main_window_native_drag_drop(context.config_mut());
+            context
+        })
         .expect("error while building tauri application")
         .run(|_app, _event| {
             if matches!(_event, tauri::RunEvent::Exit) {
@@ -1708,6 +1738,36 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Linux native drag-and-drop switch touches only the main window:
+    /// the drop handler and the drag-over highlight are wired to `main`, and
+    /// any future window must keep the native behaviour it was configured
+    /// with. The window labels come from `WindowConfig::label`, whose default
+    /// is "main" (tauri-utils config).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_drag_drop_goes_off_only_for_the_main_window() {
+        use tauri::utils::config::{Config, WindowConfig};
+
+        let mut config = Config::default();
+        config.app.windows = vec![
+            WindowConfig {
+                label: "main".to_string(),
+                ..WindowConfig::default()
+            },
+            WindowConfig {
+                label: "editor".to_string(),
+                ..WindowConfig::default()
+            },
+        ];
+        assert!(config.app.windows[0].drag_drop_enabled);
+        assert!(config.app.windows[1].drag_drop_enabled);
+
+        disable_main_window_native_drag_drop(&mut config);
+
+        assert!(!config.app.windows[0].drag_drop_enabled);
+        assert!(config.app.windows[1].drag_drop_enabled);
+    }
 
     #[test]
     fn dmabuf_renderer_is_disabled_only_for_nvidia_without_a_user_choice() {
