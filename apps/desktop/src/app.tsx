@@ -1695,7 +1695,7 @@ export function App() {
 
   setupTauriDnd({
     addRoot: folder.openFolderPath,
-    loadFileContent: loader.loadFileContent,
+    openFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     state,
   });
 

@@ -929,7 +929,7 @@ rejection or throw in one drop toasts and never breaks the queue. Model test
 (`*.tear.ts`, local host, no browser) driving the real function through the
 optional `readTree`/`toastOpenFailed` deps (the injection seam in `dnd.ts`;
 the production default is the module's own function) whose promises stay
-pending until the search settles them — probe/addRoot/loadFileContent
+pending until the search settles them — probe/addRoot/openFile
 outcomes land in any order. The toast module is stubbed before `dnd.ts`
 imports it (a `.tsx` whose JSX plain Bun cannot compile without a Solid JSX
 setup — the pattern `apps/desktop/src/lib/dnd.test.ts` already uses); the
@@ -957,7 +957,7 @@ any drop kind, any pending step settled in any order. Invariants asserted in
   settled ended in exactly one outcome (root added, file loaded, or one
   failure toast — never zero, never two), of the kind the branch that ran
   allows, with the calls that outcome implies; an unsupported name never
-  reaches addRoot/loadFileContent; the toast log holds exactly the failed
+  reaches addRoot/openFile; the toast log holds exactly the failed
   drops.
 - `queue-never-stalls` — a drop that has not started implies an earlier open
   is still in flight: a failed drop never leaves the queue stalled.
@@ -1021,7 +1021,7 @@ from the copy's `packages/ui-races`:
    }
    ```
 
-   Same command — KILLED at step 16: the dropped file's `loadFileContent`
+   Same command — KILLED at step 16: the dropped file's `openFile`
    throw leaves the drop with zero outcomes; `exactly-one-outcome` fails
    (copy-only replay, like above):
 

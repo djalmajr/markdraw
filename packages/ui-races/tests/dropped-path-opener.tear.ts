@@ -7,7 +7,7 @@
 // the real function through the optional readTree/toastOpenFailed deps (the
 // injection seam in dnd.ts; the production defaults are the module's own
 // functions) whose promises stay pending until the search settles them — so
-// probe/addRoot/loadFileContent outcomes land in any order the search picks.
+// probe/addRoot/openFile outcomes land in any order the search picks.
 //
 // Test id: dropped-path-opener: opens run in drop order one at a time, every
 // drop ends in exactly one outcome, a failure never stalls the queue
@@ -21,7 +21,7 @@
 //    has settled ended in exactly one outcome (root added, file loaded, or
 //    one failure toast — never zero, never two), of the kind its path allows,
 //    with the calls that outcome implies; an unsupported drop never reaches
-//    addRoot/loadFileContent; the toast log holds exactly the failed drops.
+//    addRoot/openFile; the toast log holds exactly the failed drops.
 // 3. queue-never-stalls — a drop that has not started implies an earlier open
 //    is still in flight: after the microtask drain a queued drop always
 //    starts once its predecessors finish, and a failed drop (toast) never
@@ -35,14 +35,14 @@
 //    kind, any pending step settled in any order (dir/file probe, addRoot
 //    true/false/throw, load ok/throw).
 //
-// Host model: one fake per seam. readTree/addRoot/loadFileContent return a
+// Host model: one fake per seam. readTree/addRoot/openFile return a
 // deferred whose promise stays pending until a settle action resolves or
 // rejects it (FIFO — with the queue intact at most one step is pending; with
 // the queue removed several are, which is what one-open-at-a-time catches).
 // Attribution is by path: every drop's path is unique per drop
 // (folder-/docs-<id>/, pic-<id>), so a readTree call names its drop, an
 // addRoot call names it (the path itself for a folder, the unique parent dir
-// for a file) and a loadFileContent entry names it (file-<id>.md). Outcome
+// for a file) and an openFile entry names it (file-<id>.md). Outcome
 // recording happens where production observes it: "root"/"file" when the
 // search settles the addRoot/load step successfully (the real code's only
 // success signal is that promise resolving), "toast" only through the real
@@ -76,11 +76,11 @@ type Act =
   | { op: "settleDir" }
   /** The pending readTree probe rejects: not a directory, the file branch. */
   | { op: "settleAsFile" }
-  /** The pending addRoot resolves true / the pending loadFileContent done. */
+  /** The pending addRoot resolves true / the pending openFile done. */
   | { op: "settleOk" }
   /** The pending addRoot resolves false (the folder was refused). */
   | { op: "settleDenied" }
-  /** The pending addRoot/loadFileContent rejects (an unexpected throw). */
+  /** The pending addRoot/openFile rejects (an unexpected throw). */
   | { op: "settleThrow" };
 
 /** Unique per drop, so every fake call attributes to exactly one drop. */
@@ -119,7 +119,7 @@ interface DropRec {
 }
 
 interface PendingStep {
-  kind: "readTree" | "addRoot" | "loadFileContent";
+  kind: "readTree" | "addRoot" | "openFile";
   rec: DropRec;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
@@ -224,10 +224,10 @@ const dndHost = host<DndApp, Act, null, Snap>({
         rec.addRootCalls += 1;
         return deferred(app, "addRoot", rec);
       },
-      loadFileContent: (entry) => {
+      openFile: (entry) => {
         const rec = recByEntryName(app, entry.name);
         rec.loadCalls += 1;
-        return deferred(app, "loadFileContent", rec);
+        return deferred(app, "openFile", rec);
       },
       state: state as unknown as AppState,
       readTree: (path) => {
@@ -299,13 +299,13 @@ const dndHost = host<DndApp, Act, null, Snap>({
           step.resolve(step.kind === "addRoot" ? true : undefined);
           // The real code's success signals: a probe that resolved (the
           // directory branch returns right after addRoot), a file whose
-          // loadFileContent resolved. (A file-branch addRoot true only opens
-          // the path to the pending loadFileContent.)
+          // openFile resolved. (A file-branch addRoot true only opens
+          // the path to the pending openFile.)
           if (step.kind === "addRoot" && step.rec.probe === "dir") {
             step.rec.outcomes.push("root");
             app.counters.rooted += 1;
           }
-          if (step.kind === "loadFileContent") {
+          if (step.kind === "openFile") {
             step.rec.outcomes.push("file");
             app.counters.fileLoaded += 1;
           }
@@ -362,7 +362,7 @@ const MAX_STEPS = 26;
  *  back (the queue serializes them), the folder opens as a root, the file
  *  loads through its parent root, the unsupported path toasts, a drop lands
  *  AFTER the failure and still opens (the queue survived it), then a
- *  loadFileContent throw toasts and a later drop still opens, and an addRoot
+ *  an openFile throw toasts and a later drop still opens, and an addRoot
  *  throw toasts too (the catch in open covers both). One choice per step:
  *  tear must take it, so every run exercises each scenario and the
  *  reachability asserts cannot fire on an unlucky search. With the queue
@@ -385,7 +385,7 @@ const PREFIX_STEPS: Act[] = [
   { op: "settleOk" }, // 12: rooted
   { op: "drop", kind: "file" }, // 13: open 4 probes
   { op: "settleAsFile" }, // 14: probe 4 → file branch; addRoot(parent) pending
-  { op: "settleOk" }, // 15: addRoot parent → loadFileContent pending
+  { op: "settleOk" }, // 15: addRoot parent → openFile pending
   { op: "settleThrow" }, // 16: load throws → catch toasts; open 4 done
   { op: "drop", kind: "folder" }, // 17: starts after the thrown load
   { op: "settleDir" }, // 18: probe 5 → directory; addRoot pending
@@ -395,7 +395,7 @@ const PREFIX_STEPS: Act[] = [
 export default test<Act>({
   id: "dropped-path-opener: opens run in drop order one at a time, every drop ends in exactly one outcome, a failure never stalls the queue",
   description:
-    "drops of folders, supported files and unsupported paths vs the settle order of the pending readTree/addRoot/loadFileContent steps: opens start in drop order and never overlap, every drop ends in exactly one outcome (root, file or one failure toast), and a rejected or thrown step toasts without stalling the drops behind it",
+    "drops of folders, supported files and unsupported paths vs the settle order of the pending readTree/addRoot/openFile steps: opens start in drop order and never overlap, every drop ends in exactly one outcome (root, file or one failure toast), and a rejected or thrown step toasts without stalling the drops behind it",
   maxSteps: MAX_STEPS,
   hosts: { dnd: dndHost },
   choices(w: World<undefined, { dnd: typeof dndHost }>): Choice<Act>[] {

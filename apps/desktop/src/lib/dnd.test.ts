@@ -84,9 +84,12 @@ function fakeState() {
 
 function openerDeps(overrides: {
   addRoot?: (path: string) => Promise<boolean>;
-  loadFileContent?: (entry: FSEntry) => Promise<void>;
+  openFile?: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<void>;
 }) {
   const addRootCalls: string[] = [];
+  const openFileCalls: Array<{ entry: FSEntry; rootId: string; pinned?: boolean; pushHistory?: boolean }> = [];
+  // The pre-MRK-113 dependency: loading into the active tab's buffer without
+  // opening a tab. Kept as a sentinel — the opener must never call it.
   const loadedFiles: FSEntry[] = [];
   const state = fakeState();
   const deps = {
@@ -96,14 +99,17 @@ function openerDeps(overrides: {
         addRootCalls.push(path);
         return true;
       }),
-    loadFileContent:
-      overrides.loadFileContent ??
-      (async (entry: FSEntry) => {
-        loadedFiles.push(entry);
+    openFile:
+      overrides.openFile ??
+      (async (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => {
+        openFileCalls.push({ entry, rootId, pinned, pushHistory });
       }),
+    loadFileContent: async (entry: FSEntry) => {
+      loadedFiles.push(entry);
+    },
     state: state as unknown as AppState,
   };
-  return { addRootCalls, loadedFiles, state, deps };
+  return { addRootCalls, openFileCalls, loadedFiles, state, deps };
 }
 
 beforeEach(() => {
@@ -556,18 +562,46 @@ describe("createDroppedPathOpener", () => {
     expect(toastCalls[0]?.variant).toBe("error");
   });
 
-  it("opens a supported file's parent folder and loads the file", async () => {
+  it("opens a supported file's parent folder and opens the file in its own tab", async () => {
     readTreeImpl = async () => {
       throw new Error("not a directory");
     };
-    const { addRootCalls, loadedFiles, state, deps } = openerDeps({});
+    const { addRootCalls, openFileCalls, state, deps } = openerDeps({});
     await createDroppedPathOpener(deps)("/home/u/My Docs/readme.md");
     expect(addRootCalls).toEqual(["/home/u/My Docs"]);
-    expect(loadedFiles).toEqual([{ name: "readme.md", kind: "file", path: "readme.md" }]);
+    // The file opens through openFile the way a tree click does — own tab,
+    // preview slot (unpinned), history pushed — not into the active tab's
+    // buffer (MRK-113).
+    expect(openFileCalls).toEqual([
+      { entry: { name: "readme.md", kind: "file", path: "readme.md" }, rootId: "/home/u/My Docs", pinned: false, pushHistory: true },
+    ]);
     expect(state.recentFiles).toEqual([
       { entry: { name: "readme.md", kind: "file", path: "readme.md" }, rootPath: "/home/u/My Docs" },
     ]);
     expect(toastCalls).toEqual([]);
+  });
+
+  // MRK-113: with notes.md open in Edit mode, dropping guide.adoc from the
+  // same folder showed guide's text in the editor while the tab and the
+  // status bar still said notes.md — the file branch loaded into the active
+  // tab's buffer and never opened a tab for the file. This test fails on the
+  // pre-fix code (openFile never called; the direct load fired) and passes
+  // after the fix.
+  it("opens a dropped file through openFile with the parent root id, never through the old direct load (MRK-113)", async () => {
+    readTreeImpl = async () => {
+      throw new Error("not a directory");
+    };
+    const { addRootCalls, openFileCalls, loadedFiles, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/notes/guide.adoc");
+    expect(addRootCalls).toEqual(["/home/u/notes"]);
+    expect(openFileCalls).toEqual([
+      { entry: { name: "guide.adoc", kind: "file", path: "guide.adoc" }, rootId: "/home/u/notes", pinned: false, pushHistory: true },
+    ]);
+    // The mutant this kills: the file branch still loading into the active
+    // tab (the pre-fix `loadFileContent(entry, true, false, parentDir)`) —
+    // that path opens no tab, so the tab and the status bar keep naming the
+    // previously open file while its content is already replaced.
+    expect(loadedFiles).toEqual([]);
   });
 
   it("toasts an unsupported file without opening anything", async () => {

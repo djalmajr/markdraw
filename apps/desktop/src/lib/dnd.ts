@@ -9,7 +9,11 @@ import { readTree } from "./fs.ts";
 
 interface TauriDndDeps {
   addRoot: (path: string) => Promise<boolean>;
-  loadFileContent: (entry: FSEntry, pushHistory?: boolean, force?: boolean, rootId?: string) => Promise<void>;
+  /** Opens a dropped file the way a tree click does — through the tab
+   * actions' `openFile`, so the file gets its own tab (the pane's preview
+   * slot when unpinned) instead of loading into the active tab's buffer
+   * (MRK-113). Same signature as `tabActions.openFile`. */
+  openFile: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<void>;
   state: AppState;
   /** Test seams (optional; the default is this module's own function).
    * `packages/ui-races/tests/dropped-path-opener.tear.ts` injects controllable
@@ -223,18 +227,21 @@ function toastDropWithoutPath(fileName?: string) {
 
 /**
  * Opens a dropped path: a readable folder becomes a workspace root
- * (`addRoot`); a supported file opens its parent folder and loads the file.
- * A failed open toasts the item's name — the silent no-op is how the
- * Wayland drop regression hid.
+ * (`addRoot`); a supported file opens its parent folder as a root and opens
+ * the file in its own tab through `openFile` — the way a tree click opens
+ * it. Loading it into the active tab's buffer instead (MRK-113) left the tab
+ * and the status bar naming the previously open file while its content was
+ * already replaced. A failed open toasts the item's name — the silent no-op
+ * is how the Wayland drop regression hid.
  *
  * Drops are serialized: a second drop landing while the first is still
  * probing/opening is queued behind it, so two opens cannot interleave root
  * state (`folder.ts` serializes root updates itself; this also covers the
- * `loadFileContent` tail). An unexpected throw still toasts instead of
+ * `openFile` tail). An unexpected throw still toasts instead of
  * failing silently, and never breaks the queue.
  */
 export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => Promise<void> {
-  const { addRoot, loadFileContent, state } = deps;
+  const { addRoot, openFile, state } = deps;
   const probeDirectory = deps.readTree ?? readTree;
   const toastFailed = deps.toastOpenFailed ?? toastOpenFailed;
   let queue: Promise<void> = Promise.resolve();
@@ -276,7 +283,13 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
         rootName: state.rootName(),
         rootPath: parentDir,
       });
-      await loadFileContent(entry, true, false, parentDir);
+      // Open the file the way a tree click does: its own tab — the preview
+      // slot while unpinned. A drop is a single "open this" gesture like a
+      // single click, not the explicit "keep it around" gesture that pins
+      // (double-click / middle-click / new tab), and pushHistory matches the
+      // click. MRK-113: loading into the active tab's buffer instead left
+      // the tab and the status bar naming the previously open file.
+      await openFile(entry, parentDir, false, true);
     } catch {
       toastFailed(droppedPath);
     }
