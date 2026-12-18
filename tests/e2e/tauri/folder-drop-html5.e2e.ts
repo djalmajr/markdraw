@@ -220,7 +220,8 @@ describe("folder drop via HTML5 (MRK-111)", () => {
         const editorText = async () =>
           String(
             await tauri.evalJs(
-              `(() => { const cm = document.querySelector('.cm-content'); return cm ? cm.textContent : ''; })()`,
+              // Open tabs keep their editors mounted: read the visible one.
+              `(() => { const cm = [...document.querySelectorAll('.cm-content')].find((el) => el.getClientRects().length > 0); return cm ? cm.textContent : ''; })()`,
             ),
           );
         await expect
@@ -243,7 +244,7 @@ describe("folder drop via HTML5 (MRK-111)", () => {
         // the whole window to insert — the payload must never appear.
         await waitForDomStable(
           tauri,
-          `!(document.querySelector('.cm-content')?.textContent || '').includes(${JSON.stringify(marker)})`,
+          `![...document.querySelectorAll('.cm-content')].some((el) => (el.textContent || '').includes(${JSON.stringify(marker)}))`,
           "the dropped file's payload staying out of the document",
         );
         // The app opens the dropped file as the active document — that is
@@ -286,7 +287,8 @@ describe("folder drop via HTML5 (MRK-111)", () => {
         const editorText = async () =>
           String(
             await tauri.evalJs(
-              `(() => { const cm = document.querySelector('.cm-content'); return cm ? cm.textContent : ''; })()`,
+              // Open tabs keep their editors mounted: read the visible one.
+              `(() => { const cm = [...document.querySelectorAll('.cm-content')].find((el) => el.getClientRects().length > 0); return cm ? cm.textContent : ''; })()`,
             ),
           );
         await expect
