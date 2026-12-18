@@ -14,7 +14,7 @@ coverage:
   - `tests/e2e/tauri/golden-path.e2e.ts:121`
   - `tests/e2e/tauri/folder-drop-html5.e2e.ts:146`
   - `tests/e2e/tauri/folder-drop-html5.e2e.ts:195`
-  - `tests/e2e/tauri/folder-drop-html5.e2e.ts:265`
+  - `tests/e2e/tauri/folder-drop-html5.e2e.ts:272`
 ---
 
 ## Objetivo do usuário

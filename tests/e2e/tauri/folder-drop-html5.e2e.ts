@@ -13,7 +13,7 @@
 // test goes through the app's own surface (__DEV__.openFolder, tree taps,
 // mode tabs — the undo-enabled-after-load.e2e.ts pattern: in Preview
 // CodeMirror is unmounted, so a file test needs the Edit tab).
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -228,6 +228,7 @@ describe("folder drop via HTML5 (MRK-111)", () => {
           .poll(editorText, { timeout: 10_000 })
           .toContain("title: Sample notes");
         const before = await editorText();
+        const notesOnDisk = readFileSync(join(root, "notes.md"), "utf8");
         // The payload marker: if CodeMirror's own drop handler ever reads the
         // synthetic File — the pre-fix path the window capture stop closes
         // (dnd.ts installHtml5Drop) — this text lands in the document.
@@ -255,7 +256,13 @@ describe("folder drop via HTML5 (MRK-111)", () => {
         await expect
           .poll(editorText, { timeout: 10_000 })
           .toContain("title: Sample notes");
+        // Acceptance as amended (MRK-111 review): the text cannot be compared
+        // the moment after the drop, because the dropped file becomes the
+        // active document. The open document is proven unchanged three ways:
+        // no mounted editor ever holds the payload (above), the re-selected
+        // buffer is byte-identical, and the file on disk is untouched.
         expect(await editorText()).toBe(before);
+        expect(readFileSync(join(root, "notes.md"), "utf8")).toBe(notesOnDisk);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
