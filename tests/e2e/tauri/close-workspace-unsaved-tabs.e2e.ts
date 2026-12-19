@@ -205,8 +205,12 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
           `localStorage.getItem('markdraw-open-roots-v1') === '[]'`,
           "the persisted open-roots inventory empty after Discard",
         );
-        await tauri.evalJs(
-          `(() => { if (document.querySelector('[role="alertdialog"]')) throw new Error('the confirmation dialog is still open'); return 'dialog gone'; })()`,
+        // The dialog leaves with a 200 ms exit transition (alert-dialog.tsx),
+        // so wait for it to go rather than reading the DOM once.
+        await waitForDom(
+          tauri,
+          `!document.querySelector('[role="alertdialog"]')`,
+          "the confirmation dialog closed after Discard",
         );
         // The file on disk was never written: Discard closed the tab
         // without saving — the copy still holds the original content.
