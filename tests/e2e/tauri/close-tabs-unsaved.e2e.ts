@@ -92,12 +92,18 @@ async function openTabMenuAndPick(
 const dirtyMarkerOf = (name: string) =>
   `[...document.querySelectorAll('.tab-bar-item')].some((el) => el.getAttribute('aria-label') === ${JSON.stringify(name)} && el.querySelector('.tab-bar-item-dirty') !== null)`;
 
-/** The tab button of a file, not the tree row of the same name: only the tab
- *  button holds a "Close Tab" button (same scoping as the MRK-75 undo specs). */
+/** The ACTIVE tab's button, not the tree row of the same name: only the
+ *  active tab renders its "Close Tab" button (same scoping as the MRK-75 undo
+ *  specs). An inactive tab has none, so its presence is read from the tab bar
+ *  DOM instead (tabOpen). */
 const tabButton = (screen: TestFixtures["screen"], name: string) =>
   screen
     .getByRole("button", name)
     .filter({ has: screen.getByRole("button", "Close Tab") });
+
+/** A tab of this file is open in the tab bar (active or not). */
+const tabOpen = (name: string) =>
+  `document.querySelector('.tab-bar-item[aria-label=${JSON.stringify(name)}]') !== null`;
 
 describe("close tabs unsaved (MRK-131)", () => {
   test(
@@ -146,7 +152,7 @@ describe("close tabs unsaved (MRK-131)", () => {
         // Both tabs are open, guide.adoc is the active one, and notes.md is
         // STILL unsaved — the app's own two proofs: its dirty marker, and
         // the file on disk without the typed character.
-        await expect(tabButton(screen, "notes.md")).toBeVisible();
+        await waitForDom(tauri, tabOpen("notes.md"), "the notes.md tab still open");
         await expect(tabButton(screen, "guide.adoc")).toBeVisible();
         await waitForDom(
           tauri,
