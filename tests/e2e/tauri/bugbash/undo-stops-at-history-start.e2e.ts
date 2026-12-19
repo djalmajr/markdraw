@@ -215,7 +215,11 @@ const modeVisibility = async (tauri: TauriFixtures["tauri"]): Promise<string> =>
   String(
     await tauri.evalJs(
       `(() => {
-        const editor = document.querySelector('.editor-panel');
+        // One pane only (review 2 F1): with a split, a document-wide query
+        // could read the inactive pane, so any other count fails the poll.
+        const editors = document.querySelectorAll('.editor-panel');
+        if (editors.length !== 1) return 'editor-panels:' + editors.length;
+        const editor = editors[0];
         const preview = document.querySelector('.preview-panel');
         const shown = function (el) { return !!el && !el.hidden && getComputedStyle(el).display !== 'none'; };
         const e = shown(editor);
