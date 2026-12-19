@@ -161,8 +161,8 @@ import { createFileLoader } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
-  closeableSnapshotTabIds,
-  runUnsavedCloseGesture as runSharedUnsavedCloseGesture,
+  formatUnsavedTabList,
+  runPaneTabsCloseGesture,
   type UnsavedTab,
 } from "./lib/close-unsaved-tabs.ts";
 import { createFileAutosave } from "./lib/file-autosave.ts";
@@ -1714,16 +1714,15 @@ export function App() {
   }
 
   /** MRK-131: the tab bar's bulk close asks with the SAME dialog as the
-   *  workspace close, listing the file names (the workspace gesture groups
-   *  them by root identity — a pane's bulk close spans the roots the user
-   *  opened tabs from, and the scratch label would only add noise). */
+   *  workspace close. F4: EVERY listed tab gets an entry and same-named
+   *  files get a distinguishing label (formatUnsavedTabList) — never a
+   *  dedupe by name. */
   async function confirmUnsavedTabsClose(
     tabs: readonly UnsavedTab[],
   ): Promise<"confirm" | "deny" | "cancel"> {
-    const names = Array.from(new Set(tabs.map((tab) => tab.fileName)));
     return confirmThree({
       title: m.tree_close_unsaved_title(),
-      description: `${m.tree_close_unsaved_tabs()} ${names.join(", ")}`,
+      description: `${m.tree_close_unsaved_tabs()} ${formatUnsavedTabList(tabs)}`,
       confirmLabel: m.tree_close_unsaved_save_and_close(),
       denyLabel: m.tree_close_unsaved_discard(),
       cancelLabel: m.dialog_cancel(),
@@ -3451,50 +3450,43 @@ export function App() {
     return content.trim() !== "";
   }
 
-  /** Snapshots `tabIds` (the ids the bulk action closes, in that pane) and
-   *  runs the shared unsaved-close gesture over them. Only the snapshot ever
-   *  closes — a tab opened while the prompt is up stays; "Save and close"
-   *  leaves a scratch tab open (no path to write), everything else the disk
-   *  holds closes. */
-  async function runUnsavedTabsClose(pane: PaneStore, tabIds: readonly string[]): Promise<void> {
-    const snapshot = tabIds.filter((id) => pane.tabs.getTab(id) !== undefined);
-    if (snapshot.length === 0) return;
-    const snapshotIds = new Set(snapshot);
-    // The destinationless (scratch) tabs the prompt listed: recorded as the
-    // prompt sees them, so "Save and close" leaves exactly those open.
-    const listedScratch = new Set<string>();
-    await runSharedUnsavedCloseGesture({
+  /** MRK-131 F2: an Excalidraw scratch whose DRAWN scene is content — the
+   *  record (editorContent/savedContent) stays clean while the user draws,
+   *  so the unsaved scan needs this on top of the buffer comparison:
+   *  a scene-only scratch alone triggers the prompt, Discard closes it (and
+   *  drops its scene, as the single Close does), Save and close leaves it
+   *  open. */
+  function scratchSceneHasContent(tab: TabState): boolean {
+    return fileKind(tab.fileName) === "excalidraw"
+      && (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0;
+  }
+
+  /** Snapshots `tabIds` (the ids the bulk action closes) and runs the shared
+   *  pane-close gesture (close-unsaved-tabs.ts runPaneTabsCloseGesture):
+   *  the panes are re-resolved live after the prompt and the writes (a split
+   *  collapse during the prompt merges the tabs into the survivor), only the
+   *  snapshot ever closes, and Close All (reopenHistory false) keeps the
+   *  baseline no-reopen semantics. */
+  function runUnsavedTabsClose(tabIds: readonly string[], reopenHistory: boolean): void {
+    void runPaneTabsCloseGesture({
       panes: () => state.paneManager.panes(),
-      // The scan reads the gesture's own pane: only its snapshot tabs close.
-      scanPanes: () => [pane],
-      inSnapshot: (tab) => snapshotIds.has(tab.id),
+      tabIds,
       rootPathOf: (tab) =>
         tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath)
           ? undefined
           : rootPaths().get(tab.rootId),
       rootNameOf: folder.getPathName,
-      listDestinationless: true,
-      confirm: async (tabs) => {
-        for (const tab of tabs) if (!tab.path) listedScratch.add(tab.filePath);
-        return confirmUnsavedTabsClose(tabs);
-      },
+      isDestinationless: (tab) => tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath),
+      scratchHasContent: paneScratchHasContent,
+      extraUnsaved: scratchSceneHasContent,
+      onScratchClosed: (tab) => { scratchScenes.delete(tab.filePath); },
+      reopenHistory,
+      confirm: confirmUnsavedTabsClose,
       reportSaveFailure: (error, tab) => {
         // The tab whose write failed stays open; name the file so the user
         // knows what to retry (the workspace gesture toasts the same way).
         console.error("Failed to save before closing tabs:", error);
         showToast({ title: m.tab_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
-      },
-      closeSnapshot: ({ discard }) => {
-        pane.tabs.closeTabs(
-          closeableSnapshotTabIds({
-            ids: snapshot,
-            getTab: (id) => pane.tabs.getTab(id),
-            isDestinationless: (tab) => tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath),
-            listedDestinationless: listedScratch,
-            hasContent: (tab) => paneScratchHasContent(pane, tab),
-            discard,
-          }),
-        );
       },
     });
   }
@@ -3502,9 +3494,10 @@ export function App() {
   function handleTabBarCloseOthers(tabId: string, paneIndex: number): void {
     const pane = state.paneManager.panes()[paneIndex];
     if (!pane) return;
-    void runUnsavedTabsClose(
-      pane,
+    // Close Others keeps the baseline reopen history for what it closes.
+    runUnsavedTabsClose(
       pane.tabs.tabs().filter((tab) => tab.id !== tabId).map((tab) => tab.id),
+      true,
     );
   }
 
@@ -3514,13 +3507,16 @@ export function App() {
     const tabs = pane.tabs.tabs();
     const index = tabs.findIndex((tab) => tab.id === tabId);
     if (index < 0) return;
-    void runUnsavedTabsClose(pane, tabs.slice(index + 1).map((tab) => tab.id));
+    // Close to the Right keeps the baseline reopen history, too.
+    runUnsavedTabsClose(tabs.slice(index + 1).map((tab) => tab.id), true);
   }
 
   function handleTabBarCloseAll(paneIndex: number): void {
     const pane = state.paneManager.panes()[paneIndex];
     if (!pane) return;
-    void runUnsavedTabsClose(pane, pane.tabs.tabs().map((tab) => tab.id));
+    // Close All keeps its baseline semantics: the closed tabs do not enter
+    // the reopen history (create-tab-store.ts closeAllTabs at 99d9807).
+    runUnsavedTabsClose(pane.tabs.tabs().map((tab) => tab.id), false);
   }
 
   // Keyboard shortcuts for tabs

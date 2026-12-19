@@ -36,7 +36,10 @@ mock.module("./fs.ts", () => ({
 
 import {
   closeableSnapshotTabIds,
+  formatUnsavedTabList,
+  runPaneTabsCloseGesture,
   runUnsavedCloseGesture,
+  type PaneTabsCloseOptions,
   type UnsavedCloseGesture,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
@@ -601,5 +604,343 @@ describe("MRK-131 — closeableSnapshotTabIds (the host's close decision)", () =
       discard: false,
     });
     expect(ids).toEqual(["here"]);
+  });
+});
+
+// ── MRK-131 fix round 1 (review mrk131-rev-20261219T202415) ─────────────
+// One suite per finding, each through the REAL host gesture
+// (runPaneTabsCloseGesture) with the real pane manager and tab store — the
+// same wiring app.tsx uses, with the host seams (confirm, scene map, toast)
+// injected.
+
+/** The host-gesture harness: live panes from the manager, a deferred
+ *  confirm (the test drives WHEN the answer arrives — e.g. after a pane
+ *  collapse), and the scene map standing in for app.tsx's scratchScenes. */
+function paneGestureHarness(
+  paneManager: ReturnType<typeof createPaneManager>,
+  tabIds: readonly string[],
+  opts2: {
+    scenes?: Map<string, number>;
+    extraUnsaved?: (tab: TabState) => boolean;
+    reopenHistory?: boolean;
+  } = {},
+) {
+  const promptCalls: Array<readonly UnsavedTab[]> = [];
+  const failures: Array<{ error: unknown; tab: UnsavedTab }> = [];
+  const scratchClosed: TabState[] = [];
+  const gate = Promise.withResolvers<"confirm" | "deny" | "cancel">();
+  const opts: PaneTabsCloseOptions = {
+    panes: () => paneManager.panes(),
+    tabIds,
+    rootPathOf: (tab) =>
+      tab.rootId === SCRATCH_ROOT_ID || tab.filePath.startsWith("scratch://")
+        ? undefined
+        : tab.rootId,
+    rootNameOf: (rootId) => rootId.split("/").filter(Boolean).pop() ?? rootId,
+    isDestinationless: (tab) => tab.rootId === SCRATCH_ROOT_ID || tab.filePath.startsWith("scratch://"),
+    scratchHasContent: (pane, tab) => {
+      if (opts2.scenes?.has(tab.filePath)) return (opts2.scenes.get(tab.filePath) ?? 0) > 0;
+      const content = tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;
+      return content.trim() !== "";
+    },
+    extraUnsaved: opts2.extraUnsaved,
+    onScratchClosed: (tab) => { scratchClosed.push(tab); },
+    reopenHistory: opts2.reopenHistory ?? true,
+    confirm: async (tabs) => {
+      promptCalls.push(tabs);
+      return gate.promise;
+    },
+    reportSaveFailure: (error, tab) => { failures.push({ error, tab }); },
+  };
+  return { opts, gate, promptCalls, failures, scratchClosed };
+}
+
+describe("MRK-131 round 1 F1 — a split collapse during the prompt", () => {
+  it("the source (right) pane collapses: the snapshot closes in the SURVIVOR, the outside tab stays", async () => {
+    const paneManager = setupPaneManager(2);
+    const left = paneManager.panes()[0]!;
+    const right = paneManager.panes()[1]!;
+    const keptLeft = cleanTab(left, roadmap);
+    const dirty = dirtyActiveTab(right, alpha);
+    const keptRight = cleanTab(right, beta);
+    const h = paneGestureHarness(paneManager, [dirty, keptRight]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    // The prompt is up: the user collapses the split — the right pane's tabs
+    // merge into the survivor (create-pane-manager.ts collapseRightPane →
+    // mergeTabsInto) and the source pane is discarded. The gesture holds a
+    // tab-id snapshot, not a pane: it must close WHERE THE TABS LIVE NOW.
+    paneManager.collapseRightPane();
+    h.gate.resolve("deny");
+    await running;
+
+    expect(paneManager.panes()).toHaveLength(1);
+    const survivor = paneManager.panes()[0]!;
+    // The snapshot went — from the survivor, not from the detached source.
+    expect(survivor.tabs.getTab(dirty)).toBeUndefined();
+    expect(survivor.tabs.getTab(keptRight)).toBeUndefined();
+    // The tab outside the snapshot stayed, dirty or not.
+    expect(survivor.tabs.getTab(keptLeft)).toBeDefined();
+    // The prompt listed the one dirty snapshot tab (scanned at the start).
+    expect(h.promptCalls).toHaveLength(1);
+    expect(h.promptCalls[0].map((tab) => tab.fileName)).toEqual(["alpha.md"]);
+  });
+
+  it("the survivor keeps its tabs: the pane merged in during the prompt stays outside the snapshot", async () => {
+    const paneManager = setupPaneManager(2);
+    const left = paneManager.panes()[0]!;
+    const right = paneManager.panes()[1]!;
+    const dirty = dirtyActiveTab(left, alpha);
+    const otherDirty = dirtyDormantTab(right, beta);
+    const h = paneGestureHarness(paneManager, [dirty]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    paneManager.collapseRightPane();
+    h.gate.resolve("deny");
+    await running;
+
+    expect(paneManager.panes()).toHaveLength(1);
+    const survivor = paneManager.panes()[0]!;
+    expect(survivor.tabs.getTab(dirty)).toBeUndefined();
+    // The merged-in dirty tab was never in the snapshot: it stays, dirty.
+    const merged = survivor.tabs.getTab(otherDirty);
+    expect(merged).toBeDefined();
+    expect(merged!.editorContent).not.toBe(merged!.savedContent);
+    expect(h.promptCalls).toHaveLength(1);
+    expect(h.promptCalls[0].map((tab) => tab.fileName)).toEqual(["alpha.md"]);
+  });
+
+  it("an id no pane holds anymore is skipped — no crash, no re-prompt", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const dirty = dirtyActiveTab(pane, alpha);
+    const clean = cleanTab(pane, beta);
+    const h = paneGestureHarness(paneManager, [dirty, clean]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    // While the prompt is up, the clean snapshot tab closes by other means.
+    pane.tabs.closeTabs([clean]);
+    h.gate.resolve("deny");
+    await running;
+
+    expect(h.promptCalls).toHaveLength(1);
+    expect(pane.tabs.getTab(dirty)).toBeUndefined();
+    expect(pane.tabs.getTab(clean)).toBeUndefined();
+    expect(h.failures).toEqual([]);
+  });
+});
+
+describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", () => {
+  const sceneEntry: FSEntry = {
+    kind: "file",
+    name: "Untitled-1.excalidraw",
+    path: "scratch://Untitled-1.excalidraw",
+  };
+
+  /** A scene-only scratch: the record stays clean (the buffer is empty) and
+   *  the drawn content lives only in the host's scene map. */
+  function openSceneScratch(pane: PaneStore, scenes: Map<string, number>) {
+    const id = pane.tabs.openTab(sceneEntry, SCRATCH_ROOT_ID);
+    pane.setSelectedFile(sceneEntry);
+    pane.setSelectedRootId(SCRATCH_ROOT_ID);
+    pane.setEditorContent("");
+    pane.setSavedContent("");
+    scenes.set(sceneEntry.path, 5);
+    return id;
+  }
+
+  const sceneOpts = (scenes: Map<string, number>) => ({
+    scenes,
+    extraUnsaved: (tab: TabState) => (scenes.get(tab.filePath) ?? 0) > 0,
+  });
+
+  it("a scene-only scratch alone triggers the prompt, is listed, and Discard drops its scene", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const scenes = new Map<string, number>();
+    const id = openSceneScratch(pane, scenes);
+    const h = paneGestureHarness(paneManager, [id], sceneOpts(scenes));
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("deny");
+    await running;
+
+    // The prompt fired for a tab whose record looks clean.
+    expect(h.promptCalls).toHaveLength(1);
+    expect(h.promptCalls[0]).toEqual([{
+      rootId: SCRATCH_ROOT_ID,
+      rootName: SCRATCH_ROOT_ID,
+      filePath: "scratch://Untitled-1.excalidraw",
+      fileName: "Untitled-1.excalidraw",
+      path: "",
+      content: "",
+    }]);
+    expect(pane.tabs.getTab(id)).toBeUndefined();
+    // The host got told to drop the scene (as the single Close does).
+    expect(h.scratchClosed.map((tab) => tab.id)).toEqual([id]);
+    expect(writeFileCalls).toEqual([]);
+  });
+
+  it("Discard with a scene and a dirty note closes both — both were listed", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const scenes = new Map<string, number>();
+    const dirty = dirtyActiveTab(pane, alpha);
+    const scratch = openSceneScratch(pane, scenes);
+    const h = paneGestureHarness(paneManager, [dirty, scratch], sceneOpts(scenes));
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("deny");
+    await running;
+
+    // The unlisted-scene defect: the note was listed and the scene was not.
+    expect(h.promptCalls).toHaveLength(1);
+    expect(h.promptCalls[0].map((tab) => tab.fileName)).toEqual(["alpha.md", "Untitled-1.excalidraw"]);
+    expect(pane.tabs.getTab(dirty)).toBeUndefined();
+    expect(pane.tabs.getTab(scratch)).toBeUndefined();
+    expect(h.scratchClosed.map((tab) => tab.id)).toEqual([scratch]);
+    expect(writeFileCalls).toEqual([]);
+  });
+
+  it("Save and close writes the note, closes it, and leaves the scene scratch open", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const scenes = new Map<string, number>();
+    const dirty = dirtyActiveTab(pane, alpha);
+    const scratch = openSceneScratch(pane, scenes);
+    const h = paneGestureHarness(paneManager, [dirty, scratch], sceneOpts(scenes));
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("confirm");
+    await running;
+
+    // The note reached the disk and closed; the scratch has no destination:
+    // it stays open with its scene, and nothing was written for it.
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    expect(pane.tabs.getTab(dirty)).toBeUndefined();
+    expect(pane.tabs.getTab(scratch)).toBeDefined();
+    expect(h.scratchClosed).toEqual([]);
+    expect(scenes.get(sceneEntry.path)).toBe(5);
+  });
+});
+
+describe("MRK-131 round 1 F3 — Close All keeps the no-reopen baseline", () => {
+  it("after a clean Close All, reopen-closed-tab reopens nothing", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const a = cleanTab(pane, alpha);
+    const b = cleanTab(pane, beta);
+    const h = paneGestureHarness(paneManager, [a, b], { reopenHistory: false });
+
+    await runPaneTabsCloseGesture(h.opts);
+
+    expect(h.promptCalls).toEqual([]);
+    expect(pane.tabs.tabs()).toHaveLength(0);
+    // The baseline closeAllTabs never fed the reopen stack; neither does the
+    // gesture — a discarded draft or a clean tab cannot come back.
+    expect(pane.tabs.reopenClosedTab()).toBeUndefined();
+  });
+
+  it("Close Others matches the baseline: the closed tab reopens", async () => {
+    // The baseline: the store's own closeOtherTabs pushes the closed tab.
+    const baselineManager = setupPaneManager();
+    const baselinePane = baselineManager.activePane();
+    const baselineAnchor = cleanTab(baselinePane, alpha);
+    const baselineClosed = cleanTab(baselinePane, beta);
+    baselinePane.tabs.closeOtherTabs(baselineAnchor);
+    const baselineReopened = baselinePane.tabs.reopenClosedTab();
+    expect(baselineReopened?.id).toBe(baselineClosed);
+
+    // The gesture with reopenHistory (Close Others / Close to the Right).
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const anchor = cleanTab(pane, alpha);
+    const closed = cleanTab(pane, beta);
+    const h = paneGestureHarness(paneManager, [closed], { reopenHistory: true });
+
+    await runPaneTabsCloseGesture(h.opts);
+
+    expect(pane.tabs.tabs().map((tab) => tab.id)).toEqual([anchor]);
+    const reopened = pane.tabs.reopenClosedTab();
+    expect(reopened?.id).toBe(closed);
+    expect(reopened?.fileName).toBe(baselineReopened?.fileName);
+    expect(reopened?.needsLoad).toBe(baselineReopened?.needsLoad);
+  });
+});
+
+describe("MRK-131 round 1 F4 — the prompt lists every tab, duplicates labelled", () => {
+  const unsaved = (over: Partial<UnsavedTab> = {}): UnsavedTab => ({
+    rootId: "/work/notes",
+    rootName: "notes",
+    filePath: "notes.md",
+    fileName: "notes.md",
+    path: "/work/notes/notes.md",
+    content: "",
+    ...over,
+  });
+
+  it("lists two same-named files in different folders with different labels", () => {
+    const tabs = [
+      unsaved({ rootId: "/work/notes", rootName: "notes", filePath: "docs/notes.md", path: "/work/notes/docs/notes.md" }),
+      unsaved({ rootId: "/work/other", rootName: "other", filePath: "docs/notes.md", path: "/work/other/docs/notes.md" }),
+    ];
+    // Same parent under different roots: the destination separates them.
+    expect(formatUnsavedTabList(tabs)).toBe(
+      "notes.md — /work/notes/docs/notes.md, notes.md — /work/other/docs/notes.md",
+    );
+  });
+
+  it("separates same-named files by parent folder", () => {
+    const tabs = [
+      unsaved({ filePath: "docs/notes.md", path: "/work/notes/docs/notes.md" }),
+      unsaved({ filePath: "archive/notes.md", path: "/work/notes/archive/notes.md" }),
+    ];
+    expect(formatUnsavedTabList(tabs)).toBe("notes.md — docs, notes.md — archive");
+  });
+
+  it("falls back to the root name for a root-level file", () => {
+    const tabs = [
+      unsaved(),
+      unsaved({ filePath: "docs/notes.md", path: "/work/notes/docs/notes.md" }),
+    ];
+    expect(formatUnsavedTabList(tabs)).toBe("notes.md — notes, notes.md — docs");
+  });
+
+  it("lists twins of one file once and keeps a unique name bare", () => {
+    const tabs = [
+      unsaved({ filePath: "guide.adoc", fileName: "guide.adoc", path: "/work/notes/guide.adoc" }),
+      unsaved(),
+      unsaved(), // the twin: same root+path, the same write — one entry
+    ];
+    expect(formatUnsavedTabList(tabs)).toBe("guide.adoc, notes.md");
+  });
+
+  it("the real gesture prompts for BOTH same-named dirty files", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const notesEntry: FSEntry = { kind: "file", name: "notes.md", path: "docs/notes.md" };
+    const first = dirtyActiveTab(pane, notesEntry, "/work/notes");
+    const second = dirtyDormantTab(pane, notesEntry, "/work/other");
+    const h = paneGestureHarness(paneManager, [first, second]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("cancel");
+    await running;
+
+    // One entry per tab id — the dedupe-by-name defect collapsed these two.
+    expect(h.promptCalls).toHaveLength(1);
+    expect(h.promptCalls[0]).toHaveLength(2);
+    const list = formatUnsavedTabList(h.promptCalls[0]);
+    expect(list).toContain("/work/notes/docs/notes.md");
+    expect(list).toContain("/work/other/docs/notes.md");
+    expect(pane.tabs.getTab(first)).toBeDefined();
+    expect(pane.tabs.getTab(second)).toBeDefined();
   });
 });

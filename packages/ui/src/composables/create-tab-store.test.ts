@@ -484,3 +484,41 @@ describe("createTabStore", () => {
     });
   });
 });
+
+describe("closeTabsWithoutReopen (MRK-131 F3)", () => {
+  it("closes and activates like closeTabs but leaves the reopen stack empty", () => {
+    // Close All's baseline (closeAllTabs) never fed the reopen stack; the
+    // gesture closes a snapshot id-by-id, so it needs the same semantics
+    // with closeTabs' activation/selection handling.
+    withStore((store) => {
+      store.openTab(entry("a.md"), "root");
+      const b = store.openTab(entry("b.md"), "root");
+      store.openTab(entry("c.md"), "root");
+      store.closeTabsWithoutReopen([b]);
+      expect(store.tabs().map((tab) => tab.id)).toEqual(["root::a.md", "root::c.md"]);
+      expect(store.activeTabId()).toBe("root::c.md");
+      expect(store.reopenClosedTab()).toBeUndefined();
+    });
+  });
+
+  it("control: closeTabs keeps the baseline reopen history", () => {
+    withStore((store) => {
+      store.openTab(entry("a.md"), "root");
+      const b = store.openTab(entry("b.md"), "root");
+      store.closeTabs([b]);
+      const reopened = store.reopenClosedTab();
+      expect(reopened?.id).toBe(b);
+      expect(reopened?.needsLoad).toBe(true);
+    });
+  });
+
+  it("control: closeAllTabs still bypasses the stack (baseline unchanged)", () => {
+    withStore((store) => {
+      store.openTab(entry("a.md"), "root");
+      store.openTab(entry("b.md"), "root");
+      store.closeAllTabs();
+      expect(store.tabs()).toHaveLength(0);
+      expect(store.reopenClosedTab()).toBeUndefined();
+    });
+  });
+});

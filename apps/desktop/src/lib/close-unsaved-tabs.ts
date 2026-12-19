@@ -55,6 +55,14 @@ export interface UnsavedCloseGesture {
   /** Whether the tab belongs to the gesture's snapshot: folder.ts matches the
    *  snapshot roots' ids; the tab-bar handler matches the snapshot tab ids. */
   inSnapshot: (tab: TabState) => boolean;
+  /** MRK-131 F2: unsaved content the record does not show — an Excalidraw
+   *  scratch's drawn scene lives in the host's scene map, while
+   *  editorContent/savedContent stay clean. The scan lists such a tab like
+   *  any dirty one (a scene-only scratch alone triggers the prompt);
+   *  "Save and close" still cannot write it (no destination), so it stays
+   *  open and Discard drops it through the host's scene cleanup. folder.ts
+   *  does not wire it: a workspace root never holds a scratch. */
+  extraUnsaved?: (tab: TabState) => boolean;
   /** The tab's absolute root destination; `undefined` when the root has none
    *  (the scratch sentinel) — see `listDestinationless`. */
   rootPathOf: (tab: TabState) => string | undefined;
@@ -112,7 +120,10 @@ export function scanUnsavedTabs(
       const key = fileKey(tab.rootId, tab.filePath);
       const written = writtenContents?.get(key);
       const hasWritten = writtenContents?.has(key) ?? false;
-      if (hasWritten ? editor === written : editor === saved) continue;
+      const recordDirty = hasWritten ? editor !== written : editor !== saved;
+      // F2: the scene (or any other host-side content the record does not
+      // show) counts as unsaved on top of the buffer comparison.
+      if (!recordDirty && !(gesture.extraUnsaved?.(tab) ?? false)) continue;
       const rootPath = gesture.rootPathOf(tab);
       if (!rootPath && !gesture.listDestinationless) continue;
       unsaved.push({
@@ -254,6 +265,141 @@ export function closeableSnapshotTabIds(opts: {
     closeable.push(id);
   }
   return closeable;
+}
+
+/** MRK-131 F4: the prompt's file list — EVERY listed tab gets an entry, one
+ *  per file (twins of the same root+path are the same write, so they appear
+ *  once), and same-named files get a distinguishing label — the parent
+ *  folder as the tab bar does (tab-bar.tsx displayNames), then the root
+ *  name, then the absolute destination — so Discard never closes two
+ *  `notes.md` the user cannot tell apart. Dedupe is by file identity
+ *  (rootId+filePath), NEVER by name. */
+export function formatUnsavedTabList(tabs: readonly UnsavedTab[]): string {
+  const files = new Map<string, UnsavedTab>();
+  for (const tab of tabs) {
+    const key = fileKey(tab.rootId, tab.filePath);
+    if (!files.has(key)) files.set(key, tab);
+  }
+  const entries = Array.from(files.values());
+  const nameCount = new Map<string, number>();
+  for (const tab of entries) {
+    nameCount.set(tab.fileName, (nameCount.get(tab.fileName) ?? 0) + 1);
+  }
+  const parentOf = (tab: UnsavedTab) => {
+    const parts = tab.filePath.split("/");
+    return parts.length > 1 ? parts[parts.length - 2]! : "";
+  };
+  const labelOf = (tab: UnsavedTab) => {
+    if ((nameCount.get(tab.fileName) ?? 0) === 1) return tab.fileName;
+    const parent = parentOf(tab);
+    // No parent folder (a root-level file): the root name separates it.
+    return parent ? `${tab.fileName} — ${parent}` : `${tab.fileName} — ${tab.rootName}`;
+  };
+  const labelCount = new Map<string, number>();
+  for (const tab of entries) {
+    labelCount.set(labelOf(tab), (labelCount.get(labelOf(tab)) ?? 0) + 1);
+  }
+  return entries
+    .map((tab) => {
+      const label = labelOf(tab);
+      if ((labelCount.get(label) ?? 0) === 1) return label;
+      // Still ambiguous (the same parent under identically-named roots):
+      // the absolute destination separates them.
+      return `${tab.fileName} — ${tab.path || tab.rootId}`;
+    })
+    .join(", ");
+}
+
+/** The host gesture of one pane's bulk close (Close Others / Close to the
+ *  Right / Close All), MRK-131 round 1:
+ *
+ *  - F1 [stale-pane-close]: every pane read is LIVE. A split collapse during
+ *    the prompt merges the closing pane's tabs into the survivor
+ *    (create-pane-manager.ts collapseRightPane → mergeTabsInto) and discards
+ *    the source pane; the scan and the close re-resolve the snapshot ids in
+ *    the CURRENT panes, never a pane object captured before an await. An id
+ *    no pane holds anymore is skipped.
+ *  - F2 [scratch-scene-unsaved]: `extraUnsaved` lists scene-only scratches;
+ *    `onScratchClosed` drops the scene of every closed scratch, as the
+ *    single Close does; "Save and close" leaves a listed scratch open.
+ *  - F3 [close-all-reopen]: `reopenHistory` false (Close All) closes through
+ *    the store WITHOUT the reopen history (baseline closeAllTabs semantics);
+ *    true (Close Others / Close to the Right) keeps `closeTabs`'s history,
+ *    as at baseline.
+ *  - F4 [duplicate-name-list]: the host's `confirm` renders the list with
+ *    formatUnsavedTabList (one entry per file, duplicates labelled). */
+export interface PaneTabsCloseOptions {
+  /** The live panes — read at EVERY use, never captured across an await. */
+  panes: () => readonly PaneStore[];
+  /** The tab ids the action closes, snapshotted at the gesture start. */
+  tabIds: readonly string[];
+  rootPathOf: (tab: TabState) => string | undefined;
+  rootNameOf: (rootId: string) => string;
+  /** Scratch detection for the close filter (no write destination). */
+  isDestinationless: (tab: TabState) => boolean;
+  /** Whether a scratch tab of `pane` holds content worth keeping (buffer
+   *  or scene) — an empty one closes as today. */
+  scratchHasContent: (pane: PaneStore, tab: TabState) => boolean;
+  /** F2: unsaved content the record does not show (Excalidraw scene). */
+  extraUnsaved?: (tab: TabState) => boolean;
+  /** F2: a closed scratch tab — the host drops what only memory held. */
+  onScratchClosed?: (tab: TabState) => void;
+  /** F3: Close All bypasses the reopen history; the other actions keep it. */
+  reopenHistory: boolean;
+  confirm: (tabs: readonly UnsavedTab[]) => Promise<"confirm" | "deny" | "cancel">;
+  reportSaveFailure: (error: unknown, tab: UnsavedTab) => void;
+}
+
+export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promise<void> {
+  // The snapshot: the ids that exist RIGHT NOW, in any current pane — the
+  // action computed them from the gesture's pane moments ago (same turn);
+  // an id already gone is dropped here.
+  const snapshot = opts.tabIds.filter((id) =>
+    opts.panes().some((pane) => pane.tabs.getTab(id) !== undefined));
+  if (snapshot.length === 0) return;
+  const snapshotIds = new Set(snapshot);
+  // The destinationless (scratch) tabs the prompt listed: recorded as the
+  // prompt sees them, so "Save and close" leaves exactly those open.
+  const listedDestinationless = new Set<string>();
+  await runUnsavedCloseGesture({
+    panes: opts.panes,
+    // F1: the scan reads EVERY current pane — a merge moved the snapshot's
+    // tabs into the survivor, and the identity is the tab id, not the pane.
+    scanPanes: opts.panes,
+    inSnapshot: (tab) => snapshotIds.has(tab.id),
+    rootPathOf: opts.rootPathOf,
+    rootNameOf: opts.rootNameOf,
+    listDestinationless: true,
+    extraUnsaved: opts.extraUnsaved,
+    confirm: async (tabs) => {
+      for (const tab of tabs) if (!tab.path) listedDestinationless.add(tab.filePath);
+      return opts.confirm(tabs);
+    },
+    reportSaveFailure: opts.reportSaveFailure,
+    closeSnapshot: ({ discard }) => {
+      // F1: resolve each snapshot id in the CURRENT panes and close it where
+      // it lives now; an id no pane holds is skipped.
+      for (const pane of opts.panes()) {
+        const closeable = closeableSnapshotTabIds({
+          ids: snapshot,
+          getTab: (id) => pane.tabs.getTab(id),
+          isDestinationless: opts.isDestinationless,
+          listedDestinationless,
+          hasContent: (tab) => opts.scratchHasContent(pane, tab),
+          discard,
+        });
+        if (closeable.length === 0) continue;
+        const scratches = closeable
+          .map((id) => pane.tabs.getTab(id))
+          .filter((tab): tab is TabState => tab !== undefined && opts.isDestinationless(tab));
+        // F3: Close All never enters the reopen history; the other actions
+        // keep what the store did at baseline.
+        if (opts.reopenHistory) pane.tabs.closeTabs(closeable);
+        else pane.tabs.closeTabsWithoutReopen(closeable);
+        for (const tab of scratches) opts.onScratchClosed?.(tab);
+      }
+    },
+  });
 }
 
 /** The gesture itself — the MRK-108 flow, parametrised by which tabs it
