@@ -12,34 +12,44 @@
 // and navigation keys are refused — so its taps landed in the front
 // matter) may have left the broken state the corruption replays.
 // These specs assert the CORRECT behaviour from a known clean
-// state: typing a token inserts only that token. A failing run
-// proves the defect; a passing run closes the hypothesis. No
-// production code is changed in this slice.
+// state: typing a token inserts only that token, at the clicked
+// place. A failing run proves the defect; a passing run closes the
+// hypothesis. No production code is changed in this slice.
 //
 // The oracle is the exact on-disk original of notes.md (read at the
 // start, before any interaction) plus the user's own keystrokes —
 // never the app's text: the editor text must equal the original
-// with exactly "kq" spliced in at ONE place (same lines otherwise,
-// same line count, every original line still present in order — the
-// positional equality below proves that more strictly). The check is
-// position-independent on purpose: the engine's fireClick cannot aim
-// (it sends clientX/clientY 0 and no detail, so CodeMirror's click
-// handler — @codemirror/view basicMouseSelection, which reads both —
-// cannot place a caret where the user aimed; that is the explore
-// agent's "click placement refused"). The click here is therefore
-// dispatched as a real single click at the clicked line's text
-// coordinates (pointerdown/mousedown/mouseup/click, detail 1 — the
-// sequence CodeMirror itself handles, untrusted events included);
-// typing goes through the engine's pressSequentially
+// with the token at EXACTLY the clicked line and the caret offset
+// the click placed it at (review F1: the token landing on a
+// different line or offset is wrong text for the user's click, even
+// when the line count survives). The click edge fixes the offset —
+// "start" asserts the caret at offset 0 ("caret:"), "end" of the
+// heading asserts the caret at the heading's end
+// ("caret:# Sample notes") — and the expected array is computed
+// from originalLines at that edge, never from observed text.
+// Position independence is gone on purpose; the engine's fireClick
+// cannot aim (it sends clientX/clientY 0 and no detail, so
+// CodeMirror's click handler — @codemirror/view basicMouseSelection,
+// which reads both — cannot place a caret where the user aimed;
+// that is the explore agent's "click placement refused"), so the
+// click is dispatched as a real single click at the clicked line's
+// text coordinates (pointerdown/mousedown/mouseup/click, detail 1 —
+// the sequence CodeMirror itself handles, untrusted events
+// included); typing goes through the engine's pressSequentially
 // (execCommand insertText), the path typing-first-line-notes and
 // autosave-no-unsaved-marker use. The editor text is read through
 // the same reader the existing undo specs use (the .cm-content
-// textContent, undo-after-closing-tab-swaps-document.e2e.ts) for the
-// readiness wait, and through the same DOM for the per-line
-// structure the oracle needs (CodeMirror renders one .cm-line per
+// textContent, undo-after-closing-tab-swaps-document.e2e.ts:92) and
+// through the same DOM per .cm-line (one CodeMirror line element per
 // document line; textContent alone loses the line boundaries). The
-// selection check uses window.getSelection() inside .cm-content: no
-// existing spec exposes the CodeMirror view.
+// selection/caret check uses window.getSelection() inside
+// .cm-content: no existing spec exposes the CodeMirror view.
+// Fix round 1 (review mrk130-rev-20261219T202316): F1 — exact
+// line+offset oracle instead of any-line splicing; F2 — the open
+// helper now asserts the tapped mode tab is selected and the
+// expected editor/preview visibility (a fresh pane starts in
+// Preview, create-pane-store.ts:224, and a handler selecting the
+// other mode would leave the text assertions green).
 // NOT YET RUN ON THE APP (the brief forbids running the Tauri e2e
 // in this slice — the orchestrator runs every e2e serially).
 import { cpSync, readFileSync, rmSync } from "node:fs";
@@ -87,7 +97,7 @@ const test = base.extend<{ wsRoot: string }>({
 });
 
 // The existing undo specs' reader: the .cm-content textContent
-// (undo-after-closing-tab-swaps-document.e2e.ts). Used for the
+// (undo-after-closing-tab-swaps-document.e2e.ts:92). Used for the
 // readiness wait only — it carries no line boundaries.
 const editorText = async (tauri: TauriFixtures["tauri"]): Promise<string> =>
   String(
@@ -115,7 +125,8 @@ const editorLines = async (
 // linePrefix, at the "start" or "end" edge of that line's text, as
 // the event sequence CodeMirror handles (see the header): the aimed
 // coordinates and detail 1 are what the engine's fireClick cannot
-// provide.
+// provide. The edge is what fixes the caret offset: "start" puts it
+// at offset 0 of the line, "end" at the line's end.
 async function clickEditorLine(
   tauri: TauriFixtures["tauri"],
   linePrefix: string,
@@ -150,10 +161,11 @@ async function clickEditorLine(
 
 // The caret state inside .cm-content before typing (window.
 // getSelection — no existing spec exposes the CodeMirror view):
-// "caret:<text from the line start to the caret>" when the selection
-// is a collapsed caret on the target line; any other status fails
-// the "no selection" precondition (a live range would be replaced by
-// the typed token instead of inserting).
+// "caret:<text from the line start to the caret>" for a collapsed
+// caret on the target line — the prefix length IS the caret offset
+// in characters, so the tests assert the exact expected status;
+// anything else (no selection, a live range that typing would
+// replace, a caret off the line) fails the precondition.
 const caretStatus = async (
   tauri: TauriFixtures["tauri"],
   linePrefix: string,
@@ -182,42 +194,51 @@ const caretStatus = async (
     ),
   );
 
-// The oracle (the original plus the user's own keystrokes, never the
-// app's text): observed must be the original with exactly `token`
-// inserted at one place — same line count, exactly one line
-// differing, and that line the original line with the token spliced
-// in at one offset. The positional equality also proves "every
-// original line still present in order" more strictly than a
-// subsequence check would.
-function assertOnlyTokenInserted(
-  observed: string[],
+// The exact expected text after the keystroke: the original with
+// `token` at `targetLine` (unique in notes.md) at the offset the
+// asserted caret proves — "start" edge → offset 0, "end" edge of
+// "# Sample notes" → the line end. Computed from the on-disk
+// original, never from the observed editor text (review F1).
+function expectedWithToken(
   originalLines: string[],
+  targetLine: string,
   token: string,
-): void {
-  expect(observed.length).toBe(originalLines.length);
-  const differing: number[] = [];
-  for (let i = 0; i < originalLines.length; i++) {
-    if (observed[i] !== originalLines[i]) differing.push(i);
-  }
-  expect(differing.length).toBe(1);
-  const i = differing[0];
-  const before = originalLines[i];
-  let splicedAt = -1;
-  for (let offset = 0; offset <= before.length; offset++) {
-    if (before.slice(0, offset) + token + before.slice(offset) === observed[i]) {
-      splicedAt = offset;
-      break;
-    }
-  }
-  expect(
-    splicedAt,
-    `line ${i} is not the original line with "${token}" inserted: ${JSON.stringify(before)} -> ${JSON.stringify(observed[i])}`,
-  ).toBeGreaterThanOrEqual(0);
+  edge: "start" | "end",
+): string[] {
+  return originalLines.map((line) =>
+    line === targetLine
+      ? edge === "start"
+        ? `${token}${line}`
+        : `${line}${token}`
+      : line,
+  );
 }
 
-// Open notes.md, switch to the given mode tab and wait for the
-// editor to show the loaded document (poll only — the mode tabs stay
-// disabled while the file converts).
+// Which panels are actually on screen: Edit renders the editor only
+// (.preview-panel is not rendered at all), Edit & Preview renders
+// both (pane-view.tsx: the preview panel's Show excludes "edit", the
+// editor panel is hidden only in Preview).
+const modeVisibility = async (tauri: TauriFixtures["tauri"]): Promise<string> =>
+  String(
+    await tauri.evalJs(
+      `(() => {
+        const editor = document.querySelector('.editor-panel');
+        const preview = document.querySelector('.preview-panel');
+        const shown = function (el) { return !!el && !el.hidden && getComputedStyle(el).display !== 'none'; };
+        const e = shown(editor);
+        const p = shown(preview);
+        return e && p ? 'editor+preview' : e ? 'editor-only' : p ? 'preview-only' : 'none';
+      })()`,
+    ),
+  );
+
+// Open notes.md, switch to the given mode tab, and prove the
+// requested mode is really on screen before touching anything
+// (review F2): the tapped tab is selected, and the editor/preview
+// visibility matches the mode — a handler selecting the other mode
+// (or the fresh pane's Preview default, create-pane-store.ts:224)
+// would leave the later text assertions green while the user sees
+// the wrong mode.
 async function openNotesInMode(
   screen: TestFixtures["screen"],
   tauri: TauriFixtures["tauri"],
@@ -227,6 +248,17 @@ async function openNotesInMode(
   await nav.getByText("notes.md").tap();
   await expect(screen.getByRole("tab", mode)).toBeEnabled();
   await screen.getByRole("tab", mode).tap();
+  await expect(screen.getByRole("tab", mode)).toBeSelected();
+  await expect
+    .poll(() => modeVisibility(tauri), { timeout: 10_000 })
+    .toBe(mode === "Edit" ? "editor-only" : "editor+preview");
+  if (mode === "Edit & Preview") {
+    // The preview shows the document, not an empty panel (the same
+    // signal undo-after-closing-tab-swaps-document.e2e.ts uses).
+    await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
+  }
+  // The editor shows the loaded document (poll only — the mode tabs
+  // stay disabled while the file converts).
   await expect
     .poll(() => editorText(tauri), { timeout: 10_000 })
     .toContain("title: Sample notes");
@@ -246,23 +278,24 @@ describe("bugbash MRK-130 #13 typing inserts only the token", () => {
       // (the finding-4 family) would already show here.
       await expect(screen.getByRole("button", "Undo")).toBeDisabled();
 
-      // Single click inside the editor body, no selection.
+      // Single click at the end of the heading line, no selection:
+      // the caret must be exactly there before typing.
       await clickEditorLine(tauri, "# Sample notes", "end");
       await expect
         .poll(() => caretStatus(tauri, "# Sample notes"), { timeout: 10_000 })
-        .toMatch(/^caret:/);
+        .toBe("caret:# Sample notes");
 
       await screen
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" })
         .pressSequentially("kq");
 
-      // The edit landed (poll, no fixed sleep; "kq" is in no original
-      // line), then the oracle against the on-disk original.
+      // The oracle: the original with "kq" at exactly that line and
+      // offset (the heading's end) — every other line byte-identical,
+      // same line count, poll until the editor settles on it.
       await expect
-        .poll(() => editorText(tauri), { timeout: 10_000 })
-        .toContain("kq");
-      assertOnlyTokenInserted(await editorLines(tauri), originalLines, "kq");
+        .poll(() => editorLines(tauri), { timeout: 10_000 })
+        .toEqual(expectedWithToken(originalLines, "# Sample notes", "kq", "end"));
     },
   );
 
@@ -279,7 +312,7 @@ describe("bugbash MRK-130 #13 typing inserts only the token", () => {
       await clickEditorLine(tauri, "# Sample notes", "end");
       await expect
         .poll(() => caretStatus(tauri, "# Sample notes"), { timeout: 10_000 })
-        .toMatch(/^caret:/);
+        .toBe("caret:# Sample notes");
 
       await screen
         .getByRole("textbox")
@@ -287,9 +320,8 @@ describe("bugbash MRK-130 #13 typing inserts only the token", () => {
         .pressSequentially("kq");
 
       await expect
-        .poll(() => editorText(tauri), { timeout: 10_000 })
-        .toContain("kq");
-      assertOnlyTokenInserted(await editorLines(tauri), originalLines, "kq");
+        .poll(() => editorLines(tauri), { timeout: 10_000 })
+        .toEqual(expectedWithToken(originalLines, "# Sample notes", "kq", "end"));
     },
   );
 
@@ -313,21 +345,22 @@ describe("bugbash MRK-130 #13 typing inserts only the token", () => {
       await openNotesInMode(screen, tauri, "Edit & Preview");
 
       // Earlier edit at the start of the "title: Sample notes" line
-      // (the stray "qz" position), oracle-checked like any insertion.
+      // (the stray "qz" position): caret exactly at offset 0, and
+      // the expected state computed from the original — "qz" at
+      // offset 0 of that line — never from observed text.
       await clickEditorLine(tauri, "title: Sample notes", "start");
       await expect
         .poll(() => caretStatus(tauri, "title: Sample notes"), {
           timeout: 10_000,
         })
-        .toMatch(/^caret:/);
+        .toBe("caret:");
       await screen
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" })
         .pressSequentially("qz");
       await expect
-        .poll(() => editorText(tauri), { timeout: 10_000 })
-        .toContain("qz");
-      assertOnlyTokenInserted(await editorLines(tauri), originalLines, "qz");
+        .poll(() => editorLines(tauri), { timeout: 10_000 })
+        .toEqual(expectedWithToken(originalLines, "title: Sample notes", "qz", "start"));
 
       // One Undo reverts exactly that edit — back to the original.
       const undo = screen.getByRole("button", "Undo");
@@ -337,20 +370,19 @@ describe("bugbash MRK-130 #13 typing inserts only the token", () => {
         .poll(() => editorLines(tauri), { timeout: 10_000 })
         .toEqual(originalLines);
 
-      // The finding's own step: click into the editor body and type
-      // the token — only the token may appear.
+      // The finding's own step: click at the heading's end and type
+      // the token — exactly there, nowhere else.
       await clickEditorLine(tauri, "# Sample notes", "end");
       await expect
         .poll(() => caretStatus(tauri, "# Sample notes"), { timeout: 10_000 })
-        .toMatch(/^caret:/);
+        .toBe("caret:# Sample notes");
       await screen
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" })
         .pressSequentially("kq");
       await expect
-        .poll(() => editorText(tauri), { timeout: 10_000 })
-        .toContain("kq");
-      assertOnlyTokenInserted(await editorLines(tauri), originalLines, "kq");
+        .poll(() => editorLines(tauri), { timeout: 10_000 })
+        .toEqual(expectedWithToken(originalLines, "# Sample notes", "kq", "end"));
     },
   );
 });

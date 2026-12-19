@@ -40,6 +40,14 @@
 // start — there is nothing to click; when a phantom entry keeps the
 // button enabled, the spec clicks it and requires the text to stay
 // the original.
+// Fix round 1 (review mrk130-rev-20261219T202316): F1 — the agent
+// path's frontMatterEdited is computed from originalLines plus "qz"
+// at offset 0 of the title line, never from the observed editor
+// text, and the same computed array is the Undo-1 expected value;
+// F2 — openNotesInEdit asserts the Edit tab is selected and the
+// editor-only visibility (a fresh pane starts in Preview,
+// create-pane-store.ts:224, so a handler selecting another mode
+// would leave the text assertions green).
 // NOT YET RUN ON THE APP (the brief forbids running the Tauri e2e
 // in this slice — the orchestrator runs every e2e serially).
 import { cpSync, readFileSync, rmSync } from "node:fs";
@@ -199,8 +207,30 @@ const undoEnabled = async (tauri: TauriFixtures["tauri"]): Promise<boolean> => {
   return raw;
 };
 
-// Open notes.md in the Edit mode and wait for the loaded document
-// (poll only — the mode tabs stay disabled while the file converts).
+// Which panels are actually on screen: Edit renders the editor only
+// (.preview-panel is not rendered at all), Edit & Preview renders
+// both (pane-view.tsx: the preview panel's Show excludes "edit", the
+// editor panel is hidden only in Preview).
+const modeVisibility = async (tauri: TauriFixtures["tauri"]): Promise<string> =>
+  String(
+    await tauri.evalJs(
+      `(() => {
+        const editor = document.querySelector('.editor-panel');
+        const preview = document.querySelector('.preview-panel');
+        const shown = function (el) { return !!el && !el.hidden && getComputedStyle(el).display !== 'none'; };
+        const e = shown(editor);
+        const p = shown(preview);
+        return e && p ? 'editor+preview' : e ? 'editor-only' : p ? 'preview-only' : 'none';
+      })()`,
+    ),
+  );
+
+// Open notes.md in the Edit mode and prove the requested mode is
+// really on screen before touching anything (review F2): the Edit
+// tab is selected and the editor is shown without the preview panel
+// — a handler selecting another mode (or the fresh pane's Preview
+// default) would leave the later text assertions green while the
+// user sees the wrong mode.
 async function openNotesInEdit(
   screen: TestFixtures["screen"],
   tauri: TauriFixtures["tauri"],
@@ -209,6 +239,12 @@ async function openNotesInEdit(
   await nav.getByText("notes.md").tap();
   await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
   await screen.getByRole("tab", "Edit").tap();
+  await expect(screen.getByRole("tab", "Edit")).toBeSelected();
+  await expect
+    .poll(() => modeVisibility(tauri), { timeout: 10_000 })
+    .toBe("editor-only");
+  // The editor shows the loaded document (poll only — the mode tabs
+  // stay disabled while the file converts).
   await expect
     .poll(() => editorText(tauri), { timeout: 10_000 })
     .toContain("title: Sample notes");
@@ -312,42 +348,30 @@ describe("bugbash MRK-130 #4 undo stops at the history start", () => {
       await expect(undo).toBeDisabled();
 
       // Edit 1: "qz" at the start of the "title: Sample notes" line
-      // (the stray position), shape-checked like any insertion.
-      await clickEditorLine(tauri, "title: Sample notes", "start");
+      // (the stray position): the caret exactly at offset 0, and the
+      // expected state computed from the on-disk original — "qz" at
+      // offset 0 of that line — never from the observed editor text
+      // (review F1): an insertion at another offset or another line
+      // fails this exact comparison, and the same computed array is
+      // the Undo-1 expected value below.
+      const titleLine = "title: Sample notes";
+      await clickEditorLine(tauri, titleLine, "start");
       await expect
-        .poll(() => caretStatus(tauri, "title: Sample notes"), {
+        .poll(() => caretStatus(tauri, titleLine), {
           timeout: 10_000,
         })
-        .toMatch(/^caret:/);
+        .toBe("caret:");
       await screen
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" })
         .pressSequentially("qz");
+      const frontMatterEdited = originalLines.map((line) =>
+        line === titleLine ? `qz${line}` : line,
+      );
       await expect
-        .poll(() => editorText(tauri), { timeout: 10_000 })
-        .toContain("qz");
-      const frontMatterEdited = await editorLines(tauri);
-      expect(frontMatterEdited.length).toBe(originalLines.length);
-      expect(frontMatterEdited[0]).toBe("---");
-      const differing = frontMatterEdited
-        .map((line, i) => (line === originalLines[i] ? -1 : i))
-        .filter((i) => i >= 0);
-      expect(differing.length).toBe(1);
-      const titleLine = originalLines[differing[0]];
-      let qzOffset = -1;
-      for (let offset = 0; offset <= titleLine.length; offset++) {
-        if (
-          titleLine.slice(0, offset) + "qz" + titleLine.slice(offset) ===
-          frontMatterEdited[differing[0]]
-        ) {
-          qzOffset = offset;
-          break;
-        }
-      }
-      expect(
-        qzOffset,
-        `line ${differing[0]} is not the original line with "qz" inserted`,
-      ).toBeGreaterThanOrEqual(0);
+        .poll(() => editorLines(tauri), { timeout: 10_000 })
+        .toEqual(frontMatterEdited);
+      expect((await editorLines(tauri))[0]).toBe("---");
 
       // Edit 2: "zzprobe" at the end of the heading line.
       await clickEditorLine(tauri, "# Sample notes", "end");
