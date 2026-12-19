@@ -275,7 +275,9 @@ describe("sanitizeJsonSchema — purity & robustness", () => {
     expect(Object.keys(props)).toContain("__proto__");
     expect(JSON.parse(JSON.stringify(out))).toEqual({
       type: "object",
-      properties: { __proto__: { type: "string" } },
+      // A computed key, so the literal holds an own "__proto__" property
+      // instead of setting the expected object's prototype.
+      properties: { ["__proto__"]: { type: "string" } },
     });
   });
 });

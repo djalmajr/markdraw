@@ -120,7 +120,8 @@ Browsers for the web engine: `bunx @e2e-dev/web install chromium`
 per `node_modules/e2e/docs/models.mdx`), plus the `ai` package the built-in
 agent requires:
 
-- endpoint: `https://applianceai01.centralit.com.br/v1`
+- endpoint: `https://lb-vllm-node-01.centralit.com.br/v1` (the ai-eveo gateway; `MARKDRAW_E2E_MODEL_BASE_URL`
+  overrides it for another gateway serving the same model)
 - model: `qwen4-35b-a3b`
 - key: read from the environment variable **`MARKDRAW_E2E_MODEL_API_KEY`**
   (never a literal key, never a default value; the key is never read or
@@ -367,7 +368,7 @@ agent always starts with the workspace in the tree and can never reach
 the native folder dialog.
 
 The model is `qwen4-35b-a3b` on
-`https://applianceai01.centralit.com.br/v1`, with structured outputs on
+`https://lb-vllm-node-01.centralit.com.br/v1` (ai-eveo; `MARKDRAW_E2E_MODEL_BASE_URL` overrides it), with structured outputs on
 (the planner is an `agent.extract` call). The key comes **only** from
 `MARKDRAW_E2E_MODEL_API_KEY`, read at call time — never a file, never a
 default: with the variable unset, config load warns naming it, the
