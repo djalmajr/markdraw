@@ -19,9 +19,11 @@
 // reproduced with its fail mark; PV-17 (Go back) does NOT
 // reproduce — Undo stays correctly disabled (UNEXPECTED_PASS
 // with the old mark) — so PV-17 is a plain pin.
-// MRK-75 fixed (Transaction.addToHistory.of(false) on the swap
-// dispatch): external swaps stay out of history; the fail mark is
-// removed and both tests assert normally.
+// MRK-75 has two parts: whole-document swaps stay out of history via
+// Transaction.addToHistory.of(false), and Preview hides rather than
+// unmounts the Editor so an Edit -> Preview -> Edit round-trip retains
+// the same CodeMirror history. The fail mark is removed and both tests
+// assert normally.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

@@ -521,11 +521,16 @@ export function PaneView(props: PaneViewProps) {
             </div>
           </div>
         </Show>
-        <Show when={!isMedia() && !isExcalidraw() && !isUnsupported() && editorMode() !== "preview" && pane().selectedFile()}>
+        {/* Preview hides the editor instead of unmounting it so its
+            CodeMirror history survives an Edit -> Preview -> Edit cycle.
+            A restored tab whose buffer has not been read yet keeps the
+            preview-only loading/error path instead. */}
+        <Show when={!isMedia() && !isExcalidraw() && !isUnsupported() && !pane().tabs.getActiveTab?.()?.needsLoad && pane().selectedFile()}>
           <div
             class="editor-panel"
             ref={editorPanelRef}
-            style={editorMode() === "split" ? { flex: s.editorWidth() } : { flex: 1 }}
+            hidden={editorMode() === "preview"}
+            style={editorMode() === "preview" ? { display: "none" } : editorMode() === "split" ? { flex: s.editorWidth() } : { flex: 1 }}
           >
             <Show when={props.showToolbar}>
               <EditorToolbar

@@ -27,9 +27,9 @@
 // close: the survivor is restored into the same CodeMirror and the
 // swap leaves Undo enabled. An earlier phase-2 version closed the
 // tab in Preview (editor unmounted) and passed vacuously (review
-// F1). MRK-75 fixed (Transaction.addToHistory.of(false) on the
-// swap dispatch): the fail mark is removed and the test asserts
-// normally.
+// F1). MRK-75 now hides the Editor in Preview instead of unmounting
+// it, while whole-document swaps still use Transaction.addToHistory.of(false);
+// the fail mark is removed and the test asserts normally.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
