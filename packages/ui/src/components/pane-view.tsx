@@ -582,9 +582,13 @@ export function PaneView(props: PaneViewProps) {
                 setPreviewSyncTargetVersion((value) => value + 1);
               }}
               onChange={(content) => {
-                // Activating before write ensures the proxy in
-                // AppState's `setHtml`/`debouncedConvert` routes back
-                // to THIS pane's signals.
+                // Activating keeps the shell's active-pane state in step
+                // with where the user typed. The edit itself is routed by
+                // pane below, NOT by the active pane: this activation
+                // write is staged, and a pane activated by Ctrl/Cmd+1/2
+                // leaves DOM focus in the other pane's editor (MRK-102) —
+                // so debouncedConvert must receive THIS pane, not read
+                // activePane() in the same dispatch.
                 props.onActivate?.();
                 const entry = pane().selectedFile();
                 // VSCode parity: the first keystroke promotes the
@@ -596,7 +600,7 @@ export function PaneView(props: PaneViewProps) {
                   pane().tabs.pinTab(active.id);
                 }
                 if (entry) {
-                  s.debouncedConvert(content, entry.path, s._readFile ?? (() => Promise.resolve(null)));
+                  s.debouncedConvert(content, entry.path, s._readFile ?? (() => Promise.resolve(null)), pane());
                 }
               }}
               onHistoryStateChange={(historyState) => {
