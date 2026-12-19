@@ -2111,4 +2111,97 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       invokeSpy.mockRestore();
     }
   });
+
+  it("collapse during the first duplicate write keeps one close prompt and writes both buffers in order", async () => {
+    const { folder, roots, paneManager } = setup(2);
+    await openRoot(folder, "/notes");
+    paneManager.setActivePane(1);
+    const left = paneManager.panes()[0];
+    const right = paneManager.panes()[1];
+    const firstId = right.tabs.openTab(alpha, "/notes");
+    right.setSelectedFile(alpha);
+    right.setSelectedRootId("/notes");
+    right.setEditorContent("first edit");
+    right.setSavedContent("first disk");
+    const secondId = right.tabs.openTab(alpha, "/notes");
+    right.tabs.updateTabContent(firstId, { editorContent: "first edit", savedContent: "first disk" });
+    right.tabs.updateTabContent(secondId, { editorContent: "second edit", savedContent: "second disk" });
+    right.setEditorContent("second edit");
+    right.setSavedContent("second disk");
+    promptChoice = "confirm";
+    const writes: Array<{ path: string; content: string; resolve: () => void }> = [];
+    writeHook = (path, content) => new Promise<void>((resolve) => {
+      writes.push({ path, content, resolve });
+    });
+
+    const closing = folder.requestCloseAllRoots();
+    await settle();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ path: "/notes/alpha.md", content: "first edit" });
+
+    // The right pane is collapsed while its first write is pending. Both
+    // buffers merge into the survivor before that write completes.
+    paneManager.collapseRightPane();
+    writes[0]!.resolve();
+    await settle();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toMatchObject({ path: "/notes/alpha.md", content: "second edit" });
+    writes[1]!.resolve();
+    await closing;
+
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]).toHaveLength(2);
+    expect(roots().size).toBe(0);
+    expect(writeFileCalls).toEqual([
+      { path: "/notes/alpha.md", content: "first edit" },
+      { path: "/notes/alpha.md", content: "second edit" },
+    ]);
+    expect(left.tabs.tabs()).toHaveLength(0);
+  });
+
+  it("symmetric collapse with the survivor written first keeps one close prompt", async () => {
+    const { folder, roots, paneManager } = setup(2);
+    await openRoot(folder, "/notes");
+    const left = paneManager.panes()[0];
+    const right = paneManager.panes()[1];
+    const leftId = left.tabs.openTab(alpha, "/notes");
+    left.setSelectedFile(alpha);
+    left.setSelectedRootId("/notes");
+    left.setEditorContent("left edit");
+    left.setSavedContent("left disk");
+    left.tabs.updateTabContent(leftId, { editorContent: "left edit", savedContent: "left disk" });
+    paneManager.setActivePane(1);
+    const rightId = right.tabs.openTab(alpha, "/notes");
+    right.setSelectedFile(alpha);
+    right.setSelectedRootId("/notes");
+    right.setEditorContent("right edit");
+    right.setSavedContent("right disk");
+    right.tabs.updateTabContent(rightId, { editorContent: "right edit", savedContent: "right disk" });
+    promptChoice = "confirm";
+    const writes: Array<{ path: string; content: string; resolve: () => void }> = [];
+    writeHook = (path, content) => new Promise<void>((resolve) => {
+      writes.push({ path, content, resolve });
+    });
+
+    const closing = folder.requestCloseAllRoots();
+    await settle();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ path: "/notes/alpha.md", content: "left edit" });
+    paneManager.collapseRightPane();
+    writes[0]!.resolve();
+    await settle();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toMatchObject({ path: "/notes/alpha.md", content: "right edit" });
+    writes[1]!.resolve();
+    await closing;
+
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]).toHaveLength(2);
+    expect(roots().size).toBe(0);
+    expect(writeFileCalls).toEqual([
+      { path: "/notes/alpha.md", content: "left edit" },
+      { path: "/notes/alpha.md", content: "right edit" },
+    ]);
+    expect(left.tabs.tabs()).toHaveLength(0);
+  });
 });

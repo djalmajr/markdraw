@@ -604,10 +604,6 @@ export function createFolder(deps: FolderDeps) {
 
   // ── MRK-108: unsaved tabs on workspace close ─────────────────────────
 
-  // The public prompt record deliberately has no tab id. Keep the identity
-  // beside it so duplicate tabs of one file can be written independently.
-  const unsavedTabIdentities = new WeakMap<UnsavedRootTab, { pane: PaneStore; id: string }>();
-
   /** The unsaved tabs of `wanted` roots in ONE pane — the app's existing
    *  notion: the editor buffer against the last content written to it, the
    *  same decision the Close Tab prompt makes (app.tsx handleCloseTab) and
@@ -635,7 +631,6 @@ export function createFolder(deps: FolderDeps) {
         path: `${rootPath}/${tab.filePath}`,
         content: editor,
       };
-      unsavedTabIdentities.set(entry, { pane, id: tab.id });
       unsaved.push(entry);
     }
     return unsaved;
@@ -669,16 +664,15 @@ export function createFolder(deps: FolderDeps) {
    *  settled. A failed write is collected and the loop continues (any
    *  failure means nothing closes, and the report names each failed file);
    *  a written tab loses its dirty mark right away, so an aborted gesture
-   *  leaves no phantom "unsaved" on content now on disk. The record is found
-   *  in the LIVE pane list after each write: a pane that collapsed during
-   *  the write merged its tabs into the survivor, and the survivor is the
-   *  pane holding them (F2) — a pane reference stored before the write would
-   *  miss them. */
+   *  leaves no phantom "unsaved" on content now on disk. After each write,
+   *  re-read every LIVE pane and mark only tabs whose buffer is the content
+   *  just written. A twin with different buffer content is left for its own
+   *  write or the final scan; no pane or tab identity is retained across the
+   *  await. */
   async function writeUnsavedTabs(
     tabs: readonly UnsavedRootTab[],
   ): Promise<Array<{ error: unknown; tab: UnsavedRootTab }>> {
     const failures: Array<{ error: unknown; tab: UnsavedRootTab }> = [];
-    const writtenTabs = new Map<PaneStore, Set<string>>();
     for (const unsaved of tabs) {
       try {
         await writeFile(unsaved.path, unsaved.content);
@@ -686,20 +680,12 @@ export function createFolder(deps: FolderDeps) {
         failures.push({ error: e, tab: unsaved });
         continue;
       }
-      const writtenTab = unsavedTabIdentities.get(unsaved);
-      if (writtenTab) {
-        const ids = writtenTabs.get(writtenTab.pane) ?? new Set<string>();
-        ids.add(writtenTab.id);
-        writtenTabs.set(writtenTab.pane, ids);
-      }
       for (const pane of state.paneManager.panes()) {
         const activeId = pane.tabs.activeTabId();
         for (const tab of pane.tabs.tabs()) {
           if (tab.rootId !== unsaved.rootId || tab.filePath !== unsaved.filePath) continue;
-          // A later write of a twin must not overwrite the saved record of a
-          // tab already written in this pass; its own buffer was persisted.
-          const isWrittenTab = writtenTab?.pane === pane && writtenTab?.id === tab.id;
-          if (!isWrittenTab && writtenTabs.get(pane)?.has(tab.id)) continue;
+          const editor = activeId === tab.id ? pane.editorContent() : tab.editorContent;
+          if (editor !== unsaved.content) continue;
           if (activeId === tab.id) {
             // Same guard as handleEditorSave: only the pane still pointing at
             // this file keeps the cleared dirty mark.
