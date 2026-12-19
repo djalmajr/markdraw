@@ -27,7 +27,9 @@
 // close: the survivor is restored into the same CodeMirror and the
 // swap leaves Undo enabled. An earlier phase-2 version closed the
 // tab in Preview (editor unmounted) and passed vacuously (review
-// F1). App defect, fail-marked.
+// F1). MRK-75 fixed (Transaction.addToHistory.of(false) on the
+// swap dispatch): the fail mark is removed and the test asserts
+// normally.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,7 +80,6 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-8 app defect: closing a tab restores the survivor into the mounted editor and the content swap leaves a phantom Undo entry",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

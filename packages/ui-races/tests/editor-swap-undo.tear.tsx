@@ -37,16 +37,14 @@
  *     and typing on a contaminated buffer never adds its content to the
  *     legitimate set — a post-undo type cannot launder the cross-write into
  *     it. Any write whose content is not in the written file's own
- *     legitimate set, or that contains the other file's text, fires the mask.
+ *     legitimate set, or that contains the other file's text, fails the
+ *     check.
  *
- * The test fails today on the defect — masked as a known bug so the gate
- * stays green until the fix lands:
- *   - knownBug("mrk-75-cross-write") fires where the cross-write is caught;
- *   - knownBug("mrk-75-swap-in-history") is deferred to the final settle so
- *     the trial first exercises the consequence chain (undo -> autosave).
- * Flip proof (README, "Known-bug flip"): with the fix planted
- * (Transaction.addToHistory.of(false) on the swap dispatch) `--masks run`
- * stops failing and the masked counts drop to zero.
+ * MRK-75 is fixed (`Transaction.addToHistory.of(false)` on the swap
+ * dispatch), so both invariants are hard asserts — no knownBug masks.
+ * Bite proof (README, "Proving the test against the defect"): plant the
+ * defect back (drop the annotation) in a throwaway copy and these
+ * assertions must fire.
  *
  * Reachability: swapCount/saveCount are counted in the page snapshot; the
  * final settle asserts both >= 1, and choices stops offering no-progress
@@ -55,7 +53,7 @@
  * dispatch outside onChange), not re-read from CodeMirror, so observe stays
  * a pure read.
  */
-import { assert, choice, knownBug, test, type Choice, type World } from "@anomaly/tear/mbt";
+import { assert, choice, test, type Choice, type World } from "@anomaly/tear/mbt";
 import { browser, type MountContext } from "@anomaly/tear-browser";
 import { createSignal, flush } from "solid-js";
 import { render } from "@solidjs/web";
@@ -109,9 +107,6 @@ interface Ref {
   edits: number;
   lastAction: "type" | "swap" | "undo" | "advance" | null;
   lastSwap: { to: FileKey; expected: string; clean: boolean } | null;
-  /** A clean swap left Undo available (the defect, on screen). */
-  swapDefectObserved: boolean;
-  undoAfterSwap: boolean;
   /** Texts that legitimately belonged to each file (original + user edits
    *  made while that file was active and uncontaminated). Undo results are
    *  deliberately NOT added — they are classified by the no-cross-write
@@ -172,8 +167,6 @@ export default test<Act, Ref>({
     edits: 0,
     lastAction: null,
     lastSwap: null,
-    swapDefectObserved: false,
-    undoAfterSwap: false,
     textsOfA: [A0],
     textsOfB: [B0],
     contaminated: { a: false, b: false },
@@ -186,14 +179,6 @@ export default test<Act, Ref>({
     // actions the invariants need, so no run can finish vacuously.
     if (s.swapCount === 0 && w.step >= MAX_STEPS - 3) {
       return [choice<Act>({ ui: { kind: "swap" } }, 1)];
-    }
-    if (st.swapDefectObserved && !st.undoAfterSwap && s.canUndo && w.step >= 4 && w.step <= 10) {
-      // The defect is on screen: drive its consequence chain — undo the
-      // phantom history, then let the autosave timer run.
-      return [
-        choice<Act>({ ui: { kind: "undo" } }, 3),
-        choice<Act>({ env: { kind: "advance", by: { ms: AUTOSAVE_DELAY_MS + 100 } } }, 2),
-      ];
     }
     if (s.saveCount === 0 && w.step === MAX_STEPS - 2) {
       return [choice<Act>({ ui: { kind: "type", text: editFor(st) } }, 1)];
@@ -226,7 +211,6 @@ export default test<Act, Ref>({
       w.state.lastAction = "type";
     } else if (a.ui.kind === "undo") {
       w.state.lastAction = "undo";
-      w.state.undoAfterSwap = true;
     } else {
       w.state.lastAction = "swap";
     }
@@ -251,10 +235,6 @@ export default test<Act, Ref>({
       const rr = r as { from: FileKey; to: FileKey; buffer: string; canUndo: boolean };
       const clean = w.state.edits === 0;
       w.state.lastSwap = { to: rr.to, expected: rr.buffer, clean };
-      // swap-not-undoable, recorded not thrown: the trial must continue so
-      // the consequence chain (undo -> autosave -> cross-write) can run;
-      // the mask fires at the final settle instead.
-      if (clean && rr.canUndo) w.state.swapDefectObserved = true;
       w.state.activeFile = rr.to;
       return;
     }
@@ -288,6 +268,17 @@ export default test<Act, Ref>({
         `buffer after swap to ${st.lastSwap.to}: ${JSON.stringify(s.liveDoc.slice(0, 48))} != swapped-in content`,
       );
     }
+    // swap-not-undoable: right after a clean swap (no user edit in the
+    // session) Undo is not available — the swap dispatch keeps the history
+    // empty, so canUndo stays false on the pristine tab. A swap after an
+    // edit leaves real history behind it and is not a violation.
+    if (st.lastAction === "swap" && st.lastSwap?.clean) {
+      assert(
+        !s.canUndo,
+        "swap-not-undoable",
+        `clean swap to ${st.lastSwap.to} left Undo available — the swap entered CodeMirror history`,
+      );
+    }
     // no-cross-write: counted only where the save really ran.
     if (s.saveCount > 0) {
       for (const wr of s.writeLog) {
@@ -299,18 +290,18 @@ export default test<Act, Ref>({
         // undo-restored other-file text, typed over or not — is a
         // cross-write; the post-undo type cannot launder it into the set
         // (see the type reply).
-        if (!own.includes(wr.content) || foreign.some((t) => wr.content.includes(t))) {
-          knownBug("mrk-75-cross-write", { issue: "MRK-75" });
-        }
+        const legit = own.includes(wr.content) && !foreign.some((t) => wr.content.includes(t));
+        assert(
+          legit,
+          "no-cross-write",
+          `autosave wrote text that does not belong to ${wr.file}: ${JSON.stringify(wr.content.slice(0, 48))}`,
+        );
       }
     }
-    // Final settle: reachability + the deferred swap-not-undoable mask.
+    // Final settle: reachability.
     if (w.step >= MAX_STEPS) {
       assert(s.swapCount >= 1, "swap-reached", "no swap really happened in this run");
       assert(s.saveCount >= 1, "save-reached", "no autosave write ran in this run");
-      if (st.swapDefectObserved) {
-        knownBug("mrk-75-swap-in-history", { issue: "MRK-75" });
-      }
     }
   },
 });
@@ -433,8 +424,8 @@ function HarnessApp() {
     flush(); // the Editor content effect (swap dispatch) + autosave re-arm
     flush();
     // The Editor content effect mirror: doc !== new content -> replace-all
-    // dispatch (externalContentSwap-tagged: no onChange, history records it
-    // today — that is the defect).
+    // dispatch (externalContentSwap + addToHistory.of(false): no onChange,
+    // no history entry — the MRK-75 fix under test).
     const newContent = disk.get(FILES[to].path)!;
     const pre = liveDoc;
     if (pre !== newContent) liveDoc = newContent;

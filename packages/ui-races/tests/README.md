@@ -227,42 +227,28 @@ Invariants asserted in `check` after every settled step:
   cancelled everything cannot pass vacuously). `choices` stops offering
   no-progress actions near `maxSteps` to make that structural.
 
-### Known-bug flip (MRK-75)
+### Known-bug flip (MRK-75) — done
 
-The test fails today on the defect — masked as a known bug so the gate
-stays green until the fix lands (Tear 0.3.1 `knownBug`, verified against
-the installed `.d.ts`):
+The test used to fail on the defect masked as a known bug so the gate
+stayed green until the fix landed (Tear 0.3.1 `knownBug`):
+`knownBug("mrk-75-cross-write", …)` fired where the cross-write was
+caught, and `knownBug("mrk-75-swap-in-history", …)` was deferred to the
+final settle so the trial first exercised the consequence chain
+(swap → undo → autosave); `gate.sh` asserted both masked identities
+appeared in the default run's output, so a lost bite turned it red.
 
-- `knownBug("mrk-75-cross-write", { issue: "MRK-75" })` fires where the
-  cross-write is caught (mid-trial, after the consequence chain ran);
-- `knownBug("mrk-75-swap-in-history", { issue: "MRK-75" })` is deferred
-  to the final settle, so the trial first exercises the chain
-  (swap → undo → autosave).
+The MRK-75 fix (`Transaction.addToHistory.of(false)` on the swap
+dispatch in `packages/ui/src/components/editor.tsx`) landed, and the
+scaffolding came out with it: the `knownBug` calls, the defect-chain
+guidance in `choices`, and the gate's masked-identity assertion —
+`gate.sh` now runs the search and fails on any non-zero outcome. Both
+invariants (`swap-not-undoable`, `no-cross-write`) are hard asserts
+again, checked after every settled step.
 
-The gate (`test:tear`) runs the default `--masks skip`: today the search
-prints `PASS (masked) … masked: mrk-75-… xN` — the masked counts are the
-evidence the test still bites. To see the failures unmasked:
+No pinned token for this test: the bite proof below is a copy run, not
+a replay.
 
-```sh
-bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run --keep-going
-```
-
-**When the MRK-75 fix lands** (`Transaction.addToHistory.of(false)` on
-the swap dispatch), the flip is: `--masks run` stops failing (exit 0,
-no `known-bug:` lines) and the gate's masked counts drop to 0. That fix
-slice removes the `knownBug` calls and the guidance/mask scaffolding
-with them — including the gate's masked-identity assertion. Until then
-the gate must stay green **with** the masked line: a plain `PASS`
-without masks before the fix means the test lost its bite, so `gate.sh`
-asserts both masked identities (`mrk-75-cross-write`,
-`mrk-75-swap-in-history`) appear in the default run's output and fails
-the gate when either is missing. The fix slice removes that assertion
-together with the `knownBug` markers.
-
-No pinned token for this test: today's failure is a masked known bug,
-and the flip proof below is a copy run, not a replay.
-
-### Proving the test against the defect (planted fix)
+### Proving the test against the defect (planted defect)
 
 In a throwaway copy — never in the working tree:
 
@@ -272,15 +258,15 @@ soho mutation-guard <copy> --source <worktree>
 cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install   # lefthook prepare may fail (no git in copy)
 ```
 
-Plant the fix in the copy's `packages/ui/src/components/editor.tsx`
-(swap dispatch: `annotations: [externalContentSwap.of(true),
-Transaction.addToHistory.of(false)]`, importing `Transaction` from
-`@codemirror/state`), then from the copy's `packages/ui-races`:
+Plant the defect back in the copy's `packages/ui/src/components/editor.tsx`
+(swap dispatch: drop `Transaction.addToHistory.of(false)` from the
+annotations — `annotations: [externalContentSwap.of(true)]`), then from
+the copy's `packages/ui-races`:
 
 ```sh
-bunx tear test tests/editor-swap-undo.tear.tsx --runs 10 --masks run
-# today (unfixed):  exit 1, known-bug:mrk-75-* failures
-# fixed copy:       exit 0, no masked bugs — the gate reports the fix
+bunx tear test tests/editor-swap-undo.tear.tsx --runs 10
+# as shipped (fixed):  exit 0 — the search finds no violation
+# defect planted back: exit 1 — swap-not-undoable / no-cross-write fire
 ```
 
 Release the copy with `soho copies release <copy>`.

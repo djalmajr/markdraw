@@ -5,13 +5,11 @@
 #    code/model; the negative control in README proves the token still bites
 #    when the defect is planted back). Any other outcome fails the gate.
 # 2. Both tests: a short search round (25 runs each).
-#    editor-swap-undo (MRK-75) PASSES MASKED today — the knownBug identities
-#    (mrk-75-swap-in-history / mrk-75-cross-write) are the evidence the test
-#    still bites the defect. The gate ASSERTS both masked identities appear
-#    in the default run's output, so a lost bite turns it red. When the MRK-75
-#    fix lands, the masked counts drop to 0 and the knownBug scaffolding —
-#    this assertion included — comes out with it (README:
-#    "Known-bug flip (MRK-75)").
+#    editor-swap-undo (MRK-75) asserts its invariants directly since the
+#    fix landed (Transaction.addToHistory.of(false) on the swap dispatch) —
+#    the knownBug masks and the masked-identity assertion (removed here,
+#    README: "Known-bug flip (MRK-75) — done"). The bite proof is
+#    a copy run: plant the defect back and the test must fail.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
@@ -38,13 +36,3 @@ printf '%s\n' "$out"
 if [ "$search_code" -ne 0 ]; then
   exit "$search_code"
 fi
-# MRK-75 bite guard (temporary): until the fix lands, a plain PASS without
-# masks means the test lost its bite — the masked identities are the evidence
-# it still bites. The fix slice removes this assertion together with the
-# knownBug markers (README: "Known-bug flip (MRK-75)").
-for id in mrk-75-cross-write mrk-75-swap-in-history; do
-  if ! printf '%s' "$out" | grep -q "$id"; then
-    echo "gate: masked identity $id missing from the default run — editor-swap-undo lost its bite (or MRK-75 is fixed: remove this assertion and the knownBug scaffolding)"
-    exit 1
-  fi
-done

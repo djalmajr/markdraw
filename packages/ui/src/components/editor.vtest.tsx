@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { EditorView } from "@codemirror/view";
+import { undoDepth } from "@codemirror/commands";
 import { Editor, type EditorApi } from "./editor.tsx";
 import { Button } from "./ui/button.tsx";
 import { Toolbar } from "./toolbar.tsx";
@@ -385,6 +386,79 @@ describe("Solid 2 editor conversion", () => {
     expect(view.state.doc.toString()).toBe("loaded from disk");
     expect(api!.hasPendingDiffs()).toBe(false);
     expect(changed).toHaveBeenLastCalledWith(edited);
+  });
+});
+
+/** MRK-75: a programmatic document swap (tab switch, file load) is not an
+ *  edit — it must stay out of CodeMirror's undo history, so Undo never
+ *  offers to bring another file's text back into the live buffer. */
+describe("Editor content swap stays out of undo history (MRK-75)", () => {
+  it("a programmatic swap leaves Undo unavailable and shows the new document", async () => {
+    const onChange = vi.fn();
+    const historyStates: { canRedo: boolean; canUndo: boolean }[] = [];
+    const [content, setContent] = createSignal("file-a content");
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({
+          content: content(),
+          onChange,
+          onHistoryStateChange: (state) => historyStates.push(state),
+        })}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    expect(undoDepth(view.state)).toBe(0);
+
+    // The parent swaps the document — the path a tab switch takes
+    // (pane-view.tsx feeds the active tab's buffer through props.content).
+    setContent("file-b content");
+    flush();
+    await Promise.resolve();
+    flush();
+
+    expect(view.state.doc.toString()).toBe("file-b content");
+    // The swap is not an edit: no phantom Undo on the pristine tab
+    // (the defect lit Undo up via undoDepth > 0 on untouched files).
+    expect(undoDepth(view.state)).toBe(0);
+    expect(historyStates.at(-1)).toEqual({ canRedo: false, canUndo: false });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("Undo after a swap reverts only post-swap typing, never the previous document", async () => {
+    const [content, setContent] = createSignal("file-a content");
+    const [undoTrigger, setUndoTrigger] = createSignal(0);
+    const { container } = render(() => (
+      <Editor {...withDefaults({ content: content(), undoTrigger: undoTrigger() })} />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+
+    setContent("file-b content");
+    flush();
+    await Promise.resolve();
+    flush();
+    expect(view.state.doc.toString()).toBe("file-b content");
+
+    // A user edit after the swap, in the shape CodeMirror's input plumbing
+    // produces: a doc change tagged with the joinable input.type userEvent.
+    view.dispatch({
+      changes: { from: view.state.doc.length, insert: "x" },
+      selection: { anchor: view.state.doc.length + 1 },
+      userEvent: "input.type",
+    });
+    expect(view.state.doc.toString()).toBe("file-b contentx");
+    expect(undoDepth(view.state)).toBe(1);
+
+    // The production Undo path: the toolbar bumps undoTrigger and the
+    // Editor's effect runs undo(view). It reverts the typing only — the
+    // swap stayed out of history, so the previous file's text can never
+    // come back through Undo (the cross-file defect of MRK-75).
+    setUndoTrigger((n) => n + 1);
+    flush();
+    expect(view.state.doc.toString()).toBe("file-b content");
   });
 });
 

@@ -15,13 +15,13 @@
 // would restore the previous file's text into this buffer.
 // (Freshly opened first file: view created from content, depth 0 —
 // Undo correctly disabled, matching the run's baselines.)
-// Expected failure until external swaps are excluded from history.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
 // Phase 2 (2026-12-16) split the pair: PV-15 (tab switch)
-// reproduces and keeps its fail mark; PV-17 (Go back) does NOT
+// reproduced with its fail mark; PV-17 (Go back) does NOT
 // reproduce — Undo stays correctly disabled (UNEXPECTED_PASS
-// with the old mark) — so PV-17 is now a plain pin.
+// with the old mark) — so PV-17 is a plain pin.
+// MRK-75 fixed (Transaction.addToHistory.of(false) on the swap
+// dispatch): external swaps stay out of history; the fail mark is
+// removed and both tests assert normally.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +72,6 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "PV-15 app defect: the whole-document content swap on tab switch is recorded in CodeMirror history, enabling Undo on a pristine file",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
