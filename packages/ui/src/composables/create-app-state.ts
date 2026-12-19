@@ -267,18 +267,45 @@ export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "pr
   return mode;
 }
 
-/** The explicit context items the chat sends alongside the active document.
- *  `getContext` drops an explicit file that duplicates the active file by
- *  path — the active chip already represents that document. Extracted so the
- *  chat panel counts the documents actually sent with the same rule instead
- *  of re-deriving it (MRK-105 review F1). Pure: `activePath` null/undefined
- *  (no active-document chip) drops nothing. */
+/** Remove explicit files that duplicate the active path. This small pure
+ *  helper is used by `getSentContextItems`; null/undefined drops nothing. */
 export function dedupeActivePath(
   items: readonly AiContextItem[],
   activePath: string | null | undefined,
 ): AiContextItem[] {
   if (activePath === null || activePath === undefined) return [...items];
   return items.filter((item) => !(item.kind === "file" && item.path === activePath));
+}
+
+export interface SentActiveContext {
+  label: string;
+  path: string;
+  content: string;
+  fileKind: string;
+  rootId?: string;
+}
+
+/** Build the context exactly as the chat sends it. The active item is present
+ *  only for a non-empty text document; Excalidraw and empty documents stay
+ *  label-only. Explicit items retain their order and pathless entries, while
+ *  only explicit files duplicating the active path are removed. */
+export function getSentContextItems(
+  active: SentActiveContext | null | undefined,
+  explicitItems: readonly AiContextItem[],
+): AiContextItem[] {
+  const items: AiContextItem[] = [];
+  if (active && active.fileKind === "document" && active.content.trim()) {
+    items.push({
+      id: `active:${active.path}`,
+      kind: "file",
+      label: active.label,
+      path: active.path,
+      ...(active.rootId !== undefined ? { rootId: active.rootId } : {}),
+      content: active.content,
+    });
+  }
+  items.push(...dedupeActivePath(explicitItems, active?.path));
+  return items;
 }
 
 /** Host side of the composer's inline references (a selection chip becomes an
@@ -695,6 +722,24 @@ export function createAppState(config: AppStateConfig) {
     },
   );
 
+  /** The single sent-context projection shared by sending and the composer's
+   *  document count. Keeping this as a memo also makes the panel's prop
+   *  reactive without giving it a second copy of the active-file rules. */
+  const sentContextItems = createMemo<AiContextItem[]>(() => {
+    const active = activeFileContext();
+    const f = selectedFile();
+    const activeForSend =
+      active && f
+        ? {
+            ...active,
+            content: editorContent(),
+            fileKind: fileKind(f.name),
+            ...(selectedRootId() !== null ? { rootId: selectedRootId()! } : {}),
+          }
+        : null;
+    return getSentContextItems(activeForSend, aiContextItems());
+  });
+
   function addAiContext(item: AiContextItem): void {
     setAiContextItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item]));
   }
@@ -937,35 +982,10 @@ export function createAppState(config: AppStateConfig) {
       if (aiMode() === "plan") config.onPlanComplete?.(content);
     },
     getContext: (request) => {
-      const items: AiContextItem[] = [];
-      // The open document is implicit context (the active-file chip) unless the
-      // user dismissed it — include its CURRENT editor content so a plain
-      // question about "this document" actually considers it, with no @-mention
-      // or tool round-trip needed. This matters most for CLI-subscription chats,
-      // which have no Markdraw read tool to fetch it on their own.
-      const active = activeFileContext();
-      const f = selectedFile();
-      // Only text documents dump their content; an Excalidraw scene's chip stays
-      // label-only (its raw JSON is noise — the read tool serves an outline).
-      if (active && f && fileKind(f.name) === "document") {
-        const content = editorContent();
-        if (content.trim()) {
-          items.push({
-            id: `active:${active.path}`,
-            kind: "file",
-            label: active.label,
-            path: active.path,
-            ...(selectedRootId() !== null ? { rootId: selectedRootId()! } : {}),
-            content,
-          });
-        }
-      }
-      // Explicit attachments (selections, @-mentions) follow; skip one that just
-      // duplicates the active file by path — the shared rule the chat panel's
-      // document count applies too (dedupeActivePath).
-      for (const item of dedupeActivePath(aiContextItems(), active?.path)) {
-        items.push(item);
-      }
+      // Both the outgoing context and the panel's document count use this one
+      // projection. In particular, an empty Markdown buffer or an Excalidraw
+      // scene does not add an active document to the sent set.
+      const items = sentContextItems();
       const attachedContext = buildContextPreamble(items);
       const skillContext = config.getSkillContext?.({
         history: request.history,
@@ -2134,6 +2154,7 @@ export function createAppState(config: AppStateConfig) {
     // AI context chips
     aiContextItems,
     activeFileContext,
+    sentContextItems,
     addAiContext,
     removeAiContext,
     reorderAiContext,

@@ -16,7 +16,7 @@ import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
 import { getAiDraftRegistry } from "../composables/create-ai-drafts.ts";
 import {
-  dedupeActivePath,
+  getSentContextItems,
   type AiInlineReferenceHost,
 } from "../composables/create-app-state.ts";
 import { Button } from "./ui/button.tsx";
@@ -123,10 +123,12 @@ export interface AiPanelProps {
   onReasoningEffortChange?: (value: string) => void;
   /** Explicit context items (attached files / selections) shown as chips. */
   contextItems?: AiContextItem[];
+  /** The exact context projection sent by the host's getContext path. The
+   *  app shell supplies it so the suggestion count cannot drift from sending. */
+  sentContextItems?: () => AiContextItem[];
   /** The active-document chip (read via tool, shown for awareness), or null.
-   *  `path` — which the host's active-file memo carries — lets the panel apply
-   *  the same active-path dedupe `getContext` applies when it counts the
-   *  documents the chat will send (MRK-105 review F1). */
+   *  Sending and counting use the host-provided sentContextItems projection;
+   *  this chip remains the display-only active-file indicator. */
   activeFileContext?: { label: string; path?: string } | null;
   /** Host side of host-requested inline references (a selection chip →
    *  composer "@token"): this panel registers a consumer on mount and the
@@ -944,20 +946,12 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }),
   );
 
-  // MRK-56/MRK-105: how many DOCUMENTS the chat will actually send — the
-  // active-document chip + the explicit context items INCLUDING the tokened
-  // ones (@-mentions: hidden from the chip row by design, but attached and
-  // sent), with an explicit file that duplicates the active document counted
-  // once through the same path dedupe getContext applies. A selection is a
-  // fragment of a document and a folder a listing, not a document —
-  // getContext sends neither as one, so neither counts. A host that passes
-  // the chip without `path` gets no dedupe (the active side still counts one).
+  // MRK-56/MRK-105: count the documents in the exact sent set. The host
+  // supplies the same projection used by getContext; the fallback covers a
+  // standalone panel with explicit items but no active-send metadata.
   const documentCount = createMemo(() => {
-    const sent = dedupeActivePath(props.contextItems ?? [], props.activeFileContext?.path ?? null);
-    return (
-      sent.filter((item) => item.kind === "file").length +
-      (props.activeFileContext ? 1 : 0)
-    );
+    const sent = props.sentContextItems?.() ?? getSentContextItems(null, props.contextItems ?? []);
+    return sent.filter((item) => item.kind === "file").length;
   });
 
   /** The composer placeholder follows the context (MRK-56): no document →

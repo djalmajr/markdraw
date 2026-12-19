@@ -694,6 +694,7 @@ export function AppShell(props: AppShellProps) {
           refreshableProviders={props.refreshableProviders}
           modelCacheInfo={props.modelCacheInfo}
           contextItems={s.aiContextItems()}
+          sentContextItems={s.sentContextItems}
           activeFileContext={s.activeFileContext()}
           onRemoveContext={s.removeAiContext}
           onReorderContext={s.reorderAiContext}

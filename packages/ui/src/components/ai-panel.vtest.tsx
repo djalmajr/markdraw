@@ -112,12 +112,13 @@ const fire = new Proxy(fireEvent, {
 /** The host half of the inline-reference contract as AppShell wires it: the
  *  real app state's registry + pending slot, driven through the same
  *  `requestAiInlineReference` the ⌘I handler and the chips call. */
-function inlineReferenceState() {
+function inlineReferenceState(provider?: AIProvider) {
   const deps = {
     applyTheme: vi.fn(),
     convertAdoc: vi.fn(async () => ({ html: "", frontmatter: null })),
     convertMarkdown: vi.fn(async () => ({ html: "", frontmatter: null })),
     getStoredTheme: vi.fn<() => ThemeMode>(() => "system" as ThemeMode),
+    ...(provider ? { createAIProvider: () => provider } : {}),
   };
   const { state, dispose } = createRoot((dispose) => ({
     state: createAppState(deps),
@@ -2535,7 +2536,14 @@ describe("AiPanel — context-aware copy (MRK-56)", () => {
   it("keeps the singular wording for exactly one document in context", () => {
     const store = readyStore();
     const { baseElement } = render(() => (
-      <AiPanel store={store} activeFileContext={{ label: "doc.md" }} providerLabel="Mock" />
+      <AiPanel
+        store={store}
+        activeFileContext={{ label: "doc.md" }}
+        sentContextItems={() => [
+          { id: "active:doc.md", kind: "file", label: "doc.md", path: "doc.md", content: "doc" },
+        ]}
+        providerLabel="Mock"
+      />
     ));
     expect(composerPlaceholderOf(baseElement)).toBe("Ask about this document…");
     expect(baseElement.querySelector('[data-slot="empty-title"]')?.textContent).toBe(
@@ -2550,6 +2558,10 @@ describe("AiPanel — context-aware copy (MRK-56)", () => {
         store={store}
         activeFileContext={{ label: "doc.md" }}
         contextItems={[{ id: "f1", kind: "file", label: "other.md", content: "x" }]}
+        sentContextItems={() => [
+          { id: "active:doc.md", kind: "file", label: "doc.md", path: "doc.md", content: "doc" },
+          { id: "f1", kind: "file", label: "other.md", content: "x" },
+        ]}
         providerLabel="Mock"
       />
     ));
@@ -2681,6 +2693,52 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
     fire.mouseDown(baseElement.querySelectorAll(".ai-mention-item")[0]!);
   }
 
+  async function checkActiveVariantSentSet(name: string): Promise<void> {
+    const provider = createMockProvider({ reply: () => "ok", chunkDelayMs: 0 });
+    const state = inlineReferenceState(provider);
+    const pane = state.paneManager.activePane();
+    pane.setSelectedFile({ name, path: name, kind: "file" });
+    pane.setSelectedRootId("r");
+    pane.setEditorContent("");
+    flush();
+    state.addFileMention({ content: "other", label: "other.md", path: "other.md", rootId: "r" });
+    flush();
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={state.activeFileContext()}
+        sentContextItems={state.sentContextItems}
+        contextItems={state.aiContextItems()}
+        mentionFiles={[
+          ...WORKSPACE,
+          { kind: "file", label: "other.md", path: "other.md", rootId: "r" },
+        ]}
+        providerLabel="Mock"
+      />
+    ));
+    typeComposer(baseElement, "@other.md");
+    pickFirstMention(baseElement);
+    expect(baseElement.querySelectorAll(".ai-context-chip:not(.ai-context-chip-active)")).toHaveLength(0);
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+    const id = state.newChat();
+    const store = state.aiSessions.storeFor(id)!;
+    await store.sendMessage("hi");
+    const userTurn = store.messages().find((t) => t.role === "user")!;
+    expect((userTurn.context ?? []).map((i) => i.path)).toEqual(["other.md"]);
+  }
+
+  it("uses a singular suggestion for an empty Markdown active file and another mentioned file", async () => {
+    await checkActiveVariantSentSet("empty.md");
+  });
+
+  it("uses a singular suggestion for an Excalidraw active file and another mentioned file", async () => {
+    await checkActiveVariantSentSet("flow.excalidraw");
+  });
+
   it("counts an @-mentioned file even though its chip hides behind the token (F1a)", () => {
     const state = inlineReferenceState();
     // No active file; the mention resolves through the host's canonical
@@ -2691,6 +2749,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       <AiPanel
         store={readyStore()}
         activeFileContext={state.activeFileContext()}
+        sentContextItems={state.sentContextItems}
         contextItems={state.aiContextItems()}
         mentionFiles={[DOC_MENTION]}
         providerLabel="Mock"
@@ -2715,6 +2774,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
     const pane = state.paneManager.activePane();
     pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
     pane.setSelectedRootId("r");
+    pane.setEditorContent("# doc content");
     flush();
     // "Add to chat" on the already-open file: the active chip AND an explicit
     // chip exist. getContext drops the duplicate by path, so ONE document
@@ -2725,6 +2785,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       <AiPanel
         store={readyStore()}
         activeFileContext={state.activeFileContext()}
+        sentContextItems={state.sentContextItems}
         contextItems={state.aiContextItems()}
         mentionFiles={WORKSPACE}
         providerLabel="Mock"
@@ -2742,6 +2803,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
     const pane = state.paneManager.activePane();
     pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
     pane.setSelectedRootId("r");
+    pane.setEditorContent("# doc content");
     flush();
     state.addFileMention({ content: "other", label: "other.md", path: "other.md", rootId: "r" });
     flush();
@@ -2749,6 +2811,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       <AiPanel
         store={readyStore()}
         activeFileContext={state.activeFileContext()}
+        sentContextItems={state.sentContextItems}
         contextItems={state.aiContextItems()}
         mentionFiles={WORKSPACE}
         providerLabel="Mock"
@@ -2827,6 +2890,9 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       <AiPanel
         store={readyStore()}
         activeFileContext={{ label: "spec.pdf", path: "spec.pdf" }}
+        sentContextItems={() => [
+          { id: "active:spec.pdf", kind: "file", label: "spec.pdf", path: "spec.pdf", content: "pdf" },
+        ]}
         mentionFiles={WORKSPACE}
         providerLabel="Mock"
       />
