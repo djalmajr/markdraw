@@ -1679,9 +1679,11 @@ export function App() {
     loadFileContent: loader.loadFileContent,
   });
   // MRK-108: closing a workspace takes its tabs with it. When any of them is
-  // unsaved, ask once for the whole gesture — the list names every tab the
-  // close would take, grouped by workspace when more than one is closing.
-  // "Save and close" writes every listed tab before any root closes
+  // unsaved, ask for the whole gesture — the list names every tab the close
+  // would take (every current pane's), grouped by workspace when more than one
+  // is closing, and it comes back again after the writes for as long as any of
+  // them is still or newly dirty (folder.ts runUnsavedCloseGesture's final
+  // scan). "Save and close" writes every listed tab before any root closes
   // (folder.ts writeUnsavedTabs); "Discard" closes without saving; "Cancel"
   // (dismissing the dialog included) closes nothing.
   async function confirmUnsavedRootClose(
@@ -1711,8 +1713,11 @@ export function App() {
     setRootPaths,
     state,
     watcher,
-    // MRK-108 F2: the close takes the tabs of the pane the unsaved-tab scan
-    // saw (folder.ts hands it here), not whichever pane is active at publish.
+    // MRK-108 round 2: the request flow's gesture closes the snapshot roots'
+    // tabs in every current pane itself, synchronously with its final scan
+    // (folder.ts closeSnapshotRootTabs). This hook sweeps a DIRECT close's
+    // tabs; the pane it is handed is a hint only — without one the host falls
+    // back to the pane active when the close publishes.
     onRootClosed: (rootId, pane) => tabActions.closeRootTabs(rootId, pane),
     onFileRenamed: tabActions.renameOpenTab,
     confirmUnsavedRootClose,

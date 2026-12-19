@@ -217,10 +217,12 @@ export function createTabActions({
     pane.tabs.closeTabs(tabIds);
   }
 
-  /** MRK-108 F2: `pane` is the pane a close gesture scanned (folder.ts
-   *  captures it before the first await) — the close takes that pane's tabs,
-   *  never whichever pane became active meanwhile. Without one (a direct
-   *  close that never scanned), the active pane, as before. */
+  /** MRK-108: sweeps a root's tabs out of ONE pane — the direct-close path's
+   *  hook (folder.ts onRootClosed): `pane` is the hint the close publishes
+   *  with, and without one the active pane. The request flow's unsaved
+   *  gesture does not come through here: it closes the snapshot roots' tabs
+   *  in every current pane itself (folder.ts closeSnapshotRootTabs),
+   *  synchronously with its final scan. */
   function closeRootTabs(rootId: string, pane: PaneStore = manager.activePane()) {
     pane.tabs.closeTabsByRoot(rootId);
   }
