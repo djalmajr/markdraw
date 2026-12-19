@@ -15,7 +15,10 @@ import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-com
 import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
 import { getAiDraftRegistry } from "../composables/create-ai-drafts.ts";
-import type { AiInlineReferenceHost } from "../composables/create-app-state.ts";
+import {
+  getSentContextItems,
+  type AiInlineReferenceHost,
+} from "../composables/create-app-state.ts";
 import { Button } from "./ui/button.tsx";
 import {
   InputGroup,
@@ -120,8 +123,13 @@ export interface AiPanelProps {
   onReasoningEffortChange?: (value: string) => void;
   /** Explicit context items (attached files / selections) shown as chips. */
   contextItems?: AiContextItem[];
-  /** The active-document chip (read via tool, shown for awareness), or null. */
-  activeFileContext?: { label: string } | null;
+  /** The exact context projection sent by the host's getContext path. The
+   *  app shell supplies it so the suggestion count cannot drift from sending. */
+  sentContextItems?: () => AiContextItem[];
+  /** The active-document chip (read via tool, shown for awareness), or null.
+   *  Sending and counting use the host-provided sentContextItems projection;
+   *  this chip remains the display-only active-file indicator. */
+  activeFileContext?: { label: string; path?: string } | null;
   /** Host side of host-requested inline references (a selection chip →
    *  composer "@token"): this panel registers a consumer on mount and the
    *  host hands each request to it. A request made while no composer was
@@ -938,17 +946,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }),
   );
 
-  // MRK-56: how many DOCUMENTS are in context, from the same source the
-  // context chip row uses — the active-document chip + the visible context
-  // items. A selection is a fragment of a document, not a document, so it
-  // does not count; tokened mentions are hidden from the chip row by design
-  // (visibleContextItems is the chip row's exact source), so they do not
-  // count either.
-  const documentCount = createMemo(
-    () =>
-      visibleContextItems().filter((item) => item.kind !== "selection").length +
-      (props.activeFileContext ? 1 : 0),
-  );
+  // MRK-56/MRK-105: count the documents in the exact sent set. The host
+  // supplies the same projection used by getContext; the fallback covers a
+  // standalone panel with explicit items but no active-send metadata.
+  const documentCount = createMemo(() => {
+    const sent = props.sentContextItems?.() ?? getSentContextItems(null, props.contextItems ?? []);
+    return sent.filter((item) => item.kind === "file").length;
+  });
 
   /** The composer placeholder follows the context (MRK-56): no document →
    *  wording that promises none; exactly one → "this document"; several →
@@ -1289,7 +1293,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         <MessageScroller controller={scrollerController} class="h-full min-h-0">
           <MessageScrollerViewport onClick={onMessagesClick}>
             <MessageScrollerContent class="gap-2.5 p-3">
-          <Show when={hasConversation()} fallback={<AiEmptyState documentCount={documentCount} store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
+          <Show when={hasConversation()} fallback={<AiEmptyState documentCount={documentCount} mentionFiles={props.mentionFiles} store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
             <For each={props.store.messages()}>
               {(msg, i) => (
                 <AiMessage
@@ -1764,7 +1768,7 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
 }
 
 function AiEmptyState(
-  props: Pick<AiPanelProps, "store" | "onOpenSettings"> & {
+  props: Pick<AiPanelProps, "store" | "onOpenSettings" | "mentionFiles"> & {
     documentCount: () => number;
     onSuggestion: (text: string) => void;
   },
@@ -1784,11 +1788,31 @@ function AiEmptyState(
     return { title: m.ai_empty_title_many_docs(), body: m.ai_empty_body_many_docs() };
   }
 
-  const suggestions = () => [
-    (useLocale(), m.ai_panel_suggestion_summarize()),
-    (useLocale(), m.ai_panel_suggestion_outline()),
-    (useLocale(), m.ai_panel_suggestion_todos()),
-  ];
+  // MRK-105: the suggestions follow the document context like the copy —
+  // the document ones (summarize, outline) need a document (singular for
+  // one, plural for several) and the TODO one needs a workspace.
+  // mentionFiles is the workspace signal the panel already has: every open
+  // root contributes an entry (app-shell.tsx), so empty/absent means no
+  // workspace is open — in that case nothing renders.
+  const suggestions = (): string[] => {
+    useLocale();
+    const count = props.documentCount();
+    if (count === 0) {
+      return (props.mentionFiles?.length ?? 0) > 0
+        ? [m.ai_panel_suggestion_todos()]
+        : [];
+    }
+    const many = count > 1;
+    return [
+      many
+        ? m.ai_panel_suggestion_summarize_many_docs()
+        : m.ai_panel_suggestion_summarize(),
+      many
+        ? m.ai_panel_suggestion_outline_many_docs()
+        : m.ai_panel_suggestion_outline(),
+      m.ai_panel_suggestion_todos(),
+    ];
+  };
   return (
     <Empty>
       <EmptyHeader>

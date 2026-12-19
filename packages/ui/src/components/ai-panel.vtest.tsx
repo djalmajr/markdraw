@@ -112,12 +112,13 @@ const fire = new Proxy(fireEvent, {
 /** The host half of the inline-reference contract as AppShell wires it: the
  *  real app state's registry + pending slot, driven through the same
  *  `requestAiInlineReference` the ⌘I handler and the chips call. */
-function inlineReferenceState() {
+function inlineReferenceState(provider?: AIProvider) {
   const deps = {
     applyTheme: vi.fn(),
     convertAdoc: vi.fn(async () => ({ html: "", frontmatter: null })),
     convertMarkdown: vi.fn(async () => ({ html: "", frontmatter: null })),
     getStoredTheme: vi.fn<() => ThemeMode>(() => "system" as ThemeMode),
+    ...(provider ? { createAIProvider: () => provider } : {}),
   };
   const { state, dispose } = createRoot((dispose) => ({
     state: createAppState(deps),
@@ -288,7 +289,14 @@ describe("AiPanel", () => {
 
   it("fills the composer from an empty-state suggestion without sending", () => {
     const store = readyStore();
-    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    // MRK-105: one document in context, so the document suggestions render.
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={store}
+        contextItems={[{ id: "f1", kind: "file", label: "doc.md", content: "x" }]}
+        providerLabel="Mock"
+      />
+    ));
     expect(baseElement.querySelector('[data-slot="empty"]')).not.toBeNull();
     // The row wraps across the panel width instead of overflowing both edges
     // of the centred empty state (happy-dom has no layout; the classes are the proof).
@@ -305,7 +313,14 @@ describe("AiPanel", () => {
 
   it("appends a suggestion to a non-empty draft on a new line instead of replacing it", async () => {
     const store = readyStore();
-    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    // MRK-105: one document in context, so the document suggestions render.
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={store}
+        contextItems={[{ id: "f1", kind: "file", label: "doc.md", content: "x" }]}
+        providerLabel="Mock"
+      />
+    ));
     const ta = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
     ta.value = "my own question draft";
     fire.input(ta);
@@ -2521,7 +2536,14 @@ describe("AiPanel — context-aware copy (MRK-56)", () => {
   it("keeps the singular wording for exactly one document in context", () => {
     const store = readyStore();
     const { baseElement } = render(() => (
-      <AiPanel store={store} activeFileContext={{ label: "doc.md" }} providerLabel="Mock" />
+      <AiPanel
+        store={store}
+        activeFileContext={{ label: "doc.md" }}
+        sentContextItems={() => [
+          { id: "active:doc.md", kind: "file", label: "doc.md", path: "doc.md", content: "doc" },
+        ]}
+        providerLabel="Mock"
+      />
     ));
     expect(composerPlaceholderOf(baseElement)).toBe("Ask about this document…");
     expect(baseElement.querySelector('[data-slot="empty-title"]')?.textContent).toBe(
@@ -2536,6 +2558,10 @@ describe("AiPanel — context-aware copy (MRK-56)", () => {
         store={store}
         activeFileContext={{ label: "doc.md" }}
         contextItems={[{ id: "f1", kind: "file", label: "other.md", content: "x" }]}
+        sentContextItems={() => [
+          { id: "active:doc.md", kind: "file", label: "doc.md", path: "doc.md", content: "doc" },
+          { id: "f1", kind: "file", label: "other.md", content: "x" },
+        ]}
         providerLabel="Mock"
       />
     ));
@@ -2562,6 +2588,320 @@ describe("AiPanel — context-aware copy (MRK-56)", () => {
     ]);
     flush();
     expect(composerPlaceholderOf(baseElement)).toBe("Ask about this document…");
+  });
+});
+
+describe("AiPanel — context-aware suggestions (MRK-105)", () => {
+  // The workspace signal the panel already has: every open root contributes
+  // an entry to mentionFiles (app-shell.tsx), so a non-empty list means a
+  // workspace is open.
+  const WORKSPACE: AiMentionEntry[] = [
+    { kind: "dir", label: "ws/", path: "", rootId: "r" },
+  ];
+  const DOC: AiContextItem = {
+    content: "doc",
+    id: "f1",
+    kind: "file",
+    label: "doc.md",
+    path: "doc.md",
+    rootId: "r",
+  };
+
+  function suggestionButtons(): string[] {
+    const group = screen.getByRole("group", { name: "Suggestions" });
+    return Array.from(group.querySelectorAll("button")).map((b) =>
+      (b.textContent ?? "").trim(),
+    );
+  }
+
+  it("shows only the workspace TODO suggestion when no document is open", () => {
+    const store = readyStore();
+    render(() => (
+      <AiPanel store={store} mentionFiles={WORKSPACE} providerLabel="Mock" />
+    ));
+    const names = suggestionButtons();
+    expect(names).not.toContain("Summarize this document");
+    expect(names).not.toContain("Outline the main sections");
+    expect(names).toContain("Find open TODOs in the workspace");
+  });
+
+  it("shows no suggestions at all when no document and no workspace is open", () => {
+    const store = readyStore();
+    render(() => <AiPanel store={store} providerLabel="Mock" />);
+    expect(screen.queryByRole("group", { name: "Suggestions" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Find open TODOs in the workspace" }),
+    ).toBeNull();
+  });
+
+  it("keeps the three singular suggestions for exactly one document", () => {
+    const store = readyStore();
+    render(() => (
+      <AiPanel
+        store={store}
+        contextItems={[DOC]}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
+
+  it("switches the document suggestions to plural for several documents", () => {
+    const store = readyStore();
+    render(() => (
+      <AiPanel
+        store={store}
+        contextItems={[DOC, { ...DOC, id: "f2", label: "other.md", path: "other.md" }]}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    const names = suggestionButtons();
+    expect(names).toContain("Summarize these documents");
+    expect(names).toContain("Outline the main sections of these documents");
+    expect(names).toContain("Find open TODOs in the workspace");
+    expect(names).not.toContain("Summarize this document");
+    expect(names).not.toContain("Outline the main sections");
+  });
+
+  // Review F1 (2026-12-19): the count must follow the documents the chat
+  // actually sends — the set getContext builds (active + explicit items,
+  // deduped by path) — not the visible chip list. These drive the real host
+  // path: createAppState's addFileMention is the canonical channel shared by
+  // the tree's "Add to chat" and @-mentions, and activeFileContext is the
+  // chip the host hands the panel.
+  const DOC_MENTION: AiMentionEntry = {
+    kind: "file",
+    label: "doc.md",
+    path: "doc.md",
+    rootId: "r",
+  };
+
+  function typeComposer(baseElement: HTMLElement, value: string): void {
+    const ta = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    ta.value = value;
+    ta.setSelectionRange(value.length, value.length);
+    fire.input(ta);
+  }
+
+  function pickFirstMention(baseElement: HTMLElement): void {
+    fire.mouseDown(baseElement.querySelectorAll(".ai-mention-item")[0]!);
+  }
+
+  async function checkActiveVariantSentSet(name: string): Promise<void> {
+    const provider = createMockProvider({ reply: () => "ok", chunkDelayMs: 0 });
+    const state = inlineReferenceState(provider);
+    const pane = state.paneManager.activePane();
+    pane.setSelectedFile({ name, path: name, kind: "file" });
+    pane.setSelectedRootId("r");
+    pane.setEditorContent("");
+    flush();
+    state.addFileMention({ content: "other", label: "other.md", path: "other.md", rootId: "r" });
+    flush();
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={state.activeFileContext()}
+        sentContextItems={state.sentContextItems}
+        contextItems={state.aiContextItems()}
+        mentionFiles={[
+          ...WORKSPACE,
+          { kind: "file", label: "other.md", path: "other.md", rootId: "r" },
+        ]}
+        providerLabel="Mock"
+      />
+    ));
+    typeComposer(baseElement, "@other.md");
+    pickFirstMention(baseElement);
+    expect(baseElement.querySelectorAll(".ai-context-chip:not(.ai-context-chip-active)")).toHaveLength(0);
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+    const id = state.newChat();
+    const store = state.aiSessions.storeFor(id)!;
+    await store.sendMessage("hi");
+    const userTurn = store.messages().find((t) => t.role === "user")!;
+    expect((userTurn.context ?? []).map((i) => i.path)).toEqual(["other.md"]);
+  }
+
+  it("uses a singular suggestion for an empty Markdown active file and another mentioned file", async () => {
+    await checkActiveVariantSentSet("empty.md");
+  });
+
+  it("uses a singular suggestion for an Excalidraw active file and another mentioned file", async () => {
+    await checkActiveVariantSentSet("flow.excalidraw");
+  });
+
+  it("counts an @-mentioned file even though its chip hides behind the token (F1a)", () => {
+    const state = inlineReferenceState();
+    // No active file; the mention resolves through the host's canonical
+    // channel, exactly like the tree's "Add to chat".
+    state.addFileMention({ content: "doc", label: "doc.md", path: "doc.md", rootId: "r" });
+    flush();
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={state.activeFileContext()}
+        sentContextItems={state.sentContextItems}
+        contextItems={state.aiContextItems()}
+        mentionFiles={[DOC_MENTION]}
+        providerLabel="Mock"
+      />
+    ));
+    // Mentioning doc.md tokenizes it: the chip hides behind the inline token,
+    // but the file is attached and the chat sends it.
+    typeComposer(baseElement, "@doc.md");
+    pickFirstMention(baseElement);
+    expect(baseElement.querySelectorAll(".ai-context-chip")).toHaveLength(0);
+    // One sent document → the three singular suggestions (counting the chip
+    // list instead left the count at 0 → the TODO suggestion only).
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
+
+  it("counts the active document once when the tree adds the same file (F1b)", () => {
+    const state = inlineReferenceState();
+    const pane = state.paneManager.activePane();
+    pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
+    pane.setSelectedRootId("r");
+    pane.setEditorContent("# doc content");
+    flush();
+    // "Add to chat" on the already-open file: the active chip AND an explicit
+    // chip exist. getContext drops the duplicate by path, so ONE document
+    // goes out — the count must not double it.
+    state.addFileMention({ content: "doc", label: "doc.md", path: "doc.md", rootId: "r" });
+    flush();
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={state.activeFileContext()}
+        sentContextItems={state.sentContextItems}
+        contextItems={state.aiContextItems()}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
+
+  it("stays plural when the attached file differs from the active one (F1c)", () => {
+    const state = inlineReferenceState();
+    const pane = state.paneManager.activePane();
+    pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
+    pane.setSelectedRootId("r");
+    pane.setEditorContent("# doc content");
+    flush();
+    state.addFileMention({ content: "other", label: "other.md", path: "other.md", rootId: "r" });
+    flush();
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={state.activeFileContext()}
+        sentContextItems={state.sentContextItems}
+        contextItems={state.aiContextItems()}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    // Active doc.md + explicit other.md: no duplicate → TWO documents.
+    const names = suggestionButtons();
+    expect(names).toContain("Summarize these documents");
+    expect(names).toContain("Outline the main sections of these documents");
+    expect(names).toContain("Find open TODOs in the workspace");
+    expect(names).not.toContain("Summarize this document");
+    expect(names).not.toContain("Outline the main sections");
+  });
+
+  it("does not count a folder as a document (F1d, folder rule)", () => {
+    const state = inlineReferenceState();
+    // getContext sends a folder as a kind="folder" listing block, never as a
+    // document — only files count, so the document suggestions stay hidden.
+    state.addFileMention({
+      content: "- src/a.md",
+      kind: "folder",
+      label: "src/",
+      path: "src",
+      rootId: "r",
+    });
+    flush();
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    const names = suggestionButtons();
+    expect(names).not.toContain("Summarize this document");
+    expect(names).not.toContain("Summarize these documents");
+    expect(names).toContain("Find open TODOs in the workspace");
+  });
+
+  it("counts a file next to a folder as exactly one document", () => {
+    const state = inlineReferenceState();
+    state.addFileMention({
+      content: "- src/a.md",
+      kind: "folder",
+      label: "src/",
+      path: "src",
+      rootId: "r",
+    });
+    state.addFileMention({ content: "doc", label: "doc.md", path: "doc.md", rootId: "r" });
+    flush();
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
+
+  it("counts an active chip as the open document whatever its extension (F1d, PDF-active variant)", () => {
+    // The host's active-file memo only produces the chip for text documents
+    // and Excalidraw scenes — images and PDFs never become activeFileContext
+    // (create-app-state.ts, the activeFileContext memo) — so a lone open PDF
+    // shows the no-document suggestions (the "no document is open" test
+    // above). When a chip IS present the panel counts it as the one open
+    // document whatever its extension: the kind gating lives in the app
+    // state and the panel does not re-derive it.
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={{ label: "spec.pdf", path: "spec.pdf" }}
+        sentContextItems={() => [
+          { id: "active:spec.pdf", kind: "file", label: "spec.pdf", path: "spec.pdf", content: "pdf" },
+        ]}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
   });
 });
 
