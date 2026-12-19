@@ -40,10 +40,15 @@ let renameFileCalls: Array<{ root: string; from: string; to: string }> = [];
 let trashCalls: Array<{ root: string; rel: string }> = [];
 let copyCalls: Array<{ srcRoot: string; from: string; dstRoot: string; to: string }> = [];
 let moveAcrossCalls: Array<{ srcRoot: string; srcRel: string; dstRoot: string; dstRel: string }> = [];
+// MRK-108: when set, every `writeFile` rejects instead of parking — the
+// "Save and close" write-failure path (a root whose tab cannot be saved
+// stays open). Reset in the MRK-108 suite's own beforeEach.
+let failWrite = false;
 
 mock.module("./fs.ts", () => ({
   writeFile: (path: string, content: string) => {
     writeFileCalls.push({ path, content });
+    if (failWrite) return Promise.reject(new Error("disk full"));
     return new Promise<void>((resolve) => {
       resolveWrite = () => resolve();
     });
@@ -129,7 +134,8 @@ mock.module("@tauri-apps/plugin-dialog", () => ({
   message: async () => {},
 }));
 
-import { createFolder } from "./folder.ts";
+import { createFolder, type UnsavedRootTab } from "./folder.ts";
+import type { FSEntry } from "@markdraw/core/types.ts";
 import * as tauriIpc from "./chaos-invoke.ts";
 
 function makeState(paneManager: ReturnType<typeof createPaneManager>): AppState {
@@ -1322,5 +1328,268 @@ describe("open roots persistence and reload restore", () => {
 
     expect(await folder.restoreOpenRoots()).toEqual(["/notes"]);
     expect(Array.from(roots().keys())).toEqual(["/notes"]);
+  });
+});
+
+// MRK-108 — closing a workspace (one root, or all) takes its tabs with it.
+// When a tab that will close holds edits not written to disk, the close asks
+// first: Save and close writes them (a failed write keeps that root open),
+// Discard closes without writing, Cancel closes nothing. The tabs a close
+// takes are the active pane's — the other split pane keeps its tabs (they
+// stay open, so they need no warning). Driven through the real close path
+// (createFolder's request functions) with the fake file API above.
+describe("MRK-108 — closing a workspace with unsaved tabs", () => {
+  const OPEN_ROOTS_KEY = "markdraw-open-roots-v1";
+  const alpha: FSEntry = { kind: "file", name: "alpha.md", path: "alpha.md" };
+  const beta: FSEntry = { kind: "file", name: "beta.md", path: "beta.md" };
+  const roadmap: FSEntry = { kind: "file", name: "roadmap.md", path: "roadmap.md" };
+
+  let restoreInvoke: (() => void) | undefined;
+  let promptCalls: UnsavedRootTab[][];
+  let promptChoice: "confirm" | "deny" | "cancel";
+  let saveFailures: Array<{ error: unknown; tab: UnsavedRootTab }>;
+
+  beforeEach(() => {
+    promptCalls = [];
+    promptChoice = "cancel";
+    saveFailures = [];
+    failWrite = false;
+    const invokeSpy = spyOn(tauriIpc, "invoke").mockImplementation(async () => undefined as never);
+    restoreInvoke = () => invokeSpy.mockRestore();
+  });
+
+  afterEach(() => {
+    restoreInvoke?.();
+    restoreInvoke = undefined;
+  });
+
+  function setup(paneCount = 1) {
+    const paneManager = createPaneManager();
+    for (let i = 1; i < paneCount; i++) paneManager.splitFromActive();
+    paneManager.setActivePane(0);
+    let roots = new Map<string, string>();
+    const state = makeState(paneManager);
+    const folder = createFolder({
+      rootPaths: () => roots,
+      setRootPaths: ((value: Map<string, string> | ((previous: Map<string, string>) => Map<string, string>)) => {
+        roots = typeof value === "function" ? value(roots) : value;
+        return roots;
+      }),
+      state,
+      watcher,
+      // Mirrors the app wiring (app.tsx onRootClosed: tabActions.closeRootTabs):
+      // a closed root closes the active pane's tabs of that root.
+      onRootClosed: (rootId) => paneManager.activePane().tabs.closeTabsByRoot(rootId),
+      confirmUnsavedRootClose: async (tabs) => {
+        promptCalls.push(tabs);
+        return promptChoice;
+      },
+      onRootCloseSaveFailed: (error, tab) => {
+        saveFailures.push({ error, tab });
+      },
+    });
+    return { folder, roots: () => roots, paneManager };
+  }
+
+  async function settle() {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+
+  async function openRoot(folder: ReturnType<typeof setup>["folder"], path: string) {
+    const opening = folder.openFolderPath(path);
+    resolveReadTree!([]);
+    await opening;
+  }
+
+  /** A dirty tab in the pane's active slot: the live buffer differs from the
+   *  last content written to it — the notion autosave answers and the Close
+   *  Tab prompt checks (app.tsx handleCloseTab). */
+  function dirtyActiveTab(paneManager: ReturnType<typeof setup>["paneManager"], rootId: string, entry: FSEntry) {
+    const pane = paneManager.activePane();
+    const id = pane.tabs.openTab(entry, rootId);
+    pane.setEditorContent(`edited ${entry.name}`);
+    pane.setSavedContent(`on disk ${entry.name}`);
+    return id;
+  }
+
+  it("close-all with one dirty tab asks with exactly that tab; Save and close writes it, then closes", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    dirtyActiveTab(paneManager, "/notes", alpha);
+    // A clean sibling tab must not appear in the prompt.
+    const betaId = pane.tabs.openTab(beta, "/notes", { background: true });
+    pane.tabs.updateTabContent(betaId, { editorContent: "beta", savedContent: "beta" });
+    promptChoice = "confirm";
+
+    const closing = folder.requestCloseAllRoots();
+    await settle();
+
+    // The prompt carries exactly the dirty tab — identity, destination and
+    // the buffer content the save must write.
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]).toEqual([{
+      rootId: "/notes",
+      rootName: "notes",
+      filePath: "alpha.md",
+      fileName: "alpha.md",
+      path: "/notes/alpha.md",
+      content: "edited alpha.md",
+    }]);
+
+    // The write lands before any close: while it is still pending, nothing
+    // has closed yet (order, not just final state).
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    expect(roots().size).toBe(1);
+
+    resolveWrite!();
+    await closing;
+
+    expect(roots().size).toBe(0);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([]);
+    // The closed root's tabs went with it (onRootClosed → closeTabsByRoot).
+    expect(pane.tabs.tabs()).toHaveLength(0);
+  });
+
+  it("Discard closes every root without writing", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    dirtyActiveTab(paneManager, "/notes", alpha);
+    promptChoice = "deny";
+
+    await folder.requestCloseAllRoots();
+
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0].map((tab) => tab.fileName)).toEqual(["alpha.md"]);
+    expect(writeFileCalls).toEqual([]);
+    expect(roots().size).toBe(0);
+  });
+
+  it("Cancel closes nothing", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    dirtyActiveTab(paneManager, "/notes", alpha);
+    promptChoice = "cancel";
+
+    await folder.requestCloseAllRoots();
+
+    expect(promptCalls).toHaveLength(1);
+    expect(writeFileCalls).toEqual([]);
+    expect(roots().size).toBe(1);
+    // The persisted inventory still holds the root.
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([{ id: "/notes", path: "/notes" }]);
+  });
+
+  it("asks nothing when no tab is unsaved: close-all closes directly", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(alpha, "/notes");
+    pane.setEditorContent("alpha");
+    pane.setSavedContent("alpha");
+
+    await folder.requestCloseAllRoots();
+
+    expect(promptCalls).toEqual([]);
+    expect(writeFileCalls).toEqual([]);
+    expect(roots().size).toBe(0);
+  });
+
+  it("does not warn for dirty tabs of the closed root in the other split pane — they stay open", async () => {
+    const { folder, roots, paneManager } = setup(2);
+    await openRoot(folder, "/notes");
+    const other = paneManager.panes()[1];
+    // A loaded, record-dirty tab of the closed root, dormant in the other
+    // pane: the close does not take it (it stays open), so it needs no
+    // warning — and a scan of every pane would wrongly see it.
+    other.tabs.openTab(alpha, "/notes");
+    const dormantId = other.tabs.openTab(beta, "/notes", { background: true });
+    other.tabs.updateTabContent(dormantId, { editorContent: "edited beta.md", savedContent: "on disk beta.md" });
+
+    await folder.requestCloseAllRoots();
+
+    expect(promptCalls).toEqual([]);
+    expect(roots().size).toBe(0);
+    // The close only takes the active pane's tabs (previous behaviour,
+    // kept): the other pane's tab of the closed root survives.
+    expect(other.tabs.getTab(dormantId)).toBeDefined();
+  });
+
+  it("a failed save keeps the root open and reports the error", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    dirtyActiveTab(paneManager, "/notes", alpha);
+    promptChoice = "confirm";
+    failWrite = true;
+
+    expect(await folder.requestCloseRoot("/notes")).toBe(false);
+    expect(roots().size).toBe(1);
+    expect(saveFailures).toHaveLength(1);
+    expect(saveFailures[0].tab.fileName).toBe("alpha.md");
+    expect(saveFailures[0].error).toBeInstanceOf(Error);
+    // Nothing closed: the tab is still there, still dirty.
+    const pane = paneManager.activePane();
+    expect(pane.tabs.findTabByFile("alpha.md", "/notes")).toBeDefined();
+    expect(pane.editorContent()).not.toBe(pane.savedContent());
+  });
+
+  it("Close Workspace of one root lists only its tabs and leaves the other root open", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    await openRoot(folder, "/plans");
+    const pane = paneManager.activePane();
+    dirtyActiveTab(paneManager, "/notes", alpha);
+    const plansId = pane.tabs.openTab(roadmap, "/plans", { background: true });
+    pane.tabs.updateTabContent(plansId, { editorContent: "edited roadmap.md", savedContent: "on disk roadmap.md" });
+    promptChoice = "confirm";
+
+    const closing = folder.requestCloseRoot("/notes");
+    await settle();
+    resolveWrite!();
+    expect(await closing).toBe(true);
+
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0].map((tab) => tab.rootId)).toEqual(["/notes"]);
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    expect(Array.from(roots().keys())).toEqual(["/plans"]);
+  });
+
+  it("treats a tab still needing its load as clean — no prompt", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(alpha, "/notes");
+    // A tab still needing its load (a reopened one) carries stale records:
+    // its buffer is not loaded, so there are no in-memory edits to lose.
+    // Dormant, so a dirty scan consults the record — where the staleness
+    // lives — rather than the live pane buffer.
+    const staleId = pane.tabs.openTab(beta, "/notes", { background: true });
+    pane.tabs.updateTabContent(staleId, { editorContent: "stale", savedContent: "on disk beta.md", needsLoad: true });
+
+    await folder.requestCloseAllRoots();
+
+    expect(promptCalls).toEqual([]);
+    expect(roots().size).toBe(0);
+  });
+
+  it("closes nothing when dirty tabs exist but no prompt is wired", async () => {
+    // A host that cannot ask must not close silently — discarding unsaved
+    // edits is the defect MRK-108 fixes.
+    let roots = new Map<string, string>([["/notes", "/notes"]]);
+    const paneManager = createPaneManager();
+    const folder = createFolder({
+      rootPaths: () => roots,
+      setRootPaths: ((value: Map<string, string> | ((previous: Map<string, string>) => Map<string, string>)) => {
+        roots = typeof value === "function" ? value(roots) : value;
+        return roots;
+      }) as never,
+      state: makeState(paneManager),
+      watcher,
+    });
+    dirtyActiveTab(paneManager, "/notes", alpha);
+
+    expect(await folder.requestCloseRoot("/notes")).toBe(false);
+    expect(roots.size).toBe(1);
+    expect(writeFileCalls).toEqual([]);
   });
 });

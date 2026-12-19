@@ -23,6 +23,32 @@ interface FolderDeps {
   watcher: FileWatcher;
   onRootClosed?: (rootId: string) => void;
   onFileRenamed?: (pane: PaneStore, rootId: string, oldPath: string, entry: FSEntry, newRootId?: string, tabId?: string) => void;
+  /** MRK-108: when the roots about to close hold tabs with unsaved changes,
+   *  asks the user once for the whole gesture (the close-all count dialog is
+   *  a separate, earlier gate). Resolves "confirm" (save every listed tab,
+   *  then close), "deny" (close without saving) or "cancel" (close nothing).
+   *  Only called when at least one tab is unsaved; the list holds exactly the
+   *  tabs the close takes with it (the active pane's — see
+   *  `unsavedTabsOfRoots`). */
+  confirmUnsavedRootClose?: (tabs: UnsavedRootTab[]) => Promise<"confirm" | "deny" | "cancel">;
+  /** MRK-108: a "Save and close" write failed — the root whose tab could not
+   *  be saved stays open. The host shows the error (app.tsx toasts it);
+   *  without one, folder.ts logs it. */
+  onRootCloseSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
+}
+
+/** MRK-108: a tab of a root about to close that holds edits not written to
+ *  disk yet — the app's existing dirty notion (editor buffer vs. the last
+ *  content written to it, as the Close Tab prompt and autosave read it).
+ *  `content` is exactly what "Save and close" writes; `path` the absolute
+ *  destination; `rootName` groups the confirmation list by workspace. */
+export interface UnsavedRootTab {
+  rootId: string;
+  rootName: string;
+  filePath: string;
+  fileName: string;
+  path: string;
+  content: string;
 }
 
 interface ColdStartDeps {
@@ -61,7 +87,7 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
 }
 
 export function createFolder(deps: FolderDeps) {
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onFileRenamed } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onFileRenamed, confirmUnsavedRootClose, onRootCloseSaveFailed } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -488,9 +514,19 @@ export function createFolder(deps: FolderDeps) {
    * to `closedByUser` so a restore still in flight skips them, and the clear
    * runs inside the same serial queue as the closes.
    */
-  async function handleCloseAllRoots(): Promise<void> {
+  async function handleCloseAllRoots(options: {
+    /** MRK-108: runs before each root's close — "Save and close" writes that
+     *  root's unsaved tabs first. Resolving `false` keeps the root open and
+     *  stops the loop like a refused close does (the inventory is left
+     *  untouched, and the roots after it stay open). */
+    beforeRootClose?: (rootId: string) => Promise<boolean>;
+  } = {}): Promise<void> {
     let allApplied = true;
     for (const rootId of Array.from(rootPaths().keys())) {
+      if (options.beforeRootClose && !(await options.beforeRootClose(rootId))) {
+        allApplied = false;
+        break;
+      }
       const applied = await handleCloseRoot(rootId);
       if (!applied) {
         allApplied = false;
@@ -508,6 +544,118 @@ export function createFolder(deps: FolderDeps) {
       // The pending tab roots are not workspaces: they never reopen from the
       // inventory, so an empty `wanted` releases none of them.
     });
+  }
+
+  // ── MRK-108: unsaved tabs on workspace close ─────────────────────────
+
+  /** The tabs a close of `rootIds` takes with it are the active pane's:
+   *  `closeRootTabs` (tab-actions.ts) closes only that pane, and tabs of the
+   *  closed root in the other split pane stay open (previous behaviour), so
+   *  they need no warning. "Unsaved" is the app's existing notion — the
+   *  editor buffer against the last content written to it, the same decision
+   *  the Close Tab prompt makes (app.tsx handleCloseTab) and autosave
+   *  answers (file-autosave.ts): the active tab reads the pane's live
+   *  signals (typing edits those, and a pending autosave write clears them),
+   *  every other tab its own record. A tab still needing its load has no
+   *  buffer to lose. Autosave makes tabs clean ~1s after typing; dirty here
+   *  means "not yet written" at the moment of closing. */
+  function unsavedTabsOfRoots(rootIds: readonly string[]): UnsavedRootTab[] {
+    const wanted = new Set(rootIds);
+    if (wanted.size === 0) return [];
+    const pane = state.paneManager.activePane();
+    const activeId = pane.tabs.activeTabId();
+    const unsaved: UnsavedRootTab[] = [];
+    for (const tab of pane.tabs.tabs()) {
+      if (!wanted.has(tab.rootId) || tab.needsLoad) continue;
+      const isActive = tab.id === activeId;
+      const editor = isActive ? pane.editorContent() : tab.editorContent;
+      const saved = isActive ? pane.savedContent() : tab.savedContent;
+      if (editor === saved) continue;
+      const rootPath = rootPaths().get(tab.rootId);
+      if (!rootPath) continue;
+      unsaved.push({
+        rootId: tab.rootId,
+        rootName: getPathName(tab.rootId),
+        filePath: tab.filePath,
+        fileName: tab.fileName,
+        path: `${rootPath}/${tab.filePath}`,
+        content: editor,
+      });
+    }
+    return unsaved;
+  }
+
+  /** MRK-108: asks once about the unsaved tabs of the roots about to close.
+   *  `null` means there is nothing to ask and the close proceeds as it always
+   *  has. Without a wired prompt the only safe answer is "cancel": closing
+   *  without asking is what silently discards the edits (the defect MRK-108
+   *  fixes), so a misconfigured host closes nothing rather than lose work. */
+  async function chooseUnsavedRootClose(
+    rootIds: readonly string[],
+  ): Promise<"confirm" | "deny" | "cancel" | null> {
+    const unsaved = unsavedTabsOfRoots(rootIds);
+    if (unsaved.length === 0) return null;
+    if (!confirmUnsavedRootClose) {
+      console.warn("Workspace close refused: unsaved tabs and no close prompt wired");
+      return "cancel";
+    }
+    return confirmUnsavedRootClose(unsaved);
+  }
+
+  /** MRK-108 "Save and close": writes every unsaved tab of `rootId` to disk,
+   *  one by one. A failed write keeps the root open (resolves `false`) and
+   *  reports the error — the caller stops the gesture there. A written tab
+   *  loses its dirty mark right away, so a close refused afterwards (the
+   *  registry) does not leave a phantom "unsaved" on content now on disk. */
+  async function saveUnsavedTabsOfRoot(rootId: string): Promise<boolean> {
+    const pane = state.paneManager.activePane();
+    for (const unsaved of unsavedTabsOfRoots([rootId])) {
+      try {
+        await writeFile(unsaved.path, unsaved.content);
+      } catch (e) {
+        if (onRootCloseSaveFailed) onRootCloseSaveFailed(e, unsaved);
+        else console.error("Failed to save before closing the workspace:", e);
+        return false;
+      }
+      const tab = pane.tabs.findTabByFile(unsaved.filePath, rootId);
+      if (!tab) continue;
+      if (pane.tabs.activeTabId() === tab.id) {
+        // Same guard as handleEditorSave: only the pane still pointing at
+        // this file keeps the cleared dirty mark.
+        if (pane.selectedFile()?.path === unsaved.filePath && pane.selectedRootId() === rootId) {
+          pane.setSavedContent(unsaved.content);
+        }
+      } else {
+        pane.tabs.updateTabContent(tab.id, { savedContent: unsaved.content });
+      }
+    }
+    return true;
+  }
+
+  /** MRK-108: the user-facing "Close Workspace" of one root. Asks once when
+   *  the close would take unsaved tabs with it (Save and close / Discard /
+   *  Cancel); with none, closes directly as today. Resolves whether the
+   *  close was applied — `false` covers cancel, a failed save and a refused
+   *  registry snapshot alike. */
+  async function requestCloseRoot(rootId: string): Promise<boolean> {
+    const choice = await chooseUnsavedRootClose([rootId]);
+    if (choice === "cancel") return false;
+    if (choice === "confirm" && !(await saveUnsavedTabsOfRoot(rootId))) return false;
+    return handleCloseRoot(rootId);
+  }
+
+  /** MRK-108: the user-facing "Close All Workspaces" — one question for the
+   *  whole gesture, listing every unsaved tab of every root (the count
+   *  dialog the tree shows first is a separate, earlier gate). "Save and
+   *  close" writes each root's tabs right before its close; a root whose
+   *  write fails stays open and the gesture stops there — the same
+   *  stop-at-first-not-applied rule the loop already has. */
+  async function requestCloseAllRoots(): Promise<void> {
+    const choice = await chooseUnsavedRootClose(Array.from(rootPaths().keys()));
+    if (choice === "cancel") return;
+    await handleCloseAllRoots(
+      choice === "confirm" ? { beforeRootClose: saveUnsavedTabsOfRoot } : undefined,
+    );
   }
 
   async function handleEditorSave() {
@@ -788,6 +936,8 @@ export function createFolder(deps: FolderDeps) {
     handleCopy,
     handleCloseRoot,
     handleCloseAllRoots,
+    requestCloseRoot,
+    requestCloseAllRoots,
     handleCopyPath,
     handleRevealInFileManager,
     handleDelete,
