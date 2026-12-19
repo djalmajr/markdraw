@@ -2040,6 +2040,34 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(pane.editorContent()).toBe("second edit");
   });
 
+  for (const entry of ["close all", "close workspace"] as const) {
+    it(`review 2 F1 (${entry}): a duplicate still needing its load is not a conflict; the loaded edit is written`, async () => {
+      const { folder, roots, paneManager } = setup();
+      await openRoot(folder, "/notes");
+      const pane = paneManager.activePane();
+      // A restored duplicate that has not been read yet: no buffer to lose.
+      const restoredId = pane.tabs.openTab(alpha, "/notes");
+      pane.tabs.updateTabContent(restoredId, { editorContent: "", savedContent: "", needsLoad: true });
+      const loadedId = pane.tabs.openTab(alpha, "/notes");
+      pane.setSelectedFile(alpha);
+      pane.setSelectedRootId("/notes");
+      pane.tabs.updateTabContent(loadedId, { editorContent: "loaded edit", savedContent: "on disk" });
+      pane.setEditorContent("loaded edit");
+      pane.setSavedContent("on disk");
+      expect(pane.tabs.activeTabId()).toBe(loadedId);
+      promptChoice = "confirm";
+      writeHook = async () => {};
+
+      if (entry === "close all") await folder.requestCloseAllRoots();
+      else expect(await folder.requestCloseRoot("/notes")).toBe(true);
+
+      expect(promptCalls).toHaveLength(1);
+      expect(saveFailures).toEqual([]);
+      expect(writeFileCalls.map((call) => call.content)).toEqual(["loaded edit"]);
+      expect(roots().size).toBe(0);
+    });
+  }
+
   it("round 3 F2: duplicate buffers in different panes also conflict without a write", async () => {
     const { folder, roots, paneManager } = setup(2);
     await openRoot(folder, "/notes");

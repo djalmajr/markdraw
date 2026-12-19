@@ -674,7 +674,8 @@ export function createFolder(deps: FolderDeps) {
     return JSON.stringify([rootId, filePath]);
   }
 
-  /** Every live buffer for one file, including clean and dormant tabs. The
+  /** Every live buffer for one file, including clean and dormant tabs (but
+   *  not a tab still needing its load, which has no buffer). The
    *  active tab in each pane reads that pane's working signals; every other
    *  tab reads its own record. No tab or pane identity is kept across an
    *  await. */
@@ -684,6 +685,9 @@ export function createFolder(deps: FolderDeps) {
       const activeId = pane.tabs.activeTabId();
       for (const tab of pane.tabs.tabs()) {
         if (tab.rootId !== rootId || tab.filePath !== filePath) continue;
+        // A restored tab still needing its load holds no buffer (the same
+        // rule as unsavedTabsOfPane): it cannot conflict with a loaded edit.
+        if (tab.needsLoad) continue;
         matches.push({
           pane,
           tab,
