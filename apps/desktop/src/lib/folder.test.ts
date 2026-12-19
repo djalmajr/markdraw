@@ -2000,10 +2000,115 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     // untouched: never scanned, never written, never closed (F3: the close
     // re-read the live root set and closed the newcomer unsaved).
     expect(Array.from(roots().keys())).toEqual(["/plans"]);
+    expect(JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY)!)).toEqual([{ id: "/plans", path: "/plans" }]);
     expect(writeFileCalls).toHaveLength(1);
     const plansTab = pane.tabs.findTabByFile("roadmap.md", "/plans");
     expect(plansTab).toBeDefined();
     expect(plansTab!.editorContent).toBe("edited roadmap.md");
     expect(pane.editorContent()).toBe("edited roadmap.md");
+  });
+
+  it("round 3 F2: duplicate tabs of one file are both saved and close in one pass", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    const firstId = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("first edit");
+    pane.setSavedContent("first disk");
+    const secondId = pane.tabs.openTab(alpha, "/notes");
+    pane.tabs.updateTabContent(firstId, { editorContent: "first edit", savedContent: "first disk" });
+    pane.tabs.updateTabContent(secondId, { editorContent: "second edit", savedContent: "second disk" });
+    pane.setEditorContent("second edit");
+    pane.setSavedContent("second disk");
+    expect(pane.tabs.tabs().filter((tab) => tab.filePath === "alpha.md")).toHaveLength(2);
+    promptChoice = "confirm";
+    writeHook = async () => { promptChoice = "cancel"; };
+
+    await folder.requestCloseAllRoots();
+
+    expect(promptCalls[0]).toHaveLength(2);
+    expect(promptCalls).toHaveLength(1);
+    expect(roots().size).toBe(0);
+  });
+
+  it("round 3 F2: duplicate tabs in different panes also converge in one pass", async () => {
+    const { folder, roots, paneManager } = setup(2);
+    await openRoot(folder, "/notes");
+    paneManager.setActivePane(0);
+    const first = paneManager.panes()[0];
+    const second = paneManager.panes()[1];
+    const firstId = first.tabs.openTab(alpha, "/notes");
+    first.setSelectedFile(alpha);
+    first.setSelectedRootId("/notes");
+    first.setEditorContent("first edit");
+    first.setSavedContent("first disk");
+    const secondId = second.tabs.openTab(alpha, "/notes");
+    second.setSelectedFile(alpha);
+    second.setSelectedRootId("/notes");
+    second.setEditorContent("second edit");
+    second.setSavedContent("second disk");
+    first.tabs.updateTabContent(firstId, { editorContent: "first edit", savedContent: "first disk" });
+    second.tabs.updateTabContent(secondId, { editorContent: "second edit", savedContent: "second disk" });
+    expect(first.tabs.getTab(firstId)).toBeDefined();
+    expect(second.tabs.getTab(secondId)).toBeDefined();
+    promptChoice = "confirm";
+    writeHook = async () => { promptChoice = "cancel"; };
+
+    await folder.requestCloseAllRoots();
+
+    expect(promptCalls[0]).toHaveLength(2);
+    expect(promptCalls).toHaveLength(1);
+    expect(roots().size).toBe(0);
+  });
+
+  it("round 3 F1: dirty tabs opened during the pending root update stay in both panes", async () => {
+    const { folder, roots, paneManager } = setup(2);
+    await openRoot(folder, "/notes");
+    paneManager.setActivePane(0);
+    const first = paneManager.panes()[0];
+    const second = paneManager.panes()[1];
+    dirtyActiveTab(paneManager, "/notes", alpha);
+    promptChoice = "confirm";
+    writeHook = async () => {};
+    restoreInvoke!();
+    restoreInvoke = undefined;
+    const started = Promise.withResolvers<void>();
+    const hold = Promise.withResolvers<void>();
+    const invokeSpy = spyOn(tauriIpc, "invoke").mockImplementation(async (command, args) => {
+      if (command === "mcp_set_roots" && (args as { roots: unknown[] }).roots.length === 0) {
+        started.resolve();
+        await hold.promise;
+      }
+      return undefined as never;
+    });
+    try {
+      const closing = folder.requestCloseAllRoots();
+      await started.promise;
+      const activeFreshId = first.tabs.openTab(beta, "/notes");
+      first.setSelectedFile(beta);
+      first.setSelectedRootId("/notes");
+      first.setEditorContent("active fresh edit");
+      first.setSavedContent("active fresh disk");
+      const otherFreshId = second.tabs.openTab(roadmap, "/notes");
+      second.setSelectedFile(roadmap);
+      second.setSelectedRootId("/notes");
+      second.setEditorContent("other fresh edit");
+      second.setSavedContent("other fresh disk");
+      const cleanFreshId = second.tabs.openTab(beta, "/notes", { background: true });
+      second.tabs.updateTabContent(cleanFreshId, { editorContent: "clean fresh", savedContent: "clean fresh" });
+      hold.resolve();
+      await closing;
+
+      expect(roots().size).toBe(0);
+      expect(first.tabs.getTab(activeFreshId)).toBeDefined();
+      expect(first.editorContent()).toBe("active fresh edit");
+      expect(second.tabs.getTab(otherFreshId)).toBeDefined();
+      expect(second.editorContent()).toBe("other fresh edit");
+      expect(second.tabs.getTab(cleanFreshId)).toBeUndefined();
+    } finally {
+      invokeSpy.mockRestore();
+    }
   });
 });
