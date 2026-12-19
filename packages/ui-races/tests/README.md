@@ -469,7 +469,7 @@ check had no blind spot).
 ## Run the fast gate
 
 ```sh
-bash tests/gate-conversion-generation.sh   # replay + 25 runs on the browser build
+bash tests/gate-conversion-generation.sh   # 25 runs on the browser build
 ```
 
 The gate runs a 25-run search on the browser build. MRK-102 is fixed and
