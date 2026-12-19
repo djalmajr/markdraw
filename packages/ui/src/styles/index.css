@@ -1080,9 +1080,19 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   background: hsl(var(--bg-hover));
 }
 
+/* MRK-115: the selected mark must paint immediately. `.tree-item` animates
+   `background` for hover feedback, and a 0.1s transition that starts from
+   transparent can stall or restart in the webview (throttled or occluded
+   views, an HMR style re-injection), leaving a selected row with no mark at
+   all — the 2026-12-18 probes read the selected row's computed background
+   as rgba(0,0,0,0), and WebKitGTK 2.54 reproduces a stalled read (alpha
+   ~0.02 long after the 0.1s should have finished) while a fresh selection
+   paints. Cancelling the transition on the state paints the highlight at
+   once; unselected rows keep the animated hover. */
 .tree-item.selected {
   background: hsl(var(--bg-selected));
   color: hsl(var(--foreground));
+  transition: none;
 }
 
 .tree-item.directory {
@@ -1233,8 +1243,17 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   outline: none;
 }
 
+/* MRK-115: the keyboard-focused row had no mark at all — the UA focus ring
+   was suppressed here and nothing replaced it, so a row reached only by
+   keyboard looked identical to the others. Give it a solid primary outline
+   (offset inside the row, like the drop/clipboard affordances; their dashed
+   outlines stay distinct). `outline` is not transitioned, so the mark
+   paints immediately. The rows are not natively focusable (no tabindex —
+   keyboard position is the `.focused` class), so `:focus-visible` has no
+   row to match; the class is the handle. */
 .tree-item.focused {
-  outline: none;
+  outline: 1px solid hsl(var(--primary));
+  outline-offset: -2px;
 }
 
 /* === Content Toolbar (secondary) === */

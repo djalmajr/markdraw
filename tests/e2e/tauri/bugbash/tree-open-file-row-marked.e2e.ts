@@ -1,27 +1,21 @@
 // Bugbash explore 2026-12-18 (open-file-from-tree), hypothesis 8:
 // "The file tree never marks the open file's row or the
-// keyboard-focused row." REPRODUCED, but not where the 2026-12-16
-// OF8 triage looked: the selection logic works — the open-file sync
-// effect drives focusedPath (packages/ui/src/components/
-// file-tree.tsx:736-741 -> selectNode :185-188), the row emits
-// .selected/.focused (file-tree-item.tsx:701) — and the probe dumps
-// (reports/*.probe.h8*.json) show the notes.md row carrying
-// "tree-item selected file focused". What fails is the CSS: the
-// mark depends on `.tree-item.selected { background:
-// hsl(var(--bg-selected)) }` (styles/index.css:1072-1075, inside
-// @layer base :170), and in the running WebKitGTK webview that rule
-// never reaches the row — the rule text is in the served <style>
-// (probe h8css2) yet no tree-item rule exists in the live CSSOM
-// (probe h8css4, 0 hits across all 7 sheets), while the same
-// declaration computes correctly on a fresh element in the same
-// document (probe h8css5) and base-layer rules that do not need it
-// apply (font-size 13px, probe h8css3). Computed background of the
-// selected row stays rgba(0,0,0,0) (probe h8/h8css): no visible
-// mark for any user, so OF8's "reader blindness, not user blindness"
-// verdict no longer holds at this baseline. The exact webview
-// mechanism (parse drop vs cascade) is an open question; this test
-// pins the user-observable contract: the open file's row carries a
-// visible selected mark distinct from unselected rows.
+// keyboard-focused row." REPRODUCED: the selection logic works — the
+// open-file sync effect drives focusedPath (packages/ui/src/components/
+// file-tree.tsx -> selectNode), the row emits .selected/.focused
+// (file-tree-item.tsx) — and the probes (reports/*.probe.h8*.json) show
+// the notes.md row carrying "tree-item selected file focused", yet its
+// computed background stayed rgba(0,0,0,0), identical to unselected rows.
+// MRK-115 root cause: the mark rode the 0.1s `transition: background` on
+// `.tree-item`; in the webview that transition stalls or restarts
+// (throttled views, HMR re-injection), so the highlight never reaches full
+// alpha — WebKitGTK 2.54 reproduces a stalled read (alpha ~0.02) while the
+// rule itself parses fine and a fresh selection paints (local harness,
+// .tmp/mrk115/webkit-repro2b.py). The fix cancels the transition on the
+// state (`.tree-item.selected { transition: none }`) and gives the
+// keyboard-focused row its own outline (`.tree-item.focused`).
+// This test pins the user-observable contract: the open file's row carries
+// a visible selected mark distinct from unselected rows.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,7 +81,6 @@ describe("bugbash open-file-from-tree open-file row marking", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "explore 2026-12-18 H8: the open file's row gets .selected but the mark never paints — the .tree-item.selected background rule is inert in the webview, so no row shows a visible selected state",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
