@@ -242,8 +242,8 @@ export default defineConfig({
     default: {
       // Outermost wrapper, per the recipe: for the planner's extract
       // calls it asks for the plan object itself and wraps the answer
-      // back into the {found, value, missing} envelope. Needed for
-      // this model family (see planner-envelope.mjs).
+      // back into the {found, value, missing} envelope. Seen needed with
+      // Qwen4; a well-formed envelope passes through (planner-envelope.mjs).
       model: withPlannerEnvelope(model.chatModel(MODEL_ID)),
       maxInputTokens: MAX_INPUT_TOKENS,
       system: SYSTEM_PROMPT,

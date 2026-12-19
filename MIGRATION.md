@@ -375,10 +375,11 @@ default: with the variable unset, config load warns naming it, the
 config/target/engine checks still pass in `doctor`, and the first model
 call fails with that message. `MARKDRAW_E2E_MAX_INPUT_TOKENS` overrides
 the assumed input ceiling (default 128000) without editing the file.
-`planner-envelope.mjs` sits beside the config: for this model family the
-planner can answer the extract envelope with `found: false`; the adapter
+`planner-envelope.mjs` sits beside the config: with Qwen4-35B-A3B (the
+earlier model) the planner could answer the extract envelope with `found: false`; the adapter
 asks for the plan object itself and wraps it back (only for planner
-calls, `E2E_PLANNER_ENVELOPE=off` disables it). The tauri engine offers
+calls, `E2E_PLANNER_ENVELOPE=off` disables it); it stays on for Mistral,
+where it passes a well-formed envelope through untouched. The tauri engine offers
 no screenshots, so the prompts carry no screenshot instruction: findings
 quote the semantic tree and the window location (the `Markdraw (e2e)`
 title), under the operator policy written into both `system` and
