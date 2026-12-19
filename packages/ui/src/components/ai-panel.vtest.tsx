@@ -288,7 +288,14 @@ describe("AiPanel", () => {
 
   it("fills the composer from an empty-state suggestion without sending", () => {
     const store = readyStore();
-    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    // MRK-105: one document in context, so the document suggestions render.
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={store}
+        contextItems={[{ id: "f1", kind: "file", label: "doc.md", content: "x" }]}
+        providerLabel="Mock"
+      />
+    ));
     expect(baseElement.querySelector('[data-slot="empty"]')).not.toBeNull();
     // The row wraps across the panel width instead of overflowing both edges
     // of the centred empty state (happy-dom has no layout; the classes are the proof).
@@ -305,7 +312,14 @@ describe("AiPanel", () => {
 
   it("appends a suggestion to a non-empty draft on a new line instead of replacing it", async () => {
     const store = readyStore();
-    const { baseElement } = render(() => <AiPanel store={store} providerLabel="Mock" />);
+    // MRK-105: one document in context, so the document suggestions render.
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={store}
+        contextItems={[{ id: "f1", kind: "file", label: "doc.md", content: "x" }]}
+        providerLabel="Mock"
+      />
+    ));
     const ta = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
     ta.value = "my own question draft";
     fire.input(ta);
@@ -2562,6 +2576,85 @@ describe("AiPanel — context-aware copy (MRK-56)", () => {
     ]);
     flush();
     expect(composerPlaceholderOf(baseElement)).toBe("Ask about this document…");
+  });
+});
+
+describe("AiPanel — context-aware suggestions (MRK-105)", () => {
+  // The workspace signal the panel already has: every open root contributes
+  // an entry to mentionFiles (app-shell.tsx), so a non-empty list means a
+  // workspace is open.
+  const WORKSPACE: AiMentionEntry[] = [
+    { kind: "dir", label: "ws/", path: "", rootId: "r" },
+  ];
+  const DOC: AiContextItem = {
+    content: "doc",
+    id: "f1",
+    kind: "file",
+    label: "doc.md",
+    path: "doc.md",
+    rootId: "r",
+  };
+
+  function suggestionButtons(): string[] {
+    const group = screen.getByRole("group", { name: "Suggestions" });
+    return Array.from(group.querySelectorAll("button")).map((b) =>
+      (b.textContent ?? "").trim(),
+    );
+  }
+
+  it("shows only the workspace TODO suggestion when no document is open", () => {
+    const store = readyStore();
+    render(() => (
+      <AiPanel store={store} mentionFiles={WORKSPACE} providerLabel="Mock" />
+    ));
+    const names = suggestionButtons();
+    expect(names).not.toContain("Summarize this document");
+    expect(names).not.toContain("Outline the main sections");
+    expect(names).toContain("Find open TODOs in the workspace");
+  });
+
+  it("shows no suggestions at all when no document and no workspace is open", () => {
+    const store = readyStore();
+    render(() => <AiPanel store={store} providerLabel="Mock" />);
+    expect(screen.queryByRole("group", { name: "Suggestions" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Find open TODOs in the workspace" }),
+    ).toBeNull();
+  });
+
+  it("keeps the three singular suggestions for exactly one document", () => {
+    const store = readyStore();
+    render(() => (
+      <AiPanel
+        store={store}
+        contextItems={[DOC]}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
+
+  it("switches the document suggestions to plural for several documents", () => {
+    const store = readyStore();
+    render(() => (
+      <AiPanel
+        store={store}
+        contextItems={[DOC, { ...DOC, id: "f2", label: "other.md", path: "other.md" }]}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    const names = suggestionButtons();
+    expect(names).toContain("Summarize these documents");
+    expect(names).toContain("Outline the main sections of these documents");
+    expect(names).toContain("Find open TODOs in the workspace");
+    expect(names).not.toContain("Summarize this document");
+    expect(names).not.toContain("Outline the main sections");
   });
 });
 

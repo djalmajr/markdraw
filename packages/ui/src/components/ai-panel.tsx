@@ -1289,7 +1289,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         <MessageScroller controller={scrollerController} class="h-full min-h-0">
           <MessageScrollerViewport onClick={onMessagesClick}>
             <MessageScrollerContent class="gap-2.5 p-3">
-          <Show when={hasConversation()} fallback={<AiEmptyState documentCount={documentCount} store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
+          <Show when={hasConversation()} fallback={<AiEmptyState documentCount={documentCount} mentionFiles={props.mentionFiles} store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
             <For each={props.store.messages()}>
               {(msg, i) => (
                 <AiMessage
@@ -1764,7 +1764,7 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
 }
 
 function AiEmptyState(
-  props: Pick<AiPanelProps, "store" | "onOpenSettings"> & {
+  props: Pick<AiPanelProps, "store" | "onOpenSettings" | "mentionFiles"> & {
     documentCount: () => number;
     onSuggestion: (text: string) => void;
   },
@@ -1784,11 +1784,31 @@ function AiEmptyState(
     return { title: m.ai_empty_title_many_docs(), body: m.ai_empty_body_many_docs() };
   }
 
-  const suggestions = () => [
-    (useLocale(), m.ai_panel_suggestion_summarize()),
-    (useLocale(), m.ai_panel_suggestion_outline()),
-    (useLocale(), m.ai_panel_suggestion_todos()),
-  ];
+  // MRK-105: the suggestions follow the document context like the copy —
+  // the document ones (summarize, outline) need a document (singular for
+  // one, plural for several) and the TODO one needs a workspace.
+  // mentionFiles is the workspace signal the panel already has: every open
+  // root contributes an entry (app-shell.tsx), so empty/absent means no
+  // workspace is open — in that case nothing renders.
+  const suggestions = (): string[] => {
+    useLocale();
+    const count = props.documentCount();
+    if (count === 0) {
+      return (props.mentionFiles?.length ?? 0) > 0
+        ? [m.ai_panel_suggestion_todos()]
+        : [];
+    }
+    const many = count > 1;
+    return [
+      many
+        ? m.ai_panel_suggestion_summarize_many_docs()
+        : m.ai_panel_suggestion_summarize(),
+      many
+        ? m.ai_panel_suggestion_outline_many_docs()
+        : m.ai_panel_suggestion_outline(),
+      m.ai_panel_suggestion_todos(),
+    ];
+  };
   return (
     <Empty>
       <EmptyHeader>
