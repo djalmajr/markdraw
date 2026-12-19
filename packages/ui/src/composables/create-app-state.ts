@@ -1966,8 +1966,16 @@ export function createAppState(config: AppStateConfig) {
     newContent: string,
     filePath: string,
     readFile: (p: string) => Promise<string | null>,
+    editingPane?: PaneStore,
   ) {
-    const pane = paneManager.activePane();
+    // The pane the edit was typed in — NOT necessarily the active one
+    // (MRK-102): the Ctrl/Cmd+1/2 "Focus first/second pane" command
+    // activates a pane without moving DOM focus, so the editor whose
+    // onChange fires here can belong to a pane that the same dispatch's
+    // staged setActivePane write has not published yet (browser build).
+    // The editor passes its own pane; the active-pane fallback serves
+    // callers without one.
+    const pane = editingPane ?? paneManager.activePane();
     pane.setEditorContent(newContent);
     scheduleEdit(pane, pane.selectedRootId(), pane.tabs.activeTabId(), filePath, newContent, readFile);
   }

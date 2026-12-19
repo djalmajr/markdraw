@@ -342,18 +342,19 @@ different panes. The model tracks the split — `pointerFocus(pane)` is the
 mousedown dispatch (sets active pane AND DOM focus), `shortcutFocus(pane)` is
 the Ctrl+1/2 command (sets the active pane, leaves DOM focus behind) — and
 `edit` types into the editor that HOLDS DOM focus, running in ONE staged task
-with no inner flush what the editor onChange runs (`pane-view.tsx:580-596`):
+with no inner flush what the editor onChange runs (`pane-view.tsx:584-604`):
 `props.onActivate?.()` -> `setActivePane`, the preview-tab pin, then
-`s.debouncedConvert`. Because the activate write is staged,
-`debouncedConvert`'s `activePane()` read (`create-app-state.ts:1935-1942`)
-sees the PREVIOUS active pane, so when the DOM-focused pane is not the active
-pane the edit lands in the wrong pane's buffer and its conversion is dropped.
+`s.debouncedConvert(content, path, readFile, pane)` — the editor passes its
+OWN pane. Before the MRK-102 fix the call carried no pane and
+`debouncedConvert` read `activePane()` (`create-app-state.ts:1965-1981`) in
+the same dispatch; because the activate write is staged, that read saw the
+PREVIOUS active pane, so when the DOM-focused pane was not the active pane
+the edit landed in the wrong pane's buffer and its conversion was dropped.
 The earlier model pre-activated every edit with a flush, inventing a dispatch
 boundary the keyboard path does not have and hiding this (review F1). The
-search now finds it and the test masks it with
-`knownBug("mrk102-edit-routed-to-previous-active-pane", { issue: "MRK-102" })`,
-scoped to an edit whose DOM-focused pane is not the active pane before the
-edit; any OTHER cross-pane landing still fails hard (`no-cross-pane-edit`).
+search keeps the window open (`shortcutFocus` → `edit`) and the landing
+check fails hard on ANY cross-pane landing (`no-cross-pane-edit`) — the
+`knownBug` mask was removed with the fix.
 A tab move does NOT desynchronise the two: its gestures are pointer
 interactions on the tab — the pointerdown focuses the focusable tab element
 (`tab-bar.tsx:121-126`, a `div role="button" tabIndex={0}` carrying the drag
@@ -362,8 +363,9 @@ focused element, so DOM focus drops to the page, never into an editor (the
 Move-to-Other-Pane menu gesture returns focus to the removed trigger,
 likewise not an editor). The model therefore clears `domFocus` on `move`
 (no editor holds focus) and offers `edit` again only after a `pointerFocus`.
-The real MRK-102 trigger is the Ctrl/Cmd+1/2 `shortcutFocus` command alone,
-and the pinned reproducer reaches MRK-102 through `shortcutFocus` → `edit`.
+The real MRK-102 trigger was the Ctrl/Cmd+1/2 `shortcutFocus` command alone,
+reached through `shortcutFocus` → `edit`; the pinned reproducer token was
+removed together with the fix.
 
 It settles the explore-round open question for Split-5/Split-13
 (`docs/ux/usability/explore-2026-12-16-batch-e.md`, probe
@@ -414,12 +416,16 @@ edit routes to the previous active pane, overwriting that pane's buffer
 while the focused pane's preview is never converted. A tab move is NOT a
 trigger: its gesture's focused tab element is removed by `closeTab`, so
 DOM focus never stays in the source editor (see the focus model above). The
-defect is filed and the test masks it with
+defect was filed, masked with
 `knownBug("mrk102-edit-routed-to-previous-active-pane", { issue:
-"MRK-102" })` and pins its shrunk reproducer in the gate. The
-generation/carry machinery itself (generations, staleness, carry) still
+"MRK-102" })` and pinned through its shrunk reproducer in the gate — and
+then FIXED (MRK-102): `debouncedConvert` takes the editing pane
+(`editingPane ?? paneManager.activePane()`,
+`create-app-state.ts:1965-1981`) and the editor passes its own
+(`pane-view.tsx:603`); the mask and the pinned token were removed with it.
+The generation/carry machinery itself (generations, staleness, carry) still
 does not contradict itself — that part of the earlier verdict stands — but
-the cross-pane landing the explore round suspected is real, and its cause
+the cross-pane landing the explore round suspected was real, and its cause
 is focus routing, not the generation arithmetic.
 
 Invariants (asserted in `check` after every settled step):
@@ -441,22 +447,21 @@ Invariants (asserted in `check` after every settled step):
   is a name one of that pane's shown documents holds — never another
   pane's document.
 - `no-cross-pane-edit` / **MRK-102** — inside the `edit` step: the text the
-  user typed must land in the buffer of the editor that held DOM focus. When
-  it lands in another pane because the DOM-focused pane was not the active
-  pane before the edit, that is the filed MRK-102 defect and the step ends
-  as `knownBug("mrk102-edit-routed-to-previous-active-pane", { issue:
-  "MRK-102" })` (masked, so the search keeps exploring); any other
-cross-pane landing — the DOM-focused pane WAS the active pane — fails hard.
+  user typed must land in the buffer of the editor that held DOM focus. Any
+  cross-pane landing fails hard — the MRK-102 class included (an edit typed
+  while another pane was active); the `knownBug` mask was removed with the
+  fix, so the search explores the window with the check live.
 
 Reachability is structural: the first 38 steps of every run walk a
 deterministic prefix (focus-aware: each pane-switching edit is preceded by
-its `pointerFocus` mousedown, so the prefix never walks into MRK-102;
+its `pointerFocus` mousedown, so the prefix never opens the
+focus-desynchronisation window;
 then out-of-order completions, superseded completions, carry rename and
 carry move while a job runs, a completion routed while another pane is
 active, switch-away-and-back across a running job), then 32 free-search
 steps (the free phase was 8 until the review F1/F2 found it too narrow to
 explore) that also offer `shortcutFocus`, the Ctrl+1/2 desynchronisation
-that finds MRK-102. The final step asserts every mechanism was
+that keeps the fixed MRK-102 routing exercised. The final step asserts every mechanism was
 exercised (`reach-*` assertions) and that every completion was tagged with
 its schedule record (`reach-schedule-tagging` — the per-tab staleness
 check had no blind spot).
@@ -467,13 +472,11 @@ check had no blind spot).
 bash tests/gate-conversion-generation.sh   # replay + 25 runs on the browser build
 ```
 
-The gate has two stages, mirroring `gate.sh`. (1) It replays the pinned
-MRK-102 reproducer (`--replay`, `--conditions browser`), accepting PASS or
-"stale" — stale once production routes the edit to the editing pane and the
-`knownBug` branch is unreachable. (2) It runs a 25-run search on the browser
-build. MRK-102 is a real, filed defect, so runs that hit it are masked (the
-default `--masks skip`) and the gate stays ok while the bug stays pinned;
-any OTHER cross-pane landing still fails the gate. The gate passes
+The gate runs a 25-run search on the browser build. MRK-102 is fixed and
+unmasked: any cross-pane landing — the MRK-102 class included — fails the
+gate. (The stage that used to replay the pinned MRK-102 reproducer was
+removed together with the `knownBug` mask; the token's path no longer
+exists on this code.) The gate passes
 `--conditions browser` — keep it: without the condition the test silently
 exercises the SSR build instead of the app's runtime, and MRK-102 (a staged-
 write defect) does not reproduce there.
@@ -525,7 +528,7 @@ run the plant with
 
 - `conversion-generation.tear.ts` — the generation/carry race test + host.
 - `conversion-generation-dom.ts` — DOM globals for the test (happy-dom).
-- `gate-conversion-generation.sh` — fast gate: pinned MRK-102 replay (PASS|stale) + 25 runs, `--conditions browser`.
+- `gate-conversion-generation.sh` — fast gate: 25 runs, `--conditions browser`.
 
 # Tear: external-reload
 
