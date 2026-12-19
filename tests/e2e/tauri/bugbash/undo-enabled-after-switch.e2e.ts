@@ -15,13 +15,15 @@
 // would restore the previous file's text into this buffer.
 // (Freshly opened first file: view created from content, depth 0 —
 // Undo correctly disabled, matching the run's baselines.)
-// Expected failure until external swaps are excluded from history.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
 // Phase 2 (2026-12-16) split the pair: PV-15 (tab switch)
-// reproduces and keeps its fail mark; PV-17 (Go back) does NOT
+// reproduced with its fail mark; PV-17 (Go back) does NOT
 // reproduce — Undo stays correctly disabled (UNEXPECTED_PASS
-// with the old mark) — so PV-17 is now a plain pin.
+// with the old mark) — so PV-17 is a plain pin.
+// MRK-75 has two parts: whole-document swaps stay out of history via
+// Transaction.addToHistory.of(false), and Preview hides rather than
+// unmounts the Editor so an Edit -> Preview -> Edit round-trip retains
+// the same CodeMirror history. The fail mark is removed and both tests
+// assert normally.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +74,6 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "PV-15 app defect: the whole-document content swap on tab switch is recorded in CodeMirror history, enabling Undo on a pristine file",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -83,7 +84,7 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
       await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       // Control: a freshly opened, never-edited file starts clean.
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
 
       // Pin notes.md as a second tab, then switch back and forth
       // between the two loaded tabs without editing either.
@@ -91,12 +92,17 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
-      await screen.getByRole("button", "notes.md").tap();
+      // The tab, not the tree row of the same name: only the tab button
+      // holds a "Close Tab" button.
+      await screen
+        .getByRole("button", "notes.md")
+        .filter({ has: screen.getByRole("button", "Close Tab") })
+        .tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
       // Correct behaviour: no edit happened, so nothing to undo.
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
-      await expect(screen.getByRole("button", /redo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
+      await expect(screen.getByRole("button", "Redo")).toBeDisabled();
     },
   );
 
@@ -120,8 +126,8 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
       await screen.getByRole("button", /go back/i).tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
-      await expect(screen.getByRole("button", /redo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
+      await expect(screen.getByRole("button", "Redo")).toBeDisabled();
     },
   );
 });

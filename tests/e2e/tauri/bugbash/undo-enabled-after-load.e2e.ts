@@ -106,7 +106,7 @@ describe("bugbash TB5 Undo after load", () => {
         .poll(editorText, { timeout: 10_000 })
         .toContain("title: Sample notes");
 
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
     },
   );
 });

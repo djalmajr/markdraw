@@ -27,7 +27,9 @@
 // close: the survivor is restored into the same CodeMirror and the
 // swap leaves Undo enabled. An earlier phase-2 version closed the
 // tab in Preview (editor unmounted) and passed vacuously (review
-// F1). App defect, fail-marked.
+// F1). MRK-75 now hides the Editor in Preview instead of unmounting
+// it, while whole-document swaps still use Transaction.addToHistory.of(false);
+// the fail mark is removed and the test asserts normally.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,7 +80,6 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-8 app defect: closing a tab restores the survivor into the mounted editor and the content swap leaves a phantom Undo entry",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -122,7 +123,7 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
       // Correct behaviour: nothing was ever edited, so Undo is
       // disabled (aria-disabled on this toolbar button) — there
       // is no phantom swap to undo across documents.
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
     },
   );
 });

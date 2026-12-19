@@ -302,6 +302,21 @@ export function PaneView(props: PaneViewProps) {
   // bug that made the drag-handle silently do nothing.
   let contentPanelsRef: HTMLDivElement | undefined;
 
+  // Preview keeps the CodeMirror view mounted for its history, but it must
+  // not retain keyboard focus while its panel is hidden. Blur the actual
+  // focused descendant when entering Preview; the inert attribute also
+  // prevents later focus attempts from entering the hidden panel.
+  createEffect(
+    () => editorMode(),
+    (mode) => {
+      if (mode !== "preview") return;
+      const active = editorPanelRef?.ownerDocument.activeElement;
+      if (active && editorPanelRef?.contains(active)) {
+        (active as HTMLElement).blur();
+      }
+    },
+  );
+
   pane().tabs.setScrollCapture?.((tabId) => {
     const content = previewPanelRef?.querySelector<HTMLElement>(".content");
     if (!content) return {};
@@ -521,11 +536,17 @@ export function PaneView(props: PaneViewProps) {
             </div>
           </div>
         </Show>
-        <Show when={!isMedia() && !isExcalidraw() && !isUnsupported() && editorMode() !== "preview" && pane().selectedFile()}>
+        {/* Preview hides the editor instead of unmounting it so its
+            CodeMirror history survives an Edit -> Preview -> Edit cycle.
+            A restored tab whose buffer has not been read yet keeps the
+            preview-only loading/error path instead. */}
+        <Show when={!isMedia() && !isExcalidraw() && !isUnsupported() && !pane().tabs.getActiveTab?.()?.needsLoad && pane().selectedFile()}>
           <div
             class="editor-panel"
             ref={editorPanelRef}
-            style={editorMode() === "split" ? { flex: s.editorWidth() } : { flex: 1 }}
+            inert={editorMode() === "preview"}
+            hidden={editorMode() === "preview"}
+            style={editorMode() === "preview" ? { display: "none" } : editorMode() === "split" ? { flex: s.editorWidth() } : { flex: 1 }}
           >
             <Show when={props.showToolbar}>
               <EditorToolbar

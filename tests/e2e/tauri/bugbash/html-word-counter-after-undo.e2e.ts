@@ -111,7 +111,7 @@ describe("bugbash OM3 html word counter after undo", () => {
         .toBe(true);
 
       await editor.pressSequentially("x");
-      await screen.getByRole("button", /undo/i).tap();
+      await screen.getByRole("button", "Undo").tap();
 
       const undoneAt = Date.now();
       await expect

@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onSettled, untrack } from "solid-js";
-import { Annotation, Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, type Extension, Transaction } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -592,7 +592,11 @@ export function Editor(props: EditorProps) {
           changes: { from: 0, to: view.state.doc.length, insert: newContent },
           // Tag the dispatch so updateListener can skip onChange —
           // this is a content swap from the parent, not a user edit.
-          annotations: externalContentSwap.of(true),
+          // Keep it out of the undo history too (MRK-75): a file/tab swap
+          // is not an edit. Recorded, it lights up Undo on a pristine
+          // document whose first press swaps another file's text in —
+          // which autosave then persists across files.
+          annotations: [externalContentSwap.of(true), Transaction.addToHistory.of(false)],
           // A pending AI diff belongs to the old document — drop it on swap.
           effects: clearAiDiffs.of(null),
         });
