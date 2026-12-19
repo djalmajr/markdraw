@@ -7,6 +7,10 @@ import { type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent 
 import { CreateRow } from "./create-row.tsx";
 import { useApp } from "../context/app-context.tsx";
 import {
+  createFileTreeExpansion,
+  type FileTreeExpansion,
+} from "../composables/create-file-tree-expansion.ts";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -47,6 +51,11 @@ interface FileTreeProps {
   roots: WorkspaceRoot[];
   selectedPath: string | null;
   selectedRootId: string | null;
+  /** MRK-116: host-owned expansion state (create-file-tree-expansion). The
+   *  app shell passes one so folder expansion survives the sidebar's
+   *  `<Show>` unmounting this tree; when omitted, standalone mounts fall
+   *  back to a per-instance store — the pre-MRK-116 behaviour. */
+  expansion?: FileTreeExpansion;
   showHiddenEntries?: boolean;
   showAllDirs?: boolean;
   showAllFiles?: boolean;
@@ -188,42 +197,12 @@ export function FileTree(props: FileTreeProps) {
   };
   const [expandActions, setExpandActions] = createSignal<Record<string, ExpandAction>>({});
   const [activeDragRootId, setActiveDragRootId] = createSignal<string | null>(null);
-  // Expanded state lives outside FileTreeItem so it survives entry reconciliation.
-  // One signal per root holds a frozen Set; we replace it to trigger reactivity.
-  const expandedSignals = new Map<string, ReturnType<typeof createSignal<Set<string>>>>();
-
-  function getOrCreateExpandedSignal(rootId: string) {
-    let sig = expandedSignals.get(rootId);
-    if (!sig) {
-      sig = createSignal<Set<string>>(new Set());
-      expandedSignals.set(rootId, sig);
-    }
-    return sig;
-  }
-
-  function isPathExpanded(rootId: string, path: string): boolean {
-    const [get] = getOrCreateExpandedSignal(rootId);
-    return get().has(path);
-  }
-
-  function setPathExpanded(rootId: string, path: string, value: boolean) {
-    const [get, set] = getOrCreateExpandedSignal(rootId);
-    const next = new Set(get());
-    if (value) next.add(path);
-    else next.delete(path);
-    set(next);
-  }
-
-  function expandPaths(rootId: string, paths: string[]) {
-    const [get, set] = getOrCreateExpandedSignal(rootId);
-    const current = get();
-    const next = new Set(current);
-    let changed = false;
-    for (const p of paths) {
-      if (!next.has(p)) { next.add(p); changed = true; }
-    }
-    if (changed) set(next);
-  }
+  // MRK-116: the expanded-set bookkeeping (a frozen Set per root, replaced
+  // to trigger reactivity — outside FileTreeItem so it survives entry
+  // reconciliation) now lives in the host-owned store, so hiding the
+  // sidebar — which unmounts this component — no longer drops it. The
+  // fallback keeps standalone mounts on the old per-instance behaviour.
+  const expansion = props.expansion ?? createFileTreeExpansion();
 
   // When selection changes (e.g. tab activation), ensure all ancestor
   // directories are expanded and scroll into view. Only runs when the
@@ -248,7 +227,7 @@ export function FileTree(props: FileTreeProps) {
         for (let i = 1; i < parts.length; i++) {
           ancestors.push(parts.slice(0, i).join("/"));
         }
-        untrack(() => expandPaths(rootId, ancestors));
+        untrack(() => expansion.expandPaths(rootId, ancestors));
       }
 
       queueMicrotask(() => {
@@ -703,8 +682,8 @@ export function FileTree(props: FileTreeProps) {
                 entry={entry}
                 visiblePaths={propsRoot.visiblePaths}
                 expandAction={expandActions()[rootId] ?? defaultExpandAction}
-                isExpanded={(path) => isPathExpanded(rootId, path)}
-                onSetExpanded={(path, exp) => setPathExpanded(rootId, path, exp)}
+                isExpanded={(path) => expansion.isPathExpanded(rootId, path)}
+                onSetExpanded={(path, exp) => expansion.setPathExpanded(rootId, path, exp)}
                 focusedPath={propsRoot.rootFocusedPath()}
                 forceExpand={isFiltering()}
                 rootId={rootId}
@@ -741,6 +720,11 @@ export function FileTree(props: FileTreeProps) {
   );
 
   const rootIds = createMemo(() => props.roots.map((r) => r.id));
+
+  // MRK-116 (review F1): pruning a closed root's expansion entry belongs to
+  // the store's owner (AppShell), not this component — closing the LAST
+  // workspace unmounts the sidebar (and this tree) before a tree-owned
+  // effect could run, which used to leave the closed root's entry behind.
 
   function findRoot(rootId: string): WorkspaceRoot | undefined {
     return props.roots.find((r) => r.id === rootId);

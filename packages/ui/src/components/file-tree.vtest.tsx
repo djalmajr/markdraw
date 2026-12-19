@@ -7,6 +7,10 @@ afterEach(cleanup);
 import type { WorkspaceRoot, FSEntry } from "@markdraw/core/types.ts";
 import { AppProvider } from "../context/app-context.tsx";
 import type { AppState } from "../composables/create-app-state.ts";
+import {
+  createFileTreeExpansion,
+  type FileTreeExpansion,
+} from "../composables/create-file-tree-expansion.ts";
 import { FileTree } from "./file-tree.tsx";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 
@@ -920,5 +924,85 @@ describe("FileTree free-area context menu", () => {
     flush();
     expect(screen.queryByText(CLOSE_ALL_RE)).toBeNull();
     expect(screen.queryByText(OPEN_FOLDER_RE)).toBeNull();
+  });
+});
+
+// MRK-116 — hiding the sidebar unmounts FileTree (the sidebar is a
+// <Show when={showSidebar}> in app-shell.tsx). The expanded-folders state
+// now lives in a host-owned store passed in as `expansion`, so a remount
+// with the same store comes back expanded. Pruning a closed root's entry is
+// the HOST's job now (AppShell — MRK-116 review F1: a tree-owned prune dies
+// with the unmounted tree), so at this level the prune is applied straight
+// to the store; the full lifecycle through the mounted host lives in
+// app-shell.vtest.ts. Root ids are the folder path, so a reopen reuses the
+// id and must start collapsed — no stale expansion, no leak.
+describe("FileTree host-owned expansion store (MRK-116)", () => {
+  function renderWith(expansion: FileTreeExpansion, roots: () => WorkspaceRoot[]) {
+    return render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree
+          roots={roots()}
+          selectedPath={null}
+          selectedRootId={null}
+          onSelect={() => {}}
+          expansion={expansion}
+        />
+      </AppProvider>
+    ));
+  }
+
+  function expandNotes(container: HTMLElement): HTMLElement {
+    const item = container.querySelector<HTMLElement>('.tree-item.directory[data-path="notes"]')!;
+    expect(item, "the notes directory renders").toBeTruthy();
+    // Expansion is the chevron's job (a row click only selects).
+    fireEvent.click(item.querySelector<HTMLElement>(".tree-chevron")!);
+    flush();
+    return item;
+  }
+
+  it("keeps a folder expanded across unmount and remount with the same host store", () => {
+    const expansion = createFileTreeExpansion();
+    const first = renderWith(expansion, () => SINGLE_ROOT);
+    const notes = expandNotes(first.container);
+    expect(notes.dataset.expanded).toBe("true");
+    expect(first.container.querySelector('.tree-item[data-path="notes/a.md"]')).not.toBeNull();
+    first.unmount();
+
+    // The defect (MRK-116): the remounted tree came back fully collapsed,
+    // because the expanded map died with the component instance.
+    const second = renderWith(expansion, () => SINGLE_ROOT);
+    flush();
+    const notes2 = second.container.querySelector<HTMLElement>('.tree-item.directory[data-path="notes"]')!;
+    expect(notes2.dataset.expanded).toBe("true");
+    expect(second.container.querySelector('.tree-item[data-path="notes/a.md"]')).not.toBeNull();
+    expect(second.container.querySelector('.tree-item[data-path="notes/b.md"]')).not.toBeNull();
+  });
+
+  it("renders a reopened root collapsed once the host dropped its entry", () => {
+    const expansion = createFileTreeExpansion();
+    const [roots, setRoots] = createSignal<WorkspaceRoot[]>(SINGLE_ROOT);
+    const view = renderWith(expansion, roots);
+    expandNotes(view.container);
+    expect(expansion.isPathExpanded("r1", "notes")).toBe(true);
+    expect(expansion.hasRoot("r1")).toBe(true);
+
+    // Closing the root is the host's prune now (app-shell.tsx prunes
+    // whenever its roots list changes — the tree may already be unmounted,
+    // which is the MRK-116 review F1 defect). The store stays the tree's
+    // single source of truth. flush() commits the staged signal write
+    // before reading it back (Solid 2 stages writes to the flush pass).
+    expansion.retainRoots([]);
+    flush();
+    expect(expansion.hasRoot("r1")).toBe(false);
+
+    // Reopen the SAME folder — root ids are the folder path
+    // (apps/desktop/src/lib/folder.ts, `id: path`), so the id is reused.
+    // The tree must come back collapsed, not with the previous visit's
+    // expansion.
+    setRoots(SINGLE_ROOT);
+    flush();
+    const notes = view.container.querySelector<HTMLElement>('.tree-item.directory[data-path="notes"]')!;
+    expect(notes.dataset.expanded).toBe("false");
+    expect(view.container.querySelector('.tree-item[data-path="notes/a.md"]')).toBeNull();
   });
 });
