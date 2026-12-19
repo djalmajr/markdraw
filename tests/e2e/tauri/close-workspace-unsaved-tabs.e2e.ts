@@ -53,15 +53,20 @@ async function openFolder(
 }
 
 /** Polls the live DOM until `body` holds true (closes and dialog transitions
- *  are async). 100 × 100ms = 10s per wait, above the 1s autosave debounce. */
+ *  are async). Each probe is one short bridge call (the bridge times a call
+ *  out at 4.5s, so the loop lives here, not inside the page); the 10s
+ *  deadline stays above the 1s autosave debounce. */
 async function waitForDom(
   tauri: TauriFixtures["tauri"],
   body: string,
   what: string,
 ): Promise<void> {
-  await tauri.evalJs(
-    `(async () => { for (let i = 0; i < 100; i++) { if (${body}) return 'ok'; await new Promise((r) => setTimeout(r, 100)); } throw new Error(${JSON.stringify(`timed out waiting: ${what}`)}); })()`,
-  );
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if ((await tauri.evalJs(`Boolean(${body})`)) === true) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`timed out waiting: ${what}`);
 }
 
 /** The tree's free-area right-click → "Close All Workspaces" (the same path
@@ -125,14 +130,13 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         await editor.pressSequentially("x");
         await screen.getByRole("tab", "Preview").tap();
 
-        // The app itself marks the tab unsaved (tab-bar dirty marker: live
-        // buffer vs. last saved content). If autosave had won the race, this
-        // marker would never appear and the wait below fails loudly.
-        await waitForDom(
-          tauri,
-          `document.querySelector('.tab-bar-item-dirty') !== null`,
-          "the notes.md tab marked dirty",
-        );
+        // The edit is unsaved: Preview cancelled the pending autosave, so the
+        // file on disk still holds the original text. (The tab-bar dirty dot
+        // is not a usable signal here: for the active tab it compares the
+        // tab record, which only catches up with the live buffer on a tab
+        // switch.) The dialog below is the app's own proof that it sees the
+        // tab as unsaved.
+        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
 
         // ── Cancel: the dialog lists the tab; nothing closes ──────────
         await closeAllFromFreeArea(tauri, screen, /1 workspace will be closed/i);
@@ -148,7 +152,7 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         const dialog = screen.getByRole("alertdialog");
         await expect(dialog).toBeVisible();
         await expect(dialog.getByText(/notes\.md/)).toBeVisible();
-        await expect(dialog.getByText(/unsaved changes/i)).toBeVisible();
+        await expect(dialog.getByRole("heading", /unsaved changes/i)).toBeVisible();
         await expect(dialog.getByRole("button", /save and close/i)).toBeVisible();
         await expect(dialog.getByRole("button", /discard/i)).toBeVisible();
         await expect(dialog.getByRole("button", /cancel/i)).toBeVisible();
