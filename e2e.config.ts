@@ -16,10 +16,10 @@ import { tauri } from "./tools/e2e-engine-tauri/src/index.ts";
 // - API HTTP (request-only target): no HTTP server to test.
 
 const modelApiKey = process.env.MARKDRAW_E2E_MODEL_API_KEY;
-// The model gateway: ai-eveo serves qwen4-35b-a3b. MARKDRAW_E2E_MODEL_BASE_URL
+// The model gateway: ai-01 serves mistral-5-nano. MARKDRAW_E2E_MODEL_BASE_URL
 // points the run at another gateway that serves the same model id.
 const modelBaseUrl =
-  process.env.MARKDRAW_E2E_MODEL_BASE_URL ?? "https://lb-vllm-node-01.centralit.com.br/v1";
+  process.env.MARKDRAW_E2E_MODEL_BASE_URL ?? "https://applianceai01.centralit.com.br/v1";
 
 const tauriMode = process.env.MARKDRAW_E2E_TAURI;
 if (
@@ -44,7 +44,7 @@ export default defineConfig({
               name: "markdraw-e2e",
               baseURL: modelBaseUrl,
               apiKey: modelApiKey,
-            }).chatModel("qwen4-35b-a3b"),
+            }).chatModel("mistral-5-nano"),
           },
         },
       }

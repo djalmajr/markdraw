@@ -28,11 +28,11 @@ import { ConfigurationError } from "e2e/engine";
 import { withPlannerEnvelope } from "./planner-envelope.mjs";
 import { tauri } from "./tools/e2e-engine-tauri/src/index.ts";
 
-const MODEL_ID = "qwen4-35b-a3b";
-// The model gateway: ai-eveo serves qwen4-35b-a3b. MARKDRAW_E2E_MODEL_BASE_URL
+const MODEL_ID = "mistral-5-nano";
+// The model gateway: ai-01 serves mistral-5-nano. MARKDRAW_E2E_MODEL_BASE_URL
 // points the run at another gateway that serves the same model id.
 const BASE_URL =
-  process.env.MARKDRAW_E2E_MODEL_BASE_URL ?? "https://lb-vllm-node-01.centralit.com.br/v1";
+  process.env.MARKDRAW_E2E_MODEL_BASE_URL ?? "https://applianceai01.centralit.com.br/v1";
 const KEY_ENV = "MARKDRAW_E2E_MODEL_API_KEY";
 
 // Read at call time (the provider invokes this before every request), so
