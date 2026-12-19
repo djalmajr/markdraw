@@ -92,6 +92,13 @@ async function openTabMenuAndPick(
 const dirtyMarkerOf = (name: string) =>
   `[...document.querySelectorAll('.tab-bar-item')].some((el) => el.getAttribute('aria-label') === ${JSON.stringify(name)} && el.querySelector('.tab-bar-item-dirty') !== null)`;
 
+/** The tab button of a file, not the tree row of the same name: only the tab
+ *  button holds a "Close Tab" button (same scoping as the MRK-75 undo specs). */
+const tabButton = (screen: TestFixtures["screen"], name: string) =>
+  screen
+    .getByRole("button", name)
+    .filter({ has: screen.getByRole("button", "Close Tab") });
+
 describe("close tabs unsaved (MRK-131)", () => {
   test(
     "Close All lists the dirty tab: Cancel keeps both tabs, repeating and Discarding closes them without writing",
@@ -133,14 +140,14 @@ describe("close tabs unsaved (MRK-131)", () => {
         await screen.getByRole("tab", "Preview").tap();
         // Pin the notes.md tab so the next tree click opens guide.adoc in a
         // NEW tab instead of recycling the preview slot that holds the edit.
-        await screen.getByRole("button", "notes.md").doubleTap();
+        await tabButton(screen, "notes.md").doubleTap();
         await nav.getByText("guide.adoc").tap();
 
         // Both tabs are open, guide.adoc is the active one, and notes.md is
         // STILL unsaved — the app's own two proofs: its dirty marker, and
         // the file on disk without the typed character.
-        await expect(screen.getByRole("button", "notes.md")).toBeVisible();
-        await expect(screen.getByRole("button", "guide.adoc")).toBeVisible();
+        await expect(tabButton(screen, "notes.md")).toBeVisible();
+        await expect(tabButton(screen, "guide.adoc")).toBeVisible();
         await waitForDom(
           tauri,
           dirtyMarkerOf("notes.md"),
