@@ -14,6 +14,13 @@ import { findEntryInTree, type AppState } from "@markdraw/ui/composables/create-
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { copyPath, createDir, createFile, movePath, openDirectory, readFileContent, readTree, renameFile, trashPath, writeFile } from "./fs.ts";
 import { joinRelative, nextAvailableName, withDefaultExtension } from "./fs-paths.ts";
+import {
+  fileKey,
+  runUnsavedCloseGesture as runSharedUnsavedCloseGesture,
+  scanUnsavedTabs,
+  type UnsavedCloseScanDeps,
+  type UnsavedTab,
+} from "./close-unsaved-tabs.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
 
@@ -40,27 +47,19 @@ interface FolderDeps {
    *  EVERY current pane (see `unsavedTabsEverywhere`) — and it comes back
    *  again after the writes settle for as long as any of them is still or
    *  newly dirty (the final scan of `runUnsavedCloseGesture`). */
-  confirmUnsavedRootClose?: (tabs: UnsavedRootTab[]) => Promise<"confirm" | "deny" | "cancel">;
+  confirmUnsavedRootClose?: (tabs: readonly UnsavedRootTab[]) => Promise<"confirm" | "deny" | "cancel">;
   /** MRK-108: a "Save and close" write failed — the root whose tab could not
    *  be saved stays open. The host shows the error (app.tsx toasts it);
    *  without one, folder.ts logs it. */
   onRootCloseSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
 }
 
-/** MRK-108: a tab of a root about to close that holds edits not written to
- *  disk yet — the app's existing dirty notion (editor buffer vs. the last
- *  content written to it, as the Close Tab prompt and autosave read it).
- *  `content` is exactly what "Save and close" writes; `path` the absolute
- *  destination; `rootName`/`rootId` group the confirmation list by workspace
+/** MRK-108's name for the shared unsaved-tab record: MRK-131 moved the
+ *  definition — and the scan/write/final-scan rules — to close-unsaved-tabs.ts,
+ *  where the tab-bar bulk close runs the very same code. The fields are
+ *  unchanged; `rootName`/`rootId` group the confirmation list by workspace
  *  identity (see groupUnsavedRootTabs). */
-export interface UnsavedRootTab {
-  rootId: string;
-  rootName: string;
-  filePath: string;
-  fileName: string;
-  path: string;
-  content: string;
-}
+export type UnsavedRootTab = UnsavedTab;
 
 /** MRK-108 F6: one confirmation group per root IDENTITY (id/path), never per
  *  name — two roots both named `notes` are two groups. A group's label is
@@ -610,158 +609,14 @@ export function createFolder(deps: FolderDeps) {
   }
 
   // ── MRK-108: unsaved tabs on workspace close ─────────────────────────
-
-  /** The unsaved tabs of `wanted` roots in ONE pane — the app's existing
-   *  notion: the editor buffer against the last content written to it, the
-   *  same decision the Close Tab prompt makes (app.tsx handleCloseTab) and
-   *  autosave answers (file-autosave.ts): the active tab reads the pane's
-   *  live signals (typing edits those, and a pending autosave write clears
-   *  them), every other tab its own record. A tab still needing its load has
-   *  no buffer to lose. Autosave makes tabs clean ~1s after typing; dirty
-   *  here means "not yet written" at the moment of the read. */
-  function unsavedTabsOfPane(
-    pane: PaneStore,
-    wanted: ReadonlySet<string>,
-    writtenContents?: ReadonlyMap<string, string>,
-  ): UnsavedRootTab[] {
-    const activeId = pane.tabs.activeTabId();
-    const unsaved: UnsavedRootTab[] = [];
-    for (const tab of pane.tabs.tabs()) {
-      if (!wanted.has(tab.rootId) || tab.needsLoad) continue;
-      const isActive = tab.id === activeId;
-      const editor = isActive ? pane.editorContent() : tab.editorContent;
-      const saved = isActive ? pane.savedContent() : tab.savedContent;
-      const written = writtenContents?.get(fileKey(tab.rootId, tab.filePath));
-      const hasWritten = writtenContents?.has(fileKey(tab.rootId, tab.filePath)) ?? false;
-      if (hasWritten ? editor === written : editor === saved) continue;
-      const rootPath = rootPaths().get(tab.rootId);
-      if (!rootPath) continue;
-      const entry: UnsavedRootTab = {
-        rootId: tab.rootId,
-        rootName: getPathName(tab.rootId),
-        filePath: tab.filePath,
-        fileName: tab.fileName,
-        path: `${rootPath}/${tab.filePath}`,
-        content: editor,
-      };
-      unsaved.push(entry);
-    }
-    return unsaved;
-  }
-
-  /** MRK-108 round 2 (the F1/F2 class): a scan reads LIVE state — every tab
-   *  of the given roots in EVERY current pane, no stored pane reference. A
-   *  pane collapsed during the gesture merged its tabs into the survivor, and
-   *  the survivor is in this list; a tab edited after an earlier scan is
-   *  dirty HERE. The gesture runs it before the first prompt and again after
-   *  the writes settle (the final scan): only when this comes back empty may
-   *  anything close. A tab closed meanwhile is simply not in the list — it
-   *  has no buffer left to lose. */
-  function unsavedTabsEverywhere(
-    rootIds: readonly string[],
-    writtenContents?: ReadonlyMap<string, string>,
-  ): UnsavedRootTab[] {
-    const wanted = new Set(rootIds);
-    if (wanted.size === 0) return [];
-    const unsaved: UnsavedRootTab[] = [];
-    for (const pane of state.paneManager.panes()) {
-      unsaved.push(...unsavedTabsOfPane(pane, wanted, writtenContents));
-    }
-    return unsaved;
-  }
-
-  function fileKey(rootId: string, filePath: string): string {
-    return JSON.stringify([rootId, filePath]);
-  }
-
-  /** Every live buffer for one file, including clean and dormant tabs (but
-   *  not a tab still needing its load, which has no buffer). The
-   *  active tab in each pane reads that pane's working signals; every other
-   *  tab reads its own record. No tab or pane identity is kept across an
-   *  await. */
-  function liveTabsOfFile(rootId: string, filePath: string) {
-    const matches: Array<{ pane: PaneStore; tab: TabState; editor: string }> = [];
-    for (const pane of state.paneManager.panes()) {
-      const activeId = pane.tabs.activeTabId();
-      for (const tab of pane.tabs.tabs()) {
-        if (tab.rootId !== rootId || tab.filePath !== filePath) continue;
-        // A restored tab still needing its load holds no buffer (the same
-        // rule as unsavedTabsOfPane): it cannot conflict with a loaded edit.
-        if (tab.needsLoad) continue;
-        matches.push({
-          pane,
-          tab,
-          editor: activeId === tab.id ? pane.editorContent() : tab.editorContent,
-        });
-      }
-    }
-    return matches;
-  }
+  // The dirty scan, the write rules and the final-scan loop live in
+  // close-unsaved-tabs.ts (MRK-131 extracted them so the tab bar's bulk
+  // close runs the very same code); this block keeps the workspace-close
+  // wiring around it.
 
   function reportSaveFailure(error: unknown, tab: UnsavedRootTab): void {
     if (onRootCloseSaveFailed) onRootCloseSaveFailed(error, tab);
     else console.error("Failed to save before closing the workspace:", error);
-  }
-
-  /** MRK-108 "Save and close": one write per file, never per tab. Before
-   *  each pass, every open tab of a file is read live (clean tabs included).
-   *  Different buffers are a conflict: skip that write, report it through the
-   *  existing failure path, and continue with the other files. Equal
-   *  duplicates therefore produce one write. The written-content map is kept
-   *  for the gesture so the final scan can trust the disk rather than a
-   *  stale saved record; saved marks still change only for tabs whose live
-   *  buffer equals the content just written. */
-  async function writeUnsavedTabs(
-    tabs: readonly UnsavedRootTab[],
-    writtenContents: Map<string, string>,
-  ): Promise<Array<{ error: unknown; tab: UnsavedRootTab }>> {
-    const failures: Array<{ error: unknown; tab: UnsavedRootTab }> = [];
-    const files = new Map<string, UnsavedRootTab>();
-    for (const unsaved of tabs) {
-      const key = fileKey(unsaved.rootId, unsaved.filePath);
-      if (!files.has(key)) files.set(key, unsaved);
-    }
-    for (const [key, unsaved] of files) {
-      const liveTabs = liveTabsOfFile(unsaved.rootId, unsaved.filePath);
-      const buffers = liveTabs.length > 0
-        ? liveTabs.map(({ editor }) => editor)
-        : [unsaved.content];
-      if (buffers.some((buffer) => buffer !== buffers[0])) {
-        failures.push({
-          error: new Error(`Open tabs for ${unsaved.path} have different buffers`),
-          tab: unsaved,
-        });
-        continue;
-      }
-      const content = buffers[0]!;
-      try {
-        await writeFile(unsaved.path, content);
-        writtenContents.set(key, content);
-      } catch (e) {
-        failures.push({ error: e, tab: unsaved });
-        continue;
-      }
-      for (const pane of state.paneManager.panes()) {
-        const activeId = pane.tabs.activeTabId();
-        for (const tab of pane.tabs.tabs()) {
-          if (tab.rootId !== unsaved.rootId || tab.filePath !== unsaved.filePath) continue;
-          const editor = activeId === tab.id ? pane.editorContent() : tab.editorContent;
-          if (editor !== content) continue;
-          if (activeId === tab.id) {
-            // Same guard as handleEditorSave: only the pane still pointing at
-            // this file keeps the cleared dirty mark.
-            if (pane.selectedFile()?.path === unsaved.filePath && pane.selectedRootId() === unsaved.rootId) {
-              pane.setSavedContent(content);
-            } else {
-              pane.tabs.updateTabContent(tab.id, { savedContent: content });
-            }
-          } else {
-            pane.tabs.updateTabContent(tab.id, { savedContent: content });
-          }
-        }
-      }
-    }
-    return failures;
   }
 
   /** MRK-108 round 2 (F3 + the close step): the gesture closes the tabs of
@@ -815,47 +670,42 @@ export function createFolder(deps: FolderDeps) {
     rootIds: readonly string[],
     writtenContents = new Map<string, string>(),
   ): Promise<"proceed" | "abort"> {
-    let tabs = unsavedTabsEverywhere(rootIds);
-    if (tabs.length === 0) {
-      // Nothing to save: this scan IS the final one and nothing was awaited
-      // since it — close synchronously, with no gap to edit into.
+    const wanted = new Set(rootIds);
+    const rootsGesture: UnsavedCloseScanDeps = {
+      panes: () => state.paneManager.panes(),
+      // MRK-108 round 2 (the F1/F2 class): the scans read LIVE state — every
+      // tab of the snapshot roots in EVERY current pane, no stored pane
+      // reference. A pane collapsed during the gesture merged its tabs into
+      // the survivor, and the survivor is in the list; a tab edited after an
+      // earlier scan is dirty HERE.
+      scanPanes: () => state.paneManager.panes(),
+      inSnapshot: (tab) => wanted.has(tab.rootId),
+      rootPathOf: (tab) => rootPaths().get(tab.rootId),
+      rootNameOf: getPathName,
+      // A workspace close never lists a destinationless tab: the scratch
+      // sentinel is not in rootPaths, and the shared scan skips what has no
+      // path when listDestinationless is off.
+      listDestinationless: false,
+      reportSaveFailure,
+      closeSnapshot: () => closeSnapshotRootTabs(rootIds),
+    };
+    if (!confirmUnsavedRootClose) {
+      // Without a wired prompt the only safe answer is "abort": closing
+      // without asking is what silently discards the edits (the defect
+      // MRK-108 fixes), so a misconfigured host closes nothing rather than
+      // lose work. The scan comes first — a close with nothing unsaved still
+      // proceeds.
+      if (scanUnsavedTabs(rootsGesture).length > 0) {
+        console.warn("Workspace close refused: unsaved tabs and no close prompt wired");
+        return "abort";
+      }
       closeSnapshotRootTabs(rootIds);
       return "proceed";
     }
-    if (!confirmUnsavedRootClose) {
-      console.warn("Workspace close refused: unsaved tabs and no close prompt wired");
-      return "abort";
-    }
-    let choice = await confirmUnsavedRootClose(tabs);
-    while (choice === "confirm") {
-      // MRK-108 F1: every listed file is written once before anything closes.
-      const failures = await writeUnsavedTabs(tabs, writtenContents);
-      if (failures.length > 0) {
-        for (const { error, tab } of failures) reportSaveFailure(error, tab);
-        return "abort";
-      }
-      // MRK-108 round 2 (F1/F2, the final scan): after the writes settle,
-      // EVERY tab of the snapshot roots in EVERY current pane is compared
-      // again — live buffer against the record, the just-written contents
-      // included. A tab edited during a write, edited during an earlier
-      // pass, or merged in from a collapsed pane comes back to the prompt
-      // with its new content instead of closing with it. The later checks are
-      // never narrowed to the last list: every root tab is re-read every
-      // time. Clean scan → close in this same turn, no await between.
-      const dirty = unsavedTabsEverywhere(rootIds, writtenContents);
-      if (dirty.length === 0) {
-        closeSnapshotRootTabs(rootIds);
-        return "proceed";
-      }
-      tabs = dirty;
-      choice = await confirmUnsavedRootClose(dirty);
-    }
-    if (choice === "cancel") return "abort";
-    // Discard: close the snapshot roots without saving. Do not let the
-    // earlier write pass change the post-publish sweep's Discard semantics.
-    writtenContents.clear();
-    closeSnapshotRootTabs(rootIds);
-    return "proceed";
+    return runSharedUnsavedCloseGesture(
+      { ...rootsGesture, confirm: confirmUnsavedRootClose },
+      writtenContents,
+    );
   }
 
   /** MRK-108: the user-facing "Close Workspace" of one root. Asks once when

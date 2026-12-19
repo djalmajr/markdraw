@@ -1351,7 +1351,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
   const roadmap: FSEntry = { kind: "file", name: "roadmap.md", path: "roadmap.md" };
 
   let restoreInvoke: (() => void) | undefined;
-  let promptCalls: UnsavedRootTab[][];
+  let promptCalls: Array<readonly UnsavedRootTab[]>;
   let promptChoice: "confirm" | "deny" | "cancel";
   let saveFailures: Array<{ error: unknown; tab: UnsavedRootTab }>;
 

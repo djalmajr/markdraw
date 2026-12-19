@@ -280,6 +280,13 @@ interface AppShellProps {
   onActivateTab?: (tabId: string) => void;
   onCloseTab?: (tabId: string) => void;
   onNewTab?: () => void;
+  /** MRK-131: bulk close handlers (Close Others / Close to the Right /
+   *  Close All) the host wires to its ask-before-discarding gesture; passed
+   *  through to every pane's PaneView → TabBar. Omitted → the bar keeps its
+   *  direct store close (tab-bar.tsx). */
+  onCloseOthers?: (tabId: string, paneIndex: number) => void;
+  onCloseToRight?: (tabId: string, paneIndex: number) => void;
+  onCloseAll?: (paneIndex: number) => void;
   onWindowDragStart?: (event?: MouseEvent) => void | Promise<void>;
   onWindowTitleDoubleClick?: () => void | Promise<void>;
 
@@ -1102,6 +1109,9 @@ export function AppShell(props: AppShellProps) {
                         onActivateTab={props.onActivateTab}
                         onCloseTab={props.onCloseTab}
                         onNewTab={props.onNewTab}
+                        onCloseOthers={props.onCloseOthers}
+                        onCloseToRight={props.onCloseToRight}
+                        onCloseAll={props.onCloseAll}
                         onMoveTab={
                           props.enableSplit === false ? undefined : props.onMoveTab
                         }

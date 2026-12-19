@@ -164,6 +164,7 @@
   "tab_close_others": "Close Others",
   "tab_close_to_right": "Close to the Right",
   "tab_close_all": "Close All",
+  "tab_close_unsaved_save_failed": "Could not save {name} — the tab stayed open.",
   "find_placeholder": "Type a file name…",
   "find_command_placeholder": "Type a command…",
   "find_heading_placeholder": "Type a heading…",

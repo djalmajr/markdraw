@@ -1,0 +1,307 @@
+// MRK-131: the save-before-close rules shared by the two gestures that take
+// tabs with them — the workspace close (MRK-108, folder.ts) and the tab bar's
+// bulk close (Close Others / Close to the Right / Close All). Both ask once
+// with the same dialog when any tab of the gesture is unsaved, and both run
+// "Save and close" under the same rules, not a copy of them:
+//
+//   - one version per file (twins with different buffers are a conflict: the
+//     file is not written, reported, and nothing closes);
+//   - each file written once, never per tab;
+//   - a tab closes only if its text equals what was written (the final scan
+//     re-reads the live state after the writes settle; a tab edited during a
+//     write comes back to the prompt);
+//   - a tab still needing its load has no buffer, so it is never "unsaved".
+//
+// The gesture is parametrised by WHICH tabs it owns: folder.ts hands it the
+// snapshot roots' tabs in every current pane; the tab-bar handler hands it a
+// set of tab ids in one pane (snapshotted at the gesture start — a tab opened
+// while the prompt is up is outside the snapshot and never closes).
+
+import type { TabState } from "@markdraw/core/tabs.ts";
+import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { writeFile } from "./fs.ts";
+
+/** A tab the gesture would take with it that holds edits not written to disk
+ *  yet — the app's existing dirty notion (editor buffer vs. the last content
+ *  written to it, as the Close Tab prompt and autosave read it). `content` is
+ *  exactly what "Save and close" writes; `path` the absolute destination —
+ *  `""` when the tab has NO destination (a scratch tab): such a tab is listed
+ *  in the prompt, never written, and "Save and close" leaves it open (MRK-131;
+ *  folder.ts never produces destinationless tabs — a scratch root is not in
+ *  rootPaths and the workspace scan skips it). `rootName`/`rootId` group the
+ *  confirmation list by workspace identity (see groupUnsavedRootTabs). */
+export interface UnsavedTab {
+  rootId: string;
+  rootName: string;
+  filePath: string;
+  fileName: string;
+  path: string;
+  content: string;
+}
+
+/** The gesture's wiring. Every read happens live at call time — no tab or
+ *  pane identity is kept across an await. */
+export interface UnsavedCloseGesture {
+  /** The panes the writes and the twin check read: EVERY current pane, for
+   *  both callers — a twin of the file open in another pane is a conflict
+   *  even when the gesture itself belongs to one pane, and the saved marks of
+   *  every pane whose buffer equals what was written are cleared. */
+  panes: () => readonly PaneStore[];
+  /** The panes the dirty scan reads: every current pane for the workspace
+   *  close (a pane collapsed during the gesture merged its tabs into the
+   *  survivor, and the survivor is scanned), the gesture's own pane for the
+   *  tab-bar bulk close (only that pane's snapshot tabs ever close). */
+  scanPanes: () => readonly PaneStore[];
+  /** Whether the tab belongs to the gesture's snapshot: folder.ts matches the
+   *  snapshot roots' ids; the tab-bar handler matches the snapshot tab ids. */
+  inSnapshot: (tab: TabState) => boolean;
+  /** The tab's absolute root destination; `undefined` when the root has none
+   *  (the scratch sentinel) — see `listDestinationless`. */
+  rootPathOf: (tab: TabState) => string | undefined;
+  /** Group label of a tab's root (its name), for the confirmation list. */
+  rootNameOf: (rootId: string) => string;
+  /** List tabs without a destination (scratch) in the prompt: the tab-bar
+   *  handler does (a scratch with content is listed; Discard closes it, Save
+   *  and close leaves it open); the workspace close does not (its roots never
+   *  hold scratch tabs, and `rootPathOf` already drops what has no path). */
+  listDestinationless: boolean;
+  /** Asks the user once for the whole gesture: "confirm" (Save and close —
+   *  write every listed tab, then close), "deny" (Discard — close without
+   *  saving) or "cancel" (close nothing). Only called when at least one tab
+   *  is unsaved, and again after the writes settle for as long as any of them
+   *  is still or newly dirty. */
+  confirm: (tabs: readonly UnsavedTab[]) => Promise<"confirm" | "deny" | "cancel">;
+  /** A "Save and close" write failed or conflicted — the tab stays open. The
+   *  host reports it (app.tsx toasts the file name); without one, logs it. */
+  reportSaveFailure: (error: unknown, tab: UnsavedTab) => void;
+  /** Closes the gesture's tabs (folder.ts: the snapshot roots' tabs in every
+   *  current pane; the tab-bar handler: the snapshot ids). Called SYNCHRONOUSLY
+   *  with the clean final scan — no await between the two — so no edit can
+   *  slip in after the scan and before the close. `discard`: the user chose
+   *  Discard, so the close runs without saving. */
+  closeSnapshot: (opts: { discard: boolean }) => void;
+}
+
+/** The gesture's wiring minus the prompt — what the dirty scan alone needs
+ *  (folder.ts scans before it knows whether a prompt is even wired). */
+export type UnsavedCloseScanDeps = Omit<UnsavedCloseGesture, "confirm">;
+
+export function fileKey(rootId: string, filePath: string): string {
+  return JSON.stringify([rootId, filePath]);
+}
+
+/** The unsaved tabs of the gesture's snapshot — the dirty notion above, read
+ *  live: the active tab of each scanned pane reads that pane's working
+ *  signals (typing edits those, and a pending autosave write clears them),
+ *  every other tab its own record. A tab still needing its load has no buffer
+ *  to lose. Autosave makes tabs clean ~1s after typing; dirty here means "not
+ *  yet written" at the moment of the read. `writtenContents` lets the final
+ *  scan trust the disk over a stale saved record. */
+export function scanUnsavedTabs(
+  gesture: UnsavedCloseScanDeps,
+  writtenContents?: ReadonlyMap<string, string>,
+): UnsavedTab[] {
+  const unsaved: UnsavedTab[] = [];
+  for (const pane of gesture.scanPanes()) {
+    const activeId = pane.tabs.activeTabId();
+    for (const tab of pane.tabs.tabs()) {
+      if (!gesture.inSnapshot(tab) || tab.needsLoad) continue;
+      const isActive = tab.id === activeId;
+      const editor = isActive ? pane.editorContent() : tab.editorContent;
+      const saved = isActive ? pane.savedContent() : tab.savedContent;
+      const key = fileKey(tab.rootId, tab.filePath);
+      const written = writtenContents?.get(key);
+      const hasWritten = writtenContents?.has(key) ?? false;
+      if (hasWritten ? editor === written : editor === saved) continue;
+      const rootPath = gesture.rootPathOf(tab);
+      if (!rootPath && !gesture.listDestinationless) continue;
+      unsaved.push({
+        rootId: tab.rootId,
+        rootName: gesture.rootNameOf(tab.rootId),
+        filePath: tab.filePath,
+        fileName: tab.fileName,
+        path: rootPath ? `${rootPath}/${tab.filePath}` : "",
+        content: editor,
+      });
+    }
+  }
+  return unsaved;
+}
+
+/** Every live buffer for one file, including clean and dormant tabs (but
+ *  not a tab still needing its load, which has no buffer). The active tab in
+ *  each pane reads that pane's working signals; every other tab reads its own
+ *  record. */
+function liveTabsOfFile(gesture: UnsavedCloseGesture, rootId: string, filePath: string) {
+  const matches: Array<{ pane: PaneStore; tab: TabState; editor: string }> = [];
+  for (const pane of gesture.panes()) {
+    const activeId = pane.tabs.activeTabId();
+    for (const tab of pane.tabs.tabs()) {
+      if (tab.rootId !== rootId || tab.filePath !== filePath) continue;
+      // A restored tab still needing its load holds no buffer (the same
+      // rule as the scan): it cannot conflict with a loaded edit.
+      if (tab.needsLoad) continue;
+      matches.push({
+        pane,
+        tab,
+        editor: activeId === tab.id ? pane.editorContent() : tab.editorContent,
+      });
+    }
+  }
+  return matches;
+}
+
+/** "Save and close": one write per file, never per tab. Before each pass,
+ *  every open tab of a file is read live (clean tabs included). Different
+ *  buffers are a conflict: skip that write, report it through the failure
+ *  path, and continue with the other files. Equal duplicates therefore
+ *  produce one write. Tabs without a destination (scratch) are never written.
+ *  The written-content map is kept for the gesture so the final scan can
+ *  trust the disk rather than a stale saved record; saved marks still change
+ *  only for tabs whose live buffer equals the content just written. */
+export async function writeUnsavedTabs(
+  gesture: UnsavedCloseGesture,
+  tabs: readonly UnsavedTab[],
+  writtenContents: Map<string, string>,
+): Promise<Array<{ error: unknown; tab: UnsavedTab }>> {
+  const failures: Array<{ error: unknown; tab: UnsavedTab }> = [];
+  const files = new Map<string, UnsavedTab>();
+  for (const unsaved of tabs) {
+    if (!unsaved.path) continue;
+    const key = fileKey(unsaved.rootId, unsaved.filePath);
+    if (!files.has(key)) files.set(key, unsaved);
+  }
+  for (const [key, unsaved] of files) {
+    const liveTabs = liveTabsOfFile(gesture, unsaved.rootId, unsaved.filePath);
+    const buffers = liveTabs.length > 0
+      ? liveTabs.map(({ editor }) => editor)
+      : [unsaved.content];
+    if (buffers.some((buffer) => buffer !== buffers[0])) {
+      failures.push({
+        error: new Error(`Open tabs for ${unsaved.path} have different buffers`),
+        tab: unsaved,
+      });
+      continue;
+    }
+    const content = buffers[0]!;
+    try {
+      await writeFile(unsaved.path, content);
+      writtenContents.set(key, content);
+    } catch (e) {
+      failures.push({ error: e, tab: unsaved });
+      continue;
+    }
+    for (const pane of gesture.panes()) {
+      const activeId = pane.tabs.activeTabId();
+      for (const tab of pane.tabs.tabs()) {
+        if (tab.rootId !== unsaved.rootId || tab.filePath !== unsaved.filePath) continue;
+        const editor = activeId === tab.id ? pane.editorContent() : tab.editorContent;
+        if (editor !== content) continue;
+        if (activeId === tab.id) {
+          // Same guard as handleEditorSave: only the pane still pointing at
+          // this file keeps the cleared dirty mark.
+          if (pane.selectedFile()?.path === unsaved.filePath && pane.selectedRootId() === unsaved.rootId) {
+            pane.setSavedContent(content);
+          } else {
+            pane.tabs.updateTabContent(tab.id, { savedContent: content });
+          }
+        } else {
+          pane.tabs.updateTabContent(tab.id, { savedContent: content });
+        }
+      }
+    }
+  }
+  return failures;
+}
+
+/** Which of a tab-bar gesture's snapshot ids may close once the gesture is
+ *  over (MRK-131 item 6). Every tab WITH a destination closes: "Save and
+ *  close" got it on disk (the final scan came back clean) and "Discard"
+ *  drops it on purpose. A destinationless tab (scratch — no path to write)
+ *  closes only on Discard, or when the prompt never listed it AND it holds no
+ *  content worth keeping: an empty scratch closes as today, a listed one
+ *  stays open for the single Close's save-as (which keeps its prompt), and a
+ *  tab that closed meanwhile is simply gone. */
+export function closeableSnapshotTabIds(opts: {
+  /** The snapshot ids, in the order the action would close them. */
+  ids: readonly string[];
+  /** The tab behind an id, live; undefined when it closed meanwhile. */
+  getTab: (id: string) => TabState | undefined;
+  /** Whether the tab has no write destination (scratch). */
+  isDestinationless: (tab: TabState) => boolean;
+  /** File paths of the destinationless tabs the prompt listed: "Save and
+   *  close" cannot write them, so they stay open. */
+  listedDestinationless: ReadonlySet<string>;
+  /** Whether a destinationless tab holds content worth keeping (buffer or
+   *  scene) — an empty one closes as today. */
+  hasContent: (tab: TabState) => boolean;
+  discard: boolean;
+}): string[] {
+  const closeable: string[] = [];
+  for (const id of opts.ids) {
+    const tab = opts.getTab(id);
+    if (!tab) continue;
+    if (!opts.isDestinationless(tab)) {
+      closeable.push(id);
+      continue;
+    }
+    if (opts.discard) {
+      closeable.push(id);
+      continue;
+    }
+    if (opts.listedDestinationless.has(tab.filePath)) continue;
+    if (opts.hasContent(tab)) continue;
+    closeable.push(id);
+  }
+  return closeable;
+}
+
+/** The gesture itself — the MRK-108 flow, parametrised by which tabs it
+ *  owns. "proceed" means the close may run: either nothing was unsaved, or
+ *  every listed tab was saved and the FINAL SCAN over the live state came
+ *  back clean (the snapshot's tabs were then closed synchronously, here), or
+ *  the user chose Discard — which closes the snapshot without saving.
+ *  "abort" means a write failed or conflicted (nothing closed, the files
+ *  reported, the user can retry or Discard) or the user cancelled — either at
+ *  the first prompt or at the re-prompt after a dirty final scan. */
+export async function runUnsavedCloseGesture(
+  gesture: UnsavedCloseGesture,
+  writtenContents: Map<string, string> = new Map(),
+): Promise<"proceed" | "abort"> {
+  let tabs = scanUnsavedTabs(gesture);
+  if (tabs.length === 0) {
+    // Nothing to save: this scan IS the final one and nothing was awaited
+    // since it — close synchronously, with no gap to edit into.
+    gesture.closeSnapshot({ discard: false });
+    return "proceed";
+  }
+  let choice = await gesture.confirm(tabs);
+  while (choice === "confirm") {
+    // Every listed file is written once before anything closes.
+    const failures = await writeUnsavedTabs(gesture, tabs, writtenContents);
+    if (failures.length > 0) {
+      for (const { error, tab } of failures) gesture.reportSaveFailure(error, tab);
+      return "abort";
+    }
+    // The final scan: after the writes settle, the snapshot's tabs are
+    // compared again — live buffer against the record, the just-written
+    // contents included. A tab edited during a write or an earlier pass comes
+    // back to the prompt with its new content instead of closing with it.
+    // Destinationless tabs (scratch) are NOT re-listed: "Save and close"
+    // cannot write them — they stay open by design, and re-prompting would
+    // loop. Clean scan → close in this same turn, no await between.
+    const dirty = scanUnsavedTabs(gesture, writtenContents).filter((tab) => tab.path !== "");
+    if (dirty.length === 0) {
+      gesture.closeSnapshot({ discard: false });
+      return "proceed";
+    }
+    tabs = dirty;
+    choice = await gesture.confirm(dirty);
+  }
+  if (choice === "cancel") return "abort";
+  // Discard: close the snapshot without saving. Do not let the earlier write
+  // pass change the post-publish sweep's Discard semantics.
+  writtenContents.clear();
+  gesture.closeSnapshot({ discard: true });
+  return "proceed";
+}

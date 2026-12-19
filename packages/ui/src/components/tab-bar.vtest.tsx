@@ -306,3 +306,65 @@ describe("TabBar — translated context menu (DJA-30)", () => {
   });
 
 });
+
+describe("TabBar — MRK-131: bulk close routes through the host when wired", () => {
+  // The obligation: with the host handlers wired (desktop), the three bulk
+  // items must go THROUGH them — the store is not touched directly, so the
+  // host's ask-before-discarding gesture is what decides the close. The
+  // menu closes after each selection, so every item re-opens it.
+  function openMenuOn(tab: HTMLElement) {
+    fireEvent.contextMenu(tab);
+    flush();
+  }
+
+  it("Close Others / Close to the Right / Close All call the host with the tab id and pane index, leaving the store untouched", () => {
+    const pane = setupPaneWithTabs(["a.md", "b.md", "c.md"]);
+    flush();
+    const onCloseOthers = vi.fn();
+    const onCloseToRight = vi.fn();
+    const onCloseAll = vi.fn();
+    render(() => (
+      <TabBar
+        paneIndex={1}
+        tabStore={pane.tabs}
+        onActivateTab={() => {}}
+        onCloseTab={() => {}}
+        onCloseOthers={onCloseOthers}
+        onCloseToRight={onCloseToRight}
+        onCloseAll={onCloseAll}
+      />
+    ));
+    const anchor = screen.getByText("b.md");
+
+    openMenuOn(anchor);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close Others" }));
+    expect(onCloseOthers).toHaveBeenCalledExactlyOnceWith("root::b.md", 1);
+
+    openMenuOn(anchor);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close to the Right" }));
+    expect(onCloseToRight).toHaveBeenCalledExactlyOnceWith("root::b.md", 1);
+
+    openMenuOn(anchor);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close All" }));
+    expect(onCloseAll).toHaveBeenCalledExactlyOnceWith(1);
+
+    // No fallback path ran: every tab is still there.
+    expect(pane.tabs.tabs().map((t) => t.id)).toEqual(["root::a.md", "root::b.md", "root::c.md"]);
+  });
+
+  it("falls back to the store's direct close when the host wires no bulk handler", () => {
+    // Hosts without the ask-first wiring (and the bare component mounts)
+    // keep today's behaviour: the bar closes the store itself.
+    const pane = setupPaneWithTabs(["a.md", "b.md", "c.md"]);
+    flush();
+    render(() => (
+      <TabBar paneIndex={0} tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={() => {}} />
+    ));
+    const anchor = screen.getByText("a.md");
+
+    openMenuOn(anchor);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close Others" }));
+    flush();
+    expect(pane.tabs.tabs().map((t) => t.id)).toEqual(["root::a.md"]);
+  });
+});

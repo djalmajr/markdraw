@@ -164,6 +164,7 @@
   "tab_close_others": "Fechar outras",
   "tab_close_to_right": "Fechar à direita",
   "tab_close_all": "Fechar todas",
+  "tab_close_unsaved_save_failed": "Não foi possível salvar {name} — a aba continuou aberta.",
   "find_placeholder": "Digite o nome de um arquivo…",
   "find_command_placeholder": "Digite um comando…",
   "find_heading_placeholder": "Digite um título…",

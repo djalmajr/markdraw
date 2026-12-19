@@ -110,6 +110,12 @@ export interface PaneViewProps {
   onActivateTab?: (tabId: string) => void;
   onCloseTab?: (tabId: string) => void;
   onNewTab?: () => void;
+  /** MRK-131: bulk close handlers the host wires to its ask-before-discarding
+   *  gesture (tab-bar.tsx documents the fallback when they are missing).
+   *  Passed straight through to the pane's TabBar. */
+  onCloseOthers?: (tabId: string, paneIndex: number) => void;
+  onCloseToRight?: (tabId: string, paneIndex: number) => void;
+  onCloseAll?: (paneIndex: number) => void;
   /** Move the given tab from this pane to the other one. The host
    *  resolves which pane is "other" (and may auto-split if there's
    *  currently only one pane). Hidden when undefined. */
@@ -503,6 +509,9 @@ export function PaneView(props: PaneViewProps) {
           onActivateTab={props.onActivateTab ?? (() => {})}
           onCloseTab={props.onCloseTab ?? (() => {})}
           onNewTab={props.onNewTab}
+          onCloseOthers={props.onCloseOthers}
+          onCloseToRight={props.onCloseToRight}
+          onCloseAll={props.onCloseAll}
           onMoveToOtherPane={
             props.onMoveTab
               ? (tabId) => props.onMoveTab!(tabId, props.paneIndex)
