@@ -119,8 +119,12 @@ describe("file-tree free-area context menu (MRK-106)", () => {
           `localStorage.getItem('markdraw-open-roots-v1') === '[]'`,
           "the persisted open-roots inventory empty",
         );
-        await tauri.evalJs(
-          `(() => { if (document.querySelector('[role="alertdialog"]')) throw new Error('the confirmation dialog is still open'); return 'dialog gone'; })()`,
+        // The dialog leaves with a 200 ms exit transition (alert-dialog.tsx),
+        // so wait for it to go rather than reading the DOM once.
+        await waitForDom(
+          tauri,
+          `!document.querySelector('[role="alertdialog"]')`,
+          "the confirmation dialog closed",
         );
       } finally {
         rmSync(secondRoot, { recursive: true, force: true });

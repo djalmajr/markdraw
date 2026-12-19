@@ -159,7 +159,7 @@ import { getStoredTheme, applyTheme } from "./main.tsx";
 import { FileWatcher } from "./lib/watcher.ts";
 import { createFileLoader } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
-import { createFolder, runColdStart } from "./lib/folder.ts";
+import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import { createFileAutosave } from "./lib/file-autosave.ts";
 import { createOwnWrites } from "./lib/external-reload.ts";
 import { createTabActions } from "./lib/tab-actions.ts";
@@ -1678,13 +1678,55 @@ export function App() {
     loadTabContent: loader.loadTabContent,
     loadFileContent: loader.loadFileContent,
   });
+  // MRK-108: closing a workspace takes its tabs with it. When any of them is
+  // unsaved, ask for the whole gesture — the list names every tab the close
+  // would take (every current pane's), grouped by workspace when more than one
+  // is closing, and it comes back again after the writes for as long as any of
+  // them is still or newly dirty (folder.ts runUnsavedCloseGesture's final
+  // scan). "Save and close" writes every listed tab before any root closes
+  // (folder.ts writeUnsavedTabs); "Discard" closes without saving; "Cancel"
+  // (dismissing the dialog included) closes nothing.
+  async function confirmUnsavedRootClose(
+    tabs: UnsavedRootTab[],
+  ): Promise<"confirm" | "deny" | "cancel"> {
+    // MRK-108 F6: groups key on the root IDENTITY (id/path), not the name —
+    // two roots both named "notes" show as two groups, labelled with the
+    // distinguishing path when the names collide (folder.ts
+    // groupUnsavedRootTabs reads the path from `rootPaths`).
+    const groups = groupUnsavedRootTabs(tabs, (rootId) => rootPaths().get(rootId));
+    const multiple = groups.length > 1;
+    const list = groups
+      .map((group) =>
+        multiple ? `${group.label}: ${group.fileNames.join(", ")}` : group.fileNames.join(", "))
+      .join(" · ");
+    return confirmThree({
+      title: m.tree_close_unsaved_title(),
+      description: `${m.tree_close_unsaved_tabs()} ${list}`,
+      confirmLabel: m.tree_close_unsaved_save_and_close(),
+      denyLabel: m.tree_close_unsaved_discard(),
+      cancelLabel: m.dialog_cancel(),
+    });
+  }
+
   const folder = createFolder({
     rootPaths,
     setRootPaths,
     state,
     watcher,
-    onRootClosed: tabActions.closeRootTabs,
+    // MRK-108 round 2: the request flow's gesture closes the snapshot roots'
+    // tabs in every current pane itself, synchronously with its final scan
+    // (folder.ts closeSnapshotRootTabs). This hook sweeps a DIRECT close's
+    // tabs; the pane it is handed is a hint only — without one the host falls
+    // back to the pane active when the close publishes.
+    onRootClosed: (rootId, pane) => tabActions.closeRootTabs(rootId, pane),
     onFileRenamed: tabActions.renameOpenTab,
+    confirmUnsavedRootClose,
+    onRootCloseSaveFailed: (error, tab) => {
+      // The root whose tab could not be saved stays open; name the file so
+      // the user knows what to retry (folder.ts requestCloseRoot/All).
+      console.error("Failed to save before closing the workspace:", error);
+      showToast({ title: m.tree_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
+    },
   });
 
   function toggleShowHiddenEntries() {
@@ -3721,8 +3763,8 @@ export function App() {
         findInFiles(rootId, query, { caseSensitive: opts.caseSensitive })
       }
       onFindInFilesClose={() => setFindInFilesVisible(false)}
-      onCloseRoot={(rootId) => folder.handleCloseRoot(rootId)}
-      onCloseAllWorkspaces={() => folder.handleCloseAllRoots()}
+      onCloseRoot={(rootId) => folder.requestCloseRoot(rootId)}
+      onCloseAllWorkspaces={() => folder.requestCloseAllRoots()}
       onCopyPath={folder.handleCopyPath}
       onRevealInFileManager={folder.handleRevealInFileManager}
       onGoBack={navigation.handleGoBack}
