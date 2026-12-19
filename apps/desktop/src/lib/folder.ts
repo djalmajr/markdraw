@@ -8,6 +8,7 @@ import {
   setOpenRoots,
   setPendingTabRoots,
   type OpenRoot,
+  type TabState,
 } from "@markdraw/core/tabs.ts";
 import { findEntryInTree, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
@@ -530,7 +531,12 @@ export function createFolder(deps: FolderDeps) {
    *  already closed the snapshot roots' tabs in every current pane).
    *  Resolves to whether the close was applied: `false` when the MCP registry
    *  refused the snapshot (the root stays open). */
-  async function handleCloseRoot(rootId: string, pane?: PaneStore, cleanOnly = false): Promise<boolean> {
+  async function handleCloseRoot(
+    rootId: string,
+    pane?: PaneStore,
+    cleanOnly = false,
+    writtenContents?: ReadonlyMap<string, string>,
+  ): Promise<boolean> {
     try {
       closedByUser.add(rootId);
       return await updateRoots((next, wanted) => { next.delete(rootId); wanted.delete(rootId); }, (next) => {
@@ -538,7 +544,7 @@ export function createFolder(deps: FolderDeps) {
         state.removeRoot(rootId);
         if (next.size === 0) void watcher.destroy();
         if (!next.has(rootId)) {
-          if (cleanOnly) closeCleanRootTabs(rootId);
+          if (cleanOnly) closeCleanRootTabs(rootId, writtenContents);
           else onRootClosed?.(rootId, pane);
         }
       });
@@ -572,6 +578,7 @@ export function createFolder(deps: FolderDeps) {
     rootIds?: readonly string[],
     cleanOnly = false,
     inventorySnapshot?: ReadonlySet<string>,
+    writtenContents?: ReadonlyMap<string, string>,
   ): Promise<void> {
     // Keep the inventory snapshot as well as the root snapshot: roots that
     // were already saved at the start still close, but a root opened during
@@ -582,7 +589,7 @@ export function createFolder(deps: FolderDeps) {
     for (const rootId of rootIds ?? []) savedSnapshot.add(rootId);
     let allApplied = true;
     for (const rootId of rootIds ?? Array.from(rootPaths().keys())) {
-      const applied = await handleCloseRoot(rootId, undefined, cleanOnly);
+      const applied = await handleCloseRoot(rootId, undefined, cleanOnly, writtenContents);
       if (!applied) {
         allApplied = false;
         break;
@@ -612,7 +619,11 @@ export function createFolder(deps: FolderDeps) {
    *  them), every other tab its own record. A tab still needing its load has
    *  no buffer to lose. Autosave makes tabs clean ~1s after typing; dirty
    *  here means "not yet written" at the moment of the read. */
-  function unsavedTabsOfPane(pane: PaneStore, wanted: ReadonlySet<string>): UnsavedRootTab[] {
+  function unsavedTabsOfPane(
+    pane: PaneStore,
+    wanted: ReadonlySet<string>,
+    writtenContents?: ReadonlyMap<string, string>,
+  ): UnsavedRootTab[] {
     const activeId = pane.tabs.activeTabId();
     const unsaved: UnsavedRootTab[] = [];
     for (const tab of pane.tabs.tabs()) {
@@ -620,7 +631,9 @@ export function createFolder(deps: FolderDeps) {
       const isActive = tab.id === activeId;
       const editor = isActive ? pane.editorContent() : tab.editorContent;
       const saved = isActive ? pane.savedContent() : tab.savedContent;
-      if (editor === saved) continue;
+      const written = writtenContents?.get(fileKey(tab.rootId, tab.filePath));
+      const hasWritten = writtenContents?.has(fileKey(tab.rootId, tab.filePath)) ?? false;
+      if (hasWritten ? editor === written : editor === saved) continue;
       const rootPath = rootPaths().get(tab.rootId);
       if (!rootPath) continue;
       const entry: UnsavedRootTab = {
@@ -644,14 +657,41 @@ export function createFolder(deps: FolderDeps) {
    *  the writes settle (the final scan): only when this comes back empty may
    *  anything close. A tab closed meanwhile is simply not in the list — it
    *  has no buffer left to lose. */
-  function unsavedTabsEverywhere(rootIds: readonly string[]): UnsavedRootTab[] {
+  function unsavedTabsEverywhere(
+    rootIds: readonly string[],
+    writtenContents?: ReadonlyMap<string, string>,
+  ): UnsavedRootTab[] {
     const wanted = new Set(rootIds);
     if (wanted.size === 0) return [];
     const unsaved: UnsavedRootTab[] = [];
     for (const pane of state.paneManager.panes()) {
-      unsaved.push(...unsavedTabsOfPane(pane, wanted));
+      unsaved.push(...unsavedTabsOfPane(pane, wanted, writtenContents));
     }
     return unsaved;
+  }
+
+  function fileKey(rootId: string, filePath: string): string {
+    return JSON.stringify([rootId, filePath]);
+  }
+
+  /** Every live buffer for one file, including clean and dormant tabs. The
+   *  active tab in each pane reads that pane's working signals; every other
+   *  tab reads its own record. No tab or pane identity is kept across an
+   *  await. */
+  function liveTabsOfFile(rootId: string, filePath: string) {
+    const matches: Array<{ pane: PaneStore; tab: TabState; editor: string }> = [];
+    for (const pane of state.paneManager.panes()) {
+      const activeId = pane.tabs.activeTabId();
+      for (const tab of pane.tabs.tabs()) {
+        if (tab.rootId !== rootId || tab.filePath !== filePath) continue;
+        matches.push({
+          pane,
+          tab,
+          editor: activeId === tab.id ? pane.editorContent() : tab.editorContent,
+        });
+      }
+    }
+    return matches;
   }
 
   function reportSaveFailure(error: unknown, tab: UnsavedRootTab): void {
@@ -659,23 +699,40 @@ export function createFolder(deps: FolderDeps) {
     else console.error("Failed to save before closing the workspace:", error);
   }
 
-  /** MRK-108 "Save and close" (F1): writes EVERY listed tab, one write per
-   *  tab, in order — the caller closes nothing until every write has
-   *  settled. A failed write is collected and the loop continues (any
-   *  failure means nothing closes, and the report names each failed file);
-   *  a written tab loses its dirty mark right away, so an aborted gesture
-   *  leaves no phantom "unsaved" on content now on disk. After each write,
-   *  re-read every LIVE pane and mark only tabs whose buffer is the content
-   *  just written. A twin with different buffer content is left for its own
-   *  write or the final scan; no pane or tab identity is retained across the
-   *  await. */
+  /** MRK-108 "Save and close": one write per file, never per tab. Before
+   *  each pass, every open tab of a file is read live (clean tabs included).
+   *  Different buffers are a conflict: skip that write, report it through the
+   *  existing failure path, and continue with the other files. Equal
+   *  duplicates therefore produce one write. The written-content map is kept
+   *  for the gesture so the final scan can trust the disk rather than a
+   *  stale saved record; saved marks still change only for tabs whose live
+   *  buffer equals the content just written. */
   async function writeUnsavedTabs(
     tabs: readonly UnsavedRootTab[],
+    writtenContents: Map<string, string>,
   ): Promise<Array<{ error: unknown; tab: UnsavedRootTab }>> {
     const failures: Array<{ error: unknown; tab: UnsavedRootTab }> = [];
+    const files = new Map<string, UnsavedRootTab>();
     for (const unsaved of tabs) {
+      const key = fileKey(unsaved.rootId, unsaved.filePath);
+      if (!files.has(key)) files.set(key, unsaved);
+    }
+    for (const [key, unsaved] of files) {
+      const liveTabs = liveTabsOfFile(unsaved.rootId, unsaved.filePath);
+      const buffers = liveTabs.length > 0
+        ? liveTabs.map(({ editor }) => editor)
+        : [unsaved.content];
+      if (buffers.some((buffer) => buffer !== buffers[0])) {
+        failures.push({
+          error: new Error(`Open tabs for ${unsaved.path} have different buffers`),
+          tab: unsaved,
+        });
+        continue;
+      }
+      const content = buffers[0]!;
       try {
-        await writeFile(unsaved.path, unsaved.content);
+        await writeFile(unsaved.path, content);
+        writtenContents.set(key, content);
       } catch (e) {
         failures.push({ error: e, tab: unsaved });
         continue;
@@ -685,17 +742,17 @@ export function createFolder(deps: FolderDeps) {
         for (const tab of pane.tabs.tabs()) {
           if (tab.rootId !== unsaved.rootId || tab.filePath !== unsaved.filePath) continue;
           const editor = activeId === tab.id ? pane.editorContent() : tab.editorContent;
-          if (editor !== unsaved.content) continue;
+          if (editor !== content) continue;
           if (activeId === tab.id) {
             // Same guard as handleEditorSave: only the pane still pointing at
             // this file keeps the cleared dirty mark.
             if (pane.selectedFile()?.path === unsaved.filePath && pane.selectedRootId() === unsaved.rootId) {
-              pane.setSavedContent(unsaved.content);
+              pane.setSavedContent(content);
             } else {
-              pane.tabs.updateTabContent(tab.id, { savedContent: unsaved.content });
+              pane.tabs.updateTabContent(tab.id, { savedContent: content });
             }
           } else {
-            pane.tabs.updateTabContent(tab.id, { savedContent: unsaved.content });
+            pane.tabs.updateTabContent(tab.id, { savedContent: content });
           }
         }
       }
@@ -719,7 +776,7 @@ export function createFolder(deps: FolderDeps) {
   /** A post-publish sweep for the request gesture. Only clean tabs are
    *  closed; a tab opened while the registry update was pending keeps its
    *  dirty buffer. Each pane supplies the live buffer of its own active tab. */
-  function closeCleanRootTabs(rootId: string): void {
+  function closeCleanRootTabs(rootId: string, writtenContents?: ReadonlyMap<string, string>): void {
     for (const pane of state.paneManager.panes()) {
       const activeId = pane.tabs.activeTabId();
       const clean = pane.tabs.tabs()
@@ -729,7 +786,9 @@ export function createFolder(deps: FolderDeps) {
           const isActive = tab.id === activeId;
           const editor = isActive ? pane.editorContent() : tab.editorContent;
           const saved = isActive ? pane.savedContent() : tab.savedContent;
-          return editor === saved;
+          const written = writtenContents?.get(fileKey(tab.rootId, tab.filePath));
+          const hasWritten = writtenContents?.has(fileKey(tab.rootId, tab.filePath)) ?? false;
+          return hasWritten ? editor === written : editor === saved;
         })
         .map((tab) => tab.id);
       if (clean.length > 0) pane.tabs.closeTabs(clean);
@@ -750,6 +809,7 @@ export function createFolder(deps: FolderDeps) {
    *  so a misconfigured host closes nothing rather than lose work. */
   async function runUnsavedCloseGesture(
     rootIds: readonly string[],
+    writtenContents = new Map<string, string>(),
   ): Promise<"proceed" | "abort"> {
     let tabs = unsavedTabsEverywhere(rootIds);
     if (tabs.length === 0) {
@@ -764,8 +824,8 @@ export function createFolder(deps: FolderDeps) {
     }
     let choice = await confirmUnsavedRootClose(tabs);
     while (choice === "confirm") {
-      // MRK-108 F1: every listed tab is written before anything closes.
-      const failures = await writeUnsavedTabs(tabs);
+      // MRK-108 F1: every listed file is written once before anything closes.
+      const failures = await writeUnsavedTabs(tabs, writtenContents);
       if (failures.length > 0) {
         for (const { error, tab } of failures) reportSaveFailure(error, tab);
         return "abort";
@@ -778,7 +838,7 @@ export function createFolder(deps: FolderDeps) {
       // with its new content instead of closing with it. The later checks are
       // never narrowed to the last list: every root tab is re-read every
       // time. Clean scan → close in this same turn, no await between.
-      const dirty = unsavedTabsEverywhere(rootIds);
+      const dirty = unsavedTabsEverywhere(rootIds, writtenContents);
       if (dirty.length === 0) {
         closeSnapshotRootTabs(rootIds);
         return "proceed";
@@ -787,7 +847,9 @@ export function createFolder(deps: FolderDeps) {
       choice = await confirmUnsavedRootClose(dirty);
     }
     if (choice === "cancel") return "abort";
-    // Discard: close the snapshot roots without saving.
+    // Discard: close the snapshot roots without saving. Do not let the
+    // earlier write pass change the post-publish sweep's Discard semantics.
+    writtenContents.clear();
     closeSnapshotRootTabs(rootIds);
     return "proceed";
   }
@@ -801,8 +863,9 @@ export function createFolder(deps: FolderDeps) {
    *  whether the close was applied — `false` covers cancel, a failed save
    *  and a refused registry snapshot alike. */
   async function requestCloseRoot(rootId: string): Promise<boolean> {
-    if ((await runUnsavedCloseGesture([rootId])) === "abort") return false;
-    return handleCloseRoot(rootId, undefined, true);
+    const writtenContents = new Map<string, string>();
+    if ((await runUnsavedCloseGesture([rootId], writtenContents)) === "abort") return false;
+    return handleCloseRoot(rootId, undefined, true, writtenContents);
   }
 
   /** MRK-108: the user-facing "Close All Workspaces" — one question for the
@@ -822,8 +885,9 @@ export function createFolder(deps: FolderDeps) {
     // at the start — only those ever close (F3).
     const inventorySnapshot = new Set(desiredRoots().keys());
     const rootIds = Array.from(rootPaths().keys());
-    if ((await runUnsavedCloseGesture(rootIds)) === "abort") return;
-    await handleCloseAllRoots(rootIds, true, inventorySnapshot);
+    const writtenContents = new Map<string, string>();
+    if ((await runUnsavedCloseGesture(rootIds, writtenContents)) === "abort") return;
+    await handleCloseAllRoots(rootIds, true, inventorySnapshot, writtenContents);
   }
 
   async function handleEditorSave() {

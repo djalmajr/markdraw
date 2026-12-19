@@ -2008,7 +2008,7 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(pane.editorContent()).toBe("edited roadmap.md");
   });
 
-  it("round 3 F2: duplicate tabs of one file are both saved and close in one pass", async () => {
+  it("round 3 F2: different duplicate buffers report a conflict and keep every buffer", async () => {
     const { folder, roots, paneManager } = setup();
     await openRoot(folder, "/notes");
     const pane = paneManager.activePane();
@@ -2028,12 +2028,19 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
 
     await folder.requestCloseAllRoots();
 
-    expect(promptCalls[0]).toHaveLength(2);
     expect(promptCalls).toHaveLength(1);
-    expect(roots().size).toBe(0);
+    expect(promptCalls[0]).toHaveLength(2);
+    expect(writeFileCalls).toEqual([]);
+    expect(saveFailures).toHaveLength(1);
+    expect(saveFailures[0].tab.fileName).toBe("alpha.md");
+    expect(saveFailures[0].error).toBeInstanceOf(Error);
+    expect(roots().size).toBe(1);
+    expect(pane.tabs.getTab(firstId)!.editorContent).toBe("first edit");
+    expect(pane.tabs.getTab(secondId)!.editorContent).toBe("second edit");
+    expect(pane.editorContent()).toBe("second edit");
   });
 
-  it("round 3 F2: duplicate tabs in different panes also converge in one pass", async () => {
+  it("round 3 F2: duplicate buffers in different panes also conflict without a write", async () => {
     const { folder, roots, paneManager } = setup(2);
     await openRoot(folder, "/notes");
     paneManager.setActivePane(0);
@@ -2054,16 +2061,20 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(first.tabs.getTab(firstId)).toBeDefined();
     expect(second.tabs.getTab(secondId)).toBeDefined();
     promptChoice = "confirm";
-    writeHook = async () => { promptChoice = "cancel"; };
+    writeHook = async () => {};
 
     await folder.requestCloseAllRoots();
 
-    expect(promptCalls[0]).toHaveLength(2);
     expect(promptCalls).toHaveLength(1);
-    expect(roots().size).toBe(0);
+    expect(promptCalls[0]).toHaveLength(2);
+    expect(writeFileCalls).toEqual([]);
+    expect(saveFailures).toHaveLength(1);
+    expect(roots().size).toBe(1);
+    expect(first.tabs.getTab(firstId)!.editorContent).toBe("first edit");
+    expect(second.editorContent()).toBe("second edit");
   });
 
-  it("round 3 F1: dirty tabs opened during the pending root update stay in both panes", async () => {
+  it("round 3 F1: tabs opened during the pending root update keep their buffers", async () => {
     const { folder, roots, paneManager } = setup(2);
     await openRoot(folder, "/notes");
     paneManager.setActivePane(0);
@@ -2098,6 +2109,8 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       second.setSavedContent("other fresh disk");
       const cleanFreshId = second.tabs.openTab(beta, "/notes", { background: true });
       second.tabs.updateTabContent(cleanFreshId, { editorContent: "clean fresh", savedContent: "clean fresh" });
+      const freshWrittenId = first.tabs.openTab(alpha, "/notes", { background: true });
+      first.tabs.updateTabContent(freshWrittenId, { editorContent: "fresh clean alpha", savedContent: "fresh clean alpha" });
       hold.resolve();
       await closing;
 
@@ -2107,12 +2120,14 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       expect(second.tabs.getTab(otherFreshId)).toBeDefined();
       expect(second.editorContent()).toBe("other fresh edit");
       expect(second.tabs.getTab(cleanFreshId)).toBeUndefined();
+      expect(first.tabs.getTab(freshWrittenId)).toBeDefined();
+      expect(first.tabs.getTab(freshWrittenId)!.editorContent).toBe("fresh clean alpha");
     } finally {
       invokeSpy.mockRestore();
     }
   });
 
-  it("collapse during the first duplicate write keeps one close prompt and writes both buffers in order", async () => {
+  it("collapse during a duplicate write keeps one close prompt and writes the shared buffer once", async () => {
     const { folder, roots, paneManager } = setup(2);
     await openRoot(folder, "/notes");
     paneManager.setActivePane(1);
@@ -2121,41 +2136,43 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     const firstId = right.tabs.openTab(alpha, "/notes");
     right.setSelectedFile(alpha);
     right.setSelectedRootId("/notes");
-    right.setEditorContent("first edit");
+    right.setEditorContent("same edit");
     right.setSavedContent("first disk");
     const secondId = right.tabs.openTab(alpha, "/notes");
-    right.tabs.updateTabContent(firstId, { editorContent: "first edit", savedContent: "first disk" });
-    right.tabs.updateTabContent(secondId, { editorContent: "second edit", savedContent: "second disk" });
-    right.setEditorContent("second edit");
+    right.tabs.updateTabContent(firstId, { editorContent: "same edit", savedContent: "first disk" });
+    right.tabs.updateTabContent(secondId, { editorContent: "same edit", savedContent: "second disk" });
+    right.setEditorContent("same edit");
     right.setSavedContent("second disk");
+    const closedBuffers = [
+      right.tabs.getTab(firstId)!.editorContent,
+      right.tabs.getTab(secondId)!.editorContent,
+    ];
     promptChoice = "confirm";
     const writes: Array<{ path: string; content: string; resolve: () => void }> = [];
+    let disk = "original";
     writeHook = (path, content) => new Promise<void>((resolve) => {
-      writes.push({ path, content, resolve });
+      writes.push({ path, content, resolve: () => { disk = content; resolve(); } });
     });
 
     const closing = folder.requestCloseAllRoots();
     await settle();
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatchObject({ path: "/notes/alpha.md", content: "first edit" });
-
-    // The right pane is collapsed while its first write is pending. Both
-    // buffers merge into the survivor before that write completes.
+    const firstWrite = writes[0];
+    // The right pane is collapsed while the shared write is pending. Both
+    // equal buffers merge into the survivor before that write completes.
     paneManager.collapseRightPane();
-    writes[0]!.resolve();
+    firstWrite?.resolve();
     await settle();
-    expect(writes).toHaveLength(2);
-    expect(writes[1]).toMatchObject({ path: "/notes/alpha.md", content: "second edit" });
-    writes[1]!.resolve();
+    writes[1]?.resolve();
     await closing;
 
+    expect(writes).toHaveLength(1);
+    expect(firstWrite).toMatchObject({ path: "/notes/alpha.md", content: "same edit" });
     expect(promptCalls).toHaveLength(1);
     expect(promptCalls[0]).toHaveLength(2);
     expect(roots().size).toBe(0);
-    expect(writeFileCalls).toEqual([
-      { path: "/notes/alpha.md", content: "first edit" },
-      { path: "/notes/alpha.md", content: "second edit" },
-    ]);
+    expect(closedBuffers).toEqual(["same edit", "same edit"]);
+    expect(disk).toBe(closedBuffers[0]);
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "same edit" }]);
     expect(left.tabs.tabs()).toHaveLength(0);
   });
 
@@ -2167,41 +2184,170 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     const leftId = left.tabs.openTab(alpha, "/notes");
     left.setSelectedFile(alpha);
     left.setSelectedRootId("/notes");
-    left.setEditorContent("left edit");
+    left.setEditorContent("same edit");
     left.setSavedContent("left disk");
-    left.tabs.updateTabContent(leftId, { editorContent: "left edit", savedContent: "left disk" });
+    left.tabs.updateTabContent(leftId, { editorContent: "same edit", savedContent: "left disk" });
     paneManager.setActivePane(1);
     const rightId = right.tabs.openTab(alpha, "/notes");
     right.setSelectedFile(alpha);
     right.setSelectedRootId("/notes");
-    right.setEditorContent("right edit");
+    right.setEditorContent("same edit");
     right.setSavedContent("right disk");
-    right.tabs.updateTabContent(rightId, { editorContent: "right edit", savedContent: "right disk" });
+    right.tabs.updateTabContent(rightId, { editorContent: "same edit", savedContent: "right disk" });
+    const closedBuffers = [
+      left.tabs.getTab(leftId)!.editorContent,
+      right.tabs.getTab(rightId)!.editorContent,
+    ];
     promptChoice = "confirm";
     const writes: Array<{ path: string; content: string; resolve: () => void }> = [];
+    let disk = "original";
     writeHook = (path, content) => new Promise<void>((resolve) => {
-      writes.push({ path, content, resolve });
+      writes.push({ path, content, resolve: () => { disk = content; resolve(); } });
     });
 
     const closing = folder.requestCloseAllRoots();
     await settle();
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatchObject({ path: "/notes/alpha.md", content: "left edit" });
+    const firstWrite = writes[0];
     paneManager.collapseRightPane();
-    writes[0]!.resolve();
+    firstWrite?.resolve();
     await settle();
-    expect(writes).toHaveLength(2);
-    expect(writes[1]).toMatchObject({ path: "/notes/alpha.md", content: "right edit" });
-    writes[1]!.resolve();
+    writes[1]?.resolve();
     await closing;
 
+    expect(writes).toHaveLength(1);
+    expect(firstWrite).toMatchObject({ path: "/notes/alpha.md", content: "same edit" });
     expect(promptCalls).toHaveLength(1);
     expect(promptCalls[0]).toHaveLength(2);
     expect(roots().size).toBe(0);
-    expect(writeFileCalls).toEqual([
-      { path: "/notes/alpha.md", content: "left edit" },
-      { path: "/notes/alpha.md", content: "right edit" },
-    ]);
+    expect(closedBuffers).toEqual(["same edit", "same edit"]);
+    expect(disk).toBe(closedBuffers[0]);
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "same edit" }]);
     expect(left.tabs.tabs()).toHaveLength(0);
+  });
+
+  it("REVIEW PROBE: a conflict does not block a different dirty file's write", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    const firstId = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("first edit");
+    pane.setSavedContent("first disk");
+    const secondId = pane.tabs.openTab(alpha, "/notes");
+    pane.tabs.updateTabContent(firstId, { editorContent: "first edit", savedContent: "first disk" });
+    pane.tabs.updateTabContent(secondId, { editorContent: "second edit", savedContent: "second disk" });
+    pane.setEditorContent("second edit");
+    pane.setSavedContent("second disk");
+    const betaId = pane.tabs.openTab(beta, "/notes", { background: true });
+    pane.tabs.updateTabContent(betaId, { editorContent: "edited beta.md", savedContent: "on disk beta.md" });
+    promptChoice = "confirm";
+    writeHook = async () => {};
+
+    await folder.requestCloseAllRoots();
+
+    expect(writeFileCalls).toEqual([{ path: "/notes/beta.md", content: "edited beta.md" }]);
+    expect(saveFailures).toHaveLength(1);
+    expect(saveFailures[0].tab.fileName).toBe("alpha.md");
+    expect(roots().size).toBe(1);
+    expect(pane.tabs.getTab(firstId)!.editorContent).toBe("first edit");
+    expect(pane.tabs.getTab(secondId)!.editorContent).toBe("second edit");
+    expect(pane.tabs.getTab(betaId)!.savedContent).toBe("edited beta.md");
+  });
+
+  it("REVIEW PROBE: equal dirty duplicate buffers are written once and close", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    const firstId = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("same edit");
+    pane.setSavedContent("first disk");
+    const secondId = pane.tabs.openTab(alpha, "/notes");
+    pane.tabs.updateTabContent(firstId, { editorContent: "same edit", savedContent: "first disk" });
+    pane.tabs.updateTabContent(secondId, { editorContent: "same edit", savedContent: "second disk" });
+    pane.setEditorContent("same edit");
+    pane.setSavedContent("second disk");
+    promptChoice = "confirm";
+    let disk = "original";
+    writeHook = async (_path, content) => { disk = content; };
+
+    await folder.requestCloseAllRoots();
+
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "same edit" }]);
+    expect(disk).toBe("same edit");
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]).toHaveLength(2);
+    expect(roots().size).toBe(0);
+  });
+
+  it("REVIEW PROBE: a clean twin cannot be overwritten by the other buffer", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    const firstId = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("clean buffer");
+    pane.setSavedContent("clean buffer");
+    const secondId = pane.tabs.openTab(alpha, "/notes");
+    pane.tabs.updateTabContent(firstId, { editorContent: "clean buffer", savedContent: "clean buffer" });
+    pane.tabs.updateTabContent(secondId, { editorContent: "dirty buffer", savedContent: "old disk" });
+    pane.setEditorContent("dirty buffer");
+    pane.setSavedContent("old disk");
+    promptChoice = "confirm";
+    writeHook = async () => {};
+
+    await folder.requestCloseAllRoots();
+
+    expect(writeFileCalls).toEqual([]);
+    expect(saveFailures).toHaveLength(1);
+    expect(saveFailures[0].tab.fileName).toBe("alpha.md");
+    expect(roots().size).toBe(1);
+    expect(pane.tabs.getTab(firstId)!.editorContent).toBe("clean buffer");
+    expect(pane.tabs.getTab(secondId)!.editorContent).toBe("dirty buffer");
+  });
+
+  it("REVIEW PROBE: an edit back to the old saved text during the write returns to the prompt", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    const firstId = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("same edit");
+    pane.setSavedContent("first disk");
+    const secondId = pane.tabs.openTab(alpha, "/notes");
+    pane.tabs.updateTabContent(firstId, { editorContent: "same edit", savedContent: "first disk" });
+    pane.tabs.updateTabContent(secondId, { editorContent: "same edit", savedContent: "second disk" });
+    pane.setEditorContent("same edit");
+    pane.setSavedContent("second disk");
+    promptChoice = "confirm";
+    const writes: Array<{ content: string; resolve: () => void }> = [];
+    let disk = "original";
+    writeHook = (_path, content) => new Promise<void>((resolve) => {
+      writes.push({ content, resolve: () => { disk = content; resolve(); } });
+    });
+
+    const closing = folder.requestCloseAllRoots();
+    await settle();
+    const firstWrite = writes[0];
+    // The active twin is edited to the content its own old saved record says
+    // is on disk while the shared write is still pending.
+    pane.setEditorContent("second disk");
+    promptChoice = "cancel";
+    firstWrite?.resolve();
+    await settle();
+    writes[1]?.resolve();
+    await closing;
+
+    expect(writes).toHaveLength(1);
+    expect(disk).toBe("same edit");
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "same edit" }]);
+    expect(promptCalls).toHaveLength(2);
+    expect(promptCalls[1]?.[0]?.content).toBe("second disk");
+    expect(roots().size).toBe(1);
+    expect(pane.editorContent()).toBe("second disk");
   });
 });
