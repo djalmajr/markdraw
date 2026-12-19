@@ -51,19 +51,33 @@ import { beforeAll, describe, expect, it } from "vitest";
 // compiled stylesheet instead of the source text this guard edits against.
 const cssSource = readFileSync(resolve(process.cwd(), "src/styles/index.css"), "utf8");
 
-/** True when a computed `transition` shorthand animates `background` (or
- *  `all`) for a non-zero duration. happy-dom returns the shorthand as
- *  declared ("none", "background 0.1s ease", "background 0s ease"). */
-function animatesBackground(transition: string): boolean {
-  for (const layer of transition.split(",")) {
+const ANIMATED_BACKGROUND = new Set(["background", "background-color", "all"]);
+
+function seconds(time: string | undefined): number {
+  if (!time || !/^\d*\.?\d+m?s$/.test(time)) return 0;
+  return parseFloat(time) * (time.endsWith("ms") ? 0.001 : 1);
+}
+
+/** True when the computed transition animates the background (`background`,
+ *  `background-color` or `all`) for a non-zero duration. Reads both the
+ *  shorthand as happy-dom returns it ("none", "background 0.1s ease") and
+ *  the longhands, because a later `transition-property` /
+ *  `transition-duration` pair wins over an earlier `transition: none` while
+ *  the shorthand still reads "none" (MRK-115 review round 2). Longhand
+ *  durations repeat over the property list, as in CSS. */
+function animatesBackground(cs: CSSStyleDeclaration): boolean {
+  for (const layer of (cs.transition ?? "").split(",")) {
     const tokens = layer.trim().split(/\s+/).filter(Boolean);
     if (tokens.length === 0 || tokens[0] === "none") continue;
     const time = tokens.find((t) => /^\d*\.?\d+m?s$/.test(t));
-    const seconds = time ? parseFloat(time) * (time.endsWith("ms") ? 0.001 : 1) : 0;
-    const paintsBackground = tokens.some((t) => t === "background" || t === "all");
-    if (paintsBackground && seconds > 0) return true;
+    if (tokens.some((t) => ANIMATED_BACKGROUND.has(t)) && seconds(time) > 0) return true;
   }
-  return false;
+  const props = (cs.transitionProperty ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+  const durations = (cs.transitionDuration ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+  if (durations.length === 0) return false;
+  return props.some(
+    (prop, i) => ANIMATED_BACKGROUND.has(prop) && seconds(durations[i % durations.length]) > 0,
+  );
 }
 
 /** Index of the "}" closing the "{" at `open`, or -1 when unbalanced. */
@@ -154,7 +168,7 @@ describe("MRK-115 tree row marks paint immediately (cascade-evaluated)", () => {
   it("E1: the selected row's mark paints at once — background does not animate and is the --bg-selected token", () => {
     const bg = computed(selected).backgroundColor;
     expect(
-      animatesBackground(computed(selected).transition),
+      animatesBackground(computed(selected)),
       `selected row animates background (computed transition: "${computed(selected).transition}") — the mark would ride the hover transition (MRK-115)`,
     ).toBe(false);
     // The winning background must be the theme's selected token — not
@@ -177,14 +191,14 @@ describe("MRK-115 tree row marks paint immediately (cascade-evaluated)", () => {
     // Over-fixing (dropping the base transition) would freeze hover feedback
     // too — the guard must not pass on that either.
     expect(
-      animatesBackground(computed(unselected).transition),
+      animatesBackground(computed(unselected)),
       `unselected row no longer animates background (computed transition: "${computed(unselected).transition}") — hover feedback frozen`,
     ).toBe(true);
   });
 
   it("E4: a row that is selected and focused keeps both marks", () => {
     const cs = computed(both);
-    expect(animatesBackground(cs.transition), "selected+focused row animates background").toBe(false);
+    expect(animatesBackground(cs), "selected+focused row animates background").toBe(false);
     expect(sameValue(cs.backgroundColor, `hsl(${themeVar("--bg-selected")})`)).toBe(true);
     expect(["none", "initial", ""], `selected+focused outline style is "${cs.outlineStyle}"`).not.toContain(cs.outlineStyle);
     expect(parseFloat(cs.outlineWidth) > 0).toBe(true);
