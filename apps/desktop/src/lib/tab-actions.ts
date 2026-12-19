@@ -217,8 +217,12 @@ export function createTabActions({
     pane.tabs.closeTabs(tabIds);
   }
 
-  function closeRootTabs(rootId: string) {
-    manager.activePane().tabs.closeTabsByRoot(rootId);
+  /** MRK-108 F2: `pane` is the pane a close gesture scanned (folder.ts
+   *  captures it before the first await) — the close takes that pane's tabs,
+   *  never whichever pane became active meanwhile. Without one (a direct
+   *  close that never scanned), the active pane, as before. */
+  function closeRootTabs(rootId: string, pane: PaneStore = manager.activePane()) {
+    pane.tabs.closeTabsByRoot(rootId);
   }
 
   /**
