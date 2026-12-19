@@ -123,7 +123,7 @@ describe("bugbash Split-8 phantom undo after closing a tab", () => {
       // Correct behaviour: nothing was ever edited, so Undo is
       // disabled (aria-disabled on this toolbar button) — there
       // is no phantom swap to undo across documents.
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
     },
   );
 });

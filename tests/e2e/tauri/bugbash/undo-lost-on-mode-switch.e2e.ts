@@ -78,13 +78,13 @@ describe("bugbash F2 undo history across mode switch", () => {
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" });
       await editor.pressSequentially("q");
-      await expect(screen.getByRole("button", /undo/i)).toBeEnabled();
+      await expect(screen.getByRole("button", "Undo")).toBeEnabled();
 
       await screen.getByRole("tab", "Preview").tap();
       await screen.getByRole("tab", "Edit & Preview").tap();
 
       // Correct behaviour: the edit is still there and still undoable.
-      await expect(screen.getByRole("button", /undo/i)).toBeEnabled();
+      await expect(screen.getByRole("button", "Undo")).toBeEnabled();
     },
   );
 });

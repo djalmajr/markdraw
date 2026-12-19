@@ -84,7 +84,7 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
       await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
       // Control: a freshly opened, never-edited file starts clean.
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
 
       // Pin notes.md as a second tab, then switch back and forth
       // between the two loaded tabs without editing either.
@@ -92,12 +92,17 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
-      await screen.getByRole("button", "notes.md").tap();
+      // The tab, not the tree row of the same name: only the tab button
+      // holds a "Close Tab" button.
+      await screen
+        .getByRole("button", "notes.md")
+        .filter({ has: screen.getByRole("button", "Close Tab") })
+        .tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
       // Correct behaviour: no edit happened, so nothing to undo.
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
-      await expect(screen.getByRole("button", /redo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
+      await expect(screen.getByRole("button", "Redo")).toBeDisabled();
     },
   );
 
@@ -121,8 +126,8 @@ describe("bugbash PV-15/PV-17 phantom Undo after switch", () => {
       await screen.getByRole("button", /go back/i).tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
-      await expect(screen.getByRole("button", /undo/i)).toBeDisabled();
-      await expect(screen.getByRole("button", /redo/i)).toBeDisabled();
+      await expect(screen.getByRole("button", "Undo")).toBeDisabled();
+      await expect(screen.getByRole("button", "Redo")).toBeDisabled();
     },
   );
 });
