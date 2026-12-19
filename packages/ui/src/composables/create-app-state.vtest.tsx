@@ -1028,6 +1028,86 @@ describe("AppState — AI multi-chat tab routing", () => {
   });
 });
 
+describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)", () => {
+  // The panel's document count (ai-panel.tsx documentCount) and the sent
+  // context must agree: getContext drops an explicit file that duplicates the
+  // active document by path (dedupeActivePath). These drive the real send
+  // path — the provider captures the messages, the user turn carries the
+  // resolved context items — so a dedupe regression fails here, not only in
+  // the panel count.
+  function captureProvider() {
+    const seen: { role: string; content: string }[] = [];
+    const provider = {
+      async *chat(messages: { role: string; content: string }[]) {
+        seen.push(...messages);
+        yield { type: "done" as const };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+    return { provider, seen };
+  }
+
+  /** Open doc.md (active chip + editor content) and add the SAME file through
+   *  the tree's "Add to chat" channel, then send and read the resolved turn. */
+  async function sendWithDuplicateActive(state: State) {
+    const pane = state.paneManager.activePane();
+    pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
+    pane.setSelectedRootId("r");
+    pane.setEditorContent("# doc content");
+    flush();
+    state.addFileMention({ content: "doc", label: "doc.md", path: "doc.md", rootId: "r" });
+    flush();
+    const id = state.newChat();
+    const store = state.aiSessions.storeFor(id)!;
+    await store.sendMessage("hi");
+    return store;
+  }
+
+  it("sends the active document once when the tree adds the same file", async () => {
+    const { provider, seen } = captureProvider();
+    await withState(async (state) => {
+      const store = await sendWithDuplicateActive(state);
+      const userTurn = store.messages().find((t) => t.role === "user")!;
+      // getContext returned doc.md ONCE — the active entry (its id and editor
+      // content), the explicit duplicate dropped by path.
+      expect((userTurn.context ?? []).map((i) => i.path)).toEqual(["doc.md"]);
+      expect(userTurn.context?.[0]?.id).toBe("active:doc.md");
+      // The model sees exactly one context block for it.
+      const blocks = (seen.at(-1)?.content ?? "").match(/path="doc\.md"/g) ?? [];
+      expect(blocks).toHaveLength(1);
+      expect(seen.at(-1)?.content).toContain("# doc content");
+    }, { createAIProvider: () => provider });
+  });
+
+  it("sends both documents when the explicit file differs from the active one", async () => {
+    const { provider, seen } = captureProvider();
+    await withState(async (state) => {
+      const pane = state.paneManager.activePane();
+      pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
+      pane.setSelectedRootId("r");
+      pane.setEditorContent("# doc content");
+      flush();
+      state.addFileMention({ content: "other", label: "other.md", path: "other.md", rootId: "r" });
+      flush();
+      const id = state.newChat();
+      const store = state.aiSessions.storeFor(id)!;
+      await store.sendMessage("hi");
+      const userTurn = store.messages().find((t) => t.role === "user")!;
+      // No duplicate → both go out, active first (getContext builds the active
+      // entry before the explicit items).
+      expect((userTurn.context ?? []).map((i) => i.path)).toEqual(["doc.md", "other.md"]);
+      expect(userTurn.context?.map((i) => i.id)).toEqual(["active:doc.md", "mention:r:other.md"]);
+      const blocks = (seen.at(-1)?.content ?? "").match(/path="(doc|other)\.md"/g) ?? [];
+      expect(blocks).toHaveLength(2);
+    }, { createAIProvider: () => provider });
+  });
+});
+
 describe("AppState — right-panel tab model (specials + pin)", () => {
   const stubProvider = {
     async *chat() {

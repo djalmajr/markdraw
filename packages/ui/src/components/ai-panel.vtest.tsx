@@ -2656,6 +2656,187 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
     expect(names).not.toContain("Summarize this document");
     expect(names).not.toContain("Outline the main sections");
   });
+
+  // Review F1 (2026-12-19): the count must follow the documents the chat
+  // actually sends — the set getContext builds (active + explicit items,
+  // deduped by path) — not the visible chip list. These drive the real host
+  // path: createAppState's addFileMention is the canonical channel shared by
+  // the tree's "Add to chat" and @-mentions, and activeFileContext is the
+  // chip the host hands the panel.
+  const DOC_MENTION: AiMentionEntry = {
+    kind: "file",
+    label: "doc.md",
+    path: "doc.md",
+    rootId: "r",
+  };
+
+  function typeComposer(baseElement: HTMLElement, value: string): void {
+    const ta = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+    ta.value = value;
+    ta.setSelectionRange(value.length, value.length);
+    fire.input(ta);
+  }
+
+  function pickFirstMention(baseElement: HTMLElement): void {
+    fire.mouseDown(baseElement.querySelectorAll(".ai-mention-item")[0]!);
+  }
+
+  it("counts an @-mentioned file even though its chip hides behind the token (F1a)", () => {
+    const state = inlineReferenceState();
+    // No active file; the mention resolves through the host's canonical
+    // channel, exactly like the tree's "Add to chat".
+    state.addFileMention({ content: "doc", label: "doc.md", path: "doc.md", rootId: "r" });
+    flush();
+    const { baseElement } = render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={state.activeFileContext()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={[DOC_MENTION]}
+        providerLabel="Mock"
+      />
+    ));
+    // Mentioning doc.md tokenizes it: the chip hides behind the inline token,
+    // but the file is attached and the chat sends it.
+    typeComposer(baseElement, "@doc.md");
+    pickFirstMention(baseElement);
+    expect(baseElement.querySelectorAll(".ai-context-chip")).toHaveLength(0);
+    // One sent document → the three singular suggestions (counting the chip
+    // list instead left the count at 0 → the TODO suggestion only).
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
+
+  it("counts the active document once when the tree adds the same file (F1b)", () => {
+    const state = inlineReferenceState();
+    const pane = state.paneManager.activePane();
+    pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
+    pane.setSelectedRootId("r");
+    flush();
+    // "Add to chat" on the already-open file: the active chip AND an explicit
+    // chip exist. getContext drops the duplicate by path, so ONE document
+    // goes out — the count must not double it.
+    state.addFileMention({ content: "doc", label: "doc.md", path: "doc.md", rootId: "r" });
+    flush();
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={state.activeFileContext()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
+
+  it("stays plural when the attached file differs from the active one (F1c)", () => {
+    const state = inlineReferenceState();
+    const pane = state.paneManager.activePane();
+    pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
+    pane.setSelectedRootId("r");
+    flush();
+    state.addFileMention({ content: "other", label: "other.md", path: "other.md", rootId: "r" });
+    flush();
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={state.activeFileContext()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    // Active doc.md + explicit other.md: no duplicate → TWO documents.
+    const names = suggestionButtons();
+    expect(names).toContain("Summarize these documents");
+    expect(names).toContain("Outline the main sections of these documents");
+    expect(names).toContain("Find open TODOs in the workspace");
+    expect(names).not.toContain("Summarize this document");
+    expect(names).not.toContain("Outline the main sections");
+  });
+
+  it("does not count a folder as a document (F1d, folder rule)", () => {
+    const state = inlineReferenceState();
+    // getContext sends a folder as a kind="folder" listing block, never as a
+    // document — only files count, so the document suggestions stay hidden.
+    state.addFileMention({
+      content: "- src/a.md",
+      kind: "folder",
+      label: "src/",
+      path: "src",
+      rootId: "r",
+    });
+    flush();
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    const names = suggestionButtons();
+    expect(names).not.toContain("Summarize this document");
+    expect(names).not.toContain("Summarize these documents");
+    expect(names).toContain("Find open TODOs in the workspace");
+  });
+
+  it("counts a file next to a folder as exactly one document", () => {
+    const state = inlineReferenceState();
+    state.addFileMention({
+      content: "- src/a.md",
+      kind: "folder",
+      label: "src/",
+      path: "src",
+      rootId: "r",
+    });
+    state.addFileMention({ content: "doc", label: "doc.md", path: "doc.md", rootId: "r" });
+    flush();
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        contextItems={state.aiContextItems()}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
+
+  it("counts an active chip as the open document whatever its extension (F1d, PDF-active variant)", () => {
+    // The host's active-file memo only produces the chip for text documents
+    // and Excalidraw scenes — images and PDFs never become activeFileContext
+    // (create-app-state.ts, the activeFileContext memo) — so a lone open PDF
+    // shows the no-document suggestions (the "no document is open" test
+    // above). When a chip IS present the panel counts it as the one open
+    // document whatever its extension: the kind gating lives in the app
+    // state and the panel does not re-derive it.
+    render(() => (
+      <AiPanel
+        store={readyStore()}
+        activeFileContext={{ label: "spec.pdf", path: "spec.pdf" }}
+        mentionFiles={WORKSPACE}
+        providerLabel="Mock"
+      />
+    ));
+    expect(suggestionButtons()).toEqual([
+      "Summarize this document",
+      "Outline the main sections",
+      "Find open TODOs in the workspace",
+    ]);
+  });
 });
 
 describe("AiPanel — draft registry: context never leaks across chats, drafts outlive the pane (MRK-104, review F1/F3/F4)", () => {

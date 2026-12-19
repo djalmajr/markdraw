@@ -267,6 +267,20 @@ export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "pr
   return mode;
 }
 
+/** The explicit context items the chat sends alongside the active document.
+ *  `getContext` drops an explicit file that duplicates the active file by
+ *  path — the active chip already represents that document. Extracted so the
+ *  chat panel counts the documents actually sent with the same rule instead
+ *  of re-deriving it (MRK-105 review F1). Pure: `activePath` null/undefined
+ *  (no active-document chip) drops nothing. */
+export function dedupeActivePath(
+  items: readonly AiContextItem[],
+  activePath: string | null | undefined,
+): AiContextItem[] {
+  if (activePath === null || activePath === undefined) return [...items];
+  return items.filter((item) => !(item.kind === "file" && item.path === activePath));
+}
+
 /** Host side of the composer's inline references (a selection chip becomes an
  *  inline "@token" in the chat message). The mounted composer registers a
  *  consumer while it lives; the host hands each request to it directly, so no
@@ -947,9 +961,9 @@ export function createAppState(config: AppStateConfig) {
         }
       }
       // Explicit attachments (selections, @-mentions) follow; skip one that just
-      // duplicates the active file by path.
-      for (const item of aiContextItems()) {
-        if (active && item.kind === "file" && item.path === active.path) continue;
+      // duplicates the active file by path — the shared rule the chat panel's
+      // document count applies too (dedupeActivePath).
+      for (const item of dedupeActivePath(aiContextItems(), active?.path)) {
         items.push(item);
       }
       const attachedContext = buildContextPreamble(items);

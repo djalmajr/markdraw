@@ -15,7 +15,10 @@ import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-com
 import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
 import { getAiDraftRegistry } from "../composables/create-ai-drafts.ts";
-import type { AiInlineReferenceHost } from "../composables/create-app-state.ts";
+import {
+  dedupeActivePath,
+  type AiInlineReferenceHost,
+} from "../composables/create-app-state.ts";
 import { Button } from "./ui/button.tsx";
 import {
   InputGroup,
@@ -120,8 +123,11 @@ export interface AiPanelProps {
   onReasoningEffortChange?: (value: string) => void;
   /** Explicit context items (attached files / selections) shown as chips. */
   contextItems?: AiContextItem[];
-  /** The active-document chip (read via tool, shown for awareness), or null. */
-  activeFileContext?: { label: string } | null;
+  /** The active-document chip (read via tool, shown for awareness), or null.
+   *  `path` — which the host's active-file memo carries — lets the panel apply
+   *  the same active-path dedupe `getContext` applies when it counts the
+   *  documents the chat will send (MRK-105 review F1). */
+  activeFileContext?: { label: string; path?: string } | null;
   /** Host side of host-requested inline references (a selection chip →
    *  composer "@token"): this panel registers a consumer on mount and the
    *  host hands each request to it. A request made while no composer was
@@ -938,17 +944,21 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }),
   );
 
-  // MRK-56: how many DOCUMENTS are in context, from the same source the
-  // context chip row uses — the active-document chip + the visible context
-  // items. A selection is a fragment of a document, not a document, so it
-  // does not count; tokened mentions are hidden from the chip row by design
-  // (visibleContextItems is the chip row's exact source), so they do not
-  // count either.
-  const documentCount = createMemo(
-    () =>
-      visibleContextItems().filter((item) => item.kind !== "selection").length +
-      (props.activeFileContext ? 1 : 0),
-  );
+  // MRK-56/MRK-105: how many DOCUMENTS the chat will actually send — the
+  // active-document chip + the explicit context items INCLUDING the tokened
+  // ones (@-mentions: hidden from the chip row by design, but attached and
+  // sent), with an explicit file that duplicates the active document counted
+  // once through the same path dedupe getContext applies. A selection is a
+  // fragment of a document and a folder a listing, not a document —
+  // getContext sends neither as one, so neither counts. A host that passes
+  // the chip without `path` gets no dedupe (the active side still counts one).
+  const documentCount = createMemo(() => {
+    const sent = dedupeActivePath(props.contextItems ?? [], props.activeFileContext?.path ?? null);
+    return (
+      sent.filter((item) => item.kind === "file").length +
+      (props.activeFileContext ? 1 : 0)
+    );
+  });
 
   /** The composer placeholder follows the context (MRK-56): no document →
    *  wording that promises none; exactly one → "this document"; several →
