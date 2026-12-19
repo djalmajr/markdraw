@@ -10,9 +10,10 @@ import { createSignal } from "solid-js";
  *
  * Keyed by workspace root id. On desktop the id IS the folder's absolute
  * path (apps/desktop/src/lib/folder.ts, `id: path`), so closing a root and
- * reopening the same folder reuses the id: FileTree drops the entry when
- * the root leaves `roots` (retainRoots), and a reopened folder starts
- * collapsed instead of showing the previous visit's expansion.
+ * reopening the same folder reuses the id: the store's owner (AppShell —
+ * always mounted, unlike the tree) drops the entry when the root leaves the
+ * open roots (`retainRoots`), and a reopened folder starts collapsed instead
+ * of showing the previous visit's expansion.
  *
  * Reactivity: one signal holds a frozen Map<rootId, Set<path>>; every write
  * replaces the Map (and the touched root's Set), which is what notifies the
@@ -29,8 +30,9 @@ export interface FileTreeExpansion {
   hasRoot(rootId: string): boolean;
   /** Drop one root's entry — call when its workspace root closes. */
   dropRoot(rootId: string): void;
-  /** Drop entries for every root not in `liveRootIds` (roots closed, or a
-   *  tree remount reconciling against the current root list). */
+  /** Drop entries for every root not in `liveRootIds` (roots closed — the
+   *  host prunes whenever its open-roots list changes, even while the tree
+   *  is unmounted). */
   retainRoots(liveRootIds: Iterable<string>): void;
 }
 

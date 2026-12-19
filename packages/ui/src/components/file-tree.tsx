@@ -721,14 +721,10 @@ export function FileTree(props: FileTreeProps) {
 
   const rootIds = createMemo(() => props.roots.map((r) => r.id));
 
-  // MRK-116: a closed workspace root drops its expansion entry — no leak,
-  // and no stale expansion when the same folder is reopened (root ids ARE
-  // the folder path, so a reopen reuses the id and must start clean).
-  // Runs on every roots change, including this tree's remount after a
-  // sidebar toggle or a root closed while the sidebar was hidden.
-  createEffect(rootIds, (ids) => {
-    expansion.retainRoots(ids);
-  });
+  // MRK-116 (review F1): pruning a closed root's expansion entry belongs to
+  // the store's owner (AppShell), not this component — closing the LAST
+  // workspace unmounts the sidebar (and this tree) before a tree-owned
+  // effect could run, which used to leave the closed root's entry behind.
 
   function findRoot(rootId: string): WorkspaceRoot | undefined {
     return props.roots.find((r) => r.id === rootId);

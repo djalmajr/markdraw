@@ -423,6 +423,21 @@ export function AppShell(props: AppShellProps) {
   // tree reads and writes it through the `expansion` prop below.
   const fileTreeExpansion = createFileTreeExpansion();
 
+  // MRK-116 (review F1): pruning closed roots belongs to the store's owner,
+  // not the tree. Closing the LAST workspace empties the roots, which makes
+  // the host's `showSidebar` false and unmounts FileTree before or as a
+  // tree-owned effect would run — so a tree-owned prune was skipped and the
+  // host-owned map kept the closed root's entry; reopening the same folder
+  // (root ids ARE the folder path) then rendered the stale expansion. This
+  // shell is always mounted, so it prunes here, driven by the same roots
+  // list it passes to the tree.
+  createEffect(
+    () => s.rootsList().map((root) => root.id),
+    (ids) => {
+      fileTreeExpansion.retainRoots(ids);
+    },
+  );
+
   // Compute the flex basis for pane[i] given the split ratio. With 1
   // pane, that pane takes the whole row. With 2, the splitter ratio
   // governs the share — pane 0 gets `ratio`, pane 1 gets `1 - ratio`.

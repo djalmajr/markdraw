@@ -930,9 +930,12 @@ describe("FileTree free-area context menu", () => {
 // MRK-116 — hiding the sidebar unmounts FileTree (the sidebar is a
 // <Show when={showSidebar}> in app-shell.tsx). The expanded-folders state
 // now lives in a host-owned store passed in as `expansion`, so a remount
-// with the same store comes back expanded, and closing a workspace root
-// drops its entry (root ids are the folder path, so a reopen reuses the id
-// and must start collapsed — no stale expansion, no leak).
+// with the same store comes back expanded. Pruning a closed root's entry is
+// the HOST's job now (AppShell — MRK-116 review F1: a tree-owned prune dies
+// with the unmounted tree), so at this level the prune is applied straight
+// to the store; the full lifecycle through the mounted host lives in
+// app-shell.vtest.ts. Root ids are the folder path, so a reopen reuses the
+// id and must start collapsed — no stale expansion, no leak.
 describe("FileTree host-owned expansion store (MRK-116)", () => {
   function renderWith(expansion: FileTreeExpansion, roots: () => WorkspaceRoot[]) {
     return render(() => (
@@ -975,7 +978,7 @@ describe("FileTree host-owned expansion store (MRK-116)", () => {
     expect(second.container.querySelector('.tree-item[data-path="notes/b.md"]')).not.toBeNull();
   });
 
-  it("drops the entry when the root closes; reopening the same path starts collapsed", () => {
+  it("renders a reopened root collapsed once the host dropped its entry", () => {
     const expansion = createFileTreeExpansion();
     const [roots, setRoots] = createSignal<WorkspaceRoot[]>(SINGLE_ROOT);
     const view = renderWith(expansion, roots);
@@ -983,9 +986,12 @@ describe("FileTree host-owned expansion store (MRK-116)", () => {
     expect(expansion.isPathExpanded("r1", "notes")).toBe(true);
     expect(expansion.hasRoot("r1")).toBe(true);
 
-    // Closing the workspace root: the tree's prune effect must drop the
-    // entry — no leak, and nothing stale left behind.
-    setRoots([]);
+    // Closing the root is the host's prune now (app-shell.tsx prunes
+    // whenever its roots list changes — the tree may already be unmounted,
+    // which is the MRK-116 review F1 defect). The store stays the tree's
+    // single source of truth. flush() commits the staged signal write
+    // before reading it back (Solid 2 stages writes to the flush pass).
+    expansion.retainRoots([]);
     flush();
     expect(expansion.hasRoot("r1")).toBe(false);
 
