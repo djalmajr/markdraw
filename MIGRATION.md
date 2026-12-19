@@ -120,9 +120,9 @@ Browsers for the web engine: `bunx @e2e-dev/web install chromium`
 per `node_modules/e2e/docs/models.mdx`), plus the `ai` package the built-in
 agent requires:
 
-- endpoint: `https://applianceai01.centralit.com.br/v1` (the ai-01 gateway; `MARKDRAW_E2E_MODEL_BASE_URL`
+- endpoint: `https://lb-vllm-node-01.centralit.com.br/v1` (the ai-eveo gateway; `MARKDRAW_E2E_MODEL_BASE_URL`
   overrides it for another gateway serving the same model)
-- model: `mistral-5-nano`
+- model: `qwen4-35b-a3b`
 - key: read from the environment variable **`MARKDRAW_E2E_MODEL_API_KEY`**
   (never a literal key, never a default value; the key is never read or
   printed by this setup).
@@ -367,19 +367,18 @@ start and after every restart/reset the engine reopens that copy, so the
 agent always starts with the workspace in the tree and can never reach
 the native folder dialog.
 
-The model is `mistral-5-nano` on
-`https://applianceai01.centralit.com.br/v1` (ai-01; `MARKDRAW_E2E_MODEL_BASE_URL` overrides it), with structured outputs on
+The model is `qwen4-35b-a3b` on
+`https://lb-vllm-node-01.centralit.com.br/v1` (ai-eveo; `MARKDRAW_E2E_MODEL_BASE_URL` overrides it), with structured outputs on
 (the planner is an `agent.extract` call). The key comes **only** from
 `MARKDRAW_E2E_MODEL_API_KEY`, read at call time — never a file, never a
 default: with the variable unset, config load warns naming it, the
 config/target/engine checks still pass in `doctor`, and the first model
 call fails with that message. `MARKDRAW_E2E_MAX_INPUT_TOKENS` overrides
 the assumed input ceiling (default 128000) without editing the file.
-`planner-envelope.mjs` sits beside the config: with Qwen4-35B-A3B (the
-earlier model) the planner could answer the extract envelope with `found: false`; the adapter
+`planner-envelope.mjs` sits beside the config: for this model family the
+planner can answer the extract envelope with `found: false`; the adapter
 asks for the plan object itself and wraps it back (only for planner
-calls, `E2E_PLANNER_ENVELOPE=off` disables it); it stays on for Mistral,
-where it passes a well-formed envelope through untouched. The tauri engine offers
+calls, `E2E_PLANNER_ENVELOPE=off` disables it). The tauri engine offers
 no screenshots, so the prompts carry no screenshot instruction: findings
 quote the semantic tree and the window location (the `Markdraw (e2e)`
 title), under the operator policy written into both `system` and
