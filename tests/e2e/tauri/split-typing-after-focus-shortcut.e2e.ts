@@ -25,7 +25,7 @@
 // the orchestrator runs every e2e serially — `MARKDRAW_E2E_TAURI=spawn
 // bunx e2e run --target tauri --retries 0 tests/e2e/tauri/split-typing-
 // after-focus-shortcut.e2e.ts`.
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -132,7 +132,7 @@ describe("MRK-102 split typing after Focus First Pane", () => {
     "typing after Ctrl+1 goes into the DOM-focused pane's document, not the active pane's",
     { platforms: ["tauri"] },
     async ({ screen, tauri, wsRoot }) => {
-      void wsRoot;
+      const notesOriginal = readFileSync(join(wsRoot, "notes.md"), "utf8");
       const nav = screen.getByRole("navigation");
 
       // Pane 1: notes.md in editor + preview.
@@ -182,14 +182,30 @@ describe("MRK-102 split typing after Focus First Pane", () => {
       await editor2.pressSequentially(TOKEN);
 
       // Obligation: the text lands in the editor that held DOM focus
-      // (pane 2) — and pane 1's buffer is byte-identical to before the
-      // shortcut (the defect wrote the text there and dropped pane 2's
-      // conversion).
+      // (pane 2) and in its file, and pane 1's file is never written. The
+      // defect routes the edit into pane 1's buffer (not its mounted view),
+      // so the screen alone cannot see it: autosave (1 s debounce) then
+      // writes guide.adoc's text into notes.md. Read both files on disk.
       await waitFor(
         () => paneEditorText(tauri, 1),
         (text) => text.includes(TOKEN),
         `the token in pane 2's editor`,
       );
+      const guideOnDisk = await waitFor(
+        async () => readFileSync(join(wsRoot, "guide.adoc"), "utf8"),
+        (text) => text.includes(TOKEN),
+        "autosave writing the token into guide.adoc",
+      );
+      expect(guideOnDisk).toContain(TOKEN);
+      // Give pane 1's autosave the same chance to fire (well past its 1 s
+      // debounce) before reading notes.md: the defect would have written it.
+      const settleStarted = Date.now();
+      let notesOnDisk = readFileSync(join(wsRoot, "notes.md"), "utf8");
+      while (Date.now() - settleStarted < 3000 && notesOnDisk === notesOriginal) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        notesOnDisk = readFileSync(join(wsRoot, "notes.md"), "utf8");
+      }
+      expect(notesOnDisk).toBe(notesOriginal);
       const notesAfter = await paneEditorText(tauri, 0);
       expect(notesAfter).toBe(notesBefore);
       expect(notesAfter).not.toContain(TOKEN);
