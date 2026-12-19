@@ -9,6 +9,7 @@ import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts
 import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import type { AppState } from "../composables/create-app-state.ts";
+import { createFileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
 import type { PaneStore } from "../composables/create-pane-store.ts";
 import type { TabStore } from "../composables/create-tab-store.ts";
 import { AppProvider } from "../context/app-context.tsx";
@@ -416,6 +417,11 @@ export function AppShell(props: AppShellProps) {
   let panesContainerRef: HTMLDivElement | undefined;
 
   const s = props.state;
+
+  // MRK-116: FileTree's expansion state, owned here (the host) so it
+  // survives the sidebar `<Show>` unmounting the tree on hide/show. The
+  // tree reads and writes it through the `expansion` prop below.
+  const fileTreeExpansion = createFileTreeExpansion();
 
   // Compute the flex basis for pane[i] given the split ratio. With 1
   // pane, that pane takes the whole row. With 2, the splitter ratio
@@ -959,6 +965,7 @@ export function AppShell(props: AppShellProps) {
               <FileTree
                 showItemMenu={props.showFileTreeItemMenu}
                 roots={s.rootsList()}
+                expansion={fileTreeExpansion}
                 selectedPath={s.selectedFile()?.path ?? null}
                 selectedRootId={s.selectedRootId()}
                 showHiddenEntries={s.showHiddenEntries()}

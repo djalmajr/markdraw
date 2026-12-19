@@ -8,8 +8,10 @@
 // per-root signals (packages/ui/src/components/file-tree.tsx:191-203,
 // "Expanded state lives outside FileTreeItem so it survives entry
 // reconciliation. One signal per root"). Unmount discards the map,
-// so the remounted tree starts with every folder collapsed. Expected
-// failures until the expansion state survives the toggle.
+// so the remounted tree starts with every folder collapsed. MRK-116 lifted
+// that state into a host-owned store
+// (packages/ui/src/composables/create-file-tree-expansion.ts), so this spec
+// now asserts the fixed behaviour: the toggle keeps folders expanded.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +62,6 @@ describe("bugbash open-file-from-tree sidebar toggle keeps tree state", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "explore 2026-12-18 H9: toggling the sidebar unmounts the FileTree and its per-instance expansion state, collapsing every folder on re-show",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
