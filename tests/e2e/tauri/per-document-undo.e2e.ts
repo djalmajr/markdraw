@@ -24,7 +24,7 @@
 // on-disk original of notes.md read before any interaction, never the app's
 // text. NOT YET RUN ON THE APP — the brief forbids running the Tauri e2e in
 // this slice; the orchestrator runs the spec serially on HEAD and 6fefc6a.
-import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -435,6 +435,12 @@ describe("MRK-126 per-tab undo history in the real app", () => {
         activeTabIs("notes-renamed.md"),
         "the renamed tab active",
       );
+      // The rename happened on disk, not only in the tab label (the
+      // rename-defocus spec's oracle).
+      await expect
+        .poll(() => existsSync(join(wsRoot, "notes-renamed.md")), { timeout: 10_000 })
+        .toBe(true);
+      expect(existsSync(join(wsRoot, "notes.md"))).toBe(false);
 
       // Back to Edit: the renamed tab still holds the edit AND its history.
       await screen.getByRole("tab", "Edit").tap();
