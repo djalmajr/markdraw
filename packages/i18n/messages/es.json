@@ -164,6 +164,7 @@
   "tab_close_others": "Cerrar otras",
   "tab_close_to_right": "Cerrar a la derecha",
   "tab_close_all": "Cerrar todas",
+  "tab_close_unsaved_save_failed": "No se pudo guardar {name}: la pestaña quedó abierta.",
   "find_placeholder": "Escribe un nombre de archivo…",
   "find_command_placeholder": "Escribe un comando…",
   "find_heading_placeholder": "Escribe un título…",

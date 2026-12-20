@@ -22,6 +22,41 @@ type ConfirmResult = "confirm" | "deny" | "cancel";
 
 let showFn: ((opts: ConfirmOptions) => Promise<ConfirmResult>) | null = null;
 
+/** MRK-131 slice 2: the dialog's open state, module-level so the gate
+ *  readers below see it wherever they run. True from `showFn` until the
+ *  dialog settles — every resolution path (a button, Esc, the backdrop)
+ *  goes through `settle`, which is the only place it turns false. */
+const [confirmOpen, setConfirmOpen] = createSignal(false);
+
+/** Reactive: true while a confirm dialog is open. App shortcuts must not
+ *  run behind it — app.tsx's handleKeyDown gates on this at its top. */
+export function isConfirmOpen(): boolean {
+  return confirmOpen();
+}
+
+/** The smallest gate app.tsx's handleKeyDown (and the second-instance
+ *  open-file listener) apply: a shortcut runs only when no confirmation is
+ *  open. Extracted from the handler so the unit test can drive the real
+ *  gate against the real dialog state. */
+export function appShortcutAllowed(): boolean {
+  return !confirmOpen();
+}
+
+/** MRK-131 slice 2 F1: settle subscribers run once per settle (any
+ *  resolution path — a button, Esc, the backdrop), AFTER the open state has
+ *  turned false, so a reader of `isConfirmOpen()` sees the settled state:
+ *  the notification goes through `queueMicrotask` (a batched signal write is
+ *  flushed by then) and is queued BEFORE the promise resolves, so by the
+ *  time the confirm promise settles, subscribers have already run. The
+ *  second-instance open queue replays through it (pending-open-files.ts).
+ *  Returns the unsubscribe. */
+const settledListeners = new Set<() => void>();
+
+export function onConfirmSettled(listener: () => void): () => void {
+  settledListeners.add(listener);
+  return () => { settledListeners.delete(listener); };
+}
+
 /**
  * Imperative confirm dialog. Returns a Promise that resolves to
  * true (confirmed) or false (cancelled/denied/dismissed).
@@ -44,7 +79,6 @@ export function confirmThree(opts: ConfirmOptions & { denyLabel: string }): Prom
 }
 
 export function ConfirmDialog() {
-  const [open, setOpen] = createSignal(false);
   const [options, setOptions] = createSignal<ConfirmOptions>({
     title: "",
   });
@@ -52,20 +86,31 @@ export function ConfirmDialog() {
 
   showFn = (opts) => {
     setOptions(opts);
-    setOpen(true);
+    setConfirmOpen(true);
     return new Promise<ConfirmResult>((resolve) => {
       resolveFn = resolve;
     });
   };
 
   function settle(value: ConfirmResult) {
-    setOpen(false);
-    resolveFn?.(value);
+    // Idempotent per dialog (MRK-131 slice 2 fix round 1 F1
+    // [settle-double-fire]): once this dialog's resolver is consumed, later
+    // calls — a second click on a button mid exit-transition, a backdrop
+    // dismiss after a button — return early. The settle listeners fire
+    // exactly once per dialog, and the first choice stands.
+    if (!resolveFn) return;
+    setConfirmOpen(false);
+    // Queued before the resolve: a subscriber (and the test awaiting the
+    // promise) sees the settled state and the fired notification.
+    queueMicrotask(() => {
+      for (const listener of settledListeners) listener();
+    });
+    resolveFn(value);
     resolveFn = null;
   }
 
   return (
-    <AlertDialog open={open()} onOpenChange={(isOpen) => { if (!isOpen) settle("cancel"); }}>
+    <AlertDialog open={confirmOpen()} onOpenChange={(isOpen) => { if (!isOpen) settle("cancel"); }}>
       <AlertDialogContent>
         <AlertDialogTitle>{options().title}</AlertDialogTitle>
         <Show when={options().description}>

@@ -160,6 +160,11 @@ import { FileWatcher } from "./lib/watcher.ts";
 import { createFileLoader } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
+import {
+  formatUnsavedTabList,
+  runPaneTabsCloseGesture,
+  type UnsavedTab,
+} from "./lib/close-unsaved-tabs.ts";
 import { createFileAutosave } from "./lib/file-autosave.ts";
 import { createOwnWrites } from "./lib/external-reload.ts";
 import { createTabActions } from "./lib/tab-actions.ts";
@@ -182,8 +187,12 @@ import {
   buildWorkspaceSymbols,
   type WorkspaceSymbol,
 } from "@markdraw/core/workspace-symbols.ts";
-import { confirm, confirmThree } from "@markdraw/ui/components/confirm-dialog.tsx";
+import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
+import {
+  replayPendingOpenFiles,
+  requestPendingOpenFile,
+} from "./lib/pending-open-files.ts";
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createTrayPreferenceSync, setupTray } from "./lib/tray-native.ts";
@@ -1687,7 +1696,7 @@ export function App() {
   // (folder.ts writeUnsavedTabs); "Discard" closes without saving; "Cancel"
   // (dismissing the dialog included) closes nothing.
   async function confirmUnsavedRootClose(
-    tabs: UnsavedRootTab[],
+    tabs: readonly UnsavedRootTab[],
   ): Promise<"confirm" | "deny" | "cancel"> {
     // MRK-108 F6: groups key on the root IDENTITY (id/path), not the name —
     // two roots both named "notes" show as two groups, labelled with the
@@ -1702,6 +1711,22 @@ export function App() {
     return confirmThree({
       title: m.tree_close_unsaved_title(),
       description: `${m.tree_close_unsaved_tabs()} ${list}`,
+      confirmLabel: m.tree_close_unsaved_save_and_close(),
+      denyLabel: m.tree_close_unsaved_discard(),
+      cancelLabel: m.dialog_cancel(),
+    });
+  }
+
+  /** MRK-131: the tab bar's bulk close asks with the SAME dialog as the
+   *  workspace close. F4: EVERY listed tab gets an entry and same-named
+   *  files get a distinguishing label (formatUnsavedTabList) — never a
+   *  dedupe by name. */
+  async function confirmUnsavedTabsClose(
+    tabs: readonly UnsavedTab[],
+  ): Promise<"confirm" | "deny" | "cancel"> {
+    return confirmThree({
+      title: m.tree_close_unsaved_title(),
+      description: `${m.tree_close_unsaved_tabs()} ${formatUnsavedTabList(tabs)}`,
       confirmLabel: m.tree_close_unsaved_save_and_close(),
       denyLabel: m.tree_close_unsaved_discard(),
       cancelLabel: m.dialog_cancel(),
@@ -1924,22 +1949,34 @@ export function App() {
         .catch((e) => console.error("Failed to read window capabilities:", e));
     }
 
+    // MRK-131: a native menu item (or its OS accelerator, e.g. CmdOrCtrl+W)
+    // never reaches handleKeyDown, so it is gated here the same way — no app
+    // command runs behind an open confirmation.
+    const gated = <A extends unknown[]>(fn: (...args: A) => unknown) =>
+      (...args: A) => {
+        if (!appShortcutAllowed()) return;
+        void fn(...args);
+      };
     void setupAppMenu({
-      onOpenFolder: folder.handleOpenFolder,
-      exportPdfState: state,
-      onCheckForUpdates: () => checkForAppUpdates(false),
-      onCloseTab: () => {
+      onOpenFolder: gated(folder.handleOpenFolder),
+      exportPdfState: {
+        handleExportPdf: async () => {
+          if (appShortcutAllowed()) await state.handleExportPdf();
+        },
+      },
+      onCheckForUpdates: gated(() => checkForAppUpdates(false)),
+      onCloseTab: gated(() => {
         const activeTab = tabStore().activeTabId();
         if (activeTab) handleCloseTab(activeTab);
-      },
-      onEditorMode: (m) => state.setEditorMode(m),
-      onToggleSidebar: () => state.setSidebarVisible((v) => !v),
+      }),
+      onEditorMode: gated((m: "edit" | "split" | "preview") => state.setEditorMode(m)),
+      onToggleSidebar: gated(() => state.setSidebarVisible((v) => !v)),
       // MRK-80: same single implementation as the toolbar button — front the
       // Outline tab (opening it when closed) instead of only flipping the
       // panel, whose default tab is the AI chat.
-      onToggleToc: () => toggleTocPanel(state),
-      onThemeChange: (mode) => state.handleThemeChange(mode),
-      onFind: () => state.triggerPreviewFind(),
+      onToggleToc: gated(() => toggleTocPanel(state)),
+      onThemeChange: gated((mode: string) => state.handleThemeChange(mode)),
+      onFind: gated(() => state.triggerPreviewFind()),
     })
       .then(() => (hidesNativeMenuBar(navigator.platform) ? invoke("hide_window_menu") : undefined))
       .catch((e) => console.error("Failed to set up app menu:", e));
@@ -2043,9 +2080,26 @@ export function App() {
   // Already running: single-instance plugin forwards file path via event
   onSettled(() => {
     const unlisten = listen<string>("open-file", (event) => {
-      if (event.payload) void openFileByAbsolutePath(event.payload);
+      // MRK-131 slice 2 F1: behind an open confirmation the request is
+      // QUEUED (arrival order), not dropped — it replays once the dialog
+      // settles (pending-open-files.ts); with no dialog open it opens at
+      // once, as today.
+      requestPendingOpenFile(
+        event.payload,
+        (path) => openFileByAbsolutePath(path),
+        () => isConfirmOpen(),
+      );
     });
-    return () => { void unlisten.then((fn) => fn()); };
+    // The queued requests replay on every settle: one at a time, in order,
+    // while no dialog is open; a dialog reopening mid-replay leaves the
+    // remaining items for the next settle.
+    const stopReplay = onConfirmSettled(() => {
+      void replayPendingOpenFiles(
+        (path) => openFileByAbsolutePath(path),
+        () => isConfirmOpen(),
+      );
+    });
+    return () => { void unlisten.then((fn) => fn()); stopReplay(); };
   });
 
   // Hydrate the About dialog's version string. Pulled from
@@ -3407,9 +3461,111 @@ export function App() {
     tabActions.closeTabs(pane, [tabId]);
   }
 
+  // ── MRK-131: unsaved tabs on the tab bar's bulk close ─────────────────
+  // Close Others / Close to the Right / Close All used to call the tab store
+  // directly and drop dirty tabs without asking — easy to hit, because
+  // autosave writes only the ACTIVE tab ~1s after typing and cancels the
+  // pending write on a tab switch (file-autosave.ts), so a tab edited and
+  // left within that second stays dirty. They now go through
+  // runUnsavedTabsClose: the gesture snapshots the tab ids the action closes
+  // in that pane at the gesture start and — when any of them is unsaved —
+  // asks with the MRK-108 dialog. The save rules are the SHARED ones
+  // (close-unsaved-tabs.ts, extracted from folder.ts), not a copy.
+
+  /** A scratch tab of `pane` holding content worth keeping (buffer or
+   *  scene): scratchTabHasContent reads the ACTIVE pane, and the gesture's
+   *  own pane is not always the active one. */
+  function paneScratchHasContent(pane: PaneStore, tab: TabState): boolean {
+    if (fileKind(tab.fileName) === "excalidraw") {
+      return (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0;
+    }
+    const content = tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;
+    return content.trim() !== "";
+  }
+
+  /** MRK-131 F2: an Excalidraw scratch whose DRAWN scene is content — the
+   *  record (editorContent/savedContent) stays clean while the user draws,
+   *  so the unsaved scan needs this on top of the buffer comparison:
+   *  a scene-only scratch alone triggers the prompt, Discard closes it (and
+   *  drops its scene, as the single Close does), Save and close leaves it
+   *  open. */
+  function scratchSceneHasContent(tab: TabState): boolean {
+    return fileKind(tab.fileName) === "excalidraw"
+      && (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0;
+  }
+
+  /** Snapshots `tabIds` (the ids the bulk action closes in `pane`) and runs
+   *  the shared pane-close gesture (close-unsaved-tabs.ts
+   *  runPaneTabsCloseGesture). MRK-131 round 2: the gesture is scoped to the
+   *  ORIGIN pane (object identity) and the ids it holds at the start — tab
+   *  ids are unique only within a pane, so a same-id tab in another pane is
+   *  never touched — and a layout change during the gesture (split, collapse,
+   *  merge) closes nothing: after the prompt every tab stays as it is, after
+   *  a write the files already written stay written. Close All
+   *  (reopenHistory false) keeps the baseline no-reopen semantics. */
+  function runUnsavedTabsClose(pane: PaneStore, tabIds: readonly string[], reopenHistory: boolean): void {
+    void runPaneTabsCloseGesture({
+      panes: () => state.paneManager.panes(),
+      originPane: pane,
+      tabIds,
+      rootPathOf: (tab) =>
+        tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath)
+          ? undefined
+          : rootPaths().get(tab.rootId),
+      rootNameOf: folder.getPathName,
+      isDestinationless: (tab) => tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath),
+      scratchHasContent: paneScratchHasContent,
+      extraUnsaved: scratchSceneHasContent,
+      onScratchClosed: (tab) => { scratchScenes.delete(tab.filePath); },
+      reopenHistory,
+      confirm: confirmUnsavedTabsClose,
+      reportSaveFailure: (error, tab) => {
+        // The tab whose write failed stays open; name the file so the user
+        // knows what to retry (the workspace gesture toasts the same way).
+        console.error("Failed to save before closing tabs:", error);
+        showToast({ title: m.tab_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
+      },
+    });
+  }
+
+  function handleTabBarCloseOthers(tabId: string, paneIndex: number): void {
+    const pane = state.paneManager.panes()[paneIndex];
+    if (!pane) return;
+    // Close Others keeps the baseline reopen history for what it closes.
+    runUnsavedTabsClose(
+      pane,
+      pane.tabs.tabs().filter((tab) => tab.id !== tabId).map((tab) => tab.id),
+      true,
+    );
+  }
+
+  function handleTabBarCloseToRight(tabId: string, paneIndex: number): void {
+    const pane = state.paneManager.panes()[paneIndex];
+    if (!pane) return;
+    const tabs = pane.tabs.tabs();
+    const index = tabs.findIndex((tab) => tab.id === tabId);
+    if (index < 0) return;
+    // Close to the Right keeps the baseline reopen history, too.
+    runUnsavedTabsClose(pane, tabs.slice(index + 1).map((tab) => tab.id), true);
+  }
+
+  function handleTabBarCloseAll(paneIndex: number): void {
+    const pane = state.paneManager.panes()[paneIndex];
+    if (!pane) return;
+    // Close All keeps its baseline semantics: the closed tabs do not enter
+    // the reopen history (create-tab-store.ts closeAllTabs at 99d9807).
+    runUnsavedTabsClose(pane, pane.tabs.tabs().map((tab) => tab.id), false);
+  }
+
   // Keyboard shortcuts for tabs
   onSettled(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      // MRK-131 slice 2: no app shortcut runs behind a confirmation dialog
+      // (the dialog's own keys — Esc, Enter, Tab — belong to the dialog).
+      // Without this gate a split/tab/palette command issued while the
+      // unsaved-close prompt is open changes the panes the gesture then
+      // acts on (the reachability F1/F3 of review 3 removed).
+      if (!appShortcutAllowed()) return;
       const isMac = navigator.platform.startsWith("Mac");
       const platform: "mac" | "other" = isMac ? "mac" : "other";
 
@@ -3734,6 +3890,9 @@ export function App() {
       tabStore={tabStore()}
       onActivateTab={handleActivateTab}
       onCloseTab={handleCloseTab}
+      onCloseOthers={handleTabBarCloseOthers}
+      onCloseToRight={handleTabBarCloseToRight}
+      onCloseAll={handleTabBarCloseAll}
       onNewTab={handleNewTab}
       onMoveTab={tabActions.moveTab}
       quickOpenOpen={quickOpenVisible()}

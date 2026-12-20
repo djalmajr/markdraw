@@ -28,6 +28,15 @@ interface TabBarProps {
   onActivateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewTab?: () => void;
+  /** MRK-131: host handlers for the bulk close items (Close Others / Close to
+   *  the Right / Close All). When provided, the context menu routes through
+   *  the host, which snapshots the tab ids the action closes in this pane and
+   *  asks before discarding unsaved ones (desktop). When omitted, the bar
+   *  keeps calling the store directly — hosts without the ask-first wiring
+   *  (and the component tests that mount the bar bare) behave as before. */
+  onCloseOthers?: (tabId: string, paneIndex: number) => void;
+  onCloseToRight?: (tabId: string, paneIndex: number) => void;
+  onCloseAll?: (paneIndex: number) => void;
   /** When provided, the tab context menu shows a "Move to Other Pane"
    *  item. The label flips to "Open in Split Pane" when only one pane
    *  exists (the host then auto-splits). When omitted (single-pane
@@ -288,9 +297,18 @@ export function TabBar(props: TabBarProps) {
               canDrag={canDrag()}
               onActivate={() => props.onActivateTab(tab().id)}
               onClose={() => props.onCloseTab(tab().id)}
-              onCloseOthers={() => props.tabStore.closeOtherTabs(tab().id)}
-              onCloseAll={() => props.tabStore.closeAllTabs()}
-              onCloseToRight={() => props.tabStore.closeTabsToRight(tab().id)}
+              onCloseOthers={() => {
+                if (props.onCloseOthers) props.onCloseOthers(tab().id, props.paneIndex);
+                else props.tabStore.closeOtherTabs(tab().id);
+              }}
+              onCloseAll={() => {
+                if (props.onCloseAll) props.onCloseAll(props.paneIndex);
+                else props.tabStore.closeAllTabs();
+              }}
+              onCloseToRight={() => {
+                if (props.onCloseToRight) props.onCloseToRight(tab().id, props.paneIndex);
+                else props.tabStore.closeTabsToRight(tab().id);
+              }}
               onMove={props.onMoveToOtherPane ? () => props.onMoveToOtherPane!(tab().id) : undefined}
               onPin={() => props.tabStore.pinTab(tab().id)}
               moveLabel={props.moveToOtherPaneLabel}

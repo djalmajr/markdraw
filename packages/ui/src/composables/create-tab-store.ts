@@ -45,6 +45,13 @@ export interface TabStore {
    * or undefined when the active tab is unchanged. */
   closeTab(tabId: TabId): TabState | null | undefined;
   closeTabs(tabIds: readonly TabId[]): TabState | null | undefined;
+  /** MRK-131 F3: like `closeTabs`, but the closed tabs do NOT enter the
+   *  reopen history — the Close All bulk gesture keeps the baseline
+   *  `closeAllTabs` semantics (its tabs never come back through the reopen
+   *  shortcut), while activation, selection and session persistence match
+   *  `closeTabs`. Close Others / Close to the Right keep `closeTabs`'s
+   *  history, as at baseline. */
+  closeTabsWithoutReopen(tabIds: readonly TabId[]): TabState | null | undefined;
   closeOtherTabs(tabId: TabId): void;
   closeAllTabs(): void;
   closeTabsToRight(tabId: TabId): void;
@@ -376,6 +383,17 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   }
 
   function closeTabs(tabIds: readonly TabId[]): TabState | null | undefined {
+    return closeTabsInternal(tabIds, true);
+  }
+
+  function closeTabsWithoutReopen(tabIds: readonly TabId[]): TabState | null | undefined {
+    return closeTabsInternal(tabIds, false);
+  }
+
+  function closeTabsInternal(
+    tabIds: readonly TabId[],
+    keepHistory: boolean,
+  ): TabState | null | undefined {
     const currentId = activeId();
     let nextId = currentId;
     const remaining = [...tabList()];
@@ -383,8 +401,10 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       const index = remaining.findIndex((tab) => tab.id === id);
       if (index < 0) continue;
       const [closed] = remaining.splice(index, 1);
-      closedTabsStack.push({ ...closed!, needsLoad: true });
-      if (closedTabsStack.length > MAX_CLOSED_TABS) closedTabsStack.shift();
+      if (keepHistory) {
+        closedTabsStack.push({ ...closed!, needsLoad: true });
+        if (closedTabsStack.length > MAX_CLOSED_TABS) closedTabsStack.shift();
+      }
       if (nextId === id) nextId = (remaining[index] ?? remaining.at(-1))?.id ?? null;
     }
     if (remaining.length === tabList().length) return;
@@ -661,6 +681,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     loadInActiveTab,
     closeTab,
     closeTabs,
+    closeTabsWithoutReopen,
     closeOtherTabs,
     closeAllTabs,
     closeTabsToRight,
