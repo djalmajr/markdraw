@@ -530,20 +530,11 @@ export function createAppState(config: AppStateConfig) {
   const [previewSearchOpen, setPreviewSearchOpen] = createSignal(false);
   const [previewFindTrigger, setPreviewFindTrigger] = createSignal(0);
   const [navStack, setNavStack] = createSignal<QualifiedPath[]>([]);
-  const [historyIndex, setHistoryIndex] = createSignal(-1);
-  // The desktop Go back handler computes `state.navIndex() - 1`. While an
-  // empty "+" tab is active there is no file entry to step back from, so
-  // expose the one-past-the-current-entry position: the existing handler
-  // then opens the current history entry instead of the entry before it.
-  // Opening that entry replaces/activates the empty tab, after which the
-  // ordinary index is visible again. An empty stack keeps the old -1 state.
+  const [navIndex, setNavIndex] = createSignal(-1);
+  // Empty “+” tabs do not have a file entry of their own. Navigation uses
+  // this accessor to choose the current entry without changing the real
+  // history position; navIndex itself always remains the real position.
   const emptyTabActive = () => paneManager.activePane().tabs.getActiveTab()?.filePath === "";
-  const navIndex = () => {
-    const stack = navStack();
-    return stack.length > 0 && emptyTabActive() ? stack.length : historyIndex();
-  };
-  const setNavIndex = ((value: unknown) =>
-    (setHistoryIndex as (v: unknown) => unknown)(value)) as Setter<number>;
 
   // ── Drag-and-drop ──────────────────────────────────────────────────────
 
@@ -551,7 +542,7 @@ export function createAppState(config: AppStateConfig) {
 
   // ── Derived signals ─────────────────────────────────────────────────────
 
-  const canGoBack = () => navIndex() > 0;
+  const canGoBack = () => emptyTabActive() ? navStack().length > 0 : navIndex() > 0;
   const canGoForward = () => navIndex() < navStack().length - 1;
   const hasFile = () => !!selectedFile();
   const [hasToc, setHasToc] = createSignal(false);
@@ -2326,6 +2317,7 @@ export function createAppState(config: AppStateConfig) {
     loading,
     navIndex,
     navStack,
+    emptyTabActive,
     pendingFragment,
     pendingFragmentOwner,
     pendingHtmlNavigation,

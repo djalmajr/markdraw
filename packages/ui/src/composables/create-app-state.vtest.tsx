@@ -4758,6 +4758,11 @@ describe("AppState — MRK-141 Go back from an empty New Tab", () => {
       flush();
       expect(pane.tabs.getActiveTab()?.filePath).toBe("README.md");
       expect(state.navStack()[state.navIndex()]?.path).toBe("README.md");
+
+      navigation.handleGoForward();
+      flush();
+      expect(pane.tabs.getActiveTab()?.filePath).toBe("notes.md");
+      expect(state.navStack()[state.navIndex()]?.path).toBe("notes.md");
     });
   });
 
@@ -4780,6 +4785,71 @@ describe("AppState — MRK-141 Go back from an empty New Tab", () => {
       flush();
       expect(pane.tabs.getActiveTab()?.filePath).toBe("README.md");
       expect(state.navStack()[state.navIndex()]?.path).toBe("README.md");
+    });
+  });
+
+  it("uses the current entry at mid-history and the next entry for Go forward", () => {
+    withState((state) => {
+      const pane = state.paneManager.activePane();
+      const a: FSEntry = { name: "a.md", path: "a.md", kind: "file" };
+      const b: FSEntry = { name: "b.md", path: "b.md", kind: "file" };
+      const c: FSEntry = { name: "c.md", path: "c.md", kind: "file" };
+      state.addRoot({ id: "root", name: "root", collapsed: false, entries: [a, b, c] });
+      const opened: FSEntry[] = [];
+      const navigation = navigationFor(state, pane, opened);
+      const aId = pane.tabs.openTab(a, "root");
+      state.pushNavHistory({ entry: a, rootId: "root" });
+      pane.tabs.openTab(b, "root");
+      state.pushNavHistory({ entry: b, rootId: "root" });
+      pane.tabs.openTab(c, "root");
+      state.pushNavHistory({ entry: c, rootId: "root" });
+      flush();
+      pane.tabs.activateTab(aId);
+      state.setSelectedFile(a);
+      state.setNavIndex(0);
+      flush();
+      pane.tabs.openTab({ name: "New Tab", kind: "file", path: "" }, "root");
+      flush();
+
+      navigation.handleGoBack();
+      flush();
+      expect(pane.tabs.getActiveTab()?.filePath).toBe("a.md");
+      expect(state.navIndex()).toBe(0);
+
+      pane.tabs.openTab({ name: "New Tab", kind: "file", path: "" }, "root");
+      flush();
+      navigation.handleGoForward();
+      flush();
+      expect(pane.tabs.getActiveTab()?.filePath).toBe("b.md");
+      expect(state.navIndex()).toBe(1);
+    });
+  });
+
+  it("pushNavHistory truncates forward history with New Tab active", () => {
+    withState((state) => {
+      const pane = state.paneManager.activePane();
+      const a: FSEntry = { name: "a.md", path: "a.md", kind: "file" };
+      const b: FSEntry = { name: "b.md", path: "b.md", kind: "file" };
+      const c: FSEntry = { name: "c.md", path: "c.md", kind: "file" };
+      const d: FSEntry = { name: "d.md", path: "d.md", kind: "file" };
+      state.addRoot({ id: "root", name: "root", collapsed: false, entries: [a, b, c, d] });
+      const aId = pane.tabs.openTab(a, "root");
+      state.pushNavHistory({ entry: a, rootId: "root" });
+      pane.tabs.openTab(b, "root");
+      state.pushNavHistory({ entry: b, rootId: "root" });
+      pane.tabs.openTab(c, "root");
+      state.pushNavHistory({ entry: c, rootId: "root" });
+      flush();
+      pane.tabs.activateTab(aId);
+      state.setSelectedFile(a);
+      state.setNavIndex(0);
+      flush();
+      pane.tabs.openTab({ name: "New Tab", kind: "file", path: "" }, "root");
+      flush();
+
+      state.pushNavHistory({ entry: d, rootId: "root" });
+      expect(state.navStack().map((entry) => entry.path)).toEqual(["a.md", "d.md"]);
+      expect(state.navIndex()).toBe(1);
     });
   });
 });

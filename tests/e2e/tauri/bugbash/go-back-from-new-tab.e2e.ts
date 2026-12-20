@@ -108,4 +108,53 @@ describe("bugbash MRK-130 #11 Go back from New Tab", () => {
       expect(await tabNames(tauri)).not.toContain("intro.adoc");
     },
   );
+
+  test(
+    "MRK-130 #11: mid-history Go back from New Tab restores the current README.md entry",
+    { platforms: ["tauri"], tags: ["bugbash"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("README.md").tap();
+      await expect(
+        screen.getByRole("heading", { name: "Sample workspace", exact: true }),
+      ).toBeVisible({ timeout: 10_000 });
+      await nav.getByText("notes.md").tap();
+      await expect(
+        screen.getByRole("heading", { name: "Sample notes", exact: true }),
+      ).toBeVisible({ timeout: 10_000 });
+      await nav.getByText("guide.adoc").tap();
+      await expect(
+        screen.getByRole("heading", { name: "Sample guide", exact: true }),
+      ).toBeVisible({ timeout: 10_000 });
+
+      const goBack = screen.getByRole("button", { name: "Go back" });
+      await expect(goBack).toBeEnabled({ timeout: 10_000 });
+      await goBack.tap();
+      await expect
+        .poll(() => activeTabName(tauri), { timeout: 10_000 })
+        .toBe("notes.md");
+      await expect(goBack).toBeEnabled({ timeout: 10_000 });
+      await goBack.tap();
+      await expect
+        .poll(() => activeTabName(tauri), { timeout: 10_000 })
+        .toBe("README.md");
+      await expect(
+        screen.getByRole("heading", { name: "Sample workspace", exact: true }),
+      ).toBeVisible({ timeout: 10_000 });
+
+      await screen.getByRole("button", { name: "New Tab" }).tap();
+      await expect(screen.getByText("Select a file")).toBeVisible({
+        timeout: 10_000,
+      });
+      await expect(goBack).toBeEnabled({ timeout: 10_000 });
+      await goBack.tap();
+      await expect
+        .poll(() => activeTabName(tauri), { timeout: 10_000 })
+        .toBe("README.md");
+      await expect(
+        screen.getByRole("heading", { name: "Sample workspace", exact: true }),
+      ).toBeVisible({ timeout: 10_000 });
+    },
+  );
 });

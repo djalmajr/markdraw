@@ -28,8 +28,12 @@ interface NavigationDeps {
 export function createNavigation(deps: NavigationDeps) {
   const { loadFileContent, rootPaths, state, tabStore: getTabStore, onActivateTab, onOpenFile } = deps;
 
+  function emptyTabActive() {
+    return state.emptyTabActive?.() ?? false;
+  }
+
   function canGoBack() {
-    return state.navIndex() > 0;
+    return emptyTabActive() ? state.navStack().length > 0 : state.navIndex() > 0;
   }
 
   function canGoForward() {
@@ -173,7 +177,10 @@ export function createNavigation(deps: NavigationDeps) {
 
   function handleGoBack() {
     if (!canGoBack()) return;
-    navigateToStackEntry(state.navIndex() - 1);
+    // An empty New Tab has no previous file entry: go back to the current
+    // history entry and leave the real index untouched. File tabs keep the
+    // original previous-entry behavior.
+    navigateToStackEntry(emptyTabActive() ? state.navIndex() : state.navIndex() - 1);
   }
 
   function handleGoForward() {
