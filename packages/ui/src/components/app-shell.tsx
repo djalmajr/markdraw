@@ -565,6 +565,21 @@ export function AppShell(props: AppShellProps) {
     },
   );
 
+  // Edit-only mode has no mounted Preview to move its #toc into the shared
+  // Outline container. Reuse the converter-produced block derived from the
+  // active tab so every tab switch replaces the Outline as well.
+  createEffect(
+    () => ({ mode: s.editorMode(), toc: s.editToc() }),
+    ({ mode, toc }) => {
+      if (mode !== "edit") return;
+      const container = tocContainerRef;
+      if (!container) return;
+      container.textContent = "";
+      if (toc) container.appendChild(toc);
+      s.setHasToc(!!toc);
+    },
+  );
+
   // Lazily flatten the workspace only while the Quick Open overlay is open.
   // `state.rootsList` is reactive, so the memo refreshes when files are
   // added or roots change underneath an open overlay.

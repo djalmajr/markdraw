@@ -113,6 +113,7 @@ import {
   removeFavorite,
 } from "@markdraw/core/favorites.ts";
 import { fileKind, isMdFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
+import { extractTocFromHtml } from "../lib/html-fragment.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -530,6 +531,10 @@ export function createAppState(config: AppStateConfig) {
   const [previewFindTrigger, setPreviewFindTrigger] = createSignal(0);
   const [navStack, setNavStack] = createSignal<QualifiedPath[]>([]);
   const [navIndex, setNavIndex] = createSignal(-1);
+  // Empty “+” tabs do not have a file entry of their own. Navigation uses
+  // this accessor to choose the current entry without changing the real
+  // history position; navIndex itself always remains the real position.
+  const emptyTabActive = () => paneManager.activePane().tabs.getActiveTab()?.filePath === "";
 
   // ── Drag-and-drop ──────────────────────────────────────────────────────
 
@@ -537,10 +542,19 @@ export function createAppState(config: AppStateConfig) {
 
   // ── Derived signals ─────────────────────────────────────────────────────
 
-  const canGoBack = () => navIndex() > 0;
+  const canGoBack = () => emptyTabActive() ? navStack().length > 0 : navIndex() > 0;
   const canGoForward = () => navIndex() < navStack().length - 1;
   const hasFile = () => !!selectedFile();
   const [hasToc, setHasToc] = createSignal(false);
+  // Preview owns the #toc DOM in Preview/split modes. Edit-only mode does
+  // not mount Preview, so derive the same converter-produced block from the
+  // active tab's HTML instead of leaving the previous tab's Outline in place.
+  const editToc = createMemo<HTMLElement | null>(() => {
+    if (editorMode() !== "edit") return null;
+    const file = selectedFile();
+    if (!file || fileKind(file.name) !== "document") return null;
+    return extractTocFromHtml(html());
+  });
   const isDirty = () => editorContent() !== savedContent();
   // Whether a file has an unsaved open tab in any pane. The active tab in
   // each pane reads its live buffer; the other tabs keep their snapshot.
@@ -2303,6 +2317,7 @@ export function createAppState(config: AppStateConfig) {
     loading,
     navIndex,
     navStack,
+    emptyTabActive,
     pendingFragment,
     pendingFragmentOwner,
     pendingHtmlNavigation,
@@ -2397,6 +2412,7 @@ export function createAppState(config: AppStateConfig) {
     canGoForward,
     hasFile,
     hasToc,
+    editToc,
     isDirty,
     isPathDirty,
     viewerKind,
