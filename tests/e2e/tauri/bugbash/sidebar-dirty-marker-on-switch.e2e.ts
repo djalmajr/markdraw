@@ -57,6 +57,17 @@ const tabDirty = (name: string) =>
 const treeDirty = (name: string) =>
   `(() => { const row = document.querySelector('.tree-item[data-path=${JSON.stringify(name)}]'); return row !== null && row.querySelector('.tree-dirty') !== null; })()`;
 
+
+/** Pins a tab by double-clicking the tab item itself. A DIRTY tab shows its
+ *  unsaved dot in place of the "Close Tab" button (MRK-136: the edited tab
+ *  is marked at once), so tabButton() cannot reach it; the item's own
+ *  dblclick handler pins it, as a user's double-click does. */
+async function pinTab(tauri: TauriFixtures["tauri"], name: string): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const el = document.querySelector('div.tab-bar-item[aria-label=' + JSON.stringify(${'${JSON.stringify(name)}'}) + ']'); if (!el) throw new Error('no tab item'); el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); return 'pinned'; })()`,
+  );
+}
+
 describe("bugbash MRK-136 #5 dirty markers survive a tab switch", () => {
   test(
     "MRK-136 #5: notes.md keeps its tree and tab unsaved markers after switching tabs",
@@ -90,7 +101,7 @@ describe("bugbash MRK-136 #5 dirty markers survive a tab switch", () => {
 
       // Pin notes.md so opening guide.adoc switches to a different tab while
       // leaving the edited buffer in place.
-      await tabButton(screen, "notes.md").doubleTap();
+      await pinTab(tauri, "notes.md");
       await nav.getByText("guide.adoc").tap();
       await expect(
         screen.getByRole("heading", "Sample guide"),

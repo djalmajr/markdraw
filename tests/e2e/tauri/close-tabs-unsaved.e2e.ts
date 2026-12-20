@@ -105,6 +105,17 @@ const tabButton = (screen: TestFixtures["screen"], name: string) =>
 const tabOpen = (name: string) =>
   `document.querySelector('.tab-bar-item[aria-label=${JSON.stringify(name)}]') !== null`;
 
+
+/** Pins a tab by double-clicking the tab item itself. A DIRTY tab shows its
+ *  unsaved dot in place of the "Close Tab" button (MRK-136: the edited tab
+ *  is marked at once), so tabButton() cannot reach it; the item's own
+ *  dblclick handler pins it, as a user's double-click does. */
+async function pinTab(tauri: TauriFixtures["tauri"], name: string): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const el = document.querySelector('div.tab-bar-item[aria-label=' + JSON.stringify(${'${JSON.stringify(name)}'}) + ']'); if (!el) throw new Error('no tab item'); el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); return 'pinned'; })()`,
+  );
+}
+
 describe("close tabs unsaved (MRK-131)", () => {
   test(
     "Close All lists the dirty tab: Cancel keeps both tabs, repeating and Discarding closes them without writing",
@@ -146,7 +157,7 @@ describe("close tabs unsaved (MRK-131)", () => {
         await screen.getByRole("tab", "Preview").tap();
         // Pin the notes.md tab so the next tree click opens guide.adoc in a
         // NEW tab instead of recycling the preview slot that holds the edit.
-        await tabButton(screen, "notes.md").doubleTap();
+        await pinTab(tauri, "notes.md");
         await nav.getByText("guide.adoc").tap();
 
         // Both tabs are open, guide.adoc is the active one, and notes.md is
@@ -363,7 +374,7 @@ describe("close one tab unsaved (MRK-134)", () => {
         // then come back to notes.md — its marker and the untouched file on
         // disk are the two proofs before the gesture, so a race with
         // autosave fails loudly instead of passing silently.
-        await tabButton(screen, "notes.md").doubleTap();
+        await pinTab(tauri, "notes.md");
         await nav.getByText("guide.adoc").tap();
         await waitForDom(tauri, tabOpen("guide.adoc"), "the guide.adoc tab open");
         // Back to notes.md: an inactive tab exposes no "Close Tab" button, so
