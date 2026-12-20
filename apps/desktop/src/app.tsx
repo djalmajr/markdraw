@@ -161,6 +161,7 @@ import { createFileLoader } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
+  capturedPaneStillHoldsTab,
   formatUnsavedTabList,
   runPaneTabsCloseGesture,
   type UnsavedTab,
@@ -3444,20 +3445,29 @@ export function App() {
         }
         // "deny" (discard) falls through to close
       }
+      // MRK-134: the pane above was captured BEFORE the awaits — the layout
+      // may have changed while the prompt/save-as dialogs were up (a split
+      // collapsed, panes merged; the class MRK-131 F1 fixed for the bulk
+      // close). Close only while the captured pane is still in the live pane
+      // list AND still holds this tab for the same file
+      // (capturedPaneStillHoldsTab); otherwise close nothing and keep the
+      // scene — the user repeats the gesture and nothing is lost.
+      if (!capturedPaneStillHoldsTab(state.paneManager.panes(), pane, tabId, tab.filePath)) {
+        return;
+      }
       scratchScenes.delete(tab.filePath);
     } else {
-      const isDirty = tabId === pane.tabs.activeTabId()
-        ? pane.editorContent() !== pane.savedContent()
-        : tab.editorContent !== tab.savedContent;
-
-      if (isDirty) {
-        const discard = await confirm({
-          title: "Close Tab",
-          description: `"${tab.fileName}" has unsaved changes. Discard them?`,
-          confirmLabel: "Discard",
-        });
-        if (!discard) return;
-      }
+      // MRK-134: a file tab goes through the SHARED single-close gesture —
+      // runUnsavedTabsClose with the one-tab snapshot (the bulk close's
+      // wiring, close-unsaved-tabs.ts runPaneTabsCloseGesture). A clean tab
+      // closes at once with no prompt, as today; a dirty one gets the
+      // MRK-131 dialog (Save and close / Discard / Cancel) instead of the
+      // old Discard-only confirm(), and the gesture's origin-pane + layout
+      // check covers the stale-pane close of the capture-before-await code
+      // (a layout change during the prompt closes nothing). The reopen
+      // history keeps the closed tab, as closeTabs does today.
+      runUnsavedTabsClose(pane, [tabId], true);
+      return;
     }
 
     tabActions.closeTabs(pane, [tabId]);

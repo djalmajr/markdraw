@@ -267,6 +267,26 @@ export function closeableSnapshotTabIds(opts: {
   return closeable;
 }
 
+/** MRK-134: the post-await liveness check of a single-tab close that captured
+ *  its pane BEFORE an await (the scratch save-as prompt, which app.tsx keeps
+ *  out of the shared gesture). True only while the captured pane is still in
+ *  the live pane list AND still holds `tabId` for the same `filePath`: tab
+ *  ids are unique only WITHIN a pane, so identity is pane object + id + file
+ *  path. A layout change during the prompt (split collapsed, panes merged —
+ *  the class MRK-131 F1 fixed for the bulk close), the tab closing meanwhile,
+ *  or the id rebound to another file makes it false, and the host closes
+ *  nothing (and keeps the scratch's scene). */
+export function capturedPaneStillHoldsTab(
+  panes: readonly PaneStore[],
+  pane: PaneStore,
+  tabId: string,
+  filePath: string,
+): boolean {
+  if (!panes.includes(pane)) return false;
+  const tab = pane.tabs.getTab(tabId);
+  return tab !== undefined && tab.filePath === filePath;
+}
+
 /** MRK-131 F4: the prompt's file list — EVERY listed tab gets an entry, one
  *  per file (twins of the same root+path are the same write, so they appear
  *  once), and same-named files get a distinguishing label — the parent

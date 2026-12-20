@@ -35,6 +35,7 @@ mock.module("./fs.ts", () => ({
 }));
 
 import {
+  capturedPaneStillHoldsTab,
   closeableSnapshotTabIds,
   formatUnsavedTabList,
   runPaneTabsCloseGesture,
@@ -1158,5 +1159,185 @@ describe("MRK-131 round 1 F4 — the prompt lists every tab, duplicates labelled
     expect(list).toContain("/work/other/docs/notes.md");
     expect(pane.tabs.getTab(first)).toBeDefined();
     expect(pane.tabs.getTab(second)).toBeDefined();
+  });
+});
+
+// ── MRK-134 — the single "Close Tab" of one tab ───────────────────────────
+// handleCloseTab (app.tsx ~3421, reached by the tab's X, Ctrl+W and the
+// native menu) routes a FILE tab through runUnsavedTabsClose(pane, [tabId],
+// true) — the bulk close's wiring with the ONE-tab snapshot. These tests
+// drive that shape through the REAL host gesture (runPaneTabsCloseGesture,
+// the same wiring the round-2 suites above use, host seams injected): a
+// clean tab closes at once with no prompt, a dirty one gets the MRK-131
+// three-option prompt (the dialog itself is shared and proven in the e2e),
+// and a layout change during the prompt closes nothing. A SCRATCH tab keeps
+// its own save-as prompt and gains the post-prompt liveness check
+// capturedPaneStillHoldsTab (below).
+
+describe("MRK-134 — the single Close Tab of one file tab (one-id gesture)", () => {
+  it("a dirty tab is prompted once with its identity and buffer; Save and close writes the file then closes the tab", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const dirty = dirtyActiveTab(pane, alpha);
+    const h = paneGestureHarness(paneManager, pane, [dirty]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("confirm"); // Save and close
+    await running;
+
+    expect(h.promptCalls).toHaveLength(1);
+    expect(h.promptCalls[0]).toEqual([{
+      rootId: "/notes",
+      rootName: "notes",
+      filePath: "alpha.md",
+      fileName: "alpha.md",
+      path: "/notes/alpha.md",
+      content: "edited alpha.md",
+    }]);
+    // The write precedes the close, and the closed tab's file holds the buffer.
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    expect(pane.tabs.getTab(dirty)).toBeUndefined();
+  });
+
+  it("Discard closes the tab without writing", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const dirty = dirtyActiveTab(pane, alpha);
+    const h = paneGestureHarness(paneManager, pane, [dirty]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("deny"); // Discard
+    await running;
+
+    expect(h.promptCalls).toHaveLength(1);
+    expect(writeFileCalls).toEqual([]);
+    expect(pane.tabs.getTab(dirty)).toBeUndefined();
+  });
+
+  it("Cancel keeps the tab — nothing written, nothing closed", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const dirty = dirtyActiveTab(pane, alpha);
+    const h = paneGestureHarness(paneManager, pane, [dirty]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("cancel");
+    await running;
+
+    expect(h.promptCalls).toHaveLength(1);
+    expect(writeFileCalls).toEqual([]);
+    expect(pane.tabs.getTab(dirty)).toBeDefined();
+    expect(pane.editorContent()).toBe("edited alpha.md");
+  });
+
+  it("a clean tab closes at once with no prompt — as today", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const clean = cleanTab(pane, alpha);
+    const h = paneGestureHarness(paneManager, pane, [clean]);
+
+    await runPaneTabsCloseGesture(h.opts);
+
+    expect(h.promptCalls).toEqual([]);
+    expect(writeFileCalls).toEqual([]);
+    expect(pane.tabs.getTab(clean)).toBeUndefined();
+  });
+
+  it("a layout change during the prompt (a split, the origin still holding the tab) closes nothing", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const dirty = dirtyActiveTab(pane, alpha);
+    const h = paneGestureHarness(paneManager, pane, [dirty]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    // A split changes the pane list while the prompt is up — the gesture's
+    // layout baseline no longer matches (rule 2): nothing may close, EVEN
+    // THOUGH the origin pane still holds the tab (this is the layout-check
+    // discriminator: without the check the discard below would close it).
+    paneManager.splitFromActive();
+    h.gate.resolve("deny"); // Discard — would close the tab in the origin
+    await running;
+
+    expect(paneManager.panes()).toHaveLength(2);
+    expect(pane.tabs.getTab(dirty)).toBeDefined(); // nothing closed
+    expect(pane.editorContent()).toBe("edited alpha.md");
+    expect(pane.editorContent()).not.toBe(pane.savedContent());
+    expect(h.promptCalls).toHaveLength(1);
+    expect(writeFileCalls).toEqual([]);
+  });
+
+  it("a layout change during the prompt (the pane collapsed into the survivor) closes nothing", async () => {
+    const paneManager = setupPaneManager(2);
+    const left = paneManager.panes()[0]!;
+    const right = paneManager.panes()[1]!;
+    const dirty = dirtyActiveTab(right, alpha);
+    const h = paneGestureHarness(paneManager, right, [dirty]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    // The origin pane merges into the survivor while the prompt is up —
+    // the stale-pane class MRK-134 point 2 (MRK-131 F1's class, single tab).
+    paneManager.collapseRightPane();
+    h.gate.resolve("deny"); // Discard — would close the stale pane's tab
+    await running;
+
+    // Nothing closes: the merged tab survives in the survivor, still dirty.
+    expect(paneManager.panes()).toHaveLength(1);
+    const survivor = paneManager.panes()[0]!;
+    const merged = survivor.tabs.getTab(dirty);
+    expect(merged).toBeDefined();
+    expect(merged!.editorContent).toBe("edited alpha.md");
+    expect(merged!.editorContent).not.toBe(merged!.savedContent);
+    expect(h.promptCalls).toHaveLength(1);
+    expect(writeFileCalls).toEqual([]);
+  });
+});
+
+describe("MRK-134 — capturedPaneStillHoldsTab (the scratch post-prompt guard)", () => {
+  it("the captured pane in the live list holding the tab for the same file → true", () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const id = pane.tabs.openTab(alpha, "/notes");
+
+    expect(capturedPaneStillHoldsTab(paneManager.panes(), pane, id, "alpha.md")).toBe(true);
+  });
+
+  it("the captured pane gone from the live list → false, even when the survivor holds the merged tab", () => {
+    const paneManager = setupPaneManager(2);
+    const right = paneManager.panes()[1]!;
+    const id = dirtyActiveTab(right, alpha);
+    paneManager.collapseRightPane(); // merges right's tabs into the survivor
+    expect(paneManager.panes()).toHaveLength(1);
+    expect(paneManager.panes()[0]!.tabs.getTab(id)).toBeDefined(); // the survivor holds it…
+    // …but the CAPTURED pane is gone: the single-close host must not close.
+    expect(capturedPaneStillHoldsTab(paneManager.panes(), right, id, "alpha.md")).toBe(false);
+  });
+
+  it("the pane in the list but the tab closed meanwhile → false", () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const id = pane.tabs.openTab(alpha, "/notes");
+    pane.tabs.closeTabs([id]);
+
+    expect(capturedPaneStillHoldsTab(paneManager.panes(), pane, id, "alpha.md")).toBe(false);
+  });
+
+  it("the tab id now another file → false (ids are unique only within a pane)", () => {
+    const tabAt = (filePath: string) =>
+      ({ filePath } as unknown as TabState);
+    const stubPane = (tab: TabState | undefined) =>
+      ({ tabs: { getTab: () => tab } } as unknown as PaneStore);
+    const pane = stubPane(tabAt("beta.md"));
+
+    expect(capturedPaneStillHoldsTab([pane], pane, "t", "alpha.md")).toBe(false);
+    // The control: the same pane and id holding alpha.md → true.
+    const alphaPane = stubPane(tabAt("alpha.md"));
+    expect(capturedPaneStillHoldsTab([alphaPane], alphaPane, "t", "alpha.md")).toBe(true);
+    // And a pane outside the live list never passes, tab and path matching.
+    expect(capturedPaneStillHoldsTab([], alphaPane, "t", "alpha.md")).toBe(false);
   });
 });
