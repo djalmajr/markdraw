@@ -27,6 +27,43 @@ describe("pending open files (MRK-131 slice 2 F1)", () => {
     dialogOpen = false;
   });
 
+  // Review 3 F1 [replay-contract]. Mutation captured: returning the shared
+  // `draining` field instead of the local promise yields null when the drain
+  // finishes synchronously (empty queue / dialog open), and `.then` throws.
+  it("replay always returns a real promise — empty queue and dialog open", async () => {
+    const empty = replayPendingOpenFiles(open, isDialogOpen);
+    expect(empty).toBeInstanceOf(Promise);
+    await empty;
+    dialogOpen = true;
+    enqueuePendingOpenFile("/notes/blocked.md");
+    const blocked = replayPendingOpenFiles(open, isDialogOpen);
+    expect(blocked).toBeInstanceOf(Promise);
+    await blocked;
+    expect(opened).toEqual([]);
+    dialogOpen = false;
+    await replayPendingOpenFiles(open, isDialogOpen);
+    expect(opened).toEqual(["/notes/blocked.md"]);
+  });
+
+  // Mutation captured: dropping the per-item catch makes a failing open
+  // strand the files behind it and reject the drain unhandled.
+  it("a file that fails to open does not strand the ones behind it", async () => {
+    enqueuePendingOpenFile("/notes/bad.md");
+    enqueuePendingOpenFile("/notes/good.md");
+    const failing = (path: string) => {
+      if (path === "/notes/bad.md") throw new Error("boom");
+      opened.push(path);
+    };
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await replayPendingOpenFiles(failing, isDialogOpen);
+    } finally {
+      console.error = originalError;
+    }
+    expect(opened).toEqual(["/notes/good.md"]);
+  });
+
   it("a request with no dialog open opens at once, as today", () => {
     requestPendingOpenFile("/notes/notes.md", open, isDialogOpen);
     expect(opened).toEqual(["/notes/notes.md"]);

@@ -47,19 +47,29 @@ export function replayPendingOpenFiles(
 ): Promise<void> {
   if (draining) return draining;
   // The shared promise is assigned BEFORE the drain starts, so a reentrant
-  // request (from inside `open`, say) joins instead of bypassing.
+  // request (from inside `open`, say) joins instead of bypassing. It is kept
+  // in a local too: a drain that finishes synchronously (empty queue, dialog
+  // already open) resets `draining` before this function returns, and the
+  // caller must still get a real promise (MRK-131 slice 2 review 3 F1).
   let finish!: () => void;
-  draining = new Promise<void>((resolve) => { finish = resolve; });
+  const run = new Promise<void>((resolve) => { finish = resolve; });
+  draining = run;
   void (async () => {
     try {
       while (queue.length > 0 && !isDialogOpen()) {
         const path = queue.shift()!;
-        await open(path);
+        try {
+          await open(path);
+        } catch (error) {
+          // One file that fails to open must not strand the ones behind it,
+          // nor surface as an unhandled rejection: report it and go on.
+          console.error("Failed to open a queued file:", path, error);
+        }
       }
     } finally {
       draining = null;
       finish();
     }
   })();
-  return draining;
+  return run;
 }
