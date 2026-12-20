@@ -113,6 +113,7 @@ import {
   removeFavorite,
 } from "@markdraw/core/favorites.ts";
 import { fileKind, isMdFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
+import { extractTocFromHtml } from "../components/toc-panel.tsx";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -529,7 +530,20 @@ export function createAppState(config: AppStateConfig) {
   const [previewSearchOpen, setPreviewSearchOpen] = createSignal(false);
   const [previewFindTrigger, setPreviewFindTrigger] = createSignal(0);
   const [navStack, setNavStack] = createSignal<QualifiedPath[]>([]);
-  const [navIndex, setNavIndex] = createSignal(-1);
+  const [historyIndex, setHistoryIndex] = createSignal(-1);
+  // The desktop Go back handler computes `state.navIndex() - 1`. While an
+  // empty "+" tab is active there is no file entry to step back from, so
+  // expose the one-past-the-current-entry position: the existing handler
+  // then opens the current history entry instead of the entry before it.
+  // Opening that entry replaces/activates the empty tab, after which the
+  // ordinary index is visible again. An empty stack keeps the old -1 state.
+  const emptyTabActive = () => paneManager.activePane().tabs.getActiveTab()?.filePath === "";
+  const navIndex = () => {
+    const stack = navStack();
+    return stack.length > 0 && emptyTabActive() ? stack.length : historyIndex();
+  };
+  const setNavIndex = ((value: unknown) =>
+    (setHistoryIndex as (v: unknown) => unknown)(value)) as Setter<number>;
 
   // ── Drag-and-drop ──────────────────────────────────────────────────────
 
@@ -541,6 +555,15 @@ export function createAppState(config: AppStateConfig) {
   const canGoForward = () => navIndex() < navStack().length - 1;
   const hasFile = () => !!selectedFile();
   const [hasToc, setHasToc] = createSignal(false);
+  // Preview owns the #toc DOM in Preview/split modes. Edit-only mode does
+  // not mount Preview, so derive the same converter-produced block from the
+  // active tab's HTML instead of leaving the previous tab's Outline in place.
+  const editToc = createMemo<HTMLElement | null>(() => {
+    if (editorMode() !== "edit") return null;
+    const file = selectedFile();
+    if (!file || fileKind(file.name) !== "document") return null;
+    return extractTocFromHtml(html());
+  });
   const isDirty = () => editorContent() !== savedContent();
   // Whether a file has an unsaved open tab in any pane. The active tab in
   // each pane reads its live buffer; the other tabs keep their snapshot.
@@ -2397,6 +2420,7 @@ export function createAppState(config: AppStateConfig) {
     canGoForward,
     hasFile,
     hasToc,
+    editToc,
     isDirty,
     isPathDirty,
     viewerKind,

@@ -40,6 +40,7 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
+import { sanitizeHtmlFragment } from "./toc-panel.tsx";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
 import "../styles/asciidoc.css";
@@ -61,55 +62,6 @@ function nextPaintFrame(): Promise<void> {
       ? requestAnimationFrame(() => resolve())
       : setTimeout(resolve, 16),
   );
-}
-
-const BLOCKED_TAGS = new Set([
-  "applet",
-  "base",
-  "embed",
-  "frame",
-  "frameset",
-  "iframe",
-  "link",
-  "meta",
-  "object",
-  "script",
-  "style",
-]);
-
-const URL_ATTRIBUTES = new Set(["action", "formaction", "href", "src", "xlink:href"]);
-
-function isUnsafeUrl(rawValue: string): boolean {
-  const normalized = rawValue.replace(/[\u0000-\u001F\u007F\s]+/g, "").toLowerCase();
-  return normalized.startsWith("javascript:")
-    || normalized.startsWith("vbscript:")
-    || normalized.startsWith("data:text/html");
-}
-
-function sanitizeHtmlFragment(input: string): string {
-  const doc = new DOMParser().parseFromString(input, "text/html");
-
-  for (const el of Array.from(doc.querySelectorAll("*"))) {
-    const tagName = el.tagName.toLowerCase();
-    if (BLOCKED_TAGS.has(tagName)) {
-      el.remove();
-      continue;
-    }
-
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith("on") || name === "srcdoc") {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-
-      if (URL_ATTRIBUTES.has(name) && isUnsafeUrl(attr.value)) {
-        el.removeAttribute(attr.name);
-      }
-    }
-  }
-
-  return doc.body.innerHTML;
 }
 
 let mermaidId = 0;
