@@ -391,6 +391,69 @@ describe("MRK-126 per-tab undo history in the real app", () => {
   );
 
   test(
+    "a rename in the tree keeps the tab's history: Undo after the rename reaches the opened text",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      // The rename gives the tab a new id (renameOpenTab → updateTabFile).
+      // Stage 2 flushes the live history and rekeys it before the id changes.
+      // This FAILS on 4043fc9 (stage 1 without the rekey): the key change
+      // saves the history under the dead old id and installs a fresh state,
+      // so Undo is disabled right after the rename. (6fefc6a has no per-tab
+      // key at all, so it is not the discriminating baseline here.)
+      const originalLines = readFileSync(join(wsRoot, "notes.md"), "utf8").split("\n");
+      await openNotesInEdit(screen, tauri);
+      const undo = screen.getByRole("button", "Undo");
+      await expect(undo).toBeDisabled();
+
+      await clickEditorLine(tauri, "# Sample notes", "end");
+      await expect
+        .poll(() => caretStatus(tauri, "# Sample notes"), { timeout: 10_000 })
+        .toBe("caret:# Sample notes");
+      await screen
+        .getByRole("textbox")
+        .filter({ hasText: "Sample notes" })
+        .pressSequentially("r1");
+      await expect
+        .poll(() => editorText(tauri), { timeout: 10_000 })
+        .toContain("r1");
+
+      // Preview: the inline rename below commits on a defocus click on the
+      // preview article (the F6 rename-defocus path).
+      await screen.getByRole("tab", "Preview").tap();
+      await expect
+        .poll(() => modeVisibility(tauri), { timeout: 10_000 })
+        .toBe("preview-only");
+
+      // Rename through the production tree path: F2, type, defocus.
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("notes.md").press("F2");
+      await nav.getByText("notes.md").fill("notes-renamed.md");
+      await screen.getByRole("article").tap();
+      await expect(screen.getByRole("textbox", /notes-renamed/)).toBeHidden();
+      await waitForDom(
+        tauri,
+        activeTabIs("notes-renamed.md"),
+        "the renamed tab active",
+      );
+
+      // Back to Edit: the renamed tab still holds the edit AND its history.
+      await screen.getByRole("tab", "Edit").tap();
+      await expect
+        .poll(() => modeVisibility(tauri), { timeout: 10_000 })
+        .toBe("editor-only");
+      await expect
+        .poll(() => editorText(tauri), { timeout: 10_000 })
+        .toContain("r1");
+      await expect(undo).toBeEnabled();
+      await undo.tap();
+      await expect
+        .poll(() => editorLines(tauri), { timeout: 10_000 })
+        .toEqual(originalLines);
+      await assertUndoHarmless(screen, tauri, originalLines);
+    },
+  );
+
+  test(
     "close and reopen starts fresh: the discarded edit and its history are gone",
     { platforms: ["tauri"] },
     async ({ screen, tauri, wsRoot }) => {
