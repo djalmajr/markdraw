@@ -8,6 +8,9 @@ import type { AITool, ToolApprovalRequest } from "@markdraw/ai/types.ts";
 import { createAppState, type ThemeMode } from "./create-app-state.ts";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { AppShell } from "../components/app-shell.tsx";
+import { PaneView } from "../components/pane-view.tsx";
+import { EditorView } from "@codemirror/view";
+import { undo, undoDepth } from "@codemirror/commands";
 import { RightPanelTabs } from "../components/right-panel-tabs.tsx";
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import { createPaneManager } from "./create-pane-manager.ts";
@@ -4307,5 +4310,85 @@ describe("AppState — per-tab undo history (MRK-126)", () => {
       state.saveEditorHistory(pane, tabId, histEntry("after-close"));
       expect(state.loadEditorHistory(pane, tabId)).toBeUndefined();
     }, { paneManager });
+  });
+
+  it("A→B→C→A through the real PaneView and AppState: each tab keeps its own buffer and history", () => {
+    // Review F1 at the host level: A and B share their saved text, so the
+    // A→B key change used to skip the install and leave the Editor's
+    // installedKey on A — the B→C save then landed under A and returning
+    // to A showed B's text. Drives the real tab activation
+    // (openTab/activateTab — what the tab bar routes to) through the
+    // mounted PaneView's real Editor and the real AppState store.
+    const fileEntry = (path: string): FSEntry => ({ kind: "file", path, name: path.split("/").pop()! });
+    let dispose!: () => void;
+    const state = createRoot((stop) => {
+      dispose = stop;
+      return createAppState(makeConfig());
+    });
+    let rendered: ReturnType<typeof render> | undefined;
+    try {
+      const pane = state.paneManager.activePane();
+      runWithOwner(null, () => pane.setEditorMode("edit"));
+      rendered = render(() => <PaneView pane={pane} state={state} paneIndex={0} isActive />);
+      flush();
+
+      const open = (path: string, content: string) => {
+        const entry = fileEntry(path);
+        let id = "";
+        runWithOwner(null, () => {
+          id = pane.tabs.openTab(entry, "root");
+          pane.tabs.updateTabContent(id, { editorContent: content, savedContent: content, needsLoad: false });
+          pane.setSelectedFile(entry);
+          pane.setSelectedRootId("root");
+          pane.setEditorContent(content);
+          pane.setSavedContent(content);
+        });
+        flush();
+        return id;
+      };
+
+      // The editor mounts with the first tab (documentKey = its id).
+      const tabA = open("a.md", "shared");
+      const cm = EditorView.findFromDOM(
+        rendered.container.querySelector(".cm-editor") as HTMLElement,
+      )!;
+      expect(cm.state.doc.toString()).toBe("shared");
+
+      const edit = (text: string) => runWithOwner(null, () => {
+        cm.dispatch({
+          changes: { from: cm.state.doc.length, insert: text },
+          selection: { anchor: cm.state.doc.length + text.length },
+          userEvent: "input.type",
+        });
+      });
+
+      edit("A1");
+      expect(cm.state.doc.toString()).toBe("sharedA1");
+
+      // A → B: equal saved text — the F1 trigger. B's document installs
+      // fresh; A's edited document is saved under A.
+      const tabB = open("b.md", "shared");
+      expect(cm.state.doc.toString()).toBe("shared");
+      expect(undoDepth(cm.state)).toBe(0);
+      edit("B1");
+
+      // B → C: distinct text — B's own document (buffer + history) saves
+      // under B, never under A.
+      open("c.md", "C text");
+      expect(cm.state.doc.toString()).toBe("C text");
+      expect(state.loadEditorHistory(pane, tabB)?.lineage).toBe("shared");
+
+      // Back to A: its own entry survived — buffer and history intact.
+      runWithOwner(null, () => pane.tabs.activateTab(tabA));
+      flush();
+      expect(cm.state.doc.toString()).toBe("sharedA1");
+
+      // The production undo command reaches A's original text.
+      runWithOwner(null, () => undo(cm));
+      expect(cm.state.doc.toString()).toBe("shared");
+    } finally {
+      cleanup();
+      dispose();
+    }
   });
 });

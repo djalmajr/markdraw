@@ -708,13 +708,46 @@ export function Editor(props: EditorProps) {
           store?.drop(nextKey);
         } else if (entry && nextKey !== undefined) {
           // The content changed while the view was away (an external reload
-          // the watcher adopted): disk wins — drop the stale entry and let
-          // the swap below start the document fresh, out of the undo
-          // history. No undo into the pre-change text.
+          // the watcher adopted): disk wins — drop the stale entry; the
+          // fresh install below starts the document with an empty history.
+          // No undo into the pre-change text.
           store?.drop(nextKey);
         }
-        // No entry (or a stale one): today's MRK-75 behaviour — the content
-        // swap below installs the document with an empty history.
+        // No restorable entry for the new key: the view must end up holding
+        // the NEW key's document — install the incoming content fresh, even
+        // when its text equals the current document's. The equal-content
+        // early return used to leave `installedKey` on the outgoing key, so
+        // the next transition saved the intermediate document under the
+        // first key (MRK-126 review F1). The outgoing document — buffer and
+        // history — was saved under the outgoing key above; the fresh
+        // install drops its history from the view, because history belongs
+        // to that key.
+        lastAppliedExternalContent = content;
+        if (view.state.doc.toString() !== content) {
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: content },
+            // Tag the dispatch so updateListener can skip onChange —
+            // this is a content swap from the parent, not a user edit.
+            // Keep it out of the undo history too (MRK-75): a file/tab swap
+            // is not an edit. Recorded, it lights up Undo on a pristine
+            // document whose first press swaps another file's text in —
+            // which autosave then persists across files.
+            annotations: [externalContentSwap.of(true), Transaction.addToHistory.of(false)],
+            // A pending AI diff belongs to the old document — drop it on swap.
+            effects: clearAiDiffs.of(null),
+          });
+        } else {
+          // Same text, different document: a fresh state, so the outgoing
+          // tab's history leaves the view and the toolbar reads empty — and
+          // `installedKey` below follows the key the view now holds.
+          view.setState(EditorState.create({ doc: content, extensions: buildExtensions() }));
+          emitHistoryState(view.state);
+          // setState reset the compartments to their initial values.
+          syncLanguage(untrack(() => props.fileName));
+        }
+        installedKey = nextKey;
+        refreshSearchAfterSwap();
+        return;
       }
       if (content === lastAppliedExternalContent) return;
       lastAppliedExternalContent = content;
