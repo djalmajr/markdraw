@@ -675,6 +675,10 @@ function moveTabActions(
     pushNavHistory: () => {},
     rebindReader: () => {},
     autoRefresh: () => {},
+    // MRK-126 per-tab undo history hooks: no-ops, the move here has no editor.
+    flushEditorHistory: () => {},
+    rekeyEditorHistory: () => {},
+    transferEditorHistory: () => {},
   } as unknown as Parameters<typeof createTabActions>[0]["state"];
   return createTabActions({
     state,
