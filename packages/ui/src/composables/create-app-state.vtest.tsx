@@ -4214,3 +4214,98 @@ describe("AppState — fragmento pendente com dono (F6)", () => {
     });
   });
 });
+
+describe("AppState — per-tab undo history (MRK-126)", () => {
+  const entry = (path: string): FSEntry => ({ kind: "file", path, name: path.split("/").pop()! });
+  const histEntry = (lineage: string) => ({ lineage, json: { doc: lineage } });
+
+  function open(pane: PaneStore0, path: string) {
+    pane.setSelectedRootId("root");
+    pane.setSelectedFile(entry(path));
+    pane.tabs.loadInActiveTab(entry(path), "root");
+    flush();
+  }
+
+  it("closing a tab prunes its entry and reopening it starts empty", () => {
+    // Mutation captured: a prune that never drops would leave the closed
+    // tab's entry behind, and the reopen below would find the old history.
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    withState((state) => {
+      open(pane, "a.md");
+      const tabId = pane.tabs.activeTabId()!;
+      state.saveEditorHistory(pane, tabId, histEntry("saved-a"));
+      expect(state.loadEditorHistory(pane, tabId)).toBeDefined();
+
+      pane.tabs.closeTab(tabId);
+      flush();
+      expect(state.loadEditorHistory(pane, tabId)).toBeUndefined();
+
+      const reopened = pane.tabs.reopenClosedTab();
+      expect(reopened?.id).toBe(tabId);
+      flush();
+      expect(state.loadEditorHistory(pane, tabId)).toBeUndefined();
+    }, { paneManager });
+  });
+
+  it("twins in two panes never share an entry", () => {
+    // Both panes open the same file: the tab id strings are equal (the
+    // pane-scoping is what keeps the two buffers' histories apart).
+    const paneManager = createPaneManager();
+    paneManager.splitFromActive();
+    flush();
+    const [pane0, pane1] = paneManager.panes() as [PaneStore0, PaneStore0];
+    withState((state) => {
+      open(pane0, "doc.md");
+      open(pane1, "doc.md");
+      const tab0 = pane0.tabs.activeTabId()!;
+      const tab1 = pane1.tabs.activeTabId()!;
+      expect(tab0).toBe(tab1);
+
+      state.saveEditorHistory(pane0, tab0, histEntry("buffer-0"));
+      state.saveEditorHistory(pane1, tab1, histEntry("buffer-1"));
+      expect(state.loadEditorHistory(pane0, tab0)?.lineage).toBe("buffer-0");
+      expect(state.loadEditorHistory(pane1, tab1)?.lineage).toBe("buffer-1");
+
+      state.dropEditorHistory(pane0, tab0);
+      expect(state.loadEditorHistory(pane0, tab0)).toBeUndefined();
+      expect(state.loadEditorHistory(pane1, tab1)?.lineage).toBe("buffer-1");
+    }, { paneManager });
+  });
+
+  it("collapsing a pane drops its entries and keeps the survivor's", () => {
+    const paneManager = createPaneManager();
+    paneManager.splitFromActive();
+    flush();
+    const [pane0, pane1] = paneManager.panes() as [PaneStore0, PaneStore0];
+    withState((state) => {
+      open(pane0, "keep.md");
+      open(pane1, "drop.md");
+      const keepId = pane0.tabs.activeTabId()!;
+      const dropId = pane1.tabs.activeTabId()!;
+      state.saveEditorHistory(pane0, keepId, histEntry("survivor"));
+      state.saveEditorHistory(pane1, dropId, histEntry("collapsed"));
+
+      paneManager.collapseRightPane();
+      flush();
+      expect(state.loadEditorHistory(pane1, dropId)).toBeUndefined();
+      expect(state.loadEditorHistory(pane0, keepId)?.lineage).toBe("survivor");
+    }, { paneManager });
+  });
+
+  it("a late save after a close does not re-seed the entry", () => {
+    // The store's liveness gate: the unmount/key-change save of a close
+    // lands after the tab left the list and must be refused.
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    withState((state) => {
+      open(pane, "a.md");
+      const tabId = pane.tabs.activeTabId()!;
+      state.saveEditorHistory(pane, tabId, histEntry("before-close"));
+      pane.tabs.closeTab(tabId);
+      flush();
+      state.saveEditorHistory(pane, tabId, histEntry("after-close"));
+      expect(state.loadEditorHistory(pane, tabId)).toBeUndefined();
+    }, { paneManager });
+  });
+});

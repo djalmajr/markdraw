@@ -12,7 +12,7 @@ import {
   ViewPlugin,
   WidgetType,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { languages as knownLanguages } from "@codemirror/language-data";
 import {
@@ -32,6 +32,7 @@ function markdownLanguage() {
   return markdown({ codeLanguages: knownLanguages });
 }
 import { findTextMatches, SearchOverlay, type SearchOptions } from "./search-overlay.tsx";
+import type { EditorHistory, EditorHistoryEntry } from "../composables/create-editor-history-store.ts";
 import {
   aiDiffCount,
   aiDiffField,
@@ -54,6 +55,12 @@ import {
  * tick its content lands.
  */
 const externalContentSwap = Annotation.define<true>();
+
+/** The state fields `EditorState.toJSON`/`fromJSON` carry across a document
+ *  save/restore (MRK-126): the undo history travels with the document it was
+ *  recorded on — a history is only valid against that document, so text,
+ *  selection and history serialize as one unit. */
+const HISTORY_JSON_FIELDS = { history: historyField };
 
 type IndentMode = "tabs" | "spaces";
 
@@ -94,6 +101,19 @@ interface EditorProps {
    *  read the selection/cursor, anchor the inline overlay, and apply AI edits.
    *  New pattern (not the prop-driven scrollToLine) — kept narrow on purpose. */
   onReady?: (api: EditorApi) => void;
+  /** Per-tab undo history (MRK-126): the pane-bound handle of the host's
+   *  document store. With it, the view saves its document's serialized state
+   *  under `documentKey` when the key changes or the view unmounts, and
+   *  restores the saved state when the key changes back to a document whose
+   *  saved content still matches (`lineage`). Omitted → every whole-document
+   *  change behaves exactly as before: the MRK-75 swap, tagged out of the
+   *  undo history. */
+  history?: EditorHistory;
+  /** The tab id whose document the view should hold — the history key
+   *  (pane identity comes from the host's pane-bound `history` handle). Read
+   *  only as the key to save under / restore from; the document text itself
+   *  still comes from `content`. */
+  documentKey?: string | null;
   /** Fired when the selection changes: a non-empty selection (with screen
    *  coords for anchoring a popover) or `null` when it collapses. Only emitted
    *  when a consumer is wired, so the listener stays cheap otherwise. */
@@ -187,6 +207,12 @@ export function Editor(props: EditorProps) {
   // Only a real `props.content` change may replace the document. Search
   // state is read as a snapshot in the apply phase, never as a trigger.
   let lastAppliedExternalContent: string | undefined;
+  // The key whose document the view actually holds (MRK-126): set when a
+  // state is installed — at mount, by a content swap or by a restore — never
+  // on a bare key change. The outgoing save goes under THIS key, not under
+  // the live `props.documentKey`, which a close/switch in the same flush has
+  // already moved to the next document.
+  let installedKey: string | undefined;
   let lastSyncScrollTargetVersion = untrack(() => props.syncScrollTargetVersion);
   let lastScrollToLineVersion = untrack(() => props.scrollToLineVersion ?? 0);
   let lastUndoTrigger = untrack(() => props.undoTrigger);
@@ -413,70 +439,128 @@ export function Editor(props: EditorProps) {
     return Math.max(0, Math.min(1, ratio));
   }
 
+  /** The view's extension set — built once per state install (mount, content
+   *  swap, MRK-126 restore) so a restored state carries the same compartments
+   *  a freshly mounted one would. */
+  function buildExtensions(): Extension[] {
+    return [
+      lineNumbersCompartment.of(props.showLineNumbers ? lineNumbers() : []),
+      history({ minDepth: EDITOR_HISTORY_MIN_DEPTH }),
+      bracketMatching(),
+      highlightActiveLine(),
+      syntaxHighlighting(defaultHighlightStyle),
+      languageCompartment.of(markdownLanguage()),
+      keymap.of([...defaultKeymap, ...historyKeymap]),
+      invisiblesCompartment.of(props.showInvisibles ? visibleWhitespace : []),
+      indentCompartment.of([
+        EditorState.tabSize.of(props.indentSize),
+        indentUnit.of(props.indentMode === "tabs" ? "\t" : " ".repeat(props.indentSize)),
+      ]),
+      themeCompartment.of(props.darkMode ? darkTheme : lightTheme),
+      wrapCompartment.of(props.wrapText ? EditorView.lineWrapping : []),
+      searchHighlightCompartment.of([]),
+      aiDiffField,
+      EditorView.updateListener.of((update) => {
+        emitHistoryState(update.state);
+        // Selection popover (Add to chat / Quick Edit). Lazy: only when wired,
+        // and only on a real selection change.
+        if (props.onSelectionPopover && update.selectionSet) {
+          const sel = update.state.selection.main;
+          const text = sel.empty ? "" : update.state.doc.sliceString(sel.from, sel.to);
+          const coords = sel.empty ? null : update.view.coordsAtPos(sel.to);
+          props.onSelectionPopover(
+            !sel.empty && text.trim() && coords
+              ? { from: sel.from, to: sel.to, text, left: coords.left, bottom: coords.bottom }
+              : null,
+          );
+        }
+        if (update.docChanged) {
+          // Skip onChange when the doc swap came from the parent
+          // setting `props.content` (file load, etc.). Otherwise
+          // the pin-on-edit rule in pane-view treats every file
+          // open as the user's first keystroke.
+          const isExternalSwap = update.transactions.some((t) =>
+            t.annotation(externalContentSwap),
+          );
+          if (!isExternalSwap) {
+            props.onChange(update.state.doc.toString());
+          }
+          // CodeMirror forbids dispatching another update inside its listener.
+          // Defer the search refresh and read the latest query once it runs.
+          if (!searchRefreshQueued) {
+            searchRefreshQueued = true;
+            queueMicrotask(() => {
+              searchRefreshQueued = false;
+              if (!view) return;
+              const search = untrack(() => ({ open: props.searchOpen, query: searchQuery(), options: searchOptions() }));
+              if (search.open && search.query) recomputeMatches(search.query, search.options);
+            });
+          }
+        }
+      }),
+    ];
+  }
+
+  /** Rebuild a saved document (text, selection, undo history) from its
+   *  serialized state. Corrupt or foreign JSON yields undefined — a saved
+   *  history is never applied to text it was not recorded on; the caller
+   *  drops the entry and starts fresh. */
+  function restoreState(entry: EditorHistoryEntry): EditorState | undefined {
+    try {
+      return EditorState.fromJSON(entry.json, { extensions: buildExtensions() }, HISTORY_JSON_FIELDS);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Hand the live view's document to its history key (MRK-126). Under
+   *  `installedKey` — the key whose document the view actually holds — never
+   *  the live `props.documentKey`, which a close/switch in the same flush has
+   *  already moved on. No-op on an unwired editor. */
+  function saveLiveHistory(): void {
+    untrack(() => {
+      const key = installedKey;
+      const store = props.history;
+      if (!view || key === undefined || !store) return;
+      store.save(key, {
+        lineage: lastAppliedExternalContent ?? "",
+        json: view.state.toJSON(HISTORY_JSON_FIELDS),
+      });
+    });
+  }
+
+  /** Re-run an open find against the document that just landed (swap or
+   *  restore). Snapshot: opening/finding/changing options must never become
+   *  a document-swap trigger and clobber unsaved edits. */
+  function refreshSearchAfterSwap(): void {
+    const searchOpen = untrack(() => props.searchOpen);
+    const query = untrack(searchQuery);
+    const options = untrack(searchOptions);
+    if (searchOpen && query) recomputeMatches(query, options);
+  }
+
   onSettled(() => {
     if (!containerRef) return;
 
-    const state = EditorState.create({
-      doc: props.content,
-      extensions: [
-        lineNumbersCompartment.of(props.showLineNumbers ? lineNumbers() : []),
-        history({ minDepth: EDITOR_HISTORY_MIN_DEPTH }),
-        bracketMatching(),
-        highlightActiveLine(),
-        syntaxHighlighting(defaultHighlightStyle),
-        languageCompartment.of(markdownLanguage()),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
-        invisiblesCompartment.of(props.showInvisibles ? visibleWhitespace : []),
-        indentCompartment.of([
-          EditorState.tabSize.of(props.indentSize),
-          indentUnit.of(props.indentMode === "tabs" ? "\t" : " ".repeat(props.indentSize)),
-        ]),
-        themeCompartment.of(props.darkMode ? darkTheme : lightTheme),
-        wrapCompartment.of(props.wrapText ? EditorView.lineWrapping : []),
-        searchHighlightCompartment.of([]),
-        aiDiffField,
-        EditorView.updateListener.of((update) => {
-          emitHistoryState(update.state);
-          // Selection popover (Add to chat / Quick Edit). Lazy: only when wired,
-          // and only on a real selection change.
-          if (props.onSelectionPopover && update.selectionSet) {
-            const sel = update.state.selection.main;
-            const text = sel.empty ? "" : update.state.doc.sliceString(sel.from, sel.to);
-            const coords = sel.empty ? null : update.view.coordsAtPos(sel.to);
-            props.onSelectionPopover(
-              !sel.empty && text.trim() && coords
-                ? { from: sel.from, to: sel.to, text, left: coords.left, bottom: coords.bottom }
-                : null,
-            );
-          }
-          if (update.docChanged) {
-            // Skip onChange when the doc swap came from the parent
-            // setting `props.content` (file load, etc.). Otherwise
-            // the pin-on-edit rule in pane-view treats every file
-            // open as the user's first keystroke.
-            const isExternalSwap = update.transactions.some((t) =>
-              t.annotation(externalContentSwap),
-            );
-            if (!isExternalSwap) {
-              props.onChange(update.state.doc.toString());
-            }
-            // CodeMirror forbids dispatching another update inside its listener.
-            // Defer the search refresh and read the latest query once it runs.
-            if (!searchRefreshQueued) {
-              searchRefreshQueued = true;
-              queueMicrotask(() => {
-                searchRefreshQueued = false;
-                if (!view) return;
-                const search = untrack(() => ({ open: props.searchOpen, query: searchQuery(), options: searchOptions() }));
-                if (search.open && search.query) recomputeMatches(search.query, search.options);
-              });
-            }
-          }
-        }),
-      ],
-    });
+    // The key whose document this view is about to hold (MRK-126): when the
+    // store holds this tab's saved state and its lineage still matches the
+    // content, the tab's own document — its buffer, which may legitimately
+    // differ from `content` while an edit is unsaved, with its history — is
+    // installed back. A stale entry (the content changed while the view was
+    // away: an external reload the watcher adopted) is dropped and the
+    // document starts fresh on `props.content` with an empty history.
+    const mountKey = untrack(() => props.documentKey ?? undefined);
+    const entry = mountKey !== undefined ? untrack(() => props.history?.load(mountKey)) : undefined;
+    let state: EditorState | undefined;
+    if (entry !== undefined && mountKey !== undefined) {
+      if (entry.lineage === props.content) state = restoreState(entry);
+      if (!state) untrack(() => props.history?.drop(mountKey));
+    }
+    state ??= EditorState.create({ doc: props.content, extensions: buildExtensions() });
 
     view = new EditorView({ state, parent: containerRef });
+    installedKey = mountKey;
+    lastAppliedExternalContent = props.content;
     emitHistoryState(state);
     // The compartment's initial value is markdown; a non-document file opened
     // directly (the fileName effect is deferred) still needs its language.
@@ -574,6 +658,9 @@ export function Editor(props: EditorProps) {
 
     window.addEventListener("keydown", onWindowKeyDown);
     return () => {
+      // The view's document history goes out under the key the view actually
+      // held (MRK-126) — before the view is destroyed.
+      saveLiveHistory();
       cancelAnimationFrame(scrollRaf);
       scrollEl.removeEventListener("scroll", onScroll);
       window.removeEventListener("keydown", onWindowKeyDown);
@@ -582,14 +669,58 @@ export function Editor(props: EditorProps) {
     };
   });
 
+  // The document this view holds: `props.content` swaps (MRK-75: tagged out
+  // of the undo history) and `props.documentKey` changes (MRK-126: the
+  // outgoing document's history is saved under the key the view actually
+  // holds, and the incoming document's is restored when its lineage still
+  // matches). ONE effect, so the outgoing save always reads the outgoing
+  // lineage before the incoming content is applied — the order the two
+  // signal writes of a tab switch arrive in is not the Editor's choice.
   createEffect(
-    () => props.content,
-    (newContent) => {
-      if (!view || newContent === lastAppliedExternalContent) return;
-      lastAppliedExternalContent = newContent;
-      if (view.state.doc.toString() !== newContent) {
+    () => ({ content: props.content, key: props.documentKey }),
+    ({ content, key }) => {
+      if (!view) return;
+      const store = untrack(() => props.history);
+      const nextKey = key ?? undefined;
+      if (nextKey !== installedKey) {
+        saveLiveHistory();
+        const entry = nextKey !== undefined && store ? store.load(nextKey) : undefined;
+        if (entry && entry.lineage === content && nextKey !== undefined) {
+          // The tab's own document: its buffer — which legitimately differs
+          // from `content` while an edit is unsaved — with its history.
+          const restored = restoreState(entry);
+          if (restored) {
+            // setState, not a dispatch: the install is not a change OF this
+            // document, so no onChange fires (the buffer is already the
+            // pane's) and the swap annotations never come into play.
+            view.setState(restored);
+            installedKey = nextKey;
+            lastAppliedExternalContent = content;
+            // setState does not run the updateListener; emit the toolbar
+            // state the restored history's depth implies.
+            emitHistoryState(view.state);
+            // setState reset the compartments to their initial values.
+            syncLanguage(untrack(() => props.fileName));
+            refreshSearchAfterSwap();
+            return;
+          }
+          // Corrupt payload: never applied to text it was not recorded on.
+          store?.drop(nextKey);
+        } else if (entry && nextKey !== undefined) {
+          // The content changed while the view was away (an external reload
+          // the watcher adopted): disk wins — drop the stale entry and let
+          // the swap below start the document fresh, out of the undo
+          // history. No undo into the pre-change text.
+          store?.drop(nextKey);
+        }
+        // No entry (or a stale one): today's MRK-75 behaviour — the content
+        // swap below installs the document with an empty history.
+      }
+      if (content === lastAppliedExternalContent) return;
+      lastAppliedExternalContent = content;
+      if (view.state.doc.toString() !== content) {
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: newContent },
+          changes: { from: 0, to: view.state.doc.length, insert: content },
           // Tag the dispatch so updateListener can skip onChange —
           // this is a content swap from the parent, not a user edit.
           // Keep it out of the undo history too (MRK-75): a file/tab swap
@@ -600,12 +731,9 @@ export function Editor(props: EditorProps) {
           // A pending AI diff belongs to the old document — drop it on swap.
           effects: clearAiDiffs.of(null),
         });
-        // Snapshot the search state: opening/finding/changing options must
-        // never become a document-swap trigger and clobber unsaved edits.
-        const searchOpen = untrack(() => props.searchOpen);
-        const query = untrack(searchQuery);
-        const options = untrack(searchOptions);
-        if (searchOpen && query) recomputeMatches(query, options);
+        // The swap installed the new key's document (MRK-126).
+        installedKey = nextKey;
+        refreshSearchAfterSwap();
       }
     },
   );

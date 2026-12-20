@@ -4,6 +4,11 @@ import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
 import type { PaneStore } from "./create-pane-store.ts";
+import {
+  createEditorHistoryStore,
+  type EditorHistory,
+  type EditorHistoryEntry,
+} from "./create-editor-history-store.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
 import type { ChatTurn } from "./create-ai-chat-store.ts";
 import { createAiInlineStore } from "./create-ai-inline-store.ts";
@@ -1887,6 +1892,54 @@ export function createAppState(config: AppStateConfig) {
     },
   );
 
+  // ── Per-tab undo history (MRK-126) ─────────────────────────────────────
+  // Undo history belongs to a tab's document, not to the mounted CodeMirror
+  // view: a tab switch or a pane teardown destroys the view, and a fresh one
+  // starts with a fresh history. The store is pane-scoped (a history never
+  // crosses panes or twins — two panes can hold the same file with
+  // independent buffers) and keyed by tab id, the document identity per tab
+  // instance. Entries die with their document, the same way the preview
+  // records above do: a tab that left the live list (closed, a preview slot
+  // recycled, a record renamed away — the rekey is stage 2) is pruned and
+  // reopening starts fresh, and a pane that left the layout (collapse)
+  // drops whole. `save` re-checks liveness, so a late save after a close
+  // cannot re-seed. In-memory only: nothing persists across restarts.
+  const editorHistoryStore = createEditorHistoryStore();
+
+  function saveEditorHistory(pane: PaneStore, tabId: string, entry: EditorHistoryEntry) {
+    editorHistoryStore.forPane(pane).save(tabId, entry);
+  }
+
+  function loadEditorHistory(pane: PaneStore, tabId: string) {
+    return editorHistoryStore.forPane(pane).load(tabId);
+  }
+
+  function dropEditorHistory(pane: PaneStore, tabId: string) {
+    editorHistoryStore.forPane(pane).drop(tabId);
+  }
+
+  /** The pane-bound handle the Editor of `pane` saves/restores through. */
+  function editorHistoryFor(pane: PaneStore): EditorHistory {
+    return editorHistoryStore.forPane(pane);
+  }
+
+  let knownHistoryPanes: readonly PaneStore[] = [];
+  createEffect(
+    // The getter reads each pane's live tab ids, so the effect re-runs when
+    // a tab list changes (the prunePublished getter above does the same).
+    () => paneManager.panes().map((pane) => [pane, new Set(pane.tabs.tabs().map((tab) => tab.id))] as const),
+    (panes) => {
+      const live = new Set(panes.map(([pane]) => pane));
+      for (const pane of knownHistoryPanes) {
+        if (!live.has(pane)) editorHistoryStore.dropPane(pane);
+      }
+      knownHistoryPanes = panes.map(([pane]) => pane);
+      for (const [pane, liveTabs] of panes) {
+        editorHistoryStore.prunePane(pane, liveTabs);
+      }
+    },
+  );
+
   const stillShown = (pane: PaneStore, job: EditJob) =>
     pane.tabs.activeTabId() === job.tabId
     && pane.selectedFile()?.path === job.filePath
@@ -2317,6 +2370,10 @@ export function createAppState(config: AppStateConfig) {
     rebindReader,
     setReaderFactory,
     carryEdit,
+    saveEditorHistory,
+    loadEditorHistory,
+    dropEditorHistory,
+    editorHistoryFor,
     previewReflects,
     notePreviewed,
     notePreviewFailed,
