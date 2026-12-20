@@ -774,6 +774,39 @@ describe("Editor per-tab undo history (MRK-126)", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("an A→B swap whose text matches the view keeps the caret where it was", () => {
+    // The view holds exactly B's text, so the key change takes the
+    // equal-text fresh-state branch. Mutation captured: building that state
+    // without the outgoing selection drops the caret to offset 0.
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const historyStates: { canRedo: boolean; canUndo: boolean }[] = [];
+    const store = fakeHistory();
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({
+          content: "shared text",
+          onHistoryStateChange: (state) => historyStates.push(state),
+        })}
+        documentKey={key()}
+        history={store.history}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    view.dispatch({ selection: { anchor: 4 } });
+    const before = view.state;
+
+    setKey("tab-b");
+    flush();
+    // A fresh state was installed (B's own document) …
+    expect(view.state).not.toBe(before);
+    expect(view.state.doc.toString()).toBe("shared text");
+    expect(historyStates.at(-1)).toEqual({ canRedo: false, canUndo: false });
+    // … and the caret did not jump.
+    expect(view.state.selection.main.head).toBe(4);
+  });
+
   it("an editor without the store behaves exactly like today", () => {
     // documentKey wired, history absent: the key must never reach a store
     // and the swap stays the MRK-75 swap.

@@ -740,7 +740,15 @@ export function Editor(props: EditorProps) {
           // Same text, different document: a fresh state, so the outgoing
           // tab's history leaves the view and the toolbar reads empty — and
           // `installedKey` below follows the key the view now holds.
-          view.setState(EditorState.create({ doc: content, extensions: buildExtensions() }));
+          // The text is identical, so the outgoing selection is valid here and
+          // the caret stays where the user left it (MRK-126 stage 1 review 2 F1).
+          view.setState(
+            EditorState.create({
+              doc: content,
+              selection: view.state.selection,
+              extensions: buildExtensions(),
+            }),
+          );
           emitHistoryState(view.state);
           // setState reset the compartments to their initial values.
           syncLanguage(untrack(() => props.fileName));
