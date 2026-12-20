@@ -112,7 +112,7 @@ const tabOpen = (name: string) =>
  *  dblclick handler pins it, as a user's double-click does. */
 async function pinTab(tauri: TauriFixtures["tauri"], name: string): Promise<void> {
   await tauri.evalJs(
-    `(() => { const el = document.querySelector('div.tab-bar-item[aria-label=' + JSON.stringify(${'${JSON.stringify(name)}'}) + ']'); if (!el) throw new Error('no tab item'); el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); return 'pinned'; })()`,
+    `(() => { const el = document.querySelector(${JSON.stringify(`div.tab-bar-item[aria-label="${name}"]`)}); if (!el) throw new Error('no tab item'); el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); return 'pinned'; })()`,
   );
 }
 
