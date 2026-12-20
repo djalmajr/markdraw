@@ -140,4 +140,70 @@ describe("pending open files (MRK-131 slice 2 F1)", () => {
     await replayPendingOpenFiles(open, isDialogOpen);
     expect(opened).toEqual(["/notes/direct.md"]);
   });
+
+  // MRK-131 slice 2 fix round 1 F2 [replay-serialization] — the reviewer's
+  // two probes as tests: a request arriving during a slow replay must not
+  // overtake queued items (arrival order), and a concurrent replay call must
+  // JOIN the running drain instead of returning "already done".
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("probe-replay-order-complete: a request during a slow replay waits its turn — exact arrival order", async () => {
+    const resolvers: Array<() => void> = [];
+    const slowOpen = (path: string) =>
+      new Promise<void>((resolve) => {
+        opened.push(path);
+        resolvers.push(resolve);
+      });
+    // Two requests behind the dialog; the drain starts with a.md parked.
+    dialogOpen = true;
+    requestPendingOpenFile("/notes/a.md", slowOpen, isDialogOpen);
+    requestPendingOpenFile("/notes/b.md", slowOpen, isDialogOpen);
+    dialogOpen = false;
+    const replay = replayPendingOpenFiles(slowOpen, isDialogOpen);
+    expect(opened).toEqual(["/notes/a.md"]);
+    // c.md arrives WHILE the drain runs, with NO dialog open — the pre-fix
+    // code opened it immediately (overtaking b.md): [a, c, b].
+    requestPendingOpenFile("/notes/c.md", slowOpen, isDialogOpen);
+    expect(opened).toEqual(["/notes/a.md"]);
+    resolvers[0]!();
+    await tick();
+    // Arrival order: b.md (queued first) goes before c.md.
+    expect(opened).toEqual(["/notes/a.md", "/notes/b.md"]);
+    resolvers[1]!();
+    await tick();
+    expect(opened).toEqual(["/notes/a.md", "/notes/b.md", "/notes/c.md"]);
+    resolvers[2]!();
+    await replay;
+    expect(opened).toEqual(["/notes/a.md", "/notes/b.md", "/notes/c.md"]);
+  });
+
+  it("probe-replay-join: a concurrent replay call joins the drain — its promise settles only when the drain is done", async () => {
+    const resolvers: Array<() => void> = [];
+    const slowOpen = (path: string) =>
+      new Promise<void>((resolve) => {
+        opened.push(path);
+        resolvers.push(resolve);
+      });
+    dialogOpen = true;
+    requestPendingOpenFile("/notes/a.md", slowOpen, isDialogOpen);
+    requestPendingOpenFile("/notes/b.md", slowOpen, isDialogOpen);
+    dialogOpen = false;
+    const first = replayPendingOpenFiles(slowOpen, isDialogOpen);
+    let secondDone = false;
+    const second = replayPendingOpenFiles(slowOpen, isDialogOpen)
+      .then(() => { secondDone = true; });
+    // The pre-fix code returned from the second call immediately while the
+    // drain was still parked on a.md — the join must wait.
+    expect(secondDone).toBe(false);
+    expect(opened).toEqual(["/notes/a.md"]);
+    resolvers[0]!();
+    await tick();
+    // The SAME drain took b.md — no second pass interleaved.
+    expect(opened).toEqual(["/notes/a.md", "/notes/b.md"]);
+    resolvers[1]!();
+    await first;
+    await second;
+    expect(secondDone).toBe(true);
+    expect(opened).toEqual(["/notes/a.md", "/notes/b.md"]);
+  });
 });

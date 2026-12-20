@@ -8,46 +8,58 @@
 // items wait for the next settle.
 
 const queue: string[] = [];
-let replaying = false;
+/** The one running drain, shared by every concurrent replay call
+ *  (MRK-131 slice 2 fix round 1 F2 [replay-serialization]). */
+let draining: Promise<void> | null = null;
 
 /** Queue an open request that arrived behind an open confirmation. */
 export function enqueuePendingOpenFile(path: string): void {
   queue.push(path);
 }
 
-/** The `open-file` entry: a request with no confirmation open opens at once
- *  (as today); one behind an open confirmation is queued in arrival order.
- *  An empty payload does nothing (the listener's own guard). */
+/** The `open-file` entry: a request with no confirmation open and no drain
+ *  running opens at once (as today); one behind an open confirmation — or
+ *  while a drain is running, even with no dialog open — is appended to the
+ *  queue in arrival order (opening it immediately would overtake the items
+ *  already queued; the running drain picks appended items up, it re-checks
+ *  the queue). An empty payload does nothing (the listener's own guard). */
 export function requestPendingOpenFile(
   path: string | null | undefined,
   open: (path: string) => unknown,
   isDialogOpen: () => boolean,
 ): void {
   if (!path) return;
-  if (isDialogOpen()) {
+  if (isDialogOpen() || draining) {
     enqueuePendingOpenFile(path);
     return;
   }
   void open(path);
 }
 
-/** Drain the queue through `open`, in order, while no dialog is open. One
- *  replay runs at a time — a settle during a running replay joins it (the
- *  loop re-checks the queue), so two settles never interleave the order —
- *  and a dialog opening mid-replay stops it: the remaining items wait for
- *  the next settle. */
-export async function replayPendingOpenFiles(
+/** Drain the queue through `open`, in order, while no dialog is open: one
+ *  serialized drain, and concurrent replay calls SHARE its promise — the
+ *  returned promise settles when the whole drain (including items appended
+ *  after the call) has finished. A dialog opening mid-drain pauses it: the
+ *  remaining items wait for the next settle. */
+export function replayPendingOpenFiles(
   open: (path: string) => unknown,
   isDialogOpen: () => boolean,
 ): Promise<void> {
-  if (replaying) return;
-  replaying = true;
-  try {
-    while (queue.length > 0 && !isDialogOpen()) {
-      const path = queue.shift()!;
-      await open(path);
+  if (draining) return draining;
+  // The shared promise is assigned BEFORE the drain starts, so a reentrant
+  // request (from inside `open`, say) joins instead of bypassing.
+  let finish!: () => void;
+  draining = new Promise<void>((resolve) => { finish = resolve; });
+  void (async () => {
+    try {
+      while (queue.length > 0 && !isDialogOpen()) {
+        const path = queue.shift()!;
+        await open(path);
+      }
+    } finally {
+      draining = null;
+      finish();
     }
-  } finally {
-    replaying = false;
-  }
+  })();
+  return draining;
 }

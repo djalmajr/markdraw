@@ -93,13 +93,19 @@ export function ConfirmDialog() {
   };
 
   function settle(value: ConfirmResult) {
+    // Idempotent per dialog (MRK-131 slice 2 fix round 1 F1
+    // [settle-double-fire]): once this dialog's resolver is consumed, later
+    // calls — a second click on a button mid exit-transition, a backdrop
+    // dismiss after a button — return early. The settle listeners fire
+    // exactly once per dialog, and the first choice stands.
+    if (!resolveFn) return;
     setConfirmOpen(false);
     // Queued before the resolve: a subscriber (and the test awaiting the
     // promise) sees the settled state and the fired notification.
     queueMicrotask(() => {
       for (const listener of settledListeners) listener();
     });
-    resolveFn?.(value);
+    resolveFn(value);
     resolveFn = null;
   }
 

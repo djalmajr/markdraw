@@ -100,6 +100,59 @@ describe("confirm-dialog gate (MRK-131 slice 2)", () => {
     expect(appShortcutAllowed()).toBe(true);
   });
 
+  // MRK-131 slice 2 fix round 1 F1 [settle-double-fire]: settle is idempotent
+  // per dialog — the second call of ANY kind (a double click mid
+  // exit-transition, a dismiss after a button) returns early; the listeners
+  // fire exactly once and the first choice stands.
+  it("a double click on Cancel notifies the subscribers exactly once", async () => {
+    render(() => <ConfirmDialog />);
+    flush();
+    const seen: boolean[] = [];
+    const stop = onConfirmSettled(() => { seen.push(isConfirmOpen()); });
+    const pending = confirmThree({
+      title: "Unsaved changes",
+      description: "notes.md",
+      confirmLabel: "Save and close",
+      denyLabel: "Discard",
+      cancelLabel: "Cancel",
+    });
+    flush();
+    // The element stays clickable mid exit-transition; both clicks reach
+    // settle (the reviewer's probe saw [false,false] before the fix).
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    fireEvent.click(cancel);
+    fireEvent.click(cancel);
+    expect(await pending).toBe("cancel");
+    flush();
+    expect(seen).toEqual([false]); // exactly once
+    stop();
+  });
+
+  it("a Confirm followed by a dismiss attempt notifies once and keeps the first choice", async () => {
+    render(() => <ConfirmDialog />);
+    flush();
+    const seen: boolean[] = [];
+    const stop = onConfirmSettled(() => { seen.push(isConfirmOpen()); });
+    const pending = confirmThree({
+      title: "Unsaved changes",
+      description: "notes.md",
+      confirmLabel: "Save and close",
+      denyLabel: "Discard",
+      cancelLabel: "Cancel",
+    });
+    flush();
+    fireEvent.click(screen.getByRole("button", { name: "Save and close" }));
+    // The dismiss paths (backdrop pointerdown, Escape) go through
+    // onOpenChange(false) → settle; after the Confirm they must return
+    // early — no second notification, and the promise keeps "confirm".
+    fireEvent.pointerDown(document.body);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(await pending).toBe("confirm");
+    flush();
+    expect(seen).toEqual([false]);
+    stop();
+  });
+
   it("onConfirmSettled fires once per settle, AFTER the open state turned false, until unsubscribed", async () => {
     // MRK-131 slice 2 F1: the second-instance open queue replays through
     // this subscription — the REAL dialog state must be settled (and the
