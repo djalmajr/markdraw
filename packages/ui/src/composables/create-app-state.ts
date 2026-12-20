@@ -113,7 +113,7 @@ import {
   removeFavorite,
 } from "@markdraw/core/favorites.ts";
 import { fileKind, isMdFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
-import { extractTocFromHtml } from "../components/toc-panel.tsx";
+import { extractTocFromHtml } from "../lib/html-fragment.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
 

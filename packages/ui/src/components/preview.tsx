@@ -40,7 +40,7 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { sanitizeHtmlFragment } from "./toc-panel.tsx";
+import { sanitizeHtmlFragment } from "../lib/html-fragment.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
 import "../styles/asciidoc.css";
