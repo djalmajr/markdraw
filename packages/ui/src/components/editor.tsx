@@ -147,6 +147,12 @@ export interface EditorApi {
   undoNearestDiff(): void;
   /** Keep every pending diff in one step. */
   keepAllDiffs(): void;
+  /** Hand the document the view currently holds to its history key — but
+   *  only when that key is the one the view holds (MRK-126 stage 2): a
+   *  rekey site flushes before the tab's id changes, because the active
+   *  tab's history lives in the live view until a key change or an unmount
+   *  saves it, and a save under a dead key would be refused. */
+  flushHistory(expectedKey: string): void;
 }
 
 class VisibleWhitespaceWidget extends WidgetType {
@@ -590,6 +596,11 @@ export function Editor(props: EditorProps) {
       },
       getCursorOffset: () => view?.state.selection.main.head ?? 0,
       focus: () => view?.focus(),
+      flushHistory: (expectedKey) => {
+        // Only the document the view actually holds — a save never goes
+        // under a key whose document the view does not hold (stage 1).
+        if (installedKey === expectedKey) saveLiveHistory();
+      },
       proposeDiff: (find, replace) =>
         view
           ? proposeAiDiff(view, find, replace)

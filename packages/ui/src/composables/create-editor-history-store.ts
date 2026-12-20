@@ -57,6 +57,16 @@ export interface EditorHistoryStore {
   dropPane(pane: PaneStore): void;
   /** Drop the entries whose tab id is not in `liveTabIds`. */
   prunePane(pane: PaneStore, liveTabIds: ReadonlySet<string>): void;
+  /** Move the entry of `oldTabId` to `newTabId` within one pane (a rename:
+   *  the tab keeps its document, only its id changes). A no-op when the
+   *  pane holds no entry for `oldTabId`. No liveness check: the old id is
+   *  expected to be dead — the prune is what drops records that leave the
+   *  tab list without a rekey. */
+  rekeyPane(pane: PaneStore, oldTabId: string, newTabId: string): void;
+  /** Move the entry of `oldTabId` from one pane to another under `newTabId`
+   *  (a move to the other pane: the history follows the tab, and the source
+   *  keeps no entry for it). A no-op when the source holds no entry. */
+  transferPane(from: PaneStore, to: PaneStore, oldTabId: string, newTabId: string): void;
 }
 
 export function createEditorHistoryStore(): EditorHistoryStore {
@@ -91,6 +101,22 @@ export function createEditorHistoryStore(): EditorHistoryStore {
       for (const tabId of Array.from(map.keys())) {
         if (!liveTabIds.has(tabId)) map.delete(tabId);
       }
+    },
+    rekeyPane(pane, oldTabId, newTabId) {
+      const map = panes.get(pane);
+      const entry = map?.get(oldTabId);
+      if (!map || !entry || oldTabId === newTabId) return;
+      map.delete(oldTabId);
+      map.set(newTabId, entry);
+    },
+    transferPane(from, to, oldTabId, newTabId) {
+      const source = panes.get(from);
+      const entry = source?.get(oldTabId);
+      if (!source || !entry || from === to) return;
+      source.delete(oldTabId);
+      let target = panes.get(to);
+      if (!target) panes.set(to, (target = new Map()));
+      target.set(newTabId, entry);
     },
   };
 }

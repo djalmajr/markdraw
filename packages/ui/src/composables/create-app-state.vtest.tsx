@@ -4391,4 +4391,279 @@ describe("AppState — per-tab undo history (MRK-126)", () => {
       dispose();
     }
   });
+
+  // ── MRK-126 stage 2: the history follows the tab through rename and move ──
+  // The real createTabActions (the production rename/move handlers) over a
+  // mounted PaneView, the real Editor and the real store. The roots go
+  // through addRoot so selectTab's findEntryByPath resolves like the app's.
+
+  interface Host {
+    state: State;
+    panes: PaneStore0[];
+    actions: ReturnType<typeof createTabActions>;
+    cm: (paneIndex: number) => EditorView;
+    dispose: () => void;
+  }
+
+  function mountHost(opts: { split?: boolean; roots?: { id: string; entries: string[] }[] } = {}): Host {
+    const rootDefs = opts.roots ?? [{ id: "root", entries: [] }];
+    let dispose!: () => void;
+    const state = createRoot((stop) => {
+      dispose = stop;
+      return createAppState(makeConfig());
+    });
+    const manager = state.paneManager;
+    if (opts.split) {
+      manager.splitFromActive();
+      flush();
+    }
+    runWithOwner(null, () => {
+      for (const def of rootDefs) {
+        state.addRoot({ id: def.id, name: def.id, collapsed: false, entries: def.entries.map(entry) });
+      }
+    });
+    const actions = createTabActions({
+      state,
+      rootPaths: () => new Map(rootDefs.map((r) => [r.id, `/ws-${r.id}`] as const)),
+      syncWatcher: () => {},
+      loadTabContent: async (pane, tabEntry, tab) => {
+        pane.tabs.updateTabContent(tab.id, { needsLoad: false });
+        pane.setSelectedFile(tabEntry);
+      },
+      loadFileContent: async () => {},
+    });
+    const panes = [...manager.panes()];
+    const rendered = render(() => (
+      <>
+        {panes.map((p, i) => (
+          <PaneView key={p.paneId} pane={p} state={state} paneIndex={i} isActive={i === 0} />
+        ))}
+      </>
+    ));
+    flush();
+    const cm = (paneIndex: number) => EditorView.findFromDOM(
+      rendered.container.querySelector(`[data-pane-index="${paneIndex}"] .cm-editor`) as HTMLElement,
+    )!;
+    return { state, panes, actions, cm, dispose: () => { cleanup(); dispose(); } };
+  }
+
+  function openTabIn(host: Host, pane: PaneStore0, path: string, content: string, rootId = "root") {
+    const tabEntry = entry(path);
+    let id = "";
+    runWithOwner(null, () => {
+      id = pane.tabs.openTab(tabEntry, rootId);
+      pane.tabs.updateTabContent(id, { editorContent: content, savedContent: content, needsLoad: false });
+      pane.setSelectedFile(tabEntry);
+      pane.setSelectedRootId(rootId);
+      pane.setEditorContent(content);
+      pane.setSavedContent(content);
+    });
+    flush();
+    return id;
+  }
+
+  const typeIn = (view: EditorView, text: string, userEvent = "input.type") => runWithOwner(null, () => {
+    view.dispatch({
+      changes: { from: view.state.doc.length, insert: text },
+      selection: { anchor: view.state.doc.length + text.length },
+      userEvent,
+    });
+  });
+
+  it("rename of the active tab with two edits: Undo twice reaches the original", () => {
+    const host = mountHost({ roots: [{ id: "root", entries: ["a.md"] }] });
+    try {
+      const pane = host.panes[0]!;
+      const tabA = openTabIn(host, pane, "a.md", "base");
+      const view = host.cm(0);
+      expect(view.state.doc.toString()).toBe("base");
+      typeIn(view, " edit1");
+      typeIn(view, " edit2", "input.paste"); // a distinct event: its own undo item
+      expect(undoDepth(view.state)).toBe(2);
+
+      host.actions.renameOpenTab(pane, "root", "a.md", entry("renamed.md"));
+      flush();
+
+      // The renamed tab keeps its buffer and history: the flush put the live
+      // state into the entry before the id changed, and the rekey moved it.
+      expect(view.state.doc.toString()).toBe("base edit1 edit2");
+      expect(undoDepth(view.state)).toBe(2);
+      runWithOwner(null, () => undo(view));
+      runWithOwner(null, () => undo(view));
+      expect(view.state.doc.toString()).toBe("base");
+      // The entry moved with the tab: the old id is gone, the new id holds it.
+      const newId = pane.tabs.findTabByFile("renamed.md", "root")!.id;
+      expect(host.state.loadEditorHistory(pane, tabA)).toBeUndefined();
+      expect(host.state.loadEditorHistory(pane, newId)).toBeDefined();
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("rename of an inactive tab: switching to it restores its history", () => {
+    const host = mountHost({ roots: [{ id: "root", entries: ["a.md", "b.md"] }] });
+    try {
+      const pane = host.panes[0]!;
+      openTabIn(host, pane, "a.md", "base-a");
+      typeIn(host.cm(0), " x");
+      openTabIn(host, pane, "b.md", "base-b"); // active now; A's entry saved on the key change
+
+      // The rename finds the tab by file — it is not the active one.
+      host.actions.renameOpenTab(pane, "root", "a.md", entry("a2.md"));
+      flush();
+
+      // The active tab's view is untouched.
+      expect(host.cm(0).state.doc.toString()).toBe("base-b");
+      expect(undoDepth(host.cm(0).state)).toBe(0);
+
+      // Switching to the renamed tab restores its buffer + history.
+      const newId = pane.tabs.findTabByFile("a2.md", "root")!.id;
+      runWithOwner(null, () => pane.tabs.activateTab(newId));
+      flush();
+      expect(host.cm(0).state.doc.toString()).toBe("base-a x");
+      runWithOwner(null, () => undo(host.cm(0)));
+      expect(host.cm(0).state.doc.toString()).toBe("base-a");
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("folder rename rekeys the open tabs below it, active and inactive", () => {
+    const host = mountHost({ roots: [{ id: "root", entries: ["docs/a.md", "docs/c.md"] }] });
+    try {
+      const pane = host.panes[0]!;
+      openTabIn(host, pane, "docs/c.md", "C");
+      typeIn(host.cm(0), " c1");
+      openTabIn(host, pane, "docs/a.md", "A"); // active now; C's entry saved
+      typeIn(host.cm(0), " a1");               // A's live state lives in the view
+
+      runWithOwner(null, () => host.state.rewriteTabPaths("root", "docs", "notes"));
+      flush();
+
+      // The active tab (docs/a.md → notes/a.md) keeps buffer + history.
+      expect(host.cm(0).state.doc.toString()).toBe("A a1");
+      expect(undoDepth(host.cm(0).state)).toBe(1);
+      runWithOwner(null, () => undo(host.cm(0)));
+      expect(host.cm(0).state.doc.toString()).toBe("A");
+
+      // The inactive one (docs/c.md → notes/c.md) kept its saved history.
+      const cId = pane.tabs.findTabByFile("notes/c.md", "root")!.id;
+      runWithOwner(null, () => pane.tabs.activateTab(cId));
+      flush();
+      expect(host.cm(0).state.doc.toString()).toBe("C c1");
+      runWithOwner(null, () => undo(host.cm(0)));
+      expect(host.cm(0).state.doc.toString()).toBe("C");
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("move of the active tab: the target reaches the original; the source keeps no entry", () => {
+    const host = mountHost({ split: true, roots: [{ id: "root", entries: ["a.md"] }] });
+    try {
+      const [p0, p1] = host.panes;
+      const tabA = openTabIn(host, p0!, "a.md", "base");
+      typeIn(host.cm(0), " edit1");
+      typeIn(host.cm(0), " edit2", "input.paste"); // a distinct event: its own undo item
+
+      host.actions.moveTab(tabA, 0);
+      // The source keeps no entry for the old id — checked before the flush,
+      // when the close's prune has not run yet.
+      expect(host.state.loadEditorHistory(p0!, tabA)).toBeUndefined();
+      flush();
+
+      const targetId = p1!.tabs.findTabByFile("a.md", "root")!.id;
+      const view1 = host.cm(1);
+      expect(view1.state.doc.toString()).toBe("base edit1 edit2");
+      expect(undoDepth(view1.state)).toBe(2);
+      runWithOwner(null, () => undo(view1));
+      runWithOwner(null, () => undo(view1));
+      expect(view1.state.doc.toString()).toBe("base");
+      expect(host.state.loadEditorHistory(p1!, targetId)).toBeDefined();
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("move of an inactive tab: the target restores its history, the source keeps none", () => {
+    const host = mountHost({ split: true, roots: [{ id: "root", entries: ["a.md", "b.md"] }] });
+    try {
+      const [p0, p1] = host.panes;
+      const tabA = openTabIn(host, p0!, "a.md", "base-a");
+      const tabB = openTabIn(host, p0!, "b.md", "base-b"); // active; A saved
+      typeIn(host.cm(0), " b1");
+      runWithOwner(null, () => p0!.tabs.activateTab(tabA)); // back to A: B's entry saved
+
+      // B is inactive in the source: the flush finds the view holding A and
+      // refuses — B's saved entry is what moves.
+      host.actions.moveTab(tabB, 0);
+      expect(host.state.loadEditorHistory(p0!, tabB)).toBeUndefined();
+      flush();
+
+      const view1 = host.cm(1);
+      expect(view1.state.doc.toString()).toBe("base-b b1");
+      runWithOwner(null, () => undo(view1));
+      expect(view1.state.doc.toString()).toBe("base-b");
+      // The source's active tab (A) is untouched.
+      expect(host.cm(0).state.doc.toString()).toBe("base-a");
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("cross-root rename keeps the history (the second renameOpenTab branch)", () => {
+    const host = mountHost({
+      roots: [{ id: "root-a", entries: ["a.md"] }, { id: "root-b", entries: [] }],
+    });
+    try {
+      const pane = host.panes[0]!;
+      const tabA = openTabIn(host, pane, "a.md", "base", "root-a");
+      const view = host.cm(0);
+      typeIn(view, " x");
+
+      host.actions.renameOpenTab(pane, "root-a", "a.md", entry("b.md"), "root-b");
+      flush();
+
+      expect(view.state.doc.toString()).toBe("base x");
+      expect(undoDepth(view.state)).toBe(1);
+      runWithOwner(null, () => undo(view));
+      expect(view.state.doc.toString()).toBe("base");
+      const newId = pane.tabs.findTabByFile("b.md", "root-b")!.id;
+      expect(host.state.loadEditorHistory(pane, tabA)).toBeUndefined();
+      expect(host.state.loadEditorHistory(pane, newId)).toBeDefined();
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("a rename while another tab of the same pane is active leaves that tab's history alone", () => {
+    const host = mountHost({ roots: [{ id: "root", entries: ["a.md", "b.md"] }] });
+    try {
+      const pane = host.panes[0]!;
+      const tabA = openTabIn(host, pane, "a.md", "base-a");
+      typeIn(host.cm(0), " a1");
+      openTabIn(host, pane, "b.md", "base-b"); // active; A's entry saved
+      typeIn(host.cm(0), " b1");               // B's live state (no store entry yet)
+
+      host.actions.renameOpenTab(pane, "root", "a.md", entry("a2.md")); // inactive rename
+      flush();
+
+      // The active tab keeps its live buffer and history: the flush refused
+      // it (the view holds B, not A) and nothing else touched it.
+      const view = host.cm(0);
+      expect(view.state.doc.toString()).toBe("base-b b1");
+      expect(undoDepth(view.state)).toBe(1);
+      runWithOwner(null, () => undo(view));
+      expect(view.state.doc.toString()).toBe("base-b");
+      // A's history followed the rename anyway.
+      const newId = pane.tabs.findTabByFile("a2.md", "root")!.id;
+      expect(host.state.loadEditorHistory(pane, newId)).toBeDefined();
+      expect(host.state.loadEditorHistory(pane, tabA)).toBeUndefined();
+      runWithOwner(null, () => pane.tabs.activateTab(newId));
+      flush();
+      expect(view.state.doc.toString()).toBe("base-a a1");
+    } finally {
+      host.dispose();
+    }
+  });
 });

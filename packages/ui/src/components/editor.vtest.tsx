@@ -678,6 +678,42 @@ describe("Editor per-tab undo history (MRK-126)", () => {
     expect(undoDepth(view.state)).toBe(1);
   });
 
+  it("flushHistory saves the live document under the held key and refuses another key", () => {
+    // MRK-126 stage 2: a rekey site flushes the live view before the tab's
+    // id changes — the active tab's history lives in the view until then.
+    const [content] = createSignal("base");
+    const store = fakeHistory();
+    let api: EditorApi | undefined;
+    const { container, unmount } = render(() => (
+      <Editor
+        {...withDefaults({ content: content() })}
+        documentKey="tab-a"
+        history={store.history}
+        onReady={(handle) => { api = handle; }}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    typeEdit(view, " live");
+
+    api!.flushHistory("tab-a");
+    const saved = store.entries.get("tab-a");
+    expect(saved?.lineage).toBe("base");
+    const restored = EditorState.fromJSON(saved!.json, { extensions: [] }, { history: historyField });
+    expect(restored.doc.toString()).toBe("base live");
+    expect(undoDepth(restored)).toBe(1);
+
+    // The view holds tab-a's document: a flush under any other key stores
+    // nothing — a save never goes under a key the view does not hold.
+    api!.flushHistory("tab-b");
+    expect(store.entries.has("tab-b")).toBe(false);
+
+    // After the view is gone, flushing is a safe no-op.
+    unmount();
+    expect(() => api!.flushHistory("tab-a")).not.toThrow();
+  });
+
   it("an equal-content A→B swap moves the key: A→B→C→A restores A's own document", () => {
     // Review F1 (stale-installed-key-entry-corruption): with A and B sharing
     // the same saved text, the A→B swap used to hit the equal-content early

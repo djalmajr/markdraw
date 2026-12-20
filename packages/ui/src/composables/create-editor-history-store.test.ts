@@ -125,3 +125,42 @@ describe("createEditorHistoryStore", () => {
     store.prunePane(createPaneStore("pane-2"), new Set());
   });
 });
+describe("createEditorHistoryStore — rekey and transfer (MRK-126 stage 2)", () => {
+  it("rekeyPane moves the entry to the new id and needs no live tab", () => {
+    // A rename kills the old id before the rekey runs — the move must still
+    // happen (the prune is what drops records left behind without a rekey).
+    const pane = createPaneStore("pane-0");
+    const oldId = pane.tabs.openTab(entry("a.md"), "root");
+    const store = createEditorHistoryStore();
+    store.forPane(pane).save(oldId, historyEntry("saved-a"));
+    pane.tabs.closeTab(oldId); // dead: a save under it would be refused
+
+    store.rekeyPane(pane, oldId, "root::renamed.md");
+    expect(store.forPane(pane).load(oldId)).toBeUndefined();
+    expect(store.forPane(pane).load("root::renamed.md")?.lineage).toBe("saved-a");
+    // Absent old id and same-id rekey are no-ops.
+    store.rekeyPane(pane, "never", "other");
+    store.rekeyPane(pane, "root::renamed.md", "root::renamed.md");
+    expect(store.forPane(pane).load("root::renamed.md")?.lineage).toBe("saved-a");
+  });
+
+  it("transferPane moves the entry across panes and empties the source", () => {
+    const from = createPaneStore("pane-0");
+    const to = createPaneStore("pane-1");
+    const oldId = from.tabs.openTab(entry("a.md"), "root");
+    const otherId = from.tabs.openTab(entry("b.md"), "root", { background: true });
+    const store = createEditorHistoryStore();
+    store.forPane(from).save(oldId, historyEntry("moved"));
+    store.forPane(from).save(otherId, historyEntry("stays"));
+
+    store.transferPane(from, to, oldId, "root::a.md");
+    expect(store.forPane(from).load(oldId)).toBeUndefined();
+    expect(store.forPane(to).load("root::a.md")?.lineage).toBe("moved");
+    // The source's other entries are untouched; an absent source entry is a
+    // no-op; same-pane transfer is a no-op.
+    expect(store.forPane(from).load(otherId)?.lineage).toBe("stays");
+    store.transferPane(from, to, "never", "x");
+    store.transferPane(from, from, oldId, "y");
+    expect(store.forPane(from).load("y")).toBeUndefined();
+  });
+});
