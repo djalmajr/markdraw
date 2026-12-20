@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
+import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { undoDepth } from "@codemirror/commands";
+import { historyField, undoDepth } from "@codemirror/commands";
 import { Editor, type EditorApi } from "./editor.tsx";
+import type { EditorHistory, EditorHistoryEntry } from "../composables/create-editor-history-store.ts";
 import { Button } from "./ui/button.tsx";
 import { Toolbar } from "./toolbar.tsx";
 
@@ -459,6 +461,413 @@ describe("Editor content swap stays out of undo history (MRK-75)", () => {
     setUndoTrigger((n) => n + 1);
     flush();
     expect(view.state.doc.toString()).toBe("file-b content");
+  });
+});
+
+/** MRK-126 stage 1: per-tab undo history. The document's serialized state
+ *  (text, selection, undo history) is saved under the tab key the view
+ *  actually holds and restored when the key comes back — the real CodeMirror
+ *  view, the real Editor effects, a plain Map as the host store (the pane
+ *  scoping and the liveness gate live in the store/AppState tests). */
+describe("Editor per-tab undo history (MRK-126)", () => {
+  function fakeHistory() {
+    const entries = new Map<string, EditorHistoryEntry>();
+    const history: EditorHistory = {
+      save: (tabId, entry) => { entries.set(tabId, entry); },
+      load: (tabId) => entries.get(tabId),
+      drop: (tabId) => { entries.delete(tabId); },
+    };
+    return { entries, history };
+  }
+
+  /** A user edit in the shape CodeMirror's input plumbing produces. */
+  function typeEdit(view: EditorView, text: string) {
+    view.dispatch({
+      changes: { from: view.state.doc.length, insert: text },
+      selection: { anchor: view.state.doc.length + text.length },
+      userEvent: "input.type",
+    });
+  }
+
+  it("a swap round trip keeps per-document history: Undo reaches the original", () => {
+    const [content, setContent] = createSignal("file-a content");
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const [undoTrigger, setUndoTrigger] = createSignal(0);
+    const store = fakeHistory();
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({ content: content(), undoTrigger: undoTrigger() })}
+        documentKey={key()}
+        history={store.history}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+
+    typeEdit(view, " + edited");
+    expect(undoDepth(view.state)).toBe(1);
+
+    // Swap to B: the outgoing document (buffer + history) is saved under the
+    // key the view held; B has no entry, so the swap installs B fresh.
+    setContent("file-b content");
+    setKey("tab-b");
+    flush();
+    expect(view.state.doc.toString()).toBe("file-b content");
+    expect(undoDepth(view.state)).toBe(0);
+    expect(store.entries.get("tab-a")?.lineage).toBe("file-a content");
+
+    // Swap back to A: the saved state is restored — the stale-looking
+    // props.content does not overwrite the tab's own document.
+    setContent("file-a content");
+    setKey("tab-a");
+    flush();
+    expect(view.state.doc.toString()).toBe("file-a content + edited");
+    expect(undoDepth(view.state)).toBe(1);
+    expect(container.querySelector(".cm-content")?.textContent).toContain("file-a content + edited");
+
+    // The production Undo path reaches A's original text.
+    setUndoTrigger((n) => n + 1);
+    flush();
+    expect(view.state.doc.toString()).toBe("file-a content");
+    expect(container.querySelector(".cm-content")?.textContent).toContain("file-a content");
+  });
+
+  it("the tab's own dirty buffer is restored when the lineage matches, without firing onChange", () => {
+    const onChange = vi.fn();
+    const [content, setContent] = createSignal("file-a content");
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const historyStates: { canRedo: boolean; canUndo: boolean }[] = [];
+    const store = fakeHistory();
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({
+          content: content(),
+          onChange,
+          onHistoryStateChange: (state) => historyStates.push(state),
+        })}
+        documentKey={key()}
+        history={store.history}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+
+    // An unsaved edit: the buffer legitimately differs from the saved
+    // content; autosave has not landed, so the record still says "file-a".
+    typeEdit(view, " + unsaved");
+    // The edit itself fired onChange once — from here on, neither the swap
+    // nor the restore may fire it.
+    onChange.mockClear();
+    setContent("file-b content");
+    setKey("tab-b");
+    flush();
+    setContent("file-a content");
+    setKey("tab-a");
+    flush();
+
+    // The dirty buffer wins over the saved content — and neither the swap
+    // nor the restore masquerades as a user edit.
+    expect(view.state.doc.toString()).toBe("file-a content + unsaved");
+    expect(onChange).not.toHaveBeenCalled();
+    // The restored history lights the toolbar up (setState does not run the
+    // updateListener; the Editor emits the state itself).
+    expect(historyStates.at(-1)).toEqual({ canRedo: false, canUndo: true });
+    expect(container.querySelector(".cm-content")?.textContent).toContain("file-a content + unsaved");
+  });
+
+  it("a lineage mismatch gives a fresh document with Undo disabled, and drops the entry", () => {
+    const [content, setContent] = createSignal("file-a content");
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const historyStates: { canRedo: boolean; canUndo: boolean }[] = [];
+    const store = fakeHistory();
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({
+          content: content(),
+          onHistoryStateChange: (state) => historyStates.push(state),
+        })}
+        documentKey={key()}
+        history={store.history}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+
+    typeEdit(view, " + edited");
+    setContent("file-b content");
+    setKey("tab-b");
+    flush();
+    expect(store.entries.get("tab-a")?.lineage).toBe("file-a content");
+
+    // The file changed on disk while the view was away; coming back shows
+    // the disk text. Disk wins: the stale entry is dropped and the document
+    // starts fresh — no undo into the pre-change text.
+    setContent("file-a from disk");
+    setKey("tab-a");
+    flush();
+    expect(view.state.doc.toString()).toBe("file-a from disk");
+    expect(undoDepth(view.state)).toBe(0);
+    expect(store.entries.has("tab-a")).toBe(false);
+    expect(historyStates.at(-1)).toEqual({ canRedo: false, canUndo: false });
+  });
+
+  it("unmount saves under the installed key, not the live prop", () => {
+    const [content] = createSignal("file-a content");
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const store = fakeHistory();
+    const { container, unmount } = render(() => (
+      <Editor {...withDefaults({ content: content() })} documentKey={key()} history={store.history} />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    typeEdit(view, " + edited");
+
+    // The active tab advances (a media tab, a close selecting a neighbour)
+    // and the flush settles it — the live key already points at tab-b while
+    // the view still holds A's document (the archived attempt's case 3:
+    // saving under the live prop at unmount misattributes the save). The
+    // flush's key change installs B's document fresh (equal text), so the
+    // view legitimately holds B at unmount — the obligation is that A's
+    // EDITED document went out under A, and whatever B holds is not it.
+    setKey("tab-b");
+    flush();
+    unmount();
+
+    const saved = store.entries.get("tab-a");
+    expect(saved).toBeDefined();
+    expect(saved!.lineage).toBe("file-a content");
+    // The saved document is A's, edit and history included — read back
+    // through the real serialization.
+    const restored = EditorState.fromJSON(saved!.json, { extensions: [] }, { history: historyField });
+    expect(restored.doc.toString()).toBe("file-a content + edited");
+    expect(undoDepth(restored)).toBe(1);
+    const underB = store.entries.get("tab-b");
+    if (underB) {
+      const bDoc = EditorState.fromJSON(underB.json, { extensions: [] }, { history: historyField });
+      expect(bDoc.doc.toString()).toBe("file-a content"); // B's own fresh document, never A's edit
+      expect(undoDepth(bDoc)).toBe(0);
+    }
+  });
+
+  it("a remount restores the saved document and history for its key", () => {
+    const [content] = createSignal("file-a content");
+    const store = fakeHistory();
+    const first = render(() => (
+      <Editor {...withDefaults({ content: content() })} documentKey="tab-a" history={store.history} />
+    ));
+    const firstView = EditorView.findFromDOM(
+      first.container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    typeEdit(firstView, " + edited");
+    first.unmount();
+    expect(store.entries.get("tab-a")?.lineage).toBe("file-a content");
+
+    // The same tab remounts (a media round trip, a needsLoad reload): the
+    // view comes back with the document it left — buffer and history.
+    const second = render(() => (
+      <Editor {...withDefaults({ content: content() })} documentKey="tab-a" history={store.history} />
+    ));
+    const view = EditorView.findFromDOM(
+      second.container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    expect(view.state.doc.toString()).toBe("file-a content + edited");
+    expect(undoDepth(view.state)).toBe(1);
+  });
+
+  it("flushHistory saves the live document under the held key and refuses another key", () => {
+    // MRK-126 stage 2: a rekey site flushes the live view before the tab's
+    // id changes — the active tab's history lives in the view until then.
+    const [content] = createSignal("base");
+    const store = fakeHistory();
+    let api: EditorApi | undefined;
+    const { container, unmount } = render(() => (
+      <Editor
+        {...withDefaults({ content: content() })}
+        documentKey="tab-a"
+        history={store.history}
+        onReady={(handle) => { api = handle; }}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    typeEdit(view, " live");
+
+    api!.flushHistory("tab-a");
+    const saved = store.entries.get("tab-a");
+    expect(saved?.lineage).toBe("base");
+    const restored = EditorState.fromJSON(saved!.json, { extensions: [] }, { history: historyField });
+    expect(restored.doc.toString()).toBe("base live");
+    expect(undoDepth(restored)).toBe(1);
+
+    // The view holds tab-a's document: a flush under any other key stores
+    // nothing — a save never goes under a key the view does not hold.
+    api!.flushHistory("tab-b");
+    expect(store.entries.has("tab-b")).toBe(false);
+
+    // After the view is gone, flushing is a safe no-op.
+    unmount();
+    expect(() => api!.flushHistory("tab-a")).not.toThrow();
+  });
+
+  it("an equal-content A→B swap moves the key: A→B→C→A restores A's own document", () => {
+    // Review F1 (stale-installed-key-entry-corruption): with A and B sharing
+    // the same saved text, the A→B swap used to hit the equal-content early
+    // return and leave installedKey on A — so the B→C swap saved B's buffer
+    // under A, and returning to A showed B's text.
+    const [content, setContent] = createSignal("shared text");
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const [undoTrigger, setUndoTrigger] = createSignal(0);
+    const store = fakeHistory();
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({ content: content(), undoTrigger: undoTrigger() })}
+        documentKey={key()}
+        history={store.history}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+
+    typeEdit(view, "A1"); // A's buffer: "shared textA1"
+
+    // A → B: equal saved text, no entry for B — the view installs B's
+    // document fresh and the key follows; A's edited document is under A.
+    setKey("tab-b");
+    flush();
+    expect(view.state.doc.toString()).toBe("shared text");
+    expect(undoDepth(view.state)).toBe(0);
+    expect(store.entries.get("tab-a")?.lineage).toBe("shared text");
+
+    typeEdit(view, "B1"); // B's buffer: "shared textB1"
+
+    // B → C: distinct text — B's own document (buffer + history) saves
+    // under B, never under A.
+    setContent("C text");
+    setKey("tab-c");
+    flush();
+    expect(view.state.doc.toString()).toBe("C text");
+    const bEntry = store.entries.get("tab-b");
+    expect(bEntry?.lineage).toBe("shared text");
+    const bDoc = EditorState.fromJSON(bEntry!.json, { extensions: [] }, { history: historyField });
+    expect(bDoc.doc.toString()).toBe("shared textB1");
+    expect(undoDepth(bDoc)).toBe(1);
+
+    // Back to A: A's entry survived untouched — its own buffer and history.
+    setContent("shared text");
+    setKey("tab-a");
+    flush();
+    expect(view.state.doc.toString()).toBe("shared textA1");
+
+    // The production Undo path reaches A's original text.
+    setUndoTrigger((n) => n + 1);
+    flush();
+    expect(view.state.doc.toString()).toBe("shared text");
+  });
+
+  it("an equal-content A→B swap leaves Undo disabled on B — no inherited history", () => {
+    const onChange = vi.fn();
+    const [content, setContent] = createSignal("shared text");
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const [undoTrigger, setUndoTrigger] = createSignal(0);
+    const historyStates: { canRedo: boolean; canUndo: boolean }[] = [];
+    const store = fakeHistory();
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({
+          content: content(),
+          onChange,
+          undoTrigger: undoTrigger(),
+          onHistoryStateChange: (state) => historyStates.push(state),
+        })}
+        documentKey={key()}
+        history={store.history}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+
+    typeEdit(view, "A1");
+    onChange.mockClear();
+
+    setKey("tab-b");
+    flush();
+    expect(view.state.doc.toString()).toBe("shared text");
+    expect(undoDepth(view.state)).toBe(0);
+    // B did not inherit A's history: the toolbar reads empty.
+    expect(historyStates.at(-1)).toEqual({ canRedo: false, canUndo: false });
+
+    // The production Undo path on B is a no-op — no cross-file text.
+    setUndoTrigger((n) => n + 1);
+    flush();
+    expect(view.state.doc.toString()).toBe("shared text");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("an A→B swap whose text matches the view keeps the caret where it was", () => {
+    // The view holds exactly B's text, so the key change takes the
+    // equal-text fresh-state branch. Mutation captured: building that state
+    // without the outgoing selection drops the caret to offset 0.
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const historyStates: { canRedo: boolean; canUndo: boolean }[] = [];
+    const store = fakeHistory();
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({
+          content: "shared text",
+          onHistoryStateChange: (state) => historyStates.push(state),
+        })}
+        documentKey={key()}
+        history={store.history}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    view.dispatch({ selection: { anchor: 4 } });
+    const before = view.state;
+
+    setKey("tab-b");
+    flush();
+    // A fresh state was installed (B's own document) …
+    expect(view.state).not.toBe(before);
+    expect(view.state.doc.toString()).toBe("shared text");
+    expect(historyStates.at(-1)).toEqual({ canRedo: false, canUndo: false });
+    // … and the caret did not jump.
+    expect(view.state.selection.main.head).toBe(4);
+  });
+
+  it("an editor without the store behaves exactly like today", () => {
+    // documentKey wired, history absent: the key must never reach a store
+    // and the swap stays the MRK-75 swap.
+    const [content, setContent] = createSignal("file-a content");
+    const [key, setKey] = createSignal<string | null>("tab-a");
+    const onChange = vi.fn();
+    const { container, unmount } = render(() => (
+      <Editor
+        {...withDefaults({ content: content(), onChange })}
+        documentKey={key()}
+      />
+    ));
+    const view = EditorView.findFromDOM(
+      container.querySelector(".cm-editor") as HTMLElement,
+    )!;
+    typeEdit(view, " + edited");
+    onChange.mockClear();
+
+    setContent("file-b content");
+    setKey("tab-b");
+    flush();
+    expect(view.state.doc.toString()).toBe("file-b content");
+    expect(undoDepth(view.state)).toBe(0);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(() => unmount()).not.toThrow();
   });
 });
 

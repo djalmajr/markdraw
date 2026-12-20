@@ -11,7 +11,7 @@ import type { createFileLoader } from "./file-loader.ts";
 import { SCRATCH_ROOT_ID, scratchPath } from "./scratch.ts";
 
 interface TabActionDeps {
-  state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "rebindReader" | "autoRefresh">;
+  state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "rebindReader" | "autoRefresh" | "flushEditorHistory" | "rekeyEditorHistory" | "transferEditorHistory">;
   rootPaths: () => ReadonlyMap<string, string>;
   syncWatcher: ReturnType<typeof createFileLoader>["syncWatcher"];
   loadTabContent: ReturnType<typeof createFileLoader>["loadTabContent"];
@@ -267,6 +267,10 @@ export function createTabActions({
     const invalidatePreview = !tab.needsLoad && !sameResolution
       && (tab.includePaths.length > 0 || includePaths.length > 0 || isMdFile(oldPath) !== isMdFile(entry.path));
     if (newRootId === rootId) {
+      // The active tab's live buffer and history go into its entry BEFORE the
+      // id changes: the rewrite below kills the old id, and the key-change
+      // save that follows would be refused under a dead key (MRK-126 stage 2).
+      state.flushEditorHistory(pane, tab.id);
       const renamedTab = pane.tabs.updateTabFile(tab.id, entry.path, entry.name, rootId, { includePaths }, displacedAsDraft);
       if (!renamedTab) return;
       if (invalidatePreview) {
@@ -274,6 +278,8 @@ export function createTabActions({
       }
       // The loaded document keeps its include reader under the new path.
       if (!tab.needsLoad) state.rekeyReader(pane, rootId, oldPath, entry.path);
+      // …and its undo history: the entry moves to the new id.
+      state.rekeyEditorHistory(pane, tab.id, renamedTab.id);
       if (active) {
         pane.setSelectedFile(entry);
         pane.setSelectedRootId(rootId);
@@ -292,6 +298,9 @@ export function createTabActions({
     }
     // Replace the root-bearing identity in place; closing it would select a
     // neighbour and could start that tab's pending load during this move.
+    // The live buffer and history go into the entry BEFORE the id changes
+    // (MRK-126 stage 2 — same reason as the same-root branch above).
+    state.flushEditorHistory(pane, tab.id);
     const carried = active && !tab.needsLoad
       ? {
           editorContent: pane.editorContent(),
@@ -313,6 +322,8 @@ export function createTabActions({
     // The reader the tab loaded with resolves against the old workspace: the
     // pending conversion must read the includes of the destination one.
     if (!tab.needsLoad) state.rebindReader(pane, newRootId, entry.path);
+    // The undo history follows the tab to its new identity (MRK-126 stage 2).
+    state.rekeyEditorHistory(pane, tab.id, renamedTab.id);
     state.carryEdit(
       { pane, tabId: tab.id, rootId, filePath: oldPath },
       { pane, tabId: renamedTab.id, rootId: newRootId, filePath: entry.path },
@@ -382,6 +393,11 @@ export function createTabActions({
       { pane: source, tabId, rootId: tab.rootId, filePath: tab.filePath },
       { pane: target, tabId: targetId, rootId: tab.rootId, filePath: tab.filePath },
     );
+    // The moved tab keeps its undo history (MRK-126 stage 2): flush the live
+    // view while the source tab is still live, then move the entry — the
+    // source keeps none, and the close's prune finds nothing to drop.
+    state.flushEditorHistory(source, tabId);
+    state.transferEditorHistory(source, target, tabId, targetId);
     source.tabs.closeTab(tabId);
     void selectTab(target, { ...tab, id: targetId }, true);
   }

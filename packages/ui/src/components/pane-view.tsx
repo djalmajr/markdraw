@@ -10,6 +10,7 @@ import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import type { RecentFolder } from "@markdraw/core/recent-folders.ts";
 import type { FavoriteFile } from "@markdraw/core/favorites.ts";
 import { effectivePaneEditorMode, type AppState, type FragmentSource } from "../composables/create-app-state.ts";
+import type { EditorHistory } from "../composables/create-editor-history-store.ts";
 import type { PaneStore } from "../composables/create-pane-store.ts";
 import type { TabScrollPositions } from "../composables/create-tab-store.ts";
 import { ContentToolbar } from "./content-toolbar.tsx";
@@ -155,6 +156,16 @@ export function PaneView(props: PaneViewProps) {
   const s = props.state;
   const isActive = createMemo(() => props.isActive);
   const editorMode = createMemo(() => effectivePaneEditorMode(pane()));
+  // MRK-126: per-tab undo history — this pane's bound handle of the AppState
+  // store. Key = (pane, tab id): the Editor saves/restores a document's
+  // serialized state under the active tab id, so a history never crosses
+  // panes or twins. The handle is created once per PaneView instance and is
+  // stateless; the Editor calls it untracked.
+  const editorHistory: EditorHistory = {
+    save: (tabId, entry) => s.saveEditorHistory(pane(), tabId, entry),
+    load: (tabId) => s.loadEditorHistory(pane(), tabId),
+    drop: (tabId) => s.dropEditorHistory(pane(), tabId),
+  };
   const onSelectionPopover = (info: Parameters<AppState["setSelectionPopover"]>[0]) => {
     if (untrack(isActive)) s.setSelectionPopover(info);
   };
@@ -584,6 +595,8 @@ export function PaneView(props: PaneViewProps) {
             </Show>
             <Editor
               content={pane().savedContent()}
+              documentKey={pane().tabs.activeTabId()}
+              history={editorHistory}
               darkMode={s.darkMode()}
               fileName={pane().selectedFile()?.name}
               findTrigger={s.editorFindTrigger()}
