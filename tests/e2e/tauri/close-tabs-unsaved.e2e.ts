@@ -276,7 +276,13 @@ describe("close tabs unsaved (MRK-131)", () => {
         // synchronously inside the synthetic event, so the check right after
         // the press is decisive. On df4d6e9 (no gate) the split happens
         // behind the dialog, the count becomes 2 and this wait times out.
-        await dialog.press("Control+\\");
+        // Dispatched as a DOM keydown on the focused element (inside the
+        // dialog), which bubbles to handleKeyDown's window listener: the
+        // engine's press() refuses a Ctrl combination no handler claims —
+        // exactly what the gate does — so it cannot drive this case.
+        await tauri.evalJs(
+          `(() => { const target = document.activeElement ?? document.body; target.dispatchEvent(new KeyboardEvent('keydown', { key: '\\\\', code: 'Backslash', ctrlKey: true, bubbles: true, cancelable: true })); return 'pressed'; })()`,
+        );
         await waitForDom(
           tauri,
           `document.querySelectorAll('.pane-view').length === 1`,
