@@ -357,11 +357,26 @@ describe("close one tab unsaved (MRK-134)", () => {
         // The mode change cancels the pending autosave write (1s debounce),
         // so the edit stays unsaved with no timing race.
         await screen.getByRole("tab", "Preview").tap();
-        // notes.md is the only tab and the ACTIVE one (nothing switched
-        // away), so its unsaved marker and the untouched file on disk are
-        // the two proofs before the gesture — a race with autosave fails
-        // loudly instead of passing silently.
-        await waitForDom(tauri, tabOpen("notes.md"), "the notes.md tab open");
+        // The ACTIVE tab's marker reads the tab record, which catches up
+        // with the live buffer only on a tab switch (pane-view.tsx
+        // activeTabDirty): pin notes.md, open guide.adoc in a second tab,
+        // then come back to notes.md — its marker and the untouched file on
+        // disk are the two proofs before the gesture, so a race with
+        // autosave fails loudly instead of passing silently.
+        await tabButton(screen, "notes.md").doubleTap();
+        await nav.getByText("guide.adoc").tap();
+        await waitForDom(tauri, tabOpen("guide.adoc"), "the guide.adoc tab open");
+        // Back to notes.md: an inactive tab exposes no "Close Tab" button, so
+        // tabButton() cannot single it out from the tree row of the same
+        // name — click the tab item itself (its onClick activates it).
+        await tauri.evalJs(
+          `document.querySelector('div.tab-bar-item[aria-label="notes.md"]').click(); 'activated'`,
+        );
+        await waitForDom(
+          tauri,
+          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"]') !== null`,
+          "the notes.md tab active again",
+        );
         await waitForDom(
           tauri,
           dirtyMarkerOf("notes.md"),
@@ -376,9 +391,13 @@ describe("close one tab unsaved (MRK-134)", () => {
         // On 616d82d the prompt here is the old Discard-only confirm(): the
         // heading is "Close Tab" and there is NO "Save and close" button,
         // so the wait below times out — this test fails without the fix.
-        const notesTab = screen.getByRole("button", "notes.md");
-        await notesTab.hover();
-        await screen.getByRole("button", "Close Tab").tap();
+        // A dirty tab shows its unsaved dot in place of the close button
+        // until hovered, so the button is not in the accessibility tree:
+        // click the active notes.md tab's own close button in the DOM (its
+        // production onClick → onCloseTab → handleCloseTab).
+        await tauri.evalJs(
+          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click(); 'clicked'`,
+        );
 
         await waitForDom(
           tauri,
