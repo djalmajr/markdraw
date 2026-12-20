@@ -313,3 +313,115 @@ describe("close tabs unsaved (MRK-131)", () => {
     },
   );
 });
+
+/** How many times `ch` occurs in `text` — the typed-character oracle of the
+ *  single-close spec (the workspace text already contains an "x" inside
+ *  "example.com", so the count must MOVE, not merely include). */
+const countOf = (text: string, ch: string): number => text.split(ch).length - 1;
+
+describe("close one tab unsaved (MRK-134)", () => {
+  test(
+    "the tab's own Close button asks Save and close / Discard / Cancel and writes the file before closing",
+    { platforms: ["tauri"] },
+    async ({ app, screen, tauri }) => {
+      // A throwaway copy of the sample workspace in the project's .tmp
+      // (brief: temporaries live there), removed in finally.
+      const wsRoot = join(
+        PROJECT_ROOT,
+        ".tmp",
+        "close-tabs-unsaved",
+        `e2e-single-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+      );
+      cpSync(SAMPLE, wsRoot, { recursive: true });
+      // The baseline the whole test hinges on: nothing may be written until
+      // the user picks Save and close.
+      const originalNotes = readFileSync(join(wsRoot, "notes.md"), "utf8");
+      try {
+        await app.clearState();
+        await openFolder(tauri, wsRoot);
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('.workspace-root-header').length >= 1`,
+          "the workspace root open",
+        );
+
+        // ── Make notes.md deterministically dirty (the file's technique) ──
+        const nav = screen.getByRole("navigation");
+        await nav.getByText("notes.md").tap();
+        await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+        await screen.getByRole("tab", "Edit").tap();
+        const editor = screen
+          .getByRole("textbox")
+          .filter({ hasText: "Sample notes" });
+        await editor.pressSequentially("x");
+        // The mode change cancels the pending autosave write (1s debounce),
+        // so the edit stays unsaved with no timing race.
+        await screen.getByRole("tab", "Preview").tap();
+        // notes.md is the only tab and the ACTIVE one (nothing switched
+        // away), so its unsaved marker and the untouched file on disk are
+        // the two proofs before the gesture — a race with autosave fails
+        // loudly instead of passing silently.
+        await waitForDom(tauri, tabOpen("notes.md"), "the notes.md tab open");
+        await waitForDom(
+          tauri,
+          dirtyMarkerOf("notes.md"),
+          "the notes.md tab showing its unsaved marker",
+        );
+        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
+
+        // ── The tab's own Close button ─────────────────────────────────
+        // Only the active tab renders its "Close Tab" button, and a dirty
+        // tab reveals it on hover (index.css .tab-bar-item-close-dirty);
+        // hover the tab first, then tap the button.
+        // On 616d82d the prompt here is the old Discard-only confirm(): the
+        // heading is "Close Tab" and there is NO "Save and close" button,
+        // so the wait below times out — this test fails without the fix.
+        const notesTab = screen.getByRole("button", "notes.md");
+        await notesTab.hover();
+        await screen.getByRole("button", "Close Tab").tap();
+
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('notes.md')`,
+          "the unsaved-tabs confirmation listing notes.md",
+        );
+        const dialog = screen.getByRole("alertdialog");
+        await expect(dialog).toBeVisible();
+        await expect(dialog.getByText(/notes\.md/)).toBeVisible();
+        await expect(dialog.getByRole("heading", /unsaved changes/i)).toBeVisible();
+        await expect(dialog.getByRole("button", /save and close/i)).toBeVisible();
+        await expect(dialog.getByRole("button", /discard/i)).toBeVisible();
+        await expect(dialog.getByRole("button", /cancel/i)).toBeVisible();
+
+        // ── Save and close: the write lands, then the tab closes ───────
+        await dialog.getByRole("button", /save and close/i).tap();
+
+        await waitForDom(
+          tauri,
+          `!document.querySelector('.tab-bar-item[aria-label="notes.md"]')`,
+          "the notes.md tab closed after Save and close",
+        );
+        await waitForDom(
+          tauri,
+          `!document.querySelector('[role="alertdialog"]')`,
+          "the confirmation dialog closed after Save and close",
+        );
+        // The file on disk holds the typed character: exactly one character
+        // more than the baseline, one more "x" than the baseline (the
+        // write is async — poll readFileSync, never a fixed sleep).
+        const deadline = Date.now() + 10_000;
+        let saved = "";
+        while (Date.now() < deadline) {
+          saved = readFileSync(join(wsRoot, "notes.md"), "utf8");
+          if (saved !== originalNotes) break;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        expect(saved).not.toBe(originalNotes);
+        expect(saved.length).toBe(originalNotes.length + 1);
+        expect(countOf(saved, "x")).toBe(countOf(originalNotes, "x") + 1);
+      } finally {
+        rmSync(wsRoot, { recursive: true, force: true });
+      }
+    },
+  );
+});
