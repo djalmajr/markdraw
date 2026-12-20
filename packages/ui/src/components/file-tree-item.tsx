@@ -199,6 +199,9 @@ export function FileTreeItem(props: FileTreeItemProps) {
 
   const expanded = createMemo(() => props.isExpanded(props.entry.path));
   const setExpanded = (value: boolean) => props.onSetExpanded(props.entry.path, value);
+  const hasUnsavedTab = () =>
+    app.isPathDirty?.(props.entry.path, props.rootId) ??
+    (app.isDirty() && app.selectedFile()?.path === props.entry.path);
 
   // Auto-expand handled centrally in FileTree when selectedPath changes.
 
@@ -750,7 +753,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
           >
             {props.entry.name}
           </span>
-          <Show when={!isEditing() && app.isDirty() && app.selectedFile()?.path === props.entry.path}>
+          <Show when={!isEditing() && hasUnsavedTab()}>
             <span class="tree-dirty">*</span>
           </Show>
           <Show when={!isEditing() && menuEnabled()}>

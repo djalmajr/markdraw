@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { isChatReadableFile } from "@markdraw/core/utils.ts";
 import { AppProvider } from "../context/app-context.tsx";
 import type { AppState } from "../composables/create-app-state.ts";
+import { createAppState } from "../composables/create-app-state.ts";
 import { FileTreeItem } from "./file-tree-item.tsx";
 
 afterEach(cleanup);
@@ -12,7 +13,7 @@ afterEach(cleanup);
 // Minimal AppState stub — only the fields FileTreeItem actually reads
 // (same shape as file-tree.vtest.tsx's stub). Plain getters are enough —
 // the tests never change them mid-render.
-function makeAppStub(): AppState {
+function makeAppStub(overrides: Partial<AppState> = {}): AppState {
   return {
     editingPath: () => null,
     setEditingPath: vi.fn(),
@@ -23,6 +24,8 @@ function makeAppStub(): AppState {
     selectedFile: () => null,
     setSelectedFile: vi.fn(),
     isDirty: () => false,
+    isPathDirty: () => false,
+    ...overrides,
   } as unknown as AppState;
 }
 
@@ -33,9 +36,13 @@ function directory(name: string): FSEntry {
   return { name, path: name, kind: "directory" };
 }
 
-function renderRow(entry: FSEntry, onAddToChat?: (entry: FSEntry) => void) {
+function renderRow(
+  entry: FSEntry,
+  onAddToChat?: (entry: FSEntry) => void,
+  app: AppState = makeAppStub(),
+) {
   return render(() => (
-    <AppProvider state={makeAppStub()}>
+    <AppProvider state={app}>
       <FileTreeItem
         depth={0}
         entry={entry}
@@ -90,6 +97,67 @@ describe("isChatReadableFile — the shared chat-readable predicate (MRK-55/Q10)
       "scan.svg",
     ]) {
       expect(isChatReadableFile(name)).toBe(true);
+    }
+  });
+});
+
+describe("FileTreeItem — dirty markers follow open tabs", () => {
+  it("marks a non-selected row when its open tab is dirty", () => {
+    const app = makeAppStub({
+      selectedFile: () => file("other.md"),
+      isDirty: () => false,
+      isPathDirty: (path, rootId) => path === "notes.md" && rootId === "r1",
+    });
+    const { container } = renderRow(file("notes.md"), undefined, app);
+    flush();
+    expect(container.querySelector(".tree-dirty")?.textContent).toBe("*");
+  });
+
+  it("leaves a clean row unmarked even when it is selected", () => {
+    const app = makeAppStub({
+      selectedFile: () => file("notes.md"),
+      isDirty: () => true,
+      isPathDirty: () => false,
+    });
+    const { container } = renderRow(file("notes.md"), undefined, app);
+    flush();
+    expect(container.querySelector(".tree-dirty")).toBeNull();
+  });
+
+  it("computes dirty paths from inactive tab records in the app state", () => {
+    const [state, dispose] = createRoot((rootDispose) => [
+      createAppState({
+        getStoredTheme: () => "light",
+        applyTheme: () => {},
+      } as never),
+      rootDispose,
+    ] as const);
+    try {
+      const pane = state.paneManager.activePane();
+      const notes = file("notes.md");
+      pane.setEditorContent("saved");
+      pane.setSavedContent("saved");
+      const notesId = pane.tabs.openTab(notes, "r1");
+      const other = file("other.md");
+      pane.setEditorContent("other");
+      pane.setSavedContent("other");
+      pane.tabs.openTab(other, "r1");
+      pane.tabs.updateTabContent(notesId, {
+        editorContent: "changed",
+        savedContent: "saved",
+      });
+      flush();
+      expect(state.isPathDirty("notes.md", "r1")).toBe(true);
+      expect(state.isPathDirty("other.md", "r1")).toBe(false);
+      pane.tabs.activateTab(notesId);
+      pane.setEditorContent("live");
+      flush();
+      expect(state.isPathDirty("notes.md", "r1")).toBe(true);
+      pane.setSavedContent("live");
+      flush();
+      expect(state.isPathDirty("notes.md", "r1")).toBe(false);
+    } finally {
+      dispose();
     }
   });
 });

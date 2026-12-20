@@ -514,7 +514,7 @@ export function PaneView(props: PaneViewProps) {
           activeTabDirty={
             (() => {
               const active = pane().tabs.getActiveTab();
-              return active ? active.editorContent !== active.savedContent : false;
+              return active ? pane().editorContent() !== pane().savedContent() : false;
             })()
           }
           onActivateTab={props.onActivateTab ?? (() => {})}

@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { createMenuController } from "@ui-sdk/core/menu";
 import { PointerActivationConstraints, PointerSensor } from "@dnd-kit/dom";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import { tabDisplayName, type TabStore } from "../composables/create-tab-store.ts";
@@ -106,6 +107,8 @@ function DraggableTab(props: {
     get id() { return dndId(); },
     get disabled() { return !props.canDrag; },
   });
+  const menuController = createMenuController();
+  let tabRef: HTMLDivElement | undefined;
 
   // Drag pins the preview tab (VSCode parity). Watch the dnd-kit
   // dragging flag rather than wiring an `onDragStart` — the kit
@@ -125,23 +128,36 @@ function DraggableTab(props: {
 
   return (
     <Tooltip openDelay={600}>
-      <ContextMenu>
+      <ContextMenu controller={menuController}>
         <TooltipTrigger as="span" class="tab-bar-item-tooltip-trigger" data-tab-id={props.tab.id} aria-label={props.displayName} tabIndex={-1}>
           <ContextMenuTrigger
             as="div"
+            controller={menuController}
             aria-label={props.displayName}
             role="button"
             tabIndex={0}
             class={[`tab-bar-item ${props.isActive ? "tab-bar-item-active" : ""}`, { "tab-bar-item-dragging": draggable.isDragging() }]}
             
             data-preview={!props.tab.isPinned ? "true" : undefined}
-            ref={(el: HTMLElement) => {
+            ref={(el: HTMLDivElement) => {
+              tabRef = el;
               draggable.ref(el);
               droppable.ref(el);
             }}
             onClick={() => props.onActivate()}
             onKeyDown={(e: KeyboardEvent) => {
-              if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+              if (e.target !== e.currentTarget) return;
+              if (
+                e.key === "ContextMenu"
+                || (e.key === "F10" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)
+              ) {
+                e.preventDefault();
+                if (tabRef) {
+                  void menuController.open({ anchor: tabRef, focus: "first" });
+                }
+                return;
+              }
+              if (e.key !== "Enter" && e.key !== " ") return;
               e.preventDefault();
               props.onActivate();
             }}

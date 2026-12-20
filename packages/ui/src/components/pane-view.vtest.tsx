@@ -20,6 +20,7 @@ const previewCtl = vi.hoisted(() => ({
   props: null as Record<string, unknown> | null,
   allProps: [] as Record<string, unknown>[],
 }));
+const tabBarCtl = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
 vi.mock("./preview.tsx", () => ({
   Preview: (props: Record<string, unknown>) => {
     previewCtl.props = props;
@@ -35,11 +36,18 @@ afterEach(async () => {
   for (const dispose of disposers.splice(0)) dispose();
   previewCtl.props = null;
   previewCtl.allProps.length = 0;
+  tabBarCtl.props = null;
   if (hadAppState) await new Promise((resolve) => setTimeout(resolve, 550));
 });
 vi.mock("./editor-toolbar.tsx", () => ({ EditorToolbar: () => null }));
 vi.mock("./content-toolbar.tsx", () => ({ ContentToolbar: () => null }));
-vi.mock("./tab-bar.tsx", () => ({ TabBar: () => <div data-testid="tab-bar-stub" />, fromTabDndId: () => null }));
+vi.mock("./tab-bar.tsx", () => ({
+  TabBar: (props: Record<string, unknown>) => {
+    tabBarCtl.props = props;
+    return <div data-testid="tab-bar-stub" />;
+  },
+  fromTabDndId: () => null,
+}));
 vi.mock("./empty-state.tsx", () => ({ EmptyState: () => null }));
 vi.mock("../lib/dnd/index.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/dnd/index.ts")>(),
@@ -690,6 +698,35 @@ describe("PaneView — MRK-69: the tab strip survives zero tabs", () => {
     flush();
     expect(pane.tabs.tabs()).toHaveLength(0);
     expect(container.querySelector('[data-testid="tab-bar-stub"]')).not.toBeNull();
+  });
+});
+
+describe("PaneView — MRK-136 live dirty state", () => {
+  it("passes the live buffer dirtiness to the tab bar and clears it on save", () => {
+    const [pane, dispose] = createRoot((rootDispose) => [
+      createPaneStore("mrk136-live"),
+      rootDispose,
+    ] as const);
+    disposers.push(dispose);
+    pane.tabs.openTab(fileEntry("live.md"), "root");
+    const state = makeState(() => {});
+    render(() => (
+      <PaneView
+        pane={pane}
+        state={state}
+        paneIndex={0}
+        isActive={true}
+        showEditorTabs
+        onNewTab={() => {}}
+      />
+    ));
+    expect(tabBarCtl.props?.activeTabDirty).toBe(false);
+    pane.setEditorContent("changed");
+    flush();
+    expect(tabBarCtl.props?.activeTabDirty).toBe(true);
+    pane.setSavedContent("changed");
+    flush();
+    expect(tabBarCtl.props?.activeTabDirty).toBe(false);
   });
 });
 

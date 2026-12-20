@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import type { BeforeDragStartEvent } from "@dnd-kit/dom";
 import { createPaneStore } from "../composables/create-pane-store.ts";
 import { DragDropProvider } from "../lib/dnd/index.ts";
@@ -125,27 +125,60 @@ describe("TabBar — activation and drag", () => {
     fireEvent.pointerUp(tab, { ...pointer, buttons: 0 });
   });
 
-  it("leaves the close button and keyboard context menu in control of their keys", () => {
+  it("leaves the close button's keys in control", () => {
     const pane = setupPaneWithTabs(["a.md"]);
     flush();
-    const activate = vi.fn();
     const close = vi.fn();
     const { getByRole } = render(() => (
-      <TabBar tabStore={pane.tabs} onActivateTab={activate} onCloseTab={close} />
+      <TabBar tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={close} />
     ));
-    const tab = getByRole("button", { name: "a.md" });
     const closeButton = getByRole("button", { name: "Close Tab" });
     expect(fireEvent.keyDown(closeButton, { key: "Enter" })).toBe(true);
     expect(fireEvent.keyDown(closeButton, { key: " " })).toBe(true);
     fireEvent.click(closeButton);
     expect(close).toHaveBeenCalledExactlyOnceWith("root::a.md");
+  });
 
-    expect(fireEvent.keyDown(tab, { key: "ContextMenu" })).toBe(true);
-    expect(fireEvent.keyDown(tab, { key: "F10", shiftKey: true })).toBe(true);
-    fireEvent.contextMenu(tab, { button: 0 });
+  it.each(["ContextMenu", "F10"])(
+    "opens the tab context menu from %s without activating the tab",
+    async (key) => {
+      const pane = setupPaneWithTabs(["a.md"]);
+      flush();
+      const activate = vi.fn();
+      const { getByRole } = render(() => (
+        <TabBar tabStore={pane.tabs} onActivateTab={activate} onCloseTab={() => {}} />
+      ));
+      const tab = getByRole("button", { name: "a.md" });
+      tab.focus();
+      fireEvent.keyDown(tab, { key, shiftKey: key === "F10" });
+      flush();
+      expect(screen.getByRole("menuitem", { name: "Close Others" })).toBeTruthy();
+      await waitFor(() => {
+        expect(document.activeElement?.closest('[role="menu"]')).not.toBeNull();
+      });
+      expect(activate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("updates the active tab dirty dot from the live dirty prop", () => {
+    const pane = setupPaneWithTabs(["a.md"]);
+    const [dirty, setDirty] = createSignal(false);
+    const { container } = render(() => (
+      <TabBar
+        tabStore={pane.tabs}
+        activeTabDirty={dirty()}
+        onActivateTab={() => {}}
+        onCloseTab={() => {}}
+      />
+    ));
+    const dot = () => container.querySelector(".tab-bar-item-active .tab-bar-item-dirty");
+    expect(dot()).toBeNull();
+    setDirty(true);
     flush();
-    expect(screen.getByRole("menuitem", { name: "Close Others" })).toBeTruthy();
-    expect(activate).not.toHaveBeenCalled();
+    expect(dot()).not.toBeNull();
+    setDirty(false);
+    flush();
+    expect(dot()).toBeNull();
   });
 });
 

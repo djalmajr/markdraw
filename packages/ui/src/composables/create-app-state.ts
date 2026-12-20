@@ -542,6 +542,18 @@ export function createAppState(config: AppStateConfig) {
   const hasFile = () => !!selectedFile();
   const [hasToc, setHasToc] = createSignal(false);
   const isDirty = () => editorContent() !== savedContent();
+  // Whether a file has an unsaved open tab in any pane. The active tab in
+  // each pane reads its live buffer; the other tabs keep their snapshot.
+  const isPathDirty = (path: string, rootId: string): boolean =>
+    paneManager.panes().some((pane) => {
+      const activeId = pane.tabs.activeTabId();
+      return pane.tabs.tabs().some((tab) => {
+        if (tab.rootId !== rootId || tab.filePath !== path) return false;
+        return tab.id === activeId
+          ? pane.editorContent() !== pane.savedContent()
+          : tab.editorContent !== tab.savedContent;
+      });
+    });
   /** Word count + reading-time pill for the status bar. Counts the
    *  rendered HTML when available (asciidoc `include::` / markdown
    *  transcludes are expanded by then — the user reads the result,
@@ -2386,6 +2398,7 @@ export function createAppState(config: AppStateConfig) {
     hasFile,
     hasToc,
     isDirty,
+    isPathDirty,
     viewerKind,
     canEdit,
     canPreview,
