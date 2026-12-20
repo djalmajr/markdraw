@@ -3461,15 +3461,19 @@ export function App() {
       && (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0;
   }
 
-  /** Snapshots `tabIds` (the ids the bulk action closes) and runs the shared
-   *  pane-close gesture (close-unsaved-tabs.ts runPaneTabsCloseGesture):
-   *  the panes are re-resolved live after the prompt and the writes (a split
-   *  collapse during the prompt merges the tabs into the survivor), only the
-   *  snapshot ever closes, and Close All (reopenHistory false) keeps the
-   *  baseline no-reopen semantics. */
-  function runUnsavedTabsClose(tabIds: readonly string[], reopenHistory: boolean): void {
+  /** Snapshots `tabIds` (the ids the bulk action closes in `pane`) and runs
+   *  the shared pane-close gesture (close-unsaved-tabs.ts
+   *  runPaneTabsCloseGesture). MRK-131 round 2: the gesture is scoped to the
+   *  ORIGIN pane (object identity) and the ids it holds at the start — tab
+   *  ids are unique only within a pane, so a same-id tab in another pane is
+   *  never touched — and a layout change during the gesture (split, collapse,
+   *  merge) closes nothing: after the prompt every tab stays as it is, after
+   *  a write the files already written stay written. Close All
+   *  (reopenHistory false) keeps the baseline no-reopen semantics. */
+  function runUnsavedTabsClose(pane: PaneStore, tabIds: readonly string[], reopenHistory: boolean): void {
     void runPaneTabsCloseGesture({
       panes: () => state.paneManager.panes(),
+      originPane: pane,
       tabIds,
       rootPathOf: (tab) =>
         tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath)
@@ -3496,6 +3500,7 @@ export function App() {
     if (!pane) return;
     // Close Others keeps the baseline reopen history for what it closes.
     runUnsavedTabsClose(
+      pane,
       pane.tabs.tabs().filter((tab) => tab.id !== tabId).map((tab) => tab.id),
       true,
     );
@@ -3508,7 +3513,7 @@ export function App() {
     const index = tabs.findIndex((tab) => tab.id === tabId);
     if (index < 0) return;
     // Close to the Right keeps the baseline reopen history, too.
-    runUnsavedTabsClose(tabs.slice(index + 1).map((tab) => tab.id), true);
+    runUnsavedTabsClose(pane, tabs.slice(index + 1).map((tab) => tab.id), true);
   }
 
   function handleTabBarCloseAll(paneIndex: number): void {
@@ -3516,7 +3521,7 @@ export function App() {
     if (!pane) return;
     // Close All keeps its baseline semantics: the closed tabs do not enter
     // the reopen history (create-tab-store.ts closeAllTabs at 99d9807).
-    runUnsavedTabsClose(pane.tabs.tabs().map((tab) => tab.id), false);
+    runUnsavedTabsClose(pane, pane.tabs.tabs().map((tab) => tab.id), false);
   }
 
   // Keyboard shortcuts for tabs

@@ -311,14 +311,25 @@ export function formatUnsavedTabList(tabs: readonly UnsavedTab[]): string {
 }
 
 /** The host gesture of one pane's bulk close (Close Others / Close to the
- *  Right / Close All), MRK-131 round 1:
+ *  Right / Close All), MRK-131 rounds 1-2:
  *
- *  - F1 [stale-pane-close]: every pane read is LIVE. A split collapse during
- *    the prompt merges the closing pane's tabs into the survivor
- *    (create-pane-manager.ts collapseRightPane → mergeTabsInto) and discards
- *    the source pane; the scan and the close re-resolve the snapshot ids in
- *    the CURRENT panes, never a pane object captured before an await. An id
- *    no pane holds anymore is skipped.
+ *  - F1 [stale-pane-close, round 1] → replaced by the round-2 design below.
+ *  - F1 round 2 [cross-pane-id-snapshot]: the snapshot is the ORIGIN pane
+ *    (object identity) plus the tab ids it holds at the gesture start. Tab
+ *    ids are unique only WITHIN a pane, so every scan, prompt list, write
+ *    and close looks at that pane and those ids only — a tab with a snapshot
+ *    id in another pane (the same file open twice, or opened during the
+ *    prompt) is never touched.
+ *  - Rule 2 [layout change during the gesture]: the layout is the pane list
+ *    captured at the start — it changed when the list no longer holds the
+ *    same panes in the same order (a split added one, a collapse removed
+ *    one, a merge replaced the origin). Checked after the prompt and after
+ *    the write: after the prompt NOTHING closes and every tab stays as it
+ *    is (the user can repeat the gesture, nothing is lost — no toast);
+ *    after a Save and close write the files already written stay written
+ *    and nothing more closes. A tab the user moved out of the origin pane
+ *    during the prompt is therefore never closed (the layout check covers
+ *    it; the origin-scoped close skips it anyway).
  *  - F2 [scratch-scene-unsaved]: `extraUnsaved` lists scene-only scratches;
  *    `onScratchClosed` drops the scene of every closed scratch, as the
  *    single Close does; "Save and close" leaves a listed scratch open.
@@ -329,8 +340,12 @@ export function formatUnsavedTabList(tabs: readonly UnsavedTab[]): string {
  *  - F4 [duplicate-name-list]: the host's `confirm` renders the list with
  *    formatUnsavedTabList (one entry per file, duplicates labelled). */
 export interface PaneTabsCloseOptions {
-  /** The live panes — read at EVERY use, never captured across an await. */
+  /** The live pane list — read at the gesture start (the layout baseline)
+   *  and at every rule-2 check, never trusted as current in between. */
   panes: () => readonly PaneStore[];
+  /** The ORIGIN pane of the gesture — object identity. The scan, the twin
+   *  check, the writes and the close all stay inside it (rule 1). */
+  originPane: PaneStore;
   /** The tab ids the action closes, snapshotted at the gesture start. */
   tabIds: readonly string[];
   rootPathOf: (tab: TabState) => string | undefined;
@@ -351,21 +366,32 @@ export interface PaneTabsCloseOptions {
 }
 
 export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promise<void> {
-  // The snapshot: the ids that exist RIGHT NOW, in any current pane — the
-  // action computed them from the gesture's pane moments ago (same turn);
-  // an id already gone is dropped here.
+  // Rule 2's baseline: the pane list at the gesture start. It changed when
+  // the list no longer holds the same pane objects in the same order (a
+  // split added one, a collapse removed or merged one, the origin itself is
+  // gone) — the length/order identity check covers every one of those.
+  const startLayout = opts.panes();
+  const layoutUnchanged = () => {
+    const current = opts.panes();
+    return current.length === startLayout.length
+      && current.every((pane, index) => pane === startLayout[index]);
+  };
+  // The snapshot: the ids the ORIGIN pane holds right now — the action
+  // computed them from it moments ago (same turn); an id already gone is
+  // dropped here. An id that exists in ANOTHER pane is not in the snapshot's
+  // world: the gesture never looks there (rule 1).
   const snapshot = opts.tabIds.filter((id) =>
-    opts.panes().some((pane) => pane.tabs.getTab(id) !== undefined));
+    opts.originPane.tabs.getTab(id) !== undefined);
   if (snapshot.length === 0) return;
   const snapshotIds = new Set(snapshot);
   // The destinationless (scratch) tabs the prompt listed: recorded as the
   // prompt sees them, so "Save and close" leaves exactly those open.
   const listedDestinationless = new Set<string>();
   await runUnsavedCloseGesture({
-    panes: opts.panes,
-    // F1: the scan reads EVERY current pane — a merge moved the snapshot's
-    // tabs into the survivor, and the identity is the tab id, not the pane.
-    scanPanes: opts.panes,
+    // Rule 1: every read is the origin pane — the twin check and the
+    // saved-mark update scope to it with the scan and the close.
+    panes: () => [opts.originPane],
+    scanPanes: () => [opts.originPane],
     inSnapshot: (tab) => snapshotIds.has(tab.id),
     rootPathOf: opts.rootPathOf,
     rootNameOf: opts.rootNameOf,
@@ -373,31 +399,37 @@ export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promi
     extraUnsaved: opts.extraUnsaved,
     confirm: async (tabs) => {
       for (const tab of tabs) if (!tab.path) listedDestinationless.add(tab.filePath);
-      return opts.confirm(tabs);
+      const choice = await opts.confirm(tabs);
+      // Rule 2, after the prompt: the layout changed while the user was
+      // deciding — close nothing, keep every tab as it is. No toast: the
+      // user can repeat the gesture and nothing is lost.
+      if (choice !== "cancel" && !layoutUnchanged()) return "cancel";
+      return choice;
     },
     reportSaveFailure: opts.reportSaveFailure,
     closeSnapshot: ({ discard }) => {
-      // F1: resolve each snapshot id in the CURRENT panes and close it where
-      // it lives now; an id no pane holds is skipped.
-      for (const pane of opts.panes()) {
-        const closeable = closeableSnapshotTabIds({
-          ids: snapshot,
-          getTab: (id) => pane.tabs.getTab(id),
-          isDestinationless: opts.isDestinationless,
-          listedDestinationless,
-          hasContent: (tab) => opts.scratchHasContent(pane, tab),
-          discard,
-        });
-        if (closeable.length === 0) continue;
-        const scratches = closeable
-          .map((id) => pane.tabs.getTab(id))
-          .filter((tab): tab is TabState => tab !== undefined && opts.isDestinationless(tab));
-        // F3: Close All never enters the reopen history; the other actions
-        // keep what the store did at baseline.
-        if (opts.reopenHistory) pane.tabs.closeTabs(closeable);
-        else pane.tabs.closeTabsWithoutReopen(closeable);
-        for (const tab of scratches) opts.onScratchClosed?.(tab);
-      }
+      // Rule 2, after the write: a layout change means nothing more closes
+      // — the files already written stay written.
+      if (!layoutUnchanged()) return;
+      // Rule 1: the snapshot ids close in the ORIGIN pane only; a tab moved
+      // out during the prompt is no longer there and stays open.
+      const closeable = closeableSnapshotTabIds({
+        ids: snapshot,
+        getTab: (id) => opts.originPane.tabs.getTab(id),
+        isDestinationless: opts.isDestinationless,
+        listedDestinationless,
+        hasContent: (tab) => opts.scratchHasContent(opts.originPane, tab),
+        discard,
+      });
+      if (closeable.length === 0) return;
+      const scratches = closeable
+        .map((id) => opts.originPane.tabs.getTab(id))
+        .filter((tab): tab is TabState => tab !== undefined && opts.isDestinationless(tab));
+      // F3: Close All never enters the reopen history; the other actions
+      // keep what the store did at baseline.
+      if (opts.reopenHistory) opts.originPane.tabs.closeTabs(closeable);
+      else opts.originPane.tabs.closeTabsWithoutReopen(closeable);
+      for (const tab of scratches) opts.onScratchClosed?.(tab);
     },
   });
 }
