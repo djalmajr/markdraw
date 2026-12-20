@@ -11,6 +11,7 @@ import {
   appShortcutAllowed,
   confirmThree,
   isConfirmOpen,
+  onConfirmSettled,
 } from "./confirm-dialog.tsx";
 
 afterEach(() => {
@@ -97,5 +98,43 @@ describe("confirm-dialog gate (MRK-131 slice 2)", () => {
     flush();
     expect(isConfirmOpen()).toBe(false);
     expect(appShortcutAllowed()).toBe(true);
+  });
+
+  it("onConfirmSettled fires once per settle, AFTER the open state turned false, until unsubscribed", async () => {
+    // MRK-131 slice 2 F1: the second-instance open queue replays through
+    // this subscription — the REAL dialog state must be settled (and the
+    // subscriber told) on every resolution path, once.
+    render(() => <ConfirmDialog />);
+    flush();
+    const seen: boolean[] = [];
+    const stop = onConfirmSettled(() => { seen.push(isConfirmOpen()); });
+
+    const first = confirmThree({
+      title: "Unsaved changes",
+      description: "notes.md",
+      confirmLabel: "Save and close",
+      denyLabel: "Discard",
+      cancelLabel: "Cancel",
+    });
+    flush();
+    expect(seen).toEqual([]); // not settled yet
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(await first).toBe("deny");
+    expect(seen).toEqual([false]); // once, with the settled state
+
+    stop();
+    const second = confirmThree({
+      title: "Unsaved changes",
+      description: "notes.md",
+      confirmLabel: "Save and close",
+      denyLabel: "Discard",
+      cancelLabel: "Cancel",
+    });
+    flush();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await second).toBe("cancel");
+    // Unsubscribed: the second settle does not fire.
+    expect(seen).toEqual([false]);
   });
 });

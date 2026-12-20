@@ -42,6 +42,21 @@ export function appShortcutAllowed(): boolean {
   return !confirmOpen();
 }
 
+/** MRK-131 slice 2 F1: settle subscribers run once per settle (any
+ *  resolution path — a button, Esc, the backdrop), AFTER the open state has
+ *  turned false, so a reader of `isConfirmOpen()` sees the settled state:
+ *  the notification goes through `queueMicrotask` (a batched signal write is
+ *  flushed by then) and is queued BEFORE the promise resolves, so by the
+ *  time the confirm promise settles, subscribers have already run. The
+ *  second-instance open queue replays through it (pending-open-files.ts).
+ *  Returns the unsubscribe. */
+const settledListeners = new Set<() => void>();
+
+export function onConfirmSettled(listener: () => void): () => void {
+  settledListeners.add(listener);
+  return () => { settledListeners.delete(listener); };
+}
+
 /**
  * Imperative confirm dialog. Returns a Promise that resolves to
  * true (confirmed) or false (cancelled/denied/dismissed).
@@ -79,6 +94,11 @@ export function ConfirmDialog() {
 
   function settle(value: ConfirmResult) {
     setConfirmOpen(false);
+    // Queued before the resolve: a subscriber (and the test awaiting the
+    // promise) sees the settled state and the fired notification.
+    queueMicrotask(() => {
+      for (const listener of settledListeners) listener();
+    });
     resolveFn?.(value);
     resolveFn = null;
   }

@@ -187,8 +187,12 @@ import {
   buildWorkspaceSymbols,
   type WorkspaceSymbol,
 } from "@markdraw/core/workspace-symbols.ts";
-import { appShortcutAllowed, confirm, confirmThree } from "@markdraw/ui/components/confirm-dialog.tsx";
+import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
+import {
+  replayPendingOpenFiles,
+  requestPendingOpenFile,
+} from "./lib/pending-open-files.ts";
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createTrayPreferenceSync, setupTray } from "./lib/tray-native.ts";
@@ -2076,12 +2080,26 @@ export function App() {
   // Already running: single-instance plugin forwards file path via event
   onSettled(() => {
     const unlisten = listen<string>("open-file", (event) => {
-      // MRK-131 slice 2: a second-instance open must not change tabs behind
-      // an open confirmation — the same gate the shortcuts apply.
-      if (!appShortcutAllowed()) return;
-      if (event.payload) void openFileByAbsolutePath(event.payload);
+      // MRK-131 slice 2 F1: behind an open confirmation the request is
+      // QUEUED (arrival order), not dropped — it replays once the dialog
+      // settles (pending-open-files.ts); with no dialog open it opens at
+      // once, as today.
+      requestPendingOpenFile(
+        event.payload,
+        (path) => openFileByAbsolutePath(path),
+        () => isConfirmOpen(),
+      );
     });
-    return () => { void unlisten.then((fn) => fn()); };
+    // The queued requests replay on every settle: one at a time, in order,
+    // while no dialog is open; a dialog reopening mid-replay leaves the
+    // remaining items for the next settle.
+    const stopReplay = onConfirmSettled(() => {
+      void replayPendingOpenFiles(
+        (path) => openFileByAbsolutePath(path),
+        () => isConfirmOpen(),
+      );
+    });
+    return () => { void unlisten.then((fn) => fn()); stopReplay(); };
   });
 
   // Hydrate the About dialog's version string. Pulled from
