@@ -54,6 +54,13 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// Scope file-name button assertions to the tab, not the tree row with the
+// same accessible name. The tab contains its own Close Tab button.
+const tabButton = (screen: TestFixtures["screen"], name: string) =>
+  screen
+    .getByRole("button", name)
+    .filter({ has: screen.getByRole("button", "Close Tab") });
+
 describe("bugbash F7 preview-tab recycling", () => {
   test(
     "a single tree click recycles the preview tab; a double-click pins it and the next click opens a second tab",
@@ -64,30 +71,30 @@ describe("bugbash F7 preview-tab recycling", () => {
 
       await nav.getByText("notes.md").tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
-      await expect(screen.getByRole("button", "notes.md")).toBeVisible();
+      await expect(tabButton(screen, "notes.md")).toBeVisible();
 
       // Intended: the next single click recycles the preview slot.
       await nav.getByText("README.md").tap();
       await expect(
         screen.getByRole("heading", "Sample workspace"),
       ).toBeVisible();
-      await expect(screen.getByRole("button", "notes.md")).toBeHidden();
-      await expect(screen.getByRole("button", "README.md")).toBeVisible();
+      await expect(tabButton(screen, "notes.md")).toBeHidden();
+      await expect(tabButton(screen, "README.md")).toBeVisible();
 
       // The engine's doubleTap is two full clicks plus a dblclick
       // (tools/e2e-engine-tauri/src/perform.ts): the first click
       // already recycled the README preview tab into guide.adoc,
       // and the dblclick then pinned that guide tab in its place.
       await nav.getByText("guide.adoc").doubleTap();
-      await expect(screen.getByRole("button", "README.md")).toBeHidden();
-      await expect(screen.getByRole("button", "guide.adoc")).toBeVisible();
+      await expect(tabButton(screen, "README.md")).toBeHidden();
+      await expect(tabButton(screen, "guide.adoc")).toBeVisible();
 
       // Pinned tabs are permanent: the next single click opens a
       // fresh preview tab beside the pinned guide tab instead of
       // replacing it, so both tabs stay.
       await nav.getByText("notes.md").tap();
-      await expect(screen.getByRole("button", "guide.adoc")).toBeVisible();
-      await expect(screen.getByRole("button", "notes.md")).toBeVisible();
+      await expect(tabButton(screen, "guide.adoc")).toBeVisible();
+      await expect(tabButton(screen, "notes.md")).toBeVisible();
     },
   );
 });

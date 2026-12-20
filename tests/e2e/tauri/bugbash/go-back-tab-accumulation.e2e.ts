@@ -61,6 +61,13 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+// Scope file-name button assertions to the tab, not the tree row with the
+// same accessible name. The tab contains its own Close Tab button.
+const tabButton = (screen: TestFixtures["screen"], name: string) =>
+  screen
+    .getByRole("button", name)
+    .filter({ has: screen.getByRole("button", "Close Tab") });
+
 describe("bugbash TB2 Go back tab accumulation", () => {
   test(
     "Go back returns to the previous file without appending a tab",
@@ -78,16 +85,16 @@ describe("bugbash TB2 Go back tab accumulation", () => {
         screen.getByRole("heading", "Sample workspace"),
       ).toBeVisible();
       // Single-click opens recycle the preview slot: one tab.
-      await expect(screen.getByRole("button", "README.md")).toHaveCount(1);
-      await expect(screen.getByRole("button", "notes.md")).toHaveCount(0);
+      await expect(tabButton(screen, "README.md")).toHaveCount(1);
+      await expect(tabButton(screen, "notes.md")).toHaveCount(0);
 
       await screen.getByRole("button", /go back/i).tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
       // Correct behaviour: back navigation reuses the tab surface;
       // the README.md tab does not survive as an extra pinned tab.
-      await expect(screen.getByRole("button", "README.md")).toHaveCount(0);
-      await expect(screen.getByRole("button", "notes.md")).toHaveCount(1);
+      await expect(tabButton(screen, "README.md")).toHaveCount(0);
+      await expect(tabButton(screen, "notes.md")).toHaveCount(1);
     },
   );
 });
