@@ -1701,12 +1701,14 @@ export function App() {
     // MRK-108 F6: groups key on the root IDENTITY (id/path), not the name —
     // two roots both named "notes" show as two groups, labelled with the
     // distinguishing path when the names collide (folder.ts
-    // groupUnsavedRootTabs reads the path from `rootPaths`).
+    // groupUnsavedRootTabs reads the path from `rootPaths`). MRK-135: inside
+    // a group the list is `formatUnsavedTabList`'s — one entry per file
+    // identity, same-named files labelled with their parent folder — so two
+    // `notes.md` of one workspace read distinctly and a twin lists once.
     const groups = groupUnsavedRootTabs(tabs, (rootId) => rootPaths().get(rootId));
     const multiple = groups.length > 1;
     const list = groups
-      .map((group) =>
-        multiple ? `${group.label}: ${group.fileNames.join(", ")}` : group.fileNames.join(", "))
+      .map((group) => (multiple ? `${group.label}: ${group.files}` : group.files))
       .join(" · ");
     return confirmThree({
       title: m.tree_close_unsaved_title(),

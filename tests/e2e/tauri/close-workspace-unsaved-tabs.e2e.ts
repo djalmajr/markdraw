@@ -19,7 +19,11 @@
 // Structure follows tree-free-area-menu.e2e.ts (fixtures, __DEV__.openFolder,
 // the free-area contextmenu dispatch, waitForDom polling — never a fixed
 // sleep; every poll deadline is far above the 1s autosave debounce).
-import { cpSync, readFileSync, rmSync } from "node:fs";
+//
+// MRK-135 adds the same-named-files test: inside one workspace group the
+// description lists each file with its folder (formatUnsavedTabList), never
+// a bare repeated name.
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -88,6 +92,47 @@ async function closeAllFromFreeArea(
   await expect(countDialog).toBeVisible();
   await expect(countDialog.getByText(countText)).toBeVisible();
   await countDialog.getByRole("button", /close all/i).tap();
+}
+
+/** Expands the folder row whose `data-path` is exactly `path` — the row the
+ *  production tree renders for that entry (file-tree-item.tsx data-path,
+ *  root-relative). The chevron click is the row's own expand handler
+ *  (file-tree-item.tsx handleChevronClick); screen text locators cannot
+ *  single the row out when the tree also holds a root-level `notes.md`. */
+async function expandTreeFolder(
+  tauri: TauriFixtures["tauri"],
+  path: string,
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const el = document.querySelector('.tree-item[data-path=${JSON.stringify(path)}] .tree-chevron'); if (!el) throw new Error('folder row ${path} not found'); el.click(); return 'expanded'; })()`,
+  );
+}
+
+/** Clicks the tree row whose `data-path` is exactly `path` (single click
+ *  opens a file — file-tree-item.tsx handleClick → onSelect). */
+async function clickTreeRow(
+  tauri: TauriFixtures["tauri"],
+  path: string,
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const el = document.querySelector('.tree-item[data-path=${JSON.stringify(path)}]'); if (!el) throw new Error('tree row ${path} not found'); el.click(); return 'clicked'; })()`,
+  );
+}
+
+/** The file's established dirty technique (MRK-108 header): type one
+ *  character, then tap Preview — the mode change cancels the pending 1s
+ *  autosave write (file-autosave.ts createEffect), so the edit stays
+ *  unsaved with no timing race. */
+async function makeTabDirty(
+  screen: TestFixtures["screen"],
+  editorText: string,
+): Promise<void> {
+  // Mode tabs stay disabled while the file converts; poll until enabled.
+  await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+  await screen.getByRole("tab", "Edit").tap();
+  const editor = screen.getByRole("textbox").filter({ hasText: editorText });
+  await editor.pressSequentially("x");
+  await screen.getByRole("tab", "Preview").tap();
 }
 
 describe("close workspace with unsaved tabs (MRK-108)", () => {
@@ -215,6 +260,135 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         // The file on disk was never written: Discard closed the tab
         // without saving — the copy still holds the original content.
         expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
+      } finally {
+        rmSync(wsRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    "Close All tells same-named files of ONE workspace apart: each entry names its folder, Cancel keeps both tabs",
+    { platforms: ["tauri"] },
+    async ({ app, screen, tauri }) => {
+      // A throwaway copy in the project's .tmp, removed in finally. MRK-135
+      // needs two same-named files in different folders; the sample has
+      // none, so the test creates them in the COPY at start (never the
+      // fixture).
+      const wsRoot = join(
+        PROJECT_ROOT,
+        ".tmp",
+        "close-unsaved",
+        `e2e-mrk135-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+      );
+      cpSync(SAMPLE, wsRoot, { recursive: true });
+      const dirA = join(wsRoot, "a");
+      const dirB = join(wsRoot, "b");
+      const fileA = join(dirA, "notes.md");
+      const fileB = join(dirB, "notes.md");
+      mkdirSync(dirA, { recursive: true });
+      mkdirSync(dirB, { recursive: true });
+      if (!existsSync(fileA)) writeFileSync(fileA, "# Folder A notes\n", "utf8");
+      if (!existsSync(fileB)) writeFileSync(fileB, "# Folder B notes\n", "utf8");
+      const originalA = readFileSync(fileA, "utf8");
+      const originalB = readFileSync(fileB, "utf8");
+      try {
+        await app.clearState();
+        await openFolder(tauri, wsRoot);
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('.workspace-root-header').length >= 1`,
+          "the workspace root open",
+        );
+
+        // Open a/notes.md and make it dirty: type one character, tap
+        // Preview (cancels the pending autosave). The dirty marker is not a
+        // usable signal for the ACTIVE tab yet — it compares the tab record,
+        // which only catches up with the live buffer on a tab switch
+        // (pane-view.tsx activeTabDirty) — so the marker wait below comes
+        // after b's tab opens and the switch flushes a's record.
+        await expandTreeFolder(tauri, "a");
+        await waitForDom(
+          tauri,
+          `Boolean(document.querySelector('.tree-item[data-path="a/notes.md"]')?.offsetParent)`,
+          "folder a expanded with its notes.md row visible",
+        );
+        await clickTreeRow(tauri, "a/notes.md");
+        await waitForDom(
+          tauri,
+          `[...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].some((el) => el.textContent === 'notes.md')`,
+          "the a/notes.md tab open",
+        );
+        await makeTabDirty(screen, "Folder A notes");
+
+        // Open b/notes.md the same way. Switching to it flushes a's buffer
+        // into a's tab record (create-tab-store.ts activateTab →
+        // snapshotActiveTab), so a's dirty marker becomes the stable signal
+        // that the app itself sees the first tab as unsaved.
+        await expandTreeFolder(tauri, "b");
+        await waitForDom(
+          tauri,
+          `Boolean(document.querySelector('.tree-item[data-path="b/notes.md"]')?.offsetParent)`,
+          "folder b expanded with its notes.md row visible",
+        );
+        await clickTreeRow(tauri, "b/notes.md");
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('.tab-bar-item').length === 2`,
+          "both notes.md tabs open",
+        );
+        await waitForDom(
+          tauri,
+          `document.querySelector('.tab-bar-item-dirty') !== null`,
+          "the a/notes.md tab dirty after the switch caught up its record",
+        );
+        await makeTabDirty(screen, "Folder B notes");
+
+        // Neither file was written: the copy still holds both originals.
+        expect(readFileSync(fileA, "utf8")).toBe(originalA);
+        expect(readFileSync(fileB, "utf8")).toBe(originalB);
+
+        // ── The dialog: two DIFFERENT entries, each naming its folder ──
+        await closeAllFromFreeArea(tauri, screen, /1 workspace will be closed/i);
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('unsaved')`,
+          "the unsaved-tabs confirmation",
+        );
+        const dialog = screen.getByRole("alertdialog");
+        await expect(dialog).toBeVisible();
+        await expect(dialog.getByRole("heading", /unsaved changes/i)).toBeVisible();
+        // Scoped to the dialog's description: the two entries name their
+        // folders and differ. On 616d82d the description reads
+        // "notes.md, notes.md" and these fail.
+        const description = dialog.getByText(/These tabs have unsaved changes:/);
+        await expect(description).toBeVisible();
+        const desc = (await description.textContent()) ?? "";
+        expect(desc).toContain("notes.md — a");
+        expect(desc).toContain("notes.md — b");
+        expect(desc).not.toContain("notes.md, notes.md");
+
+        // ── Cancel: both tabs stay open ─────────────────────────────
+        await dialog.getByRole("button", /cancel/i).tap();
+        await waitForDom(
+          tauri,
+          `!document.querySelector('[role="alertdialog"]')`,
+          "the confirmation dialog closed after Cancel",
+        );
+        await waitForDom(
+          tauri,
+          `document.querySelector('.workspace-root-header') !== null`,
+          "the workspace root still open after Cancel",
+        );
+        // The tab bar labels the same-named tabs with their parent folder
+        // (tab-bar.tsx displayNames), so count the notes.md family rather
+        // than one exact name.
+        await waitForDom(
+          tauri,
+          `[...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].filter((el) => (el.textContent ?? '').startsWith('notes.md')).length === 2`,
+          "both notes.md tabs still open after Cancel",
+        );
+        expect(readFileSync(fileA, "utf8")).toBe(originalA);
+        expect(readFileSync(fileB, "utf8")).toBe(originalB);
       } finally {
         rmSync(wsRoot, { recursive: true, force: true });
       }
