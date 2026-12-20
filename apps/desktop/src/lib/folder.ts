@@ -16,6 +16,7 @@ import { copyPath, createDir, createFile, movePath, openDirectory, readFileConte
 import { joinRelative, nextAvailableName, withDefaultExtension } from "./fs-paths.ts";
 import {
   fileKey,
+  formatUnsavedTabList,
   runUnsavedCloseGesture as runSharedUnsavedCloseGesture,
   scanUnsavedTabs,
   type UnsavedCloseScanDeps,
@@ -65,10 +66,14 @@ export type UnsavedRootTab = UnsavedTab;
  *  name — two roots both named `notes` are two groups. A group's label is
  *  its root name; when names collide, the distinguishing root path takes its
  *  place (`rootPathOf` answers it; without one the name stands, and the
- *  groups stay separate either way). `fileNames` keeps the listed order. */
+ *  groups stay separate either way). MRK-135: `files` is the group's list
+ *  through `formatUnsavedTabList` — the tab bar bulk close's labelling — so
+ *  one entry per file identity (twins of the same file in two panes once)
+ *  and same-named files inside the group labelled with their parent folder,
+ *  never a bare name repeated. */
 export interface UnsavedRootGroup {
   label: string;
-  fileNames: string[];
+  files: string;
 }
 
 export function groupUnsavedRootTabs(
@@ -90,7 +95,7 @@ export function groupUnsavedRootTabs(
     const path = rootPathOf?.(rootId);
     return {
       label: (nameCount.get(name) ?? 0) > 1 && path ? path : name,
-      fileNames: group.map((tab) => tab.fileName),
+      files: formatUnsavedTabList(group),
     };
   });
 }

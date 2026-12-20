@@ -1772,8 +1772,8 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     // Keyed by identity: the two roots stay two groups, and the colliding
     // name gives way to the distinguishing path.
     expect(groupUnsavedRootTabs(tabs, (rootId) => rootPathsOf.get(rootId))).toEqual([
-      { label: "/a/notes", fileNames: ["alpha.md"] },
-      { label: "/b/notes", fileNames: ["beta.md"] },
+      { label: "/a/notes", files: "alpha.md" },
+      { label: "/b/notes", files: "beta.md" },
     ]);
   });
 
@@ -1783,13 +1783,42 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
       { rootId: "/b/plans", rootName: "plans", filePath: "roadmap.md", fileName: "roadmap.md", path: "/b/plans/roadmap.md", content: "y" },
     ];
     expect(groupUnsavedRootTabs(tabs, () => undefined)).toEqual([
-      { label: "notes", fileNames: ["alpha.md"] },
-      { label: "plans", fileNames: ["roadmap.md"] },
+      { label: "notes", files: "alpha.md" },
+      { label: "plans", files: "roadmap.md" },
     ]);
     // One group lists its files without a label prefix (the dialog's shape).
     expect(groupUnsavedRootTabs(tabs.slice(0, 1))).toEqual([
-      { label: "notes", fileNames: ["alpha.md"] },
+      { label: "notes", files: "alpha.md" },
     ]);
+  });
+
+  // ── MRK-135: inside a group, the list is formatUnsavedTabList's — one
+  // entry per file identity, same-named files told apart by their parent
+  // folder — so Discard never drops two `notes.md` the user cannot name.
+
+  it("MRK-135: two same-named files of one workspace get two different entries, each naming its folder", () => {
+    const tabs: UnsavedRootTab[] = [
+      { rootId: "/ws", rootName: "ws", filePath: "a/notes.md", fileName: "notes.md", path: "/ws/a/notes.md", content: "x" },
+      { rootId: "/ws", rootName: "ws", filePath: "b/notes.md", fileName: "notes.md", path: "/ws/b/notes.md", content: "y" },
+    ];
+    const groups = groupUnsavedRootTabs(tabs);
+    expect(groups).toHaveLength(1);
+    // The oracle is what the dialog shows: two DIFFERENT entries, each with
+    // its parent folder — never the bare "notes.md, notes.md" of 616d82d.
+    expect(groups[0]!.files).toBe("notes.md — a, notes.md — b");
+    const entries = groups[0]!.files.split(", ");
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).not.toBe(entries[1]);
+  });
+
+  it("MRK-135: the same file open in two panes (twins) is one entry, not two", () => {
+    const twin = { rootId: "/ws", rootName: "ws", filePath: "notes.md", fileName: "notes.md", path: "/ws/notes.md", content: "x" };
+    const groups = groupUnsavedRootTabs([twin, { ...twin }]);
+    expect(groups).toHaveLength(1);
+    // One file identity — the two panes' tabs are the same write, so the
+    // list holds one entry, not "notes.md, notes.md".
+    expect(groups[0]!.files).toBe("notes.md");
+    expect(groups[0]!.files.split(", ")).toHaveLength(1);
   });
 
   // ── MRK-108 fix round 2 (review F1–F3, second pass): the close is decided
