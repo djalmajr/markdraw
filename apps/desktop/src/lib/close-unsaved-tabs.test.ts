@@ -882,6 +882,69 @@ describe("MRK-131 round 2 rule 2 — a layout change during the gesture closes n
   });
 });
 
+describe("MRK-131 slice 2 F2 — twin detection spans every pane", () => {
+  it("twins in two panes with different edits: Save and close writes NOTHING for the file, reports the conflict, both tabs stay open", async () => {
+    const paneManager = setupPaneManager(2);
+    const left = paneManager.panes()[0]!;
+    const right = paneManager.panes()[1]!;
+    // The reviewer's F2 probe: the SAME file in both panes, different unsaved
+    // text. Save and close in the origin (left) must not write the origin
+    // text over the other pane's buffer.
+    const leftId = dirtyActiveTab(left, alpha); // "edited alpha.md"
+    const rightId = right.tabs.openTab(alpha, "/notes", { background: true });
+    right.tabs.updateTabContent(rightId, {
+      editorContent: "other edit",
+      savedContent: "on disk alpha.md",
+    });
+    const h = paneGestureHarness(paneManager, left, [leftId]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("confirm"); // Save and close
+    await running;
+
+    // The conflict: the file is not written at all…
+    expect(writeFileCalls).toEqual([]);
+    // …the conflict is reported through the failure path…
+    expect(h.failures).toHaveLength(1);
+    expect(h.failures[0].tab.fileName).toBe("alpha.md");
+    expect(String(h.failures[0].error)).toContain("/notes/alpha.md");
+    // …and both tabs stay open, buffers intact.
+    expect(left.tabs.getTab(leftId)).toBeDefined();
+    expect(left.editorContent()).toBe("edited alpha.md");
+    expect(right.tabs.getTab(rightId)).toBeDefined();
+    expect(right.tabs.getTab(rightId)!.editorContent).toBe("other edit");
+    expect(h.promptCalls).toHaveLength(1);
+  });
+
+  it("equal twins in two panes still write once and close the origin tab", async () => {
+    // The control: when both buffers agree, the all-pane twin check finds no
+    // conflict — the origin gesture behaves as before (one write, origin
+    // closes, the other pane's mark catches up).
+    const paneManager = setupPaneManager(2);
+    const left = paneManager.panes()[0]!;
+    const right = paneManager.panes()[1]!;
+    const leftId = dirtyActiveTab(left, alpha);
+    const rightId = right.tabs.openTab(alpha, "/notes", { background: true });
+    right.tabs.updateTabContent(rightId, {
+      editorContent: "edited alpha.md",
+      savedContent: "on disk alpha.md",
+    });
+    const h = paneGestureHarness(paneManager, left, [leftId]);
+
+    const running = runPaneTabsCloseGesture(h.opts);
+    await Promise.resolve();
+    h.gate.resolve("confirm");
+    await running;
+
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    expect(h.failures).toEqual([]);
+    expect(left.tabs.getTab(leftId)).toBeUndefined();
+    // The other pane's twin got its saved mark from the same write.
+    expect(right.tabs.getTab(rightId)!.savedContent).toBe("edited alpha.md");
+  });
+});
+
 describe("MRK-131 round 1 F2 — Excalidraw scene content counts as unsaved", () => {
   const sceneEntry: FSEntry = {
     kind: "file",

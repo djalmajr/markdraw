@@ -218,4 +218,92 @@ describe("close tabs unsaved (MRK-131)", () => {
       }
     },
   );
+
+  test(
+    "the split shortcut behind the open unsaved dialog does nothing (MRK-131 slice 2)",
+    { platforms: ["tauri"] },
+    async ({ app, screen, tauri }) => {
+      const wsRoot = join(
+        PROJECT_ROOT,
+        ".tmp",
+        "close-tabs-unsaved",
+        `e2e-gate-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+      );
+      cpSync(SAMPLE, wsRoot, { recursive: true });
+      const originalNotes = readFileSync(join(wsRoot, "notes.md"), "utf8");
+      try {
+        await app.clearState();
+        await openFolder(tauri, wsRoot);
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('.workspace-root-header').length >= 1`,
+          "the workspace root open",
+        );
+
+        // The same deterministic-dirty setup as the test above: type in
+        // notes.md, tap Preview (cancels the pending autosave), pin the
+        // notes.md tab, open guide.adoc in a new tab — so the Close All
+        // dialog lists the unsaved notes.md.
+        const nav = screen.getByRole("navigation");
+        await nav.getByText("notes.md").tap();
+        await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+        await screen.getByRole("tab", "Edit").tap();
+        const editor = screen
+          .getByRole("textbox")
+          .filter({ hasText: "Sample notes" });
+        await editor.pressSequentially("x");
+        await screen.getByRole("tab", "Preview").tap();
+        await screen.getByRole("button", "notes.md").doubleTap();
+        await nav.getByText("guide.adoc").tap();
+        await waitForDom(
+          tauri,
+          dirtyMarkerOf("notes.md"),
+          "the notes.md tab showing its unsaved marker",
+        );
+        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
+
+        await openTabMenuAndPick(tauri, screen, "notes.md", /close all/i);
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('notes.md')`,
+          "the unsaved-tabs confirmation listing notes.md",
+        );
+        const dialog = screen.getByRole("alertdialog");
+
+        // The split shortcut (Ctrl+\ — keyboard-shortcuts.ts view.splitEditor)
+        // fired while the dialog is open: handleKeyDown gates on
+        // appShortcutAllowed(), so the pane count stays 1. The handler runs
+        // synchronously inside the synthetic event, so the check right after
+        // the press is decisive. On df4d6e9 (no gate) the split happens
+        // behind the dialog, the count becomes 2 and this wait times out.
+        await dialog.press("Control+\\");
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('.pane-view').length === 1`,
+          "the pane count stays 1 (the split shortcut was swallowed)",
+        );
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('[role="alertdialog"]').length === 1`,
+          "the dialog is still open",
+        );
+
+        // Cancel keeps both tabs — and still one pane.
+        await dialog.getByRole("button", /cancel/i).tap();
+        await waitForDom(
+          tauri,
+          `[...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].some((el) => el.textContent === 'notes.md') && [...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].some((el) => el.textContent === 'guide.adoc')`,
+          "both tabs still open after Cancel",
+        );
+        await waitForDom(
+          tauri,
+          `document.querySelectorAll('.pane-view').length === 1`,
+          "still a single pane after Cancel",
+        );
+        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
+      } finally {
+        rmSync(wsRoot, { recursive: true, force: true });
+      }
+    },
+  );
 });

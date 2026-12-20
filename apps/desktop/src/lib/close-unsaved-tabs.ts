@@ -340,11 +340,14 @@ export function formatUnsavedTabList(tabs: readonly UnsavedTab[]): string {
  *  - F4 [duplicate-name-list]: the host's `confirm` renders the list with
  *    formatUnsavedTabList (one entry per file, duplicates labelled). */
 export interface PaneTabsCloseOptions {
-  /** The live pane list — read at the gesture start (the layout baseline)
-   *  and at every rule-2 check, never trusted as current in between. */
+  /** The live pane list — the layout baseline at the gesture start and every
+   *  rule-2 check, plus the panes the write's twin check and saved-mark
+   *  update read (MRK-131 slice 2 F2: conflict detection spans every pane
+   *  even though the close is origin-scoped). */
   panes: () => readonly PaneStore[];
-  /** The ORIGIN pane of the gesture — object identity. The scan, the twin
-   *  check, the writes and the close all stay inside it (rule 1). */
+  /** The ORIGIN pane of the gesture — object identity. The scan and the
+   *  close stay inside it (rule 1); the write's twin check spans every pane
+   *  (slice 2 F2 — `panes`). */
   originPane: PaneStore;
   /** The tab ids the action closes, snapshotted at the gesture start. */
   tabIds: readonly string[];
@@ -388,9 +391,15 @@ export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promi
   // prompt sees them, so "Save and close" leaves exactly those open.
   const listedDestinationless = new Set<string>();
   await runUnsavedCloseGesture({
-    // Rule 1: every read is the origin pane — the twin check and the
-    // saved-mark update scope to it with the scan and the close.
-    panes: () => [opts.originPane],
+    // MRK-131 slice 2 (F2 [origin-only-twin-overwrite]): the twin check and
+    // the saved-mark update span EVERY current pane — the same file holding
+    // different unsaved text in another pane is a write conflict: nothing is
+    // written for that file, the conflict is reported, its tabs stay open,
+    // as MRK-108 does. Only the scan and the close stay origin-scoped.
+    panes: opts.panes,
+    // Rule 1: the scan reads the ORIGIN pane — a same-id tab in another pane
+    // (the same file open twice, or opened during the prompt) is outside the
+    // gesture and never listed or closed.
     scanPanes: () => [opts.originPane],
     inSnapshot: (tab) => snapshotIds.has(tab.id),
     rootPathOf: opts.rootPathOf,

@@ -187,7 +187,7 @@ import {
   buildWorkspaceSymbols,
   type WorkspaceSymbol,
 } from "@markdraw/core/workspace-symbols.ts";
-import { confirm, confirmThree } from "@markdraw/ui/components/confirm-dialog.tsx";
+import { appShortcutAllowed, confirm, confirmThree } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { setupAppMenu } from "./lib/menu.ts";
@@ -1945,22 +1945,34 @@ export function App() {
         .catch((e) => console.error("Failed to read window capabilities:", e));
     }
 
+    // MRK-131: a native menu item (or its OS accelerator, e.g. CmdOrCtrl+W)
+    // never reaches handleKeyDown, so it is gated here the same way — no app
+    // command runs behind an open confirmation.
+    const gated = <A extends unknown[]>(fn: (...args: A) => unknown) =>
+      (...args: A) => {
+        if (!appShortcutAllowed()) return;
+        void fn(...args);
+      };
     void setupAppMenu({
-      onOpenFolder: folder.handleOpenFolder,
-      exportPdfState: state,
-      onCheckForUpdates: () => checkForAppUpdates(false),
-      onCloseTab: () => {
+      onOpenFolder: gated(folder.handleOpenFolder),
+      exportPdfState: {
+        handleExportPdf: async () => {
+          if (appShortcutAllowed()) await state.handleExportPdf();
+        },
+      },
+      onCheckForUpdates: gated(() => checkForAppUpdates(false)),
+      onCloseTab: gated(() => {
         const activeTab = tabStore().activeTabId();
         if (activeTab) handleCloseTab(activeTab);
-      },
-      onEditorMode: (m) => state.setEditorMode(m),
-      onToggleSidebar: () => state.setSidebarVisible((v) => !v),
+      }),
+      onEditorMode: gated((m: "edit" | "split" | "preview") => state.setEditorMode(m)),
+      onToggleSidebar: gated(() => state.setSidebarVisible((v) => !v)),
       // MRK-80: same single implementation as the toolbar button — front the
       // Outline tab (opening it when closed) instead of only flipping the
       // panel, whose default tab is the AI chat.
-      onToggleToc: () => toggleTocPanel(state),
-      onThemeChange: (mode) => state.handleThemeChange(mode),
-      onFind: () => state.triggerPreviewFind(),
+      onToggleToc: gated(() => toggleTocPanel(state)),
+      onThemeChange: gated((mode: string) => state.handleThemeChange(mode)),
+      onFind: gated(() => state.triggerPreviewFind()),
     })
       .then(() => (hidesNativeMenuBar(navigator.platform) ? invoke("hide_window_menu") : undefined))
       .catch((e) => console.error("Failed to set up app menu:", e));
@@ -2064,6 +2076,9 @@ export function App() {
   // Already running: single-instance plugin forwards file path via event
   onSettled(() => {
     const unlisten = listen<string>("open-file", (event) => {
+      // MRK-131 slice 2: a second-instance open must not change tabs behind
+      // an open confirmation — the same gate the shortcuts apply.
+      if (!appShortcutAllowed()) return;
       if (event.payload) void openFileByAbsolutePath(event.payload);
     });
     return () => { void unlisten.then((fn) => fn()); };
@@ -3527,6 +3542,12 @@ export function App() {
   // Keyboard shortcuts for tabs
   onSettled(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      // MRK-131 slice 2: no app shortcut runs behind a confirmation dialog
+      // (the dialog's own keys — Esc, Enter, Tab — belong to the dialog).
+      // Without this gate a split/tab/palette command issued while the
+      // unsaved-close prompt is open changes the panes the gesture then
+      // acts on (the reachability F1/F3 of review 3 removed).
+      if (!appShortcutAllowed()) return;
       const isMac = navigator.platform.startsWith("Mac");
       const platform: "mac" | "other" = isMac ? "mac" : "other";
 

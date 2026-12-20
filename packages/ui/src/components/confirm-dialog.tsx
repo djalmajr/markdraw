@@ -22,6 +22,26 @@ type ConfirmResult = "confirm" | "deny" | "cancel";
 
 let showFn: ((opts: ConfirmOptions) => Promise<ConfirmResult>) | null = null;
 
+/** MRK-131 slice 2: the dialog's open state, module-level so the gate
+ *  readers below see it wherever they run. True from `showFn` until the
+ *  dialog settles — every resolution path (a button, Esc, the backdrop)
+ *  goes through `settle`, which is the only place it turns false. */
+const [confirmOpen, setConfirmOpen] = createSignal(false);
+
+/** Reactive: true while a confirm dialog is open. App shortcuts must not
+ *  run behind it — app.tsx's handleKeyDown gates on this at its top. */
+export function isConfirmOpen(): boolean {
+  return confirmOpen();
+}
+
+/** The smallest gate app.tsx's handleKeyDown (and the second-instance
+ *  open-file listener) apply: a shortcut runs only when no confirmation is
+ *  open. Extracted from the handler so the unit test can drive the real
+ *  gate against the real dialog state. */
+export function appShortcutAllowed(): boolean {
+  return !confirmOpen();
+}
+
 /**
  * Imperative confirm dialog. Returns a Promise that resolves to
  * true (confirmed) or false (cancelled/denied/dismissed).
@@ -44,7 +64,6 @@ export function confirmThree(opts: ConfirmOptions & { denyLabel: string }): Prom
 }
 
 export function ConfirmDialog() {
-  const [open, setOpen] = createSignal(false);
   const [options, setOptions] = createSignal<ConfirmOptions>({
     title: "",
   });
@@ -52,20 +71,20 @@ export function ConfirmDialog() {
 
   showFn = (opts) => {
     setOptions(opts);
-    setOpen(true);
+    setConfirmOpen(true);
     return new Promise<ConfirmResult>((resolve) => {
       resolveFn = resolve;
     });
   };
 
   function settle(value: ConfirmResult) {
-    setOpen(false);
+    setConfirmOpen(false);
     resolveFn?.(value);
     resolveFn = null;
   }
 
   return (
-    <AlertDialog open={open()} onOpenChange={(isOpen) => { if (!isOpen) settle("cancel"); }}>
+    <AlertDialog open={confirmOpen()} onOpenChange={(isOpen) => { if (!isOpen) settle("cancel"); }}>
       <AlertDialogContent>
         <AlertDialogTitle>{options().title}</AlertDialogTitle>
         <Show when={options().description}>
