@@ -217,6 +217,31 @@ describe("openWorkspace", () => {
     expect(message).toContain("another-folder");
   });
 
+  const openWith = (path: string, evalJs: (script: string) => unknown) =>
+    openWorkspace(path)({
+      evalJs: async (script) => evalJs(script),
+      invoke: async () => null,
+      signal: AbortSignal.timeout(3_000),
+    });
+
+  test("tries again when a read of the page fails", async () => {
+    const page = fakePage("ok");
+    let calls = 0;
+    await openWith(WORKSPACE, (script) => {
+      // The first call opens the folder; the second is the first read.
+      if (++calls === 2) throw new Error("the page did not answer");
+      return page.run(script);
+    });
+    expect(calls).toBe(3);
+    expect(page.events).toEqual([`open ${WORKSPACE}`]);
+  });
+
+  test("finds the root of a path that ends with a slash", async () => {
+    const page = fakePage("ok");
+    await openWith(`${WORKSPACE}/`, page.run);
+    expect(page.events).toEqual([`open ${WORKSPACE}/`]);
+  });
+
   test.each(["relative/ws", "", "   ", "/tmp/\0ws", 42, undefined])(
     "refuses %p when the hook is created",
     (path) => {

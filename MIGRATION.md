@@ -185,9 +185,11 @@ guard + `ready` poll. If the script exits before readiness, the run
 fails with its exit code and the log tail (the log path is in the
 error). `finish` sends SIGTERM to the script's PID only, and only
 before the child's `exit` event (until then the PID cannot belong to
-another process), waits at most 30s for exit, escalates to SIGKILL, then
+another process), waits for its exit, escalates to SIGKILL, then
 verifies ports 9323 and 2446 (`MARKDRAW_VITE_PORT`) are free. It is
-idempotent, and SIGINT/SIGTERM/
+idempotent. The waits share the runner's `cleanupTimeout`: with the
+default 30s, SIGKILL comes after about 17s, so the teardown in
+`scripts/run-e2e.sh` must end before that. SIGINT/SIGTERM/
 exit hooks registered in `prepare` forward SIGTERM to the script if
 the runner is interrupted mid-run. Attach mode keeps B1 behaviour
 exactly (never spawns, never signals) and stays the way to iterate
@@ -199,7 +201,7 @@ against a held instance. The lifecycle unit tests live in the
   fails touching nothing. Then it polls our `ready` expression: the page
   is not `about:blank` and `window.__DEV__` is an object, like
   `scripts/wait-app-ready.ts`.
-- Observation: a minimal in-page reader of our own (role, accessible
+- Observation: a minimal in-page reader (role, accessible
   name, text, value, rect, `data-testid`, states; placeholder names a
   textbox per HTML-AAM) run through one `execute_js`, node-capped
   (`truncated` when capped), elements stamped with
