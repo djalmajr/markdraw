@@ -160,10 +160,18 @@ owns git. Load the skill (`/soho`) before planning such work.
   back as an open question and is answered in the next brief.
 - **Small slices**: break a large slice into chained stages, each with a
   few files, its own proof and its own review; the next stage starts only
-  after the previous one is accepted. Unless brief_lint=off, dispatch
-  refuses an edit-role brief whose Owned files exceed the slice size
-  limits, unless the brief carries one `Slice size: large — <reason>` line
-  with a non-empty reason outside fenced code.
+  after the previous one is accepted. Slice by domain, not by counts: one
+  subject stays in one slice even across many directories, and a slice
+  splits only across domains (front and back, code and docs, infra).
+  Unless brief_lint=off, an edit-role brief over the slice size limits is
+  never refused for its size: dispatch warns once, naming the counts, the
+  limits and the domain rule, and still sends it — unless the brief
+  carries one `Slice size: large — <reason>` line with a non-empty reason
+  outside fenced code, which records the reason and turns the warning
+  into a shorter one without the domain rule; a correction brief with a
+  `Review:` line warns with its own line. A declared exception with no
+  reason is a malformed line: warn warns, strict refuses before it spawns
+  or closes.
 - Workers never commit, push or open PRs; the orchestrator owns git.
 - The orchestrator is the planner. `spawn planner` opens no pane.
 - Every code slice gets a reviewer before push,
@@ -182,9 +190,13 @@ owns git. Load the skill (`/soho`) before planning such work.
   instead of redirecting it to a file, and have polling scripts print one
   timestamped state line per round. The
   orchestrator's prompt never blocks: a soho worker stays alive after its
-  report and sends no note, so dispatch with `--no-wait`, arm `soho wait
-  <agent> --wake` and end the turn. When the note says done, run `soho wait
-  <agent>` once; on a checkpoint or timeout (exit 9), arm `--wake` again. No
+  report and sends no note, so dispatch with `--no-wait` and end the turn.
+  On Core the dispatch arms `soho wait <agent> --wake` itself; arm it by
+  hand when `dispatch_wake=off`, for a worker you did not dispatch, or
+  after a `--queue` dispatch, which arms none. The wake checkpoints after
+  `wake_checkpoint_minutes` (default 30). When the
+  note says done, run `soho wait <agent>` once; on a checkpoint or timeout
+  (exit 9), arm `--wake` again. No
   foreground `soho wait --timeout` or `hc wait`, in blocks or in a loop.
 - Quota (exit 11) stops that worker. Ask the user before switching the
   assistant, waiting, taking the slice, or pausing.
