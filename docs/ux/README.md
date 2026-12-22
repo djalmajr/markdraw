@@ -26,7 +26,7 @@ A instância e2e isolada (`app.markdraw-e2e`, dados vazios) é a superfície de 
 E2E_HOLD=1 bash scripts/run-e2e.sh
 ```
 
-Com `E2E_HOLD=1`, o script sobe a instância (e a ponte e o frontend) e fica parado em vez de rodar as specs e sair; `Ctrl+C` derruba só a árvore daquele processo. Caminhe a jornada como a `persona` declarada no frontmatter, usando apenas ações visíveis, e registre o último passo concluído e qualquer atrito.
+Com `E2E_HOLD=1`, o script sobe a instância (e a ponte e o frontend) e fica parado em vez de rodar as specs e sair; `Ctrl+C` derruba só a árvore daquele processo. No macOS, acrescente `MARKDRAW_BACKGROUND=0`: sem ela, a janela fica no canto da tela e ignora o mouse, para não atrapalhar quem usa o computador. Caminhe a jornada como a `persona` declarada no frontmatter, usando apenas ações visíveis, e registre o último passo concluído e qualquer atrito.
 
 ## Mapa de cobertura
 
