@@ -6,7 +6,7 @@
 // same-origin <z-frame> iframe (ExcalidrawFrame in
 // apps/desktop/src/components/excalidraw-frame.tsx, guestOrigin =
 // window.location.origin), and the engine reader skips every IFRAME
-// (tools/e2e-engine-tauri/src/reader.ts, SKIP table), so the guest's
+// (e2e-tauri src/reader.ts, SKIP table), so the guest's
 // canvas and controls can never appear in an observation; the scene
 // itself loads through read_file in the frame host. This draft
 // probes the guest document directly through the tauri fixture
@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

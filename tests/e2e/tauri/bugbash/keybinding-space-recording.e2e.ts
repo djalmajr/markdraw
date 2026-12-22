@@ -4,7 +4,7 @@
 // recording label) even though a Reset button appeared, and
 // Reset did not restore the label either. Verdict: engine
 // artifact, app side correct for a real key event. Two engine
-// gaps combine in execPress (tools/e2e-engine-tauri/src/
+// gaps combine in execPress (e2e-tauri src/
 // perform.ts): (1) synthetic KeyboardEvents carry no `code`,
 // so the recorder's keyToken (packages/ui/src/components/
 // settings-dialog.tsx) misses its Space branch and stores a
@@ -29,7 +29,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

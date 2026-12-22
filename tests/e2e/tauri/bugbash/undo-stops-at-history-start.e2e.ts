@@ -35,7 +35,7 @@
 // goes through the engine's pressSequentially (execCommand
 // insertText), the path the existing bugbash typing specs use.
 // "Click Undo again": the engine refuses a tap on a disabled or
-// aria-disabled node (tools/e2e-engine-tauri/src/perform.ts action
+// aria-disabled node (e2e-tauri src/perform.ts action
 // guard), so on correct behaviour — Undo disabled at the history
 // start — there is nothing to click; when a phantom entry keeps the
 // button enabled, the spec clicks it and requires the text to stay
@@ -55,7 +55,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -190,7 +190,7 @@ const caretStatus = async (
 
 // Reads the same two attributes the engine's action guard reads
 // before refusing a tap (disabled / aria-disabled="true",
-// tools/e2e-engine-tauri/src/perform.ts), so a "click Undo again"
+// e2e-tauri src/perform.ts), so a "click Undo again"
 // step can only run when the app actually offers the click.
 const undoEnabled = async (tauri: TauriFixtures["tauri"]): Promise<boolean> => {
   const raw = await tauri.evalJs(

@@ -17,7 +17,7 @@
 // engine now dispatches a Ctrl/Cmd(+Shift) combination to page
 // handlers and reports ok only when a handler claims it
 // (preventDefault on keydown) — see
-// tools/e2e-engine-tauri/src/perform.ts execPress and its unit
+// e2e-tauri src/perform.ts execPress and its unit
 // tests. This test pins the reachable flow end-to-end (phase 2
 // runs it on the app; it needs the engine fix above).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
@@ -27,7 +27,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

@@ -25,8 +25,12 @@ import { fileURLToPath } from "node:url";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { defineConfig } from "e2e";
 import { ConfigurationError } from "e2e/engine";
+import { tauri } from "e2e-tauri";
 import { withPlannerEnvelope } from "./planner-envelope.mjs";
-import { tauri } from "./tools/e2e-engine-tauri/src/index.ts";
+import {
+  markdrawApp,
+  openWorkspace,
+} from "./tests/e2e/tauri/support/markdraw-app.ts";
 
 const MODEL_ID = "qwen4-35b-a3b";
 // The model gateway: ai-eveo serves qwen4-35b-a3b. MARKDRAW_E2E_MODEL_BASE_URL
@@ -124,7 +128,7 @@ const model = createOpenAICompatible({
 
 const projectRoot = dirname(fileURLToPath(import.meta.url));
 
-// The engine's `openFolder` option points at a fresh copy of the tracked
+// The `openWorkspace` hook points at a fresh copy of the tracked
 // fixture, made when this config loads. The copy's path is parked in the
 // environment so a worker re-loading this config in a child process
 // reuses the same copy instead of minting (and opening) a second one.
@@ -221,15 +225,13 @@ export default defineConfig({
     {
       name: "tauri",
       engine: tauri({
+        ...markdrawApp,
         mode: "spawn",
-        bridgeHost: "127.0.0.1",
-        bridgePort: 9323,
-        windowLabel: "main",
         // Also wipe page storage once the instance is up (belt and braces:
         // `freshAppState` below already removed the stored data on disk
         // before launch, which is what actually drops inherited roots).
         resetOnStart: true,
-        openFolder: workspace,
+        afterReady: openWorkspace(workspace),
       }),
     },
   ],

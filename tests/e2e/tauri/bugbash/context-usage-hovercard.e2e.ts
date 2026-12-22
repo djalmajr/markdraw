@@ -13,7 +13,7 @@
 // Enter on the trigger is therefore not a toggle — the card is
 // already open from focus. The engine `tap` dispatches no
 // hover/pointerenter (fireClick in
-// tools/e2e-engine-tauri/src/perform.ts:718), so a click-only
+// e2e-tauri src/perform.ts), so a click-only
 // probe sees nothing; `hover` and Tab are the engine's real
 // routes. This draft pins the focus path (AI-10 proved the
 // popover text appears there). Phase 2: also try locator hover;
@@ -25,7 +25,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

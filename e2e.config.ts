@@ -2,7 +2,8 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { web } from "@e2e-dev/web";
 import { defineConfig } from "e2e";
 import { ConfigurationError } from "e2e/engine";
-import { tauri } from "./tools/e2e-engine-tauri/src/index.ts";
+import { tauri } from "e2e-tauri";
+import { markdrawApp } from "./tests/e2e/tauri/support/markdraw-app.ts";
 
 // Hybrid migration (see MIGRATION.md): the e2e CLI drives what it can on
 // this Linux machine — the marketing site and the desktop frontend in
@@ -90,12 +91,7 @@ export default defineConfig({
       ? [
           {
             name: "tauri",
-            engine: tauri({
-              mode: tauriMode,
-              bridgeHost: "127.0.0.1",
-              bridgePort: 9323,
-              windowLabel: "main",
-            }),
+            engine: tauri({ ...markdrawApp, mode: tauriMode }),
           } as const,
         ]
       : []),

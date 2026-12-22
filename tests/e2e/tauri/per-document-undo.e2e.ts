@@ -29,7 +29,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -98,7 +98,7 @@ const paneEditorLines = (tauri: TauriFixtures["tauri"], paneIndex: number) =>
 
 // The Undo button's state, read through the same two attributes the engine's
 // action guard reads before refusing a tap (disabled / aria-disabled="true",
-// tools/e2e-engine-tauri/src/perform.ts), scoped to one pane's editor panel.
+// e2e-tauri src/perform.ts), scoped to one pane's editor panel.
 const paneUndoEnabled = async (
   tauri: TauriFixtures["tauri"],
   paneIndex: number,

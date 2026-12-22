@@ -10,7 +10,7 @@
 // paneManager.activePane() (apps/desktop/src/app.tsx:3308).
 // Trigger correction (F4): a POINTER tap cannot expose this in
 // the engine (or normally in the browser): tap fires
-// pointerdown→mousedown→click (tools/e2e-engine-tauri/src/perform.ts:718),
+// pointerdown→mousedown→click (e2e-tauri src/perform.ts),
 // and the pane's mousedown flip (packages/ui/src/components/pane-view.tsx:472
 // → setActivePane) runs BEFORE the tab click reads activePane().
 // Activation WITHOUT that mousedown — keyboard Enter/Space on
@@ -41,7 +41,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

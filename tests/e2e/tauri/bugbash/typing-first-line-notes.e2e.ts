@@ -2,7 +2,7 @@
 // static): typing one character "x" in the notes.md editor deleted the
 // first line ("q zz---" became "xtitle: Sample notes", word count
 // 51 → 47) and autosave persisted the loss. Verdict: ENGINE ARTIFACT,
-// fixed in tools/e2e-engine-tauri/src/perform.ts (this slice). The old
+// fixed in e2e-tauri src/perform.ts (this slice). The old
 // contenteditable insertion path hand-deleted the live selection's
 // contents when execCommand('insertText') refused, announced a fake
 // `input` event over a change that never landed, and reported success
@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

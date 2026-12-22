@@ -10,7 +10,7 @@
 // blurred a non-focusable tap target at all. The engine now runs
 // the native mousedown focus default after `mousedown` and
 // synthesizes the missing `blur` exactly when the webview fired
-// none (tools/e2e-engine-tauri/src/perform.ts, unit-tested with
+// none (e2e-tauri src/perform.ts, unit-tested with
 // mutations). This test is the on-app proof: clicking the preview
 // article (a non-focusable target) must commit the rename.
 import { cpSync, rmSync } from "node:fs";
@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

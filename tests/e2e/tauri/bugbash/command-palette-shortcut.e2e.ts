@@ -11,7 +11,7 @@
 // carries only menu-first actions (same precedent as FIF-1
 // search-in-files). F1 has no binding, so doing nothing is
 // correct. The engine now dispatches a claimed Ctrl/Cmd(+Shift)
-// combination (tools/e2e-engine-tauri/src/perform.ts:521), which
+// combination (e2e-tauri src/perform.ts), which
 // is the shape of the app's window keydown handler. This draft
 // pins the reachable flow end-to-end for phase 2.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

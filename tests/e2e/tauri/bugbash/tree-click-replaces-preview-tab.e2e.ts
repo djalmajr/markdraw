@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -82,7 +82,7 @@ describe("bugbash F7 preview-tab recycling", () => {
       await expect(tabButton(screen, "README.md")).toBeVisible();
 
       // The engine's doubleTap is two full clicks plus a dblclick
-      // (tools/e2e-engine-tauri/src/perform.ts): the first click
+      // (e2e-tauri src/perform.ts): the first click
       // already recycled the README preview tab into guide.adoc,
       // and the dblclick then pinned that guide tab in its place.
       await nav.getByText("guide.adoc").doubleTap();

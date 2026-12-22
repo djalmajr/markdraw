@@ -146,8 +146,9 @@ locator-only (no model) and must pass alone, twice in a row.
 
 ## Real Tauri app — stage B1 (attach mode), stage B2 (spawn mode)
 
-A custom in-process engine (`tools/e2e-engine-tauri/`, `defineEngine`,
-SPI v1, platform `tauri`, one worker) drives the **real** Markdraw app
+The [`e2e-tauri`](https://github.com/djalmajr/e2e-tauri) engine (a dev
+dependency pinned to its v0.1.0 release tarball; `defineEngine`, SPI v1,
+platform `tauri`, one worker) drives the **real** Markdraw app
 (WebKitGTK webview) through the existing debug bridge
 (`tauri-plugin-mcp-bridge` WebSocket). Stage B1 **attaches** to an
 instance somebody else started and never spawns or signals a process.
@@ -155,35 +156,48 @@ Stage B2 adds **spawn mode**, the default: the engine starts and stops
 the isolated instance itself by reusing `scripts/run-e2e.sh` (see
 below) — the script is not reimplemented.
 
-- Factory: `tauri({ bridgeHost = "127.0.0.1", bridgePort = 9323,
-  windowLabel = "main", readyTimeoutMs = 30000, nodeCap,
-  mode = "spawn", startTimeoutMs = 600000 })`, imported
-  from `e2e/engine` only. **`bridgePort: 9223` is refused with
-  `INVALID_CONFIG`** — that is the owner's hand-run app bridge.
-  `mode` must be `"spawn"` or `"attach"`.
+What stays ours:
+
+- `tests/e2e/tauri/support/markdraw-app.ts` — the options both configs
+  share (`markdrawApp`: window title, `ready` expression, launch command,
+  ports) and the `openWorkspace(path)` hook. Its unit tests sit beside it.
+- `scripts/run-e2e.sh` — builds, isolates, opens and closes the app.
+
+How the engine is used and what it does:
+
+- Factory: `tauri({ ...markdrawApp, mode })`, imported from `e2e-tauri`;
+  the package README lists every option and default. **`bridgePort: 9223`
+  is refused with `INVALID_CONFIG`** — that is the owner's hand-run app
+  bridge. `mode` must be `"spawn"` or `"attach"`.
+- `openWorkspace(path)` is an `afterReady` hook: after `init` and after
+  every restart/reset it calls `window.__DEV__.openFolder(path)` and waits
+  for the folder's root in the file tree. A failed open fails at once with
+  the page's error. The engine bounds it with `readyTimeoutMs`.
 
 ### Spawn mode (stage B2)
 
 `prepare` (once per target, in the runner process) runs
 `E2E_HOLD=1 bash scripts/run-e2e.sh` from the repository root as a
 child process, streaming its output to
-`.tmp/e2e-tauri/<timestamp>/run-e2e.log`. Readiness is the script's
-`▶ E2E_HOLD=1:` line **and** the engine's unchanged `init` identity
-guard + `__DEV__` poll. If the script exits before readiness, the run
+`.tmp/e2e-tauri/<timestamp>/run.log`. Readiness is the script's
+`▶ E2E_HOLD=1:` line **and** the engine's `init` identity
+guard + `ready` poll. If the script exits before readiness, the run
 fails with its exit code and the log tail (the log path is in the
-error). `finish` sends SIGTERM to the script's PID only — after
-checking the PID still belongs to the spawned child (start time from
-`/proc/<pid>/stat`) — waits a bounded 30s for exit, then verifies
-ports 9323 and 2446 are free. It is idempotent, and SIGINT/SIGTERM/
+error). `finish` sends SIGTERM to the script's PID only, and only
+before the child's `exit` event (until then the PID cannot belong to
+another process), waits at most 30s for exit, escalates to SIGKILL, then
+verifies ports 9323 and 2446 (`MARKDRAW_VITE_PORT`) are free. It is
+idempotent, and SIGINT/SIGTERM/
 exit hooks registered in `prepare` forward SIGTERM to the script if
 the runner is interrupted mid-run. Attach mode keeps B1 behaviour
 exactly (never spawns, never signals) and stays the way to iterate
-against a held instance. Spawn-mode lifecycle unit tests
-(`tools/e2e-engine-tauri/tests/lifecycle.test.ts`) drive fake scripts
-(ready / early-exit / SIGTERM-ignoring / never-ready) with no app.
+against a held instance. The lifecycle unit tests live in the
+`e2e-tauri` repository.
+
 - Identity guard in `init`: `list_windows` handshake, and the window
   title must be `Markdraw (e2e)` (`tauri.e2e.conf.json`), else the run
-  fails touching nothing. Then it polls `typeof window.__DEV__`, like
+  fails touching nothing. Then it polls our `ready` expression: the page
+  is not `about:blank` and `window.__DEV__` is an object, like
   `scripts/wait-app-ready.ts`.
 - Observation: a minimal in-page reader of our own (role, accessible
   name, text, value, rect, `data-testid`, states; placeholder names a
@@ -223,10 +237,10 @@ against a held instance. Spawn-mode lifecycle unit tests
   (e.g. the `markdraw-preview://` HTML preview) stays a named boundary
   node whose text is the marker `(frame content not readable)` and
   which has no children: never silently skipped into an empty pane. The contributed
-  `tauri` fixture (`evalJs`, `invoke`, `emit`, wrapped with
+  `tauri` fixture (`evalJs`, `invoke`, `emit`, `resize`, wrapped with
   `context.fixture`) covers non-UI steps such as `__DEV__.openFolder`.
 - Session: `session.restart` = `location.reload()` + wait for a fresh
-  page's `__DEV__`; `session.reset` (`app.clearState()`) = clear
+  page that is `ready`; `session.reset` (`app.clearState()`) = clear
   local/session storage, then restart. There is no `session.open`
   (the runner's `app.open()` falls back to restart).
 
@@ -347,10 +361,9 @@ the `write_file` round-trip's `trash_path` cleanup is a
 bun specs (`workspace`, `mcp`, `ai-panel`, `palettes`,
 `frontmatter-narrow-pane`) stay in bun — see the table above.
 
-Unit tests for the engine (options/identity, typing plan, expression
-matching, bridge client against a fake bridge, spawn lifecycle
-against fake scripts) run with no app:
-`bun test tools/e2e-engine-tauri`.
+The engine's own unit tests live in the `e2e-tauri` repository. Ours
+(`markdrawApp` and `openWorkspace`, through the real engine against a fake
+bridge) run with no app: `bun test tests/e2e/tauri/support`.
 
 ## Explore on the real app — stage C1
 
@@ -359,11 +372,11 @@ against fake scripts) run with no app:
 and fast). Both `doctor` and `explore` must name it with
 `--config e2e.explore.config.ts`; doctoring one file and exploring
 another would approve a model and target the run does not use. Only the
-`tauri` target exists there, in spawn mode, one worker, with the engine's
-`openFolder` option (see above) pointing at a throwaway copy of the
+`tauri` target exists there, in spawn mode, one worker, with the
+`openWorkspace` hook (see above) pointing at a throwaway copy of the
 sample fixture made under `.tmp/e2e-explore/workspace-<ts>/` when the
 config loads — the tracked fixture is never opened by this config. After
-start and after every restart/reset the engine reopens that copy, so the
+start and after every restart/reset the hook reopens that copy, so the
 agent always starts with the workspace in the tree and can never reach
 the native folder dialog.
 
