@@ -31,6 +31,9 @@
 #                            up until the app exits or this script gets
 #                            INT/TERM (Ctrl-C); teardown is the same EXIT
 #                            trap as a normal run, so only this tree dies.
+#   MARKDRAW_BACKGROUND=0    macOS only: open the window in front. Without
+#                            it the window stays in a corner of the screen,
+#                            never takes the focus and ignores the mouse.
 #
 # Test hooks (harness only, never set in normal runs):
 #   E2E_TEST_NO_PROC=1       pretend /proc does not exist (teardown falls

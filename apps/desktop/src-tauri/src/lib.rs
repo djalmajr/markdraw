@@ -1352,11 +1352,52 @@ fn get_startup_args() -> Vec<String> {
     std::env::args().skip(1).collect()
 }
 
+/// An e2e run keeps its window out of the way. `scripts/run-e2e.sh` always
+/// exports this port; `bun run dev:app` does not. `MARKDRAW_BACKGROUND=0`
+/// opens the window in front, to watch a run or walk through the app by hand.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn in_background() -> bool {
+    std::env::var_os("TAURI_MCP_BRIDGE_PORT").is_some()
+        && std::env::var_os("MARKDRAW_BACKGROUND").is_none_or(|value| value != "0")
+}
+
+/// Leaves a thin line of the window in the bottom right corner of the
+/// rightmost monitor and lets the pointer through it. The line is on purpose:
+/// macOS stops drawing a page that is hidden or fully covered, so animations
+/// would never end.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn put_aside(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    // In points: monitors can have different scale factors.
+    let corner = |m: &tauri::Monitor| {
+        let scale = m.scale_factor();
+        let position = m.position().to_logical::<f64>(scale);
+        let size = m.size().to_logical::<f64>(scale);
+        (position.x + size.width, position.y + size.height)
+    };
+    let monitors = window.available_monitors()?;
+    let rightmost = monitors
+        .iter()
+        .map(corner)
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((right, bottom)) = rightmost {
+        window.set_position(tauri::LogicalPosition::new(right - 1.0, bottom - 2.0))?;
+    }
+    window.set_ignore_cursor_events(true)?;
+    window.set_visible_on_all_workspaces(true)?;
+    window.set_always_on_top(true)
+}
+
 /// Show or hide the dock icon on macOS by changing the activation policy.
 /// `Accessory` removes the app from the dock; `Regular` brings it back.
 #[cfg(target_os = "macos")]
 #[tauri::command]
 fn set_dock_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    // An e2e run stays `Prohibited` (see `run`): `Regular` would let it take
+    // the focus.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    if in_background() {
+        return Ok(());
+    }
     // Dev keeps the dock icon (never the hidden "tray"/accessory mode) so the
     // dev instance stays visible and distinct from a running prod build.
     let visible = if cfg!(debug_assertions) {
@@ -1503,7 +1544,15 @@ pub fn run() {
         }));
     }
 
-    builder
+    // macOS activates every app it opens, whatever the window's `focus` says.
+    // An e2e run must not take the keyboard from whoever uses the computer.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    {
+        builder = builder.activate_ignoring_other_apps(!in_background());
+    }
+
+    #[allow(unused_mut)]
+    let mut app = builder
         // A page that starts loading (a reload) can no longer answer what the
         // MCP server asked of the old one: fail those requests now instead of
         // letting them wait out their deadline.
@@ -1563,6 +1612,12 @@ pub fn run() {
                         let next = current | FULL_SCREEN_NONE;
                         let _: () = objc2::msg_send![ns_window, setCollectionBehavior: next];
                     }
+                }
+            }
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            if in_background() {
+                if let Some(window) = app.get_webview_window("main") {
+                    put_aside(&window)?;
                 }
             }
             // Windows and Linux: drop the native window frame. `titleBarStyle:
@@ -1691,48 +1746,54 @@ pub fn run() {
             disable_main_window_native_drag_drop(context.config_mut());
             context
         })
-        .expect("error while building tauri application")
-        .run(|_app, _event| {
-            if matches!(_event, tauri::RunEvent::Exit) {
-                _app.state::<std::sync::Arc<mcp_server::Registry>>()
-                    .shutdown();
-                if let Some(endpoint) = _app
-                    .state::<Mutex<Option<mcp_server::AppEndpoint>>>()
-                    .lock()
-                    .unwrap()
-                    .take()
-                {
-                    endpoint.stop();
-                }
+        .expect("error while building tauri application");
+
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    if in_background() {
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+    }
+
+    app.run(|_app, _event| {
+        if matches!(_event, tauri::RunEvent::Exit) {
+            _app.state::<std::sync::Arc<mcp_server::Registry>>()
+                .shutdown();
+            if let Some(endpoint) = _app
+                .state::<Mutex<Option<mcp_server::AppEndpoint>>>()
+                .lock()
+                .unwrap()
+                .take()
+            {
+                endpoint.stop();
             }
-            // macOS: when the OS asks the app to open a file (double-click on
-            // an associated .md/.adoc), Tauri delivers it as RunEvent::Opened.
-            // We forward the path to the frontend via an event.
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Opened { ref urls } = _event {
-                for url in urls {
-                    if let Ok(path) = url.to_file_path() {
-                        if let Some(path_str) = path.to_str() {
-                            let _ = _app.emit("open-file", path_str.to_string());
-                        }
+        }
+        // macOS: when the OS asks the app to open a file (double-click on
+        // an associated .md/.adoc), Tauri delivers it as RunEvent::Opened.
+        // We forward the path to the frontend via an event.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { ref urls } = _event {
+            for url in urls {
+                if let Ok(path) = url.to_file_path() {
+                    if let Some(path_str) = path.to_str() {
+                        let _ = _app.emit("open-file", path_str.to_string());
                     }
                 }
             }
-            // macOS Dock click after a close that hid the window while no
-            // tray icon exists (the tray is disabled or failed to start).
-            // Same restore path as the tray action and a second instance:
-            // show through the Linux-aware helper, then focus.
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = _event {
-                if let Some(window) = _app.get_webview_window("main") {
-                    let app = _app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = show_window(app).await;
-                        let _ = window.set_focus();
-                    });
-                }
+        }
+        // macOS Dock click after a close that hid the window while no
+        // tray icon exists (the tray is disabled or failed to start).
+        // Same restore path as the tray action and a second instance:
+        // show through the Linux-aware helper, then focus.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = _event {
+            if let Some(window) = _app.get_webview_window("main") {
+                let app = _app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = show_window(app).await;
+                    let _ = window.set_focus();
+                });
             }
-        });
+        }
+    });
 }
 
 #[cfg(test)]
