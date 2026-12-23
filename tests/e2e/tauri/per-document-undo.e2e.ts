@@ -171,7 +171,7 @@ const activeTabIs = (name: string) =>
 
 // A single click inside the editor line whose text starts with linePrefix,
 // at the "start" or "end" edge (the aimed-coordinate sequence CodeMirror
-// handles — the engine's fireClick cannot aim; the bugbash MRK-130 helper).
+// handles — a locator tap lands in the middle; the bugbash MRK-130 helper).
 async function clickEditorLine(
   tauri: TauriFixtures["tauri"],
   linePrefix: string,

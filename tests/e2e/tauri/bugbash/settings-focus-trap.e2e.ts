@@ -18,7 +18,8 @@
 // (skip the synthetic focus move) and re-derive the target
 // after dispatch. This draft presses Tab on the currently
 // focused element each round (read back through evalJs, since
-// the test Screen has no global keyboard); it is expected to
+// the engine had no global keyboard then; `tauri.press` is one
+// since e2e-tauri 0.4.0); it is expected to
 // fail until the engine honors the trap (fail-marked: a pass
 // after the engine fix signals the mark can be dropped).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is

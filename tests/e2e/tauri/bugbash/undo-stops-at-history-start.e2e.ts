@@ -28,8 +28,8 @@
 // stage (the finding lost it). The caret is placed with a synthetic
 // single click at the line's text coordinates (pointerdown/
 // mousedown/mouseup/click, detail 1 — the sequence CodeMirror
-// handles; the engine's fireClick cannot aim: it sends
-// clientX/clientY 0 and no detail), and the caret position is
+// handles; a locator tap lands in the middle of the element, not
+// at an edge of the text), and the caret position is
 // asserted through window.getSelection() inside .cm-content (no
 // existing spec exposes the CodeMirror view) before typing. Typing
 // goes through the engine's pressSequentially (execCommand
@@ -122,8 +122,8 @@ const editorLines = async (
 // A single click inside the editor line whose text starts with
 // linePrefix, at the "start" or "end" edge of that line's text, as
 // the event sequence CodeMirror handles (see the header): the aimed
-// coordinates and detail 1 are what the engine's fireClick cannot
-// provide.
+// coordinates are what a locator tap, which lands in the middle of
+// the element, does not provide.
 async function clickEditorLine(
   tauri: TauriFixtures["tauri"],
   linePrefix: string,

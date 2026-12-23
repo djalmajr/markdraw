@@ -27,11 +27,11 @@
 // heading asserts the caret at the heading's end
 // ("caret:# Sample notes") — and the expected array is computed
 // from originalLines at that edge, never from observed text.
-// Position independence is gone on purpose; the engine's fireClick
-// cannot aim (it sends clientX/clientY 0 and no detail, so
-// CodeMirror's click handler — @codemirror/view basicMouseSelection,
-// which reads both — cannot place a caret where the user aimed;
-// that is the explore agent's "click placement refused"), so the
+// Position independence is gone on purpose; a locator tap
+// lands in the middle of the element (CodeMirror's click handler,
+// @codemirror/view basicMouseSelection, places the caret from the
+// coordinates; an older engine sent none, which was the explore
+// agent's "click placement refused"), so the
 // click is dispatched as a real single click at the clicked line's
 // text coordinates (pointerdown/mousedown/mouseup/click, detail 1 —
 // the sequence CodeMirror itself handles, untrusted events
@@ -124,8 +124,8 @@ const editorLines = async (
 // A single click inside the editor line whose text starts with
 // linePrefix, at the "start" or "end" edge of that line's text, as
 // the event sequence CodeMirror handles (see the header): the aimed
-// coordinates and detail 1 are what the engine's fireClick cannot
-// provide. The edge is what fixes the caret offset: "start" puts it
+// coordinates are what a locator tap, which lands in the middle of
+// the element, does not provide. The edge is what fixes the caret offset: "start" puts it
 // at offset 0 of the line, "end" at the line's end.
 async function clickEditorLine(
   tauri: TauriFixtures["tauri"],

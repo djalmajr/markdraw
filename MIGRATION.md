@@ -147,7 +147,7 @@ locator-only (no model) and must pass alone, twice in a row.
 ## Real Tauri app — stage B1 (attach mode), stage B2 (spawn mode)
 
 The [`e2e-tauri`](https://github.com/djalmajr/e2e-tauri) engine (a dev
-dependency pinned to its v0.2.0 release tarball; `defineEngine`, SPI v1,
+dependency pinned to a release tarball in `package.json`; `defineEngine`, SPI v1,
 platform `tauri`, one worker) drives the **real** Markdraw app
 (WebKitGTK webview) through the existing debug bridge
 (`tauri-plugin-mcp-bridge` WebSocket). Stage B1 **attaches** to an
@@ -204,8 +204,15 @@ against a held instance. The lifecycle unit tests live in the
 - Observation: a minimal in-page reader (role, accessible
   name, text, value, rect, `data-testid`, states; placeholder names a
   textbox per HTML-AAM) run through one `execute_js`, node-capped
-  (`truncated` when capped), elements stamped with
+  (`truncated` when capped; a busy page is asked again until the
+  operation runs out of time, while an action is sent only once),
+  elements stamped with
   `Symbol.for('e2e.observation.ref')` so `perform` can re-find them.
+  Roles also come from the tag: `output` is a `status`, `fieldset`,
+  `details` and `optgroup` are a `group`, `dialog`, `figure` and `meter`
+  keep their names, `menu` is a `list`, table sections are a `rowgroup`,
+  and `section` (`region`) and `form` count only with an `aria-label` or
+  `aria-labelledby`.
   Matching is `resolveExpression` over that tree, where each node
   carries only the text placed directly in it: that is what
   `getByText` looks for, as written in the HTML, or the accessible
@@ -250,8 +257,10 @@ against a held instance. The lifecycle unit tests live in the
   (e.g. the `markdraw-preview://` HTML preview) stays a named boundary
   node whose text is the marker `(frame content not readable)` and
   which has no children: never silently skipped into an empty pane. The contributed
-  `tauri` fixture (`evalJs`, `invoke`, `emit`, `resize`, wrapped with
-  `context.fixture`) covers non-UI steps such as `__DEV__.openFolder`.
+  `tauri` fixture (`evalJs`, `invoke`, `emit`, `press`, `resize`, wrapped
+  with `context.fixture`) covers non-UI steps such as
+  `__DEV__.openFolder`; `tauri.press(key)` sends a key to whatever has the
+  focus, while `press` on a locator focuses that element first.
 - Session: `session.restart` = load the page again at the address it
   was first opened at, not the current one, + wait for a fresh page
   that is `ready`; `session.reset` (`app.clearState()`) = clear
@@ -272,7 +281,8 @@ UI such as HoverCards opens), and `tap`/`doubleTap` then dispatch
 → click` with the native mousedown focus default between `mousedown`
 and `pointerup` (skipped when `mousedown` is defaultPrevented; focus
 moves to the nearest focusable ancestor, or the previously focused
-element blurs to `<body>`), and `fill`/`keyboard.type` dispatch per character
+element blurs to `<body>`; no `click` is sent to a disabled control or to
+the text inside it), and `fill`/`keyboard.type` dispatch per character
 `keydown → keypress → beforeinput → input → keyup`, setting the value
 through the native setter so Solid's `onInput` sees it. A character
 whose `keydown` or `keypress` the page prevents stays out of the field,
@@ -296,7 +306,13 @@ no `blur` is sent. `doubleTap` and
 capabilities alongside the other locator actions. Taps and `hover`
 scroll only when the pointer could not touch the target where it is, and
 act after the page heard of the scroll, so a menu that closes on scroll
-stays open. IME composition,
+stays open. `screen.tapAt`, `screen.doubleTapAt` and `tap({ position })`
+act on whatever is at that point. `tapAt` and `doubleTapAt` never scroll;
+`tap({ position })` always centers the element first, even when it is
+already visible, so it can close a menu that closes on scroll. A point tap
+on a disabled button succeeds and sends no `click`, while a locator tap on
+it is refused.
+IME composition,
 dead keys, trusted-input-only paths, and real pointer physics are not
 modelled; real input (e.g. `wtype` against the focused eDP-2 window) is
 a later, opt-in option. Editor-composition behaviour is not proven by
@@ -324,7 +340,7 @@ popup) or Space (keybinding recorder) therefore wins over the engine.
 | `Shift`+digit/punctuation | refused everywhere — the shifted form depends on the keyboard layout | refused | refused | refused |
 | `Space` | insert a space (text-like); refused on non-text-like inputs | activate: click after `keyup` (link refused — native scrolls; `<summary>` activates like a button) | insert a space | refused (native default is page scroll) |
 | `Enter` | single-line input in a form, as WebKit does it: click the form's first submit button (nothing happens when it is disabled); with no submit button, submit only when the input is the form's single text field; file/color: open the picker; textarea: newline; text-like with no form: dispatched; other non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: never toggled; in a form, submit it through its submit button) | refused | dispatched |
-| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree; refused when no successor/predecessor or focus does not land (the owning document's `activeElement` is verified) | same | refused | same |
+| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree. From an element Tab skips, such as a dialog with `tabindex="-1"` that took the focus, it goes to the closest one in that direction, or wraps to the other end; with a `showModal()` dialog open, only what is inside it counts. Refused when no successor/predecessor or focus does not land (the `activeElement` of the owning document or shadow root is verified) | same | refused | same |
 | `Backspace` / `Delete` | edit at caret (text-like); refused on non-text-like inputs | dispatched | refused | dispatched |
 | arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest container a person could scroll (`overflow` `auto` or `scroll`, or the page itself; line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
 | Ctrl/Cmd+A | select all | refused | refused | refused |
@@ -348,7 +364,8 @@ target — containers that receive global shortcuts or scrolling
 keys, such as the tree's `navigation` landmark — keeps the
 baseline behaviour and dispatches to the element itself.
 The `focus`
-action likewise verifies `document.activeElement` after focusing and returns
+action likewise verifies the `activeElement` of the element's document or
+shadow root after focusing and returns
 `NOT_ACTIONABLE` when focus did not land.
 
 ### Running the tauri target

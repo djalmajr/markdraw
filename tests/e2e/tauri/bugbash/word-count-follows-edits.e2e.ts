@@ -97,8 +97,8 @@ async function clickTab(
   }
 }
 
-// Aim one real click at the end of the fixture line. The engine's generic
-// fireClick cannot supply these coordinates to CodeMirror.
+// Aim one real click at the end of the fixture line. A locator tap lands in
+// the middle of the element, not there.
 async function clickEditorLineEnd(
   tauri: TauriFixtures["tauri"],
   linePrefix: string,
