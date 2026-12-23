@@ -307,7 +307,11 @@ capabilities alongside the other locator actions. Taps and `hover`
 scroll only when the pointer could not touch the target where it is, and
 act after the page heard of the scroll, so a menu that closes on scroll
 stays open. `screen.tapAt`, `screen.doubleTapAt` and `tap({ position })`
-act on whatever is at that point; `tapAt` and `doubleTapAt` do not scroll.
+act on whatever is at that point. `tapAt` and `doubleTapAt` never scroll;
+`tap({ position })` always centers the element first, even when it is
+already visible, so it can close a menu that closes on scroll. A point tap
+on a disabled button succeeds and sends no `click`, while a locator tap on
+it is refused.
 IME composition,
 dead keys, trusted-input-only paths, and real pointer physics are not
 modelled; real input (e.g. `wtype` against the focused eDP-2 window) is
@@ -336,7 +340,7 @@ popup) or Space (keybinding recorder) therefore wins over the engine.
 | `Shift`+digit/punctuation | refused everywhere — the shifted form depends on the keyboard layout | refused | refused | refused |
 | `Space` | insert a space (text-like); refused on non-text-like inputs | activate: click after `keyup` (link refused — native scrolls; `<summary>` activates like a button) | insert a space | refused (native default is page scroll) |
 | `Enter` | single-line input in a form, as WebKit does it: click the form's first submit button (nothing happens when it is disabled); with no submit button, submit only when the input is the form's single text field; file/color: open the picker; textarea: newline; text-like with no form: dispatched; other non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: never toggled; in a form, submit it through its submit button) | refused | dispatched |
-| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree. From an element Tab skips, such as a dialog with `tabindex="-1"` that took the focus, it goes to the closest one in the page; with a `showModal()` dialog open, only what is inside it counts. Refused when no successor/predecessor or focus does not land (the `activeElement` of the owning document or shadow root is verified) | same | refused | same |
+| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree. From an element Tab skips, such as a dialog with `tabindex="-1"` that took the focus, it goes to the closest one in that direction, or wraps to the other end; with a `showModal()` dialog open, only what is inside it counts. Refused when no successor/predecessor or focus does not land (the `activeElement` of the owning document or shadow root is verified) | same | refused | same |
 | `Backspace` / `Delete` | edit at caret (text-like); refused on non-text-like inputs | dispatched | refused | dispatched |
 | arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest container a person could scroll (`overflow` `auto` or `scroll`, or the page itself; line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
 | Ctrl/Cmd+A | select all | refused | refused | refused |
@@ -360,7 +364,8 @@ target — containers that receive global shortcuts or scrolling
 keys, such as the tree's `navigation` landmark — keeps the
 baseline behaviour and dispatches to the element itself.
 The `focus`
-action likewise verifies that same `activeElement` after focusing and returns
+action likewise verifies the `activeElement` of the element's document or
+shadow root after focusing and returns
 `NOT_ACTIONABLE` when focus did not land.
 
 ### Running the tauri target
