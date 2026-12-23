@@ -76,8 +76,8 @@ describe("bugbash F3 typing keeps the first line (notes.md)", () => {
 
       // The first line (the frontmatter fence) survives the keystroke:
       // the document still starts "x---" and the next line is intact.
-      // The textbox node's own (direct) text is empty — CodeMirror
-      // lines are child nodes — so poll the editor DOM instead.
+      // Poll the editor DOM: it holds the lines exactly as
+      // CodeMirror drew them.
       const editorText = async () =>
         String(
           await tauri.evalJs(

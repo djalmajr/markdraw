@@ -206,7 +206,16 @@ against a held instance. The lifecycle unit tests live in the
   textbox per HTML-AAM) run through one `execute_js`, node-capped
   (`truncated` when capped), elements stamped with
   `Symbol.for('e2e.observation.ref')` so `perform` can re-find them.
-  Matching is `resolveExpression` over that tree. An element whose
+  Matching is `resolveExpression` over that tree, where each node
+  carries only the text placed directly in it: that is what
+  `getByText` looks for, as written in the HTML, or the accessible
+  name when the element has no direct text. What a test reads of
+  a match (`toHaveText`, `toContainText`, `textContent()`) is all the
+  text the element shows (`innerText`), children and CSS
+  `text-transform` included, so an exact `toHaveText` fails on an
+  element whose children show text too. An element with
+  `visibility: hidden` is left out, but a visible child of it is
+  read. An element whose
   computed `opacity` is `0` — on itself or any ancestor, crossing
   same-origin frames like the inert/hidden walk, and including the
   host `documentElement` — is excluded as hidden (a mid-transition
@@ -225,12 +234,14 @@ against a held instance. The lifecycle unit tests live in the
 - Iframes: an `IFRAME` is kept as an `iframe` boundary node (name from
   `aria-label`/`aria-labelledby`, else `title`; `src` reported as an
   attribute). A **same-origin** frame's `contentDocument` is read into
-  the boundary node's children (nested frames to depth 4; rects offset
-  into the host viewport), and `perform` re-finds those refs by
+  the boundary node's children (nested frames to depth 4; rects in
+  host viewport coordinates, counting the frame's border, padding and
+  scale), and `perform` re-finds those refs by
   descending into the frame and builds events from the element's own
   window — so the Excalidraw guest's controls are ordinary nodes.
-  Host `inert`, `hidden` and `display:none`/`visibility:hidden` on the
-  frame element or its host ancestors apply to the frame's contents:
+  Host `inert`, `hidden` and `display:none` on the frame element or its
+  host ancestors, and `visibility:hidden` as the frame element itself
+  computes it, apply to the frame's contents:
   `focus`, the tap-focus move, the `press` pre-focus and Tab order walk
   the frame-element chain, so focus cannot escape a modal into a guest
   wrapped in an inert host subtree, and Tab skips the content of a
@@ -241,8 +252,9 @@ against a held instance. The lifecycle unit tests live in the
   which has no children: never silently skipped into an empty pane. The contributed
   `tauri` fixture (`evalJs`, `invoke`, `emit`, `resize`, wrapped with
   `context.fixture`) covers non-UI steps such as `__DEV__.openFolder`.
-- Session: `session.restart` = `location.reload()` + wait for a fresh
-  page that is `ready`; `session.reset` (`app.clearState()`) = clear
+- Session: `session.restart` = load the page again at the address it
+  was first opened at, not the current one, + wait for a fresh page
+  that is `ready`; `session.reset` (`app.clearState()`) = clear
   local/session storage, then restart. There is no `session.open`
   (the runner's `app.open()` falls back to restart).
 
@@ -262,7 +274,9 @@ and `pointerup` (skipped when `mousedown` is defaultPrevented; focus
 moves to the nearest focusable ancestor, or the previously focused
 element blurs to `<body>`), and `fill`/`keyboard.type` dispatch per character
 `keydown → keypress → beforeinput → input → keyup`, setting the value
-through the native setter so Solid's `onInput` sees it. A clearing
+through the native setter so Solid's `onInput` sees it. A character
+whose `keydown` or `keypress` the page prevents stays out of the field,
+and the action still succeeds. A clearing
 `fill` (its clear step, including `fill('')`) and the `clear` action
 announce the landed clear with an `input` event
 (`inputType: deleteContentBackward`) after the value is emptied — on
@@ -270,12 +284,14 @@ a contenteditable only when `execCommand` took the delete, never
 faked — so signals driven by `input` drop the old text. Every
 synthetic `KeyboardEvent` also carries a US-layout `code` derived
 from its `key` (`KeyA`…, `Digit1`…, `Space`, `Enter`, named keys…;
-empty when a character has no US position). The focus
+empty when a character has no US position), and the matching `keyCode`,
+`which` and `charCode`. The focus
 move synthesizes a synthetic `blur` on the previously focused
 element exactly when the webview's own `focus()` fired none (the
 Tauri WebKitGTK build fires `focusout` but never `blur` on a
 programmatic focus change — stage C2, finding F6); a webview that
-fires `blur` natively never sees a duplicate. `doubleTap` and
+fires `blur` natively never sees a duplicate, and with nothing focused
+no `blur` is sent. `doubleTap` and
 `secondaryTap` (a lone `contextmenu` dispatch) are declared
 capabilities alongside the other locator actions. Taps and `hover`
 scroll only when the pointer could not touch the target where it is, and
@@ -310,7 +326,7 @@ popup) or Space (keybinding recorder) therefore wins over the engine.
 | `Enter` | single-line input in a form, as WebKit does it: click the form's first submit button (nothing happens when it is disabled); with no submit button, submit only when the input is the form's single text field; file/color: open the picker; textarea: newline; text-like with no form: dispatched; other non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: never toggled; in a form, submit it through its submit button) | refused | dispatched |
 | `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree; refused when no successor/predecessor or focus does not land (the owning document's `activeElement` is verified) | same | refused | same |
 | `Backspace` / `Delete` | edit at caret (text-like); refused on non-text-like inputs | dispatched | refused | dispatched |
-| arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest scroll container (line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
+| arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest container a person could scroll (`overflow` `auto` or `scroll`, or the page itself; line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
 | Ctrl/Cmd+A | select all | refused | refused | refused |
 | `PageUp` / `PageDown` | refused everywhere — use swipe/scrollIntoView | refused | refused | refused |
 | `Insert` | refused (overstrike not modelled) | dispatched | refused | dispatched |

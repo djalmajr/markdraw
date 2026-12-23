@@ -76,9 +76,8 @@ describe("bugbash F4 typing keeps the first line (README.md)", () => {
       // "# Sample workspace" on the same line and that line is no
       // longer an ATX heading even though no text was lost. The two
       // editor assertions below are the first-line proof.
-      // Poll the editor DOM: the textbox node's direct text is
-      // empty (CodeMirror lines are child nodes), so a locator
-      // text assertion on it can never see the typed marker.
+      // Poll the editor DOM: it holds the lines exactly as
+      // CodeMirror drew them.
       const editorText = async () =>
         String(
           await tauri.evalJs(
