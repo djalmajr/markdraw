@@ -57,13 +57,9 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: cargo check --locked --all-targets
 
-      # On Windows the lib test binary needs the SxS manifest (see build.rs);
-      # the flag must stay off for builds that also link the app binary.
       - name: MCP server unit tests
         shell: bash
         working-directory: apps/desktop/src-tauri
-        env:
-          ASCIIMARK_EMBED_TEST_MANIFEST: "1"
         run: cargo test --locked --lib mcp_server
 
       - name: MCP server stdio tests
@@ -76,8 +72,6 @@ jobs:
       - name: Model listing unit tests
         shell: bash
         working-directory: apps/desktop/src-tauri
-        env:
-          ASCIIMARK_EMBED_TEST_MANIFEST: "1"
         run: cargo test --locked --lib model_list
 
       # The confined media read: reparse points and junctions (Windows), the
@@ -87,6 +81,4 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         working-directory: apps/desktop/src-tauri
-        env:
-          ASCIIMARK_EMBED_TEST_MANIFEST: "1"
         run: cargo test --locked --lib media_read

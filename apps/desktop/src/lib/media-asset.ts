@@ -8,6 +8,11 @@
  * they sit inside an opened root — are read as bytes through the confined
  * `read_file_bytes_confined` command and shown from a `blob:` URL. Everything
  * else keeps using `convertFileSrc`.
+ *
+ * `@tauri-apps/cli` is pinned to 2.12.6 in package.json for the same reason:
+ * from 2.13 on it puts a GStreamer plugin in the Linux packages that plays any
+ * `asset://` audio or video without checking the scope, dot folders included,
+ * and it has no option to leave the plugin out.
  */
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { invoke } from "./chaos-invoke.ts";
