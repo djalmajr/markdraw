@@ -1215,7 +1215,9 @@ export function AppShell(props: AppShellProps) {
             <Show when={s.hasFile() && s.readingMetrics().words > 0}>
               <span class="status-metrics">
                 <span class="status-words">
-                  {s.readingMetrics().words.toLocaleString()} words
+                  {(useLocale(), s.readingMetrics().words === 1
+                    ? m.status_words_one()
+                    : m.status_words({ count: s.readingMetrics().words.toLocaleString() }))}
                 </span>
                 <Show when={s.readingTimeLabel()}>
                   <span class="status-sep">·</span>
