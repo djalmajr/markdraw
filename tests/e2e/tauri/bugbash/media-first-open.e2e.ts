@@ -78,25 +78,20 @@ describe("bugbash OF5 sample.jpg on first open (undecidable probe)", () => {
       await nav.getByText("media").doubleTap();
       await nav.getByText("sample.jpg").tap();
 
-      // Poll the DOM for a rendered (decoded) image: the viewer
-      // mounts the <img> only after the blob read lands, and the
-      // reader's role for it ('img', reader.ts) never matches a
-      // getByRole("img") query — the runner canonicalizes the
-      // query to 'image' and resolve compares exactly, so that
-      // locator reads 0 matches even with the node in the tree
-      // (run 2 and phase 2 both: 202 polls, node in snapshot).
-      // naturalWidth > 0 proves decode, not just element presence.
+      await expect(
+        screen.getByRole("image", { name: "sample.jpg" }),
+      ).toBeVisible({ timeout: 20_000 });
+      // A visible <img> can still be a broken one, so also poll for
+      // naturalWidth > 0, which proves the decode.
       await expect
         .poll(
           async () =>
-            String(
-              await tauri.evalJs(
-                `(() => { const imgs = Array.prototype.slice.call(document.images); const hit = imgs.some(function (i) { return ((i.getAttribute('alt') || '') + (i.getAttribute('aria-label') || '') + (i.getAttribute('title') || '')).indexOf('sample.jpg') >= 0 && i.naturalWidth > 0; }); return hit ? 'img' : ''; })()`,
-              ),
+            await tauri.evalJs(
+              `Array.prototype.some.call(document.images, function (i) { return i.alt === 'sample.jpg' && i.naturalWidth > 0; })`,
             ),
           { timeout: 20_000 },
         )
-        .toBe("img");
+        .toBe(true);
       await expect(
         screen.getByText(/Unable to display sample\.jpg/),
       ).toBeHidden();
