@@ -46,10 +46,17 @@ function fakePage(mode: Mode): FakePage {
         : [],
   };
   const location = {
+    protocol: "http:",
+    host: "127.0.0.1:2446",
     href: "http://127.0.0.1:2446/",
     reload: () => {
       events.push("reload");
       load();
+    },
+  };
+  const history = {
+    replaceState: (_state: unknown, _title: string, address: string) => {
+      location.href = address;
     },
   };
   const localStorage = { clear: () => events.push("clear") };
@@ -61,11 +68,20 @@ function fakePage(mode: Mode): FakePage {
         "window",
         "document",
         "location",
+        "history",
         "localStorage",
         "sessionStorage",
         "script",
         "return eval(script)",
-      )(window, document, location, localStorage, sessionStorage, script),
+      )(
+        window,
+        document,
+        location,
+        history,
+        localStorage,
+        sessionStorage,
+        script,
+      ),
   };
 }
 
