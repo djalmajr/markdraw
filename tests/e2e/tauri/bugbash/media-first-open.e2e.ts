@@ -87,7 +87,7 @@ describe("bugbash OF5 sample.jpg on first open (undecidable probe)", () => {
         .poll(
           async () =>
             await tauri.evalJs(
-              `Array.prototype.some.call(document.images, function (i) { return i.alt === 'sample.jpg' && i.naturalWidth > 0; })`,
+              `(() => Array.prototype.some.call(document.images, function (i) { return i.alt === 'sample.jpg' && i.naturalWidth > 0; }))()`,
             ),
           { timeout: 20_000 },
         )
