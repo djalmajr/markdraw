@@ -1,12 +1,8 @@
 // Bugbash F13 (edit-save-document explore triage, 2026-12-16, phase 1
 // static): a one-word document's status bar read "1 words". Verdict:
-// app defect (low). The counter label is hard-coded plural in
-// packages/ui/src/components/app-shell.tsx (`{words} words`, status
-// bar) with no singular branch. Expected failure until "1 word" is
-// rendered for a count of one.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably the
-// editor textbox, whose CodeMirror content has no accessible name).
+// app defect (low), fixed by MRK-139: the counter in
+// packages/ui/src/components/app-shell.tsx reads `status_words_one`
+// for one word and `status_words` for any other count.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,7 +53,6 @@ describe("bugbash F13 one-word counter", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F13 app defect (low): status-bar counter hard-codes the plural ('1 words')",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

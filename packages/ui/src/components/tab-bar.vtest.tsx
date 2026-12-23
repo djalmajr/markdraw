@@ -130,13 +130,13 @@ describe("TabBar — activation and drag", () => {
     flush();
     const close = vi.fn();
     const { getByRole } = render(() => (
-      <TabBar tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={close} />
+      <TabBar paneIndex={0} tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={close} />
     ));
     const closeButton = getByRole("button", { name: "Close Tab" });
     expect(fireEvent.keyDown(closeButton, { key: "Enter" })).toBe(true);
     expect(fireEvent.keyDown(closeButton, { key: " " })).toBe(true);
     fireEvent.click(closeButton);
-    expect(close).toHaveBeenCalledExactlyOnceWith("root::a.md");
+    expect(close).toHaveBeenCalledExactlyOnceWith("root::a.md", 0);
   });
 
   it.each(["ContextMenu", "F10"])(
@@ -399,5 +399,42 @@ describe("TabBar — MRK-131: bulk close routes through the host when wired", ()
     fireEvent.click(screen.getByRole("menuitem", { name: "Close Others" }));
     flush();
     expect(pane.tabs.tabs().map((t) => t.id)).toEqual(["root::a.md"]);
+  });
+});
+
+describe("TabBar — MRK-137: a single close names the bar's own pane", () => {
+  function mount() {
+    const pane = setupPaneWithTabs(["a.md", "b.md"]);
+    flush();
+    const close = vi.fn();
+    render(() => <TabBar paneIndex={1} tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={close} />);
+    return { close, tab: screen.getByRole("button", { name: "a.md" }) };
+  }
+
+  it("middle-click passes the tab id and the pane index", () => {
+    const { close, tab } = mount();
+    fireEvent.mouseDown(tab, { button: 1 });
+    expect(close).toHaveBeenCalledExactlyOnceWith("root::a.md", 1);
+  });
+
+  it("the left and right buttons do not close on mousedown", () => {
+    const { close, tab } = mount();
+    fireEvent.mouseDown(tab, { button: 0 });
+    fireEvent.mouseDown(tab, { button: 2 });
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("the close button passes the tab id and the pane index", () => {
+    const { close, tab } = mount();
+    fireEvent.click(tab.querySelector(".tab-bar-item-close")!);
+    expect(close).toHaveBeenCalledExactlyOnceWith("root::a.md", 1);
+  });
+
+  it("the context menu's Close passes the tab id and the pane index", () => {
+    const { close, tab } = mount();
+    fireEvent.contextMenu(tab);
+    flush();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close" }));
+    expect(close).toHaveBeenCalledExactlyOnceWith("root::a.md", 1);
   });
 });
