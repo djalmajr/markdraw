@@ -7,8 +7,8 @@
 // (packages/ui/src/components/ai-panel.tsx) driven by the
 // textarea's input event; a real user's select-all + Backspace
 // fires that event with an empty value. The engine's `fill`
-// with an empty value goes through typeText (tools/
-// e2e-engine-tauri/src/perform.ts): clearValue writes through
+// with an empty value goes through typeText (e2e-tauri
+// src/perform.ts): clearValue writes through
 // the native setter but dispatches no `input` event, and with
 // zero characters to type no per-character event follows — so
 // a framework reading `currentTarget.value` on `input` never
@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

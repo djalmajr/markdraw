@@ -10,7 +10,7 @@
 // inert (pinned by message-scroller.vtest.tsx: "keeps the
 // button inert without data-visible"). The engine reader
 // excludes display:none/visibility:hidden/checkVisibility
-// failures but not opacity:0 (tools/e2e-engine-tauri/src/
+// failures but not opacity:0 (e2e-tauri src/
 // reader.ts), so the node appears in observations and reads as
 // present. This plain probe pins the app-side contract through
 // the DOM (no data-visible on an empty chat); the reader side
@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

@@ -17,8 +17,8 @@
 // switched file, the pane stays empty while the footer still counts
 // words from the raw editor fallback (packages/ui/src/composables/
 // create-app-state.ts:503); (b) engine side — the reader now
-// excludes opacity-0 subtrees (tools/e2e-engine-tauri/src/
-// reader.ts:55), so an article observed inside that hidden window
+// excludes opacity-0 subtrees (e2e-tauri src/
+// reader.ts), so an article observed inside that hidden window
 // (or stuck in it) reads as absent even though its text is in the
 // DOM, which is also how Find in preview could count matches the
 // tree did not list. These plain probes separate the hypotheses on
@@ -33,7 +33,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

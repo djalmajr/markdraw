@@ -9,7 +9,7 @@
 // real user's Tab cycles inside the dialog. The engine's Tab is
 // not a native Tab: perform.ts computes the next tabbable from
 // the pre-keydown list and then calls focus() on it
-// unconditionally (tools/e2e-engine-tauri/src/perform.ts,
+// unconditionally (e2e-tauri src/perform.ts,
 // execPress Tab branch) — it never checks whether the keydown it
 // dispatched was preventDefaulted by the dialog's trap, and it
 // does not re-evaluate the list after the keydown. A trap that
@@ -34,7 +34,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

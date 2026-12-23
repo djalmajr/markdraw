@@ -8,7 +8,7 @@
 // SearchOverlay toggle (packages/ui/src/components/
 // search-overlay.tsx): it signals the active option only with the
 // CSS class `search-option-btn-active`, never `aria-pressed`, while
-// the semantic reader (tools/e2e-engine-tauri/src/reader.ts) — like
+// the semantic reader (e2e-tauri src/reader.ts) — like
 // assistive tech — reports `pressed` only from `aria-pressed`.
 // The ui-sdk Toggle used by the surrounding toolbars does set it.
 // Expected failure until the button exposes aria-pressed.
@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

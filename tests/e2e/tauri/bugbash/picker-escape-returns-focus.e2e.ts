@@ -13,8 +13,8 @@
 // (packages/ui/node_modules/@ui-sdk/solid/docs/popups.md:108). An
 // outside press on the chat heading moves focus to its nearest
 // focusable ancestor (the engine tap emulates the native mousedown
-// default, tools/e2e-engine-tauri/src/perform.ts:692, used at
-// :722), so no return is designed there; the keyboard path (Escape)
+// default, e2e-tauri src/perform.ts), so no return is designed
+// there; the keyboard path (Escape)
 // does return focus, which is the accessibility-critical route.
 // This test pins the Escape path. Phase 2: the activeElement read
 // is the proof (a locator press would refocus the button itself and
@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

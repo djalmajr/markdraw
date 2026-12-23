@@ -11,7 +11,7 @@
 // (reopenClosedTab in packages/ui/src/composables/create-tab-store.ts:450).
 // The menus the run inventoried are menu-first surfaces and
 // never carried tab commands. This draft pins the shortcut flow
-// (engine dispatches claimed Ctrl combos, perform.ts:521).
+// (engine dispatches claimed Ctrl combos, e2e-tauri src/perform.ts).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

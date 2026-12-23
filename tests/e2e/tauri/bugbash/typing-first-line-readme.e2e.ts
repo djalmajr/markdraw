@@ -2,7 +2,7 @@
 // static): typing a marker in the README.md editor also deleted the
 // document's first line ("# Sample workspace" vanished, word count
 // 64 → 60) — the same class as F3 on a second file. Verdict: ENGINE
-// ARTIFACT, same fix as F3 in tools/e2e-engine-tauri/src/perform.ts
+// ARTIFACT, same fix as F3 in e2e-tauri src/perform.ts
 // (this slice): no hand-deleted selection, no fake `input` event, no
 // false success on a refused contenteditable insertion. This is the
 // on-app proof for phase 2.
@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

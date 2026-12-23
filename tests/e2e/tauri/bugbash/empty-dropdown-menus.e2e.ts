@@ -16,7 +16,7 @@
 // removed inside a requestAnimationFrame callback in the presence
 // lifecycle (packages/ui/node_modules/@ui-sdk/core/dist/foundation/
 // motion/presence.js, animateIn); the reader excludes computed
-// opacity-0 subtrees (tools/e2e-engine-tauri/src/reader.ts:55), so
+// opacity-0 subtrees (e2e-tauri src/reader.ts), so
 // content observed before that frame fires reads as absent. Needed
 // engine change, for the engine batch: the reader/perform wait
 // must not treat a just-opened popover's starting-style window as
@@ -32,7 +32,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

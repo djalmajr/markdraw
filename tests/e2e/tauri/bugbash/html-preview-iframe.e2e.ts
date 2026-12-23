@@ -7,7 +7,7 @@
 // packages/ui/src/components/html-preview.tsx, title "HTML
 // preview", served from markdraw-preview://<token>), and the
 // engine reader skips every IFRAME
-// (tools/e2e-engine-tauri/src/reader.ts, SKIP table), so neither
+// (e2e-tauri src/reader.ts, SKIP table), so neither
 // the rendered document nor the frame itself can appear in a
 // semantic tree. The missing preview toolbar is by design: the
 // pane hides the font/find toolbar for html files
@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

@@ -16,7 +16,7 @@
 // engine change, for the engine batch: a press targeted at an
 // aria-activedescendant option must reach the combobox owner (or be
 // refused as UNSUPPORTED_CAPABILITY), never a silent ok (the press
-// case is tools/e2e-engine-tauri/src/perform.ts:905). This draft
+// case is e2e-tauri src/perform.ts). This draft
 // is fail-marked until the engine does one of those (a pass after
 // routing to the combobox signals the mark can be dropped; a refusal
 // means phase 2 rewrites it to press on the combobox, which already
@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

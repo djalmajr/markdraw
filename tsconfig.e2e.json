@@ -7,7 +7,6 @@
   "include": [
     "e2e.config.ts",
     "e2e.explore.config.ts",
-    "tests/e2e/**/*.ts",
-    "tools/e2e-engine-tauri/**/*.ts"
+    "tests/e2e/**/*.ts"
   ]
 }

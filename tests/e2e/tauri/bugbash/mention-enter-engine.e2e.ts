@@ -6,7 +6,7 @@
 // mention branch) preventDefaults Enter and calls selectMention —
 // the same path pinned by the unit test "Enter on index 0 inserts
 // the pinned root mention" (ai-panel.vtest.tsx). The engine's
-// execPress Enter branch (tools/e2e-engine-tauri/src/perform.ts)
+// execPress Enter branch (e2e-tauri src/perform.ts)
 // then emulates the textarea newline unconditionally, ignoring
 // keydownPrevented (it honors it for Tab and for arrow-key
 // scrolling, but not for Enter/Space activation) — so the native
@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;

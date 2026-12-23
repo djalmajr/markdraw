@@ -9,7 +9,7 @@
 // it — a tap never does — and its core binds `pointerenter`
 // (packages/ui/node_modules/@ui-sdk/core/dist/foundation/popups/
 // popup-slots.js, bindTrigger hover branch) or `focusin`. The
-// engine's `hover` action (tools/e2e-engine-tauri/src/
+// engine's `hover` action (e2e-tauri src/
 // perform.ts) dispatches pointerover/mouseover/pointermove/
 // mousemove but never pointerenter/mouseenter, so a synthetic
 // hover cannot open any hover card; the unit test that opens
@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
-import type { TauriFixtures } from "../../../../tools/e2e-engine-tauri/src/index.ts";
+import type { TauriFixtures } from "e2e-tauri";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
