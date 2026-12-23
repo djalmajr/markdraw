@@ -147,7 +147,7 @@ locator-only (no model) and must pass alone, twice in a row.
 ## Real Tauri app — stage B1 (attach mode), stage B2 (spawn mode)
 
 The [`e2e-tauri`](https://github.com/djalmajr/e2e-tauri) engine (a dev
-dependency pinned to its v0.1.0 release tarball; `defineEngine`, SPI v1,
+dependency pinned to its v0.2.0 release tarball; `defineEngine`, SPI v1,
 platform `tauri`, one worker) drives the **real** Markdraw app
 (WebKitGTK webview) through the existing debug bridge
 (`tauri-plugin-mcp-bridge` WebSocket). Stage B1 **attaches** to an
@@ -277,7 +277,10 @@ Tauri WebKitGTK build fires `focusout` but never `blur` on a
 programmatic focus change — stage C2, finding F6); a webview that
 fires `blur` natively never sees a duplicate. `doubleTap` and
 `secondaryTap` (a lone `contextmenu` dispatch) are declared
-capabilities alongside the other locator actions. IME composition,
+capabilities alongside the other locator actions. Taps and `hover`
+scroll only when the pointer could not touch the target where it is, and
+act after the page heard of the scroll, so a menu that closes on scroll
+stays open. IME composition,
 dead keys, trusted-input-only paths, and real pointer physics are not
 modelled; real input (e.g. `wtype` against the focused eDP-2 window) is
 a later, opt-in option. Editor-composition behaviour is not proven by
@@ -293,7 +296,9 @@ handler calls `preventDefault()`, the emulated default is skipped
 entirely (activation, insertion, newline, submit, caret/deletion,
 scrolling — and no `keypress`), exactly as a browser suppresses its
 default; `keyup` still fires, and preventing `keyup` likewise
-suppresses Space activation. A handler that consumes Enter (mention
+suppresses Space activation. A prevented `keypress` skips the default
+too, except following a link and selecting all, which a browser does on
+`keydown`. A handler that consumes Enter (mention
 popup) or Space (keybinding recorder) therefore wins over the engine.
 
 | Key | input/textarea | button/link/summary/checkbox | contenteditable (CodeMirror) | elsewhere |
@@ -302,7 +307,7 @@ popup) or Space (keybinding recorder) therefore wins over the engine.
 | `Shift`+letter | insert the uppercase form | dispatched with the uppercase key | insert the uppercase form | dispatched with the uppercase key |
 | `Shift`+digit/punctuation | refused everywhere — the shifted form depends on the keyboard layout | refused | refused | refused |
 | `Space` | insert a space (text-like); refused on non-text-like inputs | activate: click after `keyup` (link refused — native scrolls; `<summary>` activates like a button) | insert a space | refused (native default is page scroll) |
-| `Enter` | form single-line input (text-like and non-text-like): `requestSubmit()`; textarea: newline; text-like with no form: dispatched; non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: dispatched only, native does not activate) | refused | dispatched |
+| `Enter` | single-line input in a form, as WebKit does it: click the form's first submit button (nothing happens when it is disabled); with no submit button, submit only when the input is the form's single text field; file/color: open the picker; textarea: newline; text-like with no form: dispatched; other non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: never toggled; in a form, submit it through its submit button) | refused | dispatched |
 | `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree; refused when no successor/predecessor or focus does not land (the owning document's `activeElement` is verified) | same | refused | same |
 | `Backspace` / `Delete` | edit at caret (text-like); refused on non-text-like inputs | dispatched | refused | dispatched |
 | arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest scroll container (line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
