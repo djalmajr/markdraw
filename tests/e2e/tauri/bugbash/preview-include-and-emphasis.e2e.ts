@@ -68,10 +68,9 @@ describe("bugbash F6 guide.adoc preview rendering", () => {
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
-      // The reader reports direct text only, so the article node
-      // itself reads empty; assert on the paragraph/text nodes
-      // (inline-code and emphasis spans are separate tree nodes,
-      // not missing text — the run's own screen shows both).
+      // getByText looks for the text placed directly in an element,
+      // so inline code and emphasis are found on their own nodes,
+      // not on the paragraph around them.
       await expect(
         screen.getByText(/This text is included from/),
       ).toBeVisible();

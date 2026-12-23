@@ -208,7 +208,8 @@ against a held instance. The lifecycle unit tests live in the
   `Symbol.for('e2e.observation.ref')` so `perform` can re-find them.
   Matching is `resolveExpression` over that tree, where each node
   carries only the text placed directly in it: that is what
-  `getByText` looks for, as written in the HTML. What a test reads of
+  `getByText` looks for, as written in the HTML, or the accessible
+  name when the element has no direct text. What a test reads of
   a match (`toHaveText`, `toContainText`, `textContent()`) is all the
   text the element shows (`innerText`), children and CSS
   `text-transform` included, so an exact `toHaveText` fails on an
