@@ -12,13 +12,14 @@ coverage:
   - `packages/ui/src/components/tab-bar.vtest.tsx:128`
   - `packages/ui/src/components/tab-bar.vtest.tsx:244`
   - `packages/core/src/tabs.test.ts`
+  - `tests/e2e/tauri/bugbash/middle-click-closes-own-pane.e2e.ts`
 ---
 
 ## Objetivo do usuário
 Desafogar as abas sem perder o lugar.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. **Clicar no × da aba** ("Close Tab") ou pressionar `Ctrl+W` → a aba fecha.
+1. **Clicar no × da aba** ("Close Tab"), **clicar com o botão do meio na aba** ou pressionar `Ctrl+W` → a aba fecha; com alterações não salvas, o aplicativo pergunta antes.
 2. **Pressionar `Ctrl+Shift+T`** → a aba fechada é restaurada.
 3. No menu de contexto da aba, **clicar em "Close Others"**, **"Close to the Right"** ou **"Close All"** → as abas correspondentes fecham.
 4. **Clicar no +** ("New Tab") → abre uma aba rascunho (scratch).

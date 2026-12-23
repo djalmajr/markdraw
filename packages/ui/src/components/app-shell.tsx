@@ -278,7 +278,7 @@ interface AppShellProps {
   onReorderRoots?: (newOrder: string[]) => void;
   tabStore?: TabStore;
   onActivateTab?: (tabId: string) => void;
-  onCloseTab?: (tabId: string) => void;
+  onCloseTab?: (tabId: string, paneIndex: number) => void;
   onNewTab?: () => void;
   /** MRK-131: bulk close handlers (Close Others / Close to the Right /
    *  Close All) the host wires to its ask-before-discarding gesture; passed
