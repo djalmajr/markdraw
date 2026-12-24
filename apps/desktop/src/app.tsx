@@ -160,7 +160,6 @@ import { createFileLoader } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
-  anyPaneHoldsDraft,
   capturedPaneStillHoldsTab,
   formatUnsavedTabList,
   runPaneTabsCloseGesture,
@@ -176,7 +175,7 @@ import {
   type ExcalidrawWriteInput,
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
-import { drawingFiles, quitAfterSavingDrawings, withOpenDrawings } from "./components/drawing-files.ts";
+import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
@@ -200,7 +199,8 @@ import {
 } from "./lib/pending-open-files.ts";
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { setupAppMenu } from "./lib/menu.ts";
-import { createTrayPreferenceSync, setupTray } from "./lib/tray-native.ts";
+import { createQuit } from "./lib/quit.ts";
+import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
 import { decideCloseAction } from "./lib/window-close.ts";
 import {
   ALL_WINDOW_CAPABILITIES,
@@ -1910,6 +1910,25 @@ export function App() {
   // Caption buttons the compositor acts on (custom-frame platforms only).
   const [windowCaps, setWindowCaps] = createSignal<WindowCapabilities>(ALL_WINDOW_CAPABILITIES);
 
+  const leaving = createQuit({
+    panes: () => state.paneManager.panes(),
+    activePane: () => state.paneManager.activePane(),
+    scratchHasContent: paneScratchHasContent,
+    rootPathOf: (rootId) => rootPaths().get(rootId),
+    saveActive: folder.handleEditorSave,
+    ask: () => confirm({
+      title: "Rascunhos não salvos",
+      description: "Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?",
+      confirmLabel: "Sair",
+      cancelLabel: "Cancelar",
+      variant: "destructive",
+    }),
+    isDialogOpen: isConfirmOpen,
+    showWindow,
+    isInstalling: () => useDownloadProgress()?.phase === "installing",
+    exit,
+  });
+
   // No system tray in dev — keeps the dev instance from cluttering the menu
   // bar / colliding with a running prod build (which owns the real tray).
   // Close-to-tray only hides the window once the tray icon exists: without
@@ -1922,6 +1941,7 @@ export function App() {
     setup: () => setupTray({
       onOpenFolder: folder.handleOpenFolder,
       hideWindow: () => traySync.hideWindow(),
+      onQuit: leaving.quit,
     }),
     onAvailabilityChange: (available) => { trayAvailable = available; },
     onError: (e) => console.warn("Failed to set up tray:", e),
@@ -1984,6 +2004,8 @@ export function App() {
       onToggleToc: gated(() => toggleTocPanel(state)),
       onThemeChange: gated((mode: string) => state.handleThemeChange(mode)),
       onFind: gated(() => state.triggerPreviewFind()),
+      // Not gated: `quit` itself never opens a question over another dialog.
+      onQuit: () => { void leaving.quit(); },
     })
       .then(() => (hidesNativeMenuBar(navigator.platform) ? invoke("hide_window_menu") : undefined))
       .catch((e) => console.error("Failed to set up app menu:", e));
@@ -1991,8 +2013,7 @@ export function App() {
     // Close-to-tray: clicking the window X hides instead of quitting
     // by default. The user can flip the `closeBehavior` preference to
     // `"quit"` via the toolbar to make X / Cmd+W actually terminate.
-    // Cmd+Q always quits regardless (delivered by macOS as a
-    // process-exit, never reaches `onCloseRequested`).
+    // Cmd+Q always quits regardless (the "Quit" item of the native menu).
     //
     // `decideCloseAction` is the pure form of this decision so the
     // rule can be unit-tested without a Tauri runtime.
@@ -2015,31 +2036,16 @@ export function App() {
         // the old process; we just let the close proceed.
         return;
       }
+      event.preventDefault();
       if (action === "exit") {
-        // Guard unsaved in-memory scratch docs of every pane: quitting would
-        // drop them.
-        if (anyPaneHoldsDraft(state.paneManager.panes(), paneScratchHasContent)) {
-          const goAhead = await confirm({
-            title: "Rascunhos não salvos",
-            description: "Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?",
-            confirmLabel: "Sair",
-            cancelLabel: "Cancelar",
-            variant: "destructive",
-          });
-          if (!goAhead) {
-            event.preventDefault();
-            return;
-          }
-        }
         // User picked "Quit app". Tauri's default close-window
         // flow on macOS only destroys the WINDOW — the process
-        // keeps running with no UI. Call exit explicitly so the
+        // keeps running with no UI. `quit` exits explicitly so the
         // gesture matches the user's intent on every platform.
-        await quitAfterSavingDrawings(exit);
+        await leaving.quit();
         return;
       }
       // Apply the keep-open action against the tray state inside the queue.
-      event.preventDefault();
       await traySync.hideWindow();
     });
   });
@@ -4031,7 +4037,7 @@ export function App() {
       onInstall={() => {
         const update = useUpdate();
         if (!update) return;
-        void update.install();
+        void leaving.update((beforeInstall) => update.install({ beforeInstall }));
       }}
     />
     {/* Capture-to-Figma button hidden for now (per request).

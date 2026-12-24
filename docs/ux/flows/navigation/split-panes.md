@@ -28,6 +28,7 @@ files:
   - apps/desktop/src/lib/tab-actions.ts
   - apps/desktop/src/lib/close-unsaved-tabs.ts
   - apps/desktop/src/lib/window-close.ts
+  - apps/desktop/src/lib/quit.ts
 ---
 
 ## Objetivo do usuário
@@ -41,7 +42,7 @@ Comparar ou editar dois arquivos lado a lado.
 5. **Pressionar `Ctrl+\` de novo** → o layout recolhe para um painel só; as abas do painel que fechou passam para o que ficou. **Clicar em uma delas** → o editor mostra o texto que ela tinha, inclusive o de um rascunho ou de uma edição ainda não salva; digitar só acrescenta a esse texto, e desfazer volta apenas pelas edições daquele documento.
 6. Variação: com o foco em um painel, **clicar com o botão do meio na aba do outro painel** → a aba fecha no painel dela, mesmo quando o mesmo arquivo está aberto nos dois; o painel clicado passa a ser o ativo.
 7. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
-8. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancelar"** → ele continua aberto, com os dois painéis e o texto do rascunho.
+8. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancelar"** → ele continua aberto, com os dois painéis e o texto do rascunho. Sem rascunho, o texto digitado logo antes em qualquer um dos painéis é escrito no disco antes de sair.
 
 ## Resultado esperado
 Dois painéis independentes lado a lado, com foco alternável e layout persistido. Recolher o layout não perde abas nem texto.
