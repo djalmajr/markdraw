@@ -1609,6 +1609,28 @@ describe("FileTree inline rename while a document is open", () => {
     expect(app.state.editingPath()).toEqual(left);
   });
 
+  it.each(["/a/docs-old/page.md", "/a/docs.md", "/b/docs/page.md"])("a slow rename of /a/docs leaves the edit of %s", async (target) => {
+    disk.set("/a/docs-old/page.md", "old");
+    disk.set("/a/docs.md", "file");
+    const app = await mountApp("/a", "/b");
+    const folder = target.split("/").slice(0, 3).join("/");
+    if (folder !== target) {
+      fireEvent.click(app.row(folder).querySelector(".tree-chevron")!);
+      await settle();
+    }
+    await app.chooseRename("/a/docs");
+    const release = hold("rename_file /a/docs");
+    fireEvent.keyDown(typeName("papers"), { key: "Enter" });
+    await settle();
+    await app.chooseRename(target);
+    typeName("typed.md");
+    release();
+    await settle();
+    expect(disk.has("/a/papers/page.md")).toBe(true);
+    expect(app.editing()).toEqual([target]);
+    expect(app.name(target).textContent).toBe("typed.md");
+  });
+
   it("ends the edit when the shown tab is a file renamed earlier, not the open one", async () => {
     const app = await mountApp("/a");
     await app.open("/a/notes.md");
