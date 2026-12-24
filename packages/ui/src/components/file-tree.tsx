@@ -232,7 +232,9 @@ export function FileTree(props: FileTreeProps) {
 
       queueMicrotask(() => {
         if (!navRef) return;
-        const el = navRef.querySelector<HTMLElement>(`.tree-item[data-path="${CSS.escape(sel)}"]`);
+        const el = navRef.querySelector<HTMLElement>(
+          `.tree-item[data-path="${CSS.escape(sel)}"][data-root-id="${CSS.escape(rootId)}"]`,
+        );
         el?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
       });
     },
@@ -829,7 +831,9 @@ export function FileTree(props: FileTreeProps) {
           const currentPath = el.dataset.path;
           if (currentPath && currentPath.includes("/")) {
             const parentPath = currentPath.substring(0, currentPath.lastIndexOf("/"));
-            const parentIdx = items.findIndex((it) => it.dataset.path === parentPath);
+            const parentIdx = items.findIndex(
+              (it) => it.dataset.path === parentPath && it.dataset.rootId === el.dataset.rootId,
+            );
             if (parentIdx >= 0) moveFocus(items, parentIdx);
           }
         }

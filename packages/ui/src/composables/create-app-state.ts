@@ -350,7 +350,9 @@ export function createAppState(config: AppStateConfig) {
   const frontmatter = (): Frontmatter | null => paneManager.activePane().frontmatter();
   const setFrontmatter = ((value: unknown) =>
     (paneManager.activePane().setFrontmatter as (v: unknown) => unknown)(value)) as Setter<Frontmatter | null>;
-  const [editingPath, setEditingPath] = createSignal<string | null>(null);
+  // The tree row being renamed. Two open folders can hold the same relative
+  // path, so the folder is part of it.
+  const [editingPath, setEditingPath] = createSignal<QualifiedPath | null>(null);
   const [creatingAt, setCreatingAt] = createSignal<CreatingAt | null>(null);
   const [moveClipboard, setMoveClipboard] = createSignal<MoveClipboard | null>(null);
   const loading = (): boolean => paneManager.activePane().loading();
