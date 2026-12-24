@@ -30,8 +30,8 @@ Identificar a versão em uso e saber se há atualização.
 1. No ⋯ da barra de ferramentas, **clicar em "About Markdraw"** → o diálogo About mostra "Version" e "Commit" e o texto "AsciiDoc and Markdown viewer with diagrams, math, and live preview.".
 2. **Clicar em "Check for updates"** → o fluxo de atualização responde "Update available" ou "You are on the latest version of Markdraw.".
 3. Variação: com um rascunho com texto e uma atualização disponível, **clicar em "Install and restart"** → o aplicativo pergunta sobre os rascunhos antes de baixar; **clicar em "Cancelar"** → nada é baixado e a oferta continua na tela; **clicar em "Sair"** → a atualização é baixada, instalada e o aplicativo reinicia sem outra pergunta.
-4. Variação: a última mudança de um arquivo ou desenho aberto é escrita no disco antes da instalação, por no máximo 2 segundos.
-5. Variação: um rascunho criado durante o download não se perde: nada é instalado e a oferta volta com os botões "Later" e "Install and restart".
+4. Variação: a última mudança de um arquivo ou desenho aberto é escrita no disco antes do download e outra vez antes da instalação, por no máximo 2 segundos cada vez. Um texto que não pode ser escrito (o arquivo mudou no disco, sumiu ou não aceitou a escrita) entra na pergunta de antes do download, com o nome do arquivo.
+5. Variação: um rascunho criado durante o download, ou um texto digitado nesse tempo que não pode ser escrito, não se perde: nada é instalado e a oferta volta com os botões "Later" e "Install and restart".
 
 ## Resultado esperado
 O diálogo identifica a versão e a verificação informa sobre atualizações. O fluxo não é caminhável na instância e2e: a configuração e2e desativa o updater e a verificação exige rede.

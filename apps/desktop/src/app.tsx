@@ -1886,7 +1886,8 @@ export function App() {
     };
   });
 
-  createFileAutosave(state, folder.handleEditorSave, reindexActiveFile, {
+  const autosave = async () => { if (leaving.mayAutosave()) await folder.handleEditorSave(); };
+  createFileAutosave(state, autosave, reindexActiveFile, {
     writes: ownWrites,
     rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
   });
@@ -1915,14 +1916,23 @@ export function App() {
     activePane: () => state.paneManager.activePane(),
     scratchHasContent: paneScratchHasContent,
     rootPathOf: (rootId) => rootPaths().get(rootId),
-    saveActive: folder.handleEditorSave,
-    ask: () => confirm({
-      title: "Rascunhos não salvos",
-      description: "Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?",
-      confirmLabel: "Sair",
-      cancelLabel: "Cancelar",
-      variant: "destructive",
-    }),
+    rootNameOf: folder.getPathName,
+    ask: ({ drafts, files }) => {
+      const list = formatUnsavedTabList(files);
+      let description = "Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?";
+      if (files.length > 0) {
+        description = drafts
+          ? `Há rascunhos não salvos, e estes arquivos têm alterações que não foram salvas: ${list}. Tudo isso será perdido ao sair. Sair mesmo assim?`
+          : `Estes arquivos têm alterações que não foram salvas e serão perdidas ao sair: ${list}. Sair mesmo assim?`;
+      }
+      return confirm({
+        title: files.length > 0 ? "Alterações não salvas" : "Rascunhos não salvos",
+        description,
+        confirmLabel: "Sair",
+        cancelLabel: "Cancelar",
+        variant: "destructive",
+      });
+    },
     isDialogOpen: isConfirmOpen,
     showWindow,
     isInstalling: () => useDownloadProgress()?.phase === "installing",

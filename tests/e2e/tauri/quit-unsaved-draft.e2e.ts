@@ -13,7 +13,7 @@
 // close request. This test NEVER confirms the exit: that would kill the app
 // the suite shares. Without the fix the app quits at the close request and
 // every step after it fails.
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -137,6 +137,7 @@ const openDialogs = async (
   ) as string[];
 
 const QUESTION = "Rascunhos não salvos";
+const FILES_QUESTION = "Alterações não salvas";
 const OFFER = "Update available";
 
 describe("quit with an unsaved draft (MRK-150)", () => {
@@ -229,6 +230,55 @@ describe("quit with an unsaved draft (MRK-150)", () => {
       await screen.getByRole("alertdialog").getByRole("button", "Cancelar").tap();
       expect(await settled(() => openDialogs(tauri))).toEqual([]);
       expect(await readPanes(tauri)).toEqual(before);
+    },
+  );
+
+  test(
+    "toolbar-menu-and-native-menu: closing with text typed over a file that changed on the disk names the file, and Cancel keeps both texts",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      const file = join(wsRoot, "notes.md");
+      const newer = "# Newer\n\nwritten by another program\n";
+      const typed = "mrk160 typed over ";
+      const before = readFileSync(file, "utf8");
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("notes.md").doubleTap();
+      await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
+      await screen.getByRole("tab", "Edit & Preview").tap();
+      await expect
+        .poll(async () => (await readPanes(tauri))[0]?.editor ?? "", { timeout: 10_000 })
+        .toContain("Sample notes");
+
+      // In one script: the autosave writes a second after the last key, and does
+      // not work in Preview, so the text stays in memory only.
+      await tauri.evalJs(
+        `const content = document.querySelector('[data-pane-index="0"] .cm-content');
+        const preview = Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => (tab.getAttribute('aria-label') ?? tab.textContent).trim() === 'Preview');
+        if (!content || !preview) throw new Error('editor or Preview tab not found');
+        content.focus();
+        document.execCommand('insertText', false, ${JSON.stringify(typed)});
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        preview.click();
+        'typed'`,
+      );
+      await expect
+        .poll(async () => (await readPanes(tauri))[0]?.editor, { timeout: 10_000 })
+        .toBe(null);
+      expect(readFileSync(file, "utf8")).toBe(before);
+      writeFileSync(file, newer);
+
+      await askToClose(tauri);
+      const dialog = screen.getByRole("alertdialog");
+      await expect(dialog.getByRole("heading", FILES_QUESTION)).toBeVisible();
+      await expect(dialog.getByText(/serão perdidas ao sair: notes\.md\. Sair mesmo assim\?/)).toBeVisible();
+      await dialog.getByRole("button", "Cancelar").tap();
+      expect(await settled(() => openDialogs(tauri))).toEqual([]);
+
+      await screen.getByRole("tab", "Edit & Preview").tap();
+      await expect
+        .poll(async () => (await readPanes(tauri))[0]?.editor ?? "", { timeout: 10_000 })
+        .toContain(typed.trim());
+      expect(await settled(async () => readFileSync(file, "utf8"))).toBe(newer);
     },
   );
 
