@@ -157,7 +157,9 @@ owns git. Load the skill (`/soho`) before planning such work.
   the command that proves each one, decisions already made, owned and
   forbidden files, report format. Workers never invent names, flags,
   endpoints, credentials or requirements; what the brief leaves open comes
-  back as an open question and is answered in the next brief.
+  back as an open question and is answered in the next brief. A
+  `Hard verify: <command> → <expected>` line must pass: otherwise `wait`,
+  a blocking `dispatch` and `accept` exit 16, whatever the report says.
 - **Small slices**: break a large slice into chained stages, each with a
   few files, its own proof and its own review; the next stage starts only
   after the previous one is accepted. Slice by domain, not by counts: one
