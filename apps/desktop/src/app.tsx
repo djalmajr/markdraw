@@ -133,7 +133,6 @@ import {
 } from "./lib/ai-tools.ts";
 // Spec-based diagram generation (host-side, DOM-free): build + validate + merge
 // into the open project's .excalidraw files.
-import { composeBelow } from "@markdraw/diagram/compose.ts";
 import { generate } from "@markdraw/diagram/generate.ts";
 import { sceneToFile } from "@markdraw/diagram/scene.ts";
 import { loadCustomInstructions, loadSlashCommands } from "./lib/ai-commands.ts";
@@ -177,6 +176,8 @@ import {
   type ExcalidrawWriteInput,
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
+import { drawingFiles, quitAfterSavingDrawings, withOpenDrawings } from "./components/drawing-files.ts";
+import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
@@ -2034,7 +2035,7 @@ export function App() {
         // flow on macOS only destroys the WINDOW — the process
         // keeps running with no UI. Call exit explicitly so the
         // gesture matches the user's intent on every platform.
-        await exit(0);
+        await quitAfterSavingDrawings(exit);
         return;
       }
       // Apply the keep-open action against the tray state inside the queue.
@@ -2258,6 +2259,8 @@ export function App() {
       invoke("html_preview_clear_overlay", { token, relPath }) as Promise<void>,
   };
 
+  const drawings = withOpenDrawings({ rootPaths, folder });
+
   // Live host handles for mounted Excalidraw frames, keyed by absolute file path
   // (so ⌘I / the AI write tool act on the ACTIVE pane's diagram even with split
   // panes). Registered/cleared by each <ExcalidrawFrame> via onFrameApi.
@@ -2344,7 +2347,9 @@ export function App() {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const api = excalidrawFrames.get(absPath);
-      if (api && (await api.getScene()) !== null) return api;
+      // A file that could not be opened never gets a canvas: the caller hears
+      // the reason from the handle instead of waiting for the timeout.
+      if (api && (api.problem() !== null || (await api.getScene()) !== null)) return api;
       if (Date.now() >= deadline) return null;
       await new Promise((resolve) => window.setTimeout(resolve, 150));
     }
@@ -2468,7 +2473,6 @@ export function App() {
     input: ExcalidrawGenerateRequest,
   ): Promise<ExcalidrawGenerateOutcome> {
     const { spec, mode, target } = input;
-    const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
     // Build + gate. Spec-shape errors come back as `issues`; geometric/semantic
     // errors come back as the validation report's errors.
@@ -2482,37 +2486,23 @@ export function App() {
       };
     }
 
-    const existing = await readFileByPath(target.root, target.rel);
-    const exists = existing !== null;
-
-    // Compose the final element list. `append` stacks the new diagram below the
-    // file's current on-disk content; otherwise the new scene replaces it.
-    let elements: unknown[] = built.elements;
-    if (mode === "append" && existing) {
-      try {
-        const prior = (JSON.parse(existing) as { elements?: unknown[] }).elements ?? [];
-        elements = composeBelow(prior as never, built.elements);
-      } catch {
-        // Unparseable existing file → fall back to replacing it.
-      }
-    }
-    const content = sceneToFile({ elements, appState: built.scene.appState });
-
-    // Suppress saves on the (possibly open) target across the write + reload so
-    // a pending guest edit can't clobber the freshly generated content.
+    // A change still on its way to the file goes first, so `append` sees it and
+    // it cannot land after the new content. Then saves of the (possibly open)
+    // target stay suppressed until the reload.
+    await drawingFiles.saveFile(target.absPath);
     setExcalidrawSavesSuppressed([target.absPath], true);
-    let created = false;
-    let opened = false;
-    try {
-      if (!exists) {
-        await createFile(target.root, target.rel);
-        created = true;
-      }
-      await writeFile(target.absPath, content);
-    } catch (e) {
+    const written = await writeGeneratedDrawing(
+      target,
+      { appState: built.scene.appState, elements: built.elements },
+      mode,
+      { createFile, readFileByPath, writeFile },
+    );
+    if (!written.ok) {
       setExcalidrawSavesSuppressed([target.absPath], false);
-      return { ok: false, error: `Could not write ${target.rel}: ${msg(e)}` };
+      return written;
     }
+    const { created } = written;
+    let opened = false;
 
     // Make the result visible: open the file if it isn't the active diagram,
     // then force a disk reload so an already-mounted frame picks up the rewrite.
@@ -2539,7 +2529,7 @@ export function App() {
     await waitForExcalidrawFrame(target.absPath);
     setExcalidrawSavesSuppressed([target.absPath], false);
 
-    return { ok: true, elements: elements.length, file: { created, opened, path: target.absPath } };
+    return { ok: true, elements: written.elements, file: { created, opened, path: target.absPath } };
   }
 
   async function handleOpenRecentFile(recentFile: RecentFile) {
@@ -3364,6 +3354,12 @@ export function App() {
    *  Normal files go through the usual save path (autosave also covers them).
    *  Shared by ⌘S and the command palette's Save command. */
   function saveActiveDocument(): void {
+    // A drawing has no text buffer to save: only the change on its way.
+    const drawing = activeExcalidrawAbsPath();
+    if (drawing) {
+      void drawingFiles.saveFile(drawing);
+      return;
+    }
     const tab = tabStore().getActiveTab();
     if (tab && (tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath))) {
       void (async () => {
@@ -3935,9 +3931,9 @@ export function App() {
       onOpenFolder={folder.handleOpenFolder}
       onOpenRecentFile={handleOpenRecentFile}
       onOpenRecentFolder={handleOpenRecentFolder}
-      onRename={folder.handleRename}
+      onRename={drawings.rename}
       onCreate={handleCreate}
-      onMove={(entry, targetDirRel, rootId, targetRootId) => folder.handleMove(entry, targetDirRel, rootId, targetRootId)}
+      onMove={drawings.move}
       onCopy={(entry, targetDirRel, rootId, targetRootId) => {
         void folder.handleCopy(entry, targetDirRel, rootId, targetRootId);
       }}
@@ -3957,19 +3953,23 @@ export function App() {
               (entry.kind === "directory" && t.filePath.startsWith(entry.path + "/"))
             ),
           );
-          const excalidrawPathsToSuppress = Array.from(new Set(
-            tabsToClose
-              .filter((tab) => fileKind(tab.filePath) === "excalidraw")
-              .map((tab) => absoluteWorkspacePath(tab.rootId, tab.filePath))
-              .filter((path): path is string => !!path),
-          ));
-
-          setExcalidrawSavesSuppressed(excalidrawPathsToSuppress, true);
-          try {
-            await folder.handleDelete(entry, rootId);
-            tabActions.closeTabs(pane, tabsToClose.map((tab) => tab.id));
-          } finally {
-            setExcalidrawSavesSuppressed(excalidrawPathsToSuppress, false);
+          // A drawing shown in another pane closes too: its canvas would stay
+          // on screen with nowhere to save.
+          const drawingsElsewhere = state.paneManager.panes()
+            .filter((other) => other !== pane)
+            .map((other) => ({
+              pane: other,
+              tabs: other.tabs.tabs().filter((t) =>
+                t.rootId === rootId && fileKind(t.filePath) === "excalidraw" && (
+                  t.filePath === entry.path ||
+                  (entry.kind === "directory" && t.filePath.startsWith(entry.path + "/"))
+                ),
+              ),
+            }));
+          await drawings.delete(entry, rootId);
+          tabActions.closeTabs(pane, tabsToClose.map((tab) => tab.id));
+          for (const other of drawingsElsewhere) {
+            if (other.tabs.length > 0) tabActions.closeTabs(other.pane, other.tabs.map((tab) => tab.id));
           }
         }
       }}

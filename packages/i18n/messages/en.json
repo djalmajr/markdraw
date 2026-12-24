@@ -31,6 +31,7 @@
   "media_unable_to_load": "Unable to load {name}",
   "media_unable_to_display": "Unable to display {name}",
   "viewer_unsupported_format": "Unsupported file format — can't preview or edit “{name}”",
+  "excalidraw_open_failed": "Could not open this drawing. No change was made to the file. Reason: {reason}",
   "menu_open_folder": "Open Folder",
   "menu_open_recent": "Open Recent",
   "menu_theme": "Theme",

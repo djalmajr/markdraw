@@ -1,5 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
-import { createEffect, createRenderEffect, createSignal, onSettled, untrack } from "solid-js";
+import { createEffect, createRenderEffect, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 // Registers the <z-frame> custom element (from the published @zomme/frame core).
 import "@zomme/frame";
 import { SHORTCUTS, detectPlatform } from "@markdraw/core/keyboard-shortcuts.ts";
@@ -7,7 +6,10 @@ import { effectiveKeys, matchBinding } from "@markdraw/core/keybindings.ts";
 // Canonical `.excalidraw` serializer — shared with the headless generator so the
 // on-disk envelope has a single source of truth (see packages/diagram).
 import { sceneToFile } from "@markdraw/diagram/scene.ts";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 import type { ExcalidrawScene } from "@markdraw/ui/composables/ai-context.ts";
+import { drawingFiles, parseDrawing, type DrawingContent } from "./drawing-files.ts";
 
 export interface Scene {
   appState?: Record<string, unknown>;
@@ -42,6 +44,9 @@ export interface ExcalidrawWriteResult {
 /** The host-facing handle a mounted `<ExcalidrawFrame>` registers for its file:
  *  read the live scene (⌘I context) and write a diagram into it (AI tool). */
 export interface ExcalidrawFrameApi {
+  /** Why the file could not be opened; null while it loads and once it opened. */
+  problem: () => string | null;
+  /** Null until the file was read and the canvas answers. */
   getScene: () => Promise<ExcalidrawScene | null>;
   applyMermaid: (input: ExcalidrawWriteInput) => Promise<ExcalidrawWriteResult>;
 }
@@ -49,8 +54,8 @@ export interface ExcalidrawFrameApi {
 interface ExcalidrawFrameProps {
   /** Absolute path of the `.excalidraw` file on disk. */
   filePath: string;
-  /** Temporarily disables host-side persistence while the backing file is
-   *  being deleted/moved away by the shell. */
+  /** Temporarily disables host-side persistence while the host rewrites the
+   *  backing file. A change that was not written yet is dropped. */
   suppressSave?: boolean;
   /** Bump to force a reload of the file from disk without changing `filePath` —
    *  used when the host rewrites the backing file (e.g. AI spec generation) and
@@ -149,115 +154,88 @@ function Frame(props: Record<string, unknown> & { name: string; src: string }): 
  * Embedded Excalidraw editor for a `.excalidraw` file, shown in the pane in
  * place of the markdown/asciidoc preview (caminho B). Desktop-only: the guest
  * (the real Excalidraw editor) runs in the z-frame's iframe; this host loads
- * the file (`read_file`) into it and persists edits (`write_file`) back to disk.
+ * the file into it and persists edits back to disk.
  *
- * Persistence lives HERE, not in the iframe: the guest pushes its current scene
- * on every (coalesced) change; we keep the latest, debounce the disk write, and
- * **flush on cleanup** — which runs while the iframe is still alive, before a
- * tab switch (file change) or unmount. That's why the last edit isn't lost when
- * you switch files (the previous bug: the debounce lived in the iframe and died
- * with it).
+ * Persistence lives in the host, not in the iframe: the guest pushes its
+ * current scene on every (coalesced) change and `drawingFiles` writes it, also
+ * after this canvas is gone (tab switch, rename, unmount). Nothing is written
+ * before the file was read, nor when it could not be: the canvas would then
+ * replace a drawing it never showed.
+ *
+ * Each path gets its own canvas, so a scene can never reach another file.
  */
 export function ExcalidrawFrame(props: ExcalidrawFrameProps) {
-  const [scene, setScene] = createSignal<Scene | undefined>(undefined);
-  let latest: Scene | undefined;
-  let writeTimer: ReturnType<typeof setTimeout> | undefined;
+  return (
+    <Show when={props.filePath} keyed>
+      {(path: string) => <Drawing host={props} path={path} />}
+    </Show>
+  );
+}
 
-  const writeNow = (path: string, s: Scene) => {
-    if (props.suppressSave) return;
-    const content = sceneToFile(s);
-    // Don't swallow the rejection: a failed `write_file` (locked file, missing
-    // permissions, a path the OS refuses) otherwise looks exactly like "my edits
-    // never saved" with no error anywhere. Retry once — the common Windows cause
-    // is a transient lock (antivirus/OneDrive scanning a freshly-created file),
-    // which clears in well under a second — then surface the error so the host
-    // can tell the user instead of silently dropping their work.
-    const attempt = (retriesLeft: number) => {
-      void invoke("write_file", { path, content }).catch((e: unknown) => {
-        if (retriesLeft > 0) {
-          setTimeout(() => attempt(retriesLeft - 1), 400);
-          return;
-        }
-        const message = e instanceof Error ? e.message : String(e);
-        console.error(`[excalidraw] failed to save ${path}: ${message}`);
-        props.onSaveError?.(path, message);
-      });
-    };
-    attempt(1);
-  };
+function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
+  const path = untrack(() => props.path);
+  const host = untrack(() => props.host);
+  const [scene, setScene] = createSignal<Scene | undefined>(undefined);
+  const [problem, setProblem] = createSignal<string | null>(null);
+  // Not a signal: `save` and the host handle need the value of this moment.
+  let state: "loading" | "open" | { problem: string } = "loading";
+
+  // Ephemeral (scratch) mode has no file: it starts from the host-held scene
+  // and never touches the disk.
+  const file = untrack(() => host.ephemeral)
+    ? undefined
+    : drawingFiles.open(path, (failedPath, message) => host.onSaveError?.(failedPath, message));
+  onCleanup(() => file?.close());
 
   createEffect(
-    () => props.suppressSave,
+    () => host.suppressSave,
     (suppressed) => {
-      if (!suppressed) return;
-      clearTimeout(writeTimer);
-      writeTimer = undefined;
+      if (suppressed) file?.discard();
     },
   );
 
-  // (Re)load when the target file changes; flush the previous file's latest edit
-  // before switching (and on unmount) via the effect's returned cleanup.
+  // Load, and load again when the host bumps the reload nonce after it rewrote
+  // the file. `untrack`: the host updates the scratch scene on every edit, and
+  // that must not reset the canvas.
   createEffect(
+    () => host.reloadToken,
     () => {
-      const path = props.filePath;
-      // Track the reload nonce so a host-side rewrite re-runs this effect and
-      // re-reads the file even when `filePath` is unchanged.
-      const reloadToken = props.reloadToken;
-      void reloadToken;
-      const ephemeral = props.ephemeral;
-      // Ephemeral (scratch) mode: seed from the host-held scene and never touch
-      // disk. `untrack` so a later host scene update (on every edit) doesn't
-      // re-run this effect and reset the canvas — we only re-seed when the
-      // tracked deps change, i.e. on a real switch between scratch canvases.
-      const initialScene = ephemeral ? untrack(() => props.initialScene) : undefined;
-      return { path, ephemeral, initialScene };
-    },
-    ({ path, ephemeral, initialScene }) => {
-      if (ephemeral) {
-        setScene(initialScene ?? { appState: {}, elements: [], files: {} });
-        latest = undefined;
+      if (!file) {
+        setScene(untrack(() => host.initialScene) ?? { appState: {}, elements: [], files: {} });
+        state = "open";
         return;
       }
+      let replaced = false;
+      state = "loading";
       setScene(undefined);
-      latest = undefined;
-      invoke<string>("read_file", { path })
+      file.read()
+        .then(parseDrawing, (error: unknown): DrawingContent => ({
+          problem: error instanceof Error ? error.message : String(error),
+        }))
         .then((content) => {
-          const json = JSON.parse(content) as Scene;
-          setScene({
-            appState: json.appState ?? {},
-            elements: json.elements ?? [],
-            files: json.files ?? {},
-          });
-        })
-        .catch(() => {
-          setScene({ appState: {}, elements: [], files: {} });
+          // The canvas is gone, or a newer read started.
+          if (replaced) return;
+          if ("problem" in content) {
+            state = content;
+            frameEl = undefined;
+            setProblem(content.problem);
+            return;
+          }
+          state = "open";
+          setScene(content.scene);
+          setProblem(null);
         });
-
-      return () => {
-        clearTimeout(writeTimer);
-        writeTimer = undefined;
-        if (latest) writeNow(path, latest);
-      };
+      return () => { replaced = true; };
     },
   );
 
-  // Called by the guest (RPC) on every coalesced change. Keep the latest scene
-  // and debounce the disk write; the effect cleanup flushes whatever is pending.
+  // Called by the guest (RPC) on every coalesced change.
   const save = async (s: Scene) => {
-    if (props.suppressSave) return { ok: true };
+    if (state !== "open" || host.suppressSave) return { ok: true };
     // Ephemeral scratch: hand the scene to the host (kept in memory) instead of
     // writing it to disk. Materialized only on an explicit save-as.
-    if (props.ephemeral) {
-      props.onScene?.(s);
-      return { ok: true };
-    }
-    latest = s;
-    const path = props.filePath;
-    clearTimeout(writeTimer);
-    writeTimer = setTimeout(() => {
-      writeTimer = undefined;
-      writeNow(path, s);
-    }, 400);
+    if (file) file.change(sceneToFile(s));
+    else host.onScene?.(s);
     return { ok: true };
   };
 
@@ -284,12 +262,10 @@ export function ExcalidrawFrame(props: ExcalidrawFrameProps) {
       })
     | undefined;
 
-  // The handle is stable (its closures read the stable `frameEl`); only its
-  // registry key (filePath) is reactive — so register in an effect that re-keys
-  // on a file switch rather than a one-shot onMount.
   const api: ExcalidrawFrameApi = {
+    problem: () => (typeof state === "object" ? state.problem : null),
     getScene: async () => {
-      if (typeof frameEl?.getScene !== "function") return null;
+      if (state !== "open" || typeof frameEl?.getScene !== "function") return null;
       try {
         return (await frameEl.getScene()) ?? null;
       } catch {
@@ -304,7 +280,8 @@ export function ExcalidrawFrame(props: ExcalidrawFrameProps) {
         removed: 0,
         error,
       });
-      if (typeof frameEl?.applyMermaid !== "function") return fail("Excalidraw editor not ready");
+      if (typeof state === "object") return fail(`The file could not be opened as a drawing: ${state.problem}`);
+      if (state !== "open" || typeof frameEl?.applyMermaid !== "function") return fail("Excalidraw editor not ready");
       try {
         return await frameEl.applyMermaid(input);
       } catch (err) {
@@ -313,8 +290,8 @@ export function ExcalidrawFrame(props: ExcalidrawFrameProps) {
     },
   };
   createEffect(
-    () => ({ path: props.filePath, onFrameApi: props.onFrameApi }),
-    ({ path, onFrameApi }) => {
+    () => host.onFrameApi,
+    (onFrameApi) => {
       onFrameApi?.(path, api);
       return () => onFrameApi?.(path, null);
     },
@@ -383,15 +360,24 @@ export function ExcalidrawFrame(props: ExcalidrawFrameProps) {
   });
 
   return (
-    <Frame
-      name="excalidraw"
-      src={guestOrigin}
-      pathname="/excalidraw/index.html"
-      style="width:100%;height:100%;border:0;display:block"
-      drawingData={scene()}
-      save={save}
-      onReady={attachKeyForwarding}
-      ref={(el: HTMLElement) => (frameEl = el as typeof frameEl)}
-    />
+    <Show
+      when={problem() === null}
+      fallback={
+        <div class="media-stage">
+          <div class="media-message">{(useLocale(), m.excalidraw_open_failed({ reason: problem() ?? "" }))}</div>
+        </div>
+      }
+    >
+      <Frame
+        name="excalidraw"
+        src={guestOrigin}
+        pathname="/excalidraw/index.html"
+        style="width:100%;height:100%;border:0;display:block"
+        drawingData={scene()}
+        save={save}
+        onReady={attachKeyForwarding}
+        ref={(el: HTMLElement) => (frameEl = el as typeof frameEl)}
+      />
+    </Show>
   );
 }
