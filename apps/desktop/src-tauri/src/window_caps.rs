@@ -225,9 +225,10 @@ mod tests {
     #[test]
     #[ignore = "needs a live Wayland session"]
     fn probe_reads_the_live_compositor() {
-        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-            return;
-        }
+        assert!(
+            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            "run this test in a Wayland session"
+        );
         let caps = wayland::probe().expect("an xdg-shell v5 compositor answers the probe");
         eprintln!("compositor capabilities: {caps:?}");
     }

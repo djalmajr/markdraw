@@ -257,6 +257,9 @@ pub async fn connect(path: &Path) -> io::Result<(Stream, String)> {
     Ok((stream, token))
 }
 
+// These tests run on Unix only, like the whole file: sockets, modes and the
+// staging folder. The endpoint of Windows is a named pipe (`windows.rs`), and
+// the tests in `tests.rs` run on both.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +381,8 @@ mod tests {
         assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 5);
     }
 
+    // Linux only: inotify shows how the socket appeared. The code it checks is
+    // the same on macOS.
     #[cfg(target_os = "linux")]
     #[test]
     fn final_socket_first_publication_is_private_rename() {

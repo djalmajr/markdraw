@@ -477,6 +477,7 @@ mod native {
 mod tests {
     use super::*;
     use crate::mcp_server::{Registry, RootInput};
+    use crate::test_links::{link_dir, link_file};
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Barrier};
@@ -589,29 +590,26 @@ mod tests {
         assert_eq!(rd(&root, ".docs").unwrap_err(), NOT_ALLOWED);
     }
 
-    #[cfg(unix)]
     #[test]
     fn symlink_escaping_the_root_is_refused() {
-        use std::os::unix::fs::symlink;
         let (d, root) = fixture();
-        symlink(d.path().join("secret.txt"), root.join(".docs/link.png")).unwrap();
-        symlink(d.path(), root.join("out")).unwrap();
+        link_file(d.path().join("secret.txt"), root.join(".docs/link.png"));
+        link_dir(d.path(), root.join("out"));
         assert_eq!(rd(&root, ".docs/link.png").unwrap_err(), NOT_ALLOWED);
         // A directory link that leaves the root.
         assert_eq!(rd(&root, "out/secret.txt").unwrap_err(), NOT_ALLOWED);
     }
 
-    #[cfg(unix)]
     #[test]
     fn symlink_staying_inside_the_root_is_also_refused() {
         // Documented choice: the handle chain never follows links, so even an
         // in-root link is refused (the plain asset path still serves those).
-        use std::os::unix::fs::symlink;
         let (_d, root) = fixture();
-        symlink(root.join("plain.pdf"), root.join("inner.pdf")).unwrap();
+        link_file(root.join("plain.pdf"), root.join("inner.pdf"));
         assert_eq!(rd(&root, "inner.pdf").unwrap_err(), NOT_ALLOWED);
     }
 
+    // Unix only: a Windows folder cannot hold a FIFO.
     #[cfg(unix)]
     #[test]
     fn fifo_is_refused_without_blocking() {
@@ -652,15 +650,13 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_root_that_is_itself_a_link_is_resolved_as_the_opened_folder() {
         // The user opened this folder, so a link as the ROOT is resolved
         // (canonicalize); only links under the root are refused.
-        use std::os::unix::fs::symlink;
         let (d, root) = fixture();
         let link = d.path().join("rootlink");
-        symlink(&root, &link).unwrap();
+        link_dir(&root, &link);
         assert_eq!(rd(&link, "plain.pdf").unwrap(), b"%PDF-1");
     }
 
@@ -787,15 +783,13 @@ mod tests {
 
     // ── F3: the root string is authorized before any filesystem access ────
 
-    #[cfg(unix)]
     #[test]
     fn only_the_registered_string_is_a_root_not_a_spelling_that_resolves_to_it() {
         // Mutation (canonicalize the received root, then compare): each of
         // these resolves to the registered folder and would read.
-        use std::os::unix::fs::symlink;
         let (d, root) = fixture();
         let link = d.path().join("rootlink");
-        symlink(&root, &link).unwrap();
+        link_dir(&root, &link);
         let registry = open_roots(&[&root]);
         assert_eq!(via(&registry, &root, "plain.pdf").unwrap(), b"%PDF-1");
         for spelling in [
@@ -901,16 +895,14 @@ mod tests {
         assert_eq!(via(&registry, &root, "plain.pdf").unwrap_err(), NOT_ALLOWED);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_symlink_to_a_folder_that_is_not_open_is_refused() {
-        use std::os::unix::fs::symlink;
         let (d, root) = fixture();
         let other = d.path().join("other");
         fs::create_dir_all(&other).unwrap();
         fs::write(other.join("x.png"), b"x").unwrap();
         let link = d.path().join("sneaky");
-        symlink(&other, &link).unwrap();
+        link_dir(&other, &link);
         let registry = open_roots(&[&root]);
         assert_eq!(via(&registry, &link, "x.png").unwrap_err(), NOT_ALLOWED);
     }
@@ -1298,21 +1290,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_file_symlink_inside_or_outside_the_root_is_refused() {
-        use std::os::windows::fs::symlink_file;
         let (d, root) = fixture();
-        // Creating a symlink needs a privilege some accounts lack
-        // (ERROR_PRIVILEGE_NOT_HELD = 1314): skip with a message ONLY then,
-        // and never on CI, where the runner has it. Any other error is a
-        // failure of the test, not a reason to skip.
-        if let Err(e) = symlink_file(d.path().join("secret.txt"), root.join("out.png")) {
-            assert!(
-                e.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none(),
-                "cannot create a symlink: {e}"
-            );
-            eprintln!("skipped: this account lacks the symlink privilege ({e})");
-            return;
-        }
-        symlink_file(root.join("plain.pdf"), root.join("in.pdf")).unwrap();
+        link_file(d.path().join("secret.txt"), root.join("out.png"));
+        link_file(root.join("plain.pdf"), root.join("in.pdf"));
         assert_eq!(rd(&root, "out.png").unwrap_err(), NOT_ALLOWED);
         assert_eq!(rd(&root, "in.pdf").unwrap_err(), NOT_ALLOWED);
     }

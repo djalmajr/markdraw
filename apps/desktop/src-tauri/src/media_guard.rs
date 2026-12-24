@@ -170,6 +170,8 @@ fn guard<R: Runtime>(media_enabled: bool, appimage: bool) -> TauriPlugin<R> {
         .build()
 }
 
+// These tests run on Linux only, like the whole module: WebView2 and WKWebView
+// do not play media through GStreamer, and there is no AppImage elsewhere.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,12 +267,8 @@ mod tests {
     #[test]
     fn gstreamer_answers_for_a_known_and_an_unknown_element() {
         // `fakesink` is one of GStreamer's own core elements.
-        let known = element_exists(GSTREAMER, c"fakesink");
-        if known == Err(LookupError::LibraryNotFound) {
-            eprintln!("skipped: libgstreamer-1.0.so.0 is not on this machine");
-            return;
-        }
-        assert_eq!(known, Ok(true));
+        // The library is always there: WebKitGTK, linked here, links it.
+        assert_eq!(element_exists(GSTREAMER, c"fakesink"), Ok(true));
         assert_eq!(
             element_exists(GSTREAMER, c"markdraw-no-such-element"),
             Ok(false)

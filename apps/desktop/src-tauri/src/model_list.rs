@@ -1764,18 +1764,32 @@ mod tests {
         assert_eq!(e.code, "unknown_provider");
     }
 
-    #[cfg(unix)]
+    /// Write a fake CLI into `dir`: a shell script on Unix, a batch file on
+    /// Windows, as npm installs them.
+    fn fake_cli(dir: &Path, name: &str, sh: &str, batch: &str) -> String {
+        let path = if cfg!(windows) {
+            let path = dir.join(format!("{name}.cmd"));
+            let body = format!("@echo off\n{batch}\n").replace('\n', "\r\n");
+            std::fs::write(&path, body).unwrap();
+            path
+        } else {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{sh}\n")).unwrap();
+            path
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path.to_string_lossy().into_owned()
+    }
+
     mod cli {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
 
-        /// Write an executable fake CLI into `dir`; `body` is the shell script.
-        fn fake_cli(dir: &Path, name: &str, body: &str) -> String {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path.to_string_lossy().into_owned()
-        }
+        /// What ends a line of `echo` in a [`fake_cli`].
+        const NL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
         async fn run(bin: &str, max: usize, secs: u64) -> Result<String, ModelListError> {
             // A freshly written script can hit ETXTBSY when a sibling test forks
@@ -1799,9 +1813,17 @@ mod tests {
                 "fakecli",
                 r#"[ "$#" -eq 1 ] && [ "$1" = "models" ] || exit 7
 printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
+                r#"if not "%~1"=="models" exit 7
+if not "%~2"=="" exit 7
+echo Default model: m1
+echo   * m1 (default)
+echo   - m2"#,
             );
             let out = run(&bin, 1024, 10).await.unwrap();
-            assert_eq!(out, "Default model: m1\n  * m1 (default)\n  - m2\n");
+            assert_eq!(
+                out,
+                format!("Default model: m1{NL}  * m1 (default){NL}  - m2{NL}")
+            );
         }
 
         #[tokio::test]
@@ -1822,6 +1844,10 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
                 dir.path(),
                 "hang",
                 &format!("sleep 3\ntouch '{}'", marker.display()),
+                &format!(
+                    "ping -n 4 127.0.0.1 >nul\ntype nul > \"{}\"",
+                    marker.display()
+                ),
             );
             let started = std::time::Instant::now();
             let e = run_models_command(&bin, 1024, Duration::from_millis(400))
@@ -1837,7 +1863,12 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
         #[tokio::test]
         async fn oversized_stdout_is_rejected() {
             let dir = tempfile::tempdir().unwrap();
-            let bin = fake_cli(dir.path(), "big", "yes x | head -c 100000");
+            let bin = fake_cli(
+                dir.path(),
+                "big",
+                "yes x | head -c 100000",
+                "for /L %%i in (1,1,5000) do echo xxxxxxxxxxxxxxxxxx",
+            );
             let e = run(&bin, 1_000, 10).await.unwrap_err();
             assert_eq!(e.code, "too_large");
         }
@@ -1845,7 +1876,7 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
         #[tokio::test]
         async fn endless_stdout_is_cut_at_the_limit_not_buffered() {
             let dir = tempfile::tempdir().unwrap();
-            let bin = fake_cli(dir.path(), "endless", "yes x");
+            let bin = fake_cli(dir.path(), "endless", "yes x", ":more\necho x\ngoto more");
             let started = std::time::Instant::now();
             let e = run(&bin, 4_096, 10).await.unwrap_err();
             assert_eq!(e.code, "too_large");
@@ -1855,7 +1886,14 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
         #[tokio::test]
         async fn stdout_exactly_at_the_limit_is_accepted() {
             let dir = tempfile::tempdir().unwrap();
-            let bin = fake_cli(dir.path(), "exact", "head -c 1000 /dev/zero | tr '\\0' a");
+            let text = dir.path().join("text");
+            std::fs::write(&text, "a".repeat(1_000)).unwrap();
+            let bin = fake_cli(
+                dir.path(),
+                "exact",
+                "head -c 1000 /dev/zero | tr '\\0' a",
+                &format!("type \"{}\"", text.display()),
+            );
             let out = run(&bin, 1_000, 10).await.unwrap();
             assert_eq!(out.len(), 1_000);
         }
@@ -1867,6 +1905,7 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
                 dir.path(),
                 "fail",
                 &format!("echo 'token={MARKER}' >&2\necho 'out={MARKER}'\nexit 3"),
+                &format!(">&2 echo token={MARKER}\necho out={MARKER}\nexit 3"),
             );
             let e = run(&bin, 1024, 10).await.unwrap_err();
             assert_eq!(e.code, "cli_failed");
@@ -1880,9 +1919,10 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
                 dir.path(),
                 "noisy",
                 &format!("echo 'token={MARKER}' >&2\necho models"),
+                &format!(">&2 echo token={MARKER}\necho models"),
             );
             let out = run(&bin, 1024, 10).await.unwrap();
-            assert_eq!(out, "models\n");
+            assert_eq!(out, format!("models{NL}"));
             assert!(!out.contains(MARKER));
         }
     }
@@ -2597,11 +2637,9 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
 
     // ── F3: links and special files in the Codex cache ──
 
-    #[cfg(unix)]
     mod cache_links {
         use super::*;
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::symlink;
+        use crate::test_links::{link_dir, link_file};
 
         const VALID: &str = r#"{"models":[{"slug":"outside-the-fixed-path"}]}"#;
 
@@ -2623,11 +2661,10 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
             let elsewhere = tempfile::tempdir().unwrap();
             std::fs::write(elsewhere.path().join("other.json"), VALID).unwrap();
             std::fs::create_dir(home.path().join(".codex")).unwrap();
-            symlink(
+            link_file(
                 elsewhere.path().join("other.json"),
                 home.path().join(".codex/models_cache.json"),
-            )
-            .unwrap();
+            );
             let e = read_with_deadline(home.path()).unwrap_err();
             assert_eq!(e.code, "read_failed");
         }
@@ -2637,7 +2674,7 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
             let home = tempfile::tempdir().unwrap();
             let elsewhere = tempfile::tempdir().unwrap();
             std::fs::write(elsewhere.path().join("models_cache.json"), VALID).unwrap();
-            symlink(elsewhere.path(), home.path().join(".codex")).unwrap();
+            link_dir(elsewhere.path(), home.path().join(".codex"));
             let e = read_with_deadline(home.path()).unwrap_err();
             assert_eq!(e.code, "read_failed");
         }
@@ -2646,25 +2683,27 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
         fn dangling_symlinks_at_both_levels_are_refused_not_reported_as_missing() {
             let home = tempfile::tempdir().unwrap();
             std::fs::create_dir(home.path().join(".codex")).unwrap();
-            symlink(
+            link_file(
                 home.path().join("nowhere"),
                 home.path().join(".codex/models_cache.json"),
-            )
-            .unwrap();
+            );
             assert_eq!(
                 read_with_deadline(home.path()).unwrap_err().code,
                 "read_failed"
             );
             let home2 = tempfile::tempdir().unwrap();
-            symlink(home2.path().join("nowhere"), home2.path().join(".codex")).unwrap();
+            link_dir(home2.path().join("nowhere"), home2.path().join(".codex"));
             assert_eq!(
                 read_with_deadline(home2.path()).unwrap_err().code,
                 "read_failed"
             );
         }
 
+        // Unix only, this test and the next: a Windows folder cannot hold a FIFO.
+        #[cfg(unix)]
         #[test]
         fn a_fifo_in_place_of_the_cache_is_refused_without_blocking() {
+            use std::os::unix::ffi::OsStrExt;
             let home = tempfile::tempdir().unwrap();
             std::fs::create_dir(home.path().join(".codex")).unwrap();
             let fifo = home.path().join(".codex/models_cache.json");
@@ -2674,15 +2713,17 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
             assert_eq!(e.code, "read_failed");
         }
 
+        #[cfg(unix)]
         #[test]
         fn a_symlink_to_a_fifo_is_refused_without_blocking() {
+            use std::os::unix::ffi::OsStrExt;
             let home = tempfile::tempdir().unwrap();
             let elsewhere = tempfile::tempdir().unwrap();
             let fifo = elsewhere.path().join("pipe");
             let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
             assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
             std::fs::create_dir(home.path().join(".codex")).unwrap();
-            symlink(&fifo, home.path().join(".codex/models_cache.json")).unwrap();
+            link_file(&fifo, home.path().join(".codex/models_cache.json"));
             let e = read_with_deadline(home.path()).unwrap_err();
             assert_eq!(e.code, "read_failed");
         }
@@ -2693,7 +2734,7 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
             let real = home_with_cache(r#"{"models":[{"slug":"ok"}]}"#);
             let holder = tempfile::tempdir().unwrap();
             let link = holder.path().join("home-link");
-            symlink(real.path(), &link).unwrap();
+            link_dir(real.path(), &link);
             let models = read_with_deadline(&link).unwrap();
             assert_eq!(models.len(), 1);
             assert_eq!(models[0].slug, "ok");
@@ -2709,16 +2750,94 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
 
     // ── F2: the CLI's descendants ──
 
+    /// On Windows the descendants die with the job object. The grandchild adds a
+    /// line to a file every second, for at most 30: a file that stops growing
+    /// is a grandchild that died.
+    #[cfg(windows)]
+    mod cli_job {
+        use super::*;
+
+        fn cli_with_grandchild(dir: &Path, tail: &str) -> (String, std::path::PathBuf) {
+            let beat = dir.join("beat");
+            let grandchild = super::fake_cli(
+                dir,
+                "grandchild",
+                "",
+                &format!(
+                    "for /L %%i in (1,1,30) do (\necho x>>\"{}\"\nping -n 2 127.0.0.1 >nul\n)",
+                    beat.display()
+                ),
+            );
+            let batch = format!(
+                "start \"\" /b cmd /c \"{grandchild}\"\n:wait\nif not exist \"{}\" goto wait\n{tail}",
+                beat.display()
+            );
+            (super::fake_cli(dir, "tree", "", &batch), beat)
+        }
+
+        fn size(beat: &Path) -> u64 {
+            std::fs::metadata(beat).map_or(0, |meta| meta.len())
+        }
+
+        async fn assert_stopped(beat: &Path, what: &str) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let before = size(beat);
+            assert!(before > 0, "{what}: the grandchild never ran");
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(size(beat), before, "{what}: the grandchild survived");
+        }
+
+        #[tokio::test]
+        async fn timeout_kills_the_grandchild() {
+            let dir = tempfile::tempdir().unwrap();
+            let (bin, beat) = cli_with_grandchild(dir.path(), "ping -n 30 127.0.0.1 >nul");
+            let e = run_models_command(&bin, 1024, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, "timeout");
+            assert_stopped(&beat, "timeout").await;
+        }
+
+        #[tokio::test]
+        async fn oversized_stdout_kills_the_grandchild() {
+            let dir = tempfile::tempdir().unwrap();
+            let (bin, beat) = cli_with_grandchild(dir.path(), ":more\necho x\ngoto more");
+            let e = run_models_command(&bin, 2_000, Duration::from_secs(20))
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, "too_large");
+            assert_stopped(&beat, "oversized stdout").await;
+        }
+
+        #[tokio::test]
+        async fn dropping_the_call_kills_the_grandchild() {
+            let dir = tempfile::tempdir().unwrap();
+            let (bin, beat) = cli_with_grandchild(dir.path(), "ping -n 30 127.0.0.1 >nul");
+            let task = tokio::spawn(async move {
+                run_models_command(&bin, 1024, Duration::from_secs(60)).await
+            });
+            // Two lines: it is alive and still writing.
+            for _ in 0..400 {
+                if size(&beat) > 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(size(&beat) > 3, "the grandchild never ran");
+            task.abort();
+            let _ = task.await;
+            assert_stopped(&beat, "drop").await;
+        }
+    }
+
+    // Unix only: process groups, zombies and signals. Windows ends the tree with a
+    // job object, which `cli_job` above checks.
     #[cfg(unix)]
     mod cli_tree {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
 
         fn fake_cli(dir: &Path, name: &str, body: &str) -> String {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path.to_string_lossy().into_owned()
+            super::fake_cli(dir, name, body, "")
         }
 
         /// ETXTBSY from a sibling test's concurrent fork is a harness race.
@@ -2881,12 +3000,7 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
             let main = read_pid(&mainfile).await;
             assert_dies(grandchild, "timeout").await;
             // The direct child was awaited: not even a zombie is left.
-            if Path::new("/proc/self").exists() {
-                assert!(
-                    !Path::new(&format!("/proc/{main}")).exists(),
-                    "child not reaped"
-                );
-            }
+            assert!(is_collected(main), "child not reaped");
         }
 
         #[tokio::test]
@@ -3188,12 +3302,7 @@ printf 'Default model: m1\n  * m1 (default)\n  - m2\n'"#,
                 "fine\n"
             );
             let main = read_pid(&mainfile).await;
-            if Path::new("/proc/self").exists() {
-                assert!(
-                    !Path::new(&format!("/proc/{main}")).exists(),
-                    "leader not collected"
-                );
-            }
+            assert!(is_collected(main), "leader not collected");
         }
 
         #[tokio::test]

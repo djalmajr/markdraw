@@ -807,6 +807,8 @@ mod tests {
         assert_eq!(dirs, vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
     }
 
+    // Not on Windows: it has no list of common folders (`common_cli_dirs` is
+    // empty there), so neither this test nor the next has code to check.
     #[cfg(not(windows))]
     #[test]
     fn common_dirs_cover_tool_manager_shims() {
@@ -816,6 +818,7 @@ mod tests {
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
     }
 
+    // Not on Windows: see the test above.
     #[cfg(not(windows))]
     #[test]
     fn build_search_dirs_finds_asdf_shim_under_minimal_path() {
@@ -829,6 +832,8 @@ mod tests {
         assert!(dirs.contains(&PathBuf::from("/home/u/.asdf/shims")));
     }
 
+    // Not on Windows, this test and the four below: `run_path_query` asks a login
+    // shell for its PATH, and Windows has none.
     #[cfg(not(windows))]
     #[test]
     fn run_path_query_returns_trimmed_stdout() {
@@ -898,7 +903,6 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn spawned_cli_commands_carry_augmented_path() {
         let req = CliChatRequest {
@@ -911,25 +915,26 @@ mod tests {
             }],
             path_override: None,
         };
+        let (folder, binary) = if cfg!(windows) {
+            (r"C:\custom\bin", r"C:\custom\bin\codex.exe")
+        } else {
+            ("/custom/bin", "/custom/bin/codex")
+        };
         for cmd in [
-            build_probe_command("codex-cli", "/usr/bin/codex").unwrap(),
-            build_chat_command(&req, "/usr/bin/codex").unwrap(),
+            build_probe_command("codex-cli", binary).unwrap(),
+            build_chat_command(&req, binary).unwrap(),
         ] {
             let path = cmd
                 .as_std()
                 .get_envs()
                 .find(|(k, _)| *k == std::ffi::OsStr::new("PATH"))
                 .and_then(|(_, v)| v)
-                .map(|v| v.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            // cli_path_env() always includes the common-dir fallback.
-            assert!(
-                path.contains("/opt/homebrew/bin"),
-                "child PATH lacks augmented dirs: {path}"
-            );
+                .expect("the child gets a PATH of its own");
+            assert_leads_and_keeps_the_search_dirs(path, folder);
         }
     }
 
+    // Not on Windows: a `#!` line is a Unix way to start a script.
     #[cfg(not(windows))]
     #[test]
     fn augmented_path_lets_shebang_interpreter_resolve() {
@@ -992,6 +997,7 @@ mod tests {
         }
     }
 
+    // Linux only: it checks the retry above, against a refusal of Linux.
     #[cfg(target_os = "linux")]
     #[test]
     fn busy_script_runs_once_its_writer_lets_go() {
@@ -1041,21 +1047,31 @@ mod tests {
         assert_eq!(parse_path_after_marker("__MDPATH__   "), None);
     }
 
-    #[cfg(not(windows))]
+    /// `path` starts with `folder` (so an interpreter next to the binary is
+    /// found) and still has the PATH of this process and the common folders.
+    fn assert_leads_and_keeps_the_search_dirs(path: &std::ffi::OsStr, folder: &str) {
+        let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+        assert_eq!(dirs[0], Path::new(folder), "the binary's folder must lead");
+        let own = std::env::var_os("PATH").expect("the test process has a PATH");
+        for dir in std::env::split_paths(&own).filter(|dir| !dir.as_os_str().is_empty()) {
+            assert!(dirs[1..].contains(&dir), "{dir:?} is missing: {dirs:?}");
+        }
+        // Windows has no common folders.
+        #[cfg(not(windows))]
+        assert!(
+            dirs[1..].contains(&PathBuf::from("/opt/homebrew/bin")),
+            "the common folders must follow: {dirs:?}"
+        );
+    }
+
     #[test]
     fn cli_path_env_for_prepends_binary_parent_dir() {
-        let path = cli_path_env_for("/custom/nvm/bin/claude");
-        let path = path.to_string_lossy();
-        // The binary's own dir leads so a co-located interpreter (env node) resolves.
-        assert!(
-            path.starts_with("/custom/nvm/bin"),
-            "binary dir must lead: {path}"
-        );
-        // The merged search dirs still follow.
-        assert!(
-            path.contains("/opt/homebrew/bin"),
-            "search dirs must follow: {path}"
-        );
+        let (folder, binary) = if cfg!(windows) {
+            (r"C:\custom\nvm\bin", r"C:\custom\nvm\bin\claude.cmd")
+        } else {
+            ("/custom/nvm/bin", "/custom/nvm/bin/claude")
+        };
+        assert_leads_and_keeps_the_search_dirs(&cli_path_env_for(binary), folder);
     }
 
     #[test]
@@ -1063,10 +1079,8 @@ mod tests {
         // A bare program name has no parent dir to prepend — must not inject an
         // empty (cwd) PATH entry.
         let path = cli_path_env_for("codex");
-        assert!(
-            !path.to_string_lossy().starts_with(':'),
-            "no empty lead entry: {path:?}"
-        );
+        let first = std::env::split_paths(&path).next().unwrap();
+        assert!(!first.as_os_str().is_empty(), "empty lead entry: {path:?}");
     }
 
     #[test]
