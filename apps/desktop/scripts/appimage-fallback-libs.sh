@@ -17,15 +17,31 @@
 #   folder where another person writes, such as /tmp.
 
 markdraw_fallback_libs() {
-  local value=":${LD_LIBRARY_PATH:-}:" spares="$this_dir/usr/markdraw-fallback" dir names="" report lib
+  local rest="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}" value="" entry old added spares="$this_dir/usr/markdraw-fallback" dir names="" report lib
   # These would split the path or change it.
   [[ "$this_dir" != *[:\;\$]* ]] || return
-  # An app that starts itself again hands down the spares of the old package,
-  # whose folder goes away. They are not the system's.
-  while [[ "$value" =~ :[^:]*/usr/markdraw-fallback/[^:]*: ]]; do
-    value="${value/"${BASH_REMATCH[0]}"/:}"
+  # An app that starts itself again, as after an update, hands down what the old
+  # package added. That is not the person's, and the old folder in /tmp goes away:
+  # another person can create it again. The rest of the value stays as it is.
+  while [[ -n "$rest" ]]; do # each entry ends with a colon
+    entry="${rest%%:*}"
+    if [[ "$entry" == /*/usr/lib/ ]]; then
+      # What AppRun.wrapped writes, always these ten in this order.
+      old="${entry%/usr/lib/}"
+      added="$old/usr/lib/:$old/usr/lib/i386-linux-gnu/:$old/usr/lib/x86_64-linux-gnu/:$old/usr/lib32/:$old/usr/lib64/:"
+      added+="$old/lib/:$old/lib/i386-linux-gnu/:$old/lib/x86_64-linux-gnu/:$old/lib32/:$old/lib64/:"
+      if [[ "$rest" == "$added"* ]]; then
+        rest="${rest#"$added"}"
+        # With no value of the person, an old package leaves an empty entry
+        # here, and one with this hook leaves its usr/lib.
+        [[ "$rest" != : ]] || rest=""
+        rest="${rest#"$old/usr/lib:"}"
+        continue
+      fi
+    fi
+    rest="${rest#*:}"
+    [[ "$entry" == */usr/markdraw-fallback/* ]] || value+="$entry:"
   done
-  value="${value#:}"
   value="${value%:}"
   # AppRun.wrapped puts its folders before the value, and leaves an empty entry
   # when there is none. The first of those folders changes nothing.

@@ -262,9 +262,10 @@ describe.skipIf(!linux)("the start hook", () => {
       spare: (lib: string) => join(appdir, "usr/markdraw-fallback", lib, lib),
       spareFolder: (lib: string) => join(appdir, "usr/markdraw-fallback", lib),
       /** Starts it. What the app gets as LD_LIBRARY_PATH, `undefined` for unset. */
-      start(libraryPath?: string) {
+      start(libraryPath?: string, more: Record<string, string> = {}) {
         const result = run([join(appdir, "AppRun"), "-c", 'echo "started ${LD_LIBRARY_PATH-unset}"'], {
           PATH: commands,
+          ...more,
           ...(libraryPath !== undefined && { LD_LIBRARY_PATH: libraryPath }),
         });
         expect(result).toMatchObject({ exitCode: 0, stderr: "" });
@@ -321,6 +322,83 @@ describe.skipIf(!linux)("the start hook", () => {
     expect(start(old.start())).toBe(`${old.lib}:${spares}`);
     expect(start(ABSENT.map(old.spareFolder).join(":"))).toBe(`${lib}:${spares}`);
     expect(start(`/a:${old.spareFolder(ABSENT[0])}:/b`)).toBe(`/a:/b:${spares}`);
+  });
+
+  // Copied from what the app of v0.26.1-12 and of v0.26.0 really gets when the
+  // person has no value, mounted at this folder. With a value, it comes after.
+  const MOUNT = "/tmp/.mount_MarkdrAbCdEf";
+  const PUBLISHED =
+    "/tmp/.mount_MarkdrAbCdEf/usr/lib/:" +
+    "/tmp/.mount_MarkdrAbCdEf/usr/lib/i386-linux-gnu/:" +
+    "/tmp/.mount_MarkdrAbCdEf/usr/lib/x86_64-linux-gnu/:" +
+    "/tmp/.mount_MarkdrAbCdEf/usr/lib32/:" +
+    "/tmp/.mount_MarkdrAbCdEf/usr/lib64/:" +
+    "/tmp/.mount_MarkdrAbCdEf/lib/:" +
+    "/tmp/.mount_MarkdrAbCdEf/lib/i386-linux-gnu/:" +
+    "/tmp/.mount_MarkdrAbCdEf/lib/x86_64-linux-gnu/:" +
+    "/tmp/.mount_MarkdrAbCdEf/lib32/:" +
+    "/tmp/.mount_MarkdrAbCdEf/lib64/:";
+  /** What the app of a package gets, once its AppRun.wrapped has the value of its hook. */
+  const inApp = (appdir: string, value: string) => PUBLISHED.replaceAll(MOUNT, appdir) + value;
+
+  test.each([
+    ["no value", "", ""],
+    ["a value", "/a:/b c", "/a:/b c"],
+    ["an empty entry at the end", "/a:", "/a:"],
+    ["an empty entry at the start", ":/a", ":/a"],
+    ["an empty entry in the middle", "/a::/b", "/a::/b"],
+    ["only empty entries", ":", ":"],
+    ["nine of its own that look like ours", PUBLISHED.split(":").slice(1, 10).join(":"), PUBLISHED.split(":").slice(1, 10).join(":")],
+  ])("started by the published package, the person with %s: nothing of the old one stays", (_name, person, kept) => {
+    const { lib, spareFolder, start } = prepared(ABSENT);
+    const spares = ABSENT.map(spareFolder).join(":");
+    expect(start(PUBLISHED + person)).toBe(`${kept || lib}:${spares}`);
+    // The published one was itself started by a published one, from another folder.
+    expect(start(PUBLISHED + inApp("/tmp/.mount_older", person))).toBe(`${kept || lib}:${spares}`);
+    expect(start(`/before:${PUBLISHED}${person}`)).toBe(`/before:${kept ? `${kept}:` : ""}${spares}`);
+  });
+
+  test.each([["no value", undefined, ""], ["a value", "/a::/b:", "/a::/b:"]])(
+    "started again by this package, twice, the person with %s: the same value",
+    (_name, person, kept) => {
+      let inherited = person;
+      for (let time = 0; time < 3; time++) {
+        const { appdir, lib, spareFolder, start } = prepared(ABSENT);
+        const value = start(inherited)!;
+        expect(value).toBe(`${kept || lib}:${ABSENT.map(spareFolder).join(":")}`);
+        inherited = inApp(appdir, value);
+      }
+    },
+  );
+
+  test("after an update no program searches a folder outside the package", () => {
+    const { appdir, wrapped, start } = prepared(ABSENT);
+    const outside = join(folder(), "tool");
+    copyProgram(outside);
+    const value = start(PUBLISHED)!;
+    for (const program of [wrapped, outside]) {
+      expect(searched(program, value).filter((path) => !path.startsWith(`${appdir}/`))).toEqual([]);
+    }
+  });
+
+  const ten = PUBLISHED.split(":").slice(0, 10);
+  test.each([
+    ...ten.map((path, index): [string, string[]] => [
+      `nine folders, without ${path.slice(MOUNT.length)}`, ten.filter((_path, other) => other !== index),
+    ]),
+    ["another order", [...ten.slice(0, 8), ten[9]!, ten[8]!]],
+    ["two starts", [...ten.slice(0, 9), ten[9]!.replace(MOUNT, "/opt/other")]],
+  ])("a value that only looks like it stays the person's: %s", (_name, paths) => {
+    const { spareFolder, start } = prepared(ABSENT);
+    for (const value of [paths.join(":"), `${paths.join(":")}:`]) {
+      expect(start(value)).toBe(`${value}:${ABSENT.map(spareFolder).join(":")}`);
+    }
+  });
+
+  test("APPDIR of the person, or of another AppImage, does not choose the folder", () => {
+    const other = prepared(ABSENT);
+    const { lib, spareFolder, start } = prepared(ABSENT);
+    expect(start(undefined, { APPDIR: other.appdir })).toBe(`${lib}:${ABSENT.map(spareFolder).join(":")}`);
   });
 
   test.each(["a:b", "a;b", "a$ORIGIN"])("a package in a folder that would split the value (%s) gets no change", (name) => {
