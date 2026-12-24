@@ -117,13 +117,7 @@ mod linux {
         /// The place of the program decides. `APPDIR` cannot: a program started
         /// from another AppImage, a terminal for example, inherits it.
         pub(super) fn of(exe: &Path, appdir: Option<&OsStr>) -> Option<Self> {
-            let root = exe.parent()?.parent()?.parent()?;
-            let packaged = exe.parent()? == root.join("usr/bin")
-                && root.parent().is_some()
-                && root.join("AppRun").is_file();
-            if !packaged {
-                return None;
-            }
+            let root = Self::root_of(exe).filter(|root| root.join("AppRun").is_file())?;
             let mut roots = vec![root.to_path_buf()];
             if let Some(appdir) = appdir.map(Path::new) {
                 if appdir != root && appdir.canonicalize().is_ok_and(|real| real == root) {
@@ -131,6 +125,14 @@ mod linux {
                 }
             }
             Some(Self { roots })
+        }
+
+        /// The folder that has `usr/bin/<exe>`. Never `/`, where a program is
+        /// installed and every folder of the person would be inside.
+        pub(super) fn root_of(exe: &Path) -> Option<&Path> {
+            let folder = exe.parent()?;
+            let root = folder.parent()?.parent()?;
+            (folder == root.join("usr/bin") && root.parent().is_some()).then_some(root)
         }
 
         fn owns(&self, entry: &Path) -> bool {
@@ -215,19 +217,47 @@ mod linux {
     }
 
     /// The programs that the crate `open` tries for the opener plugin, in the
-    /// same order. `wslview` exists on WSL only.
-    const OPENERS: &[(&str, &[&str])] = &[
-        ("wslview", &[]),
-        ("xdg-open", &[]),
-        ("gio", &["open"]),
-        ("gnome-open", &[]),
-        ("kde-open", &[]),
-    ];
+    /// same order.
+    pub(super) fn openers(wsl: bool) -> Vec<(&'static str, &'static [&'static str])> {
+        let mut openers: Vec<(_, &[&str])> = vec![
+            ("xdg-open", &[]),
+            ("gio", &["open"]),
+            ("gnome-open", &[]),
+            ("kde-open", &[]),
+        ];
+        if wsl {
+            openers.insert(0, ("wslview", &[]));
+        }
+        openers
+    }
+
+    /// Whether this is Linux inside Windows, by the rule of the crate `open`.
+    fn is_wsl() -> bool {
+        let says = |file: &str, word: &str| {
+            std::fs::read_to_string(file).is_ok_and(|text| text.to_lowercase().contains(word))
+        };
+        (says("/proc/sys/kernel/osrelease", "microsoft") || says("/proc/version", "microsoft"))
+            && !Path::new("/.dockerenv").exists()
+            && !says("/proc/self/cgroup", "docker")
+    }
+
+    /// Where the system has `program`. The standard library panics when a start
+    /// fails and whoever started the app ignores `SIGCHLD`, so a program that
+    /// is not there is never tried.
+    fn find(program: &str) -> Option<PathBuf> {
+        std::env::split_paths(&var_os("PATH")?)
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .map(|folder| folder.join(program))
+            .find(|path| crate::cli_agent::is_executable(path))
+    }
 
     pub(super) fn open_link(url: &str) -> std::io::Result<()> {
         let mut result = Err(std::io::ErrorKind::NotFound.into());
-        for (program, args) in OPENERS {
-            result = start_detached(command(program).args(*args).arg(url));
+        for (program, args) in openers(is_wsl()) {
+            let Some(program) = find(program) else {
+                continue;
+            };
+            result = start_detached(command(program).args(args).arg(url));
             if result.is_ok() {
                 break;
             }
@@ -253,8 +283,10 @@ mod linux {
                 _ => libc::_exit(0),
             });
         }
-        // The process in between ends at once; collect it.
-        command.spawn()?.wait().map(drop)
+        // The process in between ends at once; collect it. The answer says
+        // nothing about the program, and is an error when `SIGCHLD` is ignored.
+        let _ = command.spawn()?.wait();
+        Ok(())
     }
 }
 
@@ -735,6 +767,79 @@ mod tests {
     }
 
     #[test]
+    fn the_root_of_the_system_is_never_the_package() {
+        // Whether or not this system has a file `/AppRun`.
+        assert_eq!(Package::root_of(Path::new("/usr/bin/markdraw")), None);
+        assert_eq!(
+            Package::root_of(Path::new("/x/usr/bin/markdraw")),
+            Some(Path::new("/x"))
+        );
+    }
+
+    #[test]
+    fn wslview_is_for_windows_only() {
+        let names = |wsl| {
+            let openers = super::linux::openers(wsl).into_iter();
+            openers.map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        let linux = ["xdg-open", "gio", "gnome-open", "kde-open"];
+        assert_eq!(names(false), linux);
+        assert_eq!(names(true)[0], "wslview");
+        assert_eq!(names(true)[1..], linux);
+    }
+
+    #[test]
+    #[ignore = "runs as the app of the tests below"]
+    fn open_a_link() {
+        if std::env::var_os("MD_TEST_IGNORE_CHILDREN").is_some() {
+            // As whoever starts the AppImage may leave it.
+            // SAFETY: no handler; this process runs this test alone.
+            unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        }
+        open_link("https://example.com/").unwrap().unwrap();
+        // SAFETY: asks for any child and keeps no status.
+        let child = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        let error = std::io::Error::last_os_error();
+        assert_eq!((child, error.raw_os_error()), (-1, Some(libc::ECHILD)));
+    }
+
+    /// Open a link in the app and return what the program `opened` got. The
+    /// others in `present` are there too and must not run.
+    fn link_opened_by(app: FakeApp, opened: &str, present: &[&str]) -> Vec<String> {
+        let others: Vec<_> = present.iter().map(|name| app.program(name, "")).collect();
+        let program = app.program(opened, "");
+        app.run("child_env::tests::open_a_link", &program);
+        let (args, _) = app.report(&program);
+        for other in others {
+            assert!(!other.with_extension("report").exists(), "{other:?} ran");
+        }
+        args
+    }
+
+    #[test]
+    fn a_link_opens_once_and_leaves_no_child() {
+        // `wslview` is there, and this is not Windows.
+        let app = FakeApp::packaged().finding_programs();
+        let args = link_opened_by(app, "xdg-open", &["wslview", "gio"]);
+        assert_eq!(args, ["https://example.com/"]);
+    }
+
+    #[test]
+    fn a_link_opens_once_when_the_signal_of_children_is_ignored() {
+        let app = FakeApp::packaged()
+            .finding_programs()
+            .env("MD_TEST_IGNORE_CHILDREN", "1");
+        let args = link_opened_by(app, "xdg-open", &["gio"]);
+        assert_eq!(args, ["https://example.com/"]);
+        // The first program is missing: no failed start, which would panic.
+        let app = FakeApp::packaged()
+            .finding_only_programs()
+            .env("MD_TEST_IGNORE_CHILDREN", "1");
+        let args = link_opened_by(app, "gio", &[]);
+        assert_eq!(args, ["open", "https://example.com/"]);
+    }
+
+    #[test]
     #[ignore = "runs as the app of the tests below"]
     fn start_the_fake_program() {
         assert!(command(fake_program()).status().unwrap().success());
@@ -766,19 +871,23 @@ mod tests {
 mod every_program {
     use std::path::{Path, PathBuf};
 
-    /// Ways to start a program without going through this module.
+    /// Ways to start a program without going through this module, over the
+    /// whole text, so that a line break does not hide one.
     const STARTS: &[&str] = &[
-        "Command::new",
-        "Command as",
-        "Command::{",
-        ".opener()",
-        "tauri_plugin_opener::init",
-        "tauri_plugin_opener::open_",
-        "posix_spawn",
-        "libc::exec",
+        // The type, an alias of it, and its functions brought in by name.
+        r"\bCommand\s*>?\s*::\s*(new\b|\{|\*)",
+        r"\bCommand\s+as\b",
+        r"\btype\s+\w+\s*=[^;]*\bCommand\b",
+        // The opener plugin, and GTK opening a link.
+        r"\bopener\s*\(\s*\)",
+        r"\bOpenerExt\s*::\s*opener\b",
+        r"\btauri_plugin_opener\s*(::\s*(init|open_\w+|Builder|\{|\*)|as\b)",
+        r"\b(launch_default\w*|launch_uris\w*|show_uri\w*)",
+        // The C library.
+        r"\b(posix_spawnp?|execlp?|execle|execvp?e?|fexecve|execveat)\b",
     ];
 
-    /// The code without its tests. `cargo fmt` closes a module at the column
+    /// The code without its tests. `cargo fmt` closes an item at the column
     /// where it opens. The second value has the names of the test files.
     fn without_tests(code: &str) -> (Vec<&str>, Vec<String>) {
         let (mut kept, mut files) = (Vec::new(), Vec::new());
@@ -795,21 +904,34 @@ mod every_program {
                 .and_then(|(_, m)| m.strip_suffix(';'))
             {
                 files.push(file.to_string());
-            } else if !item.ends_with(';') {
-                assert!(lines.any(|line| line == "}"), "{item} has no end");
+            } else if !item.ends_with([';', '}']) {
+                // `];`, `};` or `);` for a constant, `}` for the rest. A value
+                // on the next line has only its `;`.
+                let value_below = item.ends_with('=');
+                let ends = |line: &str| {
+                    line == "}"
+                        || line.ends_with(';') && (value_below || line.starts_with(['}', ']', ')']))
+                };
+                assert!(lines.any(ends), "{item} has no end");
             }
         }
         (kept, files)
     }
 
-    fn starts_in(code: &str) -> Vec<&str> {
-        let (lines, _) = without_tests(code);
-        lines
-            .into_iter()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .filter(|line| STARTS.iter().any(|start| line.contains(start)))
-            .map(str::trim)
-            .collect()
+    /// Each way to start a program in the code, without spaces.
+    fn starts_in(code: &str) -> Vec<String> {
+        let (mut lines, _) = without_tests(code);
+        lines.retain(|line| !line.trim_start().starts_with("//"));
+        let code = lines.join("\n");
+        let mut found = Vec::new();
+        for start in STARTS {
+            let start = regex::Regex::new(start).unwrap();
+            found.extend(start.find_iter(&code).map(|start| {
+                let words: Vec<_> = start.as_str().split_whitespace().collect();
+                words.concat()
+            }));
+        }
+        found
     }
 
     fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
@@ -828,8 +950,59 @@ mod every_program {
         let code = "fn a() {\n    Command::new(1);\n}\n#[cfg(test)]\nmod t {\n    \
                     Command::new(2);\n}\n#[cfg(test)]\n#[allow(x)]\nmod file;\nfn b() {\n    \
                     // Command::new(3)\n    app.opener();\n}\n";
-        assert_eq!(starts_in(code), ["Command::new(1);", "app.opener();"]);
+        assert_eq!(starts_in(code), ["Command::new", "opener()"]);
         assert_eq!(without_tests(code).1, ["file"]);
+    }
+
+    #[test]
+    fn the_search_sees_code_after_any_test_item() {
+        for item in [
+            "const A: &[&str] = &[\n    \"a\",\n];",
+            "const A: B = B {\n    c: 1,\n};",
+            "const A: &str =\n    \"a long text\";",
+            "const A: u8 = 1;",
+            "fn a() {}",
+            "fn a(\n    b: u8,\n) -> u8 {\n    b\n}",
+            "thread_local!(\n    static A: u8 = 1;\n);",
+        ] {
+            let code = format!("#[cfg(test)]\n{item}\nfn b() {{\n    Command::new(1);\n}}\n");
+            assert_eq!(starts_in(&code), ["Command::new"], "{item}");
+        }
+    }
+
+    #[test]
+    fn the_search_sees_every_form_of_a_start() {
+        for start in [
+            "std::process::Command::new(1)",
+            "Command\n        ::new(1)",
+            "Command::\n        new(1)",
+            "<Command>::new(1)",
+            "use std::process::Command as Other;",
+            "type Other = std::process::Command;",
+            "type Other =\n    tokio::process::Command;",
+            "app\n        .opener()\n        .open_url(1)",
+            "OpenerExt::opener(app)",
+            "use tauri_plugin_opener::{open_url as other};",
+            "use tauri_plugin_opener::open_path;",
+            "use tauri_plugin_opener as other;",
+            "gtk::gio::AppInfo::launch_default_for_uri(1)",
+            "gtk::show_uri_on_window(1)",
+            "use libc::{execvp};",
+            "use libc::{\n    c_int, execve,\n};",
+            "libc::posix_spawn(1)",
+        ] {
+            assert_eq!(starts_in(start).len(), 1, "{start}");
+        }
+        for other in [
+            "use tokio::process::{Child, Command};",
+            "Command::from(crate::child_env::command(1))",
+            "fn a(command: &mut Command) {}",
+            "use tauri_plugin_opener::OpenerExt;",
+            "tauri_plugin_opener::Error::UnsupportedPlatform",
+            "app.state::<Opener>().execute(1)",
+        ] {
+            assert!(starts_in(other).is_empty(), "{other}");
+        }
     }
 
     #[test]
@@ -852,8 +1025,8 @@ mod every_program {
         let mut found = Vec::new();
         for path in files.iter().filter(|path| !tests.contains(path)) {
             let name = path.strip_prefix(&root).unwrap().display().to_string();
-            for line in starts_in(&read(path)) {
-                found.push(format!("{}: {line}", name.replace('\\', "/")));
+            for start in starts_in(&read(path)) {
+                found.push(format!("{}: {start}", name.replace('\\', "/")));
             }
         }
         found.sort();
@@ -861,10 +1034,10 @@ mod every_program {
             found,
             [
                 // Outside the AppImage only, after `child_env::open_link`.
-                "ai_mcp_oauth.rs: .opener()",
-                "child_env.rs: let mut command = Command::new(program);",
+                "ai_mcp_oauth.rs: opener()",
+                "child_env.rs: Command::new",
                 // Wrapped in the AppImage.
-                "lib.rs: let plugin = tauri_plugin_opener::init();",
+                "lib.rs: tauri_plugin_opener::init",
             ],
             "start the program with child_env::command, or the link with child_env::open_link"
         );

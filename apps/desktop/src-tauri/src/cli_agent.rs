@@ -81,7 +81,7 @@ pub enum CliStreamEvent {
     Error { message: String },
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
