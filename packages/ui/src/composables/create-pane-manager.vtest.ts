@@ -264,4 +264,25 @@ describe("createPaneManager collapse merge — browser build (F1/F3)", () => {
     expect(tabs).toHaveLength(1);
     expect(tabs[0]!.editorContent).toBe("dirty edit");
   });
+
+  it("MRK-164: an unread closing tab does not hide the equal edit of its duplicate", () => {
+    const m = createPaneManager();
+    m.splitFromActive();
+    flush();
+    const [, right] = m.panes();
+    // The first tab was reopened: its old text is still there, but the file
+    // will be read over it. The duplicate holds that same text as a live edit.
+    right!.tabs.openTab(fe("a.md"), "root", { background: true });
+    right!.tabs.openTab(fe("a.md"), "root", { background: true });
+    right!.tabs.updateTabContent("root::a.md", { editorContent: "edit", savedContent: "disk", needsLoad: true });
+    right!.tabs.updateTabContent("root::a.md#1", { editorContent: "edit", savedContent: "disk" });
+    flush();
+
+    m.collapseRightPane();
+    flush();
+
+    expect(m.panes()[0]!.tabs.tabs()).toMatchObject([
+      { id: "root::a.md", editorContent: "edit", savedContent: "disk", needsLoad: false },
+    ]);
+  });
 });

@@ -108,9 +108,9 @@ export interface PaneViewProps {
   };
   onLoadFile?: (entry: FSEntry, rootId: string) => void;
   onOpenInNewTab?: (entry: FSEntry, rootId: string) => void;
-  onActivateTab?: (tabId: string) => void;
+  onActivateTab?: (tabId: string, paneIndex: number) => void;
   onCloseTab?: (tabId: string, paneIndex: number) => void;
-  onNewTab?: () => void;
+  onNewTab?: (paneIndex: number) => void;
   /** MRK-131: bulk close handlers the host wires to its ask-before-discarding
    *  gesture (tab-bar.tsx documents the fallback when they are missing).
    *  Passed straight through to the pane's TabBar. */

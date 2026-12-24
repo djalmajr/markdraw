@@ -49,7 +49,7 @@ describe("TabBar — activation and drag", () => {
     expect(fireEvent.keyDown(tab, { key: code === "Space" ? " " : code, code })).toBe(false);
     flush();
     expect(beforeDrag).not.toHaveBeenCalled();
-    expect(activate).toHaveBeenCalledExactlyOnceWith("root::a.md");
+    expect(activate).toHaveBeenCalledExactlyOnceWith("root::a.md", 0);
     expect(pane.tabs.activeTabId()).toBe("root::a.md");
   });
 
@@ -436,5 +436,36 @@ describe("TabBar — MRK-137: a single close names the bar's own pane", () => {
     flush();
     fireEvent.click(screen.getByRole("menuitem", { name: "Close" }));
     expect(close).toHaveBeenCalledExactlyOnceWith("root::a.md", 1);
+  });
+});
+
+describe("TabBar — MRK-74: activation and New Tab name the bar's own pane", () => {
+  function mount() {
+    const pane = setupPaneWithTabs(["a.md", "b.md"]);
+    flush();
+    const activate = vi.fn();
+    const newTab = vi.fn();
+    render(() => (
+      <TabBar paneIndex={1} tabStore={pane.tabs} onActivateTab={activate} onCloseTab={() => {}} onNewTab={newTab} />
+    ));
+    return { activate, newTab, tab: screen.getByRole("button", { name: "a.md" }) };
+  }
+
+  it.each([
+    ["click", (tab: HTMLElement) => fireEvent.click(tab)],
+    ["Enter", (tab: HTMLElement) => fireEvent.keyDown(tab, { key: "Enter" })],
+    ["Space", (tab: HTMLElement) => fireEvent.keyDown(tab, { key: " " })],
+  ])("%s passes the tab id and the pane index", (_way, use) => {
+    const { activate, newTab, tab } = mount();
+    use(tab);
+    expect(activate).toHaveBeenCalledExactlyOnceWith("root::a.md", 1);
+    expect(newTab).not.toHaveBeenCalled();
+  });
+
+  it("the + passes the pane index and activates no tab", () => {
+    const { activate, newTab } = mount();
+    fireEvent.click(screen.getByRole("button", { name: "New Tab" }));
+    expect(newTab).toHaveBeenCalledExactlyOnceWith(1);
+    expect(activate).not.toHaveBeenCalled();
   });
 });

@@ -4,6 +4,8 @@
 // the merged tab opened without its unsaved text (empty for a draft), and the
 // next keystroke replaced the whole document with that one character. With a
 // file on disk, autosave then wrote the loss.
+//
+// MRK-164 — the same collapse while the pane that stays still reads the file.
 import { cpSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +119,33 @@ async function collapseFromPaneOne(
 const visibleText = async (tauri: TauriFixtures["tauri"]) =>
   (await readPanes(tauri)).map((pane) => pane.editor);
 
+/** Keeps the answer of every `read_file` of `name` until `release`: the slow
+ *  read. The app's commands travel through the webview's own `fetch`. */
+async function holdReads(tauri: TauriFixtures["tauri"], name: string) {
+  await tauri.evalJs(
+    `(() => {
+      const original = window.fetch;
+      const gate = Promise.withResolvers();
+      const slow = { held: 0, release() { window.fetch = original; gate.resolve(); } };
+      window.__slowRead = slow;
+      window.fetch = (input, init) => {
+        const answer = original.call(window, input, init);
+        const body = init?.body;
+        if (!String(input?.url ?? input).endsWith('/read_file') || typeof body !== 'string' || !JSON.parse(body).path.endsWith(${JSON.stringify(`/${name}`)})) return answer;
+        slow.held += 1;
+        return gate.promise.then(() => answer);
+      };
+      return 'holding';
+    })()`,
+  );
+  return {
+    held: async () =>
+      Number(await tauri.evalJs("(() => String(window.__slowRead.held))()")),
+    release: () =>
+      tauri.evalJs("(() => { window.__slowRead.release(); return 'released'; })()"),
+  };
+}
+
 /** The visible editor: the first textbox is the sidebar filter. */
 const editor = (screen: TauriTestFixtures["screen"]) =>
   screen.getByRole("textbox").nth(1);
@@ -187,6 +216,73 @@ describe("collapse the split with unsaved text (MRK-161)", () => {
 
       // The tree has a README.md of its own, before the tab strip.
       await screen.getByRole("button", "README.md").last().tap();
+      expect(await settled(() => visibleText(tauri))).toEqual([
+        `${before}${TYPED}`,
+      ]);
+
+      await editor(screen).press("Control+End");
+      await editor(screen).pressSequentially("X");
+      await expect
+        .poll(() => readFileSync(path, "utf8"), { timeout: 10_000 })
+        .toBe(`${original}${TYPED}X`);
+      expect(await settled(() => visibleText(tauri))).toEqual([
+        `${before}${TYPED}X`,
+      ]);
+    },
+  );
+
+  test(
+    "split-panes: an unsaved edit survives a collapse made while the other pane still reads the same file",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      const path = join(wsRoot, "README.md");
+      const original = readFileSync(path, "utf8");
+      const treeFile = screen.getByRole("navigation").getByText("README.md");
+      await openSplit(screen, tauri);
+      await treeFile.doubleTap();
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+      await screen.getByRole("tab", "Edit").tap();
+      await expect
+        .poll(async () => (await readPanes(tauri))[1]?.editor ?? "", {
+          timeout: 10_000,
+        })
+        .toContain("Sample workspace");
+      const before = (await readPanes(tauri))[1]!.editor!;
+      await editor(screen).press("Control+End");
+      await editor(screen).pressSequentially(TYPED);
+      // Leaving the pane cancels its pending autosave: the edit stays unsaved.
+      await screen.getByRole("heading", "Sample notes").tap();
+      await expect
+        .poll(async () => (await readPanes(tauri)).map((pane) => pane.active), {
+          timeout: 10_000,
+        })
+        .toEqual([true, false]);
+
+      const read = await holdReads(tauri, "README.md");
+      try {
+        await treeFile.doubleTap();
+        // A double click may ask for the file twice: the tab stays unread while
+        // every answer is held.
+        await expect
+          .poll(async () => (await read.held()) > 0, { timeout: 10_000 })
+          .toBe(true);
+        expect(readFileSync(path, "utf8")).toBe(original);
+        await screen.getByRole("button", /split editor/i).tap();
+        await expect
+          .poll(
+            async () =>
+              (await readPanes(tauri)).map(({ tabs, editor }) => ({ tabs, editor })),
+            { timeout: 10_000 },
+          )
+          .toEqual([
+            {
+              tabs: ["notes.md", "README.md"],
+              editor: `${before}${TYPED}`,
+            },
+          ]);
+      } finally {
+        await read.release();
+      }
       expect(await settled(() => visibleText(tauri))).toEqual([
         `${before}${TYPED}`,
       ]);

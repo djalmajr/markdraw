@@ -231,7 +231,9 @@ function liveTabBuffer(pane: PaneStore, tab: TabState): MergedBuffer {
  *  closing tab is clean or its buffer equals the survivor's; move the
  *  closing buffer into the survivor's tab when that one is clean; append
  *  the closing tab as a separate `#n` tab when both versions carry
- *  different unsaved edits. Merged tabs land pinned and in the
+ *  different unsaved edits. A tab whose file was not read yet has no text
+ *  of its own (MRK-164): it never overrides the other pane's copy, and it
+ *  takes that copy's edit. Merged tabs land pinned and in the
  *  background: the tab store can pin but not unpin, and a background
  *  landing can never displace one of the survivor's own tabs. */
 function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeHandler): void {
@@ -240,7 +242,7 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
   // writes until flush, so the `findTabByFile` read below still sees the
   // pre-merge list (same read-after-write class as F1) — the placed
   // record wins over it.
-  const placed = new Map<string, { id: string; editorContent: string; savedContent: string; active: boolean }>();
+  const placed = new Map<string, { id: string; editorContent: string; savedContent: string; needsLoad: boolean; active: boolean }>();
   const keyOf = (rootId: string, filePath: string) => `${rootId}\u0000${filePath}`;
 
   for (const tab of source.tabs.tabs()) {
@@ -251,7 +253,7 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
     const key = keyOf(tab.rootId, tab.filePath);
     const listed = target.tabs.findTabByFile(tab.filePath, tab.rootId);
     const survivor = placed.get(key) ?? (listed
-      ? { id: listed.id, ...liveTabBuffer(target, listed), active: listed.id === target.tabs.activeTabId() }
+      ? { id: listed.id, ...liveTabBuffer(target, listed), needsLoad: listed.needsLoad, active: listed.id === target.tabs.activeTabId() }
       : null);
 
     if (!survivor) {
@@ -259,22 +261,27 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
       // the live buffer.
       const id = openMergedTab(target, tab, buffer);
       onMerged({ source, target, tab, targetId: id });
-      placed.set(key, { id, editorContent: buffer.editorContent, savedContent: buffer.savedContent, active: false });
+      placed.set(key, { id, editorContent: buffer.editorContent, savedContent: buffer.savedContent, needsLoad: tab.needsLoad, active: false });
       continue;
     }
 
-    const closingClean = buffer.editorContent === buffer.savedContent;
-    const sameBuffer = buffer.editorContent === survivor.editorContent
+    const closingClean = tab.needsLoad || buffer.editorContent === buffer.savedContent;
+    const sameBuffer = !survivor.needsLoad
+      && buffer.editorContent === survivor.editorContent
       && buffer.savedContent === survivor.savedContent;
     if (closingClean || sameBuffer) continue;
 
-    if (survivor.editorContent === survivor.savedContent) {
-      // Survivor clean: move the closing buffer into its tab (the dirty
-      // state travels with it).
+    if (survivor.needsLoad || survivor.editorContent === survivor.savedContent) {
+      // Survivor clean or not read yet: move the closing buffer into its tab
+      // (the dirty state travels with it). `needsLoad: false` also tells a
+      // read still running for that tab to give up (file-loader.ts). The disk
+      // mark of an unread tab is about a text it never had, so the mark of the
+      // text that moves in replaces it.
       target.tabs.updateTabContent(survivor.id, {
         ...buffer,
         includePaths: tab.includePaths,
         needsLoad: false,
+        ...(survivor.needsLoad ? { diskChange: tab.diskChange } : {}),
       });
       // A clean survivor may be the pane's preview tab (single-click open):
       // pin it, or the next single-click would recycle the slot and drop
@@ -289,12 +296,15 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
         target.setHtml(buffer.html);
         target.setFrontmatter(buffer.frontmatter);
         target.setEditorMode(buffer.editorMode);
+        // Its text is here: whatever read was running no longer matters.
+        target.setLoading(false);
       }
       onMerged({ source, target, tab, targetId: survivor.id });
       placed.set(key, {
         id: survivor.id,
         editorContent: buffer.editorContent,
         savedContent: buffer.savedContent,
+        needsLoad: false,
         active: survivor.active,
       });
       continue;
