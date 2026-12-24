@@ -2,6 +2,14 @@ name: Build Desktop App
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_without:
+        description: >-
+          Publish the draft of the chosen tag without these systems, on purpose
+          (comma-separated: macos-arm64, macos-x64, linux-x64, windows-x64).
+          Builds nothing.
+        type: string
+        default: ""
   push:
     tags:
       - "v*"
@@ -19,14 +27,26 @@ on:
 # Flow: create-release (draft + notes) → build (matrix, uploads renamed assets
 # to the draft) → finalize-release (latest.json, then publishes the draft). The
 # draft keeps /latest/ pointing at the PREVIOUS release until everything is in.
+#
+# A build that fails leaves the draft unpublished, and finalize-release fails
+# naming the missing files. Re-run the failed jobs to finish the release. To
+# publish without a system on purpose, run this workflow on the tag with
+# `publish_without` (scripts/release-manifest.mjs holds the rule).
 
 permissions:
   contents: write
 
+# One run at a time writes to the release of a tag, and none is dropped: the
+# run of a moved tag is the one that replaces the old draft.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   create-release:
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.publish_without
     steps:
       - name: Checkout source repository
         uses: actions/checkout@v7
@@ -121,15 +141,24 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          # Re-runnable: update notes if the release already exists, else create
-          # it as a DRAFT so /latest/ keeps pointing at the previous release
-          # until finalize-release publishes it with all assets in place.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
-              --title "Markdraw $TAG" --notes-file release-notes.md
+          # It starts as a DRAFT, so /latest/ keeps pointing at the previous
+          # release until finalize-release publishes it with all assets in
+          # place. A draft left by an earlier run is replaced: its files may be
+          # of another commit, when the tag was moved to a fix.
+          if DRAFT="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>lookup.txt)"; then
+            if [ "$DRAFT" != true ]; then
+              # New builds would replace files people already download, and the
+              # updater would refuse them until latest.json has their signatures.
+              echo "::error::$TAG is already public. Release a new version instead."
+              exit 1
+            fi
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          elif ! grep -q "release not found" lookup.txt; then
+            cat lookup.txt
+            exit 1
           fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Markdraw $TAG" --notes-file release-notes.md
 
   build:
     needs: create-release
@@ -213,7 +242,8 @@ jobs:
         working-directory: apps/desktop
         env:
           # Signs the updater artifacts (produces the .sig files latest.json
-          # needs). If missing, the build still succeeds but finalize warns.
+          # needs). If missing, the build still succeeds, but finalize-release
+          # fails and the release stays a draft.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Apple Developer ID signing + notarization (macOS). Tauri auto-signs,
@@ -287,6 +317,12 @@ jobs:
               ;;
           esac
           echo "── uploading to $TAG ──"; ls -1 out
+          # A run of a commit the tag has left must not touch the release.
+          TAG_COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG is now another commit; use the run of that commit."
+            exit 1
+          fi
           gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
 
   finalize-release:
@@ -296,59 +332,28 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Generate latest.json from the uploaded signatures
+      - uses: actions/checkout@v7
+
+      - name: Check every installer and generate latest.json
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          PUBLISH_WITHOUT: ${{ inputs.publish_without }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          REPO="$GITHUB_REPOSITORY"
+          export TAG="${GITHUB_REF_NAME}" REPO="$GITHUB_REPOSITORY"
+          # A run of a commit the tag has left must not touch the release.
+          TAG_COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG is now another commit; use the run of that commit."
+            exit 1
+          fi
           mkdir -p sigs
-          # Pull just the small .sig files back from the (draft) release.
-          gh release download "$TAG" --repo "$REPO" --pattern '*.sig' --dir sigs --clobber || true
-          NOTES="$(gh release view "$TAG" --repo "$REPO" --json body --jq .body 2>/dev/null || true)"
-          export TAG REPO NOTES
-          python <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-
-          tag = os.environ["TAG"]
-          repo = os.environ["REPO"]
-          version = tag.lstrip("v")
-          base = f"https://github.com/{repo}/releases/download/{tag}"
-
-          # (update-asset name, signature file, updater platform key)
-          targets = [
-              ("Markdraw-macos-arm64.app.tar.gz", "Markdraw-macos-arm64.app.tar.gz.sig", "darwin-aarch64"),
-              ("Markdraw-macos-x64.app.tar.gz",   "Markdraw-macos-x64.app.tar.gz.sig",   "darwin-x86_64"),
-              ("Markdraw-linux-x64.AppImage",     "Markdraw-linux-x64.AppImage.sig",     "linux-x86_64"),
-              ("Markdraw-windows-x64.exe",        "Markdraw-windows-x64.exe.sig",        "windows-x86_64"),
-          ]
-
-          platforms = {}
-          for asset, sig, key in targets:
-              path = os.path.join("sigs", sig)
-              if not os.path.exists(path):
-                  print(f"WARN: missing {sig} — skipping {key} (its build may have failed)")
-                  continue
-              platforms[key] = {
-                  "signature": open(path, encoding="utf-8").read().strip(),
-                  "url": f"{base}/{asset}",
-              }
-
-          if not platforms:
-              raise SystemExit("ERROR: no signatures found — latest.json would be empty")
-
-          latest = {
-              "version": version,
-              "notes": os.environ.get("NOTES", "") or "",
-              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "platforms": platforms,
-          }
-          with open("latest.json", "w", encoding="utf-8") as f:
-              f.write(json.dumps(latest, indent=2))
-          print(json.dumps(latest, indent=2))
-          PY
+          gh release view "$TAG" --repo "$REPO" --json assets,body > release.json
+          if grep -q '\.sig"' release.json; then
+            gh release download "$TAG" --repo "$REPO" --pattern '*.sig' --dir sigs --clobber
+          fi
+          node scripts/release-manifest.mjs release.json sigs latest.json
           gh release upload "$TAG" latest.json --repo "$REPO" --clobber
 
       - name: Publish the release
