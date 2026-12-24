@@ -161,7 +161,8 @@ What stays ours:
 - `tests/e2e/tauri/support/markdraw-app.ts` — the options both configs
   share (`markdrawApp`: window title, `ready` expression, launch command,
   ports) and the `openWorkspace(path)` hook. Its unit tests sit beside it.
-- `scripts/run-e2e.sh` — builds, isolates, opens and closes the app.
+- `scripts/run-e2e.sh` — builds, isolates, opens and closes the app. On
+  Windows, `scripts/run-e2e-windows.ts` opens it.
 
 How the engine is used and what it does:
 
@@ -176,10 +177,15 @@ How the engine is used and what it does:
 
 ### On Windows
 
-`.github/workflows/windows-app.yml` is the pilot: on `windows-latest`, under
-Git Bash, spawn mode runs `golden-path`, `shell`,
-`rename-same-name-in-two-folders` and `document-keeps-its-folder`. The other
-files have not run on Windows yet; start the workflow by hand to try them.
+`.github/workflows/windows-app.yml` is the pilot: on `windows-latest`, spawn
+mode runs `golden-path`, `shell`, `rename-same-name-in-two-folders` and
+`document-keeps-its-folder`. The other files have not run on Windows yet; start
+the workflow by hand to try them.
+
+There the engine starts `bun scripts/run-e2e-windows.ts` instead of
+`scripts/run-e2e.sh`. The engine closes the app with `taskkill`, which does not
+reach an app opened from Git Bash. `scripts/run-e2e-windows.test.ts` checks that
+both start the app with the same arguments, ports and variables.
 
 ### Spawn mode (stage B2)
 
