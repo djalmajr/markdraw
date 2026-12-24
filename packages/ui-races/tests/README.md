@@ -74,8 +74,9 @@ bun run --cwd packages/ui-races test:tear
 `test:tear` runs every gate in turn: `tests/gate.sh` (the two browser
 component tests below), then `gate-external-reload.sh`,
 `gate-chat-steering-queue.sh`, `gate-duplicate-tab-ids.sh`,
-`gate-conversion-generation.sh` and `gate-dropped-path-opener.sh` (the model
-tests, each described in its own section). It stops at the first gate that
+`gate-conversion-generation.sh`, `gate-dropped-path-opener.sh` and
+`gate-open-files-in-a-row.sh` (the model tests, each described in its own
+section). It stops at the first gate that
 fails. A replay stage
 accepts a stale token only on tear's exact message (`stale token: the
 test's choices changed, so it can't replay;`), never on the bare word
@@ -1034,3 +1035,44 @@ confirm the test passes again before leaving the copy.
   `createDroppedPathOpener` over the seam fakes: scripted prefix + free
   search, unique per-drop paths for attribution).
 - `gate-dropped-path-opener.sh` — fast gate: a 25-run search round.
+
+## open-files-in-a-row (MRK-153): the last file opened never stays empty
+
+`tests/open-files-in-a-row.tear.ts` drives the real pane manager, tab store,
+app state, `createTabActions` and `createFileLoader`. The IPC and the converter
+are doubles, and their answers are actions, so reads and conversions finish in
+any order. The gestures are a row click, both forms of the double click, tab
+click, close, reopen, split, pane switch, tab move, history, a disk event and
+opening another folder.
+
+Invariants: a pane never shows the text of another file; once everything
+settles, the active tab of every pane is loaded and the editor and the preview
+hold its own file; one open costs one read at most.
+
+```sh
+bash tests/gate-open-files-in-a-row.sh
+bunx tear test tests/open-files-in-a-row.tear.ts --runs 500 --conditions browser
+```
+
+**What it found (2026-12-23).** One order left a file empty. It is fixed, and
+the pinned token is now a regression that must pass. Shrunk:
+
+1. double click `data.json`, which only pins a tab.
+2. click `a.md`: its tab opens and the load starts.
+3. another folder is opened: `openRootPath` (`folder.ts`) selects its root in
+   the active pane.
+4. the read answers: the loader saw another selected root, took the load as
+   superseded and gave up.
+5. nothing else ran: the tab stayed active, `needsLoad` and empty.
+
+Now a load started for a tab is judged by that tab, which names its file and
+its root. The folder stays selected, as when it is opened after the load.
+
+On the old loader (`cf4a9c4`) the search fails with `active-tab-loaded` within
+200 runs, and the token fails on replay:
+
+```sh
+bunx tear test tests/open-files-in-a-row.tear.ts --conditions browser \
+  --test 'open-file-from-tree: files opened in a row all show their own content [MRK-153]' \
+  --replay tpbt1_VFBCVAEBLmGn-0QPpxsEABYfAAAAAAAAIwAAAAAADygAAAAAACYnAAAAAJgDcM4
+```

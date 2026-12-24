@@ -37,7 +37,7 @@ A missing precondition makes the affected item BLOCKED, never PASS.
 - typecheck: `bun run typecheck` — all workspaces, then `tsconfig.e2e.json`.
 - rust: `bun run test:rust` — cargo test; lint with `bun run lint:rust` (clippy `--all-targets -D warnings`); macOS/Windows are CI-only: the Native Checks matrix runs `cargo check --locked --all-targets`, `cargo test --locked --lib mcp_server`, `cargo test --locked --test mcp_stdio`, `cargo test --locked --lib model_list` and, on Windows, `cargo test --locked --lib media_read`.
 - e2e-explore: `bun run e2e:explore -- "<charter>"` — `e2e.explore.config.ts`, tauri target, one worker; run per affected journey with triage in the card, raw output is not a gate.
-- tear: `cd packages/ui-races && bun run test:tear` — six gate scripts under `packages/ui-races/tests/`; local only (owner decision 2026-12-16).
+- tear: `cd packages/ui-races && bun run test:tear` — seven gate scripts under `packages/ui-races/tests/`; local only (owner decision 2026-12-16).
 - release-smoke: manual: CI-only — the "Release smoke" job in `.github/workflows/pr-checks.yml` runs `bun run release:smoke` (typecheck, bun test, `cargo test --lib`, clippy, UI vitest, site build, IPC contract); the same command reproduces it locally.
 
 ## Items

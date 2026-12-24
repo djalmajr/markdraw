@@ -34,6 +34,9 @@ interface LoadOptions {
   diskChange?: symbol;
   reload?: boolean;
   tab?: { pane: PaneStore; id: string };
+  /** The load goes on with a newer version of the same tab: what is selected
+   *  now was chosen after it started, and stays. */
+  resumed?: boolean;
 }
 
 interface WatcherRefresh {
@@ -341,9 +344,13 @@ export function createFileLoader(deps: FileLoaderDeps) {
         || targetPane.selectedRootId() !== targetRootId
         || targetPane.tabs.getActiveTab()?.needsLoad)
       : latestLoad.get(targetPane) !== request
-        || (tab !== undefined && targetPane.tabs.activeTabId() !== tab.id)
         || targetPane.selectedFile()?.path !== entry.path
-        || targetPane.selectedRootId() !== targetRootId;
+        // The tab names its file and its root. The pane's selected root can
+        // move on without another file being opened (a folder opened during
+        // the read selects its own), and that is no reason to give up.
+        || (tab !== undefined
+          ? targetPane.tabs.activeTabId() !== tab.id
+          : targetPane.selectedRootId() !== targetRootId);
     // The same rule for an error: besides being superseded, a failure of work
     // older than the last confirmed publication must not replace that preview.
     const failureStale = () => superseded() || (external && (latestConfirmed.get(targetPane) ?? 0) > order);
@@ -377,8 +384,10 @@ export function createFileLoader(deps: FileLoaderDeps) {
       return true;
     };
 
-    targetPane.setSelectedRootId(targetRootId);
-    targetPane.setSelectedFile(entry);
+    if (!opts.resumed) {
+      targetPane.setSelectedRootId(targetRootId);
+      targetPane.setSelectedFile(entry);
+    }
     if (!isSameFile || (!external && diskChange)) {
       targetPane.setHtml("");
       state.notePreviewFailed(targetPane, targetRootId ?? null, entry.path, tab ? tab.id : undefined);
@@ -571,7 +580,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       if (tab && documentTab && targetPane.tabs.getTab(tab.id)?.diskChange !== diskChange) {
         // A watcher event arrived after this load began. The newer load
         // inherits the target without adding a second history entry.
-        return await load(entry, { ...opts, pushHistory: false });
+        return await load(entry, { ...opts, pushHistory: false, resumed: true });
       }
       targetPane.setHtml(result.html);
       targetPane.setFrontmatter(result.frontmatter);

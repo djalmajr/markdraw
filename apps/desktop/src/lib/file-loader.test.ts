@@ -13,6 +13,7 @@
 // "pane 0 has the content, pane 1 doesn't" is the regression locker.
 
 import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { createRoot } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
@@ -1254,5 +1255,103 @@ describe("createFileLoader / nested include reads", () => {
     expect(await reader.readFile("n3.adoc")).toBe("leaf 3");
     expect(batches).toHaveLength(2);
     expect(singles).toEqual([]);
+  });
+});
+
+// MRK-153: an open that gives up with no other load running leaves its tab
+// empty until it is activated again. The real tab actions start the loads here.
+describe("createFileLoader / loadTabContent — a tab on screen never stays unloaded", () => {
+  beforeEach(() => {
+    readResolvers = [];
+    readRejecters = [];
+    readFilesRelativeMock = async () => new Map<string, string>();
+    localStorage.clear();
+  });
+
+  async function setup() {
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entries = ["a.md", "b.md"].map((name) => ({ kind: "file" as const, name, path: name }));
+    const watched: string[] = [];
+    const state = {
+      paneManager,
+      findEntryByPath: (path: string) => entries.find((e) => e.path === path) ?? null,
+      roots: () => new Map(),
+      pushNavHistory: () => {},
+      autoRefresh: () => false,
+      convert: async (_path: string, content: string) => ({ html: `<p>${content}</p>`, frontmatter: null }),
+      registerReader: () => {},
+      notePreviewed: () => {},
+      notePreviewFailed: () => {},
+    } as unknown as AppState;
+    const watcher = {
+      setTarget: ({ filePath }: { filePath: string }) => { watched.push(filePath); },
+      start: () => {},
+      stop: () => {},
+    } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const rootPaths = () => new Map([["notes", "/notes"], ["plans", "/plans"]]);
+    const { createFileLoader } = await import("./file-loader.ts");
+    const { createTabActions } = await import("./tab-actions.ts");
+    const loader = createFileLoader({ rootPaths, state, watcher });
+    const actions = createRoot(() => createTabActions({ state, rootPaths, ...loader }));
+    const wait = () => new Promise((r) => setTimeout(r, 5));
+    return { pane, entries, actions, watched, wait };
+  }
+
+  it("finishes the read when another folder is opened meanwhile, and leaves that folder selected", async () => {
+    const { pane, entries, actions, watched, wait } = await setup();
+    const opening = actions.openFile(entries[0]!, "notes");
+    await wait();
+    // What opening a folder does to the pane (folder.ts openRootPath).
+    pane.setSelectedRootId("plans");
+    readResolvers[0]!("alpha");
+    await opening;
+
+    expect(pane.tabs.getActiveTab()).toMatchObject({
+      filePath: "a.md", rootId: "notes", needsLoad: false, editorContent: "alpha", html: "<p>alpha</p>",
+    });
+    expect(pane.editorContent()).toBe("alpha");
+    expect(pane.html()).toBe("<p>alpha</p>");
+    expect(pane.loading()).toBe(false);
+    expect(pane.selectedFile()?.path).toBe("a.md");
+    expect(pane.selectedRootId()).toBe("plans");
+    expect(watched.at(-1)).toBe("/notes/a.md");
+    expect(readResolvers).toHaveLength(1);
+  });
+
+  it("drops the older answer when a folder and then another file were opened", async () => {
+    const { pane, entries, actions, wait } = await setup();
+    const first = actions.openFile(entries[0]!, "notes", true);
+    await wait();
+    pane.setSelectedRootId("plans");
+    const second = actions.openFile(entries[1]!, "notes", true);
+    await wait();
+    readResolvers[1]!("beta");
+    await second;
+    readResolvers[0]!("alpha");
+    await first;
+
+    expect(pane.tabs.getActiveTab()).toMatchObject({ filePath: "b.md", needsLoad: false });
+    expect(pane.editorContent()).toBe("beta");
+    expect(pane.html()).toBe("<p>beta</p>");
+    expect(pane.tabs.findTabByFile("a.md", "notes")).toMatchObject({ needsLoad: true, editorContent: "" });
+    expect(readResolvers).toHaveLength(2);
+  });
+
+  it("a file that changes on disk during the read is read again without taking the selection back", async () => {
+    const { pane, entries, actions, wait } = await setup();
+    const opening = actions.openFile(entries[0]!, "notes");
+    await wait();
+    pane.setSelectedRootId("plans");
+    pane.tabs.updateTabContent(pane.tabs.activeTabId()!, { diskChange: Symbol() });
+    readResolvers[0]!("old");
+    await wait();
+    await wait();
+    readResolvers[1]!("new");
+    await opening;
+
+    expect(pane.tabs.getActiveTab()).toMatchObject({ needsLoad: false, editorContent: "new", diskChange: undefined });
+    expect(pane.selectedRootId()).toBe("plans");
+    expect(readResolvers).toHaveLength(2);
   });
 });

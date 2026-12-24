@@ -17,6 +17,15 @@
       "conditions": [
         "browser"
       ]
+    },
+    {
+      "id": "open-files-in-a-row-mrk-153-folder-opened-during-load",
+      "kind": "property",
+      "file": "open-files-in-a-row.tear.ts",
+      "token": "tpbt1_VFBCVAEBLmGn-0QPpxsEABYfAAAAAAAAIwAAAAAADygAAAAAACYnAAAAAJgDcM4",
+      "conditions": [
+        "browser"
+      ]
     }
   ]
 }
