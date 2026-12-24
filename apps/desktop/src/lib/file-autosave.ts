@@ -1,5 +1,6 @@
 import { createEffect, onCleanup } from "solid-js";
 import { effectivePaneEditorMode, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
+import { documentRootId } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { OwnWrites } from "./external-reload.ts";
 
 export function createFileAutosave(
@@ -23,7 +24,7 @@ export function createFileAutosave(
         // while the pane's stored mode is still "preview".
         mode: effectivePaneEditorMode(pane),
         file: pane.selectedFile(),
-        rootId: pane.selectedRootId(),
+        rootId: documentRootId(pane),
         tab: pane.tabs.getActiveTab(),
       };
     },
@@ -33,7 +34,7 @@ export function createFileAutosave(
       timer = setTimeout(() => {
         if (state.paneManager.activePane() !== pane || pane.tabs.getActiveTab()?.needsLoad) return;
         if (pane.tabs.activeTabId() !== (tab?.id ?? null)) return;
-        if (pane.selectedFile() !== file || pane.selectedRootId() !== rootId) return;
+        if (pane.selectedFile() !== file || documentRootId(pane) !== rootId) return;
         // Watcher reloads and undo can leave the working buffer equal to the
         // last save. Rewriting it could overwrite a newer external change.
         if (pane.editorContent() === pane.savedContent()) return;

@@ -11,7 +11,7 @@ import {
   type TabState,
 } from "@markdraw/core/tabs.ts";
 import { findEntryInTree, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
-import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { copyPath, createDir, createFile, movePath, openDirectory, readFileContent, readTree, renameFile, trashPath, writeFile } from "./fs.ts";
 import { joinRelative, nextAvailableName, withDefaultExtension } from "./fs-paths.ts";
 import {
@@ -486,7 +486,7 @@ export function createFolder(deps: FolderDeps) {
       state.updateRootEntries(rootId, entries);
 
       // If selected file was in this root and was deleted, clear the selection
-      if (currentPath && targetPane.selectedRootId() === rootId && !findEntryInTree(entries, currentPath)) {
+      if (currentPath && documentRootId(targetPane) === rootId && !findEntryInTree(entries, currentPath)) {
         targetPane.setSelectedFile(null);
         targetPane.setHtml("");
       }
@@ -523,7 +523,7 @@ export function createFolder(deps: FolderDeps) {
       const currentPath = targetPane.selectedFile()?.path;
       state.updateRootEntries(rootId, entries);
 
-      if (currentPath && targetPane.selectedRootId() === rootId && !findEntryInTree(entries, currentPath)) {
+      if (currentPath && documentRootId(targetPane) === rootId && !findEntryInTree(entries, currentPath)) {
         targetPane.setSelectedFile(null);
         targetPane.setHtml("");
       }
@@ -759,7 +759,8 @@ export function createFolder(deps: FolderDeps) {
     const targetPane = state.paneManager.activePane();
     const tab = targetPane.tabs.getActiveTab();
     const entry = targetPane.selectedFile();
-    if (!entry || tab?.needsLoad) return;
+    // A tab with no file has an empty path: there is nowhere to write its text.
+    if (!entry?.path || tab?.needsLoad) return;
     // The destination is the active document's own identity (root and path of
     // its tab), never the root the sidebar happens to have selected: opening a
     // folder moves the selection while the open tab stays where it was. When
@@ -769,7 +770,7 @@ export function createFolder(deps: FolderDeps) {
       console.warn("Skipped saving: the open file and its tab disagree");
       return;
     }
-    const rootId = tab ? tab.rootId : targetPane.selectedRootId();
+    const rootId = documentRootId(targetPane);
     const rootPath = rootId ? rootPaths().get(rootId) : null;
     if (!rootId || !rootPath) return;
 
@@ -779,7 +780,7 @@ export function createFolder(deps: FolderDeps) {
       await writeFile(absolutePath, content);
       const stillCurrent = targetPane.tabs.activeTabId() === (tab?.id ?? null)
         && targetPane.selectedFile()?.path === entry.path
-        && (tab !== undefined || targetPane.selectedRootId() === rootId);
+        && documentRootId(targetPane) === rootId;
       if (stillCurrent) {
         targetPane.setSavedContent(content);
       } else if (tab) {
@@ -866,7 +867,7 @@ export function createFolder(deps: FolderDeps) {
     // follow it once the root refresh settles.
     const sel = targetPane.selectedFile();
     let renamedSel: FSEntry | null = null;
-    if (sel && targetPane.selectedRootId() === rootId) {
+    if (sel && documentRootId(targetPane) === rootId) {
       if (sel.path === entry.path) {
         renamedSel = { ...sel, path: newRelative, name: newName };
       } else if (sel.path.startsWith(entry.path + "/")) {
@@ -894,7 +895,7 @@ export function createFolder(deps: FolderDeps) {
 
     // If the deleted entry is (or contains) the open file, clear selection
     const sel = targetPane.selectedFile();
-    if (sel && targetPane.selectedRootId() === rootId) {
+    if (sel && documentRootId(targetPane) === rootId) {
       if (sel.path === entry.path || sel.path.startsWith(entry.path + "/")) {
         targetPane.setSelectedFile(null);
         targetPane.setHtml("");
@@ -973,7 +974,7 @@ export function createFolder(deps: FolderDeps) {
     // crossed workspaces).
     const sel = targetPane.selectedFile();
     let movedSel: FSEntry | null = null;
-    if (sel && targetPane.selectedRootId() === rootId) {
+    if (sel && documentRootId(targetPane) === rootId) {
       const rewrite = (path: string) => {
         if (!sameRoot) targetPane.setSelectedRootId(targetRootId);
         targetPane.setSelectedFile({ ...sel, path });

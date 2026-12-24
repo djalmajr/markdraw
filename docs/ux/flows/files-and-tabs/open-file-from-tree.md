@@ -14,6 +14,10 @@ coverage:
   - `tests/e2e/tauri/open-files-in-a-row.e2e.ts:52`
   - `tests/e2e/tauri/open-files-in-a-row.e2e.ts:69`
   - `tests/e2e/tauri/open-files-in-a-row.e2e.ts:91`
+  - `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:140`
+  - `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:184`
+  - `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:227`
+  - `packages/ui/src/composables/document-root.vtest.ts`
 ---
 
 ## Objetivo do usuário
@@ -27,6 +31,8 @@ Ler vários documentos num mesmo workspace.
 5. Variação: **alternar com `Ctrl+Tab` / `Ctrl+Shift+Tab`** → a aba ativa avança ou volta.
 6. Variação: **dar um duplo clique em um arquivo e, logo em seguida, clicar em outros, sem esperar** → o último arquivo clicado mostra o próprio conteúdo, com os botões "Edit", "Edit & Preview" e "Preview" habilitados.
 7. Variação: **abrir outra pasta enquanto um arquivo ainda carrega** → o arquivo termina de carregar na própria aba, e a pasta aberta fica selecionada.
+8. Variação: **com um documento ou desenho aberto, abrir outra pasta que tem um arquivo de mesmo nome e continuar editando** → a edição é salva na pasta do documento, o arquivo da outra pasta não muda, e a barra de status mostra a pasta do documento.
+9. Variação: **fechar essa outra pasta pelo menu "Workspace actions" → "Close Workspace"** → o documento aberto continua na tela com o próprio texto, e a árvore volta a selecionar a pasta dele.
 
 ## Resultado esperado
-Cada arquivo renderiza na sua aba, mesmo quando vários são abertos em sequência rápida; o filtro estreita e restaura a árvore.
+Cada arquivo renderiza na sua aba, mesmo quando vários são abertos em sequência rápida, e pertence sempre à própria pasta, qualquer que seja a pasta selecionada na árvore; o filtro estreita e restaura a árvore.

@@ -41,6 +41,7 @@ function makeNavigation(
   entriesByRoot: Record<string, string[]>,
   overrides: Record<string, string> = {},
   history?: { stack: Array<{ path: string; rootId: string }>; index: number },
+  selectedRoot = "root",
 ) {
   const loaded: Array<{ entry: FSEntry; rootId?: string }> = [];
   const opened: Array<{ entry: FSEntry; rootId: string; pinned: boolean; pushHistory: boolean }> = [];
@@ -54,12 +55,17 @@ function makeNavigation(
     setPendingFragment: (fragment: string | null, paneId?: string | null) => {
       fragments.push({ fragment, paneId });
     },
-    paneManager: { activePane: () => ({ paneId: "pane-0" }) },
+    // The document the links are in: a tab of "root".
+    paneManager: { activePane: () => ({
+      paneId: "pane-0",
+      selectedRootId: () => selectedRoot,
+      tabs: { getActiveTab: () => ({ rootId: "root", filePath: "source.md" }) },
+    }) },
     setPendingHtmlNavigation: (paneId: string, target: { rootId: string; path: string; fragment: string } | null) => htmlTargets.push({ paneId, target }),
     navStack: () => history?.stack ?? [],
     navIndex: () => history?.index ?? -1,
     setNavIndex: () => {},
-    selectedRootId: () => "root",
+    selectedRootId: () => selectedRoot,
     findEntryByPath: (path: string, rootId?: string): FSEntry | null => {
       const files = entriesByRoot[rootId ?? "root"] ?? [];
       return files.includes(path)

@@ -1042,11 +1042,14 @@ confirm the test passes again before leaving the copy.
 app state, `createTabActions` and `createFileLoader`. The IPC and the converter
 are doubles, and their answers are actions, so reads and conversions finish in
 any order. The gestures are a row click, both forms of the double click, tab
-click, close, reopen, split, pane switch, tab move, history, a disk event and
-opening another folder.
+click, close, reopen, split, pane switch, tab move, history, a disk event, and
+opening and closing another folder. That folder holds an `a.md` too, with another
+text, so only the root tells the two files apart. The folder store is not in the
+model: `closeFolder` repeats the order of `requestCloseRoot` (`folder.ts`), tabs
+first, then `removeRoot`.
 
-Invariants: a pane never shows the text of another file; once everything
-settles, the active tab of every pane is loaded and the editor and the preview
+Invariants: a pane never shows the text of another file; the selected folder is
+the one of the last gesture, and never a closed one; once everything settles, the active tab of every pane is loaded and the editor and the preview
 hold its own file; one open costs one read at most.
 
 ```sh
@@ -1057,22 +1060,32 @@ bunx tear test tests/open-files-in-a-row.tear.ts --runs 500 --conditions browser
 **What it found (2026-12-23).** One order left a file empty. It is fixed, and
 the pinned token is now a regression that must pass. Shrunk:
 
-1. double click `data.json`, which only pins a tab.
-2. click `a.md`: its tab opens and the load starts.
-3. another folder is opened: `openRootPath` (`folder.ts`) selects its root in
+1. double click `a.md`: its tab opens and the load starts.
+2. another folder is opened: `openRootPath` (`folder.ts`) selects its root in
    the active pane.
-4. the read answers: the loader saw another selected root, took the load as
-   superseded and gave up.
-5. nothing else ran: the tab stayed active, `needsLoad` and empty.
+3. the read answers: the loader saw another selected root, took the load as
+   superseded and gave up. The tab stayed active, `needsLoad` and empty.
 
 Now a load started for a tab is judged by that tab, which names its file and
 its root. The folder stays selected, as when it is opened after the load.
 
-On the old loader (`cf4a9c4`) the search fails with `active-tab-loaded` within
-200 runs, and the token fails on replay:
+With the old check back in the loader the search fails with `active-tab-loaded`
+within 200 runs, and the token fails on replay:
 
 ```sh
 bunx tear test tests/open-files-in-a-row.tear.ts --conditions browser \
   --test 'open-file-from-tree: files opened in a row all show their own content [MRK-153]' \
-  --replay tpbt1_VFBCVAEBLmGn-0QPpxsEABYfAAAAAAAAIwAAAAAADygAAAAAACYnAAAAAJgDcM4
+  --replay tpbt1_VFBCVAEBaf_o2MIxvVMDAAofAAAAAAALIwAAAAAAJygAAAAASHUjoQ
 ```
+
+**MRK-167.** The second pin is a folder closed while the document of another one
+is open. The app used to clear the active pane when its *selected* folder was the
+closed one, and the model failed with `selection-follows-tab` on:
+
+1. `b.adoc` is opened and closed, `a.md` is opened, then back in the history.
+2. another folder is opened, which selects it, and closed again.
+3. the pane was cleared, with the tab of its document still active.
+
+The model also fails when the selection stays on the closed folder, when only the
+active pane is checked, and when a late answer is not checked against the active
+tab (`preview-of-own-file`: the text of one `a.md` in the tab of the other).

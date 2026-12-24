@@ -20,7 +20,11 @@
 //   doubleClick   the same gesture sent by one script (the e2e engine's
 //                 double tap): three handlers in one task, with no flush
 //   openFolder    another workspace opened: folder.ts `openRootPath` publishes
-//                 the root and selects it in the active pane
+//                 the root and selects it in the active pane. It also holds an
+//                 `a.md`, with another text
+//   closeFolder   that workspace closed, as folder.ts `requestCloseRoot` does
+//                 it: its tabs close in every pane, the MCP registry answers,
+//                 then `removeRoot` publishes
 //   diskEvent     a watcher event for a file whose text did not change
 //
 // `openFolder` is the order that used to leave a file empty (README.md): the
@@ -40,21 +44,26 @@ import type { FSEntry } from "../../core/src/types.ts";
 const ROOT = "root";
 const ROOT_PATH = "/ws";
 const OTHER_ROOT = "other";
+const OTHER_PATH = "/other";
 const MAX_STEPS = 24;
 
 // The disk. `text` is what the editor must hold and `html` what the preview
 // must hold once the file is open: written by hand, one line per file, never
 // computed from the code under test.
 const FILES = [
-  { name: "a.md", text: "alpha", html: "<p>alpha</p>" },
-  { name: "b.adoc", text: "beta", html: "<p>beta</p>" },
-  { name: "c.md", text: "gamma", html: "<p>gamma</p>" },
+  { root: ROOT, name: "a.md", text: "alpha", html: "<p>alpha</p>" },
+  { root: ROOT, name: "b.adoc", text: "beta", html: "<p>beta</p>" },
+  { root: ROOT, name: "c.md", text: "gamma", html: "<p>gamma</p>" },
   // An empty document converts to nothing; a data file has no preview at all.
-  { name: "empty.md", text: "", html: "" },
-  { name: "data.json", text: "{}", html: "" },
+  { root: ROOT, name: "empty.md", text: "", html: "" },
+  { root: ROOT, name: "data.json", text: "{}", html: "" },
   // An image never reads text: its viewer takes the file from the disk itself.
-  { name: "pic.png", text: "", html: "" },
+  { root: ROOT, name: "pic.png", text: "", html: "" },
+  // The same relative path in the other folder: only the root tells them apart.
+  { root: OTHER_ROOT, name: "a.md", text: "other alpha", html: "<p>other alpha</p>" },
 ] as const;
+const diskPath = (f: (typeof FILES)[number]) => `${f.root === ROOT ? ROOT_PATH : OTHER_PATH}/${f.name}`;
+const fileOf = (root: string, name: string) => FILES.find((f) => f.root === root && f.name === name)!;
 const entryOf = (i: number): FSEntry => ({ kind: "file", name: FILES[i]!.name, path: FILES[i]!.name });
 
 type Act =
@@ -73,6 +82,7 @@ type Act =
   | { op: "diskEvent"; file: number; source: "focused" | "recursive" }
   | { op: "history"; back: boolean }
   | { op: "openFolder" }
+  | { op: "closeFolder" }
   | { op: "settle" };
 
 interface Pending { path: string; answer: () => void }
@@ -81,6 +91,7 @@ interface App {
   manager: PaneManager;
   actions: ReturnType<typeof createTabActions>;
   loader: ReturnType<typeof createFileLoader>;
+  setRootPaths: (paths: Map<string, string>) => void;
   reads: Pending[];
   conversions: Pending[];
   readCount: number;
@@ -94,6 +105,7 @@ interface App {
 interface PaneSnap {
   tabs: { file: string; needsLoad: boolean; pinned: boolean }[];
   active: string | null;
+  activeRoot: string | null;
   needsLoad: boolean;
   loading: boolean;
   selected: string | null;
@@ -106,6 +118,7 @@ interface PaneSnap {
 interface Snap {
   panes: PaneSnap[];
   activePane: number;
+  otherOpen: boolean;
   reads: string[];
   conversions: string[];
   readCount: number;
@@ -135,7 +148,7 @@ const appHost = host<App, Act, void, Snap>({
       app.readCount += 1;
       const path = args.path as string;
       return new Promise<string>((resolve) => {
-        const file = FILES.find((f) => `${ROOT_PATH}/${f.name}` === path)!;
+        const file = FILES.find((f) => diskPath(f) === path)!;
         reads.push({ path, answer: () => resolve(file.text) });
       });
     };
@@ -158,7 +171,7 @@ const appHost = host<App, Act, void, Snap>({
         getStoredTheme: () => "system" as never,
         paneManager: manager,
       });
-      const [rootPaths] = createSignal(new Map([[ROOT, ROOT_PATH], [OTHER_ROOT, "/other"]]));
+      const [rootPaths, setRootPaths] = createSignal(new Map([[ROOT, ROOT_PATH]]));
       const loader = createFileLoader({ rootPaths, state, watcher: new FileWatcher(() => {}) });
       const actions: ReturnType<typeof createTabActions> = createTabActions({
         state,
@@ -168,11 +181,11 @@ const appHost = host<App, Act, void, Snap>({
         loadFileContent: loader.loadFileContent,
       });
       return {
-        loader, state, manager, actions, reads, conversions, readCount: 0, requests: 0,
+        loader, state, manager, actions, setRootPaths, reads, conversions, readCount: 0, requests: 0,
         settled: false, expectedRoots: new Map(), clock: ctx.clock!, dispose,
       };
     });
-    app.state.addRoot({ collapsed: false, entries: FILES.map((_, i) => entryOf(i)), id: ROOT, name: "ws" });
+    app.state.addRoot({ collapsed: false, entries: FILES.flatMap((f, i) => f.root === ROOT ? [entryOf(i)] : []), id: ROOT, name: "ws" });
     flush();
     return app;
   },
@@ -183,10 +196,11 @@ const appHost = host<App, Act, void, Snap>({
       (which === "oldest" ? list.shift() : list.pop())?.answer();
     // A loaded tab with a preview is shown again without a read. A loaded file
     // that has no preview is read again when it is opened again.
-    const cost = (path: string) => {
-      const tab = app.manager.activePane().tabs.findTabByFile(path, ROOT);
-      return tab && !tab.needsLoad && FILES.find((f) => f.name === path)!.html !== "" ? 0 : 1;
+    const cost = ({ root, name, html }: (typeof FILES)[number]) => {
+      const tab = app.manager.activePane().tabs.findTabByFile(name, root);
+      return tab && !tab.needsLoad && html !== "" ? 0 : 1;
     };
+    const otherOpen = () => app.state.roots().has(OTHER_ROOT);
     // Opening a file selects its root, opening a folder selects the folder, and
     // no answer that comes later changes that.
     const expectRoot = (root: string | null, pane = app.manager.activePane()) => {
@@ -194,23 +208,23 @@ const appHost = host<App, Act, void, Snap>({
     };
     switch (a.op) {
       case "click":
-        app.requests += cost(FILES[a.file]!.name);
-        expectRoot(ROOT);
-        run(() => app.actions.openFile(entryOf(a.file), ROOT));
+        app.requests += cost(FILES[a.file]!);
+        expectRoot(FILES[a.file]!.root);
+        run(() => app.actions.openFile(entryOf(a.file), FILES[a.file]!.root));
         break;
       case "secondClick":
-        app.requests += cost(FILES[a.file]!.name);
-        expectRoot(ROOT);
-        run(() => app.actions.openFile(entryOf(a.file), ROOT));
+        app.requests += cost(FILES[a.file]!);
+        expectRoot(FILES[a.file]!.root);
+        run(() => app.actions.openFile(entryOf(a.file), FILES[a.file]!.root));
         await endTask();
-        run(() => app.actions.openFile(entryOf(a.file), ROOT, true));
+        run(() => app.actions.openFile(entryOf(a.file), FILES[a.file]!.root, true));
         break;
       case "tabClick": {
         app.manager.setActivePane(a.pane);
         await endTask();
         const tab = app.manager.activePane().tabs.tabs()[a.index];
         if (tab?.needsLoad) app.requests += 1;
-        if (tab) expectRoot(ROOT);
+        if (tab) expectRoot(tab.rootId);
         if (tab) run(() => app.actions.activateTab(app.manager.activePane(), tab.id));
         break;
       }
@@ -226,6 +240,13 @@ const appHost = host<App, Act, void, Snap>({
         expectRoot(null);
         app.requests += 1;
         run(() => app.manager.activePane().tabs.reopenClosedTab());
+        await endTask();
+        // A tab of a closed folder has nothing to show: it is closed again.
+        run(() => {
+          const pane = app.manager.activePane();
+          const tab = pane.tabs.getActiveTab();
+          if (tab?.rootId === OTHER_ROOT && !otherOpen()) app.actions.closeTabs(pane, [tab.id]);
+        });
         break;
       case "split":
         run(() => app.manager.splitFromActive());
@@ -234,10 +255,24 @@ const appHost = host<App, Act, void, Snap>({
         app.manager.setActivePane(a.pane);
         break;
       case "openFolder":
-        app.state.addRoot({ collapsed: false, entries: [], id: OTHER_ROOT, name: "other" });
+        if (!otherOpen()) {
+          app.setRootPaths(new Map([[ROOT, ROOT_PATH], [OTHER_ROOT, OTHER_PATH]]));
+          app.state.addRoot({ collapsed: false, entries: [entryOf(FILES.length - 1)], id: OTHER_ROOT, name: "other" });
+        }
         app.state.setSelectedRootId(OTHER_ROOT);
         expectRoot(OTHER_ROOT);
         app.state.setLoading(false);
+        break;
+      case "closeFolder":
+        // The neighbour each pane shows next may have to load.
+        app.requests += app.manager.panes().length;
+        run(() => { for (const pane of app.manager.panes()) pane.tabs.closeTabsByRoot(OTHER_ROOT); });
+        await endTask();
+        app.setRootPaths(new Map([[ROOT, ROOT_PATH]]));
+        app.state.removeRoot(OTHER_ROOT);
+        await endTask();
+        // The tree goes back to the folder of the document that stayed.
+        for (const pane of app.manager.panes()) expectRoot(pane.tabs.getActiveTab() ? ROOT : null, pane);
         break;
       case "tick":
         await app.clock.advanceMs(1);
@@ -249,11 +284,11 @@ const appHost = host<App, Act, void, Snap>({
         take(app.conversions, a.which);
         break;
       case "doubleClick":
-        app.requests += cost(FILES[a.file]!.name);
-        expectRoot(ROOT);
-        run(() => app.actions.openFile(entryOf(a.file), ROOT));
-        run(() => app.actions.openFile(entryOf(a.file), ROOT));
-        run(() => app.actions.openFile(entryOf(a.file), ROOT, true));
+        app.requests += cost(FILES[a.file]!);
+        expectRoot(FILES[a.file]!.root);
+        run(() => app.actions.openFile(entryOf(a.file), FILES[a.file]!.root));
+        run(() => app.actions.openFile(entryOf(a.file), FILES[a.file]!.root));
+        run(() => app.actions.openFile(entryOf(a.file), FILES[a.file]!.root, true));
         break;
       case "moveTab":
         app.expectedRoots.clear();
@@ -263,7 +298,7 @@ const appHost = host<App, Act, void, Snap>({
       case "diskEvent":
         // One refresh per pane, and one more for a load it catches half way.
         app.requests += 4;
-        run(() => app.loader.handleWatcherChange([`${ROOT_PATH}/${FILES[a.file]!.name}`], a.source));
+        run(() => app.loader.handleWatcherChange([diskPath(FILES[a.file]!)], a.source));
         break;
       case "history":
         expectRoot(null);
@@ -272,12 +307,13 @@ const appHost = host<App, Act, void, Snap>({
           // navigation.ts `navigateToStackEntry`.
           const index = app.state.navIndex() + (a.back ? -1 : 1);
           const target = app.state.navStack()[index];
-          if (!target) return;
+          const entry = target && app.state.findEntryByPath(target.path, target.rootId);
+          if (!entry) return;
           app.state.setNavIndex(index);
           const pane = app.manager.activePane();
           const tab = pane.tabs.findTabByFile(target.path, target.rootId);
           if (tab) return app.actions.activateTab(pane, tab.id);
-          return app.actions.openFile(app.state.findEntryByPath(target.path, target.rootId)!, ROOT, false, false);
+          return app.actions.openFile(entry, target.rootId, false, false);
         });
         break;
       case "settle":
@@ -299,6 +335,7 @@ const appHost = host<App, Act, void, Snap>({
     panes: app.manager.panes().map((p) => ({
       tabs: p.tabs.tabs().map((t) => ({ file: t.filePath, needsLoad: !!t.needsLoad, pinned: t.isPinned })),
       active: p.tabs.getActiveTab()?.filePath ?? null,
+      activeRoot: p.tabs.getActiveTab()?.rootId ?? null,
       needsLoad: !!p.tabs.getActiveTab()?.needsLoad,
       loading: p.loading(),
       selected: p.selectedFile()?.path ?? null,
@@ -308,6 +345,7 @@ const appHost = host<App, Act, void, Snap>({
       html: p.html(),
     })),
     activePane: app.manager.activePaneIndex(),
+    otherOpen: app.state.roots().has(OTHER_ROOT),
     reads: app.reads.map((r) => r.path),
     conversions: app.conversions.map((c) => c.path),
     readCount: app.readCount,
@@ -328,7 +366,8 @@ export default test<Act, State, { app: typeof appHost }>({
     if (w.step >= MAX_STEPS) return [choice<Act>({ op: "settle" })];
     const s = w.snapshots.app;
     const out: Choice<Act>[] = [];
-    FILES.forEach((_, file) => out.push(choice<Act>({ op: "click", file }, 2)));
+    const files = FILES.flatMap((f, file) => f.root === ROOT || s.otherOpen ? [file] : []);
+    files.forEach((file) => out.push(choice<Act>({ op: "click", file }, 2)));
     if (w.state.lastClick !== null) out.push(choice<Act>({ op: "secondClick", file: w.state.lastClick }, 8));
     s.panes.forEach((pane, pi) => {
       pane.tabs.forEach((_t, index) => {
@@ -340,12 +379,13 @@ export default test<Act, State, { app: typeof appHost }>({
     });
     if (s.panes.length === 1) out.push(choice<Act>({ op: "split" }, 1));
     out.push(choice<Act>({ op: "reopen" }, 1), choice<Act>({ op: "openFolder" }, 3));
+    if (s.otherOpen) out.push(choice<Act>({ op: "closeFolder" }, 3));
     out.push(choice<Act>({ op: "tick" }, 8));
     if (s.reads.length) out.push(choice<Act>({ op: "read", which: "oldest" }, 5));
     if (s.reads.length > 1) out.push(choice<Act>({ op: "read", which: "newest" }, 4));
     if (s.conversions.length) out.push(choice<Act>({ op: "convert", which: "oldest" }, 5));
     if (s.conversions.length > 1) out.push(choice<Act>({ op: "convert", which: "newest" }, 4));
-    FILES.forEach((_, file) => {
+    files.forEach((file) => {
       out.push(choice<Act>({ op: "doubleClick", file }, 1));
       out.push(choice<Act>({ op: "diskEvent", file, source: "focused" }, 1));
       out.push(choice<Act>({ op: "diskEvent", file, source: "recursive" }, 1));
@@ -362,9 +402,10 @@ export default test<Act, State, { app: typeof appHost }>({
   check(w) {
     const s = w.snapshots.app;
     s.panes.forEach((pane, i) => {
-      if (pane.active === null) return;
-      const file = FILES.find((f) => f.name === pane.active)!;
       const shown = `pane ${i}: ${JSON.stringify(pane)}`;
+      assert(pane.root !== OTHER_ROOT || s.otherOpen, "selected-folder-is-open", shown);
+      if (pane.active === null) return;
+      const file = fileOf(pane.activeRoot!, pane.active);
       assert(pane.selected === pane.active, "selection-follows-tab", shown);
       if (pane.expectedRoot) assert(pane.root === pane.expectedRoot, "root-of-last-gesture", shown);
       // An old answer never lands in another tab, at any moment.

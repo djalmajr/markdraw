@@ -10,7 +10,7 @@ import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import type { AppState } from "../composables/create-app-state.ts";
 import { createFileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
-import type { PaneStore } from "../composables/create-pane-store.ts";
+import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabStore } from "../composables/create-tab-store.ts";
 import { AppProvider } from "../context/app-context.tsx";
 import { Toolbar } from "./toolbar.tsx";
@@ -768,7 +768,7 @@ export function AppShell(props: AppShellProps) {
             label: path.includes("/")
               ? path.slice(path.lastIndexOf("/") + 1)
               : path,
-            rootId: s.selectedRootId() ?? undefined,
+            rootId: documentRootId(s.paneManager.activePane()) ?? undefined,
           }))}
           onSelect={(entry) => {
             if (!entry.rootId) return;

@@ -19,7 +19,7 @@
 
 import type { TabState } from "@markdraw/core/tabs.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
-import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { writeFile } from "./fs.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
@@ -213,7 +213,7 @@ export async function writeUnsavedTabs(
         if (activeId === tab.id) {
           // Same guard as handleEditorSave: only the pane still pointing at
           // this file keeps the cleared dirty mark.
-          if (pane.selectedFile()?.path === unsaved.filePath && pane.selectedRootId() === unsaved.rootId) {
+          if (pane.selectedFile()?.path === unsaved.filePath && documentRootId(pane) === unsaved.rootId) {
             pane.setSavedContent(content);
           } else {
             pane.tabs.updateTabContent(tab.id, { savedContent: content });

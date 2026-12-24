@@ -46,7 +46,7 @@ export function captureMcpState(
   if (!active || !tab) return { tabs, active_document: { document: null }, selection: { selection: null } };
   const selected = active.pane.selectedFile();
   if (tab.needsLoad || active.pane.loading() ||
-      (tab.filePath && (selected?.path !== tab.filePath || active.pane.selectedRootId() !== tab.rootId))) {
+      (tab.filePath && selected?.path !== tab.filePath)) {
     if (kind !== "tabs") throw new Error("unavailable");
     return { tabs, active_document: { document: null }, selection: { selection: null } };
   }

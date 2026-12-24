@@ -5,7 +5,7 @@ import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { isMdFile } from "@markdraw/core/utils.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
-import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { tabDisplayName } from "@markdraw/ui/composables/create-tab-store.ts";
 import type { createFileLoader } from "./file-loader.ts";
 import { SCRATCH_ROOT_ID, scratchPath } from "./scratch.ts";
@@ -100,7 +100,7 @@ export function createTabActions({
       return;
     }
     const entry = pane.selectedFile();
-    const rootId = pane.selectedRootId();
+    const rootId = documentRootId(pane);
     const includes = tab && tab.filePath === entry?.path && tab.rootId === rootId
       ? tab.includePaths
       : [];
@@ -116,7 +116,7 @@ export function createTabActions({
       const pane = manager.activePane();
       const tab = pane.tabs.getActiveTab();
       const entry = pane.selectedFile();
-      const rootId = pane.selectedRootId();
+      const rootId = documentRootId(pane);
       const rootPath = rootId ? rootPaths().get(rootId) : undefined;
       return pane.loading() || !!tab?.needsLoad || !entry || !rootPath;
     },
@@ -128,7 +128,7 @@ export function createTabActions({
   function isTabClean(pane: PaneStore, tab: TabState) {
     const isCurrent = pane.tabs.activeTabId() === tab.id
       && pane.selectedFile()?.path === tab.filePath
-      && pane.selectedRootId() === tab.rootId;
+      && documentRootId(pane) === tab.rootId;
     return isCurrent ? pane.editorContent() === pane.savedContent() : tab.editorContent === tab.savedContent;
   }
 
