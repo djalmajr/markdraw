@@ -1,22 +1,9 @@
-// Bugbash GS-1 (go-to-symbol-and-workspace-symbol explore triage,
-// 2026-12-16, phase 1 static; findings 1 and 3, one cause): both
-// symbol pickers list the front-matter line "tags: [e2e, demo]" as a
-// level-2 heading ("## tags: [e2e, demo]" line 3 in the current-file
-// picker; the same row attributed to notes.md in the workspace
-// picker). Verdict: app defect (low). extractMarkdownHeadings
-// (packages/core/src/headings.ts:60) scans the raw source and never
-// skips the YAML front-matter block: the closing "---" fence matches
-// SETEXT_UNDERLINE_H2 (headings.ts:39) for the line above it, so the
-// last front-matter line becomes a level-2 heading (headings.ts:100).
-// The renderers strip front-matter first (packages/core/src/
-// converter.ts:105), which is why the editor/preview never show it
-// as a heading. Consumers of the same extractor: the current-file
-// picker (packages/ui/src/components/app-shell.tsx:582) and the
-// workspace picker via buildWorkspaceSymbols (packages/core/src/
-// workspace-symbols.ts:38) — both cases below. Expected failure
-// until the extractor skips the front-matter block.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Bugbash GS-1 (exploration of go-to-symbol-and-workspace-symbol,
+// 2026-12-16): both symbol pickers listed the last line of the front
+// matter, "tags: [e2e, demo]", as a level-2 heading, because the closing
+// "---" looks like an underline. `extractMarkdownHeadings`
+// (packages/core/src/headings.ts) now reads the text that the preview
+// renders, without the front matter (MRK-227).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,7 +54,6 @@ describe("bugbash GS-1 front-matter line listed as a heading", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "GS-1 app defect (low): extractMarkdownHeadings (headings.ts:60) does not skip YAML front-matter, so the closing --- turns the tags line into a Setext H2 row in the picker",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -89,7 +75,6 @@ describe("bugbash GS-1 front-matter line listed as a heading", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "GS-1 app defect (low): same extractor feeds buildWorkspaceSymbols (workspace-symbols.ts:38), so the workspace picker also lists the notes.md front-matter line as a heading",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

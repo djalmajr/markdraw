@@ -57,4 +57,46 @@ describe("chunkDocument", () => {
     const chunks = chunkDocument("x.md", content);
     expect(chunks.map((c) => c.headingPath)).toEqual(["A", "B"]); // B does not nest under A
   });
+
+  it("keeps the whole front matter in the first section, without a heading", () => {
+    const content = "---\ntitle: X\ntags: [e2e, demo]\n---\n\n# Real\nbody";
+    const chunks = chunkDocument("notes.md", content);
+    expect(chunks).toEqual([
+      {
+        index: 0,
+        heading: "",
+        headingLevel: 0,
+        headingPath: "",
+        startLine: 0,
+        endLine: 4,
+        text: "---\ntitle: X\ntags: [e2e, demo]\n---",
+      },
+      {
+        index: 1,
+        heading: "Real",
+        headingLevel: 1,
+        headingPath: "Real",
+        startLine: 5,
+        endLine: 6,
+        text: "# Real\nbody",
+      },
+    ]);
+  });
+
+  it("loses no line of a front matter larger than one chunk", () => {
+    const block = ["---", ...Array.from({ length: 80 }, (_, i) => `key${i}: value ${i}`), "---"];
+    const lines = [...block, "# Real", "body"];
+    const chunks = chunkDocument("notes.md", lines.join("\n"), { maxChars: 200 });
+    expect(chunks.map((c) => c.text).join("\n").split("\n")).toEqual(lines);
+    const last = chunks.pop()!;
+    expect(last.heading).toBe("Real");
+    expect(last.startLine).toBe(82);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.every((c) => c.heading === "" && c.headingPath === "")).toBe(true);
+  });
+
+  it("indexes a file that is only front matter", () => {
+    const chunks = chunkDocument("notes.md", "---\ntitle: X\n---\n");
+    expect(chunks.map((c) => [c.heading, c.text])).toEqual([["", "---\ntitle: X\n---"]]);
+  });
 });
