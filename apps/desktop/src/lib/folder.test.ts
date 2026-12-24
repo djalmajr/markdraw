@@ -2873,6 +2873,32 @@ describe("MRK-170 — Save only writes text the person edited", () => {
     expect(writeFileCalls).toEqual([{ path: "/a/data.txt", content: "edited text" }]);
   });
 
+  // The rename asks each tab for its own text: the pane shows another one.
+  it("a drawing in the background renamed to a text name opens its text while the note on screen has an edit", async () => {
+    const app = await openApp();
+    await open(app, "sketch.excalidraw");
+    await open(app, "notes.md");
+    type(app, "edited notes");
+    await rename(app, "sketch.excalidraw", "sketch.json");
+    app.actions.activateTab(app.pane, "/a::sketch.json");
+    await settle();
+
+    expect(app.pane.editorContent()).toBe(SCENE);
+  });
+
+  it("an unsaved edit in the background survives renames to a viewer's name and back", async () => {
+    const app = await openApp();
+    await open(app, "data.txt");
+    type(app, "edited text");
+    await open(app, "notes.md");
+    await rename(app, "data.txt", "data.svg");
+    await rename(app, "data.svg", "data.txt");
+    app.actions.activateTab(app.pane, "/a::data.txt");
+    await settle();
+
+    expect(app.pane.editorContent()).toBe("edited text");
+  });
+
   it("Save and close writes the edited note only, never the image, PDF or drawing beside it", async () => {
     const app = await openApp();
     await open(app, "notes.md");
@@ -2898,6 +2924,6 @@ it("the MRK-170 rules hold with the build of Solid the app runs", () => {
   const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
   if (result.exitCode !== 0) console.log(output);
   expect(result.exitCode).toBe(0);
-  expect(output).toContain(" 22 pass");
+  expect(output).toContain(" 24 pass");
   expect(output).toContain(" 0 fail");
 }, 60_000);
