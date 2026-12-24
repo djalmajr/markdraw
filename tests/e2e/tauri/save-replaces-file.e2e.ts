@@ -84,7 +84,7 @@ describe("edit-save-document: a save replaces the file in one step (MRK-204)", (
     { platforms: ["tauri"] },
     async ({ screen, tauri, folder }) => {
       const doc = join(folder.real, "notes.md");
-      await tauri.evalJs(`(() => { window.__DEV__.toggleShowHidden(); return 'toggled'; })()`);
+      // Hidden files are shown by default: the file of the save would be too.
       await expect(screen.getByRole("navigation").getByText(".hidden.md")).toBeVisible();
       await screen.getByRole("navigation").getByText("notes.md").doubleTap();
       await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
