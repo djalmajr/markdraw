@@ -2508,6 +2508,55 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(screenOf(target)).toEqual({ tab: id("alpha.md"), text: `unsaved ${onDisk("alpha.md")}` });
     }, APP_TIMEOUT);
 
+    /** Focuses the pane with its shortcut, as a person does without the mouse. */
+    async function focusPane(index: 0 | 1) {
+      key(document, { key: String(index + 1), ctrlKey: true });
+      await loaded();
+      expect(activePanes()).toEqual([String(index)]);
+    }
+
+    it.each(directions)("+ of pane $target opens the tab in the folder of that pane", async ({ target, other }) => {
+      const mine = persistedTab(otherRoot, "beta.md");
+      const theirs = persistedTab(workspace, "gamma.md");
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: other }));
+      setOpenRoots([workspace, otherRoot].map((path) => ({ id: path, path })));
+      const keys = [sessionKey, rightKey];
+      setTabSession({ tabs: [mine], activeTabId: mine.id }, keys[target]!);
+      setTabSession({ tabs: [theirs], activeTabId: theirs.id }, keys[other]!);
+      await mountApp({
+        answer: (command, args) => disk(command, { ...args, path: String(args.path ?? "").replace(otherRoot, workspace) }),
+      });
+      await loaded();
+
+      await gestures.Enter(newTabIn(target));
+
+      const added = paneTabs(target).filter((tab) => tab !== mine.id);
+      expect(added).toHaveLength(1);
+      expect(added[0]).toMatch(new RegExp(`^${otherRoot}::`));
+    }, APP_TIMEOUT);
+
+    it.each(directions)("+ of pane $target leaves the other pane in edit mode, and the new tab has nothing unsaved", async ({ target, other }) => {
+      const tabs = { [target]: ["alpha.md"], [other]: ["gamma.md"] };
+      await mountPanes(tabs[0]!, tabs[1]!, target);
+      const pane = (index: number) => document.querySelector<HTMLElement>(`[data-pane-index="${index}"]`)!;
+      editorIn(target).dispatch({ changes: { from: 0, insert: "unsaved " } });
+      flush();
+      await focusPane(other);
+      key(document, { key: "p", ctrlKey: true, shiftKey: true });
+      await settleApp();
+      const editMode = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((option) => /edit(or)? mode|mode: edit|edit only|editor only/i.test(option.textContent ?? ""));
+      await press(editMode!, 0);
+      await loaded();
+      expect(pane(other).querySelector<HTMLElement>(".editor-panel")!.hidden).toBe(false);
+
+      await gestures.Enter(newTabIn(target));
+
+      expect(pane(other).querySelector<HTMLElement>(".editor-panel")!.hidden).toBe(false);
+      const added = Array.from(pane(target).querySelectorAll(".tab-bar-item")).find((tab) => tab.textContent?.includes("New Tab"))!;
+      expect(added.querySelector(".tab-bar-item-dirty")).toBeNull();
+    }, APP_TIMEOUT);
+
     /** `mountPanes` for a pane whose saved session has no tab. */
     async function mountPanesWithEmpty(left: string[], right: string[], active: 0 | 1) {
       const saved = [left, right].map((paths) => paths.map((path) => persistedTab(workspace, path)));
