@@ -373,18 +373,30 @@ export function createFileLoader(deps: FileLoaderDeps) {
       if (isFocused()) syncWatcher(entry, root, includePaths);
     };
     let reloadBuffer: string | undefined;
-    const keepLocalReload = () => {
-      if (!reload) return false;
-      const buffer = targetPane.editorContent();
-      if (buffer === targetPane.savedContent() && (reloadBuffer === undefined || reloadBuffer === buffer)) {
-        reloadBuffer = buffer;
-        return false;
+    // True when the tab holds text this load must not replace. Asked only after
+    // the first yield, when the tab and the pane are published.
+    const keepLocalText = () => {
+      if (external) return false;
+      const live = getDocumentTab();
+      // A first read whose tab is no longer waiting for it: collapsing the split
+      // moved the other pane's edit in (MRK-164). That text stays even if it was
+      // saved meanwhile: this read may be older than the save.
+      const filled = tab !== undefined && !reload && live !== undefined && !live.needsLoad;
+      if (!filled) {
+        // Nothing of the file to protect: a first read still waited for, or a
+        // pane without a tab for this file.
+        if (!reload && (tab || !live || live.needsLoad)) return false;
+        const buffer = targetPane.editorContent();
+        if (buffer === targetPane.savedContent() && (reloadBuffer === undefined || reloadBuffer === buffer)) {
+          reloadBuffer = buffer;
+          return false;
+        }
       }
       if (!targetPane.html() && documentTab?.html) {
         targetPane.setHtml(documentTab.html);
         targetPane.setFrontmatter(documentTab.frontmatter);
       }
-      watch(documentTab?.includePaths ?? []);
+      watch((live ?? documentTab)?.includePaths ?? []);
       return true;
     };
 
@@ -445,7 +457,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
     let readContent: string | undefined;
 
     try {
-      if (superseded() || keepLocalReload()) return;
+      if (superseded() || keepLocalText()) return;
       const absolutePath = `${root}/${entry.path}`;
       // A save can land while a watcher read is in flight: the text read may
       // then predate it, and adopting it would put the old disk text back over
@@ -460,7 +472,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
         try {
           content = await readFileContent(absolutePath);
         } catch (readErr) {
-          if (failureStale() || keepLocalReload()) return;
+          if (failureStale() || keepLocalText()) return;
           // The buffer may have become dirty while the watcher read was in flight.
           if (external && targetPane.editorContent() !== targetPane.savedContent()) return;
           // read_file (read_to_string) throws on non-UTF8 input. A binary
@@ -477,7 +489,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
           if (isFocused()) void watcher.stop();
           return;
         }
-        if (superseded() || keepLocalReload()) return;
+        if (superseded() || keepLocalText()) return;
         const after = writeState();
         settled = !external || (after.saved === before.saved && after.writes === before.writes);
       }
@@ -568,7 +580,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       // Edits of this document convert with this reader (this root and cache),
       // not with whichever file loaded last. An outdated load must not replace
       // a newer one's reader.
-      if (superseded() || keepLocalReload()) return;
+      if (superseded() || keepLocalText()) return;
       const consulted = new Set(scanPaths);
       const reader = createReader(root, targetRootId, includeFileCache, consulted);
       const { readFile, readFiles } = reader;
@@ -580,7 +592,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       // Yield again before DOM update to prevent long frame
       await new Promise((r) => setTimeout(r, 0));
 
-      if (stale() || keepLocalReload()) return;
+      if (stale() || keepLocalText()) return;
       if (tab && documentTab && targetPane.tabs.getTab(tab.id)?.diskChange !== diskChange) {
         // A watcher event arrived after this load began. The newer load
         // inherits the target without adding a second history entry.
@@ -599,7 +611,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       watch(watchedIncludes);
       return external && adoptDisk;
     } catch (e) {
-      if (failureStale() || keepLocalReload()) return;
+      if (failureStale() || keepLocalText()) return;
       console.error("Failed to convert file:", e);
       const errorHtml = `<div class="error">Error converting file: ${e}</div>`;
       errorsPublished.set(targetPane, (errorsPublished.get(targetPane) ?? 0) + 1);
