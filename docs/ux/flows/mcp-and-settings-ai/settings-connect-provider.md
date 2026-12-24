@@ -11,6 +11,22 @@ coverage:
   - `packages/ui/src/components/settings-dialog.vtest.tsx:64`
   - `packages/ui/src/components/settings-dialog.vtest.tsx:95`
   - `packages/ui/src/components/settings-dialog.vtest.tsx:140`
+files:
+  - packages/ui/src/components/settings-dialog.tsx
+  - packages/ui/src/components/model-picker.tsx
+  - apps/desktop/src/lib/ai-config.ts
+  - apps/desktop/src/lib/ai-credentials.ts
+  - apps/desktop/src/lib/ai-provider-merge.ts
+  - apps/desktop/src/lib/cli-agent.ts
+  - apps/desktop/src/lib/model-cache.ts
+  - apps/desktop/src/lib/model-refresh.ts
+  - apps/desktop/src/lib/model-sources.ts
+  - packages/ai/src/builtin-providers.ts
+  - packages/ai/src/cli-providers.ts
+  - packages/ai/src/config-schema.ts
+  - packages/ai/src/model-catalog.ts
+  - packages/ai/src/models-dev.ts
+  - packages/ai/src/resolve-credential.ts
 ---
 
 ## Objetivo do usuário

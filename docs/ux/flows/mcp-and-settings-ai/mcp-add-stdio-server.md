@@ -12,6 +12,15 @@ coverage:
   - `packages/ui/src/components/settings-dialog.vtest.tsx`
   - `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`
   - `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47`
+files:
+  - packages/ui/src/components/settings-dialog.tsx
+  - apps/desktop/src/lib/ai-mcp.ts
+  - apps/desktop/src/lib/mcp-discovery.ts
+  - apps/desktop/src/lib/reconnect-breaker.ts
+  - apps/desktop/src/lib/ai-config.ts
+  - packages/ai/src/config-schema.ts
+  - packages/ai/src/mcp-tools.ts
+  - packages/ai/src/sanitize-schema.ts
 ---
 
 ## Objetivo do usuário

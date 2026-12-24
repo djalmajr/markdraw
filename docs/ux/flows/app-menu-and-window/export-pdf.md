@@ -9,6 +9,10 @@ preconditions:
 walkable: partial
 coverage:
   - `packages/core/src/command-palette.test.ts:36`
+files:
+  - packages/ui/src/components/toolbar.tsx
+  - packages/core/src/command-palette.ts
+  - apps/desktop/src/lib/menu.ts
 ---
 
 ## Objetivo do usuário

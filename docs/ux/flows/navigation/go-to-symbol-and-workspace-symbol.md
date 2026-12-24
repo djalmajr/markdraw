@@ -10,6 +10,12 @@ walkable: yes
 coverage:
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:237`
   - `packages/ui/src/components/symbol-palette.vtest.tsx`
+files:
+  - packages/ui/src/components/symbol-palette.tsx
+  - packages/ui/src/components/workspace-symbol-palette.tsx
+  - packages/ui/src/components/palette.tsx
+  - packages/core/src/headings.ts
+  - packages/core/src/workspace-symbols.ts
 ---
 
 ## Objetivo do usuário

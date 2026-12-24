@@ -12,6 +12,11 @@ coverage:
   - `packages/ui/src/components/command-palette.vtest.tsx:129`
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:160`
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:181`
+files:
+  - packages/ui/src/components/command-palette.tsx
+  - packages/ui/src/components/palette.tsx
+  - packages/core/src/command-palette.ts
+  - packages/core/src/keyboard-shortcuts.ts
 ---
 
 ## Objetivo do usuário

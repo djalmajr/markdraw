@@ -10,6 +10,16 @@ walkable: yes
 coverage:
   - `apps/desktop/e2e/specs/ai-panel.webview.test.ts:199`
   - `packages/ui-races/tests/ai-panel-scroll.tear.tsx`
+files:
+  - packages/ui/src/components/ai-panel.tsx
+  - packages/ui/src/components/ai-message.tsx
+  - packages/ui/src/composables/create-ai-chat-store.ts
+  - packages/ui/src/components/ai-elements/suggestion.tsx
+  - packages/ui/src/components/ai-elements/reasoning.tsx
+  - packages/ui/src/components/ui/message-scroller.tsx
+  - packages/ui/src/lib/chat-markdown.ts
+  - packages/ui/src/lib/streaming-markdown.ts
+  - packages/ai/src/mock-provider.ts
 ---
 
 ## Objetivo do usuário

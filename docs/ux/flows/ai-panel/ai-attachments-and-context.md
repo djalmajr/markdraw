@@ -12,6 +12,16 @@ coverage:
   - `packages/ui/src/components/ai-panel.vtest.tsx:398`
   - `packages/ui/src/components/ai-panel.vtest.tsx:422`
   - `packages/ui/src/components/ai-panel.vtest.tsx:1304-2291`
+files:
+  - packages/ui/src/components/ai-panel.tsx
+  - packages/ui/src/components/ai-elements/context.tsx
+  - packages/ui/src/composables/ai-context.ts
+  - packages/ui/src/composables/create-ai-drafts.ts
+  - packages/ai/src/slash-commands.ts
+  - apps/desktop/src/lib/ai-commands.ts
+  - apps/desktop/src/lib/skill-discovery.ts
+  - apps/desktop/src/lib/selection-shortcut.ts
+  - apps/desktop/src/lib/dnd.ts
 ---
 
 ## Objetivo do usuário

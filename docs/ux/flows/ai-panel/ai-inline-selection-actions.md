@@ -11,6 +11,11 @@ walkable: partial
 coverage:
   - `apps/desktop/src/lib/selection-shortcut.test.ts`
   - `packages/ui/src/composables/create-ai-inline-store.vtest.ts`
+files:
+  - apps/desktop/src/lib/selection-shortcut.ts
+  - packages/ui/src/composables/ai-context.ts
+  - packages/ui/src/components/ai-panel.tsx
+  - packages/ui/src/components/editor.tsx
 ---
 
 ## Objetivo do usuário

@@ -10,6 +10,10 @@ coverage:
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:181`
   - `packages/ui/src/components/settings-dialog.vtest.tsx:41`
   - `packages/ui/src/components/settings-dialog.vtest.tsx:54`
+files:
+  - packages/ui/src/components/settings-dialog.tsx
+  - packages/core/src/font-prefs.ts
+  - packages/core/src/command-palette.ts
 ---
 
 ## Objetivo do usuário

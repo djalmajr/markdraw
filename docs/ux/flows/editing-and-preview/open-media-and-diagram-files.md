@@ -11,6 +11,15 @@ coverage:
   - `apps/desktop/src/lib/media-asset.test.ts`
   - `packages/ui/src/components/preview-media-notice.vtest.tsx`
   - `tests/e2e/tauri/document-with-media.e2e.ts`
+files:
+  - packages/ui/src/components/media-viewer.tsx
+  - packages/ui/src/components/html-preview.tsx
+  - packages/ui/src/components/zoom-controls.tsx
+  - packages/ui/src/composables/create-pan-zoom.ts
+  - apps/desktop/src/components/excalidraw-frame.tsx
+  - apps/desktop/src/lib/media-asset.ts
+  - packages/ui/src/lib/media-notice.ts
+  - packages/ui/src/components/preview.tsx
 ---
 
 ## Objetivo do usuário

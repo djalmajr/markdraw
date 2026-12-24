@@ -8,7 +8,7 @@
     },
     "exploration": {
       "tool": "e2e",
-      "requirement": "disabled"
+      "requirement": "optional"
     },
     "regression": {
       "tool": "e2e",

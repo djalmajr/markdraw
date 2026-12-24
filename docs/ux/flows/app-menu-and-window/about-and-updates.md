@@ -11,6 +11,13 @@ coverage:
   - `apps/desktop/src/lib/updater-install.test.ts`
   - `apps/desktop/src/lib/updater-progress.test.ts`
   - `apps/desktop/src/lib/updater-window.test.ts`
+files:
+  - packages/ui/src/components/about-dialog.tsx
+  - packages/ui/src/components/update-available-dialog.tsx
+  - packages/ui/src/components/toolbar.tsx
+  - apps/desktop/src/lib/updater.ts
+  - apps/desktop/src/lib/updater-progress.ts
+  - packages/core/src/format-bytes.ts
 ---
 
 ## Objetivo do usuário

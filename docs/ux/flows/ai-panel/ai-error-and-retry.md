@@ -11,6 +11,13 @@ walkable: yes
 coverage:
   - `packages/ui/src/components/ai-panel.vtest.tsx`
   - `packages/ui/src/components/ai-message.vtest.tsx:202`
+files:
+  - packages/ui/src/components/ai-panel.tsx
+  - packages/ui/src/components/ai-message.tsx
+  - packages/ui/src/composables/create-ai-chat-store.ts
+  - packages/ui/src/components/ai-elements/tool.tsx
+  - packages/ui/src/components/ai-elements/stack-trace.tsx
+  - packages/ai/src/mock-provider.ts
 ---
 
 ## Objetivo do usuário

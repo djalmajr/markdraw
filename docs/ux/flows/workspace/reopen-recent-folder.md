@@ -13,6 +13,11 @@ coverage:
   - `packages/ui/src/components/empty-state.vtest.tsx:122`
   - `packages/ui/src/components/empty-state.vtest.tsx:145`
   - `packages/ui/src/components/empty-state.vtest.tsx:164`
+files:
+  - packages/ui/src/components/empty-state.tsx
+  - apps/desktop/src/lib/folder.ts
+  - packages/core/src/recent-folders.ts
+  - packages/core/src/favorites.ts
 ---
 
 ## Objetivo do usuário

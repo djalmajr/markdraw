@@ -13,6 +13,14 @@ coverage:
   - `packages/ui/src/components/editor.vtest.tsx:299`
   - `packages/ui/src/components/preview.vtest.tsx:142`
   - `packages/ui/src/components/preview.vtest.tsx:154`
+files:
+  - packages/ui/src/components/toolbar.tsx
+  - packages/ui/src/components/editor.tsx
+  - packages/ui/src/components/editor-toolbar.tsx
+  - packages/ui/src/components/preview.tsx
+  - packages/ui/src/components/search-overlay.tsx
+  - packages/ui/src/components/pane-splitter.tsx
+  - packages/core/src/editor-prefs.ts
 ---
 
 ## Objetivo do usuário

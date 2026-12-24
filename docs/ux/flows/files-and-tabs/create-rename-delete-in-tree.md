@@ -10,6 +10,14 @@ coverage:
   - `packages/ui/src/components/file-tree.vtest.tsx:230`
   - `packages/ui/src/components/file-tree.vtest.tsx:258`
   - `tests/e2e/tauri/golden-path.e2e.ts:103`
+files:
+  - packages/ui/src/components/file-tree.tsx
+  - packages/ui/src/components/file-tree-item.tsx
+  - packages/ui/src/components/create-row.tsx
+  - packages/ui/src/components/confirm-dialog.tsx
+  - apps/desktop/src/lib/folder.ts
+  - apps/desktop/src/lib/fs.ts
+  - apps/desktop/src/lib/fs-paths.ts
 ---
 
 ## Objetivo do usuário

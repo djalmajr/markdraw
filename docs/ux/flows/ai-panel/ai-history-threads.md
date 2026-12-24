@@ -11,6 +11,14 @@ walkable: partial
 coverage:
   - `packages/ui/src/components/chat-history-menu.vtest.tsx:51-119`
   - `packages/core/src/ai-chat-sessions.test.ts`
+files:
+  - packages/ui/src/components/chat-history-menu.tsx
+  - packages/ui/src/components/right-panel-tabs.tsx
+  - packages/ui/src/composables/create-ai-chat-sessions.ts
+  - packages/ui/src/composables/create-ai-drafts.ts
+  - packages/core/src/ai-chat-sessions.ts
+  - packages/core/src/right-panel-tabs.ts
+  - packages/ui/src/lib/chat-export.ts
 ---
 
 ## Objetivo do usuário

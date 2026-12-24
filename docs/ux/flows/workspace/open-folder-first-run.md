@@ -15,6 +15,16 @@ coverage:
   - `tests/e2e/tauri/folder-drop-html5.e2e.ts:146`
   - `tests/e2e/tauri/folder-drop-html5.e2e.ts:195`
   - `tests/e2e/tauri/folder-drop-html5.e2e.ts:272`
+files:
+  - packages/ui/src/components/empty-state.tsx
+  - packages/ui/src/components/file-tree.tsx
+  - packages/ui/src/components/file-tree-item.tsx
+  - packages/ui/src/components/frontmatter-panel.tsx
+  - apps/desktop/src/lib/folder.ts
+  - apps/desktop/src/lib/dnd.ts
+  - apps/desktop/src/lib/file-loader.ts
+  - packages/core/src/file-type-visibility.ts
+  - packages/core/src/frontmatter.ts
 ---
 
 ## Objetivo do usuário

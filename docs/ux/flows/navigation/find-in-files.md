@@ -11,6 +11,11 @@ coverage:
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:621`
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:649`
   - `packages/ui/src/components/find-in-files.vtest.tsx`
+files:
+  - packages/ui/src/components/find-in-files.tsx
+  - apps/desktop/src/lib/fs.ts
+  - apps/desktop/src/lib/navigation.ts
+  - apps/desktop/src/lib/navigation-target.ts
 ---
 
 ## Objetivo do usuário

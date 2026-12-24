@@ -13,6 +13,12 @@ coverage:
   - `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47`
   - `packages/ui/src/components/ai-tool-approval.vtest.tsx:24`
   - `packages/ui/src/components/ai-tool-approval.vtest.tsx:42`
+files:
+  - packages/ui/src/components/ai-tool-approval.tsx
+  - packages/ui/src/components/mcp-approval-dialog.tsx
+  - packages/ui/src/components/ai-elements/confirmation.tsx
+  - apps/desktop/src/lib/approval-arrival.ts
+  - apps/desktop/src/lib/mcp-live-state.ts
 ---
 
 ## Objetivo do usuário

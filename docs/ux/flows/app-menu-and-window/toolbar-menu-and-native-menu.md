@@ -8,6 +8,19 @@ preconditions:
 walkable: partial
 coverage:
   - `apps/desktop/src/lib/tray.test.ts`
+files:
+  - packages/ui/src/components/toolbar.tsx
+  - apps/desktop/src/components/window-controls.tsx
+  - apps/desktop/src/lib/menu.ts
+  - apps/desktop/src/lib/tray.ts
+  - apps/desktop/src/lib/tray-icon.ts
+  - apps/desktop/src/lib/tray-native.ts
+  - apps/desktop/src/lib/window-close.ts
+  - apps/desktop/src/lib/window-frame.ts
+  - apps/desktop/src/lib/hyprland-maximize.ts
+  - apps/desktop/src/lib/navigation.ts
+  - apps/desktop/src/lib/navigation-target.ts
+  - packages/core/src/window-prefs.ts
 ---
 
 ## Objetivo do usuário
