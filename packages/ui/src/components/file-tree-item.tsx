@@ -669,16 +669,18 @@ export function FileTreeItem(props: FileTreeItemProps) {
     const { path } = props.entry;
     const { rootId } = props;
     // By the time a slow rename ends, another row can be in edit mode: that
-    // edit is not this one's to close.
-    const editingAnotherRow = () => {
+    // edit is not this one's to close, unless its row left with this folder.
+    const editingAnotherRow = (renamed: boolean) => {
       const now = app.editingPath();
-      return !!now && (now.path !== path || now.rootId !== rootId);
+      if (!now) return false;
+      if (now.rootId !== rootId) return true;
+      return now.path !== path && !(renamed && now.path.startsWith(`${path}/`));
     };
     props
       .onRename(props.entry, props.rootId, next)
       .then(() => {
         busyRename = false;
-        if (editingAnotherRow()) return;
+        if (editingAnotherRow(true)) return;
         app.setEditingPath(null);
         focusNav();
       })
@@ -687,7 +689,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
         // Revert text on error and exit edit mode
         if (nameRef) nameRef.textContent = props.entry.name;
         busyRename = false;
-        if (editingAnotherRow()) return;
+        if (editingAnotherRow(false)) return;
         app.setEditingPath(null);
         focusNav();
       });

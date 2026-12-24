@@ -1573,6 +1573,42 @@ describe("FileTree inline rename while a document is open", () => {
     expect(app.editing()).toEqual([]);
   });
 
+  it.each(["ends", "fails"])("a slow rename that %s leaves the edit of the same path in the other folder", async (end) => {
+    const app = await mountApp("/a", "/b");
+    await app.chooseRename("/a/notes.md");
+    const release = hold("rename_file /a/notes.md");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    fireEvent.keyDown(typeName("moved.md"), { key: "Enter" });
+    await settle();
+    await app.chooseRename("/b/notes.md");
+    typeName("typed.md");
+    release(end === "fails" ? new Error("denied") : undefined);
+    await settle();
+    errors.mockRestore();
+    expect(app.editing()).toEqual(["/b/notes.md"]);
+    expect(app.name("/b/notes.md").textContent).toBe("typed.md");
+  });
+
+  it.each([
+    { end: "ends", left: null },
+    { end: "fails", left: { path: "docs/page.md", rootId: "/a" } },
+  ])("a slow rename of a folder that $end decides the edit of a file inside it", async ({ end, left }) => {
+    const app = await mountApp("/a");
+    fireEvent.click(app.row("/a/docs").querySelector(".tree-chevron")!);
+    await settle();
+    await app.chooseRename("/a/docs");
+    const release = hold("rename_file /a/docs");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    fireEvent.keyDown(typeName("papers"), { key: "Enter" });
+    await settle();
+    await app.chooseRename("/a/docs/page.md");
+    release(end === "fails" ? new Error("denied") : undefined);
+    await settle();
+    errors.mockRestore();
+    expect(disk.has("/a/papers/page.md")).toBe(end === "ends");
+    expect(app.state.editingPath()).toEqual(left);
+  });
+
   it("ends the edit when the shown tab is a file renamed earlier, not the open one", async () => {
     const app = await mountApp("/a");
     await app.open("/a/notes.md");
