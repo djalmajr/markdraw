@@ -1305,7 +1305,7 @@ describe("PaneView + Preview — host jump signal lifecycle", () => {
           frontmatter: () => null,
           loading: () => false,
           tableWrap: () => false,
-          tabs: { tabs: () => [] },
+          tabs: { tabs: () => [], getActiveTab: () => undefined },
         } as any;
         const state = {
           pendingFragment: kind === "fragment" ? request : () => null,

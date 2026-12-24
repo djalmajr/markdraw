@@ -1,6 +1,7 @@
 import { type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
+import { documentRootId } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { readFileContent, readTree } from "./fs.ts";
@@ -52,7 +53,8 @@ export function createNavigation(deps: NavigationDeps) {
    *  Returns true when the navigation was handled (including a directory
    *  opened as a new root). */
   async function tryOpenTarget(targetPath: string, fragment: string | null, resolvedRootId?: string): Promise<boolean> {
-    const currentRootId = state.selectedRootId();
+    // A link is relative to the document it is in, whatever folder the tree shows.
+    const currentRootId = documentRootId(state.paneManager.activePane());
     const preferredRootId = resolvedRootId ?? currentRootId;
 
     // Try finding in the current root first

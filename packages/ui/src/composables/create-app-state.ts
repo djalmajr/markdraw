@@ -3,7 +3,7 @@ import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
-import type { PaneStore } from "./create-pane-store.ts";
+import { documentRootId, type PaneStore } from "./create-pane-store.ts";
 import type { EditorApi } from "../components/editor.tsx";
 import {
   createEditorHistoryStore,
@@ -468,7 +468,8 @@ export function createAppState(config: AppStateConfig) {
     });
   };
 
-  // Derived: active root (where selected file lives)
+  // Derived: the root selected in the tree. The open document can live in
+  // another one: see `documentRootName`.
   const activeRoot = (): WorkspaceRoot | null => {
     const id = selectedRootId();
     return id ? roots().get(id) ?? null : null;
@@ -479,6 +480,12 @@ export function createAppState(config: AppStateConfig) {
 
   // Backward-compat: name of active root
   const rootName = () => activeRoot()?.name ?? "";
+
+  // Name of the folder the open document belongs to.
+  const documentRootName = () => {
+    const id = documentRootId(paneManager.activePane());
+    return id ? roots().get(id)?.name ?? "" : "";
+  };
 
   // ── Navigation state ────────────────────────────────────────────────────
 
@@ -760,13 +767,14 @@ export function createAppState(config: AppStateConfig) {
   const sentContextItems = createMemo<AiContextItem[]>(() => {
     const active = activeFileContext();
     const f = selectedFile();
+    const rootId = documentRootId(paneManager.activePane());
     const activeForSend =
       active && f
         ? {
             ...active,
             content: editorContent(),
             fileKind: fileKind(f.name),
-            ...(selectedRootId() !== null ? { rootId: selectedRootId()! } : {}),
+            ...(rootId !== null ? { rootId } : {}),
           }
         : null;
     return getSentContextItems(activeForSend, aiContextItems());
@@ -1486,7 +1494,7 @@ export function createAppState(config: AppStateConfig) {
           );
         }
         const selected = pane.selectedFile();
-        if (updated && active && selected?.path === tab.filePath && pane.selectedRootId() === rootId) {
+        if (updated && active && selected?.path === tab.filePath && documentRootId(pane) === rootId) {
           pane.setSelectedFile({ ...selected, path: rewritten, name: updated.fileName });
         }
       }
@@ -1557,16 +1565,29 @@ export function createAppState(config: AppStateConfig) {
     });
     // Remove from order
     setRootOrder((prev) => prev.filter((id) => id !== rootId));
-    if (selectedRootId() === rootId) {
-      setSelectedFile(null);
-      setSelectedRootId(null);
-      setHtml("");
-      setFrontmatter(null);
-      setEditorContent("");
-      setSavedContent("");
-      setEditorSearchOpen(false);
-      setPreviewSearchOpen(false);
-      setEditorMode("preview");
+    for (const pane of paneManager.panes()) {
+      const documentRoot = documentRootId(pane);
+      if (documentRoot !== rootId) {
+        // Only the tree pointed at the closed folder: the document, its edits
+        // and its preview stay, and the selection goes back to its folder.
+        if (pane.selectedRootId() === rootId) pane.setSelectedRootId(documentRoot);
+        continue;
+      }
+      // Text typed while the close was being applied: the host keeps that tab
+      // open (folder.ts `closeCleanRootTabs`), so its only copy stays too.
+      const tab = pane.tabs.getActiveTab();
+      if (tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent()) continue;
+      pane.setSelectedFile(null);
+      pane.setSelectedRootId(null);
+      pane.setHtml("");
+      pane.setFrontmatter(null);
+      pane.setEditorContent("");
+      pane.setSavedContent("");
+      pane.setEditorMode("preview");
+      if (pane === paneManager.activePane()) {
+        setEditorSearchOpen(false);
+        setPreviewSearchOpen(false);
+      }
     }
   }
 
@@ -2020,7 +2041,7 @@ export function createAppState(config: AppStateConfig) {
   const stillShown = (pane: PaneStore, job: EditJob) =>
     pane.tabs.activeTabId() === job.tabId
     && pane.selectedFile()?.path === job.filePath
-    && pane.selectedRootId() === job.rootId;
+    && documentRootId(pane) === job.rootId;
 
   // The tab of a job that is no longer the one on screen but still exists as a
   // loaded background tab: its snapshot holds the text the job converted.
@@ -2141,7 +2162,7 @@ export function createAppState(config: AppStateConfig) {
     // callers without one.
     const pane = editingPane ?? paneManager.activePane();
     pane.setEditorContent(newContent);
-    scheduleEdit(pane, pane.selectedRootId(), pane.tabs.activeTabId(), filePath, newContent, readFile);
+    scheduleEdit(pane, documentRootId(pane), pane.tabs.activeTabId(), filePath, newContent, readFile);
   }
 
   interface EditSite {
@@ -2349,6 +2370,7 @@ export function createAppState(config: AppStateConfig) {
     rootsList,
     activeRoot,
     rootName,
+    documentRootName,
     savedContent,
     selectedFile,
     selectedRootId,

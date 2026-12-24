@@ -11,7 +11,7 @@ import type { RecentFolder } from "@markdraw/core/recent-folders.ts";
 import type { FavoriteFile } from "@markdraw/core/favorites.ts";
 import { effectivePaneEditorMode, type AppState, type FragmentSource } from "../composables/create-app-state.ts";
 import type { EditorHistory } from "../composables/create-editor-history-store.ts";
-import type { PaneStore } from "../composables/create-pane-store.ts";
+import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabScrollPositions } from "../composables/create-tab-store.ts";
 import { ContentToolbar } from "./content-toolbar.tsx";
 import { Editor, type EditorApi } from "./editor.tsx";
@@ -178,8 +178,13 @@ export function PaneView(props: PaneViewProps) {
     const listed = s.paneManager ? untrack(s.paneManager.panes) : [closing];
     if (!listed.includes(closing)) s.setPendingHtmlNavigation(closing.paneId, null);
   });
+  // The document's folder, not the one selected in the tree. A memo: the root
+  // is read from the tab list, which changes on every tab update, and what
+  // renders below (the Excalidraw frame, the HTML host, the media blob) must
+  // only start again when the document's folder really changes.
+  const docRootId = createMemo(() => documentRootId(pane()));
   const matchesPane = (target: { rootId: string; path: string }) =>
-    pane().selectedRootId() === target.rootId && pane().selectedFile()?.path === target.path;
+    docRootId() === target.rootId && pane().selectedFile()?.path === target.path;
   // F6: a pending fragment belongs to the pane that navigated. Other panes
   // render no pending fragment, so their Previews never consume or clear it.
   const ownsPendingFragment = () => {
@@ -198,7 +203,7 @@ export function PaneView(props: PaneViewProps) {
     return applied && matchesPane(applied) ? applied.fragment : null;
   };
   createEffect(
-    () => props.htmlPreviewHost ? [pane().selectedRootId(), pane().selectedFile()?.path] as const : null,
+    () => props.htmlPreviewHost ? [docRootId(), pane().selectedFile()?.path] as const : null,
     (selection) => {
       if (!selection) return;
       const [rootId, path] = selection;
@@ -226,13 +231,13 @@ export function PaneView(props: PaneViewProps) {
   // `resolveFileSrc` would hand the viewer a URL that cannot load.
   const mediaBlob = () => {
     const f = pane().selectedFile();
-    const rootId = pane().selectedRootId();
+    const rootId = docRootId();
     if (!f || !rootId || !props.resolveFileBlob) return null;
     return props.resolveFileBlob(rootId, f.path);
   };
   const mediaSrc = () => {
     const f = pane().selectedFile();
-    const rootId = pane().selectedRootId();
+    const rootId = docRootId();
     if (!f || !rootId || !props.resolveFileSrc || mediaBlob()) return null;
     return props.resolveFileSrc(rootId, f.path);
   };
@@ -263,7 +268,7 @@ export function PaneView(props: PaneViewProps) {
   // (`…%2Fdir/style.css`) still maps to the right file on disk.
   const htmlBaseHref = (): string | undefined => {
     const f = pane().selectedFile();
-    const rootId = pane().selectedRootId();
+    const rootId = docRootId();
     if (!f || !rootId || !props.resolveFileSrc) return undefined;
     const slash = f.path.lastIndexOf("/");
     const dirRel = slash >= 0 ? f.path.slice(0, slash) : "";
@@ -279,7 +284,7 @@ export function PaneView(props: PaneViewProps) {
     if (!isHtml()) return undefined;
     const host = props.htmlPreviewHost;
     const f = pane().selectedFile();
-    const rootId = pane().selectedRootId();
+    const rootId = docRootId();
     if (!host || !f || !rootId) return undefined;
     return {
       docOrigin: host.docOrigin,
@@ -534,7 +539,7 @@ export function PaneView(props: PaneViewProps) {
       <div class="content-panels" ref={contentPanelsRef}>
         <Show when={isExcalidraw()}>
           <div class="preview-panel">
-            {props.renderExcalidraw?.(pane().selectedFile()!, pane().selectedRootId()!)}
+            {props.renderExcalidraw?.(pane().selectedFile()!, docRootId()!)}
           </div>
         </Show>
         <Show when={isMedia()}>

@@ -4,7 +4,7 @@ import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { fileKind, isMdFile, isSupportedFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import type { AppState, ConvertedDoc, DocReader } from "@markdraw/ui/composables/create-app-state.ts";
-import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
 import {
   readFileByPath,
@@ -249,13 +249,13 @@ export function createFileLoader(deps: FileLoaderDeps) {
     if (!state.autoRefresh()) return;
     await Promise.all(refreshes.map(async ({ pane, tab, fileHit, diskChange }) => {
       const file = pane.selectedFile();
-      const rootId = pane.selectedRootId();
+      const rootId = documentRootId(pane);
       const activation = pane.tabs.activationVersion();
       const isCurrent = () => state.paneManager.panes().includes(pane)
         && (diskChange !== undefined || state.paneManager.activePane() === pane)
         && pane.tabs.activationVersion() === activation
         && pane.tabs.activeTabId() === (tab?.id ?? null)
-        && pane.selectedFile() === file && pane.selectedRootId() === rootId;
+        && pane.selectedFile() === file && documentRootId(pane) === rootId;
       if (!file || !isCurrent() || pane.loading() || pane.tabs.getActiveTab()?.needsLoad
         || (tab && (tab.filePath !== file.path || tab.rootId !== rootId))) return;
 
@@ -297,13 +297,18 @@ export function createFileLoader(deps: FileLoaderDeps) {
     // keeps the load atomic from the user's perspective: the file
     // they asked for lands where they asked for it.
     const targetPane = tab?.pane ?? pane ?? state.paneManager.activePane();
-    const targetRootId = rootId ?? targetPane.selectedRootId();
+    const targetRootId = rootId ?? documentRootId(targetPane);
     const root = targetRootId ? rootPaths().get(targetRootId) : null;
     if (!root || entry.kind !== "file") return;
     const isSameFile =
       targetPane.selectedFile()?.path === entry.path
-      && targetPane.selectedRootId() === targetRootId;
-    if (!force && isSameFile) return;
+      && documentRootId(targetPane) === targetRootId;
+    if (!force && isSameFile) {
+      // Nothing to read, but the file was opened: the tree goes back to its
+      // folder when another one was selected meanwhile.
+      targetPane.setSelectedRootId(targetRootId);
+      return;
+    }
     if (external && targetPane.tabs.getActiveTab()?.needsLoad) return;
     const getDocumentTab = () => {
       const liveTab = tab ? targetPane.tabs.getTab(tab.id) : targetPane.tabs.getActiveTab();
@@ -341,7 +346,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
         || latestLoad.get(targetPane) !== lastExplicitLoad
         || targetPane.tabs.activationVersion() !== activation
         || targetPane.selectedFile()?.path !== entry.path
-        || targetPane.selectedRootId() !== targetRootId
+        || documentRootId(targetPane) !== targetRootId
         || targetPane.tabs.getActiveTab()?.needsLoad)
       : latestLoad.get(targetPane) !== request
         || targetPane.selectedFile()?.path !== entry.path
@@ -350,7 +355,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
         // the read selects its own), and that is no reason to give up.
         || (tab !== undefined
           ? targetPane.tabs.activeTabId() !== tab.id
-          : targetPane.selectedRootId() !== targetRootId);
+          : documentRootId(targetPane) !== targetRootId);
     // The same rule for an error: besides being superseded, a failure of work
     // older than the last confirmed publication must not replace that preview.
     const failureStale = () => superseded() || (external && (latestConfirmed.get(targetPane) ?? 0) > order);
@@ -385,7 +390,8 @@ export function createFileLoader(deps: FileLoaderDeps) {
     };
 
     if (!opts.resumed) {
-      targetPane.setSelectedRootId(targetRootId);
+      // A watcher refresh opens nothing: the folder selected in the tree stays.
+      if (!external) targetPane.setSelectedRootId(targetRootId);
       targetPane.setSelectedFile(entry);
     }
     if (!isSameFile || (!external && diskChange)) {

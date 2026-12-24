@@ -56,6 +56,24 @@ export interface PaneStore extends PaneViewSlice {
   setTableWrap: Setter<boolean>;
 }
 
+/**
+ * The root of the document open in `pane`: its active tab names the file and
+ * the root. `selectedRootId` is the folder selected in the TREE, and opening a
+ * folder moves it while the document stays where it was, so nothing that reads,
+ * writes, clears or names the open document may use it. It only answers for a
+ * pane whose active tab holds no file (or that has no tab at all).
+ *
+ * A plain function, for the same reason as the pane manager's `activePane`. It
+ * tracks the tab list: a computation that must only run when the root really
+ * changes wraps it in a memo.
+ */
+export function documentRootId(
+  pane: Pick<PaneStore, "selectedRootId"> & { tabs: Pick<TabStore, "getActiveTab"> },
+): string | null {
+  const tab = pane.tabs.getActiveTab();
+  return tab?.filePath ? tab.rootId : pane.selectedRootId();
+}
+
 export type OnPaneTabSelected = (pane: PaneStore, tab: TabState | null) => void;
 
 export interface RestoredTabs {

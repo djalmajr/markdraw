@@ -22,7 +22,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { createAppState, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
-import { createSessionRestore, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { createSessionRestore, documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { exportChatArtifact, savePlanArtifact } from "./lib/ai-artifacts.ts";
 import { createMockProvider } from "@markdraw/ai/mock-provider.ts";
 import type { AIConfig, MCPServerConfig } from "@markdraw/ai/config-schema.ts";
@@ -2168,7 +2168,7 @@ export function App() {
     if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return null;
 
     const file = state.selectedFile();
-    const rootId = state.selectedRootId();
+    const rootId = documentRootId(state.paneManager.activePane());
     if (!file || !rootId) return null;
     const rootPath = rootPaths().get(rootId);
     if (!rootPath) return null;
@@ -2320,7 +2320,7 @@ export function App() {
   function activeExcalidrawAbsPath(): string | null {
     const pane = state.paneManager.activePane();
     const file = pane.selectedFile();
-    const rootId = pane.selectedRootId();
+    const rootId = documentRootId(pane);
     if (!file || fileKind(file.name) !== "excalidraw" || !rootId) return null;
     return absoluteWorkspacePath(rootId, file.path);
   }
@@ -2668,7 +2668,7 @@ export function App() {
   function reindexActiveFile(): void {
     if (indexingTier() === "off") return;
     const file = state.selectedFile();
-    const rootId = state.selectedRootId();
+    const rootId = documentRootId(state.paneManager.activePane());
     if (!file || !rootId || rootId === SCRATCH_ROOT_ID || isScratchPath(file.path)) return;
     const rootAbs = rootPaths().get(rootId);
     if (!rootAbs) return;
@@ -2761,11 +2761,13 @@ export function App() {
 
   /** Start an inline create: resolve the target dir from the current
    *  selection (folder → inside it; file → its sibling dir; nothing → the
-   *  active root) and open the inline input via `creatingAt`. */
+   *  active root) and open the inline input via `creatingAt`. The open file
+   *  only names a directory of its own root: with another folder selected,
+   *  the new entry goes to the top of that folder. */
   function startInlineCreate(kind: "file" | "folder") {
     const rootId = state.selectedRootId();
     if (!rootId) return;
-    const sel = state.selectedFile();
+    const sel = documentRootId(state.paneManager.activePane()) === rootId ? state.selectedFile() : null;
     let parentPath = "";
     if (sel) {
       parentPath = sel.kind === "directory"
@@ -3880,7 +3882,7 @@ export function App() {
           ? (state.selectedFile()?.name ?? null)
           : (state.selectedFile()?.path ?? null)
       }
-      toolbarRootName={state.rootName()}
+      toolbarRootName={state.documentRootName()}
       windowFrameToolbar={true}
       onWindowDragStart={handleWindowDragStart}
       onWindowTitleDoubleClick={handleWindowTitleDoubleClick}
@@ -3996,16 +3998,23 @@ export function App() {
             />
           );
         }
-        const filePath = absoluteWorkspacePath(rootId, file.path);
-        return filePath ? (
-          <ExcalidrawFrame
-            filePath={filePath}
-            suppressSave={suppressedExcalidrawSaves().has(filePath)}
-            reloadToken={excalidrawReloadTokens().get(filePath) ?? 0}
-            onFrameApi={registerExcalidrawFrame}
-            onSaveError={handleExcalidrawSaveError}
-          />
-        ) : null;
+        // The path is read from the open roots, which change every time a folder
+        // opens or closes. The memo keeps those changes from building the frame
+        // again: only another path (or none) does.
+        const filePath = createMemo(() => absoluteWorkspacePath(rootId, file.path));
+        return (
+          <Show when={filePath()}>
+            {(path) => (
+              <ExcalidrawFrame
+                filePath={path()}
+                suppressSave={suppressedExcalidrawSaves().has(path())}
+                reloadToken={excalidrawReloadTokens().get(path()) ?? 0}
+                onFrameApi={registerExcalidrawFrame}
+                onSaveError={handleExcalidrawSaveError}
+              />
+            )}
+          </Show>
+        );
       }}
       onToggleShowHiddenEntries={(includeHiddenEntries) => folder.refreshAllRoots({ includeHiddenEntries })}
       onToggleRespectGitignore={(respectGitignore) => folder.refreshAllRoots({ respectGitignore })}

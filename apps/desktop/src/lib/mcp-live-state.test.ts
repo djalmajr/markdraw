@@ -11,10 +11,11 @@ function fixture() {
   let editorText = "unsa";
   let activeIndex = 0;
   let selectedRoot = "root";
+  let selectedFile: string | null = null;
   const pane = {
     tabs: { activeTabId: () => current.id, tabs: () => [first, second] },
     editorContent: () => text, savedContent: () => current.savedContent,
-    selectedFile: () => ({ path: current.filePath }), selectedRootId: () => selectedRoot, loading: () => loading,
+    selectedFile: () => ({ path: selectedFile ?? current.filePath }), selectedRootId: () => selectedRoot, loading: () => loading,
     editorApi: { getSelection: () => ({ from: 0, to: editorText.length, text: editorText }) },
   };
   const other = { ...pane, tabs: { activeTabId: () => second.id, tabs: () => [second] }, editorContent: () => "saved", savedContent: () => "saved" };
@@ -23,7 +24,7 @@ function fixture() {
   let selection: unknown = null;
   const dom = { get activeElement() { return activeElement; }, getSelection: () => selection } as unknown as Document;
   const take = (kind: McpStateKind) => captureMcpState(manager, new Map([["root", "/workspace"]]), dom, kind);
-  return { take, first, setCurrent: (value: typeof first) => { current = value; }, second, setText: (value: string) => { text = value; }, setLoading: (value: boolean) => { loading = value; }, setEditorText: (value: string) => { editorText = value; }, setFocus: (value: unknown) => { activeElement = value; }, setSelection: (value: unknown) => { selection = value; }, setActiveIndex: (value: number) => { activeIndex = value; }, setSelectedRoot: (value: string) => { selectedRoot = value; } };
+  return { take, first, setCurrent: (value: typeof first) => { current = value; }, second, setText: (value: string) => { text = value; }, setLoading: (value: boolean) => { loading = value; }, setEditorText: (value: string) => { editorText = value; }, setFocus: (value: unknown) => { activeElement = value; }, setSelection: (value: unknown) => { selection = value; }, setActiveIndex: (value: number) => { activeIndex = value; }, setSelectedFile: (value: string) => { selectedFile = value; }, setSelectedRoot: (value: string) => { selectedRoot = value; } };
 }
 
 const paneElement = { getAttribute: () => "0" };
@@ -115,8 +116,15 @@ describe("MCP live state", () => {
     expect(calls[1]).toEqual({ response: { id: "2", ok: false, error: "unavailable" } });
     expect(f.take("tabs").tabs.panes).toHaveLength(2);
     f.setLoading(false);
+  });
+  it("answers with the document of the tab while another folder is selected in the tree", () => {
+    const f = fixture();
     f.setSelectedRoot("different-root");
-    await respondToMcpState({ id: "3", kind: "active_document" }, () => f.take("active_document"), async (_command, args) => { calls.push(args); });
-    expect(calls[2]).toEqual({ response: { id: "3", ok: false, error: "unavailable" } });
+    expect(f.take("active_document").active_document).toEqual({ document: { tabId: "a", title: "one.md", filePath: "/workspace/one.md", dirty: true, language: "md", text: "unsaved" } });
+  });
+  it("refuses while the open file and its tab disagree", () => {
+    const f = fixture();
+    f.setSelectedFile("other.md");
+    expect(() => f.take("active_document")).toThrow("unavailable");
   });
 });

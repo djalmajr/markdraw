@@ -10,7 +10,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
-TOKEN="tpbt1_VFBCVAEBLmGn-0QPpxsEABYfAAAAAAAAIwAAAAAADygAAAAAACYnAAAAAJgDcM4"
+TOKEN="tpbt1_VFBCVAEBaf_o2MIxvVMDAAofAAAAAAALIwAAAAAAJygAAAAASHUjoQ"
 ID="open-file-from-tree: files opened in a row all show their own content [MRK-153]"
 FILE="tests/open-files-in-a-row.tear.ts"
 

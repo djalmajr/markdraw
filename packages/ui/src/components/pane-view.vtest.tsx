@@ -520,6 +520,38 @@ describe("AppShell HTML navigation pane ownership", () => {
   });
 });
 
+describe("AppShell references of the open document", () => {
+  it("open from the folder of the document, whatever folder the tree has selected", async () => {
+    localStorage.clear();
+    const state = createRoot((dispose) => {
+      disposers.push(dispose);
+      return createAppState({
+        applyTheme: () => {},
+        convertAdoc: async () => ({ html: "", frontmatter: null }),
+        convertMarkdown: async () => ({ html: "", frontmatter: null }),
+        getStoredTheme: () => "system",
+      });
+    });
+    const target = fileEntry("target.md");
+    const pane = state.paneManager.activePane();
+    pane.tabs.openTab(target, "/a");
+    pane.setSelectedFile(target);
+    pane.setSelectedRootId("/b");
+    state.setBacklinkIndex(new Map([["target.md", ["docs/source.md"]]]));
+    state.openSpecial("backlinks");
+    flush();
+    const onLoadFile = vi.fn();
+    const { container } = render(() => (
+      <AppShell state={state} hasRoot={true} showEditorTabs={false} showNavButtons={false}
+        showToolbar={false} showSidebar={false} toolbarFilePath={null} toolbarRootName=""
+        onGoBack={() => {}} onGoForward={() => {}} onLoadFile={onLoadFile} />
+    ));
+    await waitFor(() => expect(container.querySelector(".backlinks-link")).not.toBeNull());
+    fireEvent.click(container.querySelector(".backlinks-link")!);
+    expect(onLoadFile.mock.calls).toEqual([[{ kind: "file", name: "source.md", path: "docs/source.md" }, "/a"]]);
+  });
+});
+
 describe("AppShell → PaneView resolveFileBlob wiring", () => {
   it("AppShell hands resolveFileBlob to the PaneView so a dot-folder image opens from a blob: URL", async () => {
     // Mutation: dropping `resolveFileBlob={props.resolveFileBlob}` from the
