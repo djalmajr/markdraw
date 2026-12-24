@@ -147,6 +147,7 @@ mock.module("@tauri-apps/plugin-dialog", () => ({
 
 import { createFileLoader } from "./file-loader.ts";
 import { createFolder, groupUnsavedRootTabs, type UnsavedRootTab } from "./folder.ts";
+import { createSaveFailures, type SaveFailures } from "./save-failure.ts";
 import { createTabActions } from "./tab-actions.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import * as tauriIpc from "./chaos-invoke.ts";
@@ -2927,3 +2928,124 @@ it("the MRK-170 rules hold with the build of Solid the app runs", () => {
   expect(output).toContain(" 24 pass");
   expect(output).toContain(" 0 fail");
 }, 60_000);
+
+// MRK-219: the notice always tells about the last text. Every order of the
+// answers of two saves of one document, through the real save.
+describe("createFolder.handleEditorSave — the notice after two saves, in every order of the answers (MRK-219)", () => {
+  type Answer = "saved" | "failed" | "refused";
+  const ENTRY = { name: "a.md", path: "a.md", kind: "file" } as const;
+  const FULL = "No space left on device (os error 28)";
+  const DENIED = "Permission denied (os error 13)";
+  const REFUSED = "The file was renamed, moved or deleted before it was saved";
+
+  function setup() {
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(ENTRY, "root1");
+    pane.setSelectedFile(ENTRY);
+    pane.setSelectedRootId("root1");
+    pane.setSavedContent("v0");
+    const writes: { resolve: () => void; reject: (error: unknown) => void }[] = [];
+    writeHook = () => new Promise<void>((resolve, reject) => { writes.push({ resolve, reject }); });
+    const app = createRoot((dispose) => {
+      const failures: SaveFailures = createSaveFailures({
+        panes: () => paneManager.panes(),
+        rootPathOf: () => "/work/root1",
+        saveTab: async () => null,
+        saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
+      });
+      const folder = createFolder({
+        rootPaths: () => new Map([["root1", "/work/root1"]]),
+        setRootPaths: () => {},
+        state: makeState(paneManager),
+        watcher,
+        saveFailures: failures,
+      });
+      return { failures, folder, dispose };
+    });
+    const shown = () => app.failures.noticeOf(pane)?.text() ?? null;
+    const settle = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); flush(); await Promise.resolve(); flush(); };
+    const save = (text: string) => {
+      pane.setEditorContent(text);
+      flush();
+      const saving = app.folder.handleEditorSave();
+      const write = writes.at(-1)!;
+      return async (answer: Answer, error: string) => {
+        if (answer === "saved") write.resolve();
+        else write.reject(answer === "refused" ? new Error(REFUSED) : error);
+        await saving;
+        await settle();
+      };
+    };
+    return { ...app, shown, save };
+  }
+
+  let errors: ReturnType<typeof spyOn>;
+  beforeEach(() => { errors = spyOn(console, "error").mockImplementation(() => {}); });
+  afterEach(() => { errors.mockRestore(); });
+
+  // What the person must read at the end. A refused save says nothing of the
+  // disk, so the other one speaks.
+  const expected: [first: Answer, second: Answer, reason: RegExp | null][] = [
+    ["saved", "saved", null],
+    ["saved", "failed", /permission|permissão|permiso/],
+    ["saved", "refused", null],
+    ["failed", "saved", null],
+    ["failed", "failed", /permission|permissão|permiso/],
+    ["failed", "refused", /space|espaço|espacio/],
+    ["refused", "saved", null],
+    ["refused", "failed", /permission|permissão|permiso/],
+    ["refused", "refused", null],
+  ];
+  for (const [first, second, reason] of expected) {
+    for (const order of ["in order", "reversed"] as const) {
+      it(`first ${first}, second ${second}, answers ${order}: ${reason ? "a notice" : "none"}`, async () => {
+        const app = setup();
+        const one = app.save("v1");
+        const two = app.save("v2");
+        const answers = [() => one(first, FULL), () => two(second, DENIED)];
+        for (const answer of order === "in order" ? answers : answers.reverse()) await answer();
+        if (reason) expect(app.shown()).toMatch(reason);
+        else expect(app.shown()).toBeNull();
+        app.dispose();
+      });
+    }
+  }
+
+  it("Try again writes the unsaved text of the document, and never the text of a pane that shows another file", async () => {
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(ENTRY, "root1");
+    pane.setSelectedFile(ENTRY);
+    pane.setEditorContent("typed");
+    flush();
+    const folder = createFolder({
+      rootPaths: () => new Map([["root1", "/work/root1"]]), setRootPaths: () => {}, state: makeState(paneManager), watcher,
+    });
+    writeHook = async () => {};
+    pane.setSelectedFile({ name: "b.md", path: "b.md", kind: "file" });
+    flush();
+    await folder.saveTab({ pane, tabId: pane.tabs.activeTabId()!, rootId: "root1", path: "a.md" });
+    expect(writeFileCalls).toEqual([]);
+    pane.setSelectedFile(ENTRY);
+    flush();
+    await folder.saveTab({ pane, tabId: pane.tabs.activeTabId()!, rootId: "root1", path: "a.md" });
+    expect(writeFileCalls).toEqual([{ path: "/work/root1/a.md", content: "typed" }]);
+    await folder.saveTab({ pane, tabId: pane.tabs.activeTabId()!, rootId: "root1", path: "a.md" });
+    expect(writeFileCalls).toHaveLength(1);
+  });
+
+  it("a failure shows at once although a newer save is on its way, and a success does not hide it before that one answers", async () => {
+    const app = setup();
+    const one = app.save("v1");
+    const two = app.save("v2");
+    await one("failed", FULL);
+    expect(app.shown()).toMatch(/space|espaço|espacio/);
+    const three = app.save("v3");
+    await two("saved", "");
+    expect(app.shown()).toMatch(/space|espaço|espacio/);
+    await three("saved", "");
+    expect(app.shown()).toBeNull();
+    app.dispose();
+  });
+});

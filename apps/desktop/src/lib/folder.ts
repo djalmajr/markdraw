@@ -23,6 +23,7 @@ import {
   type UnsavedCloseScanDeps,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
+import { copyOf, moveRefs, refOf, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
 
@@ -54,6 +55,8 @@ interface FolderDeps {
    *  be saved stays open. The host shows the error (app.tsx toasts it);
    *  without one, folder.ts logs it. */
   onRootCloseSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
+  /** Learns the outcome of each save, and the new place of a document. */
+  saveFailures?: Pick<SaveFailures, "begin" | "moved">;
 }
 
 /** MRK-108's name for the shared unsaved-tab record: MRK-131 moved the
@@ -137,7 +140,7 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
 }
 
 export function createFolder(deps: FolderDeps) {
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onFileRenamed, confirmUnsavedRootClose, onRootCloseSaveFailed } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onFileRenamed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -757,14 +760,27 @@ export function createFolder(deps: FolderDeps) {
     await handleCloseAllRoots(rootIds, true, inventorySnapshot, writtenContents);
   }
 
+  /** Saves the document of the active pane (autosave and the Save command). */
   async function handleEditorSave() {
+    await saveShownDocument(state.paneManager.activePane());
+  }
+
+  /** "Try again" of the notice of a tab, shown or not. Null when it holds no text
+   *  to save. */
+  async function saveTab(ref: TabRef): Promise<SaveResult | null> {
+    const copy = copyOf(state.paneManager.panes(), ref);
+    const rootPath = rootPaths().get(ref.rootId);
+    if (!copy?.unsaved || copy.inTransition || !rootPath) return null;
+    return writeTab(ref, rootPath, copy.text);
+  }
+
+  async function saveShownDocument(targetPane: PaneStore) {
     // Pin the pane that originated the save — autosave fires 1s after
     // the last edit, and the user can flip panes during that window.
     // Without pinning, `state.setSavedContent` would clear the dirty
     // mark of whichever pane is active when the disk write returns,
     // not the pane whose buffer we actually persisted. See Round 4
     // Lesson 6 for the canonical write-up.
-    const targetPane = state.paneManager.activePane();
     const tab = targetPane.tabs.getActiveTab();
     const entry = targetPane.selectedFile();
     // A tab with no file has an empty path: there is nowhere to write its text.
@@ -794,17 +810,23 @@ export function createFolder(deps: FolderDeps) {
     const rootId = documentRootId(targetPane);
     const rootPath = rootId ? rootPaths().get(rootId) : null;
     if (!rootId || !rootPath) return;
+    await writeTab(refOf({ pane: targetPane, tab }), rootPath, targetPane.editorContent());
+  }
 
+  /** The tabs with a write on its way, which a rename can change meanwhile. */
+  const writing = new Set<TabRef>();
+
+  async function writeTab(ref: TabRef, rootPath: string, content: string): Promise<SaveResult> {
+    const attempt = saveFailures?.begin(ref, content);
+    const written = { ...ref };
+    writing.add(written);
     try {
-      const absolutePath = `${rootPath}/${entry.path}`;
-      const content = targetPane.editorContent();
-      await writeFile(absolutePath, content);
-      const stillCurrent = targetPane.tabs.activeTabId() === tab.id
-        && targetPane.selectedFile()?.path === entry.path
-        && documentRootId(targetPane) === rootId;
-      if (stillCurrent) {
-        targetPane.setSavedContent(content);
-      } else {
+      await writeFile(`${rootPath}/${ref.path}`, content);
+      // Undefined when the tab closed: there is nothing to mark.
+      const live = copyOf(state.paneManager.panes(), written, content);
+      if (live && live.pane.tabs.activeTabId() === live.tab.id && !live.inTransition) {
+        live.pane.setSavedContent(content);
+      } else if (live) {
         // MRK-108 F4: the tab this save wrote is no longer the pane's
         // current document — a tab switch during the write flushed the
         // buffer into the record (create-tab-store.ts activateTab →
@@ -812,10 +834,16 @@ export function createFolder(deps: FolderDeps) {
         // saved, active or not: the dirty readers (the workspace-close scan,
         // the Close Tab prompt, the tab bar) must not keep seeing a stale
         // savedContent for a tab whose content is now on disk.
-        targetPane.tabs.updateTabContent(tab.id, { savedContent: content });
+        live.pane.tabs.updateTabContent(live.tab.id, { savedContent: content });
       }
+      attempt?.saved();
+      return "saved";
     } catch (e) {
       console.error("Failed to save file:", e);
+      attempt?.failed(e);
+      return { error: e };
+    } finally {
+      writing.delete(written);
     }
   }
 
@@ -875,6 +903,10 @@ export function createFolder(deps: FolderDeps) {
         onFileRenamed?.(pane, rootId, tab.filePath, {
           kind: "file", path, name: path.slice(path.lastIndexOf("/") + 1),
         }, newRootId, tab.id);
+        if (!onFileRenamed) continue;
+        const to = { tabId: pane.tabs.resolveTabId(tab.id), rootId: newRootId, path };
+        moveRefs(writing, pane, tab.id, to);
+        saveFailures?.moved(pane, tab.id, to);
       }
     }
   }
@@ -1078,6 +1110,7 @@ export function createFolder(deps: FolderDeps) {
     handleRevealInFileManager,
     handleDelete,
     handleEditorSave,
+    saveTab,
     handleOpenFolder,
     handleRename,
     openFolderPath,
