@@ -19,6 +19,7 @@ files:
   - apps/desktop/src/components/excalidraw-frame.tsx
   - apps/desktop/src/lib/media-asset.ts
   - packages/ui/src/lib/media-notice.ts
+  - packages/ui/src/components/preview.tsx
 ---
 
 ## Objetivo do usuário

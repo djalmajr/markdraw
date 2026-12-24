@@ -23,10 +23,7 @@
   "surfaces": {
     "command": {
       "title": "Tauri commands",
-      "list": {
-        "files": ["apps/desktop/src-tauri/src/lib.rs"],
-        "pattern": "(?<=generate_handler!\\[[^\\]]*)\\b(?<id>[a-z_][a-z0-9_]*)(?=\\s*[,\\]])"
-      },
+      "list": { "command": ["node", "tools/coverage/list-commands.mjs"] },
       "files": ["apps/desktop/src-tauri/src/**/*.rs"]
     }
   },

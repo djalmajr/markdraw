@@ -1,6 +1,8 @@
 // Preload of `bun test`: the counters of vite-istanbul.mjs, for the suites that
 // Bun runs. coverage.config.json loads it with BUN_OPTIONS, so a `bun test` that
 // a test starts is counted too. Without COVERAGE_DIR it does nothing.
+// Code that a test runs in a Bun Worker is NOT counted: the worker has its own
+// counters, and nothing writes them. No suite does it today.
 // Input of the source: { "platform": "app", "files": "bun-*.json" }.
 import { afterAll } from "bun:test"
 import { randomUUID } from "node:crypto"
