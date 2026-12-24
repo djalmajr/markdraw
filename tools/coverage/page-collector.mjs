@@ -21,6 +21,7 @@ const WORKER = /\/packages\/core\/src\/convert-worker\.ts\?(?:.*&)?worker_file\b
 const LAST_MS = 4_000
 const WRITE_MS = 1_000
 
+const REFUSED = "a message of a page was refused: the numbers can be lower than what ran"
 const NOT_READ = "the app ended before its last counters were read: the numbers can be lower than what ran"
 
 /** The plugin, or nothing in a normal run. */
@@ -54,7 +55,7 @@ function pageCollector(dir) {
       totals.learn(file, counted.code)
       return worker ? { ...counted, code: `${counted.code};import ${JSON.stringify(CLIENT)}` } : counted
     },
-    transformIndexHtml: () => [{ tag: "script", attrs: { type: "module", src: `/@fs${CLIENT.startsWith("/") ? "" : "/"}${CLIENT.split(sep).join("/")}` }, injectTo: "head-prepend" }],
+    transformIndexHtml: () => [{ tag: "script", attrs: { type: "module", src: `/@fs${CLIENT.startsWith("/") ? "" : "/"}${CLIENT.split(sep).join("/")}` }, injectTo: "head-prepend" }, { tag: "meta", attrs: { name: "coverage-server", content: totals.id }, injectTo: "head-prepend" }],
     configureServer(server) {
       totals.start()
       server.middlewares.use(ADDRESS, async (request, response) => {
@@ -70,6 +71,7 @@ function pageCollector(dir) {
             response.statusCode = 204
           }
         } catch (err) {
+          totals.refused()
           server.config.logger.error(`coverage: ${err.message}`)
           response.statusCode = 500
         }
@@ -80,7 +82,9 @@ function pageCollector(dir) {
 }
 
 /** What every page of this server ran, added up. */
-class Totals {
+export class Totals {
+  /** Names this server to its pages: what a page of another one left is not of this run. */
+  id = randomUUID()
   #code = new Map() // file -> the function of the instrumenter that has its map
   #files = new Map() // file -> Istanbul data
   #pages = new Map()
@@ -104,6 +108,11 @@ class Totals {
     const map = code.match(/^function cov_\w+\(\) \{$[\s\S]*?^\}$/m)?.[0]
     if (!map) throw new Error(`the counters of ${file} have no map`)
     this.#code.set(file, map)
+  }
+
+  /** A message could not be added. Its text is not kept: only that it happened. */
+  refused() {
+    this.#losses.add(REFUSED)
   }
 
   #data(file) {

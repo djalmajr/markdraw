@@ -7,6 +7,8 @@ const EVERY_MS = 500
 /** What the browsers let a page send while it goes away is 64 KiB. */
 const PART = 50_000
 const LEFT = "__coverage_left"
+/** The server that gave this page. A worker has none, and leaves nothing. */
+const SERVER = globalThis.document?.querySelector('meta[name="coverage-server"]')?.content
 
 const id = crypto.randomUUID()
 const kind = typeof document === "undefined" ? "worker" : "page"
@@ -74,14 +76,15 @@ function close() {
   const texts = parts.map((part, i) => JSON.stringify({ id, kind, ...part, part: i + 1, parts: parts.length }))
   // What the browser does not take, the next page of this window sends.
   const left = texts.filter((text) => !navigator.sendBeacon(ADDRESS, text))
-  if (left.length > 0) localStorage.setItem(LEFT, JSON.stringify([...takeLeft(), ...left]))
+  if (left.length > 0) localStorage.setItem(LEFT, JSON.stringify({ server: SERVER, texts: [...takeLeft(), ...left] }))
 }
 
-/** What pages before this one could not send. Gone before the app looks at its storage. */
+/** What pages before this one could not send. Gone before the app looks at its storage.
+ *  A server that is not the one of this page would add all of it again. */
 function takeLeft() {
-  const left = JSON.parse(localStorage.getItem(LEFT) ?? "[]")
+  const { server, texts } = JSON.parse(localStorage.getItem(LEFT) ?? "{}")
   localStorage.removeItem(LEFT)
-  return left
+  return server === SERVER ? (texts ?? []) : []
 }
 
 if (kind === "page") for (const body of takeLeft()) void request(ADDRESS, { method: "POST", body })

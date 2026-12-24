@@ -88,6 +88,8 @@ node tools/coverage/coverage.mjs report --journey split-panes # uma jornada
 
 ### A janela real: e2e e exploração
 
+Pré-requisitos: os mesmos do e2e e da exploração no [`VALIDATION.md`](../../VALIDATION.md) (sessão Hyprland e, para explorar, `MARKDRAW_E2E_MODEL_API_KEY`).
+
 As duas fontes são manuais: o `run` sem `--only` não as inclui, porque elas abrem a instância e2e isolada, uma por vez na máquina, com a página de desenvolvimento instrumentada:
 
 ```bash
