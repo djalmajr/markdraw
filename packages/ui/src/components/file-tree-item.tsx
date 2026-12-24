@@ -666,13 +666,19 @@ export function FileTreeItem(props: FileTreeItemProps) {
       return;
     }
     busyRename = true;
-    const edited = app.editingPath();
+    const { path } = props.entry;
+    const { rootId } = props;
+    // By the time a slow rename ends, another row can be in edit mode: that
+    // edit is not this one's to close.
+    const editingAnotherRow = () => {
+      const now = app.editingPath();
+      return !!now && (now.path !== path || now.rootId !== rootId);
+    };
     props
       .onRename(props.entry, props.rootId, next)
       .then(() => {
         busyRename = false;
-        // Another row can be in edit mode by now: that edit is not this one's.
-        if (app.editingPath() !== edited) return;
+        if (editingAnotherRow()) return;
         app.setEditingPath(null);
         focusNav();
       })
@@ -681,8 +687,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
         // Revert text on error and exit edit mode
         if (nameRef) nameRef.textContent = props.entry.name;
         busyRename = false;
-        // Another row can be in edit mode by now: that edit is not this one's.
-        if (app.editingPath() !== edited) return;
+        if (editingAnotherRow()) return;
         app.setEditingPath(null);
         focusNav();
       });

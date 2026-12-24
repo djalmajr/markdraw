@@ -1512,6 +1512,67 @@ describe("FileTree inline rename while a document is open", () => {
     expect([...disk.keys()]).toEqual(before);
   });
 
+  it("ends the edit without renaming when a first document opens", async () => {
+    const app = await mountApp("/a");
+    await app.chooseRename("/a/docs");
+    typeName("dropped");
+    await app.open("/a/notes.md");
+    expect(app.editing()).toEqual([]);
+    expect(app.names()).not.toContain("dropped");
+    expect(disk.has("/a/docs/page.md")).toBe(true);
+  });
+
+  it("keeps the edit when the open document closes, and ends it when another opens", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/docs");
+    const pane = app.state.paneManager.activePane();
+    app.actions.closeTabs(pane, [pane.tabs.activeTabId()!]);
+    await settle();
+    expect(pane.selectedFile()).toBeNull();
+    expect(app.editing()).toEqual(["/a/docs"]);
+    await app.open("/a/other.md");
+    expect(app.editing()).toEqual([]);
+  });
+
+  it("ends the edit without renaming when the active pane changes to another document", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    app.state.paneManager.splitFromActive();
+    flush();
+    app.state.paneManager.setActivePane(1);
+    flush();
+    await app.open("/a/other.md");
+    await app.chooseRename("/a/docs");
+    typeName("dropped");
+    expect(app.editing()).toEqual(["/a/docs"]);
+    app.state.paneManager.setActivePane(0);
+    await settle();
+    expect(app.state.selectedFile()?.path).toBe("notes.md");
+    expect(app.editing()).toEqual([]);
+    expect(app.names()).not.toContain("dropped");
+    expect(disk.has("/a/docs/page.md")).toBe(true);
+  });
+
+  it("a slow rename closes the edit started again on its own row", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/other.md");
+    const release = hold("rename_file /a/other.md");
+    fireEvent.keyDown(typeName("moved.md"), { key: "Enter" });
+    await settle();
+    await app.chooseRename("/a/other.md");
+    release();
+    await settle();
+    expect(app.names()).toContain("moved.md");
+    // A new file with the old name must not open in edit mode.
+    disk.set("/a/other.md", "new");
+    await app.folder.refreshAllRoots();
+    await settle();
+    expect(app.names()).toContain("other.md");
+    expect(app.editing()).toEqual([]);
+  });
+
   it("ends the edit when the shown tab is a file renamed earlier, not the open one", async () => {
     const app = await mountApp("/a");
     await app.open("/a/notes.md");
