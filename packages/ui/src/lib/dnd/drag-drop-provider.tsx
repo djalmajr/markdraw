@@ -10,6 +10,7 @@ import type {
   DragOverEvent,
   DragStartEvent,
 } from "@dnd-kit/dom";
+import { defaultPlugins } from "./announcements.ts";
 import { DragDropContext } from "./context.ts";
 
 export interface DragDropProviderProps {
@@ -22,7 +23,8 @@ export interface DragDropProviderProps {
   /**
    * Manager configuration, read once when the manager is created
    * (`@dnd-kit/dom/index.js:2178-2191` resolves it against `defaultPreset`).
-   * Changing these props afterwards has no effect; pass a `manager` to
+   * Without `plugins`, that preset announces drags with the app's own texts
+   * (`announcements.ts`). Changing these props afterwards has no effect; pass a `manager` to
    * reconfigure.
    */
   plugins?: DragDropManagerInput["plugins"];
@@ -48,7 +50,7 @@ export function DragDropProvider(props: DragDropProviderProps): JSX.Element {
   const manager =
     props.manager ??
     new DragDropManager({
-      plugins: props.plugins,
+      plugins: props.plugins ?? defaultPlugins,
       sensors: props.sensors,
       modifiers: props.modifiers,
     });

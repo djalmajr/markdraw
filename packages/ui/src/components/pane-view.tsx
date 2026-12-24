@@ -13,6 +13,7 @@ import { effectivePaneEditorMode, type AppState, type FragmentSource } from "../
 import type { EditorHistory } from "../composables/create-editor-history-store.ts";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabScrollPositions } from "../composables/create-tab-store.ts";
+import { setMediaFailed } from "../lib/failed-media.ts";
 import { ContentToolbar } from "./content-toolbar.tsx";
 import { Editor, type EditorApi } from "./editor.tsx";
 import { EditorToolbar } from "./editor-toolbar.tsx";
@@ -549,6 +550,7 @@ export function PaneView(props: PaneViewProps) {
               src={mediaSrc()}
               loadBlob={mediaBlob()}
               fileName={pane().selectedFile()!.name}
+              onFailedChange={(failed) => setMediaFailed(untrack(pane), failed)}
             />
           </div>
         </Show>

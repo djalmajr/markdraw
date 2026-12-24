@@ -11,6 +11,7 @@ import {
   useDroppable,
 } from "./index.ts";
 import { useDragDropManager } from "./context.ts";
+import { switchLocale } from "@markdraw/i18n/solid";
 
 // The manager promotes `initializing` → `dragging` on a microtask and the
 // preact signal effects that feed the adapter run on their own queue; a
@@ -278,6 +279,99 @@ describe("drag operation", () => {
     expect(attr("b", "data-drop-target")).toBe("false");
 
     manager.destroy();
+  });
+});
+
+// MRK-216: the ids are internal (`item::<folder path>::<file path>`), so what a
+// screen reader hears is the name the entity gives, in the app's language.
+describe("announcements", () => {
+  const SOURCE = "item::/home/ana/vault::notes/a.md";
+  const TARGET = "item::/home/ana/vault::archive";
+
+  function Named(props: { id: string; name?: string }) {
+    const data = () => (props.name ? { name: props.name } : {});
+    const draggable = useDraggable({ id: props.id, get data() { return data(); } });
+    const droppable = useDroppable({ id: props.id, get data() { return data(); } });
+    return <div ref={(el: HTMLDivElement) => { draggable.ref(el); droppable.ref(el); }} />;
+  }
+
+  function mountNamed(source?: string, target?: string) {
+    let manager!: DragDropManager;
+    function Capture() {
+      manager = useDragDropManager()!;
+      return null;
+    }
+    render(() => (
+      <DragDropProvider>
+        <Capture />
+        <Named id={SOURCE} name={source} />
+        <Named id={TARGET} name={target} />
+      </DragDropProvider>
+    ));
+    return manager;
+  }
+  const status = () => document.querySelector("[role=status]")?.textContent;
+  const says = (text: string) => vi.waitFor(() => expect(status()).toBe(text), { timeout: 2000 });
+
+  it.each([
+    ["en", "a.md picked up.", "a.md is over archive.", "a.md dropped on archive.", "Dragging a.md was canceled."],
+    ["pt-BR", "a.md em arraste.", "a.md está sobre archive.", "a.md foi solto em archive.", "O arraste de a.md foi cancelado."],
+    ["es", "Arrastrando a.md.", "a.md está sobre archive.", "a.md se ha soltado en archive.", "Se canceló el arrastre de a.md."],
+  ] as const)("says the names in %s, on every step of a drag", async (locale, picked, over, dropped, canceled) => {
+    switchLocale(locale);
+    try {
+      const manager = mountNamed("a.md", "archive");
+      await flush();
+      manager.actions.start({ source: SOURCE, coordinates: { x: 0, y: 0 } });
+      await says(picked);
+      await flush();
+      manager.actions.setDropTarget(TARGET);
+      await says(over);
+      manager.actions.stop({});
+      await says(dropped);
+      await flush();
+      manager.actions.start({ source: SOURCE, coordinates: { x: 0, y: 0 } });
+      await says(picked);
+      await flush();
+      manager.actions.stop({ canceled: true });
+      await says(canceled);
+    } finally {
+      switchLocale("en");
+    }
+  });
+
+  it("says that it was dropped, and no place, when the place has no name", async () => {
+    const manager = mountNamed("a.md");
+    await flush();
+    manager.actions.start({ source: SOURCE, coordinates: { x: 0, y: 0 } });
+    await flush();
+    manager.actions.setDropTarget(TARGET);
+    await flush();
+    manager.actions.stop({});
+    await says("a.md dropped.");
+  });
+
+  it("says nothing, never the id, for something without a name", async () => {
+    const manager = mountNamed();
+    await flush();
+    manager.actions.start({ source: SOURCE, coordinates: { x: 0, y: 0 } });
+    await flush();
+    manager.actions.setDropTarget(TARGET);
+    await flush();
+    manager.actions.stop({});
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(status()).toBe("");
+  });
+
+  it("does not tell every draggable that the space bar picks it up", async () => {
+    mountNamed("a.md", "archive");
+    await flush();
+    await vi.waitFor(() => expect(document.querySelector("[aria-describedby]")).not.toBeNull());
+    const described = [...document.querySelectorAll("[aria-describedby]")];
+    expect(described).toHaveLength(2);
+    for (const el of described) {
+      expect(document.getElementById(el.getAttribute("aria-describedby")!)?.textContent).toBe("");
+    }
   });
 });
 

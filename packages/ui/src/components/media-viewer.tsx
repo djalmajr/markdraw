@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, createEffect, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -26,6 +26,16 @@ export interface MediaViewerProps {
    *  changes or the viewer unmounts. */
   loadBlob?: (() => Promise<Blob>) | null;
   fileName: string;
+  /** True when the file on the screen could not be read or displayed, and
+   *  false once the viewer leaves a file that had failed. */
+  onFailedChange?: (failed: boolean) => void;
+}
+
+/** What one opened file is shown from. The three values are read together. */
+interface MediaSource {
+  kind: MediaViewerProps["kind"];
+  src: string | null;
+  loadBlob: (() => Promise<Blob>) | null;
 }
 
 function clampScale(n: number): number {
@@ -40,13 +50,41 @@ function clampScale(n: number): number {
  * continuously-scrollable column of pages. No Tauri imports here — the host
  * injects the resolved `src`, keeping this component usable from the
  * web/extension builds too.
+ *
+ * The host reuses one viewer for every file of a pane. Each file handed over
+ * (the same one included, so a failure is tried again) gets a `MediaFile` of
+ * its own: address, error, loading text, page count and zoom belong to it, so
+ * an answer that arrives late for a file that was left has nowhere to show.
  */
 export function MediaViewer(props: MediaViewerProps) {
+  const source = createMemo<MediaSource>(() => ({
+    kind: props.kind,
+    src: props.src,
+    loadBlob: props.src ? null : (props.loadBlob ?? null),
+  }));
+  return (
+    <Show when={source()} keyed>
+      {(current: MediaSource) => <MediaFile source={current} fileName={props.fileName} onFailedChange={props.onFailedChange} />}
+    </Show>
+  );
+}
+
+function MediaFile(props: { source: MediaSource; fileName: string; onFailedChange?: (failed: boolean) => void }) {
+  // Constant for this instance: another source is another `MediaFile`.
+  const { kind, src, loadBlob } = untrack(() => props.source);
+  // Set once the pane shows another file, or none.
+  let left = false;
+  let failed = false;
+  function reportFailure() {
+    failed = true;
+    props.onFailedChange?.(true);
+  }
+
   // PDF zoom: an absolute scale we re-rasterize the pages at (+ fit-to-width).
   // Images use the shared pan-zoom hook below instead — transform-based, pannable.
   const [scale, setScale] = createSignal(1);
   // Image-only: fit-to-container mode (CSS object-fit). Zooming exits it.
-  const [fit, setFit] = createSignal(true);
+  const [fit, setFit] = createSignal(kind === "image");
   const [imageError, setImageError] = createSignal(false);
   // Image zoom + pan via `transform: translate(tx,ty) scale(scale)`. Multiplicative
   // step, clamped to the same MIN/MAX as the PDF path; cursor-anchored wheel +
@@ -55,42 +93,30 @@ export function MediaViewer(props: MediaViewerProps) {
   // 100%") with one mechanism that always works.
   const imageZoom = createPanZoom({ minScale: MIN_SCALE, maxScale: MAX_SCALE });
 
-  // `blob:` URL of the loaded fallback (see `loadBlob`). Exactly one is alive
-  // at a time: it is revoked on file switch and on unmount.
+  // `blob:` URL of the loaded fallback (see `loadBlob`), revoked on cleanup.
   const [blobUrl, setBlobUrl] = createSignal<string | null>(null);
-  const [blobLoading, setBlobLoading] = createSignal(false);
+  const [blobLoading, setBlobLoading] = createSignal(!!loadBlob);
   let currentBlobUrl: string | null = null;
-  let blobGen = 0;
-  function revokeBlob() {
-    if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
-    currentBlobUrl = null;
-  }
   // What the viewer actually loads: the host's asset URL, else the blob URL.
-  const effectiveSrc = () => props.src ?? blobUrl();
+  const effectiveSrc = () => src ?? blobUrl();
 
   createEffect(
-    () => (props.src ? null : (props.loadBlob ?? null)),
-    (loader) => {
-      blobGen++;
-      revokeBlob();
-      setBlobUrl(null);
-      setBlobLoading(false);
-      if (!loader) return;
-      const gen = blobGen;
-      setBlobLoading(true);
-      void loader()
+    () => undefined,
+    () => {
+      if (!loadBlob) return;
+      void loadBlob()
         .then((blob) => {
-          if (gen !== blobGen) return;
+          if (left) return;
           currentBlobUrl = URL.createObjectURL(blob);
           setBlobUrl(currentBlobUrl);
         })
         .catch((e) => {
-          if (gen === blobGen) {
-            console.error("[MediaViewer] failed to read file:", (e as { code?: string })?.code ?? "error");
-          }
+          if (left) return;
+          console.error("[MediaViewer] failed to read file:", (e as { code?: string })?.code ?? "error");
+          reportFailure();
         })
         .finally(() => {
-          if (gen === blobGen) setBlobLoading(false);
+          if (!left) setBlobLoading(false);
         });
     },
   );
@@ -136,82 +162,70 @@ export function MediaViewer(props: MediaViewerProps) {
     return 1;
   }
 
-  // Load (or tear down) the PDF whenever the source or kind changes —
-  // covers reusing the same pane for a different file.
+  // Load the PDF once its address is known.
   createEffect(
-    () => ({ kind: props.kind, src: effectiveSrc() }),
-    ({ kind, src }) => {
-    void (async () => {
-        cancelRenders();
-        releasePdf();
-        setScale(1);
-        imageZoom.reset();
-        setFit(kind === "image");
-        setImageError(false);
-        setPdfError(null);
-        setPageCount(0);
-        canvasRefs.length = 0;
-        if (kind !== "pdf" || !src) return;
-
-        setPdfLoading(true);
-        let task: PDFDocumentLoadingTask | undefined;
-        try {
-          const pdfjs = await import("pdfjs-dist");
-          pdfjs.GlobalWorkerOptions.workerSrc = PdfWorkerUrl;
-          // Fetch the bytes on the main thread instead of letting pdf.js
-          // fetch `src` from its worker: WebKitGTK answers status 0 for
-          // blob: URLs fetched that way ("Unexpected server response (0)"),
-          // which made blob PDFs fail to display. A main-thread fetch of a
-          // blob: URL works, and for non-blob sources it is equivalent.
-          const response = await fetch(src);
-          if (response.ok === false) {
-            throw new Error(`Failed to load PDF (${response.status})`);
-          }
-          const buf = await response.arrayBuffer();
-          // A newer load may have superseded this one during the fetch;
-          // there is no task yet, so just discard the bytes.
-          if (src !== untrack(effectiveSrc)) return;
-          task = pdfjs.getDocument({ data: new Uint8Array(buf) });
-          const doc = await task.promise;
-          // A newer load may have superseded this one mid-await.
-          if (src !== untrack(effectiveSrc)) {
-            void task.destroy();
-            return;
-          }
-          pdfLoadingTask = task;
-          pdfDoc = doc;
-          const first = await doc.getPage(1);
-          basePageWidth = first.getViewport({ scale: 1 }).width;
-          setScale(computeFitScale());
-          // Mounting the canvases (via pageCount) drives the render effect.
-          setPageCount(doc.numPages);
-        } catch (e) {
-          // The worker is already spawned once getDocument returned, so a
-          // corrupt/mislabeled file must release it too (pdf.js 6 has no
-          // document-level destroy). Once the task is stored, releasePdf()
-          // destroys it and clears the field, so cleanup won't destroy it twice.
-          if (task && pdfLoadingTask === task) releasePdf();
-          else void task?.destroy();
-          // Surfaces genuinely broken/mislabeled files (e.g. a .pdf that is
-          // actually text → pdf.js throws InvalidPDFException) without a
-          // silent blank canvas.
-          console.error("[MediaViewer] failed to load PDF:", (e as Error)?.message ?? e);
-          setPdfError((e as Error)?.message ?? String(e));
-        } finally {
-          setPdfLoading(false);
-        }
-    })();
+    () => (kind === "pdf" ? effectiveSrc() : null),
+    (address) => {
+      if (address) void loadPdf(address);
     },
   );
 
+  async function loadPdf(address: string): Promise<void> {
+    setPdfLoading(true);
+    try {
+      const pdfjs = await import("pdfjs-dist");
+      pdfjs.GlobalWorkerOptions.workerSrc = PdfWorkerUrl;
+      if (left) return;
+      // Fetch the bytes on the main thread instead of letting pdf.js
+      // fetch the address from its worker: WebKitGTK answers status 0 for
+      // blob: URLs fetched that way ("Unexpected server response (0)"),
+      // which made blob PDFs fail to display. A main-thread fetch of a
+      // blob: URL works, and for non-blob sources it is equivalent.
+      const response = await fetch(address);
+      if (response.ok === false) {
+        throw new Error(`Failed to load PDF (${response.status})`);
+      }
+      const buf = await response.arrayBuffer();
+      // The file was left during the fetch: there is no task yet, so just
+      // discard the bytes.
+      if (left) return;
+      // Stored at once: getDocument spawns the worker, so leaving the file (or
+      // failing) from here on must release it. Destroying a task that still
+      // loads rejects its promise, which the catch below ignores.
+      pdfLoadingTask = pdfjs.getDocument({ data: new Uint8Array(buf) });
+      const doc = await pdfLoadingTask.promise;
+      if (left) return;
+      pdfDoc = doc;
+      const first = await doc.getPage(1);
+      if (left) return;
+      basePageWidth = first.getViewport({ scale: 1 }).width;
+      setScale(computeFitScale());
+      // Mounting the canvases (via pageCount) drives the render effect.
+      setPageCount(doc.numPages);
+    } catch (e) {
+      // Leaving the file already released the worker, and its failure says
+      // nothing about the file on the screen.
+      if (left) return;
+      releasePdf();
+      // Surfaces genuinely broken/mislabeled files (e.g. a .pdf that is
+      // actually text → pdf.js throws InvalidPDFException) without a
+      // silent blank canvas.
+      console.error("[MediaViewer] failed to load PDF:", (e as Error)?.message ?? e);
+      setPdfError((e as Error)?.message ?? String(e));
+      reportFailure();
+    } finally {
+      if (!left) setPdfLoading(false);
+    }
+  }
+
   // Render every page into its canvas on load and on zoom change. Pages are
   // drawn sequentially; a generation counter + task cancellation bail out
-  // when a newer render (zoom or file switch) supersedes this pass.
+  // when a newer render (zoom) or a file switch supersedes this pass.
   createEffect(
     () => ({ count: pageCount(), scale: scale() }),
     ({ count }) => {
     void (async () => {
-        if (untrack(() => props.kind) !== "pdf" || !pdfDoc || count === 0) return;
+        if (!pdfDoc || count === 0) return;
         const gen = ++renderGen;
         cancelRenders();
         // Let the <For> mount its canvases before we reach for the refs.
@@ -240,8 +254,10 @@ export function MediaViewer(props: MediaViewerProps) {
   );
 
   onCleanup(() => {
-    blobGen++;
-    revokeBlob();
+    left = true;
+    if (failed) props.onFailedChange?.(false);
+    renderGen++;
+    if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
     cancelRenders();
     releasePdf();
   });
@@ -249,19 +265,19 @@ export function MediaViewer(props: MediaViewerProps) {
   // Zoom dispatches to the right engine: images use the pan-zoom hook
   // (multiplicative step + drag-to-pan), PDFs re-rasterize at an absolute scale.
   function zoomIn() {
-    if (props.kind === "image") {
+    if (kind === "image") {
       setFit(false);
       imageZoom.zoomIn();
     } else setScale((s) => clampScale(s + SCALE_STEP));
   }
   function zoomOut() {
-    if (props.kind === "image") {
+    if (kind === "image") {
       setFit(false);
       imageZoom.zoomOut();
     } else setScale((s) => clampScale(s - SCALE_STEP));
   }
   function fitView() {
-    if (props.kind === "image") {
+    if (kind === "image") {
       setFit(true);
       imageZoom.reset();
       return;
@@ -280,9 +296,9 @@ export function MediaViewer(props: MediaViewerProps) {
     imageZoom.handlers.onPointerDown(e);
   }
 
-  const displayScale = () => (props.kind === "image" ? imageZoom.scale() : scale());
+  const displayScale = () => (kind === "image" ? imageZoom.scale() : scale());
   const zoomLabel = () =>
-    fit() && props.kind === "image" ? m.media_fit_label() : `${Math.round(displayScale() * 100)}%`;
+    fit() && kind === "image" ? m.media_fit_label() : `${Math.round(displayScale() * 100)}%`;
   const zoomOutDisabled = () => !fit() && displayScale() <= MIN_SCALE;
   const zoomInDisabled = () => !fit() && displayScale() >= MAX_SCALE;
 
@@ -298,7 +314,7 @@ export function MediaViewer(props: MediaViewerProps) {
     <div class="media-viewer">
       <div class="media-toolbar no-print">
         <span class="media-filename" title={props.fileName}>{props.fileName}</span>
-        <Show when={props.kind === "pdf" && pageCount() > 0}>
+        <Show when={kind === "pdf" && pageCount() > 0}>
           <span class="media-page-value">
             {pageCount()} {(useLocale(), pageCount() === 1 ? m.media_page() : m.media_pages())}
           </span>
@@ -314,12 +330,12 @@ export function MediaViewer(props: MediaViewerProps) {
           onFit={fitView}
           zoomInLabel={(useLocale(), m.media_zoom_in())}
           zoomOutLabel={(useLocale(), m.media_zoom_out())}
-          fitLabel={(useLocale(), props.kind === "pdf" ? m.media_fit_width() : m.media_fit_window())}
+          fitLabel={(useLocale(), kind === "pdf" ? m.media_fit_width() : m.media_fit_window())}
         />
       </div>
 
       <Show
-        when={props.kind === "image"}
+        when={kind === "image"}
         fallback={
           <div class="media-stage" ref={stageRef}>
             <Show
@@ -374,7 +390,11 @@ export function MediaViewer(props: MediaViewerProps) {
                 src={effectiveSrc()!}
                 alt={props.fileName}
                 style={imageStyle()}
-                onError={() => setImageError(true)}
+                onError={() => {
+                  if (left) return;
+                  setImageError(true);
+                  reportFailure();
+                }}
               />
             </Show>
           </Show>
