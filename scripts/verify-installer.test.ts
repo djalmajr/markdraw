@@ -272,6 +272,15 @@ describe.concurrent("a good installer", () => {
     expect(folder).toStartWith(join(fake, "temp/run-"));
   }));
 
+  // The package has a spare of libwayland-server and libGLESv2 (MRK-209): with
+  // either of them installed, the check would not see that the spare is gone.
+  test("the AppImage opens on a machine with only what it asks for", () => onMachine(async ({ check }) => {
+    const { calls } = await check("Markdraw-linux-x64.AppImage");
+    expect(calls.filter((call) => call.startsWith("apt-get install"))).toEqual([
+      expect.stringMatching(/ libfuse2t64 fuse3 libegl1$/),
+    ]);
+  }));
+
   test("on Windows nothing asks a question", () => onMachine(async ({ check }) => {
     expect((await check("Markdraw-windows-x64.exe")).calls).toContain("Markdraw-windows-x64.exe /S");
     const { calls } = await check("Markdraw-windows-x64.msi");
