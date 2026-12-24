@@ -2951,7 +2951,7 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
       const failures: SaveFailures = createSaveFailures({
         panes: () => paneManager.panes(),
         rootPathOf: () => "/work/root1",
-        saveDocument: async () => {},
+        saveDocument: async () => null,
         saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
       });
       const folder = createFolder({
@@ -2963,7 +2963,7 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
       });
       return { failures, folder, dispose };
     });
-    const shown = () => app.failures.noticeOf("root1", "a.md")?.text() ?? null;
+    const shown = () => app.failures.noticeOf(pane)?.text() ?? null;
     const settle = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); flush(); await Promise.resolve(); flush(); };
     const save = (text: string) => {
       pane.setEditorContent(text);

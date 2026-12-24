@@ -187,20 +187,18 @@ export function PaneView(props: PaneViewProps) {
   const docRootId = createMemo(() => documentRootId(pane()));
   const matchesPane = (target: { rootId: string; path: string }) =>
     docRootId() === target.rootId && pane().selectedFile()?.path === target.path;
-  const notice = createMemo(() => {
+  const notice = createMemo(() => s.documentNotice?.(pane()) ?? null);
+  // Two panes can say the same words about one document: screen readers hear the
+  // first one. Another reason, or another document, is heard too.
+  const announcesNotice = createMemo(() => {
     const rootId = docRootId();
     const path = pane().selectedFile()?.path;
-    return rootId && path ? s.documentNotice?.(rootId, path) ?? null : null;
-  });
-  // The same document in two panes shows its notice in both; the first one is
-  // the one screen readers hear.
-  const announcesNotice = () => {
-    const rootId = docRootId();
-    const path = pane().selectedFile()?.path;
+    const text = notice()?.text();
     const first = s.paneManager.panes().find((other) =>
-      other.selectedFile()?.path === path && documentRootId(other) === rootId);
+      other.selectedFile()?.path === path && documentRootId(other) === rootId
+      && s.documentNotice(other)?.text() === text);
     return first === undefined || first === pane();
-  };
+  });
   /** The button that had the focus is gone: back to the text, unless the focus
    *  already went somewhere else. */
   function focusText() {

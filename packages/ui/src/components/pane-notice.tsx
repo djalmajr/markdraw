@@ -18,8 +18,8 @@ export interface DocumentNotice {
 export interface PaneNoticeProps {
   notice: DocumentNotice;
   pane: PaneStore;
-  /** Screen readers hear the text. False when another pane shows the same
-   *  notice, or they would hear it twice. */
+  /** Screen readers hear the text. False when another pane says the same, or they
+   *  would hear it twice. */
   announce: boolean;
   /** The notice left with the focus inside it. */
   onFocusLost?: () => void;

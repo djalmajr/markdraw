@@ -53,7 +53,7 @@ let disk: Map<string, string>;
 /** The answer of the disk to a write: a message refuses it. */
 let refuse: (path: string, text: string) => string | null | Promise<string | null>;
 /** What the person picks in the dialog of "Save a copy…". */
-let picked: string | null;
+let picked: string | null | Promise<string>;
 let dialogs: Record<string, string | null>[];
 const disposers: (() => Promise<void>)[] = [];
 
@@ -87,6 +87,12 @@ beforeEach(() => {
         }
         return;
       }
+      case "move_path": {
+        const [from, to] = [`${args.srcRoot}/${args.srcRelative}`, `${args.dstRoot}/${args.dstRelative}`];
+        disk.set(to, disk.get(from)!);
+        disk.delete(from);
+        return;
+      }
       case "save_file_dialog": dialogs.push(args); return picked;
       case "plugin:event|listen": return 1;
     }
@@ -115,7 +121,7 @@ const settle = async (ms = 0) => {
 /** Longer than the wait of the autosave, 1 s after the last edit. */
 const autosave = () => settle(400);
 
-async function mountApp() {
+async function mountApp(platform = "Linux x86_64") {
   const watcher = new FileWatcher(() => {});
   const toasts: string[] = [];
   const answers: ("confirm" | "deny" | "cancel")[] = [];
@@ -131,7 +137,7 @@ async function mountApp() {
       applyTheme: () => {},
       convertAdoc: async () => ({ html: "", frontmatter: null }),
       convertMarkdown: async ({ fileContent }) => ({ html: `<p>${fileContent}</p>`, frontmatter: null }),
-      documentNotice: (rootId, path) => failures.noticeOf(rootId, path),
+      documentNotice: (pane) => failures.noticeOf(pane),
     });
     const [rootPaths, setRootPaths] = createSignal(new Map<string, string>());
     const loader = createFileLoader({ state, rootPaths, watcher });
@@ -144,14 +150,14 @@ async function mountApp() {
         pick: (defaultName) => invoke("save_file_dialog", { defaultName }) as Promise<string | null>,
         write: writeFile,
         tell: (text) => { toasts.push(text); },
-        platform: "Linux x86_64",
+        platform,
       },
     });
     const ask = async (tabs: readonly { fileName: string }[]) => {
       asked.push(tabs.map((tab) => tab.fileName));
       return answers.shift() ?? "cancel";
     };
-    const onFailure = (error: unknown, tab: { rootId: string; filePath: string }) => {
+    const onFailure = (error: unknown, tab: { rootId: string; filePath: string; content: string }) => {
       if (!failures.reportClose(error, tab)) toasts.push(`toast: ${tab.filePath}`);
     };
     const folder: ReturnType<typeof createFolder> = createFolder({
@@ -203,8 +209,8 @@ async function done<T>(work: Promise<T>): Promise<T> {
   return work;
 }
 
-async function open(app: App, entry: FSEntry, pane = app.manager.activePane()) {
-  await done(Promise.resolve(app.actions.openFile(entry, ROOT, true)));
+async function open(app: App, entry: FSEntry, pane = app.manager.activePane(), root = ROOT) {
+  await done(Promise.resolve(app.actions.openFile(entry, root, true)));
   await settle();
   pane.setEditorMode("edit");
   await settle();
@@ -216,14 +222,31 @@ async function type(text: string, index = 0) {
 }
 
 /** `notes.md` open, edited, and refused by the disk at the autosave. */
-async function failed(answer = DENIED) {
-  const app = await mountApp();
+async function failed(answer = DENIED, platform?: string) {
+  const app = await mountApp(platform);
   await open(app, notes);
   refuse = () => answer;
   await type("!");
   await autosave();
   return app;
 }
+
+/** `notes.md` in both panes, which are left with the text of the disk in the
+ *  second one. */
+async function bothPanes(app: App) {
+  app.manager.splitFromActive();
+  flush();
+  await open(app, notes);
+}
+const focusPane = async (app: App, index: number) => { app.manager.setActivePane(index); await settle(); };
+const isUnsaved = (app: App, index: number) => {
+  const pane = app.manager.panes()[index]!;
+  return pane.editorContent() !== pane.savedContent();
+};
+const showTab = async (app: App, pane: PaneStore, id: string) => {
+  await done(Promise.resolve(app.actions.activateTab(pane, id)));
+  await settle();
+};
 
 describe("PaneNotice", () => {
   it("draws the text and the buttons it is given, and tells which pane was used", () => {
@@ -475,34 +498,6 @@ describe("the notice belongs to one document", () => {
     expect(noticeText()).toBe(deniedText("notes.md"));
   });
 
-  it("both panes show it, one is announced, and Try again works in the pane without the text", async () => {
-    const app = await failed();
-    app.manager.splitFromActive();
-    flush();
-    await open(app, notes);
-    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), deniedText("notes.md")]);
-    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
-    // The second pane read the file: it holds the text of the disk.
-    expect(app.manager.panes()[1]!.editorContent()).toBe("notes");
-    refuse = () => null;
-    button("Try again", 1).click();
-    await settle();
-    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
-    expect([strip(0), strip(1)]).toEqual([null, null]);
-  });
-
-  it("the pane that stays announces it when the first one shows another document", async () => {
-    const app = await failed();
-    app.manager.splitFromActive();
-    flush();
-    await open(app, notes);
-    app.manager.setActivePane(0);
-    flush();
-    await open(app, doc);
-    expect(strip(0)).toBeNull();
-    expect(strip(1)!.querySelector('[role="alert"]')!.textContent).toBe(deniedText("notes.md"));
-  });
-
   it("goes with the tab to the other pane, and back when the split closes", async () => {
     const app = await failed();
     app.actions.moveTab(app.manager.activePane().tabs.activeTabId()!, 0);
@@ -637,6 +632,42 @@ describe("the other ways to save say it once", () => {
     expect(app.manager.activePane().tabs.tabs()).toHaveLength(1);
   });
 
+  it("Save and close fails after the person typed more: the notice is about the text that is there", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await type("!");
+    const gate = Promise.withResolvers<string | null>();
+    refuse = () => gate.promise;
+    app.answers.push("confirm");
+    const closing = app.closeTab(app.manager.activePane(), app.manager.activePane().tabs.activeTabId()!);
+    await settle();
+    await type("?");
+    gate.resolve(DENIED);
+    await closing;
+    await settle();
+    expect(noticeText()).toBe(deniedText("notes.md"));
+    expect(app.toasts).toEqual([]);
+  });
+
+  it("Save and close fails for one text while the other pane got another: only the written text has the notice", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await bothPanes(app);
+    await type("!", 0);
+    await type("!", 1);
+    const gate = Promise.withResolvers<string | null>();
+    refuse = () => gate.promise;
+    const [first] = app.manager.panes();
+    app.answers.push("confirm");
+    const closing = app.closeTab(first!, first!.tabs.activeTabId()!);
+    await settle();
+    await type("?", 1);
+    gate.resolve(DENIED);
+    await closing;
+    await settle();
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), null]);
+  });
+
   it("Save and close of a tab nobody sees: a toast, and the notice when it is shown", async () => {
     const app = await mountApp();
     await open(app, notes);
@@ -702,5 +733,424 @@ describe("the other ways to save say it once", () => {
     await again;
     expect(app.exits).toEqual([0]);
     expect(strip()).toBeNull();
+  });
+});
+
+describe("one document in two panes: each pane tells about its own text", () => {
+  it("the other pane, whose text is on the disk, shows nothing", async () => {
+    const app = await failed();
+    await bothPanes(app);
+    expect(app.manager.panes()[1]!.editorContent()).toBe("notes");
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), null]);
+    expect(strip(0)!.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it("the text of one pane failed, the other one is typed and saved: the notice stays with the text that is not on the disk", async () => {
+    const app = await failed();
+    await bothPanes(app);
+    refuse = () => null;
+    await type("B", 1);
+    await autosave();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notesB");
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), null]);
+    button("Try again", 0).click();
+    await settle();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+    expect([strip(0), strip(1)]).toEqual([null, null]);
+  });
+
+  for (const pressed of [0, 1]) {
+    it(`both texts failed, Try again in pane ${pressed + 1} saves the text of that pane, and the other keeps its notice`, async () => {
+      const app = await failed();
+      await bothPanes(app);
+      await type("B", 1);
+      await autosave();
+      expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), deniedText("notes.md")]);
+      refuse = () => null;
+      button("Try again", pressed).click();
+      await settle();
+      expect(disk.get(`${ROOT}/notes.md`)).toBe(["notes!", "notesB"][pressed]);
+      const other = 1 - pressed;
+      expect(strip(pressed)).toBeNull();
+      expect(noticeText(other)).toBe(deniedText("notes.md"));
+      expect([isUnsaved(app, pressed), isUnsaved(app, other)]).toEqual([false, true]);
+    });
+
+    it(`both texts failed, Save a copy in pane ${pressed + 1} writes the text of that pane`, async () => {
+      const app = await failed();
+      await bothPanes(app);
+      await type("B", 1);
+      await autosave();
+      refuse = () => null;
+      picked = "/elsewhere/copy.md";
+      button("Save a copy…", pressed).click();
+      await settle();
+      expect(disk.get("/elsewhere/copy.md")).toBe(["notes!", "notesB"][pressed]);
+    });
+  }
+
+  it("the text that failed is in a hidden tab, and the other pane saves: the notice is there when the tab is shown", async () => {
+    const app = await failed();
+    const [first] = app.manager.panes();
+    const hidden = first!.tabs.activeTabId()!;
+    await open(app, doc);
+    await bothPanes(app);
+    refuse = () => null;
+    await type("B", 1);
+    await autosave();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notesB");
+    expect([strip(0), strip(1)]).toEqual([null, null]);
+    await showTab(app, first!, hidden);
+    expect(noticeText(0)).toBe(deniedText("notes.md"));
+  });
+
+  for (const order of [["failed", "saved"], ["saved", "failed"]] as const) {
+    it(`a failure of one and a success of the other, answered ${order.join(" then ")}: only the failed text has the notice`, async () => {
+      const app = await mountApp();
+      await open(app, notes);
+      await bothPanes(app);
+      const [a, b] = [Promise.withResolvers<string | null>(), Promise.withResolvers<string | null>()];
+      refuse = (_path, text) => (text === "notesA" ? a.promise : b.promise);
+      await type("A", 0);
+      await focusPane(app, 0);
+      void app.folder.handleEditorSave();
+      await type("B", 1);
+      await focusPane(app, 1);
+      void app.folder.handleEditorSave();
+      for (const answer of order) {
+        if (answer === "failed") a.resolve(FULL); else b.resolve(null);
+        await settle();
+      }
+      expect([noticeText(0), noticeText(1)]).toEqual([fullText("notes.md"), null]);
+    });
+  }
+
+  it("the same text refused in both: heard once, and saving it in one pane is enough", async () => {
+    const app = await failed();
+    await bothPanes(app);
+    await type("!", 1);
+    await autosave();
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), deniedText("notes.md")]);
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    refuse = () => null;
+    button("Try again", 0).click();
+    await settle();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+    expect([strip(0), strip(1)]).toEqual([null, null]);
+  });
+
+  it("the pane that failed closes while the other one is saving the same text: the notice waits there for the answer", async () => {
+    const app = await failed();
+    await bothPanes(app);
+    const gate = Promise.withResolvers<string | null>();
+    refuse = () => gate.promise;
+    await type("!", 1);
+    await autosave();
+    const [first] = app.manager.panes();
+    app.answers.push("deny");
+    await app.closeTab(first!, first!.tabs.activeTabId()!);
+    await settle();
+    expect([noticeText(0), noticeText(1)]).toEqual([null, deniedText("notes.md")]);
+    gate.resolve(null);
+    await settle();
+    expect(strip(1)).toBeNull();
+  });
+
+  it("two reasons are both heard", async () => {
+    const app = await failed();
+    await bothPanes(app);
+    refuse = () => FULL;
+    await type("B", 1);
+    await autosave();
+    expect([...document.querySelectorAll('[role="alert"]')].map((el) => el.textContent))
+      .toEqual([deniedText("notes.md"), fullText("notes.md")]);
+  });
+
+  it("closing the copy that failed forgets it, although the other pane has a text not saved yet", async () => {
+    const app = await failed();
+    await bothPanes(app);
+    await type("B", 1);
+    const [first, second] = app.manager.panes();
+    app.answers.push("deny");
+    await app.closeTab(first!, first!.tabs.activeTabId()!);
+    await settle();
+    expect(isUnsaved(app, 1)).toBe(true);
+    expect([strip(0), strip(1)]).toEqual([null, null]);
+    expect(second!.editorContent()).toBe("notesB");
+  });
+
+  it("closing the copy that is on the disk leaves the notice of the other", async () => {
+    const app = await failed();
+    await bothPanes(app);
+    const second = app.manager.panes()[1]!;
+    await app.closeTab(second, second.tabs.activeTabId()!);
+    await settle();
+    expect(noticeText(0)).toBe(deniedText("notes.md"));
+  });
+
+  it("closing the split keeps the notice of the text that failed in the pane that closes", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await bothPanes(app);
+    refuse = () => DENIED;
+    await type("B", 1);
+    await autosave();
+    expect([noticeText(0), noticeText(1)]).toEqual([null, deniedText("notes.md")]);
+    app.manager.collapseRightPane();
+    await settle();
+    expect(app.manager.panes()[0]!.editorContent()).toBe("notesB");
+    expect(noticeText(0)).toBe(deniedText("notes.md"));
+    // Its text is known by the pane now, not only by what it says.
+    await type("?", 0);
+    expect(noticeText(0)).toBe(deniedText("notes.md"));
+  });
+
+  it("the file open through a folder and through its parent: each copy keeps its own notice, and the same text saved through one is enough", async () => {
+    disk.set(`${ROOT}/docs/deep.md`, "deep");
+    const app = await mountApp();
+    await open(app, { kind: "file", name: "deep.md", path: "docs/deep.md" });
+    refuse = () => DENIED;
+    await type("A", 0);
+    await autosave();
+    app.manager.splitFromActive();
+    flush();
+    await app.folder.openFolderPath(`${ROOT}/docs`);
+    await open(app, file("deep.md"), app.manager.activePane(), `${ROOT}/docs`);
+    refuse = () => null;
+    await type("B", 1);
+    await autosave();
+    expect(disk.get(`${ROOT}/docs/deep.md`)).toBe("deepB");
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("deep.md"), null]);
+    const view = editor(1);
+    view.dispatch({ changes: { from: 4, to: 5, insert: "A" }, userEvent: "input.type" });
+    await settle();
+    await autosave();
+    expect(disk.get(`${ROOT}/docs/deep.md`)).toBe("deepA");
+    expect([strip(0), strip(1)]).toEqual([null, null]);
+  });
+});
+
+describe("what changes while the dialog of Save a copy is open", () => {
+  /** `notes.md` failed, the disk works again, and the dialog is open. */
+  async function asking() {
+    const app = await failed();
+    refuse = () => null;
+    const answer = Promise.withResolvers<string>();
+    picked = answer.promise;
+    button("Save a copy…").click();
+    await settle();
+    expect(dialogs).toHaveLength(1);
+    const pane = app.manager.activePane();
+    const pick = async (path: string) => { answer.resolve(path); await settle(); };
+    return { app, pane, tabId: pane.tabs.activeTabId()!, pick };
+  }
+
+  it("renamed, and the old name is picked: a copy with the old name, and the document stays unsaved", async () => {
+    const { app, pick } = await asking();
+    await app.folder.handleRename(notes, ROOT, "renamed.md");
+    await settle();
+    await pick(`${ROOT}/notes.md`);
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+    expect(disk.get(`${ROOT}/renamed.md`)).toBe("notes");
+    expect(noticeText()).toBe(deniedText("renamed.md"));
+  });
+
+  it("renamed, and the new name is picked: it is the save of the document", async () => {
+    const { app, pick } = await asking();
+    await app.folder.handleRename(notes, ROOT, "renamed.md");
+    await settle();
+    await pick(`${ROOT}/renamed.md`);
+    expect(disk.get(`${ROOT}/renamed.md`)).toBe("notes!");
+    expect(isUnsaved(app, 0)).toBe(false);
+    expect(strip()).toBeNull();
+  });
+
+  for (const place of [`${ROOT}/notes.md`, "/elsewhere/copy.md"]) {
+    it(`closed with Discard, and ${place} is picked: the text is written there`, async () => {
+      const { app, pane, tabId, pick } = await asking();
+      app.answers.push("deny");
+      await app.closeTab(pane, tabId);
+      await settle();
+      expect(pane.tabs.tabs()).toHaveLength(0);
+      await pick(place);
+      expect(disk.get(place)).toBe("notes!");
+      expect(app.toasts).toEqual([]);
+    });
+  }
+
+  it("closed with Discard, and the place refuses the text: a message", async () => {
+    const { app, pane, tabId, pick } = await asking();
+    app.answers.push("deny");
+    await app.closeTab(pane, tabId);
+    await settle();
+    refuse = () => FULL;
+    await pick(`${ROOT}/notes.md`);
+    expect(app.toasts).toEqual([fullText("notes.md")]);
+  });
+
+  it("its folder closed, and its own file picked: the text is written there", async () => {
+    const { app, pick } = await asking();
+    app.answers.push("deny");
+    await app.folder.requestCloseRoot(ROOT);
+    await settle();
+    await pick(`${ROOT}/notes.md`);
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+  });
+
+  it("closed, with another text of the document in the other pane: the text of the button is written, not that one", async () => {
+    const { app, pane, tabId, pick } = await asking();
+    await bothPanes(app);
+    refuse = () => DENIED;
+    await type("B", 1);
+    app.answers.push("deny");
+    await app.closeTab(pane, tabId);
+    await settle();
+    refuse = () => null;
+    await pick(`${ROOT}/notes.md`);
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+    expect(app.manager.panes()[1]!.editorContent()).toBe("notesB");
+  });
+
+  it("another tab shown, and its own file picked: the text of the document is written, and no other", async () => {
+    const { app, pane, tabId, pick } = await asking();
+    await open(app, doc);
+    await pick(`${ROOT}/notes.md`);
+    expect([disk.get(`${ROOT}/notes.md`), disk.get(`${ROOT}/doc.md`)]).toEqual(["notes!", "doc"]);
+    await showTab(app, pane, tabId);
+    expect(strip()).toBeNull();
+  });
+
+  it("another tab shown, and its own file refuses again: a message, because the notice is not on the screen", async () => {
+    const { app, pick } = await asking();
+    await open(app, doc);
+    refuse = () => FULL;
+    await pick(`${ROOT}/notes.md`);
+    expect(app.toasts).toEqual([fullText("notes.md")]);
+  });
+
+  it("its own file refuses again with the notice on the screen: the notice tells, once", async () => {
+    const { app, pick } = await asking();
+    refuse = () => FULL;
+    await pick(`${ROOT}/notes.md`);
+    expect(noticeText()).toBe(fullText("notes.md"));
+    expect(app.toasts).toEqual([]);
+  });
+
+  it("its own file is taken away by a rename during the write: a message", async () => {
+    const { app, pick } = await asking();
+    refuse = () => GONE;
+    await pick(`${ROOT}/notes.md`);
+    expect(app.toasts).toEqual([
+      "“notes.md” could not be saved. The system answered: The file was renamed, moved or deleted before it was saved. Your text is still here.",
+    ]);
+  });
+
+  it("moved to the other pane, and its own file picked: it is the save of the document", async () => {
+    const { app, tabId, pick } = await asking();
+    app.actions.moveTab(tabId, 0);
+    await settle();
+    await pick(`${ROOT}/notes.md`);
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+    expect([isUnsaved(app, 1), strip(1)]).toEqual([false, null]);
+  });
+
+  it("saved with more text meanwhile, and its own file picked: the older text does not replace it", async () => {
+    const { app, pick } = await asking();
+    await type("?");
+    await autosave();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!?");
+    await pick(`${ROOT}/notes.md`);
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!?");
+    expect(isUnsaved(app, 0)).toBe(false);
+  });
+});
+
+describe("the place of a document", () => {
+  it("the notice follows a document moved to another folder of the app", async () => {
+    disk.set("/other/x.md", "x");
+    const app = await mountApp();
+    await app.folder.openFolderPath("/other");
+    await open(app, notes);
+    refuse = () => DENIED;
+    await type("!");
+    await autosave();
+    await done(app.folder.handleMove(notes, "", ROOT, "/other"));
+    await settle();
+    expect(noticeText()).toBe(deniedText("notes.md"));
+    refuse = () => null;
+    button("Try again").click();
+    await settle();
+    expect(disk.get("/other/notes.md")).toBe("notes!");
+    expect(disk.has(`${ROOT}/notes.md`)).toBe(false);
+    expect(strip()).toBeNull();
+  });
+
+  it("a document renamed over another open one keeps its own notice", async () => {
+    const app = await mountApp();
+    await open(app, doc);
+    refuse = () => FULL;
+    await type("?");
+    await autosave();
+    await open(app, notes);
+    refuse = () => DENIED;
+    await type("!");
+    await autosave();
+    await app.folder.handleRename(notes, ROOT, "doc.md");
+    await settle();
+    expect(app.manager.activePane().editorContent()).toBe("notes!");
+    expect(noticeText()).toBe(deniedText("doc.md"));
+  });
+
+  it("a save answered after its hidden tab was renamed clears the mark of that tab", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await type("!");
+    const gate = Promise.withResolvers<string | null>();
+    refuse = () => gate.promise;
+    void app.folder.handleEditorSave();
+    await open(app, doc);
+    await app.folder.handleRename(notes, ROOT, "renamed.md");
+    gate.resolve(null);
+    await settle();
+    const tab = app.manager.activePane().tabs.tabs().find((open) => open.filePath === "renamed.md")!;
+    expect([tab.editorContent, tab.savedContent]).toEqual(["notes!", "notes!"]);
+  });
+
+  it("Save and close fails while the pane is between two files: the toast stays", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await type("!");
+    const gate = Promise.withResolvers<string | null>();
+    refuse = () => gate.promise;
+    const pane = app.manager.activePane();
+    app.answers.push("confirm");
+    const closing = app.closeTab(pane, pane.tabs.activeTabId()!);
+    await settle();
+    pane.setSelectedFile(doc);
+    flush();
+    gate.resolve(DENIED);
+    await closing;
+    expect(app.toasts).toEqual(["toast: notes.md"]);
+  });
+
+  it("on Windows the document's own file is found with its separators and in any case", async () => {
+    const app = await failed("Acesso negado. (os error 5)", "Win32");
+    refuse = () => null;
+    picked = "\\Workspace\\Notes.md";
+    button("Save a copy…").click();
+    await settle();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+    expect(isUnsaved(app, 0)).toBe(false);
+    expect(strip()).toBeNull();
+  });
+
+  it("elsewhere another case is another file", async () => {
+    await failed();
+    refuse = () => null;
+    picked = `${ROOT}/Notes.md`;
+    button("Save a copy…").click();
+    await settle();
+    expect([disk.get(`${ROOT}/Notes.md`), disk.get(`${ROOT}/notes.md`)]).toEqual(["notes!", "notes"]);
+    expect(noticeText()).toBe(deniedText("notes.md"));
   });
 });

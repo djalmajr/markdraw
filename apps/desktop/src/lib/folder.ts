@@ -23,7 +23,7 @@ import {
   type UnsavedCloseScanDeps,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
-import { unsavedCopy, type SaveFailures } from "./save-failure.ts";
+import { moveRefs, refOf, unsavedCopy, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
 
@@ -56,7 +56,7 @@ interface FolderDeps {
    *  without one, folder.ts logs it. */
   onRootCloseSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
   /** Learns the outcome of each save, and the new place of a document. */
-  saveFailures?: Pick<SaveFailures, "begin" | "rename">;
+  saveFailures?: Pick<SaveFailures, "begin" | "moved">;
 }
 
 /** MRK-108's name for the shared unsaved-tab record: MRK-131 moved the
@@ -765,13 +765,13 @@ export function createFolder(deps: FolderDeps) {
     await saveShownDocument(state.paneManager.activePane());
   }
 
-  /** "Try again" of the notice in `pane`: that document, active pane or not. A
-   *  pane can show it with no unsaved text, which is then in another tab. */
-  async function saveDocument(rootId: string, path: string, pane: PaneStore) {
-    const copy = unsavedCopy(state.paneManager.panes(), rootId, path, pane);
+  /** "Try again" of the notice in `pane`: the text that pane holds of the
+   *  document, active pane or not. Null when it holds none to save. */
+  async function saveDocument(rootId: string, path: string, pane: PaneStore): Promise<SaveResult | null> {
+    const copy = unsavedCopy(pane, rootId, path);
     const rootPath = rootPaths().get(rootId);
-    if (!copy || !rootPath) return;
-    await writeTab(copy.pane, copy.tab, rootPath, copy.text);
+    if (!copy || !rootPath) return null;
+    return writeTab(pane, copy.tab, rootPath, copy.text);
   }
 
   async function saveShownDocument(targetPane: PaneStore) {
@@ -813,13 +813,18 @@ export function createFolder(deps: FolderDeps) {
     await writeTab(targetPane, tab, rootPath, targetPane.editorContent());
   }
 
-  async function writeTab(targetPane: PaneStore, tab: TabState, rootPath: string, content: string) {
-    const attempt = saveFailures?.begin(tab.rootId, tab.filePath);
+  /** The tabs with a write on its way, which a rename can change meanwhile. */
+  const writing = new Set<TabRef>();
+
+  async function writeTab(targetPane: PaneStore, tab: TabState, rootPath: string, content: string): Promise<SaveResult> {
+    const attempt = saveFailures?.begin({ pane: targetPane, tab, text: content });
+    const written = refOf({ pane: targetPane, tab });
+    writing.add(written);
     try {
       await writeFile(`${rootPath}/${tab.filePath}`, content);
-      const stillCurrent = targetPane.tabs.activeTabId() === tab.id
-        && targetPane.selectedFile()?.path === tab.filePath
-        && documentRootId(targetPane) === tab.rootId;
+      const stillCurrent = targetPane.tabs.activeTabId() === written.tabId
+        && targetPane.selectedFile()?.path === written.path
+        && documentRootId(targetPane) === written.rootId;
       if (stillCurrent) {
         targetPane.setSavedContent(content);
       } else {
@@ -830,12 +835,16 @@ export function createFolder(deps: FolderDeps) {
         // saved, active or not: the dirty readers (the workspace-close scan,
         // the Close Tab prompt, the tab bar) must not keep seeing a stale
         // savedContent for a tab whose content is now on disk.
-        targetPane.tabs.updateTabContent(tab.id, { savedContent: content });
+        targetPane.tabs.updateTabContent(written.tabId, { savedContent: content });
       }
       attempt?.saved();
+      return "saved";
     } catch (e) {
       console.error("Failed to save file:", e);
       attempt?.failed(e);
+      return { error: e };
+    } finally {
+      writing.delete(written);
     }
   }
 
@@ -870,7 +879,6 @@ export function createFolder(deps: FolderDeps) {
 
   // Publish every open document's new identity before the tree read can wait.
   function repointTabs(rootId: string, oldPath: string, newPath: string, newRootId = rootId) {
-    saveFailures?.rename(rootId, oldPath, newPath, newRootId);
     for (const pane of state.paneManager.panes()) {
       const tabs = pane.tabs.tabs();
       const activeId = pane.tabs.activeTabId();
@@ -896,6 +904,10 @@ export function createFolder(deps: FolderDeps) {
         onFileRenamed?.(pane, rootId, tab.filePath, {
           kind: "file", path, name: path.slice(path.lastIndexOf("/") + 1),
         }, newRootId, tab.id);
+        if (!onFileRenamed) continue;
+        const to = { tabId: pane.tabs.resolveTabId(tab.id), rootId: newRootId, path };
+        moveRefs(writing, pane, tab.id, to);
+        saveFailures?.moved(pane, tab.id, to);
       }
     }
   }

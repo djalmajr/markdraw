@@ -2,7 +2,13 @@
 // "save somewhere else" tells when it fails.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { setLocale } from "@markdraw/i18n/runtime";
-import { saveFailureText, saveTextAs } from "./save-failure.ts";
+import { flush } from "solid-js";
+import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
+import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
+import { saveDraft, saveFailureText, saveTextAs } from "./save-failure.ts";
+import { makeScratchEntry, SCRATCH_ROOT_ID } from "./scratch.ts";
+
+installLocalStorageMock();
 
 const speak = (locale: "en" | "pt-BR" | "es") => setLocale(locale, { reload: false });
 beforeEach(() => speak("en"));
@@ -91,5 +97,60 @@ describe("saveTextAs", () => {
     const { told, deps } = io(null, async () => { throw new Error("must not write"); });
     expect(await saveTextAs(deps, "text", "Untitled.md")).toBeNull();
     expect(told).toEqual([]);
+  });
+});
+
+describe("saveDraft", () => {
+  /** A draft with text in the first pane, and the answer of the save. */
+  function setup(kind: "markdown" | "excalidraw" = "markdown") {
+    const manager = createPaneManager();
+    const pane = manager.activePane();
+    const entry = makeScratchEntry(kind);
+    pane.tabs.openTab(entry, SCRATCH_ROOT_ID);
+    pane.setSelectedFile(entry);
+    pane.setEditorContent("draft");
+    flush();
+    const answer = Promise.withResolvers<boolean>();
+    const saved: string[][] = [];
+    const saving = saveDraft({
+      panes: manager.panes,
+      textOf: (owner, tab) => (tab.id === owner.tabs.activeTabId() ? owner.editorContent() : tab.editorContent),
+      saveAs: (text, name) => { saved.push([text, name]); return answer.promise; },
+      close: (owner, tab) => { owner.tabs.closeTab(tab.id); },
+    }, pane, pane.tabs.getActiveTab()!);
+    const finish = async (ok: boolean) => { answer.resolve(ok); await saving; flush(); };
+    return { manager, pane, entry, saved, finish };
+  }
+
+  it("closes the draft that was written, in its own pane although another one is active now", async () => {
+    const { manager, pane, entry, saved, finish } = setup();
+    manager.splitFromActive();
+    flush();
+    await finish(true);
+    expect(saved).toEqual([["draft", entry.name]]);
+    expect(pane.tabs.tabs()).toHaveLength(0);
+  });
+
+  it("keeps the draft when nothing was written", async () => {
+    const { pane, finish } = setup();
+    await finish(false);
+    expect(pane.tabs.tabs()).toHaveLength(1);
+  });
+
+  it("keeps a draft with text typed after the one that was written", async () => {
+    const { pane, finish } = setup();
+    pane.setEditorContent("draft and more");
+    flush();
+    await finish(true);
+    expect(pane.tabs.tabs()).toHaveLength(1);
+    expect(pane.editorContent()).toBe("draft and more");
+  });
+
+  it("closes a drawing whose stored view changed when another tab was shown", async () => {
+    const { pane, finish } = setup("excalidraw");
+    pane.setEditorContent("the same drawing, scrolled");
+    flush();
+    await finish(true);
+    expect(pane.tabs.tabs()).toHaveLength(0);
   });
 });

@@ -2,7 +2,7 @@
 //
 // Only the real app shows that the answer of the disk reaches the page, and
 // that the strip fits a narrow pane. The orders of the answers, the tabs, the
-// panes and the renames are in packages/ui/src/components/pane-notice.vtest.tsx
+// dialog and the renames are in packages/ui/src/components/pane-notice.vtest.tsx
 // and apps/desktop/src/lib/folder.test.ts.
 //
 // The document is read-only as well as its folder: a file that accepts writes
@@ -121,6 +121,47 @@ describe("edit-save-document: a save that fails (MRK-219)", () => {
       const last = await editorText(tauri);
       await expect.poll(() => readFileSync(folder.doc, "utf8"), { timeout: 10_000 }).toBe(last);
       expect(await noticeTexts(tauri)).toEqual([]);
+    },
+  );
+
+  test(
+    "edit-save-document: with the document in two panes, the notice stays with the text that is not on the disk",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, folder }) => {
+      /** The editor text and the notice of each pane. */
+      const panes = async () => JSON.parse(String(await tauri.evalJs(
+        `(() => JSON.stringify([...document.querySelectorAll('[data-pane-index]')].map((pane) => ({
+          text: pane.querySelector('.cm-content')?.textContent ?? null,
+          notice: pane.querySelector('${NOTICE} p')?.textContent ?? null,
+        }))))()`,
+      ))) as { text: string | null; notice: string | null }[];
+
+      folder.lock();
+      await type(tauri, "1");
+      await expect.poll(() => noticeTexts(tauri), { timeout: 10_000 }).toEqual([REFUSED]);
+      const refused = await editorText(tauri);
+
+      await screen.getByRole("button", /split editor/i).tap();
+      await expect.poll(async () => (await panes()).length, { timeout: 10_000 }).toBe(2);
+      await screen.getByRole("navigation").getByText("notes.md").doubleTap();
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+      await screen.getByRole("tab", "Edit").tap();
+      await expect.poll(panes, { timeout: 10_000 }).toEqual([
+        { text: refused, notice: REFUSED },
+        { text: "start", notice: null },
+      ]);
+
+      folder.unlock();
+      await tauri.evalJs(`(() => { document.querySelector('[data-pane-index="1"] .cm-content').focus(); return 'focused'; })()`);
+      await typeHere(tauri, "2");
+      await expect.poll(async () => (await panes())[1]?.text, { timeout: 5_000 }).not.toBe("start");
+      const saved = (await panes())[1]!.text!;
+      await expect.poll(() => readFileSync(folder.doc, "utf8"), { timeout: 10_000 }).toBe(saved);
+      // Longer than the delay of both watchers.
+      expect(await settled(panes, { quietMs: 2_000 })).toEqual([
+        { text: refused, notice: REFUSED },
+        { text: saved, notice: null },
+      ]);
     },
   );
 
