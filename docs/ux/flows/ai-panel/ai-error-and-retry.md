@@ -18,6 +18,12 @@ files:
   - packages/ui/src/components/ai-elements/tool.tsx
   - packages/ui/src/components/ai-elements/stack-trace.tsx
   - packages/ai/src/mock-provider.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ai/src/mock-provider.ts#Mock provider error (
+  - 2 packages/ui/src/composables/create-ai-chat-store.ts#retryLast
+  - 3 packages/ai/src/mock-provider.ts#toolCalls += 1;
 ---
 
 ## Objetivo do usuário

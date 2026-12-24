@@ -20,6 +20,12 @@ files:
   - packages/ui/src/lib/chat-markdown.ts
   - packages/ui/src/lib/streaming-markdown.ts
   - packages/ai/src/mock-provider.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ui/src/composables/create-app-state.ts#focusAiComposer
+  - 2 packages/ui/src/components/ai-panel.tsx#fillComposer
+  - 3 packages/ui/src/composables/create-ai-chat-store.ts#sendMessage
 ---
 
 ## Objetivo do usuário

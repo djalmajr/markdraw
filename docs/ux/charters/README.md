@@ -16,6 +16,12 @@ charter and is marked `skipped` below with the clause. A flow where only a
 variation is forbidden keeps a charter that stops at that variation and
 reports it blocked.
 
+These texts are for a free charter, without a journey: the policy above always
+applies to them. `tools/explore/explore.mjs` does not use them. It builds the
+charter from the flow, whose header can choose another start state and allow
+more (see "Explorar uma jornada" in `docs/ux/README.md`), so a flow marked
+`skipped` here can still be explored that way.
+
 ## Index
 
 | Flow id | Status |

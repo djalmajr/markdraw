@@ -16,6 +16,13 @@ files:
   - packages/core/src/editor-prefs.ts
   - packages/core/src/keybindings.ts
   - packages/core/src/keyboard-shortcuts.ts
+start: workspace
+allows: [settings]
+steps:
+  - 1 packages/ui/src/components/settings-dialog.tsx#setStoredSettingsSection
+  - 2 packages/ui/src/components/settings-dialog.tsx#IndexingSection
+  - 3 packages/ui/src/components/settings-dialog.tsx#startRecording
+  - 5 packages/ui/src/components/shortcuts-help.tsx#Row
 ---
 
 ## Objetivo do usuário

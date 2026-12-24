@@ -14,6 +14,13 @@ files:
   - packages/ui/src/components/settings-dialog.tsx
   - packages/core/src/font-prefs.ts
   - packages/core/src/command-palette.ts
+start: workspace
+allows: [settings]
+steps:
+  - 1 packages/ui/src/components/settings-dialog.tsx#SettingsDialog
+  - 2 packages/ui/src/components/settings-dialog.tsx#setStoredSettingsSection
+  - 3 packages/ui/src/composables/create-app-state.ts#handleThemeChange
+  - 4 packages/core/src/command-palette.ts#recordCommandUse
 ---
 
 ## Objetivo do usuário

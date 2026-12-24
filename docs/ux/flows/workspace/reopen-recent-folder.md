@@ -18,6 +18,12 @@ files:
   - apps/desktop/src/lib/folder.ts
   - packages/core/src/recent-folders.ts
   - packages/core/src/favorites.ts
+start: recents
+steps:
+  - 1 apps/desktop/src/app.tsx#handleOpenRecentFolder
+  - 2 packages/core/src/favorites.ts#addFavorite
+  - 3 packages/core/src/recent-folders.ts#removeRecentFolder
+  - 4 packages/core/src/recent-folders.ts#clearRecentFolders
 ---
 
 ## Objetivo do usuário
@@ -28,7 +34,8 @@ Voltar a uma pasta usada antes, sem passar pelo seletor de pastas.
 2. **Clicar no botão de pin da entrada** ("Pin <name>") → a entrada é fixada no topo e o botão vira "Unpin <name>".
 3. **Clicar no × da entrada** ("Remove <name>") → a entrada sai da lista.
 4. **Clicar em "Clear"** → a lista de recentes esvazia.
-5. Variação: com os recentes vazios, o bloco não é exibido.
+5. Para voltar à entrada depois do passo 1: menu ⋮ da pasta na árvore → "Close Workspace". Um arquivo aberto pelo Quick Open (`Ctrl+P`) também entra nos recentes; sem ele, o × do passo 3 apaga a única entrada e o "Clear" do passo 4 some.
+6. Variação: com os recentes vazios, o bloco não é exibido.
 
 ## Resultado esperado
 A pasta reabre a partir dos recentes; pin, remoção e limpeza refletem na lista.

@@ -13,6 +13,8 @@ files:
   - packages/ui/src/components/toolbar.tsx
   - packages/core/src/command-palette.ts
   - apps/desktop/src/lib/menu.ts
+start: workspace
+blocked: "it needs the save dialog of the system"
 ---
 
 ## Objetivo do usuário

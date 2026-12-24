@@ -29,6 +29,12 @@ files:
   - apps/desktop/src/lib/approval-arrival.ts
   - packages/ai/src/approval-policy.ts
   - packages/ai/src/mock-provider.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ai/src/mock-provider.ts#toolSucceeded
+  - 2 packages/ui/src/components/ai-tool-approval.tsx#props.onDecide(approved);
+  - 3 packages/core/src/ai-prefs.ts#setStoredAiMode
 ---
 
 ## Objetivo do usuário
