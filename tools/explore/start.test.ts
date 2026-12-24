@@ -2,6 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { BUILTIN_PROVIDERS } from "../../packages/ai/src/builtin-providers.ts";
 import { setStoredAiEmbeddingModel, setStoredAiModel, setStoredAiSmallModel, setStoredConnectedSubscriptions } from "../../packages/core/src/ai-prefs.ts";
@@ -117,8 +118,9 @@ describe("a journey that may use the AI panel", () => {
     await expect(refuse(app.page)).rejects.toThrow(says);
   });
 
-  // The app asks for `localhost`, which can be either.
-  test.each(["127.0.0.1", "::1"])("does not start while a local model server answers on %s", async (host) => {
+  // The app asks for `localhost`, which can be either. A machine can have IPv6 off.
+  const hasIPv6 = Object.values(networkInterfaces()).flat().some((address) => address?.address === "::1");
+  test.each(hasIPv6 ? ["127.0.0.1", "::1"] : ["127.0.0.1"])("does not start while a local model server answers on %s", async (host) => {
     const server = createServer().listen(0, host);
     await new Promise((done) => server.once("listening", done));
     const { port } = server.address() as AddressInfo;
