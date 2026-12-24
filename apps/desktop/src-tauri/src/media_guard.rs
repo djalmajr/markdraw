@@ -13,7 +13,8 @@
 //! so a script puts another one in its place in every frame. When GStreamer
 //! cannot answer, media stays on.
 
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void, CStr, OsStr};
+use std::path::Path;
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::Runtime;
 
@@ -45,6 +46,12 @@ window.Audio = class Audio {
   }
 };
 "#;
+
+/// Tells the app's own page that the AppImage is running. It ships its own
+/// GStreamer without plugins and cannot load the ones of the system, so the
+/// preview must not ask for a package to be installed.
+const APPIMAGE_SCRIPT: &str =
+    "if (window.top === window) window.__MARKDRAW_MEDIA_APPIMAGE__ = true;";
 
 // WebKitGTK is linked through Tauri. Its `settings` property cannot be read, so
 // the settings of a live webview only come from this function.
@@ -114,21 +121,38 @@ fn element_exists(library: &CStr, element: &CStr) -> Result<bool, LookupError> {
     }
 }
 
+/// Whether this program is the one inside the AppImage mounted at `appdir`. The
+/// variable alone is not enough: a program started from another AppImage, a
+/// terminal for example, inherits it.
+fn is_appimage(appdir: Option<&OsStr>, exe: &Path) -> bool {
+    appdir.is_some_and(|dir| !dir.is_empty() && exe.starts_with(dir))
+}
+
 /// Turn media off in every webview when this machine cannot play it. The hook
 /// runs on the main thread right after the webview is made, before the main
 /// loop can deliver any of its page, so no document gets there first.
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
-    guard(media_enabled(|element| element_exists(GSTREAMER, element)))
+    let appdir = std::env::var_os("APPDIR");
+    let appimage = std::env::current_exe().is_ok_and(|exe| is_appimage(appdir.as_deref(), &exe));
+    guard(
+        media_enabled(|element| element_exists(GSTREAMER, element)),
+        appimage,
+    )
 }
 
-fn guard<R: Runtime>(media_enabled: bool) -> TauriPlugin<R> {
+fn guard<R: Runtime>(media_enabled: bool, appimage: bool) -> TauriPlugin<R> {
     let builder = Builder::new("media-guard");
     if media_enabled {
         return builder.build();
     }
     eprintln!("GStreamer has no autoaudiosink; audio and video are off");
+    let script = if appimage {
+        format!("{APPIMAGE_SCRIPT}{MEDIA_OFF_SCRIPT}")
+    } else {
+        MEDIA_OFF_SCRIPT.to_owned()
+    };
     builder
-        .js_init_script_on_all_frames(MEDIA_OFF_SCRIPT)
+        .js_init_script_on_all_frames(script)
         .on_webview_ready(|webview| {
             let disabled = webview.with_webview(|platform| {
                 use gtk::glib::object::ObjectType;
@@ -154,7 +178,7 @@ mod tests {
 
     #[test]
     fn every_frame_gets_the_script_when_media_is_off() {
-        let script = guard::<MockRuntime>(false)
+        let script = guard::<MockRuntime>(false, false)
             .initialization_script_2()
             .expect("media is off, so the page gets the script");
         assert!(!script.for_main_frame_only);
@@ -163,9 +187,33 @@ mod tests {
 
     #[test]
     fn no_frame_gets_a_script_when_media_is_on() {
-        assert!(guard::<MockRuntime>(true)
+        assert!(guard::<MockRuntime>(true, true)
             .initialization_script_2()
             .is_none());
+    }
+
+    #[test]
+    fn only_the_appimage_tells_the_page_about_itself() {
+        let script = |appimage| {
+            guard::<MockRuntime>(false, appimage)
+                .initialization_script_2()
+                .expect("media is off, so the page gets the script")
+                .script
+        };
+        assert!(script(true).contains(APPIMAGE_SCRIPT));
+        assert!(script(true).contains(MEDIA_OFF_SCRIPT));
+        assert!(!script(false).contains(APPIMAGE_SCRIPT));
+    }
+
+    #[test]
+    fn the_appimage_is_known_by_its_own_folder() {
+        let mounted = Some(OsStr::new("/tmp/.mount_Markdr"));
+        let inside = Path::new("/tmp/.mount_Markdr/usr/bin/markdraw");
+        assert!(is_appimage(mounted, inside));
+        // Installed, and started from a program that is an AppImage.
+        assert!(!is_appimage(mounted, Path::new("/usr/bin/markdraw")));
+        assert!(!is_appimage(None, inside));
+        assert!(!is_appimage(Some(OsStr::new("")), inside));
     }
 
     #[test]

@@ -6,6 +6,8 @@ declare global {
   interface Window {
     /** Set by the desktop app before any page script, only when media is off. */
     __MARKDRAW_MEDIA_OFF__?: boolean;
+    /** Set with it by the AppImage, which cannot use the plugins of the system. */
+    __MARKDRAW_MEDIA_APPIMAGE__?: boolean;
   }
 }
 
@@ -13,6 +15,11 @@ const NOTICE_SELECTOR = "[data-media-notice]";
 
 export function isMediaOff(): boolean {
   return window.__MARKDRAW_MEDIA_OFF__ === true;
+}
+
+/** Whether installing the plugins would not help, because this is the AppImage. */
+export function isMediaOffForGood(): boolean {
+  return window.__MARKDRAW_MEDIA_APPIMAGE__ === true;
 }
 
 /** Put one notice where each audio or video of `container` would be. */

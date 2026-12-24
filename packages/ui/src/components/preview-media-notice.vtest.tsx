@@ -57,6 +57,12 @@ const guardScript = (() => {
   if (!script) throw new Error("media_guard.rs has no MEDIA_OFF_SCRIPT");
   return script;
 })();
+const appImageScript = (() => {
+  const rust = readFileSync(resolve("../../apps/desktop/src-tauri/src/media_guard.rs"), "utf8");
+  const script = rust.match(/const APPIMAGE_SCRIPT: &str =\s*"([^"]*)";/)?.[1];
+  if (!script) throw new Error("media_guard.rs has no APPIMAGE_SCRIPT");
+  return script;
+})();
 /** Tauri wraps the script in a function of its own, as this does. */
 const runGuard = (frame: object) => new Function("window", guardScript)(frame);
 const nativeAudio = window.Audio;
@@ -72,6 +78,7 @@ beforeEach(() => switchLocale("en"));
 afterEach(() => {
   cleanup();
   delete window.__MARKDRAW_MEDIA_OFF__;
+  delete window.__MARKDRAW_MEDIA_APPIMAGE__;
   window.Audio = nativeAudio;
   switchLocale("en");
 });
@@ -173,6 +180,26 @@ describe("Preview: audio and video when the app turned media off", () => {
   });
 });
 
+describe("AppImage, which cannot use the plugins of the system", () => {
+  const APPIMAGE = {
+    en: "This audio or video cannot play: the AppImage version of Markdraw does not play media on this Linux.",
+    "pt-BR": "Este áudio ou vídeo não pode ser reproduzido: a versão AppImage do Markdraw não reproduz mídia neste Linux.",
+    es: "Este audio o vídeo no se puede reproducir: la versión AppImage de Markdraw no reproduce contenido multimedia en este Linux.",
+  } as const;
+
+  it("asks for no package, in the three languages and after a switch", async () => {
+    turnMediaOff();
+    new Function("window", appImageScript)(window);
+    const { container } = render(() => <Preview {...defaults} html={'<p>a</p><video src="clip.webm"></video>'} />);
+    await waitFor(() => expect(notes(container)).toEqual([APPIMAGE.en]));
+    for (const locale of ["pt-BR", "es"] as const) {
+      switchLocale(locale);
+      flush();
+      await waitFor(() => expect(notes(container)).toEqual([APPIMAGE[locale]]));
+    }
+  });
+});
+
 describe("Audio constructor when the app turned media off", () => {
   it("makes an audio element that a script can go on using", () => {
     turnMediaOff();
@@ -180,6 +207,9 @@ describe("Audio constructor when the app turned media off", () => {
     expect(audio.localName).toBe("audio");
     expect(audio.getAttribute("src")).toBe("clip.wav");
     expect(String(audio.src).endsWith("clip.wav")).toBe(true);
+    // Its own methods: with media off, WebKit's element has none to inherit,
+    // while the one of this DOM has them.
+    expect(Object.keys(audio)).toEqual(expect.arrayContaining(["play", "pause", "load", "canPlayType"]));
     expect(audio.pause()).toBeUndefined();
     expect(audio.load()).toBeUndefined();
     expect(audio.canPlayType("audio/wav")).toBe("");

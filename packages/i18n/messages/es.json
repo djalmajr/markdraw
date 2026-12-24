@@ -178,6 +178,7 @@
   "find_in_files_no_results": "Sin coincidencias",
   "preview_loading": "Convirtiendo...",
   "preview_media_unavailable": "Este audio o vídeo no se puede reproducir: faltan los plugins multimedia de GStreamer en este Linux. Instala gst-plugins-good (Arch), gstreamer1.0-plugins-good (Debian y Ubuntu) o gstreamer1-plugins-good (Fedora) y reinicia Markdraw.",
+  "preview_media_unavailable_appimage": "Este audio o vídeo no se puede reproducir: la versión AppImage de Markdraw no reproduce contenido multimedia en este Linux.",
   "anchor_target_not_found": "Destino del enlace no encontrado",
   "toc_title": "Tabla de contenidos",
   "toc_expand_all": "Expandir todo",

@@ -41,7 +41,7 @@ import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
 import { sanitizeHtmlFragment } from "../lib/html-fragment.ts";
-import { isMediaOff, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
+import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
 import "../styles/asciidoc.css";
@@ -913,6 +913,10 @@ const RECENT_PREVIEW_LIMIT = 3;
 const MEDIA_NOTICE_CLASS =
   "my-4 rounded-md border border-border bg-muted px-4 py-3 text-sm text-muted-foreground";
 
+function mediaNoticeText(): string {
+  return isMediaOffForGood() ? m.preview_media_unavailable_appimage() : m.preview_media_unavailable();
+}
+
 export function Preview(props: PreviewProps) {
   const [activeArticle, setActiveArticle] = createSignal<HTMLElement>();
   const hasArticle = () => !!activeArticle();
@@ -1569,7 +1573,7 @@ export function Preview(props: PreviewProps) {
   // The notices live in the article's own HTML, so a language switch has to
   // rewrite them, in the parked articles too.
   createEffect(useLocale, () => {
-    const text = m.preview_media_unavailable();
+    const text = mediaNoticeText();
     if (articleRef) setMediaNoticeText(articleRef, text);
     for (const { article } of parkedPreviews.values()) setMediaNoticeText(article, text);
   }, { defer: true });
@@ -1804,7 +1808,7 @@ export function Preview(props: PreviewProps) {
     const scrollContainer = articleRef.closest(".content");
     const prevScrollTop = scrollContainer?.scrollTop ?? 0;
     container.innerHTML = sanitizedHtml;
-    if (isMediaOff()) replaceMediaWithNotice(container, m.preview_media_unavailable(), MEDIA_NOTICE_CLASS);
+    if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
     wrapTablesForScroll(container);
     wrapImagesForScroll(container);
