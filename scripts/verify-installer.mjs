@@ -256,12 +256,15 @@ const KINDS = {
   }),
 
   // Not installed: the file is the program. It mounts itself, which needs FUSE.
+  // libegl1 comes with every X server, and this machine has only a virtual one.
+  // libwayland-server0 hides a defect: without it the AppImage does not open.
+  // It goes away with MRK-209.
   AppImage: ({ file }) => ({
     program: file,
     version: () => (existsSync(file) ? signedVersion(file) : ""),
     install() {
       run(...aptGet("update", "-qq"));
-      run(...aptGet("install", "-y", "libfuse2t64", "fuse3"));
+      run(...aptGet("install", "-y", "libfuse2t64", "fuse3", "libegl1", "libwayland-server0"));
       chmodSync(file, 0o755);
     },
     remove: () => rmSync(file),

@@ -21,8 +21,10 @@ name: Verify Release
 #   Windows Server where the user is an administrator.
 #   `Get-AuthenticodeSignature` is only shown.
 # - Linux: Wayland and a real GPU (the display is Xvfb), and other
-#   distributions. The AppImage needs FUSE, which the job installs. Its version
-#   comes from the signed name of the file, because nothing inside says it.
+#   distributions. The AppImage needs FUSE, EGL and libwayland-server, which
+#   the job installs: a Linux without the last one cannot open it (MRK-209).
+#   Its version comes from the signed name of the file, because nothing inside
+#   says it.
 
 on:
   workflow_call:
