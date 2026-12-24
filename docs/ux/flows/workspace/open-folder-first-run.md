@@ -25,10 +25,6 @@ files:
   - apps/desktop/src/lib/file-loader.ts
   - packages/core/src/file-type-visibility.ts
   - packages/core/src/frontmatter.ts
-start: empty
-steps:
-  - 1 apps/desktop/src/lib/folder.ts#handleOpenFolder
-  - 2 apps/desktop/src/lib/folder.ts#openFolderPath
 blocked: "it needs the folder dialog of the system"
 ---
 

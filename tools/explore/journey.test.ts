@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { countProduct } from "../coverage/product.mjs";
 import { JourneyError, ROOT, explorable, journeyIds, readJourney } from "./journey.mjs";
 import { CHARTER_LIMIT, charterOf, policyOf, startOf } from "./prompts.mjs";
-import { checkSteps } from "./steps.mjs";
+import { checkSteps, missingSteps } from "./steps.mjs";
 
 // The catalog is checked against every file of the app that it names.
 setDefaultTimeout(60_000);
@@ -171,7 +173,7 @@ describe("the charter", () => {
 
 describe("the catalog", () => {
   const ids = journeyIds();
-  const START: Record<string, string> = { "reopen-recent-folder": "recents", "open-folder-first-run": "empty" };
+  const START: Record<string, string> = { "reopen-recent-folder": "recents" };
   const BLOCKED = ["export-pdf", "mcp-external-client-approval", "open-folder-first-run", "settings-connect-provider"];
 
   test("every journey can be read, and names code the app has", async () => {
@@ -182,6 +184,69 @@ describe("the catalog", () => {
   test("the start of each one, and the ones no exploration can walk", () => {
     for (const id of ids) expect([id, readJourney(id).start]).toEqual([id, START[id] ?? "workspace"]);
     expect(ids.filter((id) => readJourney(id).blocked !== null).sort()).toEqual(BLOCKED);
+  });
+
+  test("a blocked journey says only that", () => {
+    for (const id of BLOCKED) expect(readJourney(id)).toMatchObject({ start: "workspace", allows: [], steps: [], skip: [] });
+  });
+
+  // A function that nothing calls never proves its step. This does not see a
+  // caller that is itself never called, nor two functions with one name.
+  test("a function that proves a step has a caller in the app", () => {
+    const { parse } = createRequire(createRequire(import.meta.url).resolve("istanbul-lib-instrument"))("@babel/parser");
+    const sources = ["apps/desktop", "packages/core", "packages/diagram", "packages/ai", "packages/ui"]
+      .flatMap((dir) => [...new Bun.Glob(`${dir}/src/**/*.{ts,tsx}`).scanSync(ROOT)])
+      .filter((path) => !/\.(?:test|vtest|bench)\.tsx?$|\.d\.ts$/.test(path))
+      .map((path) => ({ path, text: readFileSync(join(ROOT, path), "utf8") }));
+    const trees = new Map<string, unknown>();
+    /** Whether `name` is used: not declared, typed, imported, or only put in an object under its own name. */
+    const uses = (node: any, name: string): boolean => {
+      if (Array.isArray(node)) return node.some((child) => uses(child, name));
+      if (typeof node?.type !== "string") return false;
+      if (/^(?:TSInterface|TSType)|^(?:Import|Export)\w*Specifier$/.test(node.type) || (node.type === "ObjectProperty" && node.shorthand)) return false;
+      if (node.type === "Identifier" || node.type === "JSXIdentifier") return node.name === name;
+      return Object.entries(node).some(([key, child]) => !(key === "id" && node.type === "FunctionDeclaration") && !(key === "key" && !node.computed) && uses(child, name));
+    };
+    const called = (name: string) =>
+      sources.some(({ path, text }) => {
+        if (!text.includes(name)) return false;
+        if (!trees.has(path)) trees.set(path, parse(text, { sourceType: "module", plugins: path.endsWith("x") ? ["typescript", "jsx"] : ["typescript"] }).program.body);
+        return uses(trees.get(path), name);
+      });
+    expect(sources.length).toBeGreaterThan(200);
+    // The one that nothing calls, which was a proof once.
+    expect(called("restoreSession")).toBe(false);
+    const names = ids.flatMap((id) => readJourney(id).steps.map(({ code }) => code)).filter((code) => /^[\w$]+$/.test(code));
+    expect(names.length).toBeGreaterThan(20);
+    expect(names.filter((name) => !called(name))).toEqual([]);
+  });
+
+  // They run for any section, command, tool or mode, so another step of the same
+  // journey already runs them. Only one journey has a step that is "any mode".
+  test("code that several steps run proves none of them", () => {
+    const shared = ["setStoredSettingsSection", "recordCommandUse", "handleThemeChange", "toolSucceeded", "toolCalls += 1;", "setStoredAiMode"];
+    const found = ids.flatMap((id) => readJourney(id).steps.filter(({ code }) => shared.includes(code)).map(({ step, code }) => `${id} ${step} ${code}`));
+    expect(found).toEqual(["ai-model-and-mode-selection 2 setStoredAiMode"]);
+  });
+
+  test("a tool that works does not prove the step of the one that fails", async () => {
+    const journey = readJourney("ai-error-and-retry");
+    const mock = "packages/ai/src/mock-provider.ts";
+    mkdirSync(join(ROOT, ".tmp"), { recursive: true });
+    const dir = mkdtempSync(join(ROOT, ".tmp", "explore-test-"));
+    roots.push(dir);
+    const { code } = await countProduct().transform(readFileSync(join(ROOT, mock), "utf8"), join(ROOT, mock));
+    writeFileSync(join(dir, "mock.ts"), code.replaceAll('from "./', `from "${join(ROOT, dirname(mock))}/`));
+    const { createMockProvider } = await import(join(dir, "mock.ts"));
+    const missing = async (message: string) => {
+      const tools = [{ name: "works", source: "app", description: "", inputSchema: {}, execute: async () => ({ status: "ok" }) }];
+      for await (const _part of createMockProvider({ chunkDelayMs: 0 }).chat([{ role: "user", content: message }], { tools }));
+      const counted = (globalThis as unknown as { __coverage__: Record<string, unknown> }).__coverage__;
+      writeFileSync(join(dir, "page-1.json"), JSON.stringify(counted));
+      return missingSteps(journey, dir).filter((step) => step.startsWith("step 3:")).length;
+    };
+    expect(await missing("#mock-tool works {}")).toBe(1);
+    expect(await missing("#mock-tool no_such_tool {}")).toBe(0);
   });
 
   test("only the journeys of the AI panel may send messages", () => {

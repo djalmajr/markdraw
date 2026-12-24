@@ -32,17 +32,17 @@ files:
 start: workspace
 allows: [ai-mock]
 steps:
-  - 1 packages/ai/src/mock-provider.ts#toolSucceeded
+  - 1 apps/desktop/src/lib/ai-tools.ts#const numbered = a.numbered === true;
   - 2 packages/ui/src/components/ai-tool-approval.tsx#props.onDecide(approved);
-  - 3 packages/core/src/ai-prefs.ts#setStoredAiMode
+  - 2 packages/ui/src/components/ai-tool-approval.tsx#props.onDecide(false);
 ---
 
 ## Objetivo do usuário
 Deixar o assistente ler o workspace mantendo o controle sobre as ações.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. No modo "Ask", **fazer uma pergunta que exija ler um arquivo** → as linhas de ferramenta aparecem ("Reading active document", "Read file{target}", "Searching with {name}", "Listed files"), passando do estado em execução para o concluído, com o bloco de raciocínio "Thinking".
-2. Para uma ferramenta que exige confirmação, **conferir o cartão inline** "Allow this tool to run?" com "Details" → **"Accept" executa** a ferramenta; **"Reject" nega**.
+1. No modo "Ask", **fazer uma pergunta que exija ler um arquivo** (com o mock: `#mock-tool app__read_file {"path": "notes.md"}`) → as linhas de ferramenta aparecem ("Reading active document", "Read file{target}", "Searching with {name}", "Listed files"), passando do estado em execução para o concluído, com o bloco de raciocínio "Thinking".
+2. Para uma ferramenta que exige confirmação, **conferir o cartão inline** "Allow this tool to run?" com "Details" → **"Accept" executa** a ferramenta; **"Reject" nega**. Fazer as duas coisas, uma em cada chamada.
 3. No seletor de modo, **alternar para "Build"** → nenhum cartão de aprovação aparece.
 4. Alternar para "Plan" → o turno roda sem ferramentas: nenhuma linha de ferramenta nem cartão de aprovação aparece.
 5. Variações: cartões simultâneos de ferramentas internas e de MCP aparecem lado a lado, cada um decidindo uma vez; argumentos hostis são renderizados escapados; desmontar ou parar não conta como recusa.

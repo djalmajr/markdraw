@@ -18,9 +18,9 @@ start: workspace
 allows: [settings]
 steps:
   - 1 packages/ui/src/components/settings-dialog.tsx#SettingsDialog
-  - 2 packages/ui/src/components/settings-dialog.tsx#setStoredSettingsSection
-  - 3 packages/ui/src/composables/create-app-state.ts#handleThemeChange
-  - 4 packages/core/src/command-palette.ts#recordCommandUse
+  - 2 packages/ui/src/components/settings-dialog.tsx#`${state.selectedOption()}px`
+  - 3 packages/ui/src/components/settings-dialog.tsx#props.onThemeChange?.(value)
+  - 4 apps/desktop/src/app.tsx#switchLocale(loc)
 ---
 
 ## Objetivo do usuário

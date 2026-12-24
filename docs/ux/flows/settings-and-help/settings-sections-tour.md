@@ -19,7 +19,7 @@ files:
 start: workspace
 allows: [settings]
 steps:
-  - 1 packages/ui/src/components/settings-dialog.tsx#setStoredSettingsSection
+  - 1 packages/ui/src/components/settings-dialog.tsx#label(row.key))}</label>
   - 2 packages/ui/src/components/settings-dialog.tsx#IndexingSection
   - 3 packages/ui/src/components/settings-dialog.tsx#startRecording
   - 5 packages/ui/src/components/shortcuts-help.tsx#Row

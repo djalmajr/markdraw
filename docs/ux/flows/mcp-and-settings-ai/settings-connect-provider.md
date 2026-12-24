@@ -27,11 +27,6 @@ files:
   - packages/ai/src/model-catalog.ts
   - packages/ai/src/models-dev.ts
   - packages/ai/src/resolve-credential.ts
-start: workspace
-allows: [settings]
-steps:
-  - 1 packages/ui/src/components/settings-dialog.tsx#enterProvider
-  - 2 apps/desktop/src/lib/ai-credentials.ts#setApiKey
 blocked: "it needs the key of a real provider"
 ---
 

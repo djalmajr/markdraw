@@ -23,7 +23,7 @@ allows: [ai-mock]
 steps:
   - 1 packages/ai/src/mock-provider.ts#Mock provider error (
   - 2 packages/ui/src/composables/create-ai-chat-store.ts#retryLast
-  - 3 packages/ai/src/mock-provider.ts#toolCalls += 1;
+  - 3 packages/ai/src/mock-provider.ts#Unknown tool "${marker.toolName}"
 ---
 
 ## Objetivo do usuário
@@ -32,7 +32,7 @@ Entender a falha e tentar de novo, sem perder o turno.
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. **Disparar o erro roteirizado do mock** → um banner aparece sob a conversa, com a mensagem da falha ou "Something went wrong. Please try again.".
 2. **Acionar a nova tentativa** → o turno é executado novamente.
-3. Falhas de ferramenta aparecem como etapas "Tool failed: {name}" e "Failed to run" na mensagem.
+3. **Chamar uma ferramenta que não existe** (com o mock: `#mock-tool no_such_tool {}`) → falhas de ferramenta aparecem como etapas "Tool failed: {name}" e "Failed to run" na mensagem.
 4. Variação: falha repetida mantém o banner e o caminho de nova tentativa; erro com fila de mensagens não perde as mensagens enfileiradas.
 
 ## Resultado esperado

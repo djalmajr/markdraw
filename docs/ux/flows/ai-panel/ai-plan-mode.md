@@ -24,7 +24,7 @@ files:
 start: workspace
 allows: [ai-mock]
 steps:
-  - 1 packages/core/src/ai-prefs.ts#setStoredAiMode
+  - 1 packages/ui/src/composables/create-app-state.ts#return PLAN_SYSTEM_PROMPT;
   - 2 packages/ai/src/mock-provider.ts#planText
   - 3 apps/desktop/src/lib/ai-artifacts.ts#savePlanArtifact
 ---

@@ -18,6 +18,9 @@ export const buttons = {
   close: () => { closed("panel"); },
 };
 function closed(what) { return what; }
+export const table = {
+${Array.from({ length: 14 }, (_, i) => `  row${i}: "value ${i}",`).join("\n")}
+};
 `;
 const FAKE = `
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -70,7 +73,7 @@ function project(header = STEPS): string {
     "package.json": JSON.stringify({ scripts: { "e2e:explore": "node fake.mjs explore --max-steps 20" } }),
     "coverage.config.json": JSON.stringify(CONFIG),
     "docs/ux/personas/rushed.md": "---\nid: rushed\n---\n",
-    "docs/ux/flows/a/a-journey.md": `---\nid: a-journey\nname: Uma\npersona: rushed\nfiles:\n  - ${APP}\n${header}---\n\n## Objetivo\nAbrir; $(touch pwned) "x" \`touch pwned\`\n\n## Passos\n1. Abrir.\n2. Fechar.\n`,
+    "docs/ux/flows/a/a-journey.md": `---\nid: a-journey\nname: Uma\npersona: rushed\nfiles:\n  - ${APP}\n${header}---\n\n## Objetivo\nAbrir; $(touch pwned) "x" \`touch pwned\`\n\n## Passos\n1. Abrir.\n2. Fechar.\n3. Variar.\n4. Sair.\n`,
     ".gitignore": "/.coverage-runs\n/.e2e\n/seen.json\n",
   };
   for (const [path, text] of Object.entries(files)) {
@@ -112,8 +115,13 @@ function explore(root: string, run: FakeRun) {
 describe("an exploration, run and recorded", () => {
   test("finished, when the explorer finished and every step happened", () => {
     const { output, ended, status } = explore(project(), { does: ["open", "close"], ended: "finished", exit: 0 });
-    expect(output).toContain("the exploration finished, and its steps happened");
+    expect(output).toContain("the exploration finished, and the steps with a proof happened; not checked: 3, 4");
     expect([ended, status]).toEqual(["finished", 0]);
+  });
+
+  test("a step left out is not one that was not checked", () => {
+    const { output } = explore(project(`${STEPS}skip:\n  - 3 it is a dialog of the system\n`), { does: ["open", "close"], ended: "finished", exit: 0 });
+    expect(output).toContain("not checked: 4\n");
   });
 
   test("finished with findings is finished: the exit 1 was for them", () => {
@@ -180,6 +188,7 @@ describe("an exploration, run and recorded", () => {
     ["is blocked", 'blocked: "it needs a key"\n', "a-journey cannot be explored: it needs a key"],
     ["names no code of the app", `steps:\n  - 1 ${APP}#gone\n`, "must be one function of the file, and there are 0"],
     ["names code that is there twice", `steps:\n  - 1 ${APP}#"panel"\n`, "must be in the file once, and is there 2 times"],
+    ["names code that only a long statement holds", `steps:\n  - 1 ${APP}#row7: "value 7"\n`, "is not in a statement of its own"],
     ["names a file that is not there", "steps:\n  - 1 apps/desktop/src/gone.ts#x\n", "is in a file that does not exist"],
     ["names a file with no counters", "steps:\n  - 1 other/a.ts#x\n", "is in a file that is not measured"],
   ])("nothing starts when the journey %s", (_what, header, says) => {

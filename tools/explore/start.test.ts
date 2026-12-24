@@ -30,6 +30,21 @@ describe("the start states", () => {
     expect(app.events).not.toContain("close");
   });
 
+  test("recents: a folder that is not in the list fails", async () => {
+    const app = fakeApp(2_500);
+    app.forgets = true;
+    await expect(startWithRecent(FOLDER)(app.page)).rejects.toThrow(/was not reached \(last state: .*"recents":\[\]/);
+  });
+
+  test.each([
+    ["recents", startWithRecent(FOLDER)],
+    ["empty", startEmpty()],
+  ])("%s: a page that did not draw the entry screen fails", async (_name, start) => {
+    const app = fakeApp(2_500);
+    app.blank = true;
+    await expect(start(app.page)).rejects.toThrow(/was not reached \(last state: .*"entryScreen":false/);
+  });
+
   test("empty: nothing is touched", async () => {
     const app = fakeApp();
     await startEmpty()(app.page);
@@ -102,8 +117,9 @@ describe("a journey that may use the AI panel", () => {
     await expect(refuse(app.page)).rejects.toThrow(says);
   });
 
-  test("does not start while a local model server answers", async () => {
-    const server = createServer().listen(0, "127.0.0.1");
+  // The app asks for `localhost`, which can be either.
+  test.each(["127.0.0.1", "::1"])("does not start while a local model server answers on %s", async (host) => {
+    const server = createServer().listen(0, host);
     await new Promise((done) => server.once("listening", done));
     const { port } = server.address() as AddressInfo;
     try {

@@ -79,7 +79,12 @@ export async function runOnce(id, { root = ROOT, dir = process.env.COVERAGE_DIR,
     return 1
   }
   if (missing.length > 0) return 3
-  say(journey.steps.length === 0 ? "the exploration finished; its steps are not checked: the journey names none in its header" : "the exploration finished, and its steps happened")
+  if (journey.steps.length === 0) say("the exploration finished; its steps are not checked: the journey names none in its header")
+  else {
+    const told = new Set([...journey.steps, ...journey.skip].map(({ step }) => step))
+    const open = journey.actions.map(({ number }) => number).filter((number) => !told.has(number))
+    say(`the exploration finished, and the steps with a proof happened${open.length > 0 ? `; not checked: ${open.join(", ")}` : ""}`)
+  }
   return 0
 }
 

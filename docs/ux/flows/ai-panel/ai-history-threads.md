@@ -24,10 +24,10 @@ allows: [ai-mock]
 steps:
   - 1 packages/ui/src/composables/create-app-state.ts#newChat
   - 2 packages/ui/src/components/chat-history-menu.tsx#setQuery(e.currentTarget.value)
-  - 3 packages/ui/src/composables/create-ai-chat-sessions.ts#archiveSession
-  - 3 packages/ui/src/composables/create-ai-chat-sessions.ts#restoreSession
-  - 3 packages/ui/src/composables/create-ai-chat-sessions.ts#forkSession
-  - 3 packages/ui/src/composables/create-ai-chat-sessions.ts#deleteSession
+  - 3 packages/ui/src/components/chat-history-menu.tsx#props.onArchive(p.s.id)
+  - 3 packages/ui/src/components/chat-history-menu.tsx#props.onRestore(p.s.id)
+  - 3 packages/ui/src/components/chat-history-menu.tsx#props.onForkSession?.(p.s.id)
+  - 3 packages/ui/src/components/chat-history-menu.tsx#props.onDelete(p.s.id)
   - 4 packages/ui/src/composables/create-ai-chat-sessions.ts#setPinned
   - 4 packages/ui/src/composables/create-ai-chat-sessions.ts#renameSession
   - 5 packages/ui/src/components/ai-panel.tsx#draftRegistry.set(sessionId, {

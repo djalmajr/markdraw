@@ -11,6 +11,10 @@ export interface FakeApp {
   reopens: string[];
   /** The button of the folder does nothing. */
   deaf: boolean;
+  /** The entry screen is not drawn. */
+  blank: boolean;
+  /** A folder that opens does not enter the recents. */
+  forgets: boolean;
   readonly storage: Map<string, string>;
   readonly page: {
     evalJs(script: string): Promise<unknown>;
@@ -33,6 +37,8 @@ export function fakeApp(timeoutMs = 10_000): FakeApp {
     config: null,
     reopens: [],
     deaf: false,
+    blank: false,
+    forgets: false,
     storage,
     page: {
       evalJs: async (script) => {
@@ -47,7 +53,7 @@ export function fakeApp(timeoutMs = 10_000): FakeApp {
     openFolder: async (path: string) => {
       app.events.push(`open ${path}`);
       app.roots.push(path);
-      if (!app.recents.includes(path)) app.recents.unshift(path);
+      if (!app.forgets && !app.recents.includes(path)) app.recents.unshift(path);
       return true;
     },
   };
@@ -73,7 +79,7 @@ export function fakeApp(timeoutMs = 10_000): FakeApp {
   const item = (label: string, click: () => void) => ({ ...text(label), click });
   const document = {
     querySelector: (selector: string) => {
-      if (selector === ".empty-home .drop-zone") return app.roots.length === 0 ? {} : null;
+      if (selector === ".empty-home .drop-zone") return app.roots.length === 0 && !app.blank ? {} : null;
       if (selector === ".workspace-root-actions button") return app.roots.length > 0 ? button : null;
       throw new Error(`unexpected selector ${selector}`);
     },
