@@ -1,0 +1,111 @@
+name: Windows App
+
+# Starts the real app on Windows and runs the file journeys against it. No
+# model and no secret: these tests only use locators. MIGRATION.md says what
+# runs where.
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Test files, separated by spaces. Empty runs the four of a pull request.
+        type: string
+        default: ""
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-app.yml"
+      - "scripts/run-e2e.sh"
+      - "e2e.config.ts"
+      - "tests/e2e/tauri/support/**"
+
+concurrency:
+  group: windows-app-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Real app (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      # Git for Windows writes CRLF by default, and bash cannot run such a script.
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2.9.1
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: bun install
+
+      # What a failure of the app may come from. Never fails the job.
+      - name: Show what the runner has
+        shell: bash
+        continue-on-error: true
+        run: |
+          set +e
+          echo "── bash"
+          uname -a
+          where.exe bash
+          bash --version | head -1
+          echo "── ps of this shell"
+          ps -p $$
+          echo "── WebView2 runtime"
+          client='Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          found=0
+          for key in "HKLM\\SOFTWARE\\WOW6432Node\\$client" "HKLM\\SOFTWARE\\$client" "HKCU\\Software\\$client"; do
+            MSYS2_ARG_CONV_EXCL='*' reg query "$key" /v pv 2>/dev/null && found=1
+          done
+          [ "$found" = 1 ] || echo "no WebView2 runtime in the registry"
+          echo "── tauri"
+          ls -l apps/desktop/node_modules/.bin/ | grep -i tauri || echo "no tauri in apps/desktop/node_modules/.bin"
+          ls -l node_modules/.bin/ | grep -i tauri || echo "no tauri in node_modules/.bin"
+          PATH="$PWD/apps/desktop/node_modules/.bin:$PATH" command -v tauri
+          PATH="$PWD/apps/desktop/node_modules/.bin:$PATH" tauri --version
+          exit 0
+
+      # The app has ten minutes to open, which a first build does not fit in.
+      - name: Build the app
+        shell: bash
+        working-directory: apps/desktop/src-tauri
+        run: cargo build --locked --no-default-features
+
+      - name: Run the tests against the app
+        shell: bash
+        env:
+          MARKDRAW_E2E_TAURI: spawn
+          # The first page of Vite is slow on a cold runner.
+          APP_READY_TIMEOUT_MS: "180000"
+          E2E_KEEP_LOGS: "1"
+          FILES: ${{ inputs.files || 'tests/e2e/tauri/golden-path.e2e.ts tests/e2e/tauri/shell.e2e.ts tests/e2e/tauri/rename-same-name-in-two-folders.e2e.ts tests/e2e/tauri/document-keeps-its-folder.e2e.ts' }}
+        # Unquoted on purpose: one argument for each file.
+        run: bunx e2e run --target tauri --retries 0 $FILES
+
+      - name: Keep the results of a failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-app-results
+          retention-days: 7
+          include-hidden-files: true
+          path: |
+            .e2e/results
+            .e2e/report.json
+            .tmp/e2e-tauri/**/run.log
+            .tmp/e2e-run-*/dev.log

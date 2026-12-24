@@ -106,7 +106,7 @@ describe("desktop golden path (real app, tauri engine)", () => {
     async ({ tauri, trackedFiles }) => {
       const ts = Date.now();
       const name = `_e2e-${ts}.md`;
-      const path = `${FIXTURE_ROOT}/${name}`;
+      const path = join(FIXTURE_ROOT, name);
       const body = `# e2e write\nstamp: ${ts}\n`;
       // Register before writing: the fixture's teardown trashes the
       // file even if the write or the assertion below fails.

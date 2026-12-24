@@ -174,6 +174,13 @@ How the engine is used and what it does:
   for the folder's root in the file tree. A failed open fails at once with
   the page's error. The engine bounds it with `readyTimeoutMs`.
 
+### On Windows
+
+`.github/workflows/windows-app.yml` is the pilot: on `windows-latest`, under
+Git Bash, spawn mode runs `golden-path`, `shell`,
+`rename-same-name-in-two-folders` and `document-keeps-its-folder`. The other
+files have not run on Windows yet; start the workflow by hand to try them.
+
 ### Spawn mode (stage B2)
 
 `prepare` (once per target, in the runner process) runs

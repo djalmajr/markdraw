@@ -70,6 +70,11 @@ DEV_LOG="$LOG_DIR/dev.log"
 DEV_PID=""
 DEV_STARTTIME=""
 COUNTERS_READ=0
+# Git Bash: its processes have ids of their own, and there is no SIGTERM.
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) ON_WINDOWS=1 ;;
+  *) ON_WINDOWS=0 ;;
+esac
 
 # TCP-reachability probe (the bridge is a WebSocket socket, not HTTP).
 # Git Bash on Windows ships no netcat, so fall back to bash's built-in
@@ -109,6 +114,10 @@ proc_starttime() {
 # starttime) is a stranger's process and must never be signalled.
 pid_still_ours() {
   local pid="$1" expected="${2:-}" rest state current
+  if [ "$ON_WINDOWS" = 1 ]; then
+    [ -n "$(windows_root_id "$pid")" ]
+    return
+  fi
   kill -0 "$pid" 2>/dev/null || return 1
   if proc_present; then
     rest="$(proc_stat_rest "$pid")"
@@ -123,12 +132,53 @@ pid_still_ours() {
   return 0
 }
 
+# Windows: prints the Windows id of the root this script started, from its Git
+# Bash id ($1), or nothing when the root is gone. `$!` is not a Windows id, and
+# the Windows id changes when the root becomes `tauri`, so it is read when it is
+# needed. The parent in the same row must be this script: a reused id belongs to
+# a process that somebody else started.
+# Columns of that `ps`: [status letter] PID PPID PGID WINPID TTY UID STIME COMMAND.
+windows_root_id() {
+  { ps -p "$1" 2>/dev/null || true; } | awk -v pid="$1" -v parent="$$" '
+    $1 !~ /^[0-9]+$/ { $1 = ""; $0 = $0 }
+    $1 == pid && $2 == parent && $4 ~ /^[1-9][0-9]*$/ && !/<defunct>/ { print $4 }'
+}
+
+# Windows: ends the root ($1) and what it started. Returns 1 when taskkill
+# reports a failure or the root is still there afterwards. What a process that
+# already exited left behind is out of its reach.
+end_windows_tree() {
+  local root="$1" winpid output round
+  winpid="$(windows_root_id "$root")"
+  if [ -z "$winpid" ]; then
+    echo "⚠ e2e root pid $root is already gone; any descendants it left cannot be identified safely and were NOT ended." >&2
+    return 0
+  fi
+  # Without the variable, Git Bash rewrites `/PID` as a path.
+  if ! output="$(MSYS2_ARG_CONV_EXCL='*' taskkill /PID "$winpid" /T /F 2>&1)"; then
+    echo "✖ taskkill could not end the e2e tree of Windows pid $winpid: $output" >&2
+    return 1
+  fi
+  for round in 1 2 3 4 5; do
+    [ -n "$(windows_root_id "$root")" ] || break
+    sleep 1
+  done
+  if [ -n "$(windows_root_id "$root")" ]; then
+    echo "✖ the e2e root (Windows pid $winpid) survived taskkill." >&2
+    return 1
+  fi
+  wait "$root" 2>/dev/null || true
+  # The trap can run twice: nothing is left for the second time.
+  DEV_PID=""
+}
+
 # Every process in the tree rooted at $1 (root included), deepest first,
 # one "pid starttime" per line ('-' when the platform gives no starttime).
 # Returns 1 when no walk method exists on this platform.
 tree_pids() {
   local root="$1"
-  if [ "${E2E_TEST_NO_TREE_WALK:-}" = "1" ]; then
+  # On Windows only `taskkill` knows the tree.
+  if [ "${E2E_TEST_NO_TREE_WALK:-}" = "1" ] || [ "$ON_WINDOWS" = 1 ]; then
     return 1
   fi
   if proc_present && command -v python3 >/dev/null 2>&1; then
@@ -271,7 +321,9 @@ cleanup() {
     curl -fsS -m 6 -o /dev/null -X POST "http://127.0.0.1:$VITE_PORT/__coverage/flush" \
       || echo "⚠ The last counters of the measured page were not read." >&2
   fi
-  if [ -n "$DEV_PID" ]; then
+  if [ -n "$DEV_PID" ] && [ "$ON_WINDOWS" = 1 ]; then
+    end_windows_tree "$DEV_PID" || teardown_failed=1
+  elif [ -n "$DEV_PID" ]; then
     if ! pid_still_ours "$DEV_PID" "$DEV_STARTTIME"; then
       # Root already gone (or its PID reused): descendants reparented to
       # init are no longer identifiable as ours, and signalling a reused
@@ -377,9 +429,15 @@ fi
 echo "▶ Spawning isolated tauri dev (bridge $BRIDGE_HOST:$BRIDGE_PORT, vite $VITE_PORT, logs: $DEV_LOG)"
 # dev.sh execs `tauri` directly; put the desktop app's node_modules/.bin on
 # PATH (what `bun run dev:app` would do) so it resolves without the wrapper.
-(cd apps/desktop && PATH="$PWD/node_modules/.bin:$PATH" bash scripts/dev.sh --config src-tauri/tauri.e2e.conf.json "${EXTRA_CONFIG[@]}" >"$DEV_LOG" 2>&1) &
+if [ "$ON_WINDOWS" = 1 ]; then
+  # The last line of dev.sh, without the shell in between: `taskkill` follows
+  # the parents, and a shell that is replaced by another one breaks that chain.
+  (cd apps/desktop && PATH="$PWD/node_modules/.bin:$PATH" && exec tauri dev --config src-tauri/tauri.dev.conf.json --config src-tauri/tauri.e2e.conf.json "${EXTRA_CONFIG[@]}" >"$DEV_LOG" 2>&1) &
+else
+  (cd apps/desktop && PATH="$PWD/node_modules/.bin:$PATH" bash scripts/dev.sh --config src-tauri/tauri.e2e.conf.json "${EXTRA_CONFIG[@]}" >"$DEV_LOG" 2>&1) &
+fi
 DEV_PID=$!
-DEV_STARTTIME="$(proc_starttime "$DEV_PID")"
+[ "$ON_WINDOWS" = 1 ] || DEV_STARTTIME="$(proc_starttime "$DEV_PID")"
 
 echo "▶ Waiting for bridge at $BRIDGE_HOST:$BRIDGE_PORT (timeout ${BRIDGE_TIMEOUT_S}s)"
 WAITED=0
