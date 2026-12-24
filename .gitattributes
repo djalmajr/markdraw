@@ -1,0 +1,2 @@
+# bash cannot run a script that Git for Windows checked out with CRLF.
+*.sh text eol=lf

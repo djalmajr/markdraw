@@ -1,0 +1,124 @@
+name: Windows App
+
+# Starts the real app on Windows and runs the file journeys against it. No
+# model and no secret: these tests only use locators. MIGRATION.md says what
+# runs where.
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Test files, separated by spaces. Empty runs the four of a pull request.
+        type: string
+        default: ""
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-app.yml"
+      - "scripts/run-e2e-windows.ts"
+      - "scripts/run-e2e.sh"
+      - "scripts/wait-app-ready.ts"
+      - "apps/desktop/e2e/bridge.ts"
+      - "apps/desktop/src-tauri/tauri.e2e.conf.json"
+      - "apps/desktop/src-tauri/tauri.dev.conf.json"
+      - "e2e.config.ts"
+      - "package.json"
+      - "bun.lock"
+      - "tests/e2e/tauri/support/**"
+      - "tests/e2e/tauri/golden-path.e2e.ts"
+      - "tests/e2e/tauri/shell.e2e.ts"
+      - "tests/e2e/tauri/rename-same-name-in-two-folders.e2e.ts"
+      - "tests/e2e/tauri/document-keeps-its-folder.e2e.ts"
+
+concurrency:
+  group: windows-app-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Real app (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      # Git for Windows writes CRLF by default, also in the files the tests open.
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2.9.1
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: bun install
+
+      # What a failure of the app may come from. Never fails the job.
+      - name: Show what the runner has
+        continue-on-error: true
+        run: |
+          "── WebView2 runtime"
+          $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\$client", "HKLM:\SOFTWARE\$client", "HKCU:\Software\$client"
+          $versions = @($keys | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { (Get-ItemProperty -LiteralPath $_).pv })
+          if ($versions) { $versions } else { "none in the registry" }
+          "── programs that start the app"
+          (Get-Command bun).Source
+          (Get-Command node).Source
+          "── tauri"
+          (Get-ChildItem apps/desktop/node_modules/@tauri-apps).Name
+          node apps/desktop/node_modules/@tauri-apps/cli/tauri.js --version
+
+      # The app has ten minutes to open, which a first build does not fit in.
+      - name: Build the app
+        working-directory: apps/desktop/src-tauri
+        run: cargo build --locked --no-default-features
+
+      - name: Run the tests against the app
+        env:
+          MARKDRAW_E2E_TAURI: spawn
+          # The first page of Vite is slow on a cold runner.
+          APP_READY_TIMEOUT_MS: "180000"
+          FILES: ${{ inputs.files || 'tests/e2e/tauri/golden-path.e2e.ts tests/e2e/tauri/shell.e2e.ts tests/e2e/tauri/rename-same-name-in-two-folders.e2e.ts tests/e2e/tauri/document-keeps-its-folder.e2e.ts' }}
+        run: |
+          $files = -split $env:FILES
+          bunx e2e run --target tauri --retries 0 @files
+
+      # A port still taken here is an app that outlived its run.
+      - name: Show who still holds the ports
+        if: always()
+        continue-on-error: true
+        run: |
+          foreach ($port in 9323, 2446) {
+            $owners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+            if (-not $owners) { "port ${port}: free" }
+            foreach ($owner in $owners) {
+              $name = (Get-Process -Id $owner -ErrorAction SilentlyContinue).ProcessName
+              if (-not $name) { $name = "a program that has ended" }
+              "port ${port}: taken by $name"
+            }
+          }
+
+      - name: Keep the results of a failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-app-results
+          retention-days: 7
+          include-hidden-files: true
+          path: |
+            .e2e/results
+            .e2e/report.json
+            .tmp/e2e-tauri/**/run.log

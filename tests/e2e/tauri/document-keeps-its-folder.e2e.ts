@@ -210,7 +210,9 @@ describe("open-file-from-tree: an open document belongs to its own folder", () =
       const picture = async () =>
         decodeURIComponent(String(await tauri.evalJs(`(() => document.querySelector('img[alt="second"]')?.src ?? '')()`)));
       await expect.poll(picture, { timeout: 10_000 }).not.toBe("");
-      expect((await picture()).endsWith(join(folders.a, "docs", "picture.svg"))).toBe(true);
+      // On Windows the app joins the folder (`\`) and the picture (`/`).
+      const slashes = (path: string) => path.replaceAll("\\", "/");
+      expect(slashes(await picture()).endsWith(slashes(join(folders.a, "docs", "picture.svg")))).toBe(true);
 
       await tree.press("Control+n");
       const name = tree.getByPlaceholder("name.md");

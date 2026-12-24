@@ -4,11 +4,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ConfigurationError } from "e2e/engine";
 import type { TauriAfterReadyContext, TauriEngineOptions } from "e2e-tauri";
 
-/** The port `scripts/run-e2e.sh` gives to Vite. */
+/** The port both starters of the app give to Vite. */
 function vitePort(): number {
   const port = Number(process.env.MARKDRAW_VITE_PORT);
   return Number.isInteger(port) && port > 0 ? port : 2446;
 }
+
+/** What starts the app and holds it. Windows needs one without a shell. */
+export const starterFor = (platform: NodeJS.Platform) =>
+  platform === "win32"
+    ? { command: "bun", args: ["scripts/run-e2e-windows.ts"] }
+    : { command: "bash", args: ["scripts/run-e2e.sh"] };
 
 export const markdrawApp = {
   // `tauri.e2e.conf.json` gives this title to the isolated instance only.
@@ -16,8 +22,7 @@ export const markdrawApp = {
   ready:
     "location.href !== 'about:blank' && typeof window.__DEV__ === 'object' && window.__DEV__ !== null",
   launch: {
-    command: "bash",
-    args: ["scripts/run-e2e.sh"],
+    ...starterFor(process.platform),
     // `memory`: the app keeps keys to itself, never in the user's keyring.
     env: { E2E_HOLD: "1", MARKDRAW_KEYRING_STORE: "memory" },
     readyMarker: "E2E_HOLD=1:",
