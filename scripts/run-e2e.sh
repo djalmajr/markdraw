@@ -63,6 +63,7 @@ LOG_DIR="$(mktemp -d "$PWD/.tmp/e2e-run-XXXXXX")"
 DEV_LOG="$LOG_DIR/dev.log"
 DEV_PID=""
 DEV_STARTTIME=""
+COUNTERS_READ=0
 
 # TCP-reachability probe (the bridge is a WebSocket socket, not HTTP).
 # Git Bash on Windows ships no netcat, so fall back to bash's built-in
@@ -257,6 +258,13 @@ signal_snapshot() {
 cleanup() {
   local status=$?
   local teardown_failed=0
+  # A measured run (tools/coverage): the page tells its last counters before the
+  # app is closed. Once only: this trap can run twice.
+  if [ -n "${COVERAGE_DIR:-}" ] && [ -n "$DEV_PID" ] && [ "$COUNTERS_READ" = 0 ]; then
+    COUNTERS_READ=1
+    curl -fsS -m 6 -o /dev/null -X POST "http://127.0.0.1:$VITE_PORT/__coverage/flush" \
+      || echo "⚠ The last counters of the measured page were not read." >&2
+  fi
   if [ -n "$DEV_PID" ]; then
     if ! pid_still_ours "$DEV_PID" "$DEV_STARTTIME"; then
       # Root already gone (or its PID reused): descendants reparented to

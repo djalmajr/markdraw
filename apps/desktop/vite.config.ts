@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 import solidPlugin from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import Icons from "unplugin-icons/vite";
+import { measurePage } from "../../tools/coverage/page-collector.mjs";
 
 const host = process.env.TAURI_DEV_HOST;
 // Dev server port: 2444 for a manual `bun run dev:app`. The isolated e2e
@@ -45,6 +46,9 @@ export default defineConfig({
       : {}),
   },
   plugins: [
+    // Counters of a measured run (tools/coverage), first so that they are of the
+    // original source. Empty without COVERAGE_DIR, and in every build.
+    ...measurePage(),
     solidPlugin(),
     tailwindcss(),
     Icons({

@@ -24,13 +24,13 @@
     "command": {
       "title": "Tauri commands",
       "list": { "command": ["node", "tools/coverage/list-commands.mjs"] },
+      "outcomes": ["ok", "error"],
       "files": ["apps/desktop/src-tauri/src/**/*.rs"]
     }
   },
   "notMeasured": [
     { "platform": "rust", "reason": "cargo-llvm-cov is not installed on the machine that measures" },
-    { "platform": "site", "reason": "stage 2: the site has no unit test, its only test is an e2e" },
-    { "surface": "command", "reason": "stage 2" }
+    { "platform": "site", "reason": "the site has no unit test, its only test is an e2e" }
   ],
   "sources": {
     "core": {
@@ -78,6 +78,23 @@
       "cwd": "apps/desktop",
       "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
       "inputs": [{ "platform": "app", "files": "bun-*.json" }],
+      "built": false
+    },
+    "e2e-tauri": {
+      "title": "e2e in the Tauri window",
+      "manual": "run --only e2e-tauri -- bunx e2e run --target tauri --retries 0 [files]",
+      "env": { "MARKDRAW_E2E_TAURI": "spawn" },
+      "inputs": [{ "platform": "app", "files": "page-*.json" }],
+      "surfaces": ["command"],
+      "machine": "a desktop session where the isolated e2e window can open",
+      "built": false
+    },
+    "explore": {
+      "title": "exploration of the Tauri window",
+      "manual": "run --only explore --journey <id> --persona <id> -- bun run e2e:explore \"<charter>\"",
+      "inputs": [{ "platform": "app", "files": "page-*.json" }],
+      "surfaces": ["command"],
+      "machine": "a desktop session where the isolated e2e window can open",
       "built": false
     }
   },

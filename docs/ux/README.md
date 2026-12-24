@@ -82,9 +82,29 @@ node tools/coverage/coverage.mjs report --journey split-panes # uma jornada
 - As suítes e os arquivos medidos estão em `coverage.config.json`. Os contadores só existem quando o comando define `COVERAGE_DIR`; `bun run test` continua igual. Na execução medida, os testes de propriedade usam uma semente fixa, para que duas medidas do mesmo conteúdo deem o mesmo número.
 - Os números de uma jornada são os dos arquivos listados em `files:`, no frontmatter dela, qualquer que seja o teste que os executou. Ao mudar o código que implementa a jornada, atualize essa lista. Arquivos comuns a quase todas (`app.tsx`, `create-app-state.ts`, `app-shell.tsx`, `pane-view.tsx`) ficam de fora de propósito.
 - Leia primeiro as funções: carregar um arquivo já executa as primeiras linhas dele. Uma linha executada não prova que algum teste conferiu o resultado.
-- `report` sai com 3 enquanto algo não está medido. Hoje isso inclui o Rust, o site e o uso dos comandos Tauri, com o motivo em `notMeasured`. O e2e e as explorações ainda não entram na conta, por isso toda jornada aparece como `never explored`.
+- `report` sai com 3 enquanto algo não está medido. Hoje isso inclui o Rust e o site, com o motivo em `notMeasured`, e as fontes que ainda não rodaram nesta máquina.
 - As medidas ficam em `.coverage-runs/`, fora do Git, e se somam enquanto o conteúdo dos arquivos for o mesmo. Uma execução que falhou deixa um aviso até a pasta dela ser apagada.
 - As personas que as jornadas citam estão copiadas em `docs/ux/personas/`, porque o comando não lê a skill.
+
+### A janela real: e2e e exploração
+
+As duas fontes são manuais: o `run` sem `--only` não as inclui, porque elas abrem a instância e2e isolada, uma por vez na máquina, com a página de desenvolvimento instrumentada:
+
+```bash
+# a suíte inteira do Tauri (mais de 10 minutos), ou só os arquivos dados
+node tools/coverage/coverage.mjs run --only e2e-tauri -- bunx e2e run --target tauri --retries 0
+node tools/coverage/coverage.mjs run --only e2e-tauri -- bunx e2e run --target tauri --retries 0 tests/e2e/tauri/shell.e2e.ts
+
+# uma exploração de uma jornada, com a persona dela, e o registro no Git
+node tools/coverage/coverage.mjs run --only explore --journey create-rename-delete-in-tree --persona power-user -- bun run e2e:explore "<roteiro>"
+node tools/coverage/coverage.mjs record --journey create-rename-delete-in-tree --persona power-user
+```
+
+- `record` escreve em `coverage-records/`: faça o commit junto com a mudança que ele prova. A exploração vale até um arquivo da jornada mudar. Se o comando dela terminar com erro, o registro fica `partial`.
+- As explorações feitas antes desta medida não deixaram contadores e não podem ser registradas: a jornada continua `never explored` até uma nova exploração medida.
+- A página envia os contadores ao servidor do Vite duas vezes por segundo e ao ser recarregada; `scripts/run-e2e.sh` pede os últimos antes de fechar o app. Quando se sabe que algo se perdeu (a página caiu, o app foi morto), a medida leva um aviso (`WARN`).
+- O uso dos comandos do app conta só o nome e como terminou, `ok` ou `error`; argumentos e respostas nunca são guardados. Uma chamada que o próprio teste faz pela ponte não conta, nem um comando que não terminou antes da recarga.
+- Os builds de produção nunca têm contadores, mesmo com `COVERAGE_DIR` definido.
 
 ## Fora do catálogo
 
