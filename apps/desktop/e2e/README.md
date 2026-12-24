@@ -32,11 +32,11 @@ resources:
 - Tauri identifier `app.markdraw-e2e` (`src-tauri/tauri.e2e.conf.json`) —
   its own app-data/config dirs, localStorage and (empty) AI config, so DEV
   falls back to the mock provider,
-- OS-keychain services: in debug builds the script exports
-  `MARKDRAW_KEYRING_SERVICE=app.markdraw-e2e`, so this instance's API keys
-  live under `app.markdraw-e2e` and its MCP OAuth tokens under
-  `app.markdraw-e2e.mcp-oauth`, never under the hand-run dev app's
-  `app.markdraw-dev[.mcp-oauth]` items.
+- secrets: in debug builds the script exports `MARKDRAW_KEYRING_STORE=memory`,
+  so API keys and MCP OAuth tokens stay in the memory of this instance and
+  never reach the OS password service. They survive a page reload and are
+  gone when the instance closes. `MARKDRAW_KEYRING_SERVICE=app.markdraw-e2e`
+  keeps their names apart too.
 
 The script refuses to run if either port is already bound (it never
 reuses a bridge it did not spawn), moves only its own window (by

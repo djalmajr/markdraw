@@ -2,7 +2,7 @@ import { untrack, type Accessor } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
-import { fileKind, isMdFile, isSupportedFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
+import { hasTextBuffer, isMdFile, isSupportedFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import type { AppState, ConvertedDoc, DocReader } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
@@ -155,8 +155,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
 
   function syncWatcher(entry: FSEntry | null, rootPath?: string | null, includePaths: string[] = []) {
     if (entry?.kind === "file" && rootPath) {
-      const kind = fileKind(entry.path);
-      if (kind !== "image" && kind !== "pdf" && kind !== "excalidraw") {
+      if (hasTextBuffer(entry.path)) {
         watcher.setTarget({ filePath: `${rootPath}/${entry.path}`, includePaths, rootPath });
         // The app-level effect owns the on/off decision; this is a current-value
         // check for this sync, not a dependency of the effect that called it.
@@ -417,12 +416,11 @@ export function createFileLoader(deps: FileLoaderDeps) {
     // nothing to convert. Clear the text-centric signals, stop any
     // watcher left running on the previous file, and let PaneView swap
     // to the viewer based on viewerKind().
-    const kind = fileKind(entry.path);
     // Image/PDF use the builtin media viewer; `.excalidraw` uses the embedded
     // Excalidraw editor (the host's `renderExcalidraw` capability reads/writes
     // the file itself). Either way there's no text pipeline — clear the
     // text-centric signals and let PaneView swap to the right view by kind.
-    if (kind === "image" || kind === "pdf" || kind === "excalidraw") {
+    if (!hasTextBuffer(entry.path)) {
       targetPane.setHtml("");
       targetPane.setFrontmatter(null);
       targetPane.setEditorContent("");

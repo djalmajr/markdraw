@@ -11,6 +11,7 @@ coverage:
   - `apps/desktop/src/lib/media-asset.test.ts`
   - `packages/ui/src/components/preview-media-notice.vtest.tsx`
   - `tests/e2e/tauri/document-with-media.e2e.ts`
+  - `tests/e2e/tauri/save-leaves-media.e2e.ts`
 files:
   - packages/ui/src/components/media-viewer.tsx
   - packages/ui/src/components/html-preview.tsx
@@ -32,6 +33,7 @@ Conferir os recursos que moram ao lado das notas.
 4. **Abrir um arquivo `.html`** → o código-fonte editável aparece ao lado da prévia isolada ao vivo. Uma página com vídeo, ou cujo script toca um som, não derruba o app no Linux sem os plugins de mídia: o som não toca e o resto da página segue.
 5. **Abrir um documento AsciiDoc ou Markdown com áudio ou vídeo** → o documento inteiro aparece e o app continua respondendo. No Linux sem os plugins de mídia do GStreamer, um aviso ocupa o lugar do áudio ou do vídeo e diz qual pacote instalar (no AppImage, que não usa os plugins do sistema, o aviso diz só que essa versão não reproduz mídia); nos outros casos, o player aparece sem aviso. Ao recarregar a janela com essa aba aberta, a aba volta e o app continua respondendo.
 6. Variação: arquivo binário corrompido ou não suportado mostra o aviso de formato não suportado.
+7. Variação: **com uma imagem, um PDF ou um desenho aberto, pressionar `Ctrl+S`** (na paleta de comandos: "Save") → nada muda na tela, e o arquivo continua no disco como estava. O desenho se salva sozinho logo depois de cada alteração, e `Ctrl+S` logo após desenhar mantém o que foi desenhado.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

@@ -6,6 +6,7 @@ import {
   escapeHtml,
   fileKind,
   fileManagerKind,
+  hasTextBuffer,
   HTML_EXTENSIONS,
   IGNORED_DIRS,
   IMAGE_EXTENSIONS,
@@ -50,6 +51,16 @@ describe("isSupportedFile", () => {
     expect(isSupportedFile("a.md")).toBe(true);
     expect(isSupportedFile("b.adoc")).toBe(true);
     expect(isSupportedFile("c.txt")).toBe(false);
+  });
+});
+
+describe("hasTextBuffer", () => {
+  it.each(["notes.md", "guide.adoc", "page.html", "data.json", "no-extension"])("%s opens as text", (name) => {
+    expect(hasTextBuffer(name)).toBe(true);
+  });
+
+  it.each(["photo.PNG", "logo.svg", "report.pdf", "sketch.excalidraw"])("%s opens in a viewer or the drawing editor", (name) => {
+    expect(hasTextBuffer(name)).toBe(false);
   });
 });
 

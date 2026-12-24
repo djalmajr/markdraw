@@ -23,12 +23,18 @@
 // MRK-135 adds the same-named-files test: inside one workspace group the
 // description lists each file with its folder (formatUnsavedTabList), never
 // a bare repeated name.
+//
+// MRK-170 adds the clean files of two folders: saving while the close still
+// runs must not empty a file. The same rule at the instant the defect needs
+// (a tab whose file was not read yet) is in apps/desktop/src/lib/folder.test.ts.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { fileTabs } from "./support/locators.ts";
+import { settled } from "./support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const test = baseTest as unknown as TestAPI<
@@ -80,6 +86,16 @@ async function closeAllFromFreeArea(
   screen: TestFixtures["screen"],
   countText: RegExp,
 ): Promise<void> {
+  const countDialog = await askCloseAllFromFreeArea(tauri, screen, countText);
+  await countDialog.getByRole("button", /close all/i).tap();
+}
+
+/** The same path up to the count dialog, still waiting for its answer. */
+async function askCloseAllFromFreeArea(
+  tauri: TauriFixtures["tauri"],
+  screen: TestFixtures["screen"],
+  countText: RegExp,
+) {
   await tauri.evalJs(
     `(() => { const list = document.querySelector('.file-tree-list'); if (!list) throw new Error('.file-tree-list not found'); list.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); return 'menu'; })()`,
   );
@@ -91,7 +107,38 @@ async function closeAllFromFreeArea(
   const countDialog = screen.getByRole("alertdialog");
   await expect(countDialog).toBeVisible();
   await expect(countDialog.getByText(countText)).toBeVisible();
-  await countDialog.getByRole("button", /close all/i).tap();
+  return countDialog;
+}
+
+/** Confirms the count dialog and presses the Save shortcut again and again
+ *  until the folders leave the tree. It runs inside the page because the close
+ *  takes a few milliseconds, less than one call of the test engine. Resolves to
+ *  how many presses the app took as Save: it cancels the event of a shortcut it
+ *  handles, and ignores the ones pressed before the dialog is answered. */
+async function confirmCloseAllWhileSaving(tauri: TauriFixtures["tauri"]): Promise<number> {
+  return Number(
+    await tauri.evalJs(
+      `(async () => {
+        const buttons = Array.from(document.querySelectorAll('[role="alertdialog"] button')).filter((el) => el.textContent.trim() === 'Close All');
+        if (buttons.length !== 1) throw new Error('expected one Close All button, found ' + buttons.length);
+        const mac = navigator.platform.startsWith('Mac');
+        let taken = 0;
+        const save = () => {
+          const event = new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true });
+          if (!document.body.dispatchEvent(event)) taken += 1;
+        };
+        buttons[0].click();
+        for (let i = 0; i < 20; i += 1) { await Promise.resolve(); save(); }
+        const deadline = Date.now() + 3000;
+        while (document.querySelector('.workspace-root-header') && Date.now() < deadline) {
+          save();
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+        save();
+        return taken;
+      })()`,
+    ),
+  );
 }
 
 /** Expands the folder row whose `data-path` is exactly `path` — the row the
@@ -391,6 +438,63 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         expect(readFileSync(fileB, "utf8")).toBe(originalB);
       } finally {
         rmSync(wsRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    "open-file-from-tree: saving while Close All Workspaces runs keeps the text of the open files of two folders",
+    { platforms: ["tauri"] },
+    async ({ app, screen, tauri }) => {
+      const root = join(
+        PROJECT_ROOT,
+        ".tmp",
+        "close-unsaved",
+        `e2e-mrk170-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+      );
+      const folders = [
+        { path: join(root, "folder-one"), file: "first.md", title: "Notes of the first folder" },
+        { path: join(root, "folder-two"), file: "second.md", title: "Notes of the second folder" },
+      ];
+      const textOf = (title: string) => `# ${title}\n\nText that must survive.\n`;
+      const onDisk = async () => folders.map(({ path, file }) => readFileSync(join(path, file), "utf8"));
+      try {
+        for (const { path, file, title } of folders) {
+          mkdirSync(path, { recursive: true });
+          writeFileSync(join(path, file), textOf(title), "utf8");
+        }
+        await app.clearState();
+        const tree = screen.getByRole("navigation");
+        for (const [index, { path, file, title }] of folders.entries()) {
+          await openFolder(tauri, path);
+          await waitForDom(
+            tauri,
+            `document.querySelectorAll('.workspace-root-header').length === ${index + 1}`,
+            `${index + 1} folder(s) open`,
+          );
+          await tree.getByText(file).doubleTap();
+          await expect(screen.getByRole("heading", title)).toBeVisible();
+        }
+        await expect(fileTabs(screen, "first.md")).toHaveCount(1);
+        await expect(fileTabs(screen, "second.md")).toHaveCount(1);
+
+        await askCloseAllFromFreeArea(tauri, screen, /2 workspaces will be closed/i);
+        const savesTaken = await confirmCloseAllWhileSaving(tauri);
+        await waitForDom(
+          tauri,
+          `!document.querySelector('.workspace-root-header') && !document.querySelector('.tab-bar-item')`,
+          "no folder in the tree and no tab in the pane",
+        );
+
+        // Longer than the 1s autosave debounce: a late write would show here.
+        expect(await settled(onDisk, { quietMs: 2_000 })).toEqual(folders.map(({ title }) => textOf(title)));
+        // The app did handle Save during the close, and the pane is empty.
+        expect(savesTaken).toBeGreaterThan(0);
+        for (const { title } of folders) {
+          await expect(screen.getByRole("heading", title)).toHaveCount(0);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
       }
     },
   );
