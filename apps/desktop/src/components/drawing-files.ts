@@ -22,20 +22,27 @@ export type DrawingContent = { scene: Scene } | { problem: string };
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** Some programs write an empty map as an empty list. */
+const isEmptyList = (value: unknown) => Array.isArray(value) && value.length === 0;
+
 /** The scene in the text of a `.excalidraw` file, or why it is not a drawing.
  *  A file with no text is a new, blank drawing. */
 export function parseDrawing(text: string): DrawingContent {
   if (text.trim() === "") return { scene: { appState: {}, elements: [], files: {} } };
   let json: unknown;
   try {
-    json = JSON.parse(text);
+    json = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch (error) {
     return { problem: messageOf(error) };
   }
   if (!isRecord(json)) return { problem: "the content is not a JSON object" };
-  const { appState, elements, files, type } = json;
+  const { elements, type } = json;
+  const appState = isEmptyList(json.appState) ? {} : json.appState;
+  const files = isEmptyList(json.files) ? {} : json.files;
   // Excalidraw's own files may leave `elements` out, but then say their type.
-  const shapes = elements === undefined && type === "excalidraw" ? [] : elements;
+  const list = elements == null && type === "excalidraw" ? [] : elements;
+  // A null between the shapes holds nothing. A list of only nulls has no shapes.
+  const shapes = Array.isArray(list) && list.some(isRecord) ? list.filter((shape) => shape !== null) : list;
   if (!Array.isArray(shapes) || !shapes.every(isRecord)) {
     return { problem: '"elements" is not a list of shapes' };
   }
@@ -50,7 +57,8 @@ export interface DrawingFile {
   read: () => Promise<string>;
   /** Writes `content` after a short delay; a newer change replaces it. */
   change: (content: string) => void;
-  /** Forgets a change that was not written yet. */
+  /** Forgets a change that was not written yet. One that the disk refused stays
+   *  in memory, but is not written by itself. */
   discard: () => void;
   /** The canvas is gone: writes what is pending at once. */
   close: () => void;
@@ -59,6 +67,8 @@ export interface DrawingFile {
 interface Change {
   path: string;
   content: string;
+  /** Place of `content` among all the changes: a higher one is newer. */
+  order: number;
   /** `content` was not handed to the disk yet. */
   dirty: boolean;
   failed: boolean;
@@ -84,9 +94,13 @@ export function createDrawingFiles(disk: {
   const changes = new Map<string, Change>();
   const open = new Set<{ path: string }>();
   const relocations = new Set<Relocation>();
+  let lastOrder = 0;
 
   const isCurrent = (change: Change) => changes.get(change.path) === change;
-  const relocationOf = (path: string) => [...relocations].find(({ from }) => isWithin(path, from));
+  // The new name waits too: a change under it may be older than the one that is
+  // still under the old name, or newer.
+  const relocationOf = (path: string) =>
+    [...relocations].find(({ from, to }) => isWithin(path, from) || (to !== null && isWithin(path, to)));
 
   function forget(change: Change) {
     clearTimeout(change.timer);
@@ -149,19 +163,22 @@ export function createDrawingFiles(disk: {
       },
       change(content) {
         if (!open.has(file)) return;
+        const order = ++lastOrder;
         let change = changes.get(file.path);
         if (!change) {
-          change = { path: file.path, content, dirty: true, failed: false, onError };
+          change = { path: file.path, content, order, dirty: true, failed: false, onError };
           changes.set(file.path, change);
         }
-        Object.assign(change, { content, dirty: true, onError });
+        Object.assign(change, { content, order, dirty: true, onError });
         clearTimeout(change.timer);
         const pending = change;
         change.timer = setTimeout(() => void save(pending), WRITE_DELAY_MS);
       },
       discard() {
         const change = changes.get(file.path);
-        if (change) forget(change);
+        if (!change) return;
+        if (change.failed) change.dirty = false;
+        else forget(change);
       },
       close() {
         if (!open.delete(file)) return;
@@ -202,6 +219,10 @@ export function createDrawingFiles(disk: {
         if (to === null) continue;
         change.path = to + change.path.slice(from.length);
         change.dirty = true;
+        // Two canvases can change the file while it moves, one under each name.
+        // The newer change stays.
+        const other = changes.get(change.path);
+        if (other && other.order > change.order) continue;
         changes.set(change.path, change);
       }
       for (const file of open) {
@@ -231,13 +252,25 @@ export function createDrawingFiles(disk: {
     await Promise.race([work(), delay(limitMs)]);
   }
 
-  /** Writes the pending change of one file, if there is one. */
+  /** Writes the pending change of one file, if there is one, also when its last
+   *  write failed. */
   async function saveFile(path: string): Promise<void> {
     const change = changes.get(path);
-    if (change) await save(change);
+    if (!change) return;
+    if (change.failed) change.dirty = true;
+    await save(change);
   }
 
-  return { open: openFile, relocate, saveAll, saveFile };
+  /** The change of a file that is not on disk yet, if there is one. */
+  const unsaved = (path: string): string | undefined => changes.get(path)?.content;
+
+  /** The host replaced the file: a change from before is not written any more. */
+  function replaced(path: string): void {
+    const change = changes.get(path);
+    if (change) forget(change);
+  }
+
+  return { open: openFile, relocate, replaced, saveAll, saveFile, unsaved };
 }
 
 /** The files of the drawings open in this window. */

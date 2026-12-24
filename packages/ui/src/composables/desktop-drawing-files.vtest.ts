@@ -13,7 +13,7 @@ import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.t
 import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
-import { quitAfterSavingDrawings, withOpenDrawings } from "../../../../apps/desktop/src/components/drawing-files.ts";
+import { createDrawingFiles, drawingFiles, quitAfterSavingDrawings, withOpenDrawings } from "../../../../apps/desktop/src/components/drawing-files.ts";
 import { ExcalidrawFrame, type ExcalidrawFrameApi, type Scene } from "../../../../apps/desktop/src/components/excalidraw-frame.tsx";
 import { writeGeneratedDrawing } from "../../../../apps/desktop/src/components/generate-drawing.ts";
 
@@ -227,7 +227,14 @@ describe("a file that cannot be opened as a drawing", () => {
     "shapes that are not a list": '{"type":"excalidraw","elements":"none"}',
     "a list with something that is not a shape": '{"elements":[1]}',
     "settings that are not an object": '{"elements":[],"appState":"x"}',
-    "pictures that are not an object": '{"elements":[],"files":[]}',
+    "settings in a list": '{"elements":[],"appState":["x"]}',
+    "pictures that are not an object": '{"elements":[],"files":"x"}',
+    "pictures in a list": '{"elements":[],"files":["x"]}',
+    "no shapes and no type": '{"elements":null}',
+    "a list of nulls": '{"type":"excalidraw","elements":[null]}',
+    "a shape beside something that is not one": '{"elements":[{"id":"one"},null,1]}',
+    "a byte order mark before text that is not JSON": "\uFEFF{ not a drawing",
+    "a byte order mark in the middle": '{"elements":\uFEFF[]}',
   };
   for (const [what, content] of Object.entries(broken)) {
     it(`shows the notice and is never written: ${what}`, async () => {
@@ -288,6 +295,33 @@ describe("a file that cannot be opened as a drawing", () => {
   });
 });
 
+describe("a drawing with fields left empty opens and can be edited", () => {
+  const harmless: Record<string, [string, string[]]> = {
+    "the list of shapes is null": ['{"type":"excalidraw","elements":null}', []],
+    "the settings are null": ['{"elements":[{"id":"one"}],"appState":null}', ["one"]],
+    "the settings are an empty list": ['{"elements":[{"id":"one"}],"appState":[]}', ["one"]],
+    "the pictures are null": ['{"elements":[{"id":"one"}],"files":null}', ["one"]],
+    "the pictures are an empty list": ['{"elements":[{"id":"one"}],"files":[]}', ["one"]],
+    "a null between the shapes": ['{"elements":[null,{"id":"one"},null,{"id":"b"}]}', ["one", "b"]],
+    "a byte order mark": ['\uFEFF{"type":"excalidraw","elements":[{"id":"one"}]}', ["one"]],
+  };
+  for (const [what, [content, shapes]] of Object.entries(harmless)) {
+    it(what, async () => {
+      disk.set("/a/one.excalidraw", content);
+      const t = await app();
+      await t.open(one);
+      expect([t.pane.message(), t.pane.shapes()]).toEqual([null, shapes]);
+      expect(t.pane.guest()!.drawingData).toMatchObject({ appState: {}, files: {} });
+      await written();
+      // Opening alone does not touch the file.
+      expect([disk.get("/a/one.excalidraw"), writes()]).toEqual([content, []]);
+      await t.pane.guest()!.save(scene(...shapes, "drawn"));
+      await written();
+      expect(onDisk("/a/one.excalidraw")).toEqual([...shapes, "drawn"]);
+    });
+  }
+});
+
 describe("a read that ends late", () => {
   /** One frame whose path and reload token the test changes. */
   function frame() {
@@ -304,7 +338,7 @@ describe("a read that ends late", () => {
     }), host);
     disposers.push(dispose);
     const guest = () => host.querySelector("z-frame") as unknown as Guest;
-    return { apis, dispose, guest, setPath, setSuppressed, setToken, shapes: () => guest().drawingData?.elements.map(({ id }) => id) };
+    return { apis, dispose, guest, message: () => host.querySelector(".media-message")?.textContent ?? null, setPath, setSuppressed, setToken, shapes: () => guest().drawingData?.elements.map(({ id }) => id) };
   }
 
   it("does not reach the drawing that took its place", async () => {
@@ -370,6 +404,85 @@ describe("a read that ends late", () => {
     await settle();
     expect(await api.getScene()).toEqual(scene("blank"));
     expect(await api.applyMermaid({ mermaid: "graph TD", mode: "append" })).toEqual({ ok: true });
+  });
+
+  it("a change of the page during a reload is not written over what is being read", async () => {
+    const t = frame();
+    await settle();
+    const late = gate();
+    before = (command) => (command === "read_file" ? late.promise : undefined);
+    disk.set("/a/one.excalidraw", text("from the host"));
+    t.setToken(1);
+    await settle();
+    await t.guest().save(scene("one", "older"));
+    await written();
+    expect(writes()).toEqual([]);
+    late.open();
+    await settle();
+    await written();
+    expect([t.shapes(), onDisk("/a/one.excalidraw")]).toEqual([["from the host"], ["from the host"]]);
+  });
+
+  it("a reload that works takes the notice away, and only the new canvas answers", async () => {
+    const t = frame();
+    await settle();
+    const first = t.guest();
+    Object.assign(first, { getScene: async () => scene("the canvas that is gone") });
+    disk.set("/a/one.excalidraw", "{ not a drawing");
+    t.setToken(1);
+    await settle();
+    const api = t.apis.get("/a/one.excalidraw")!;
+    expect(t.message()!.startsWith(NOTICE)).toBe(true);
+    expect(await api.getScene()).toBeNull();
+    disk.set("/a/one.excalidraw", text("repaired"));
+    t.setToken(2);
+    // Asked at every step of the reload: the old canvas never answers for the new one.
+    const answers: Promise<unknown>[] = [];
+    const ask = () => {
+      answers.push(api.getScene());
+      if (answers.length < 400) queueMicrotask(ask);
+    };
+    ask();
+    await settle();
+    expect(answers.length).toBe(400);
+    expect((await Promise.all(answers)).filter((answer) => answer !== null)).toEqual([]);
+    expect([t.message(), api.problem(), t.shapes()]).toEqual([null, null, ["repaired"]]);
+    expect(t.guest()).not.toBe(first);
+    await t.guest().save(scene("repaired", "drawn"));
+    await written();
+    expect(onDisk("/a/one.excalidraw")).toEqual(["repaired", "drawn"]);
+  });
+
+  it("a write that failed once is not tried again after the host took the file over", async () => {
+    before = (command) => { if (command === "write_file") throw "locked"; };
+    const t = frame();
+    await settle();
+    await t.guest().save(scene("one", "older"));
+    await pass(450);
+    expect(writes().length).toBe(1);
+    t.setSuppressed(true);
+    await settle();
+    before = () => {};
+    await written();
+    expect([writes().length, onDisk("/a/one.excalidraw")]).toEqual([1, ["one"]]);
+  });
+
+  it("a change made after a failed write is not written while the host has the file, and is kept for the close", async () => {
+    let locked = true;
+    before = (command) => { if (command === "write_file" && locked) throw "locked"; };
+    const t = frame();
+    await settle();
+    await t.guest().save(scene("one", "refused"));
+    await written();
+    locked = false;
+    await t.guest().save(scene("one", "refused", "more"));
+    t.setSuppressed(true);
+    await settle();
+    await written();
+    expect(onDisk("/a/one.excalidraw")).toEqual(["one"]);
+    t.dispose();
+    await written();
+    expect(onDisk("/a/one.excalidraw")).toEqual(["one", "refused", "more"]);
   });
 
   it("the reload after the assistant wrote shows the new content and drops the older change", async () => {
@@ -482,6 +595,20 @@ describe("rename, move and delete of an open drawing", () => {
     expect(onDisk(OLD)).toEqual(["one", "after"]);
   });
 
+  it("a change that could not be written goes to the new name", async () => {
+    let locked = true;
+    before = (command) => { if (command === "write_file" && locked) throw "locked"; };
+    const t = await app();
+    await t.open(one);
+    await t.pane.guest()!.save(scene("one", "kept"));
+    await written();
+    locked = false;
+    // Only the queue: the pane would write it again when its canvas closes.
+    await drawingFiles.relocate(OLD, NEW, async () => { moveOnDisk(OLD, NEW); });
+    await settle();
+    expect([onDisk(OLD), onDisk(NEW)]).toEqual([null, ["one", "kept"]]);
+  });
+
   it("two renames in a row leave only the last name", async () => {
     const t = await app();
     await t.open(one);
@@ -576,6 +703,151 @@ describe("rename, move and delete of an open drawing", () => {
     await written();
     expect(onDisk(OLD)).toEqual(["one", "during"]);
   });
+});
+
+// Two canvases show the file while it is renamed, and one of them still has the
+// old name: the same file open through two nested workspaces.
+describe("changes under both names of a file that is being renamed", () => {
+  /** Renames /OLD to /NEW. `during` runs between the rename and its end. */
+  async function renaming(during: (old: (text: string) => void, fresh: (text: string) => void, save: (path: string) => void) => Promise<void> | void) {
+    const files = new Map([["/OLD", "saved"]]);
+    const log: string[] = [];
+    const queue = createDrawingFiles({
+      read: async (path) => files.get(path)!,
+      write: async (path, content) => { log.push(path); files.set(path, content); },
+    });
+    const old = queue.open("/OLD", () => {});
+    void queue.relocate("/OLD", "/NEW", async () => {
+      files.set("/NEW", files.get("/OLD")!);
+      files.delete("/OLD");
+      const fresh = queue.open("/NEW", () => {});
+      await during(old.change, fresh.change, (path) => void queue.saveFile(path));
+    });
+    await written();
+    await written();
+    return { files: [...files], log };
+  }
+
+  for (const [when, wait] of [["at once", 5], ["after the write delay", 450]] as const) {
+    it(`the newer one stays, ${when}: under the new name`, async () => {
+      const { files } = await renaming(async (old, fresh) => {
+        old("older");
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        fresh("newer");
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      });
+      expect(files).toEqual([["/NEW", "newer"]]);
+    });
+
+    it(`the newer one stays, ${when}: under the old name`, async () => {
+      const { files } = await renaming(async (old, fresh) => {
+        fresh("older");
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        old("newer");
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      });
+      expect(files).toEqual([["/NEW", "newer"]]);
+    });
+  }
+
+  it("a change made just before the rename ends is written, once", async () => {
+    expect(await renaming((old) => old("last"))).toEqual({ files: [["/NEW", "last"]], log: ["/NEW"] });
+  });
+
+  it("Save during the rename does not bring the old name back", async () => {
+    const result = await renaming(async (old, _fresh, save) => {
+      old("last");
+      save("/OLD");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(result).toEqual({ files: [["/NEW", "last"]], log: ["/NEW"] });
+  });
+
+  it("holds in random orders of changes, renames, closes, Save and locked files", async () => {
+    // Its own clock: the fake timers are much slower for this many steps.
+    let now = 0;
+    let ids = 0;
+    let timers: { id: number; at: number; run: () => void }[] = [];
+    vi.stubGlobal("setTimeout", (run: () => void, ms = 0) => { timers.push({ id: ++ids, at: now + ms, run }); return ids; });
+    vi.stubGlobal("clearTimeout", (id: number) => { timers = timers.filter((timer) => timer.id !== id); });
+    const microtasks = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); };
+    const advance = async (ms: number) => {
+      const end = now + ms;
+      await microtasks();
+      for (;;) {
+        timers.sort((a, b) => a.at - b.at || a.id - b.id);
+        if (!timers[0] || timers[0].at > end) break;
+        const timer = timers.shift()!;
+        now = timer.at;
+        timer.run();
+        await microtasks();
+      }
+      now = end;
+    };
+    const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+    async function run(seed: number) {
+      let state = seed;
+      const random = () => { state = (Math.imul(state, 48_271) >>> 0) % 2_147_483_647 || 1; return state / 2_147_483_647; };
+      for (let i = 0; i < 5; i += 1) random();
+      const int = (below: number) => Math.floor(random() * below);
+      let path = "/0";
+      let last = "saved";
+      let told = false;
+      let locked = random() < 0.3;
+      let writing = 0;
+      const files = new Map([[path, last]]);
+      const problems: string[] = [];
+      const queue = createDrawingFiles({
+        read: async (from) => files.get(from)!,
+        write: async (to, content) => {
+          if ((writing += 1) > 1) problems.push("two writes at once");
+          await sleep(int(40));
+          writing -= 1;
+          if (locked && random() < 0.4) throw "locked";
+          files.set(to, content);
+        },
+      });
+      const canvases: ReturnType<typeof queue.open>[] = [];
+      const open = () => canvases.push(queue.open(path, () => { told = true; }));
+      open();
+      open();
+      for (let step = 1; step <= 30; step += 1) {
+        const action = random();
+        if (action < 0.6) {
+          told = false;
+          canvases[int(canvases.length)]!.change(last = `${seed}.${step}`);
+        } else if (action < 0.8) {
+          const [from, to, fails] = [path, `/${step}`, random() < 0.2];
+          void queue.relocate(from, to, async () => {
+            await sleep(int(30));
+            if (fails || !files.has(from)) throw "no";
+            files.set(to, files.get(from)!);
+            files.delete(from);
+            path = to;
+            // One pane follows at once; the other still has the old name.
+            canvases.shift()!.close();
+            open();
+            await sleep(int(500));
+          }).catch(() => {});
+        } else if (action < 0.9) {
+          canvases.shift()!.close();
+          open();
+        } else {
+          void queue.saveFile(path);
+        }
+        await advance([0, 1, 5, 20, 100, 401][int(6)]!);
+      }
+      locked = false;
+      await advance(20_000);
+      for (const canvas of canvases) canvas.close();
+      await advance(5_000);
+      if (files.size !== 1 || !files.has(path)) problems.push(`files ${[...files.keys()]}, the name is ${path}`);
+      if (!told && files.get(path) !== last) problems.push(`the file has ${files.get(path)}, the last change is ${last}`);
+      return problems;
+    }
+    for (let seed = 1; seed <= 300; seed += 1) expect(await run(seed), `seed ${seed}`).toEqual([]);
+  }, 30_000);
 });
 
 describe("quitting", () => {
@@ -681,6 +953,55 @@ describe("what stays as it was", () => {
     await settle();
     await written();
     expect([onDisk("/a/one.excalidraw"), t.saveErrors]).toEqual([["one", "newer"], []]);
+  });
+
+  it("Save writes a pending change at once, and nothing when there is none", async () => {
+    const t = await app();
+    await t.open(one);
+    await drawingFiles.saveFile("/a/one.excalidraw");
+    await t.pane.guest()!.save(scene("one", "drawn"));
+    void drawingFiles.saveFile("/a/one.excalidraw");
+    await pass(1);
+    expect(onDisk("/a/one.excalidraw")).toEqual(["one", "drawn"]);
+    await written();
+    expect(writes()).toEqual(["/a/one.excalidraw"]);
+  });
+
+  for (const [what, retry] of [
+    ["Save", () => drawingFiles.saveFile("/a/one.excalidraw")],
+    ["quitting", () => quitAfterSavingDrawings(async () => {})],
+  ] as const) {
+    it(`a write that fails twice is tried again by ${what}`, async () => {
+      let locked = true;
+      before = (command) => { if (command === "write_file" && locked) throw "locked"; };
+      const t = await app();
+      await t.open(one);
+      await t.pane.guest()!.save(scene("one", "kept"));
+      await written();
+      expect([t.saveErrors, onDisk("/a/one.excalidraw")]).toEqual([[["/a/one.excalidraw", "locked"]], ["one"]]);
+      locked = false;
+      void retry();
+      await pass(200);
+      expect(onDisk("/a/one.excalidraw")).toEqual(["one", "kept"]);
+      // It is on disk now: nothing is left to write.
+      const count = writes().length;
+      void retry();
+      await written();
+      expect(writes().length).toBe(count);
+    });
+  }
+
+  it("a drawing closed while its file is locked shows the file when it opens again", async () => {
+    before = (command) => { if (command === "write_file") throw "locked"; };
+    const t = await app();
+    await t.open(one);
+    await t.pane.guest()!.save(scene("one", "refused"));
+    await written();
+    await t.open(two);
+    await written();
+    expect(t.saveErrors.length).toBe(2);
+    await t.open(one);
+    expect(t.pane.shapes()).toEqual(["one"]);
   });
 
   it("a write that fails twice is reported, and closing the drawing tries again", async () => {

@@ -2487,20 +2487,27 @@ export function App() {
     }
 
     // A change still on its way to the file goes first, so `append` sees it and
-    // it cannot land after the new content. Then saves of the (possibly open)
-    // target stay suppressed until the reload.
+    // it cannot land after the new content. If the disk refuses it, `append`
+    // reads it from memory, and it stays there until the new content is written.
+    // Then saves of the (possibly open) target stay suppressed until the reload.
     await drawingFiles.saveFile(target.absPath);
     setExcalidrawSavesSuppressed([target.absPath], true);
     const written = await writeGeneratedDrawing(
       target,
       { appState: built.scene.appState, elements: built.elements },
       mode,
-      { createFile, readFileByPath, writeFile },
+      {
+        createFile,
+        readFileByPath: async (root, relative) =>
+          drawingFiles.unsaved(target.absPath) ?? readFileByPath(root, relative),
+        writeFile,
+      },
     );
     if (!written.ok) {
       setExcalidrawSavesSuppressed([target.absPath], false);
       return written;
     }
+    drawingFiles.replaced(target.absPath);
     const { created } = written;
     let opened = false;
 
