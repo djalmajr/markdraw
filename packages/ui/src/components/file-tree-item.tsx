@@ -1,4 +1,4 @@
-import { createMemo, Show, For, onSettled, createEffect } from "solid-js";
+import { createMemo, Show, For, onSettled, createEffect, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
@@ -41,6 +41,7 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
 import { useApp } from "../context/app-context.tsx";
+import { documentRootId } from "../composables/create-pane-store.ts";
 
 // Children render as `.tree-item` (margin-left: 4px) while the root renders
 // as `.workspace-root-header` (no margin, padding-left: 8px). BASE_PADDING=4
@@ -309,7 +310,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
     const handler = clip.mode === "cut" ? props.onMove : props.onCopy;
     void Promise.resolve(handler?.(clip.entry, dir, clip.rootId, props.rootId)).catch(() => {});
   }
-  const isEditing = () => app.editingPath() === props.entry.path;
+  const isEditing = () => {
+    const editing = app.editingPath();
+    return !!editing && editing.path === props.entry.path && editing.rootId === props.rootId;
+  };
   const indent = () => props.depth * INDENT_PER_DEPTH + BASE_PADDING;
 
   // When entering edit mode, focus the .tree-name span and select the basename.
@@ -335,11 +339,35 @@ export function FileTreeItem(props: FileTreeItemProps) {
     });
   });
 
-  // If the user navigates to another file/folder while editing, cancel the rename.
+  /** The document on screen, in its own folder: the one selected in the tree
+   *  can be another. */
+  const openDocument = () => {
+    const pane = app.paneManager.activePane();
+    const file = pane.selectedFile();
+    return file
+      ? { path: file.path, rootId: documentRootId(pane), tabId: pane.tabs.activeTabId(), tabs: pane.tabs }
+      : null;
+  };
+  type OpenDocument = ReturnType<typeof openDocument>;
+
+  /** The same file, or the same tab under the new name a rename gave it. */
+  function isSameDocument(before: OpenDocument, now: NonNullable<OpenDocument>): boolean {
+    if (!before) return false;
+    if (before.path === now.path && before.rootId === now.rootId) return true;
+    const oldId = before.tabId;
+    return oldId !== null
+      && untrack(() => !now.tabs.getTab(oldId))
+      && now.tabs.resolveTabId(oldId) === now.tabId;
+  }
+
+  // If the user moves to another document while editing, cancel the rename. A
+  // document that was already open, or the edited file itself, does not.
   createEffect(
-    () => ({ editing: isEditing(), selected: app.selectedFile()?.path }),
-    ({ editing, selected }) => {
-      if (editing && selected && selected !== props.entry.path) cancelRename();
+    () => (isEditing() ? { document: openDocument() } : null),
+    (now, before) => {
+      if (!now?.document || !before || isSameDocument(before.document, now.document)) return;
+      if (now.document.path === props.entry.path && now.document.rootId === props.rootId) return;
+      cancelRename();
     },
   );
 
@@ -476,7 +504,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
   }
 
   function startRename() {
-    app.setEditingPath(props.entry.path);
+    app.setEditingPath({ path: props.entry.path, rootId: props.rootId });
   }
 
   // Single source of truth for the per-item menu. Rendered into BOTH the
@@ -638,10 +666,13 @@ export function FileTreeItem(props: FileTreeItemProps) {
       return;
     }
     busyRename = true;
+    const edited = app.editingPath();
     props
       .onRename(props.entry, props.rootId, next)
       .then(() => {
         busyRename = false;
+        // Another row can be in edit mode by now: that edit is not this one's.
+        if (app.editingPath() !== edited) return;
         app.setEditingPath(null);
         focusNav();
       })
@@ -650,6 +681,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
         // Revert text on error and exit edit mode
         if (nameRef) nameRef.textContent = props.entry.name;
         busyRename = false;
+        // Another row can be in edit mode by now: that edit is not this one's.
+        if (app.editingPath() !== edited) return;
         app.setEditingPath(null);
         focusNav();
       });

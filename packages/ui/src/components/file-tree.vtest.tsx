@@ -1,22 +1,27 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot, createSignal, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { Feedback } from "@dnd-kit/dom";
 
 afterEach(cleanup);
-import type { WorkspaceRoot, FSEntry } from "@markdraw/core/types.ts";
+import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { AppProvider } from "../context/app-context.tsx";
-import type { AppState } from "../composables/create-app-state.ts";
+import { createAppState, type AppState } from "../composables/create-app-state.ts";
 import {
   createFileTreeExpansion,
   type FileTreeExpansion,
 } from "../composables/create-file-tree-expansion.ts";
+import { createPaneManager } from "../composables/create-pane-manager.ts";
+import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.ts";
+import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
+import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
+import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { FileTree } from "./file-tree.tsx";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 
 // Minimal AppState stub — only the fields FileTreeItem actually reads.
 function makeAppStub(): AppState {
-  const [editingPath, setEditingPath] = createSignal<string | null>(null);
+  const [editingPath, setEditingPath] = createSignal<QualifiedPath | null>(null);
   const [creatingAt, setCreatingAt] = createSignal<null>(null);
   const [moveClipboard, setMoveClipboard] = createSignal<null>(null);
   const [selectedFile, setSelectedFile] = createSignal<FSEntry | null>(null);
@@ -593,7 +598,7 @@ describe("FileTree", () => {
   });
 
   it("marks the cut entry with .cut-pending when it is on the move clipboard", () => {
-    const [editingPath] = createSignal<string | null>(null);
+    const [editingPath] = createSignal<QualifiedPath | null>(null);
     const [creatingAt] = createSignal<null>(null);
     const [selectedFile] = createSignal<FSEntry | null>(null);
     const [moveClipboard] = createSignal({ entry: file("README.md"), rootId: "r1", mode: "cut" as const });
@@ -621,7 +626,7 @@ describe("FileTree", () => {
   });
 
   it("Escape clears a pending Cut (move clipboard)", () => {
-    const [editingPath] = createSignal<string | null>(null);
+    const [editingPath] = createSignal<QualifiedPath | null>(null);
     const [creatingAt] = createSignal<null>(null);
     const [selectedFile] = createSignal<FSEntry | null>(null);
     const [moveClipboard, setMoveClipboard] = createSignal<
@@ -1004,5 +1009,569 @@ describe("FileTree host-owned expansion store (MRK-116)", () => {
     const notes = view.container.querySelector<HTMLElement>('.tree-item.directory[data-path="notes"]')!;
     expect(notes.dataset.expanded).toBe("false");
     expect(view.container.querySelector('.tree-item[data-path="notes/a.md"]')).toBeNull();
+  });
+});
+
+// MRK-173 — two open folders can hold entries with the same relative path, so
+// the folder is part of what identifies the row being renamed. These tests run
+// on the real app state: what it keeps is half of the behaviour.
+describe("FileTree inline rename with the same name in two folders", () => {
+  let restoreOffsetParent: () => void;
+  let disposeState: () => void;
+
+  beforeEach(() => {
+    restoreOffsetParent = mockVisibleOffsetParent();
+  });
+  afterEach(() => {
+    disposeState();
+    restoreOffsetParent();
+  });
+
+  // `inner` is `vault/inner` opened on its own as well: the same file is
+  // `inner/README.md` in one folder and `README.md` in the other.
+  const vault = () =>
+    makeRoot("vault", "vault", [
+      dir("docs", [file("page.md", "docs/page.md")]),
+      dir("inner", [dir("docs", [], "inner/docs"), file("README.md", "inner/README.md")]),
+      file("README.md"),
+    ]);
+  const inner = () =>
+    makeRoot("inner", "inner", [
+      dir("docs", [file("page.md", "docs/page.md")]),
+      file("README.md"),
+    ]);
+
+  function mountTwoFolders(openFile?: { path: string; rootId: string }) {
+    const state = createRoot((dispose) => {
+      disposeState = dispose;
+      return createAppState({ getStoredTheme: () => "light", applyTheme: () => {} } as never);
+    });
+    if (openFile) state.setSelectedFile(file(openFile.path));
+    const [roots, setRoots] = createSignal([vault(), inner()]);
+    // Stands in for the host: the renamed entry comes back in the tree.
+    const onRename = vi.fn(async (entry: FSEntry, rootId: string, name: string) => {
+      setRoots((all) =>
+        all.map((root) =>
+          root.id !== rootId
+            ? root
+            : { ...root, entries: root.entries.map((e) => (e.path === entry.path ? { ...e, name, path: name } : e)) },
+        ),
+      );
+    });
+    const { container } = render(() => (
+      <AppProvider state={state}>
+        <FileTree
+          roots={roots()}
+          selectedPath={openFile?.path ?? null}
+          selectedRootId={openFile?.rootId ?? null}
+          onSelect={() => {}}
+          onRename={onRename}
+        />
+      </AppProvider>
+    ));
+    flush();
+    const row = (rootId: string, path: string): HTMLElement => {
+      const found = container.querySelectorAll<HTMLElement>(
+        `.tree-item[data-root-id="${rootId}"][data-path="${path}"]`,
+      );
+      if (found.length !== 1) throw new Error(`expected one row ${rootId}:${path}, found ${found.length}`);
+      return found[0]!;
+    };
+    /** `folder:path` of every row in edit mode. */
+    const editing = () =>
+      Array.from(container.querySelectorAll<HTMLElement>('.tree-name[contenteditable]:not([contenteditable="false"])')).map((el) => {
+        const item = el.closest<HTMLElement>(".tree-item")!;
+        return `${item.dataset.rootId}:${item.dataset.path}`;
+      });
+    const names = (rootId: string) =>
+      Array.from(container.querySelectorAll<HTMLElement>(`.tree-item[data-root-id="${rootId}"] .tree-name`)).map(
+        (el) => el.textContent,
+      );
+    const nav = container.querySelector<HTMLElement>("nav.file-tree")!;
+    return { container, editing, names, nav, onRename, row };
+  }
+
+  type Tree = ReturnType<typeof mountTwoFolders>;
+
+  const startRename = {
+    F2: (tree: Tree, item: HTMLElement) => {
+      fireEvent.click(item);
+      flush();
+      fireEvent.keyDown(tree.nav, { key: "F2" });
+      flush();
+    },
+    "the menu": (_tree: Tree, item: HTMLElement) => {
+      fireEvent.contextMenu(item);
+      flush();
+      fireEvent.click(screen.getByRole("menuitem", { name: /rename|renomear|renombrar/i }));
+      flush();
+    },
+  };
+
+  /** Lets the deferred focus of the row run. */
+  async function settle() {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+  }
+
+  /** Types over the row that really has the focus, as the keyboard does. */
+  function typeName(name: string): HTMLElement {
+    const target = document.activeElement as HTMLElement;
+    if (!target.classList.contains("tree-name")) throw new Error("no row has the focus");
+    target.textContent = name;
+    return target;
+  }
+
+  const CASES = (["F2", "the menu"] as const).flatMap((way) =>
+    (["vault", "inner"] as const).flatMap((rootId) =>
+      ([["README.md", "file", "README"], ["docs", "folder", "docs"]] as const).map(
+        ([path, kind, base]) => ({ way, rootId, path, kind, base }),
+      ),
+    ),
+  );
+
+  it.each(CASES)("$way on the $kind $path of $rootId edits and renames only that row", async ({ way, rootId, path, base }) => {
+    const tree = mountTwoFolders();
+    const other = rootId === "vault" ? "inner" : "vault";
+    const otherNames = tree.names(other);
+    startRename[way](tree, tree.row(rootId, path));
+    expect(tree.editing()).toEqual([`${rootId}:${path}`]);
+    await settle();
+    expect(tree.editing()).toEqual([`${rootId}:${path}`]);
+    expect(document.activeElement).toBe(tree.row(rootId, path).querySelector(".tree-name"));
+    expect(window.getSelection()?.toString()).toBe(base);
+
+    fireEvent.keyDown(typeName("renamed"), { key: "Enter" });
+    await settle();
+    expect(tree.onRename.mock.calls.map(([entry, root, name]) => [root, entry.path, name])).toEqual([
+      [rootId, path, "renamed"],
+    ]);
+    expect(tree.editing()).toEqual([]);
+    expect(tree.names(rootId)).toContain("renamed");
+    expect(tree.names(other)).toEqual(otherNames);
+  });
+
+  it("edits the file inside the folder, not the same file of the folder opened alone", async () => {
+    const tree = mountTwoFolders();
+    fireEvent.click(tree.row("vault", "inner").querySelector(".tree-chevron")!);
+    flush();
+    startRename.F2(tree, tree.row("vault", "inner/README.md"));
+    await settle();
+    expect(tree.editing()).toEqual(["vault:inner/README.md"]);
+  });
+
+  it("edits the row of the second folder while the same path of the first one is open", async () => {
+    const tree = mountTwoFolders({ path: "README.md", rootId: "vault" });
+    startRename.F2(tree, tree.row("inner", "README.md"));
+    await settle();
+    expect(tree.editing()).toEqual(["inner:README.md"]);
+  });
+
+  it("Escape closes the edit and renames nothing", async () => {
+    const tree = mountTwoFolders();
+    startRename.F2(tree, tree.row("inner", "README.md"));
+    await settle();
+    fireEvent.keyDown(typeName("dropped.md"), { key: "Escape" });
+    await settle();
+    expect(tree.editing()).toEqual([]);
+    expect(tree.onRename).not.toHaveBeenCalled();
+    expect(tree.names("inner")).toEqual(["docs", "README.md"]);
+    expect(document.activeElement).toBe(tree.nav);
+  });
+
+  it("losing the focus renames only the edited file", async () => {
+    const tree = mountTwoFolders();
+    startRename.F2(tree, tree.row("inner", "README.md"));
+    await settle();
+    typeName("left.md").blur();
+    await settle();
+    expect(tree.onRename.mock.calls.map(([entry, root, name]) => [root, entry.path, name])).toEqual([
+      ["inner", "README.md", "left.md"],
+    ]);
+    expect(tree.editing()).toEqual([]);
+  });
+
+  it("ArrowLeft goes to the parent folder of the same open folder", () => {
+    const tree = mountTwoFolders();
+    fireEvent.click(tree.row("inner", "docs").querySelector(".tree-chevron")!);
+    flush();
+    fireEvent.click(tree.row("inner", "docs/page.md"));
+    flush();
+    fireEvent.keyDown(tree.nav, { key: "ArrowLeft" });
+    flush();
+    const focused = Array.from(tree.container.querySelectorAll<HTMLElement>(".tree-item.focused"));
+    expect(focused.map((el) => `${el.dataset.rootId}:${el.dataset.path}`)).toEqual(["inner:docs"]);
+  });
+
+  it("scrolls to the open file in its own folder", async () => {
+    const scrolled: string[] = [];
+    const spy = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
+      scrolled.push(`${this.dataset.rootId}:${this.dataset.path}`);
+    });
+    try {
+      mountTwoFolders({ path: "README.md", rootId: "inner" });
+      await settle();
+      expect(scrolled).toEqual(["inner:README.md"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+// MRK-173, second part — an edit ends when the user moves to another document,
+// not because one was already open. The real app state, tab actions, file loader
+// and folder store run here; only the IPC is a double, over a disk in memory.
+describe("FileTree inline rename while a document is open", () => {
+  let disk: Map<string, string>;
+  /** Commands that wait: `command path`, with the path the command reads. */
+  let holds: Map<string, Promise<void>>;
+  let restoreOffsetParent: () => void;
+  let disposeApp: () => void;
+
+  beforeEach(() => {
+    localStorage.clear();
+    restoreOffsetParent = mockVisibleOffsetParent();
+    holds = new Map();
+    disk = new Map(
+      ["/a/docs/page.md", "/a/notes.md", "/a/other.md", "/b/docs/page.md", "/b/notes.md"].map((path) => [path, `text of ${path}`]),
+    );
+    const invoke = async (command: string, args: Record<string, string>) => {
+      if (command === "read_dir") {
+        await holds.get(`read_dir ${args.path}`);
+        return readDir(args.path!);
+      }
+      if (command === "read_file") {
+        await holds.get(`read_file ${args.path}`);
+        return disk.get(args.path!);
+      }
+      if (command === "rename_file") {
+        const from = `${args.root}/${args.oldRelative}`;
+        await holds.get(`rename_file ${from}`);
+        for (const [path, text] of [...disk]) {
+          if (path !== from && !path.startsWith(`${from}/`)) continue;
+          disk.delete(path);
+          disk.set(`${args.root}/${args.newRelative}${path.slice(from.length)}`, text);
+        }
+      }
+      return command === "plugin:event|listen" ? 1 : undefined;
+    };
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke, transformCallback: () => 1, convertFileSrc: (path: string) => path });
+    vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", { unregisterListener: () => {} });
+  });
+  afterEach(() => {
+    cleanup();
+    disposeApp();
+    restoreOffsetParent();
+    vi.unstubAllGlobals();
+  });
+
+  /** The files right under `root`, and one level of folders below it. */
+  function readDir(root: string): FSEntry[] {
+    const paths = [...disk.keys()].filter((path) => path.startsWith(`${root}/`)).map((path) => path.slice(root.length + 1));
+    const folders = new Set(paths.filter((path) => path.includes("/")).map((path) => path.split("/")[0]!));
+    return [
+      ...[...folders].sort().map((name) =>
+        dir(name, paths.filter((path) => path.startsWith(`${name}/`)).map((path) => file(path.slice(name.length + 1), path))),
+      ),
+      ...paths.filter((path) => !path.includes("/")).sort().map((path) => file(path)),
+    ];
+  }
+
+  function hold(command: string): (error?: Error) => void {
+    const gate = Promise.withResolvers<void>();
+    holds.set(command, gate.promise);
+    return (error) => {
+      holds.delete(command);
+      if (error) gate.reject(error);
+      else gate.resolve();
+    };
+  }
+
+  /** Lets reads, conversions and the deferred focus of a row finish. */
+  async function settle() {
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      flush();
+    }
+  }
+
+  async function mountApp(...folders: string[]) {
+    const app = createRoot((dispose) => {
+      disposeApp = dispose;
+      const paneManager: ReturnType<typeof createPaneManager> = createPaneManager({
+        onTabSelected: (pane, tab) => { void actions.selectTab(pane, tab); },
+      });
+      const state = createAppState({
+        paneManager,
+        getStoredTheme: () => "light",
+        applyTheme: () => {},
+        convertAdoc: async () => { throw new Error("unexpected"); },
+        convertMarkdown: async ({ fileContent }) => ({ html: `<p>${fileContent}</p>`, frontmatter: null, toc: null, meta: {} }),
+      });
+      const [rootPaths, setRootPaths] = createSignal(new Map<string, string>());
+      const watcher = new FileWatcher(() => {});
+      const loader = createFileLoader({ state, rootPaths, watcher });
+      const actions: ReturnType<typeof createTabActions> = createTabActions({ state, rootPaths, ...loader });
+      const folder = createFolder({
+        state, rootPaths, setRootPaths, watcher,
+        onRootClosed: actions.closeRootTabs, onFileRenamed: actions.renameOpenTab,
+      });
+      return { state, actions, folder };
+    });
+    for (const path of folders) await app.folder.openFolderPath(path);
+    await settle();
+    const { container } = render(() => (
+      <AppProvider state={app.state}>
+        <FileTree
+          roots={app.state.rootsList()}
+          selectedPath={app.state.selectedFile()?.path ?? null}
+          selectedRootId={app.state.selectedRootId()}
+          onSelect={(entry, rootId) => { void app.actions.openFile(entry, rootId); }}
+          onRename={app.folder.handleRename}
+        />
+      </AppProvider>
+    ));
+    flush();
+    const pane = app.state.paneManager.activePane();
+    const label = (el: Element) => {
+      const item = el.closest<HTMLElement>(".tree-item")!;
+      return `${item.dataset.rootId}/${item.dataset.path}`;
+    };
+    const row = (path: string): HTMLElement => {
+      const found = Array.from(container.querySelectorAll<HTMLElement>(".tree-item")).filter((el) => label(el) === path);
+      if (found.length !== 1) throw new Error(`expected one row ${path}, found ${found.length}`);
+      return found[0]!;
+    };
+    return {
+      ...app,
+      row,
+      name: (path: string) => row(path).querySelector<HTMLElement>(".tree-name")!,
+      names: () => Array.from(container.querySelectorAll(".tree-name")).map((el) => el.textContent),
+      editing: () =>
+        Array.from(container.querySelectorAll('.tree-name[contenteditable]:not([contenteditable="false"])')).map(label),
+      /** The document on screen: its tab, its file and its text. */
+      document: () => {
+        const tab = pane.tabs.getActiveTab();
+        return [`${tab?.rootId}/${tab?.filePath}`, pane.selectedFile()?.path, pane.editorContent()];
+      },
+      async open(path: string) {
+        const rootId = path.slice(0, 2);
+        await app.actions.openFile(file(path.slice(path.lastIndexOf("/") + 1), path.slice(3)), rootId, true);
+        await settle();
+      },
+      async showTab(path: string) {
+        const tab = pane.tabs.findTabByFile(path.slice(3), path.slice(0, 2));
+        if (!tab) throw new Error(`no tab for ${path}`);
+        void app.actions.activateTab(pane, tab.id);
+        await settle();
+      },
+      /** Moves the tree's cursor to the row, without a click: a click opens. */
+      async pressF2(path: string) {
+        const nav = container.querySelector<HTMLElement>("nav.file-tree")!;
+        fireEvent.keyDown(nav, { key: "Home" });
+        flush();
+        for (let i = 0; i < 20 && label(container.querySelector(".tree-item.focused")!) !== path; i += 1) {
+          fireEvent.keyDown(nav, { key: "ArrowDown" });
+          flush();
+        }
+        expect(label(container.querySelector(".tree-item.focused")!)).toBe(path);
+        fireEvent.keyDown(nav, { key: "F2" });
+        await settle();
+      },
+      async chooseRename(path: string) {
+        fireEvent.contextMenu(row(path));
+        flush();
+        fireEvent.click(screen.getByRole("menuitem", { name: /rename|renomear|renombrar/i }));
+        await settle();
+      },
+    };
+  }
+
+  /** Types over the row that really has the focus, as the keyboard does. */
+  function typeName(name: string): HTMLElement {
+    const target = document.activeElement as HTMLElement;
+    if (!target.classList.contains("tree-name")) throw new Error("no row has the focus");
+    target.textContent = name;
+    return target;
+  }
+
+  it.each([
+    ["F2", "folder", "/a/docs", "papers", "/a/papers/page.md", "text of /a/docs/page.md"],
+    ["the menu", "folder", "/a/docs", "papers", "/a/papers/page.md", "text of /a/docs/page.md"],
+    ["F2", "closed file", "/a/other.md", "moved.md", "/a/moved.md", "text of /a/other.md"],
+    ["the menu", "closed file", "/a/other.md", "moved.md", "/a/moved.md", "text of /a/other.md"],
+  ])("%s renames a %s and the open document stays", async (way, _kind, target, name, moved, text) => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await (way === "F2" ? app.pressF2(target) : app.chooseRename(target));
+    expect(app.editing()).toEqual([target]);
+    fireEvent.keyDown(typeName(name), { key: "Enter" });
+    await settle();
+    expect(app.editing()).toEqual([]);
+    expect(app.names()).toContain(name);
+    expect(disk.get(moved)).toBe(text);
+    expect([...disk.keys()].filter((path) => path === target || path.startsWith(`${target}/`))).toEqual([]);
+    expect(app.document()).toEqual(["/a/notes.md", "notes.md", "text of /a/notes.md"]);
+  });
+
+  it("after a rename, a new entry with the old name is not in edit mode", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/other.md");
+    fireEvent.keyDown(typeName("moved.md"), { key: "Enter" });
+    await settle();
+    expect(app.names()).toContain("moved.md");
+    disk.set("/a/other.md", "a new file under the old name");
+    await app.folder.refreshAllRoots();
+    await settle();
+    expect(app.names()).toContain("other.md");
+    expect(app.editing()).toEqual([]);
+  });
+
+  it("a rename that fails puts the name back and closes the edit", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/other.md");
+    const release = hold("rename_file /a/other.md");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      fireEvent.keyDown(typeName("moved.md"), { key: "Enter" });
+      release(new Error("Permission denied"));
+      await settle();
+      expect(app.editing()).toEqual([]);
+      expect(app.name("/a/other.md").textContent).toBe("other.md");
+      expect(document.activeElement).toBe(app.row("/a/other.md").closest("nav"));
+      expect(disk.has("/a/other.md")).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("keeps the edit when the same path is open in the other folder", async () => {
+    const app = await mountApp("/a", "/b");
+    await app.open("/b/notes.md");
+    await app.chooseRename("/a/notes.md");
+    expect(app.editing()).toEqual(["/a/notes.md"]);
+  });
+
+  it("keeps the edit of a file clicked just before F2 while it finishes opening", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    const release = hold("read_file /a/other.md");
+    fireEvent.click(app.row("/a/other.md"));
+    flush();
+    fireEvent.keyDown(app.row("/a/other.md").closest("nav")!, { key: "F2" });
+    await settle();
+    typeName("typed.md");
+    release();
+    await settle();
+    expect(app.document()).toEqual(["/a/other.md", "other.md", "text of /a/other.md"]);
+    expect(app.editing()).toEqual(["/a/other.md"]);
+    expect(app.name("/a/other.md").textContent).toBe("typed.md");
+  });
+
+  it("keeps the edit when the document that opens is the edited file", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/other.md");
+    typeName("typed.md");
+    await app.open("/a/other.md");
+    expect(app.document()[0]).toBe("/a/other.md");
+    expect(app.editing()).toEqual(["/a/other.md"]);
+    expect(app.name("/a/other.md").textContent).toBe("typed.md");
+  });
+
+  it("keeps the edit when another folder opens and is selected in the tree", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/docs");
+    typeName("typed");
+    await app.folder.openFolderPath("/b");
+    await settle();
+    expect(app.state.selectedRootId()).toBe("/b");
+    expect(app.editing()).toEqual(["/a/docs"]);
+    expect(app.name("/a/docs").textContent).toBe("typed");
+  });
+
+  type App = Awaited<ReturnType<typeof mountApp>>;
+  it.each<[string, string, (app: App) => Promise<void>, string]>([
+    ["another file opens", "/a/docs", (app) => app.open("/a/other.md"), "/a/other.md"],
+    ["the tab of another file is shown", "/a/docs", (app) => app.showTab("/b/docs/page.md"), "/b/docs/page.md"],
+    ["the tab of the same path in the other folder is shown", "/a/notes.md", (app) => app.showTab("/b/notes.md"), "/b/notes.md"],
+  ])("ends the edit without renaming when %s", async (_what, edited, move, shown) => {
+    const app = await mountApp("/a", "/b");
+    for (const path of ["/b/docs/page.md", "/b/notes.md", "/a/notes.md"]) await app.open(path);
+    const before = [...disk.keys()];
+    await app.chooseRename(edited);
+    expect(app.editing()).toEqual([edited]);
+    typeName("dropped");
+    await move(app);
+    expect(app.document()[0]).toBe(shown);
+    expect(app.editing()).toEqual([]);
+    expect(app.names()).not.toContain("dropped");
+    expect([...disk.keys()]).toEqual(before);
+  });
+
+  it("ends the edit when the shown tab is a file renamed earlier, not the open one", async () => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.folder.handleRename(file("notes.md"), "/a", "moved.md");
+    disk.set("/a/notes.md", "a new file under the old name");
+    await app.folder.refreshAllRoots();
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/docs");
+    expect(app.editing()).toEqual(["/a/docs"]);
+    await app.showTab("/a/moved.md");
+    expect(app.editing()).toEqual([]);
+  });
+
+  it.each([
+    ["the open file", "/a/notes.md", "renamed.md", "/a/renamed.md"],
+    ["the folder of the open file", "/a/docs", "papers", "/a/papers/page.md"],
+  ])("renaming %s keeps the typed name until the tree is read again", async (_what, target, name, moved) => {
+    const app = await mountApp("/a");
+    await app.open(target === "/a/docs" ? "/a/docs/page.md" : target);
+    const text = app.document()[2];
+    await app.chooseRename(target);
+    const release = hold("read_dir /a");
+    fireEvent.keyDown(typeName(name), { key: "Enter" });
+    await settle();
+    // Renamed on disk and in the tab; the tree still waits for its new list.
+    expect(app.document()).toEqual([moved, moved.slice(3), text]);
+    expect(app.name(target).textContent).toBe(name);
+    release();
+    await settle();
+    expect(app.names()).toContain(name);
+    expect(app.names()).not.toContain(target.slice(3));
+    expect(app.editing()).toEqual([]);
+    expect(disk.get(moved)).toBe(text);
+    expect(app.document()).toEqual([moved, moved.slice(3), text]);
+  });
+
+  it.each([
+    ["the open file", "ends", "/a/notes.md"],
+    ["a closed file", "ends", "/a/other.md"],
+    ["a closed file", "fails", "/a/other.md"],
+  ])("a slow rename of %s that %s leaves the edit of another row alone", async (_what, end, slow) => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.chooseRename(slow);
+    const release = hold(`rename_file ${slow}`);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      fireEvent.keyDown(typeName("slow.md"), { key: "Enter" });
+      await settle();
+      await app.chooseRename("/a/docs");
+      expect(app.editing()).toEqual(["/a/docs"]);
+      typeName("typed");
+      release(end === "fails" ? new Error("Permission denied") : undefined);
+      await settle();
+      expect(disk.has("/a/slow.md")).toBe(end === "ends");
+      expect(app.editing()).toEqual(["/a/docs"]);
+      expect(document.activeElement).toBe(app.name("/a/docs"));
+      expect(app.name("/a/docs").textContent).toBe("typed");
+    } finally {
+      errors.mockRestore();
+    }
   });
 });
