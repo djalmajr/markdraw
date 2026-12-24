@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -99,9 +100,11 @@ describe("bugbash AT4 duplicate context chip", () => {
       await openRowMenu(tauri, "notes.md");
       await screen.getByRole("menuitem", /add to chat/i).tap();
 
-      await expect(
-        screen.getByRole("button", /remove from context/i),
-      ).toHaveCount(1);
+      // The first chip is already there, so a count read before the second is
+      // drawn would pass at once: wait until the row stops changing.
+      expect(
+        await settled(() => screen.getByRole("button", /remove from context/i).count()),
+      ).toBe(1);
     },
   );
 });

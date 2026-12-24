@@ -147,7 +147,7 @@ locator-only (no model) and must pass alone, twice in a row.
 ## Real Tauri app — stage B1 (attach mode), stage B2 (spawn mode)
 
 The [`e2e-tauri`](https://github.com/djalmajr/e2e-tauri) engine (a dev
-dependency pinned to a release tarball in `package.json`; `defineEngine`, SPI v1,
+dependency installed from npm, with its hash in `bun.lock`; `defineEngine`, SPI v1,
 platform `tauri`, one worker) drives the **real** Markdraw app
 (WebKitGTK webview) through the existing debug bridge
 (`tauri-plugin-mcp-bridge` WebSocket). Stage B1 **attaches** to an
