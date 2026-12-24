@@ -46,6 +46,9 @@ use skill_discovery::skills_discover;
 mod ai_http;
 use ai_http::{ai_http_stream, ai_http_stream_cancel, HttpStreamManager};
 
+// The environment of the programs the app starts, cleaned in the AppImage.
+mod child_env;
+
 // Claude Code / Codex subscription via local CLI binaries (JSONL over Channel).
 mod cli_agent;
 use cli_agent::{
@@ -1492,6 +1495,106 @@ pub(crate) fn tauri_context<R: tauri::Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
 }
 
+/// The opener plugin. In the AppImage, links go through `child_env`, so that
+/// the browser does not get the variables of the package: the plugin starts it
+/// with the whole environment of the app and has no option for that. Folders
+/// need nothing: the app asks the file manager over D-Bus and does not start it.
+fn link_opener<R: Runtime>() -> Box<dyn tauri::plugin::Plugin<R>> {
+    let plugin = tauri_plugin_opener::init();
+    #[cfg(target_os = "linux")]
+    if child_env::in_appimage() {
+        return Box::new(link_opener::clean_links(plugin));
+    }
+    Box::new(plugin)
+}
+
+#[cfg(target_os = "linux")]
+mod link_opener {
+    use std::sync::{Arc, Mutex};
+    use tauri::ipc::{CommandScope, Invoke, InvokeBody, ScopeValue};
+    use tauri::plugin::{Builder, Plugin, TauriPlugin};
+    use tauri::{Manager, Runtime, State};
+
+    /// Takes `open_url` and leaves everything else to `opener`, the real plugin.
+    pub fn clean_links<R: Runtime>(
+        opener: impl Plugin<R> + 'static,
+    ) -> TauriPlugin<R, serde_json::Value> {
+        let script = opener.initialization_script_2().map(|script| script.script);
+        let opener = Arc::new(Mutex::new(opener));
+        let to_start = opener.clone();
+        let mut builder = Builder::<R, serde_json::Value>::new("opener")
+            .setup(move |app, api| {
+                // Read here: the `GlobalScope` of a command of this crate is
+                // that of the app, not that of the plugin.
+                app.manage(api.scope::<ScopeEntry>()?);
+                let mut opener = to_start.lock().map_err(|e| e.to_string())?;
+                opener.initialize(app, api.config().clone())
+            })
+            .invoke_handler(move |invoke| {
+                if is_plain_link(&invoke) {
+                    let open: fn(Invoke<R>) -> bool = tauri::generate_handler![open_url];
+                    return open(invoke);
+                }
+                opener
+                    .lock()
+                    .is_ok_and(|mut opener| opener.extend_api(invoke))
+            });
+        if let Some(script) = script {
+            builder = builder.js_init_script(script);
+        }
+        builder.build()
+    }
+
+    /// A link for the default program, not for one that the page names.
+    fn is_plain_link<R: Runtime>(invoke: &Invoke<R>) -> bool {
+        let names_a_program = matches!(
+            invoke.message.payload(),
+            InvokeBody::Json(body) if body.get("with").is_some_and(|with| !with.is_null())
+        );
+        invoke.message.command() == "open_url" && !names_a_program
+    }
+
+    /// An entry of the plugin's scope in the capabilities. The plugin keeps its
+    /// own type private.
+    #[derive(Debug, serde::Deserialize)]
+    pub struct ScopeEntry {
+        url: Option<String>,
+        app: Option<serde_json::Value>,
+    }
+
+    /// Whether the scope lets `url` open with the default program. It reads the
+    /// form the capabilities use, `<start>*`. Any other pattern allows nothing,
+    /// and any refusal refuses all, so a scope it cannot read never opens more.
+    pub fn allowed(url: &str, allow: &[Arc<ScopeEntry>], deny: &[Arc<ScopeEntry>]) -> bool {
+        deny.is_empty()
+            && allow
+                .iter()
+                .filter(|entry| entry.app.is_none())
+                .filter_map(|entry| entry.url.as_deref()?.strip_suffix('*'))
+                .any(|start| !start.contains(['*', '?', '[']) && url.starts_with(start))
+    }
+
+    #[tauri::command]
+    async fn open_url(
+        command_scope: CommandScope<ScopeEntry>,
+        plugin_scope: State<'_, ScopeValue<ScopeEntry>>,
+        url: String,
+    ) -> Result<(), tauri_plugin_opener::Error> {
+        let all = |command: &[Arc<ScopeEntry>], plugin: &[Arc<ScopeEntry>]| {
+            command.iter().chain(plugin).cloned().collect::<Vec<_>>()
+        };
+        let allow = all(command_scope.allows(), plugin_scope.allows());
+        let deny = all(command_scope.denies(), plugin_scope.denies());
+        if !allowed(&url, &allow, &deny) {
+            return Err(tauri_plugin_opener::Error::ForbiddenUrl { url, with: None });
+        }
+        // Always there: only the AppImage has this command.
+        crate::child_env::open_link(&url)
+            .ok_or(tauri_plugin_opener::Error::UnsupportedPlatform)??;
+        Ok(())
+    }
+}
+
 /// Disable WebKitGTK's DMA-BUF renderer when an NVIDIA driver is loaded,
 /// unless the user already chose a value for the variable.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -1706,7 +1809,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin_boxed(link_opener())
         .plugin(tauri_plugin_http::init())
         // Serve `markdraw-preview://<token>/<path>` from a registered HTML
         // file's directory (isolated origin; path-traversal guarded). See
@@ -3713,5 +3816,171 @@ mod tests {
             "file at exactly FIND_IN_FILES_FILE_SIZE_LIMIT must be processed; \
              mutation > -> >= would skip it"
         );
+    }
+
+    /// Invoke a command of the opener plugin as the page does, through the
+    /// capabilities of the app.
+    #[cfg(target_os = "linux")]
+    fn invoke_opener(
+        window: &str,
+        command: &str,
+        body: serde_json::Value,
+    ) -> Result<(), serde_json::Value> {
+        let app = tauri::test::mock_builder()
+            .plugin_boxed(link_opener())
+            .build(tauri_context())
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, window, Default::default())
+            .build()
+            .unwrap();
+        tauri::test::get_ipc_response(
+            &window,
+            tauri::webview::InvokeRequest {
+                cmd: format!("plugin:opener|{command}"),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+        .map(drop)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "runs as the app of the tests below"]
+    fn open_a_link_of_the_page() {
+        let link = serde_json::json!({ "url": "https://example.com/?a=1&b=c d" });
+        invoke_opener("main", "open_url", link).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_browser_gets_the_environment_of_the_person() {
+        use child_env::testkit::FakeApp;
+        for app in [FakeApp::packaged(), FakeApp::installed()] {
+            let app = app.finding_programs();
+            let session = "echo $$ $(cut -d' ' -f6 /proc/$$/stat) > \"$0.session.part\"\n\
+                           mv \"$0.session.part\" \"$0.session\"";
+            let browser = app.program("xdg-open", session);
+            app.run("tests::open_a_link_of_the_page", &browser);
+            let (args, _) = app.report(&browser);
+            assert_eq!(args, ["https://example.com/?a=1&b=c d"]);
+            // In a session of its own, so it outlives the app and its terminal.
+            let session = browser.with_extension("session");
+            let session = std::iter::repeat_with(|| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::fs::read_to_string(&session).ok()
+            });
+            let session = session.take(2000).flatten().next().expect("the session");
+            let (process, leader) = session.trim().split_once(' ').unwrap();
+            assert_eq!(process, leader);
+            if app.is_packaged() {
+                app.assert_person_environment(&browser);
+            } else {
+                app.assert_same_environment(&browser);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_system_without_xdg_open_uses_the_next_program() {
+        let app = child_env::testkit::FakeApp::packaged().finding_only_programs();
+        let gio = app.program("gio", "");
+        app.run("tests::open_a_link_of_the_page", &gio);
+        let (args, _) = app.report(&gio);
+        assert_eq!(args, ["open", "https://example.com/?a=1&b=c d"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "runs as the app of the test below"]
+    fn ask_the_opener_for_what_it_refuses() {
+        use serde_json::json;
+        for body in [
+            json!({ "url": "file:///etc/passwd" }),
+            json!({ "url": "/usr/bin/true" }),
+            json!({ "url": "javascript:alert(1)" }),
+            json!({ "url": "https:evil" }),
+            json!({ "url": "https://example.com", "with": "sh" }),
+        ] {
+            let error = invoke_opener("main", "open_url", body.clone()).unwrap_err();
+            let error = error.as_str().unwrap();
+            assert!(
+                error.starts_with("Not allowed to open url"),
+                "{body}: {error}"
+            );
+        }
+        // The capabilities name the window.
+        let link = json!({ "url": "https://example.com" });
+        let error = invoke_opener("other", "open_url", link).unwrap_err();
+        assert!(error.as_str().unwrap().contains("not allowed"), "{error}");
+        // The rest of the plugin is there: it looks for the file.
+        let nowhere = json!({ "paths": ["/markdraw/no/such/file"] });
+        let error = invoke_opener("main", "reveal_item_in_dir", nowhere).unwrap_err();
+        assert!(error.as_str().unwrap().contains("No such file"), "{error}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_appimage_opens_no_more_than_the_plugin() {
+        use child_env::testkit::FakeApp;
+        for app in [FakeApp::packaged(), FakeApp::installed()] {
+            let app = app.finding_programs();
+            let browser = app.program("xdg-open", "");
+            app.run("tests::ask_the_opener_for_what_it_refuses", &browser);
+            assert!(!browser.with_extension("report").exists());
+        }
+    }
+
+    /// The script that makes a click on a link of the page call the plugin.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_links_of_the_page_still_reach_the_plugin() {
+        use tauri::plugin::Plugin;
+        type Runtime = tauri::test::MockRuntime;
+        let script = |plugin: &dyn Plugin<Runtime>| {
+            let script = plugin.initialization_script_2().expect("a script");
+            (script.script, script.for_main_frame_only)
+        };
+        let ours = link_opener::clean_links::<Runtime>(tauri_plugin_opener::init());
+        assert_eq!(ours.name(), "opener");
+        let theirs = tauri_plugin_opener::init::<Runtime>();
+        assert_eq!(script(&ours), script(&theirs));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scope_that_is_not_understood_opens_nothing() {
+        use std::sync::Arc;
+        let scope = |entries: serde_json::Value| {
+            let entries: Vec<link_opener::ScopeEntry> = serde_json::from_value(entries).unwrap();
+            entries.into_iter().map(Arc::new).collect::<Vec<_>>()
+        };
+        let opens =
+            |allow, deny| link_opener::allowed("https://example.com/", &scope(allow), &scope(deny));
+        use serde_json::json;
+        assert!(opens(json!([{ "url": "https://*" }]), json!([])));
+        assert!(!opens(json!([]), json!([])));
+        assert!(!opens(json!([{ "url": "http://*" }]), json!([])));
+        assert!(!opens(
+            json!([{ "url": "https://example.com/" }]),
+            json!([])
+        ));
+        assert!(!opens(json!([{ "url": "https://*.com/*" }]), json!([])));
+        assert!(!opens(
+            json!([{ "url": "https://*", "app": "x" }]),
+            json!([])
+        ));
+        assert!(!opens(json!([{ "path": "/*" }]), json!([])));
+        // To the plugin `[::1]` is one character of the set, not this address.
+        let set = scope(json!([{ "url": "https://[::1]/*" }]));
+        assert!(!link_opener::allowed("https://[::1]/", &set, &[]));
+        // The plugin would match it; here any refusal refuses all.
+        let deny = json!([{ "url": "https://other.com/*" }]);
+        assert!(!opens(json!([{ "url": "https://*" }]), deny));
     }
 }

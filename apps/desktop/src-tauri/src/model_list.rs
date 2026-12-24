@@ -823,7 +823,7 @@ async fn run_models_command_in(
     mut tree: ProcessTree,
 ) -> Result<String, ModelListError> {
     let spawn_failed = || err("cli_spawn_failed", "Could not start the CLI.");
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::from(crate::child_env::command(binary));
     cmd.arg("models")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -3336,5 +3336,32 @@ echo   - m2"#,
                 .unwrap();
             assert_eq!(third, "fast\n");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "runs as the app of the test below"]
+    async fn list_the_models_of_the_fake_program() {
+        let cli = crate::child_env::testkit::fake_program();
+        let out = run_models_command(&cli, 1024, Duration::from_secs(20)).await;
+        assert_eq!(out.unwrap(), "a-model\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_cli_that_lists_models_gets_the_environment_of_the_person() {
+        use crate::child_env::testkit::FakeApp;
+        let run = |app: &FakeApp| {
+            let cli = app.program("tool", "echo a-model");
+            app.run(
+                "model_list::tests::list_the_models_of_the_fake_program",
+                &cli,
+            );
+            cli
+        };
+        let app = FakeApp::packaged();
+        app.assert_person_environment(&run(&app));
+        let app = FakeApp::installed();
+        app.assert_same_environment(&run(&app));
     }
 }

@@ -174,7 +174,7 @@ fn build_command(config: &McpServerConfig) -> Result<Command, String> {
         .ok_or_else(|| "stdio transport requires `command`".to_string())?;
     #[cfg(windows)]
     let program = resolve_program(&program);
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::from(crate::child_env::command(program));
     // Stdio servers are background children — without this every spawn flashes
     // a console window on Windows.
     #[cfg(windows)]
@@ -182,6 +182,7 @@ fn build_command(config: &McpServerConfig) -> Result<Command, String> {
     if let Some(args) = &config.args {
         cmd.args(args);
     }
+    // After the cleaning of `child_env`: what the person wrote wins.
     if let Some(env) = &config.env {
         cmd.envs(env);
     }
@@ -818,5 +819,64 @@ mod tests {
         let (_tx, rx) = oneshot::channel::<()>();
         let outcome = run_with_cancel(async { "ok" }, rx, None).await;
         assert!(matches!(outcome, CallOutcome::Done("ok")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "runs as the app of the tests below"]
+    async fn connect_to_the_fake_server() {
+        let config: McpServerConfig = serde_json::from_value(json!({
+            "id": "fake",
+            "transport": "stdio",
+            "command": crate::child_env::testkit::fake_program(),
+            "args": ["one"],
+            "env": serde_json::from_str::<serde_json::Value>(&std::env::var("MD_TEST_SERVER_ENV").unwrap())
+                .unwrap(),
+        }))
+        .unwrap();
+        // The program ends without an answer; what it got is what matters.
+        assert!(connect_client(&config).await.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn a_server_started_by(
+        app: crate::child_env::testkit::FakeApp,
+        env: serde_json::Value,
+    ) -> (crate::child_env::testkit::FakeApp, std::path::PathBuf) {
+        let server = app.program("tool", "");
+        let app = app.env("MD_TEST_SERVER_ENV", &env.to_string());
+        app.run("ai_mcp::tests::connect_to_the_fake_server", &server);
+        (app, server)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_server_gets_the_environment_of_the_person() {
+        use crate::child_env::testkit::FakeApp;
+        let (app, server) = a_server_started_by(FakeApp::packaged(), json!({}));
+        app.assert_person_environment(&server);
+        let (app, server) = a_server_started_by(FakeApp::installed(), json!({}));
+        app.assert_same_environment(&server);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_env_in_the_configuration_of_a_server_wins() {
+        let app = crate::child_env::testkit::FakeApp::packaged();
+        // One the package set, one the person has, and one that even names the
+        // package.
+        let in_package = app.package().join("usr/lib/gtk-3.0");
+        let env = json!({
+            "PYTHONHOME": "/home/me/python",
+            "LD_LIBRARY_PATH": "/home/me/other",
+            "GTK_PATH": in_package,
+        });
+        let (app, server) = a_server_started_by(app, env);
+        let (args, vars) = app.report(&server);
+        assert_eq!(args, ["one"]);
+        assert_eq!(vars["PYTHONHOME"], "/home/me/python");
+        assert_eq!(vars["LD_LIBRARY_PATH"], "/home/me/other");
+        assert_eq!(vars["GTK_PATH"], in_package.to_str().unwrap());
+        assert!(!vars.contains_key("PYTHONPATH"));
     }
 }
