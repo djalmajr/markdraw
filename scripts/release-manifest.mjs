@@ -85,13 +85,13 @@ function main([releaseFile, signatures, out]) {
   const finish = `Re-run the failed jobs of the run that built ${tag} to finish it`;
   if (Object.keys(missing).length > 0) {
     throw new Error(
-      `${tag} was not published. ${finish}, or publish without a system on purpose: `
+      `Nothing was published. ${finish}, or publish without a system on purpose: `
         + `gh workflow run build-desktop.yml --ref ${tag} -f publish_without=${[...without, ...Object.keys(missing)].join(",")}`,
     );
   }
   // Every file is there, but one may come from an earlier attempt.
   if (without.length === 0 && BUILD_RESULT !== "success") {
-    throw new Error(`${tag} was not published: the builds ended as "${BUILD_RESULT}". ${finish}.`);
+    throw new Error(`Nothing was published: the builds ended as "${BUILD_RESULT}". ${finish}.`);
   }
   if (without.length > 0) console.log(`::warning::${tag} goes out without ${without.join(", ")}, as asked`);
   const manifest = createManifest({

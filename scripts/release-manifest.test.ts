@@ -41,6 +41,7 @@ interface Job {
 }
 
 const workflow = Bun.YAML.parse(readFileSync(WORKFLOW, "utf8")) as {
+  concurrency: { group: string; "cancel-in-progress": boolean };
   on: { workflow_dispatch: { inputs: Record<string, { type: string; default: string }> } };
   jobs: Record<string, Job>;
 };
@@ -49,7 +50,9 @@ const workflow = Bun.YAML.parse(readFileSync(WORKFLOW, "utf8")) as {
 const FAKE_GH = `#!/usr/bin/env bash
 echo "$*" >> "$GH_FOLDER/calls.txt"
 case "$2" in
+  repos/djalmajr/markdraw/commits/v*) cat "$GH_FOLDER/tag.txt" ;;
   view)
+    [ ! -f "$GH_FOLDER/offline" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
     [ -f "$GH_FOLDER/release.json" ] || { echo "release not found" >&2; exit 1; }
     case "$*" in
       *"--json isDraft --jq .isDraft"*) cat "$GH_FOLDER/draft.txt" ;;
@@ -57,15 +60,19 @@ case "$2" in
       *) echo "unexpected: $*" >&2; exit 1 ;;
     esac ;;
   download) cp "$GH_FOLDER"/published/*.sig sigs/ ;;
-  upload) cp "$4" "$GH_FOLDER/uploaded.json" ;;
+  upload) [ "$4" != latest.json ] || cp latest.json "$GH_FOLDER/uploaded.json" ;;
 esac
 `;
+
+/** The commit of the run. The tag points to it, unless a test moves the tag. */
+const COMMIT = "15c62fe0000000000000000000000000000000aa";
 
 let folder: string;
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), "markdraw-release-"));
   mkdirSync(join(folder, "bin"));
   writeFileSync(join(folder, "bin/gh"), FAKE_GH, { mode: 0o755 });
+  writeFileSync(join(folder, "tag.txt"), `${COMMIT}\n`);
 });
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
@@ -100,6 +107,7 @@ function runSteps(steps: Job["steps"], tag: string, context: Context) {
         PATH: `${join(folder, "bin")}:${process.env.PATH}`,
         GH_FOLDER: folder,
         GITHUB_REF_NAME: tag,
+        GITHUB_SHA: COMMIT,
         GITHUB_REPOSITORY: "djalmajr/markdraw",
         ...Object.fromEntries(Object.entries(env).map(([name, value]) => {
           if (value.includes("${{") && !(value in values)) throw new Error(`unknown expression: ${value}`);
@@ -124,6 +132,19 @@ function finalize(
   onGitHub(assets);
   const result = runSteps(workflow.jobs["finalize-release"]!.steps, tag, { build, publishWithout });
   return { ...result, published: result.calls.filter((call) => call.includes("--draft=false")) };
+}
+
+/** The last step of the Linux build, on the bundles Tauri leaves. */
+function send() {
+  const bundles = join(folder, "work/target/release/bundle");
+  mkdirSync(bundles, { recursive: true });
+  for (const name of ["Markdraw_0.26.1_amd64.AppImage", "Markdraw_0.26.1_amd64.AppImage.sig", "Markdraw_0.26.1_amd64.deb"]) {
+    writeFileSync(join(bundles, name), name);
+  }
+  const step = workflow.jobs.build!.steps.filter(({ run }) => run?.includes("gh release upload"));
+  expect(step).toHaveLength(1);
+  const run = step[0]!.run!.replace("${{ matrix.asset_prefix }}", "Markdraw-linux-x64").replace("${{ matrix.kind }}", "linux");
+  return runSteps([{ ...step[0], run }], "v0.26.1", { build: "", publishWithout: "" });
 }
 
 describe("a release leaves the draft only when it is complete (MRK-192)", () => {
@@ -159,7 +180,14 @@ describe("a release leaves the draft only when it is complete (MRK-192)", () => 
   test("the feed is on the release before the release is public", () => {
     const { calls } = finalize(COMPLETE);
 
-    expect(calls.map((call) => call.split(" ")[1])).toEqual(["view", "download", "upload", "edit"]);
+    const on = "v0.26.1 --repo djalmajr/markdraw";
+    expect(calls).toEqual([
+      "api repos/djalmajr/markdraw/commits/v0.26.1 --jq .sha",
+      `release view ${on} --json assets,body`,
+      `release download ${on} --pattern *.sig --dir sigs --clobber`,
+      "release upload v0.26.1 latest.json --repo djalmajr/markdraw --clobber",
+      `release edit ${on} --draft=false --latest`,
+    ]);
   });
 
   test("a version with a suffix goes out as a prerelease", () => {
@@ -224,6 +252,37 @@ describe("a release leaves the draft only when it is complete (MRK-192)", () => 
   });
 });
 
+describe("a tag moved to another commit while its old run can still write (MRK-192)", () => {
+  beforeEach(() => writeFileSync(join(folder, "tag.txt"), "85087ed0000000000000000000000000000000bb\n"));
+
+  test("the old run publishes nothing", () => {
+    const { code, output, manifest, published } = finalize(COMPLETE);
+
+    expect(code).toBe(1);
+    expect(published).toEqual([]);
+    expect(manifest).toBeNull();
+    expect(output).toContain("::error::v0.26.1 is now another commit");
+  });
+
+  test("the old build sends no file", () => {
+    const { code, calls } = send();
+
+    expect(code).toBe(1);
+    expect(calls.filter((call) => call.startsWith("release"))).toEqual([]);
+  });
+});
+
+test("a build sends its files to the release of its tag", () => {
+  const { code, calls } = send();
+
+  expect(code).toBe(0);
+  expect(calls).toEqual([
+    "api repos/djalmajr/markdraw/commits/v0.26.1 --jq .sha",
+    "release upload v0.26.1 out/Markdraw-linux-x64.AppImage out/Markdraw-linux-x64.AppImage.sig out/Markdraw-linux-x64.deb "
+      + "--repo djalmajr/markdraw --clobber",
+  ]);
+});
+
 describe("publishing without a system on purpose (MRK-192)", () => {
   test("the system is not in the feed, and the others are", () => {
     const { code, output, manifest, published } = finalize(withoutMacosIntel, { publishWithout: "macos-x64" });
@@ -266,26 +325,38 @@ describe("the draft a tag starts from (MRK-192)", () => {
   const start = () => {
     const step = workflow.jobs["create-release"]!.steps.filter(({ run }) => run?.includes("gh release create"));
     expect(step).toHaveLength(1);
-    const { code, calls } = runSteps(step, "v0.26.1", { build: "", publishWithout: "" });
-    expect(code).toBe(0);
-    return calls.slice(1);
+    const { code, calls, output } = runSteps(step, "v0.26.1", { build: "", publishWithout: "" });
+    return { code, output, changes: calls.slice(1) };
   };
   const created = "release create v0.26.1 --repo djalmajr/markdraw --draft --title Markdraw v0.26.1 --notes-file release-notes.md";
 
   test("a new tag gets a draft", () => {
-    expect(start()).toEqual([created]);
+    expect(start()).toMatchObject({ code: 0, changes: [created] });
   });
 
   test("a draft of an earlier run is replaced, so no file of another commit stays", () => {
     onGitHub(COMPLETE);
 
-    expect(start()).toEqual(["release delete v0.26.1 --repo djalmajr/markdraw --yes", created]);
+    expect(start()).toMatchObject({ code: 0, changes: ["release delete v0.26.1 --repo djalmajr/markdraw --yes", created] });
   });
 
-  test("a published release only gets its notes", () => {
+  test("a public release is never built again: the run stops and changes nothing", () => {
     onGitHub(COMPLETE, { draft: false });
 
-    expect(start()).toEqual(["release edit v0.26.1 --repo djalmajr/markdraw --notes-file release-notes.md"]);
+    const { code, output, changes } = start();
+    expect(code).toBe(1);
+    expect(changes).toEqual([]);
+    expect(output).toContain("::error::v0.26.1 is already public");
+  });
+
+  test("when GitHub does not answer, no second draft is made", () => {
+    onGitHub(COMPLETE);
+    writeFileSync(join(folder, "offline"), "");
+
+    const { code, output, changes } = start();
+    expect(code).toBe(1);
+    expect(changes).toEqual([]);
+    expect(output).toContain("error connecting to api.github.com");
   });
 });
 
@@ -300,6 +371,10 @@ describe("the release workflow", () => {
   });
 
   // GitHub evaluates these; the text is what can be checked here.
+  test("one run at a time writes to the release of a tag", () => {
+    expect(workflow.concurrency).toEqual({ group: "release-${{ github.ref }}", "cancel-in-progress": false });
+  });
+
   test("a tag creates the draft, except when publishing without a system", () => {
     expect(jobs["create-release"]!.if).toBe("startsWith(github.ref, 'refs/tags/v') && !inputs.publish_without");
     expect(on.workflow_dispatch.inputs.publish_without).toMatchObject({ type: "string", default: "" });
