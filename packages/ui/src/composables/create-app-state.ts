@@ -1987,6 +1987,19 @@ export function createAppState(config: AppStateConfig) {
     editorHistoryStore.transferPane(from, to, oldTabId, newTabId);
   }
 
+  // The collapse moves the closing pane's tabs into the survivor (MRK-161).
+  // The text travels in the pane signals and the tab records; this moves the
+  // rest of the document, the same way a tab moved by hand does.
+  paneManager.setTabMergeHandler(({ source, target, tab, targetId }) => {
+    flushEditorHistory(source, tab.id);
+    transferEditorHistory(source, target, tab.id, targetId);
+    if (!tab.needsLoad) transferReader(source, target, tab.rootId, tab.filePath);
+    carryEdit(
+      { pane: source, tabId: tab.id, rootId: tab.rootId, filePath: tab.filePath },
+      { pane: target, tabId: targetId, rootId: tab.rootId, filePath: tab.filePath },
+    );
+  });
+
   let knownHistoryPanes: readonly PaneStore[] = [];
   createEffect(
     // The getter reads each pane's live tab ids, so the effect re-runs when

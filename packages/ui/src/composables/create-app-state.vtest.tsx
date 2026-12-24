@@ -4355,13 +4355,17 @@ describe("AppState — per-tab undo history (MRK-126)", () => {
       )!;
       expect(cm.state.doc.toString()).toBe("shared");
 
-      const edit = (text: string) => runWithOwner(null, () => {
-        cm.dispatch({
-          changes: { from: cm.state.doc.length, insert: text },
-          selection: { anchor: cm.state.doc.length + text.length },
-          userEvent: "input.type",
+      const edit = (text: string) => {
+        runWithOwner(null, () => {
+          cm.dispatch({
+            changes: { from: cm.state.doc.length, insert: text },
+            selection: { anchor: cm.state.doc.length + text.length },
+            userEvent: "input.type",
+          });
         });
-      });
+        // A keystroke is its own task: published before the next gesture.
+        flush();
+      };
 
       edit("A1");
       expect(cm.state.doc.toString()).toBe("sharedA1");
@@ -4463,13 +4467,18 @@ describe("AppState — per-tab undo history (MRK-126)", () => {
     return id;
   }
 
-  const typeIn = (view: EditorView, text: string, userEvent = "input.type") => runWithOwner(null, () => {
-    view.dispatch({
-      changes: { from: view.state.doc.length, insert: text },
-      selection: { anchor: view.state.doc.length + text.length },
-      userEvent,
+  const typeIn = (view: EditorView, text: string, userEvent = "input.type") => {
+    runWithOwner(null, () => {
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: text },
+        selection: { anchor: view.state.doc.length + text.length },
+        userEvent,
+      });
     });
-  });
+    // A keystroke is its own task: its buffer write is published before the
+    // next gesture (a rename, a tab click) reads the buffer.
+    flush();
+  };
 
   it("rename of the active tab with two edits: Undo twice reaches the original", () => {
     const host = mountHost({ roots: [{ id: "root", entries: ["a.md"] }] });

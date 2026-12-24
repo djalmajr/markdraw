@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onSettled, untrack } from "solid-js";
-import { Annotation, Compartment, EditorState, type Extension, Transaction } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, type Extension, type Text, Transaction } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -70,7 +70,14 @@ interface SearchMatch {
 }
 
 interface EditorProps {
+  /** The saved text of the document: the lineage its undo history is checked
+   *  against, and the document itself when `buffer` is omitted. */
   content: string;
+  /** The text the document really holds, unsaved edits included. It is what
+   *  the view shows (MRK-161): with only the saved text, a tab whose edits did
+   *  not go through this view opened without them, and the next keystroke
+   *  published the older text over the buffer. */
+  buffer?: string;
   darkMode: boolean;
   /** Name of the open file — picks the syntax highlighting language by
    *  extension (md/adoc → markdown with fence languages; anything else is
@@ -112,7 +119,7 @@ interface EditorProps {
   /** The tab id whose document the view should hold — the history key
    *  (pane identity comes from the host's pane-bound `history` handle). Read
    *  only as the key to save under / restore from; the document text itself
-   *  still comes from `content`. */
+   *  still comes from `buffer` / `content`. */
   documentKey?: string | null;
   /** Fired when the selection changes: a non-empty selection (with screen
    *  coords for anchoring a popover) or `null` when it collapses. Only emitted
@@ -195,6 +202,12 @@ const visibleWhitespace = ViewPlugin.fromClass(
 );
 
 const EDITOR_HISTORY_MIN_DEPTH = 100;
+
+/** Whether the document already is `text`. CodeMirror stores line breaks as
+ *  `\n`, so a CRLF file is compared by its lines. */
+function sameText(doc: Text, text: string): boolean {
+  return doc.toString() === (text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text);
+}
 
 export function Editor(props: EditorProps) {
   const [searchQuery, setSearchQuery] = createSignal("");
@@ -519,6 +532,29 @@ export function Editor(props: EditorProps) {
     }
   }
 
+  /** The saved state of `key`'s document, when it still is that document: its
+   *  lineage matches the saved content and its text is the one the tab holds.
+   *  Any other entry (the content changed while the view was away — disk
+   *  wins —, the buffer was replaced by another version of the file, or the
+   *  payload is corrupt) is dropped: a history is never applied to text it was
+   *  not recorded on, and there is no undo into the older text. */
+  function takeSavedState(key: string | undefined, content: string, text: string): EditorState | undefined {
+    const store = untrack(() => props.history);
+    const entry = key !== undefined ? store?.load(key) : undefined;
+    if (!entry || key === undefined) return undefined;
+    const restored = entry.lineage === content ? restoreState(entry) : undefined;
+    // Without `buffer` the host cannot say what the tab holds: the entry does.
+    if (restored && (untrack(() => props.buffer) === undefined || sameText(restored.doc, text))) return restored;
+    store?.drop(key);
+    return undefined;
+  }
+
+  /** Record what the view was just given. */
+  function noteInstalled(key: string | undefined, content: string): void {
+    installedKey = key;
+    lastAppliedExternalContent = content;
+  }
+
   /** Hand the live view's document to its history key (MRK-126). Under
    *  `installedKey` — the key whose document the view actually holds — never
    *  the live `props.documentKey`, which a close/switch in the same flush has
@@ -549,24 +585,17 @@ export function Editor(props: EditorProps) {
     if (!containerRef) return;
 
     // The key whose document this view is about to hold (MRK-126): when the
-    // store holds this tab's saved state and its lineage still matches the
-    // content, the tab's own document — its buffer, which may legitimately
-    // differ from `content` while an edit is unsaved, with its history — is
-    // installed back. A stale entry (the content changed while the view was
-    // away: an external reload the watcher adopted) is dropped and the
-    // document starts fresh on `props.content` with an empty history.
+    // store holds this tab's own document — its buffer, which may legitimately
+    // differ from `content` while an edit is unsaved, with its history — it is
+    // installed back. Otherwise the document starts on the text the tab holds,
+    // with an empty history.
     const mountKey = untrack(() => props.documentKey ?? undefined);
-    const entry = mountKey !== undefined ? untrack(() => props.history?.load(mountKey)) : undefined;
-    let state: EditorState | undefined;
-    if (entry !== undefined && mountKey !== undefined) {
-      if (entry.lineage === props.content) state = restoreState(entry);
-      if (!state) untrack(() => props.history?.drop(mountKey));
-    }
-    state ??= EditorState.create({ doc: props.content, extensions: buildExtensions() });
+    const text = props.buffer ?? props.content;
+    const state = takeSavedState(mountKey, props.content, text)
+      ?? EditorState.create({ doc: text, extensions: buildExtensions() });
 
     view = new EditorView({ state, parent: containerRef });
-    installedKey = mountKey;
-    lastAppliedExternalContent = props.content;
+    noteInstalled(mountKey, props.content);
     emitHistoryState(state);
     // The compartment's initial value is markdown; a non-document file opened
     // directly (the fileName effect is deferred) still needs its language.
@@ -680,113 +709,86 @@ export function Editor(props: EditorProps) {
     };
   });
 
-  // The document this view holds: `props.content` swaps (MRK-75: tagged out
-  // of the undo history) and `props.documentKey` changes (MRK-126: the
-  // outgoing document's history is saved under the key the view actually
-  // holds, and the incoming document's is restored when its lineage still
-  // matches). ONE effect, so the outgoing save always reads the outgoing
-  // lineage before the incoming content is applied — the order the two
-  // signal writes of a tab switch arrive in is not the Editor's choice.
+  /** Replace the whole document from outside (not a user edit). */
+  function swapDocument(text: string): void {
+    view?.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+      // Tag the dispatch so updateListener can skip onChange —
+      // this is a content swap from the parent, not a user edit.
+      // Keep it out of the undo history too (MRK-75): a file/tab swap
+      // is not an edit. Recorded, it lights up Undo on a pristine
+      // document whose first press swaps another file's text in —
+      // which autosave then persists across files.
+      annotations: [externalContentSwap.of(true), Transaction.addToHistory.of(false)],
+      // A pending AI diff belongs to the old document — drop it on swap.
+      effects: clearAiDiffs.of(null),
+    });
+  }
+
+  /** Install a whole state. setState, not a dispatch: the install is not a
+   *  change OF this document, so no onChange fires and the swap annotations
+   *  never come into play. It skips the updateListener and resets the
+   *  compartments, so the toolbar and the language are synced here. */
+  function installState(state: EditorState): void {
+    if (!view) return;
+    view.setState(state);
+    emitHistoryState(view.state);
+    syncLanguage(untrack(() => props.fileName));
+  }
+
+  // The document this view holds: `props.content` / `props.buffer` swaps
+  // (MRK-75: tagged out of the undo history) and `props.documentKey` changes
+  // (MRK-126: the outgoing document's history is saved under the key the view
+  // actually holds, and the incoming document's is restored when its lineage
+  // still matches). ONE effect, so the outgoing save always reads the outgoing
+  // lineage before the incoming content is applied — the order the signal
+  // writes of a tab switch arrive in is not the Editor's choice.
   createEffect(
-    () => ({ content: props.content, key: props.documentKey }),
-    ({ content, key }) => {
+    () => ({ content: props.content, buffer: props.buffer, key: props.documentKey }),
+    ({ content, buffer, key }) => {
       if (!view) return;
-      const store = untrack(() => props.history);
+      const text = buffer ?? content;
       const nextKey = key ?? undefined;
       if (nextKey !== installedKey) {
         saveLiveHistory();
-        const entry = nextKey !== undefined && store ? store.load(nextKey) : undefined;
-        if (entry && entry.lineage === content && nextKey !== undefined) {
-          // The tab's own document: its buffer — which legitimately differs
-          // from `content` while an edit is unsaved — with its history.
-          const restored = restoreState(entry);
-          if (restored) {
-            // setState, not a dispatch: the install is not a change OF this
-            // document, so no onChange fires (the buffer is already the
-            // pane's) and the swap annotations never come into play.
-            view.setState(restored);
-            installedKey = nextKey;
-            lastAppliedExternalContent = content;
-            // setState does not run the updateListener; emit the toolbar
-            // state the restored history's depth implies.
-            emitHistoryState(view.state);
-            // setState reset the compartments to their initial values.
-            syncLanguage(untrack(() => props.fileName));
-            refreshSearchAfterSwap();
-            return;
-          }
-          // Corrupt payload: never applied to text it was not recorded on.
-          store?.drop(nextKey);
-        } else if (entry && nextKey !== undefined) {
-          // The content changed while the view was away (an external reload
-          // the watcher adopted): disk wins — drop the stale entry; the
-          // fresh install below starts the document with an empty history.
-          // No undo into the pre-change text.
-          store?.drop(nextKey);
-        }
-        // No restorable entry for the new key: the view must end up holding
-        // the NEW key's document — install the incoming content fresh, even
-        // when its text equals the current document's. The equal-content
-        // early return used to leave `installedKey` on the outgoing key, so
-        // the next transition saved the intermediate document under the
-        // first key (MRK-126 review F1). The outgoing document — buffer and
-        // history — was saved under the outgoing key above; the fresh
-        // install drops its history from the view, because history belongs
-        // to that key.
-        lastAppliedExternalContent = content;
-        if (view.state.doc.toString() !== content) {
-          view.dispatch({
-            changes: { from: 0, to: view.state.doc.length, insert: content },
-            // Tag the dispatch so updateListener can skip onChange —
-            // this is a content swap from the parent, not a user edit.
-            // Keep it out of the undo history too (MRK-75): a file/tab swap
-            // is not an edit. Recorded, it lights up Undo on a pristine
-            // document whose first press swaps another file's text in —
-            // which autosave then persists across files.
-            annotations: [externalContentSwap.of(true), Transaction.addToHistory.of(false)],
-            // A pending AI diff belongs to the old document — drop it on swap.
-            effects: clearAiDiffs.of(null),
-          });
-        } else {
-          // Same text, different document: a fresh state, so the outgoing
-          // tab's history leaves the view and the toolbar reads empty — and
-          // `installedKey` below follows the key the view now holds.
-          // The text is identical, so the outgoing selection is valid here and
-          // the caret stays where the user left it (MRK-126 stage 1 review 2 F1).
-          view.setState(
-            EditorState.create({
-              doc: content,
-              selection: view.state.selection,
-              extensions: buildExtensions(),
-            }),
-          );
-          emitHistoryState(view.state);
-          // setState reset the compartments to their initial values.
-          syncLanguage(untrack(() => props.fileName));
-        }
-        installedKey = nextKey;
+        const restored = takeSavedState(nextKey, content, text);
+        // No restorable entry for the new key: the view must still end up
+        // holding the NEW key's document, in a fresh state even when its text
+        // equals the current document's (MRK-126 review F1: the equal-content
+        // early return left `installedKey` on the outgoing key). The outgoing
+        // document — buffer and history — was saved under its own key above
+        // and leaves the view whole: mapped through a swap, the undo of a
+        // deletion would write the outgoing file's text into this one.
+        installState(restored ?? EditorState.create({
+          doc: text,
+          // With identical text the outgoing selection is valid here and the
+          // caret stays where the user left it (MRK-126 stage 1 review 2 F1).
+          selection: sameText(view.state.doc, text) ? view.state.selection : undefined,
+          extensions: buildExtensions(),
+        }));
+        noteInstalled(nextKey, content);
         refreshSearchAfterSwap();
         return;
       }
-      if (content === lastAppliedExternalContent) return;
+
+      // Without `buffer`, the document may hold unsaved edits the host never
+      // reported here: only a real change of the content replaces it.
+      if (buffer === undefined && content === lastAppliedExternalContent) return;
       lastAppliedExternalContent = content;
-      if (view.state.doc.toString() !== content) {
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: content },
-          // Tag the dispatch so updateListener can skip onChange —
-          // this is a content swap from the parent, not a user edit.
-          // Keep it out of the undo history too (MRK-75): a file/tab swap
-          // is not an edit. Recorded, it lights up Undo on a pristine
-          // document whose first press swaps another file's text in —
-          // which autosave then persists across files.
-          annotations: [externalContentSwap.of(true), Transaction.addToHistory.of(false)],
-          // A pending AI diff belongs to the old document — drop it on swap.
-          effects: clearAiDiffs.of(null),
-        });
-        // The swap installed the new key's document (MRK-126).
-        installedKey = nextKey;
-        refreshSearchAfterSwap();
+      // The user's own typing coming back, or a save that ended: the view
+      // already holds the text.
+      if (sameText(view.state.doc, text)) return;
+      if (text !== content) {
+        // Somebody else wrote unsaved text into this document (the collapse
+        // moves the closing pane's version into this tab, MRK-161). It brings
+        // its own undo steps or none: the steps of the text it replaces would
+        // rebuild pieces of that text inside this one.
+        installState(takeSavedState(nextKey, content, text)
+          ?? EditorState.create({ doc: text, extensions: buildExtensions() }));
+      } else {
+        swapDocument(text);
       }
+      refreshSearchAfterSwap();
     },
   );
 
