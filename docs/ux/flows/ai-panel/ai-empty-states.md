@@ -9,6 +9,10 @@ preconditions:
 walkable: partial
 coverage:
   - `packages/ui/src/components/ai-panel.vtest.tsx:148`
+files:
+  - packages/ui/src/components/ai-panel.tsx
+  - packages/ui/src/components/ai-elements/suggestion.tsx
+  - packages/ui/src/components/chat-history-menu.tsx
 ---
 
 ## Objetivo do usuário

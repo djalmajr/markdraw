@@ -12,6 +12,11 @@ coverage:
   - `packages/ui/src/components/ai-panel.vtest.tsx:186`
   - `packages/ui/src/components/ai-panel.vtest.tsx:2250`
   - `packages/ui/src/components/ai-message.vtest.tsx:40-124`
+files:
+  - packages/ui/src/components/ai-panel.tsx
+  - packages/ui/src/components/ai-message.tsx
+  - packages/ui/src/composables/create-ai-chat-store.ts
+  - packages/ui/src/composables/create-ai-drafts.ts
 ---
 
 ## Objetivo do usuário

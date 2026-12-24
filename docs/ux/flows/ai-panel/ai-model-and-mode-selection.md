@@ -11,6 +11,14 @@ coverage:
   - `packages/ui/src/components/ai-panel.vtest.tsx:349`
   - `packages/ui/src/components/ai-panel.vtest.tsx:365`
   - `packages/ui/src/components/ai-elements/model-selector.vtest.tsx`
+files:
+  - packages/ui/src/components/ai-panel.tsx
+  - packages/ui/src/components/model-picker.tsx
+  - packages/ui/src/components/pill-picker.tsx
+  - packages/core/src/ai-prefs.ts
+  - apps/desktop/src/lib/ai-default-model.ts
+  - packages/ai/src/reasoning.ts
+  - packages/ai/src/resolve-model.ts
 ---
 
 ## Objetivo do usuário

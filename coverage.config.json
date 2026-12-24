@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "roots": { "app": { "path": "." } },
+  "platforms": {
+    "app": {
+      "title": "app (TypeScript)",
+      "format": "istanbul",
+      "files": ["apps/desktop/src/**/*.{ts,tsx}", "packages/{core,diagram,ai,ui}/src/**/*.{ts,tsx}"],
+      "ignore": ["**/*.{test,vtest,bench}.{ts,tsx}", "**/*.gen.ts", "**/*.d.ts", "**/__*__/**", "**/test-utils.ts"]
+    },
+    "rust": {
+      "title": "desktop crate (Rust)",
+      "format": "none",
+      "files": ["apps/desktop/src-tauri/src/**/*.rs"]
+    },
+    "site": {
+      "title": "site",
+      "format": "none",
+      "files": ["apps/site/src/**/*.{ts,tsx,js,mjs,astro}"],
+      "ignore": ["**/*.d.ts"]
+    }
+  },
+  "surfaces": {
+    "command": {
+      "title": "Tauri commands",
+      "list": {
+        "files": ["apps/desktop/src-tauri/src/lib.rs"],
+        "pattern": "(?<=generate_handler!\\[[^\\]]*)\\b(?<id>[a-z_][a-z0-9_]*)(?=\\s*[,\\]])"
+      },
+      "files": ["apps/desktop/src-tauri/src/**/*.rs"]
+    }
+  },
+  "notMeasured": [
+    { "platform": "rust", "reason": "cargo-llvm-cov is not installed on the machine that measures" },
+    { "platform": "site", "reason": "stage 2: the site has no unit test, its only test is an e2e" },
+    { "surface": "command", "reason": "stage 2" }
+  ],
+  "sources": {
+    "core": {
+      "title": "core unit",
+      "command": ["bun", "run", "test"],
+      "cwd": "packages/core",
+      "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
+      "inputs": [{ "platform": "app", "files": "bun-*.json" }],
+      "built": false
+    },
+    "diagram": {
+      "title": "diagram unit",
+      "command": ["bun", "run", "test"],
+      "cwd": "packages/diagram",
+      "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
+      "inputs": [{ "platform": "app", "files": "bun-*.json" }],
+      "built": false
+    },
+    "ai": {
+      "title": "ai unit",
+      "command": ["bun", "run", "test"],
+      "cwd": "packages/ai",
+      "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
+      "inputs": [{ "platform": "app", "files": "bun-*.json" }],
+      "built": false
+    },
+    "ui-bun": {
+      "title": "ui unit (bun)",
+      "command": ["bun", "run", "test:bun"],
+      "cwd": "packages/ui",
+      "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
+      "inputs": [{ "platform": "app", "files": "bun-*.json" }],
+      "built": false
+    },
+    "ui-vitest": {
+      "title": "ui unit (vitest)",
+      "command": ["bun", "run", "test:vitest"],
+      "cwd": "packages/ui",
+      "inputs": [{ "platform": "app", "files": "vitest-*.json" }],
+      "built": false
+    },
+    "desktop": {
+      "title": "desktop unit",
+      "command": ["bun", "test", "src"],
+      "cwd": "apps/desktop",
+      "env": { "BUN_OPTIONS": "\"--preload={root}/tools/coverage/bun-preload.mjs\"" },
+      "inputs": [{ "platform": "app", "files": "bun-*.json" }],
+      "built": false
+    }
+  },
+  "journeys": { "path": "docs/ux/flows", "personas": "docs/ux/personas" }
+}

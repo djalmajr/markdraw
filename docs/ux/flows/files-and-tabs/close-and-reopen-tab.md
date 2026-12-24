@@ -13,6 +13,14 @@ coverage:
   - `packages/ui/src/components/tab-bar.vtest.tsx:244`
   - `packages/core/src/tabs.test.ts`
   - `tests/e2e/tauri/bugbash/middle-click-closes-own-pane.e2e.ts`
+files:
+  - packages/ui/src/components/tab-bar.tsx
+  - packages/ui/src/components/confirm-dialog.tsx
+  - packages/ui/src/composables/create-tab-store.ts
+  - apps/desktop/src/lib/tab-actions.ts
+  - apps/desktop/src/lib/close-unsaved-tabs.ts
+  - apps/desktop/src/lib/scratch.ts
+  - packages/core/src/tabs.ts
 ---
 
 ## Objetivo do usuário

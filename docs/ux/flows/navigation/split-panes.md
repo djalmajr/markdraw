@@ -19,6 +19,15 @@ coverage:
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
   - `packages/ui/src/composables/collapse-editor.vtest.tsx`
   - `tests/e2e/tauri/collapse-split-keeps-text.e2e.ts`
+files:
+  - packages/ui/src/components/pane-splitter.tsx
+  - packages/ui/src/components/tab-bar.tsx
+  - packages/ui/src/composables/create-pane-manager.ts
+  - packages/ui/src/composables/create-tab-store.ts
+  - packages/ui/src/composables/create-editor-history-store.ts
+  - apps/desktop/src/lib/tab-actions.ts
+  - apps/desktop/src/lib/close-unsaved-tabs.ts
+  - apps/desktop/src/lib/window-close.ts
 ---
 
 ## Objetivo do usuário

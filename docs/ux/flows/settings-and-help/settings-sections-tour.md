@@ -9,6 +9,13 @@ walkable: yes
 coverage:
   - `packages/ui/src/components/settings-dialog.vtest.tsx:41-203`
   - `packages/ui/src/components/shortcuts-help.vtest.tsx:10-77`
+files:
+  - packages/ui/src/components/settings-dialog.tsx
+  - packages/ui/src/components/settings/tier-card.tsx
+  - packages/ui/src/components/shortcuts-help.tsx
+  - packages/core/src/editor-prefs.ts
+  - packages/core/src/keybindings.ts
+  - packages/core/src/keyboard-shortcuts.ts
 ---
 
 ## Objetivo do usuário

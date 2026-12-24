@@ -15,6 +15,12 @@ coverage:
   - `packages/ui/src/components/quick-open.vtest.tsx:191`
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:141`
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:265`
+files:
+  - packages/ui/src/components/quick-open.tsx
+  - packages/ui/src/components/palette.tsx
+  - packages/core/src/file-index.ts
+  - packages/core/src/fuzzy.ts
+  - packages/core/src/recent-files.ts
 ---
 
 ## Objetivo do usuário

@@ -11,6 +11,14 @@ coverage:
   - `packages/ui/src/components/editor.vtest.tsx:59`
   - `packages/ui/src/components/editor.vtest.tsx:66`
   - `packages/ui/src/components/editor.vtest.tsx:101`
+files:
+  - packages/ui/src/components/editor.tsx
+  - packages/ui/src/components/editor-toolbar.tsx
+  - packages/ui/src/components/toolbar.tsx
+  - packages/ui/src/composables/create-editor-history-store.ts
+  - apps/desktop/src/lib/file-autosave.ts
+  - apps/desktop/src/lib/external-reload.ts
+  - apps/desktop/src/lib/fs.ts
 ---
 
 ## Objetivo do usuário

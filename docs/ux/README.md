@@ -68,6 +68,24 @@ Cobertura existente por jornada, conforme o relatório de descoberta aprovado. `
 | `export-pdf` | partial | `packages/core/src/command-palette.test.ts:36` |
 | `about-and-updates` | no | `apps/desktop/src/lib/updater-drain.test.ts`, `apps/desktop/src/lib/updater-install.test.ts`, `apps/desktop/src/lib/updater-progress.test.ts`, `apps/desktop/src/lib/updater-window.test.ts` |
 
+## Medir o que foi exercitado
+
+O mapa acima diz onde há teste; a medida diz o que os testes realmente executaram em cada jornada. Ela não é um gate: não há limite mínimo nem job de CI.
+
+```bash
+node tools/coverage/coverage.mjs run                          # todas as suítes unitárias, com contadores
+node tools/coverage/coverage.mjs run --only core              # uma suíte só
+node tools/coverage/coverage.mjs report --missing             # a tabela por jornada e o que ninguém executou
+node tools/coverage/coverage.mjs report --journey split-panes # uma jornada
+```
+
+- As suítes e os arquivos medidos estão em `coverage.config.json`. Os contadores só existem quando o comando define `COVERAGE_DIR`; `bun run test` continua igual. Na execução medida, os testes de propriedade usam uma semente fixa, para que duas medidas do mesmo conteúdo deem o mesmo número.
+- Os números de uma jornada são os dos arquivos listados em `files:`, no frontmatter dela, qualquer que seja o teste que os executou. Ao mudar o código que implementa a jornada, atualize essa lista. Arquivos comuns a quase todas (`app.tsx`, `create-app-state.ts`, `app-shell.tsx`, `pane-view.tsx`) ficam de fora de propósito.
+- Leia primeiro as funções: carregar um arquivo já executa as primeiras linhas dele. Uma linha executada não prova que algum teste conferiu o resultado.
+- `report` sai com 3 enquanto algo não está medido. Hoje isso inclui o Rust, o site e o uso dos comandos Tauri, com o motivo em `notMeasured`. O e2e e as explorações ainda não entram na conta, por isso toda jornada aparece como `never explored`.
+- As medidas ficam em `.coverage-runs/`, fora do Git, e se somam enquanto o conteúdo dos arquivos for o mesmo. Uma execução que falhou deixa um aviso até a pasta dela ser apagada.
+- As personas que as jornadas citam estão copiadas em `docs/ux/personas/`, porque o comando não lê a skill.
+
 ## Fora do catálogo
 
 Jornadas de navegador/extensão, provedores reais (chaves, CLIs e rede), atualização (updater desligado na configuração e2e), MCP remoto com OAuth e qualquer superfície que exija uma conta real ficam fora da instância isolada; as rotas documentadas nessas jornadas marcam `walkable: no`.

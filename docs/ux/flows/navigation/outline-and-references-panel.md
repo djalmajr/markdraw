@@ -11,6 +11,13 @@ coverage:
   - `packages/ui/src/components/toc-panel.vtest.tsx`
   - `packages/ui/src/components/backlinks-list.vtest.tsx`
   - `packages/ui/src/components/preview.vtest.tsx:281`
+files:
+  - packages/ui/src/components/toc-panel.tsx
+  - packages/ui/src/components/backlinks-list.tsx
+  - packages/ui/src/components/right-panel-tabs.tsx
+  - packages/ui/src/components/preview.tsx
+  - packages/core/src/backlinks.ts
+  - packages/core/src/right-panel-tabs.ts
 ---
 
 ## Objetivo do usuário

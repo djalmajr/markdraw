@@ -12,6 +12,15 @@ walkable: yes
 coverage:
   - `packages/ui/src/components/ai-plan.vtest.tsx`
   - `apps/desktop/src/lib/ai-artifacts.test.ts`
+files:
+  - packages/ui/src/components/ai-panel.tsx
+  - packages/ui/src/components/ai-plan.tsx
+  - packages/ui/src/components/pill-picker.tsx
+  - packages/ui/src/components/ai-elements/plan.tsx
+  - packages/core/src/ai-prefs.ts
+  - apps/desktop/src/lib/ai-artifacts.ts
+  - packages/ui/src/lib/chat-export.ts
+  - packages/ai/src/mock-provider.ts
 ---
 
 ## Objetivo do usuário

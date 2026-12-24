@@ -49,6 +49,7 @@
     "ai": "7.1.7",
     "e2e": "0.26.1",
     "e2e-tauri": "https://github.com/djalmajr/e2e-tauri/releases/download/v0.4.1/e2e-tauri-0.4.1.tgz",
+    "istanbul-lib-instrument": "6.0.3",
     "lefthook": "^2.2.2",
     "type-coverage": "^2.31.2"
   },

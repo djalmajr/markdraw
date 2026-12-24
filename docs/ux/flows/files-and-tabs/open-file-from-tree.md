@@ -18,6 +18,19 @@ coverage:
   - `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:184`
   - `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:227`
   - `packages/ui/src/composables/document-root.vtest.ts`
+files:
+  - packages/ui/src/components/file-tree.tsx
+  - packages/ui/src/components/file-tree-item.tsx
+  - packages/ui/src/components/preview.tsx
+  - packages/ui/src/composables/create-file-tree-expansion.ts
+  - apps/desktop/src/lib/file-loader.ts
+  - apps/desktop/src/lib/folder.ts
+  - packages/core/src/markdown.ts
+  - packages/core/src/asciidoc.ts
+  - packages/core/src/converter.ts
+  - packages/core/src/convert-worker.ts
+  - packages/core/src/file-tree-prefs.ts
+  - packages/core/src/file-type-visibility.ts
 ---
 
 ## Objetivo do usuário

@@ -9,6 +9,7 @@ dist
 
 # code coverage
 coverage
+!/tools/coverage/
 *.lcov
 
 # bench results (machine-specific) — but baseline.json IS committed
@@ -138,3 +139,6 @@ packages/i18n/project.inlang/cache/
 
 # e2e CLI local output (e2e.config.ts `output` default)
 .e2e/
+
+# Measured coverage (tools/coverage): the runs stay on the machine that made them
+.coverage-runs/

@@ -9,6 +9,13 @@ walkable: yes
 coverage:
   - `packages/ui/src/components/preview.vtest.tsx:142`
   - `apps/desktop/src/lib/media-asset.test.ts`
+files:
+  - packages/ui/src/components/media-viewer.tsx
+  - packages/ui/src/components/html-preview.tsx
+  - packages/ui/src/components/zoom-controls.tsx
+  - packages/ui/src/composables/create-pan-zoom.ts
+  - apps/desktop/src/components/excalidraw-frame.tsx
+  - apps/desktop/src/lib/media-asset.ts
 ---
 
 ## Objetivo do usuário

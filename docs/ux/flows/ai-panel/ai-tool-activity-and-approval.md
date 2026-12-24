@@ -15,6 +15,20 @@ coverage:
   - `packages/ui/src/components/ai-tool-approval.vtest.tsx:53`
   - `packages/ui/src/components/ai-tool-approval.vtest.tsx:70`
   - `packages/ui/src/components/ai-tool-approval.vtest.tsx:79`
+files:
+  - packages/ui/src/components/ai-message.tsx
+  - packages/ui/src/components/ai-tool-approval.tsx
+  - packages/ui/src/components/mcp-approval-dialog.tsx
+  - packages/ui/src/components/pill-picker.tsx
+  - packages/ui/src/components/ai-elements/confirmation.tsx
+  - packages/ui/src/components/ai-elements/tool.tsx
+  - packages/ui/src/components/ai-elements/chain-of-thought.tsx
+  - packages/ui/src/components/ai-elements/reasoning.tsx
+  - packages/ui/src/composables/create-ai-chat-store.ts
+  - apps/desktop/src/lib/ai-tools.ts
+  - apps/desktop/src/lib/approval-arrival.ts
+  - packages/ai/src/approval-policy.ts
+  - packages/ai/src/mock-provider.ts
 ---
 
 ## Objetivo do usuário
