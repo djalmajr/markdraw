@@ -107,11 +107,13 @@ function DraggableTab(props: {
   const dndId = () => toTabDndId(props.paneIndex, props.tab.id);
   const draggable = useDraggable({
     get id() { return dndId(); },
+    get data() { return { name: props.displayName }; },
     get disabled() { return !props.canDrag; },
     sensors: [tabPointerSensor],
   });
   const droppable = useDroppable({
     get id() { return dndId(); },
+    get data() { return { name: props.displayName }; },
     get disabled() { return !props.canDrag; },
   });
   const menuController = createMenuController();
