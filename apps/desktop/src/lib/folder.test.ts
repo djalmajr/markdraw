@@ -9,6 +9,7 @@
 // regression-locks the same fix on `folder.ts` handlers.
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { createRoot, flush } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
@@ -34,6 +35,8 @@ let readTreeFor: ((path: string) => Promise<unknown[]> | undefined) | undefined;
 // directory that exists fails with "is a directory", one that is gone with
 // not-found. Only the second confirms an absence.
 let goneRoots = new Set<string>();
+// When set, answers every `readFileContent` (the real loader reads documents).
+let readFileFor: ((path: string) => Promise<string>) | undefined;
 let rootQueries: string[] = [];
 let writeFileCalls: Array<{ path: string; content: string }> = [];
 let renameFileCalls: Array<{ root: string; from: string; to: string }> = [];
@@ -75,7 +78,10 @@ mock.module("./fs.ts", () => ({
       resolveReadTree = (entries) => resolve(entries);
       rejectReadTree = (error) => reject(error);
     }),
+  readFileByPath: async () => null,
+  readFilesRelative: async () => new Map<string, string>(),
   readFileContent: async (path: string) => {
+    if (readFileFor) return readFileFor(path);
     rootQueries.push(path);
     throw goneRoots.has(path) ? "No such file or directory (os error 2)" : "Is a directory (os error 21)";
   },
@@ -139,7 +145,9 @@ mock.module("@tauri-apps/plugin-dialog", () => ({
   message: async () => {},
 }));
 
+import { createFileLoader } from "./file-loader.ts";
 import { createFolder, groupUnsavedRootTabs, type UnsavedRootTab } from "./folder.ts";
+import { createTabActions } from "./tab-actions.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import * as tauriIpc from "./chaos-invoke.ts";
 
@@ -195,6 +203,7 @@ beforeEach(() => {
   resolveReadTree = undefined;
   rejectReadTree = undefined;
   readTreeFor = undefined;
+  readFileFor = undefined;
   goneRoots = new Set();
   rootQueries = [];
   writeFileCalls = [];
@@ -221,10 +230,12 @@ describe("createFolder.handleEditorSave — pin per-doc target before await (DJA
     const paneManager = setupTwoPanes();
     const pane0 = paneManager.panes()[0]!;
     const pane1 = paneManager.panes()[1]!;
+    pane0.tabs.openTab({ name: "a.md", path: "a.md", kind: "file" }, "root1");
     pane0.setSelectedRootId("root1");
     pane0.setSelectedFile({ name: "a.md", path: "a.md", kind: "file" });
     pane0.setEditorContent("v2");
     pane0.setSavedContent("v1");
+    pane1.tabs.openTab({ name: "b.md", path: "b.md", kind: "file" }, "root1");
     pane1.setSelectedRootId("root1");
     pane1.setSelectedFile({ name: "b.md", path: "b.md", kind: "file" });
     pane1.setEditorContent("OTHER");
@@ -2408,3 +2419,485 @@ describe("MRK-108 — closing a workspace with unsaved tabs", () => {
     expect(pane.editorContent()).toBe("second disk");
   });
 });
+
+// MRK-170. The app runs the browser build of Solid, where a signal written in
+// this turn still reads its old value until the flush; `bun test` loads the
+// server build, where a write is visible at once and the defect cannot happen.
+// So the last test of the file runs this block again with the browser build.
+describe("MRK-170 — closing every folder never empties a file", () => {
+  const file = (path: string): FSEntry => ({ kind: "file", name: path, path });
+  const notes = file("notes.md");
+  let holdRegistry: () => void;
+  let releaseRegistry: () => void;
+  let restoreInvoke: () => void;
+
+  beforeEach(() => {
+    failWrite = false;
+    writeHook = async () => {};
+    readTreeFor = async () => [];
+    let held: Promise<void> | undefined;
+    releaseRegistry = () => {};
+    const invokeSpy = spyOn(tauriIpc, "invoke").mockImplementation((async () => { await held; }) as never);
+    restoreInvoke = () => invokeSpy.mockRestore();
+    holdRegistry = () => {
+      const gate = Promise.withResolvers<void>();
+      held = gate.promise;
+      releaseRegistry = gate.resolve;
+    };
+  });
+
+  afterEach(() => {
+    releaseRegistry();
+    restoreInvoke();
+  });
+
+  /** Folders open, one pane or two, each tab selection starting its pending
+   *  read the way the host does. */
+  async function setup({ folders = ["/a", "/b"], split = false, choice = "cancel" as "confirm" | "deny" | "cancel" } = {}) {
+    const prompts: string[][] = [];
+    const paneManager = createPaneManager({
+      onTabSelected: (pane, tab) => { pane.setLoading(tab?.needsLoad ?? false); },
+    });
+    if (split) paneManager.splitFromActive();
+    flush();
+    paneManager.setActivePane(0);
+    let roots = new Map<string, string>();
+    const folder = createFolder({
+      rootPaths: () => roots,
+      setRootPaths: ((value: Map<string, string>) => { roots = value; }) as never,
+      state: makeState(paneManager),
+      watcher,
+      confirmUnsavedRootClose: async (tabs) => {
+        prompts.push(tabs.map((tab) => tab.path));
+        return choice;
+      },
+    });
+    for (const path of folders) await folder.openFolderPath(path);
+    flush();
+    return { folder, paneManager, prompts, roots: () => [...roots.keys()] };
+  }
+  type Pane = ReturnType<ReturnType<typeof createPaneManager>["activePane"]>;
+
+  /** A clean tab with its text loaded, active and on screen. */
+  function openLoaded(pane: Pane, rootId: string, entry: FSEntry, text: string) {
+    const id = pane.tabs.openTab(entry, rootId);
+    pane.tabs.updateTabContent(id, { editorContent: text, savedContent: text });
+    pane.setSelectedFile(entry);
+    pane.setSelectedRootId(rootId);
+    pane.setEditorContent(text);
+    pane.setSavedContent(text);
+    flush();
+    return id;
+  }
+
+  /** A tab of the last session: clean, its file not read yet. */
+  function openUnread(pane: Pane, rootId: string, entry: FSEntry) {
+    const id = pane.tabs.openTab(entry, rootId, { background: true });
+    pane.tabs.markTabNeedsLoad(id);
+    flush();
+    return id;
+  }
+
+  /** What a pane shows: its tabs, its active tab, its file and its text. */
+  const shown = (pane: Pane) => ({
+    tabs: pane.tabs.tabs().map((tab) => tab.id),
+    active: pane.tabs.activeTabId(),
+    file: pane.selectedFile()?.path ?? null,
+    text: pane.editorContent(),
+    loading: pane.loading(),
+  });
+  const EMPTY = { tabs: [], active: null, file: null, text: "", loading: false };
+
+  async function turns() {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    flush();
+  }
+
+  it("saving while Close All Workspaces runs writes nothing over a file still being read", async () => {
+    const { folder, paneManager, roots } = await setup();
+    const pane = paneManager.activePane();
+    openLoaded(pane, "/a", notes, "text of A");
+    openUnread(pane, "/b", notes);
+    holdRegistry();
+
+    const closing = folder.requestCloseAllRoots();
+    await turns();
+    // The folders are still open: the registry has not answered yet.
+    expect(roots()).toEqual(["/a", "/b"]);
+    await folder.handleEditorSave();
+    releaseRegistry();
+    await closing;
+
+    expect(writeFileCalls).toEqual([]);
+    expect(roots()).toEqual([]);
+  });
+
+  it("closing three folders leaves every pane empty or on a real tab with its own text", async () => {
+    const { folder, paneManager, prompts } = await setup({ folders: ["/a", "/b", "/c"], split: true });
+    const [left, right] = paneManager.panes() as [Pane, Pane];
+    openLoaded(left, "/a", notes, "text of A");
+    openLoaded(left, "/b", notes, "text of B");
+    openUnread(left, "/c", notes);
+    left.tabs.activateTab("/a::notes.md");
+    left.setSelectedRootId("/a");
+    openLoaded(right, "__scratch__", file("scratch://draft.md"), "my draft");
+    openLoaded(right, "/a", notes, "text of A");
+    openUnread(right, "/b", notes);
+    holdRegistry();
+
+    const closing = folder.requestCloseAllRoots();
+    await turns();
+
+    const draft = { tabs: ["__scratch__::scratch://draft.md"], active: "__scratch__::scratch://draft.md", file: "scratch://draft.md", text: "my draft", loading: false };
+    expect(shown(left)).toEqual(EMPTY);
+    expect(shown(right)).toEqual(draft);
+    releaseRegistry();
+    await closing;
+    flush();
+    expect(shown(left)).toEqual(EMPTY);
+    expect(shown(right)).toEqual(draft);
+    expect(prompts).toEqual([]);
+  });
+
+  it("asks once for the edits of two folders, and Cancel closes nothing", async () => {
+    const { folder, paneManager, prompts, roots } = await setup();
+    const pane = paneManager.activePane();
+    openLoaded(pane, "/a", notes, "text of A");
+    pane.setEditorContent("edited A");
+    flush();
+    openLoaded(pane, "/b", notes, "text of B");
+    pane.setEditorContent("edited B");
+    flush();
+    const before = shown(pane);
+
+    await folder.requestCloseAllRoots();
+    flush();
+
+    expect(prompts).toEqual([["/a/notes.md", "/b/notes.md"]]);
+    expect(shown(pane)).toEqual(before);
+    expect(before.tabs).toEqual(["/a::notes.md", "/b::notes.md"]);
+    expect(roots()).toEqual(["/a", "/b"]);
+    expect(writeFileCalls).toEqual([]);
+  });
+
+  it("a save writes nothing for a file on screen that has no tab", async () => {
+    const { folder, paneManager } = await setup();
+    const pane = paneManager.activePane();
+    pane.setSelectedFile(notes);
+    pane.setSelectedRootId("/b");
+    pane.setEditorContent("edit of another file");
+    flush();
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+
+    await folder.handleEditorSave();
+    warnSpy.mockRestore();
+
+    expect(writeFileCalls).toEqual([]);
+  });
+
+  it("a save writes nothing for a tab whose file was not read yet", async () => {
+    const { folder, paneManager } = await setup();
+    const pane = paneManager.activePane();
+    pane.tabs.activateTab(openUnread(pane, "/b", notes));
+    pane.setSelectedFile(notes);
+    pane.setSelectedRootId("/b");
+    pane.setEditorContent("edit of another file");
+    flush();
+
+    await folder.handleEditorSave();
+
+    expect(writeFileCalls).toEqual([]);
+  });
+
+  it("while the file is read again, a save keeps the newer text on disk but still writes an edit", async () => {
+    const { folder, paneManager } = await setup();
+    const pane = paneManager.activePane();
+    openLoaded(pane, "/a", notes, "text before the outside change");
+    pane.setLoading(true);
+    flush();
+
+    await folder.handleEditorSave();
+    expect(writeFileCalls).toEqual([]);
+
+    pane.setEditorContent("my edit");
+    flush();
+    await folder.handleEditorSave();
+    expect(writeFileCalls).toEqual([{ path: "/a/notes.md", content: "my edit" }]);
+  });
+
+  it("a save still writes an open tab, before and after its file is renamed", async () => {
+    const { folder, paneManager } = await setup();
+    const pane = paneManager.activePane();
+    const id = openLoaded(pane, "/a", notes, "text of A");
+    pane.setEditorContent("edited");
+    flush();
+    await folder.handleEditorSave();
+    flush();
+
+    pane.tabs.updateTabFile(id, "renamed.md", "renamed.md");
+    pane.setSelectedFile(file("renamed.md"));
+    pane.setEditorContent("edited again");
+    flush();
+    await folder.handleEditorSave();
+    flush();
+
+    expect(writeFileCalls).toEqual([
+      { path: "/a/notes.md", content: "edited" },
+      { path: "/a/renamed.md", content: "edited again" },
+    ]);
+    expect(pane.savedContent()).toBe("edited again");
+  });
+
+  it("a save never writes a draft into an open folder", async () => {
+    const { folder, paneManager } = await setup();
+    openLoaded(paneManager.activePane(), "__scratch__", file("scratch://draft.md"), "my draft");
+
+    await folder.handleEditorSave();
+
+    expect(writeFileCalls).toEqual([]);
+  });
+});
+
+// The real loader and tab actions over a disk in memory: what a person has on
+// screen after opening each file, then Save.
+describe("MRK-170 — Save only writes text the person edited", () => {
+  const file = (path: string): FSEntry => ({ kind: "file", name: path, path });
+  const SCENE = JSON.stringify({ type: "excalidraw", elements: [{ id: "drawn" }] });
+  let disk: Map<string, string>;
+  let unreadable: Map<string, string>;
+  let holdRead: Promise<void> | undefined;
+  let restoreInvoke: () => void;
+  let disposeApp: (() => void) | undefined;
+
+  beforeEach(() => {
+    disk = new Map([
+      ["/a/notes.md", "text of the notes"], ["/a/data.txt", "plain text"],
+      ["/a/photo.png", "PNG bytes"], ["/a/logo.svg", "<svg/>"], ["/a/doc.pdf", "PDF bytes"],
+      ["/a/sketch.excalidraw", SCENE], ["/a/broken.md", "bytes that are not text"],
+    ]);
+    unreadable = new Map([["/a/photo.png", "stream did not contain valid UTF-8"]]);
+    holdRead = undefined;
+    readFileFor = async (path) => {
+      await holdRead;
+      const error = unreadable.get(path);
+      if (error) throw error;
+      return disk.get(path)!;
+    };
+    readTreeFor = async (root) => [...disk.keys()].map((path) => file(path.slice(root.length + 1)));
+    writeHook = async (path, content) => { disk.set(path, content); };
+    const invokeSpy = spyOn(tauriIpc, "invoke").mockImplementation(async () => undefined as never);
+    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    restoreInvoke = () => { invokeSpy.mockRestore(); errorSpy.mockRestore(); };
+  });
+
+  afterEach(() => {
+    disposeApp?.();
+    disposeApp = undefined;
+    restoreInvoke();
+  });
+
+  async function settle() {
+    for (let i = 0; i < 4; i++) { await new Promise((resolve) => setTimeout(resolve, 0)); flush(); }
+  }
+
+  async function openApp() {
+    const prompts: string[][] = [];
+    let roots = new Map<string, string>();
+    const app = createRoot((dispose) => {
+      disposeApp = dispose;
+      const paneManager: ReturnType<typeof createPaneManager> = createPaneManager({
+        onTabSelected: (pane, tab) => { void actions.selectTab(pane, tab); },
+      });
+      const nothing = () => {};
+      const state = Object.assign(makeState(paneManager), {
+        autoRefresh: () => false,
+        carryEdit: nothing, flushEditorHistory: nothing, notePreviewFailed: nothing, notePreviewed: nothing,
+        pushNavHistory: nothing, rebindReader: nothing, registerReader: nothing, rekeyEditorHistory: nothing,
+        rekeyReader: nothing, transferEditorHistory: nothing, transferReader: nothing,
+        convert: async (_path: string, text: string) => ({ html: `<p>${text}</p>`, frontmatter: null, toc: null, meta: {} }),
+        findEntryByPath: (path: string, rootId: string) => (disk.has(`${rootId}/${path}`) ? file(path) : null),
+        roots: () => new Map(),
+      }) as unknown as AppState;
+      const loader = createFileLoader({ state, rootPaths: () => roots, watcher });
+      const actions: ReturnType<typeof createTabActions> = createTabActions({ state, rootPaths: () => roots, ...loader });
+      const folder = createFolder({
+        rootPaths: () => roots,
+        setRootPaths: ((value: Map<string, string>) => { roots = value; }) as never,
+        state,
+        watcher,
+        onFileRenamed: actions.renameOpenTab,
+        confirmUnsavedRootClose: async (tabs) => {
+          prompts.push(tabs.map((tab) => tab.path));
+          return "confirm";
+        },
+      });
+      return { actions, folder, loader, pane: paneManager.activePane() };
+    });
+    await app.folder.openFolderPath("/a");
+    await settle();
+    return { ...app, prompts };
+  }
+  type App = Awaited<ReturnType<typeof openApp>>;
+
+  async function open(app: App, path: string) {
+    void app.actions.openFile(file(path), "/a", true);
+    await settle();
+    expect(app.pane.selectedFile()?.path).toBe(path);
+  }
+  function type(app: App, text: string) {
+    app.pane.setEditorContent(text);
+    flush();
+  }
+  async function save(app: App) {
+    await app.folder.handleEditorSave();
+    await settle();
+  }
+  async function rename(app: App, from: string, to: string) {
+    const renaming = app.folder.handleRename(file(from), "/a", to);
+    disk.set(`/a/${to}`, disk.get(`/a/${from}`)!);
+    disk.delete(`/a/${from}`);
+    const error = unreadable.get(`/a/${from}`);
+    if (error) unreadable.set(`/a/${to}`, error);
+    resolveRename!();
+    await renaming;
+    await settle();
+  }
+
+  for (const path of ["photo.png", "logo.svg", "doc.pdf", "sketch.excalidraw"]) {
+    it(`Save with ${path} open leaves its bytes as they are, and a note still saves after it`, async () => {
+      const app = await openApp();
+      const original = disk.get(`/a/${path}`);
+      await open(app, "notes.md");
+      await open(app, path);
+
+      await save(app);
+      expect(writeFileCalls).toEqual([]);
+      expect(disk.get(`/a/${path}`)).toBe(original!);
+
+      app.actions.activateTab(app.pane, "/a::notes.md");
+      await settle();
+      type(app, "text of the notes, edited");
+      await save(app);
+      expect(writeFileCalls).toEqual([{ path: "/a/notes.md", content: "text of the notes, edited" }]);
+    });
+  }
+
+  it("Save while a file is still opening writes nothing", async () => {
+    const app = await openApp();
+    await open(app, "notes.md");
+    type(app, "unsaved edit of the notes");
+    const read = Promise.withResolvers<void>();
+    holdRead = read.promise;
+    await open(app, "data.txt");
+    expect(app.pane.loading()).toBe(true);
+
+    await save(app);
+    expect(writeFileCalls).toEqual([]);
+
+    read.resolve();
+    await settle();
+    expect(app.pane.editorContent()).toBe("plain text");
+  });
+
+  for (const error of ["stream did not contain valid UTF-8", "Permission denied (os error 13)"]) {
+    it(`Save on a document that could not be read writes nothing (${error})`, async () => {
+      const app = await openApp();
+      unreadable.set("/a/broken.md", error);
+      await open(app, "notes.md");
+      type(app, "unsaved edit of the notes");
+      await open(app, "broken.md");
+      expect(app.pane.html()).toContain(error);
+
+      await save(app);
+
+      expect(writeFileCalls).toEqual([]);
+    });
+  }
+
+  for (const path of ["notes.md", "data.txt"]) {
+    it(`Save writes nothing when ${path} was open and reading it again failed`, async () => {
+      const app = await openApp();
+      await open(app, path);
+      disk.set(`/a/${path}`, "newer bytes that are not text");
+      unreadable.set(`/a/${path}`, "stream did not contain valid UTF-8");
+      await app.loader.markDiskChanges([`/a/${path}`]);
+      flush();
+      void app.actions.selectTab(app.pane, app.pane.tabs.getActiveTab()!);
+      await settle();
+      expect(app.pane.html()).not.toContain("<p>");
+
+      await save(app);
+
+      expect(writeFileCalls).toEqual([]);
+    });
+  }
+
+  for (const background of [false, true]) {
+    const where = background ? "in the background" : "on screen";
+    it(`a drawing ${where} renamed to a text name opens its text, and Save writes the whole of it`, async () => {
+      const app = await openApp();
+      await open(app, "sketch.excalidraw");
+      if (background) await open(app, "notes.md");
+      await rename(app, "sketch.excalidraw", "sketch.json");
+      if (background) await app.actions.activateTab(app.pane, "/a::sketch.json");
+      await settle();
+
+      expect(app.pane.editorContent()).toBe(SCENE);
+      type(app, `${SCENE}\n`);
+      await save(app);
+      expect(writeFileCalls).toEqual([{ path: "/a/sketch.json", content: `${SCENE}\n` }]);
+    });
+  }
+
+  it("an image renamed to a document name is never written", async () => {
+    const app = await openApp();
+    await open(app, "photo.png");
+    await rename(app, "photo.png", "photo.md");
+    type(app, "x");
+
+    await save(app);
+
+    expect(writeFileCalls).toEqual([]);
+    expect(disk.get("/a/photo.md")).toBe("PNG bytes");
+  });
+
+  it("an unsaved edit survives renames to a viewer's name and back", async () => {
+    const app = await openApp();
+    await open(app, "data.txt");
+    type(app, "edited text");
+    await rename(app, "data.txt", "data.svg");
+    await rename(app, "data.svg", "data.txt");
+
+    expect(app.pane.editorContent()).toBe("edited text");
+    await save(app);
+    expect(writeFileCalls).toEqual([{ path: "/a/data.txt", content: "edited text" }]);
+  });
+
+  it("Save and close writes the edited note only, never the image, PDF or drawing beside it", async () => {
+    const app = await openApp();
+    await open(app, "notes.md");
+    type(app, "edited notes");
+    for (const path of ["photo.png", "doc.pdf", "sketch.excalidraw"]) await open(app, path);
+
+    await app.folder.requestCloseAllRoots();
+    await settle();
+
+    expect(app.prompts).toEqual([["/a/notes.md"]]);
+    expect(writeFileCalls).toEqual([{ path: "/a/notes.md", content: "edited notes" }]);
+    expect(app.pane.tabs.tabs()).toEqual([]);
+  });
+});
+
+it("the MRK-170 rules hold with the build of Solid the app runs", () => {
+  const result = Bun.spawnSync({
+    cmd: [process.execPath, "test", "--conditions", "browser", "./src/lib/folder.test.ts", "-t", "MRK-170 —"],
+    cwd: `${import.meta.dir}/../..`,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+  if (result.exitCode !== 0) console.log(output);
+  expect(result.exitCode).toBe(0);
+  expect(output).toContain(" 22 pass");
+  expect(output).toContain(" 0 fail");
+}, 60_000);
