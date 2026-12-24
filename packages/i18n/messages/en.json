@@ -177,6 +177,7 @@
   "find_in_files_results_summary": "{count} matches in {fileCount} files",
   "find_in_files_no_results": "No matches",
   "preview_loading": "Converting...",
+  "preview_media_unavailable": "This audio or video cannot play: this Linux is missing the GStreamer media plugins. Install gst-plugins-good (Arch), gstreamer1.0-plugins-good (Debian and Ubuntu) or gstreamer1-plugins-good (Fedora), then restart Markdraw.",
   "anchor_target_not_found": "Link target not found",
   "toc_title": "Table of Contents",
   "toc_expand_all": "Expand All",

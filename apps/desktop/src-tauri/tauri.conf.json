@@ -50,6 +50,13 @@
       "icons/tray-icon.png",
       "icons/tray-icon@2x.png"
     ],
+    "linux": {
+      "deb": {
+        "recommends": [
+          "gstreamer1.0-plugins-good"
+        ]
+      }
+    },
     "fileAssociations": [
       {
         "ext": [

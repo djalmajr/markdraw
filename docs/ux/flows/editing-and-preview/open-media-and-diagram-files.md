@@ -9,6 +9,8 @@ walkable: yes
 coverage:
   - `packages/ui/src/components/preview.vtest.tsx:142`
   - `apps/desktop/src/lib/media-asset.test.ts`
+  - `packages/ui/src/components/preview-media-notice.vtest.tsx`
+  - `tests/e2e/tauri/document-with-media.e2e.ts`
 ---
 
 ## Objetivo do usuário
@@ -18,8 +20,9 @@ Conferir os recursos que moram ao lado das notas.
 1. **Abrir `media/sample.png`** → o visualizador de mídia mostra a imagem.
 2. **Abrir `media/sample.pdf`** → o visualizador de PDF embutido mostra o documento.
 3. **Abrir `diagramas/arquitetura/sketch.excalidraw`** → o editor Excalidraw embutido abre o diagrama.
-4. **Abrir um arquivo `.html`** → o código-fonte editável aparece ao lado da prévia isolada ao vivo.
-5. Variação: arquivo binário corrompido ou não suportado mostra o aviso de formato não suportado.
+4. **Abrir um arquivo `.html`** → o código-fonte editável aparece ao lado da prévia isolada ao vivo. Uma página com vídeo, ou cujo script toca um som, não derruba o app no Linux sem os plugins de mídia: o som não toca e o resto da página segue.
+5. **Abrir um documento AsciiDoc ou Markdown com áudio ou vídeo** → o documento inteiro aparece e o app continua respondendo. No Linux sem os plugins de mídia do GStreamer, um aviso ocupa o lugar do áudio ou do vídeo e diz qual pacote instalar; nos outros casos, o player aparece sem aviso. Ao recarregar a janela com essa aba aberta, a aba volta e o app continua respondendo.
+6. Variação: arquivo binário corrompido ou não suportado mostra o aviso de formato não suportado.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.
