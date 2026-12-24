@@ -73,6 +73,9 @@ use ai_index::{
 mod html_preview;
 use html_preview::{html_preview_clear_overlay, html_preview_register, html_preview_set_overlay};
 
+#[cfg(test)]
+mod http_body_reads;
+
 // Window actions the compositor performs (Linux: xdg wm_capabilities), so the
 // custom caption buttons only offer what works.
 #[cfg(any(target_os = "linux", test))]

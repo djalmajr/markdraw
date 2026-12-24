@@ -32,7 +32,9 @@ tauri-plugin-single-instance = "2.4.1"
 tauri-plugin-opener = "2"
 # Routes AI provider HTTP calls through Rust so the webview avoids CORS
 # (WKWebView blocks direct cross-origin fetches to provider APIs). DJA-11F.
-tauri-plugin-http = "2"
+# 2.10 is the first version that is safe when a page reload repeats a body read:
+# older ones free the same memory twice (http_body_reads.rs).
+tauri-plugin-http = "2.10"
 trash = "5"
 # `ignore` is the same gitignore crate that powers ripgrep — handles
 # nested .gitignore files, negation, globs. Used by `read_dir` when
