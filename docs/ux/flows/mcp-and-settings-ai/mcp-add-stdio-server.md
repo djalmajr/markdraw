@@ -21,6 +21,14 @@ files:
   - packages/ai/src/config-schema.ts
   - packages/ai/src/mcp-tools.ts
   - packages/ai/src/sanitize-schema.ts
+start: workspace
+allows: [settings, mcp-local]
+steps:
+  - 1 packages/ui/src/components/settings-dialog.tsx#openAdd
+  - 2 apps/desktop/src/lib/ai-config.ts#applyMcpServerChange
+  - 2 apps/desktop/src/lib/ai-mcp.ts#connectMcpServer
+skip:
+  - 4 it reads the configuration of another program
 ---
 
 ## Objetivo do usuário

@@ -381,19 +381,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
     },
   );
 
-  // Auto-expand a directory when an inline create targets it, so the CreateRow
-  // placeholder is visible even if the folder was collapsed.
-  createEffect(
-    () => {
-      const c = app.creatingAt();
-      return !!c && c.parentPath === props.entry.path && c.rootId === props.rootId
-        && isDirectory() && !expanded();
-    },
-    (shouldExpand) => {
-      if (shouldExpand) setExpanded(true);
-    },
-  );
-
   function handleClick() {
     if (isEditing()) return;
     if (isDirectory()) {
@@ -889,7 +876,9 @@ export function FileTreeItem(props: FileTreeItemProps) {
                 : <IconFilePlain width={14} height={14} />
             }
             onCommit={(name) => {
-              const c = app.creatingAt()!;
+              const c = app.creatingAt();
+              // Its workspace closed while the row was leaving the page.
+              if (!c) return;
               app.setCreatingAt(null);
               props.onCreate?.(c.parentPath, name, c.kind, props.rootId);
             }}

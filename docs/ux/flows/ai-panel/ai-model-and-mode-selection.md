@@ -19,6 +19,14 @@ files:
   - apps/desktop/src/lib/ai-default-model.ts
   - packages/ai/src/reasoning.ts
   - packages/ai/src/resolve-model.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ui/src/components/model-picker.tsx#scrollActiveIntoView
+  - 2 packages/core/src/ai-prefs.ts#setStoredAiMode
+skip:
+  - 3 the mock has no reasoning levels
+  - 5 it needs the network
 ---
 
 ## Objetivo do usuário

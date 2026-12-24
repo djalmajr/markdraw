@@ -1,7 +1,7 @@
 # Fluxos de UX do Markdraw (desktop)
 
 Catálogo de jornadas de uso do aplicativo desktop, no formato da skill `ux-flows`.
-Cada jornada é um arquivo em `docs/ux/flows/<feature>/<id>.md`, com metadados no frontmatter (`id`, `name`, `persona`, `entry`, `preconditions`, `walkable`, `coverage`) e os passos em português (pt-BR) com os rótulos da interface citados em inglês, exatamente como estão em `packages/i18n/messages/en.json` (o idioma da instância e2e).
+Cada jornada é um arquivo em `docs/ux/flows/<feature>/<id>.md`, com metadados no frontmatter (`id`, `name`, `persona`, `entry`, `preconditions`, `walkable`, `coverage`, `files` e os campos de [Explorar uma jornada](#explorar-uma-jornada)) e os passos em português (pt-BR) com os rótulos da interface citados em inglês, exatamente como estão em `packages/i18n/messages/en.json` (o idioma da instância e2e).
 
 ## Índice por feature
 
@@ -27,6 +27,36 @@ E2E_HOLD=1 bash scripts/run-e2e.sh
 ```
 
 Com `E2E_HOLD=1`, o script sobe a instância (e a ponte e o frontend) e fica parado em vez de rodar as specs e sair; `Ctrl+C` derruba só a árvore daquele processo. No macOS, acrescente `MARKDRAW_BACKGROUND=0`: sem ela, a janela fica no canto da tela e ignora o mouse, para não atrapalhar quem usa o computador. Caminhe a jornada como a `persona` declarada no frontmatter, usando apenas ações visíveis, e registre o último passo concluído e qualquer atrito.
+
+## Explorar uma jornada
+
+`e2e explore` caminha uma jornada com um modelo. O cabeçalho dela diz como começar, o que é permitido e o que prova que os passos aconteceram:
+
+```yaml
+start: recents
+allows: [ai-mock]
+steps:
+  - 1 apps/desktop/src/app.tsx#handleOpenRecentFolder
+  - 2 packages/ui/src/components/app-shell.tsx#pane.setScrollToLine?.(heading.line);
+skip:
+  - 3 it installs an update
+```
+
+- `start`: `workspace` (a pasta de exemplo aberta; é o padrão), `recents` (nenhuma pasta aberta, a de exemplo na lista de recentes) ou `empty` (nenhuma pasta, nenhum recente).
+- `allows`: o que a jornada pode fazer além do padrão. `ai-mock`: enviar mensagens no painel de IA, respondidas pelo mock roteirizado. `settings`: abrir as configurações e mudar preferências. `mcp-local`: conectar só o servidor `apps/desktop/e2e/fixtures/mcp-echo-server.mjs`. Com qualquer um deles, a execução para antes de começar se houver um provedor ou modelo configurado na instância, ou um Ollama ou LM Studio respondendo na máquina.
+- `steps`: `<passo> <arquivo>#<código>`, o código que só roda quando o passo acontece: o nome de uma função, ou um trecho que aparece uma vez no arquivo. O que já roda na abertura do aplicativo, no estado inicial ou em outro passo da jornada não prova nada, nem o que ninguém chama. Um passo sem prova aqui não é conferido, e a saída da execução diz quais são.
+- `skip`: `<passo> <motivo>`, o que fica fora da exploração. Se o passo também está em `steps`, só a parte dita no motivo fica fora.
+- `blocked`: o motivo pelo qual nenhuma exploração caminha a jornada, como `"it needs the key of a real provider"`. Ela é recusada pelo nome, e não leva os outros campos.
+
+Um valor ou campo desconhecido é erro, nunca o padrão. Nenhuma jornada abre um diálogo do sistema, sai do aplicativo, instala uma atualização, usa uma chave real ou abre uma pasta fora das cópias: isso é dito ao modelo, não impedido pelo aplicativo.
+
+```bash
+node tools/explore/explore.mjs --check reopen-recent-folder export-pdf # só diz quais são recusadas
+node tools/explore/explore.mjs reopen-recent-folder                    # explora, com contadores
+bun test tools/explore                                                 # os testes destes scripts
+```
+
+Conta como terminada a exploração em que o modelo disse que terminou. A que chegou ao limite de passos também conta, se todos os passos têm prova e aconteceram; só os que começam com "Variação" podem ficar sem prova. Tempo, interrupção ou erro a deixam `partial`. Se o modelo disse que terminou e um passo de `steps` não rodou, a execução termina com o código 3: o `record` a grava como `partial`, e a lista do que faltou fica na saída e em `losses`, no `run.json` dela. O código 4 diz que o aplicativo usou um comando de provedor real; isso é visto depois da execução, não a impede. A trava da janela, a variável do Hyprland e a chave do modelo são de quem chama o script.
 
 ## Mapa de cobertura
 
@@ -98,7 +128,7 @@ node tools/coverage/coverage.mjs run --only e2e-tauri -- bunx e2e run --target t
 node tools/coverage/coverage.mjs run --only e2e-tauri -- bunx e2e run --target tauri --retries 0 tests/e2e/tauri/shell.e2e.ts
 
 # uma exploração de uma jornada, com a persona dela, e o registro no Git
-node tools/coverage/coverage.mjs run --only explore --journey create-rename-delete-in-tree --persona power-user -- bun run e2e:explore "<roteiro>"
+node tools/explore/explore.mjs create-rename-delete-in-tree
 node tools/coverage/coverage.mjs record --journey create-rename-delete-in-tree --persona power-user
 ```
 

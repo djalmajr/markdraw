@@ -21,6 +21,12 @@ files:
   - apps/desktop/src/lib/ai-artifacts.ts
   - packages/ui/src/lib/chat-export.ts
   - packages/ai/src/mock-provider.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ui/src/composables/create-app-state.ts#return PLAN_SYSTEM_PROMPT;
+  - 2 packages/ai/src/mock-provider.ts#planText
+  - 3 apps/desktop/src/lib/ai-artifacts.ts#savePlanArtifact
 ---
 
 ## Objetivo do usuário

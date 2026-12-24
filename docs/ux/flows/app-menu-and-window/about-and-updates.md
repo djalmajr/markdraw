@@ -21,13 +21,21 @@ files:
   - apps/desktop/src/lib/updater-progress.ts
   - apps/desktop/src/lib/quit.ts
   - packages/core/src/format-bytes.ts
+start: workspace
+steps:
+  - 1 apps/desktop/src/app.tsx#setAboutOpen(true);
+skip:
+  - 2 the answer is a dialog of the system
+  - 3 it installs an update
+  - 4 it installs an update
+  - 5 it installs an update
 ---
 
 ## Objetivo do usuário
 Identificar a versão em uso e saber se há atualização.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. No ⋯ da barra de ferramentas, **clicar em "About Markdraw"** → o diálogo About mostra "Version" e "Commit" e o texto "AsciiDoc and Markdown viewer with diagrams, math, and live preview.".
+1. Na paleta de comandos (`Ctrl+Shift+P`), **executar "Help: About Markdraw"** → o diálogo About mostra "Version" e "Commit" e o texto "AsciiDoc and Markdown viewer with diagrams, math, and live preview.".
 2. **Clicar em "Check for updates"** → o fluxo de atualização responde "Update available" ou "You are on the latest version of Markdraw.".
 3. Variação: com um rascunho com texto e uma atualização disponível, **clicar em "Install and restart"** → o aplicativo pergunta sobre os rascunhos antes de baixar; **clicar em "Cancel"** → nada é baixado e a oferta continua na tela; **clicar em "Quit"** → a atualização é baixada, instalada e o aplicativo reinicia sem outra pergunta.
 4. Variação: a última mudança de um arquivo ou desenho aberto é escrita no disco antes do download e outra vez antes da instalação, por no máximo 2 segundos cada vez. Um texto que não pode ser escrito (o arquivo mudou no disco, sumiu ou não aceitou a escrita) entra na pergunta de antes do download, com o nome do arquivo.

@@ -181,10 +181,14 @@ function fromRootDndId(dndId: unknown): string | null {
   return dndId.slice(ROOT_DND_PREFIX.length);
 }
 
+/** The requests for a name field whose place was already opened. Outside the
+ *  tree: hiding and showing the sidebar mounts a new one. */
+const openedRequests = new WeakSet<object>();
 
 export function FileTree(props: FileTreeProps) {
   const app = useApp();
   const [filterText, setFilterText] = createSignal("");
+  const isFiltering = () => filterText().length > 0;
   // The single "active" tree node — a file OR a folder. Drives the `.selected`
   // highlight and keyboard target alike, so a folder selects exactly like a
   // file (and can be selected with no file open). Synced from the open file
@@ -231,7 +235,9 @@ export function FileTree(props: FileTreeProps) {
       }
 
       queueMicrotask(() => {
-        if (!navRef) return;
+        // The name field of a new entry scrolls to itself when it takes the
+        // focus; scrolling to the open file could push it out of view.
+        if (!navRef || navRef.querySelector(".tree-create-input")) return;
         const el = navRef.querySelector<HTMLElement>(
           `.tree-item[data-path="${CSS.escape(sel)}"][data-root-id="${CSS.escape(rootId)}"]`,
         );
@@ -239,6 +245,51 @@ export function FileTree(props: FileTreeProps) {
       });
     },
   );
+
+  /** The folders the name field of a new entry sits in, outermost first (none
+   *  at the top of a workspace). Null when the tree has no place for it: the
+   *  workspace is closed, or its folder is not listed. */
+  function createTargetDirs(): string[] | null {
+    const target = app.creatingAt();
+    const root = target && findRoot(target.rootId);
+    if (!target || !root) return null;
+    if (!target.parentPath) return [];
+    const parts = target.parentPath.split("/");
+    const dirs = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+    let entries = root.entries;
+    for (const path of dirs) {
+      const dir = entries.find((entry) => entry.kind === "directory" && entry.path === path);
+      if (!dir) return null;
+      entries = dir.children ?? [];
+    }
+    return dirs;
+  }
+
+  // The name field is a row inside its folder: open that folder, the folders
+  // above it and the workspace, or the field has no place on the screen. Once
+  // for each request: what the person opens or closes after it stays.
+  createEffect(
+    () => app.creatingAt(),
+    (target) => {
+      if (!target || openedRequests.has(target)) return;
+      openedRequests.add(target);
+      untrack(() => {
+        const dirs = createTargetDirs();
+        if (!dirs) return;
+        if (findRoot(target.rootId)?.collapsed) props.onToggleRootCollapsed?.(target.rootId);
+        expansion.expandPaths(target.rootId, dirs);
+      });
+    },
+  );
+
+  /** The folders of the name field while the tree draws it, null otherwise. */
+  const fieldDirs = createMemo(() => {
+    const target = app.creatingAt();
+    const dirs = createTargetDirs();
+    if (!target || !dirs || findRoot(target.rootId)?.collapsed) return null;
+    const open = isFiltering() || dirs.every((path) => expansion.isPathExpanded(target.rootId, path));
+    return open ? { rootId: target.rootId, dirs } : null;
+  });
 
   const reorderHintId = createUniqueId();
   let suppressRootClickUntil = 0;
@@ -686,7 +737,9 @@ export function FileTree(props: FileTreeProps) {
                   : <IconFile width={14} height={14} />
               }
               onCommit={(name) => {
-                const c = app.creatingAt()!;
+                const c = app.creatingAt();
+                // Its workspace closed while the row was leaving the page.
+                if (!c) return;
                 app.setCreatingAt(null);
                 props.onCreate?.(c.parentPath, name, c.kind, rootId);
               }}
@@ -747,8 +800,6 @@ export function FileTree(props: FileTreeProps) {
   function findRoot(rootId: string): WorkspaceRoot | undefined {
     return props.roots.find((r) => r.id === rootId);
   }
-
-  const isFiltering = () => filterText().length > 0;
 
   const hasAnyEntries = createMemo(() => {
     const showAllDirs = props.showAllDirs ?? false;
@@ -1081,7 +1132,7 @@ export function FileTree(props: FileTreeProps) {
         </DropdownMenu>
       </div>
       <div class="file-tree-list" ref={navRef} onContextMenu={handleListContextMenu}>
-        <Show when={hasAnyEntries()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
+        <Show when={hasAnyEntries() || !!fieldDirs()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
           <Show when={canReorderRoots()}>
             <span id={reorderHintId} hidden>{(useLocale(), m.tree_reorder_root_hint())}</span>
           </Show>
@@ -1093,7 +1144,7 @@ export function FileTree(props: FileTreeProps) {
             <For each={rootIds()}>
               {(rootId) => {
                 const root = createMemo(() => findRoot(rootId)!);
-                const visiblePaths = createMemo(() => {
+                const matchingPaths = createMemo(() => {
                   const r = root();
                   if (!r) return new Set<string>();
                   return computeVisiblePaths(
@@ -1102,6 +1153,13 @@ export function FileTree(props: FileTreeProps) {
                     props.showAllFiles ?? false,
                     filterText(),
                   );
+                });
+                // The folders of the name field show while it is open, even
+                // when the filter leaves them out; the filter text stays.
+                const visiblePaths = createMemo(() => {
+                  const field = fieldDirs();
+                  if (field?.rootId !== rootId || field.dirs.length === 0) return matchingPaths();
+                  return new Set([...matchingPaths(), ...field.dirs]);
                 });
                 const isActiveRoot = () => activeRootId() === rootId;
                 const rootSelectedPath = () => isActiveRoot() ? focusedPath() : null;
