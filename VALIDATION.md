@@ -39,6 +39,7 @@ A missing precondition makes the affected item BLOCKED, never PASS.
 - e2e-explore: `bun run e2e:explore -- "<charter>"` — `e2e.explore.config.ts`, tauri target, one worker; run per affected journey with triage in the card, raw output is not a gate.
 - tear: `cd packages/ui-races && bun run test:tear` — seven gate scripts under `packages/ui-races/tests/`; local only (owner decision 2026-12-16).
 - release-smoke: manual: CI-only — the "Release smoke" job in `.github/workflows/pr-checks.yml` runs `bun run release:smoke` (typecheck, bun test, `cargo test --lib`, clippy, UI vitest, site build, IPC contract); the same command reproduces it locally.
+- release-installers: manual: CI-only — after `.github/workflows/build-desktop.yml` publishes a version, it calls `.github/workflows/verify-release.yml`: clean Ubuntu, Windows and macOS (arm64 and Intel) machines install, open and uninstall each published installer (`scripts/verify-installer.mjs`). A failure turns the run red and leaves the version published. By hand, for a tag: `gh workflow run verify-release.yml -f tag=v0.26.1-11` (add `-f skip=macos-x64` for a system published without). The header of the workflow lists what it does not prove. Never run the script on a computer in use: it installs and removes Markdraw. Its own tests: `bun test ./scripts/verify-installer.test.ts`.
 
 ## Items
 
