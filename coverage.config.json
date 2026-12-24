@@ -91,7 +91,7 @@
     },
     "explore": {
       "title": "exploration of the Tauri window",
-      "manual": "run --only explore --journey <id> --persona <id> -- bun run e2e:explore \"<charter>\"",
+      "manual": "node tools/explore/explore.mjs <id>, which runs: run --only explore --journey <id> --persona <id> -- node tools/explore/once.mjs <id>",
       "inputs": [{ "platform": "app", "files": "page-*.json" }],
       "surfaces": ["command"],
       "machine": "a desktop session where the isolated e2e window can open",
