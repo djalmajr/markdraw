@@ -277,7 +277,7 @@ describe.concurrent("a good installer", () => {
   test("the AppImage opens on a machine with only what it asks for", () => onMachine(async ({ check }) => {
     const { calls } = await check("Markdraw-linux-x64.AppImage");
     expect(calls.filter((call) => call.startsWith("apt-get install"))).toEqual([
-      expect.stringMatching(/ libfuse2t64 fuse3 libegl1$/),
+      "apt-get install -y libfuse2t64 fuse3 libegl1",
     ]);
   }));
 
