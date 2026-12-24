@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { drawRectangle, elementIds, WITH_FRAME } from "./support/drawing.ts";
 import { fileTabs } from "./support/locators.ts";
 import { settled } from "./support/settled.ts";
 
@@ -97,44 +98,6 @@ const test = base.extend<{ folders: Folders }>({
     }
   },
 });
-
-/** Finds the Excalidraw iframe through any shadow root, as `frame`. */
-const WITH_FRAME = `const find = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'IFRAME' && el.contentDocument?.querySelector('.excalidraw')) return el; const inner = el.shadowRoot && find(el.shadowRoot); if (inner) return inner; } return null; }; const frame = find(document);`;
-
-/** Ids of the elements in a `.excalidraw` file on disk. */
-const elementIds = (path: string): string[] =>
-  (JSON.parse(readFileSync(path, "utf8")) as { elements: { id: string }[] }).elements.map((el) => el.id);
-
-/**
- * Draws a rectangle in the guest with its own tool and pointer handlers: the
- * rectangle of the toolbar, then press, move and release on the canvas. The
- * engine's pointer does not reach a canvas inside the frame, so the events are
- * dispatched in the guest's document. Pointer capture is refused for a pointer
- * the browser does not know, so it is a no-op here.
- */
-const drawRectangle = (tauri: Tauri) =>
-  tauri.evalJs(
-    `(async () => { ${WITH_FRAME}
-      if (!frame) throw new Error('no Excalidraw frame');
-      const doc = frame.contentDocument, win = frame.contentWindow;
-      const canvas = doc.querySelector('canvas.interactive');
-      if (!canvas) throw new Error('no interactive canvas');
-      canvas.setPointerCapture = () => {};
-      canvas.releasePointerCapture = () => {};
-      const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
-      doc.querySelector('[data-testid="toolbar-rectangle"]').click();
-      await pause();
-      const box = canvas.getBoundingClientRect();
-      const fire = (target, type, x, y, buttons) => target.dispatchEvent(new win.PointerEvent(type, { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons, clientX: box.left + x, clientY: box.top + y, bubbles: true, cancelable: true, view: win }));
-      const x = box.width / 2, y = box.height / 2;
-      fire(canvas, 'pointermove', x, y, 0); await pause();
-      fire(canvas, 'pointerdown', x, y, 1); await pause();
-      fire(canvas, 'pointermove', x + 60, y + 40, 1); await pause();
-      fire(canvas, 'pointermove', x + 120, y + 80, 1); await pause();
-      fire(canvas, 'pointerup', x + 120, y + 80, 0);
-      return 'drawn';
-    })()`,
-  );
 
 describe("open-file-from-tree: an open document belongs to its own folder", () => {
   test(

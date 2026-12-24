@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { WITH_FRAME } from "./support/drawing.ts";
 import { fileTabs } from "./support/locators.ts";
 import { settled } from "./support/settled.ts";
 
@@ -58,10 +59,6 @@ const test = base.extend<{ folder: string }>({
     }
   },
 });
-
-// Copied from document-keeps-its-folder.e2e.ts, which another change is editing.
-/** Finds the Excalidraw iframe through any shadow root, as `frame`. */
-const WITH_FRAME = `const find = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'IFRAME' && el.contentDocument?.querySelector('.excalidraw')) return el; const inner = el.shadowRoot && find(el.shadowRoot); if (inner) return inner; } return null; }; const frame = find(document);`;
 
 const canvasReady = (tauri: Tauri) =>
   tauri.evalJs(`(() => { ${WITH_FRAME} return !!frame?.contentDocument.querySelector('canvas.interactive'); })()`);

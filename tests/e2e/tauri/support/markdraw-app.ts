@@ -18,7 +18,8 @@ export const markdrawApp = {
   launch: {
     command: "bash",
     args: ["scripts/run-e2e.sh"],
-    env: { E2E_HOLD: "1" },
+    // `memory`: the app keeps keys to itself, never in the user's keyring.
+    env: { E2E_HOLD: "1", MARKDRAW_KEYRING_STORE: "memory" },
     readyMarker: "E2E_HOLD=1:",
     ports: [vitePort()],
   },

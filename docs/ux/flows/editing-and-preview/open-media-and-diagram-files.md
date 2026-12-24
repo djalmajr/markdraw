@@ -11,8 +11,9 @@ coverage:
   - `apps/desktop/src/lib/media-asset.test.ts`
   - `packages/ui/src/components/preview-media-notice.vtest.tsx`
   - `tests/e2e/tauri/document-with-media.e2e.ts`
+  - `tests/e2e/tauri/save-leaves-media.e2e.ts`
   - `tests/e2e/tauri/unreadable-drawing.e2e.ts`
-  - `apps/desktop/src/components/excalidraw-frame.vtest.ts`
+  - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
 files:
   - packages/ui/src/components/media-viewer.tsx
   - packages/ui/src/components/html-preview.tsx
@@ -35,8 +36,9 @@ Conferir os recursos que moram ao lado das notas.
 4. **Abrir um arquivo `.html`** → o código-fonte editável aparece ao lado da prévia isolada ao vivo. Uma página com vídeo, ou cujo script toca um som, não derruba o app no Linux sem os plugins de mídia: o som não toca e o resto da página segue.
 5. **Abrir um documento AsciiDoc ou Markdown com áudio ou vídeo** → o documento inteiro aparece e o app continua respondendo. No Linux sem os plugins de mídia do GStreamer, um aviso ocupa o lugar do áudio ou do vídeo e diz qual pacote instalar (no AppImage, que não usa os plugins do sistema, o aviso diz só que essa versão não reproduz mídia); nos outros casos, o player aparece sem aviso. Ao recarregar a janela com essa aba aberta, a aba volta e o app continua respondendo.
 6. Variação: arquivo binário corrompido ou não suportado mostra o aviso de formato não suportado.
-7. Variação: **abrir um `.excalidraw` que não pode ser lido ou cujo conteúdo não é um desenho** → um aviso ocupa o lugar do editor, com o motivo, e o arquivo continua no disco como estava. Depois de corrigido, o arquivo abre ao ser aberto de novo. Um `.excalidraw` vazio não é erro: abre como desenho em branco.
-8. Variação: **desenhar e, logo em seguida, renomear ou mover o arquivo pela árvore, ou fechar a janela com a opção de sair do app ao fechar** → fica um só arquivo, com o último traço. Um desenho apagado pela árvore não volta.
+7. Variação: **com uma imagem, um PDF ou um desenho aberto, pressionar `Ctrl+S`** (na paleta de comandos: "Save") → nada muda na tela, e o arquivo continua no disco como estava. O desenho se salva sozinho logo depois de cada alteração, e `Ctrl+S` logo após desenhar mantém o que foi desenhado.
+8. Variação: **abrir um `.excalidraw` que não pode ser lido ou cujo conteúdo não é um desenho** → um aviso ocupa o lugar do editor, com o motivo, e o arquivo continua no disco como estava. Depois de corrigido, o arquivo abre ao ser aberto de novo. Um `.excalidraw` vazio não é erro: abre como desenho em branco.
+9. Variação: **desenhar e, logo em seguida, renomear ou mover o arquivo pela árvore, ou fechar a janela com a opção de sair do app ao fechar** → fica um só arquivo, com o último traço. Um desenho apagado pela árvore não volta.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.
