@@ -238,8 +238,9 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
           }
           return;
         }
-        // Nothing is unsaved: an older text must not replace the one it has.
-        text = live.text;
+        // Nothing is unsaved: an older text must not replace the one it has. An
+        // empty one is what a delete leaves in the tab.
+        if (live.text !== "") text = live.text;
       }
       // Also when the document is closed: the person chose this place for it.
       await writeTextTo(deps.saveAs, picked, text);
@@ -269,10 +270,11 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
         if (result) state.failure = { id, error: result.error, text };
       }
       if (result === null) {
-        // Another copy with this very text: the disk has it now.
+        // Another copy that still holds this very text: the disk has it now.
         for (const other of states) {
           if (other.failure && other.failure.id < id && other.failure.text === text
-            && placeOf(other.ref) === placeOf(state.ref)) other.failure = null;
+            && placeOf(other.ref) === placeOf(state.ref)
+            && copyOf(deps.panes(), other.ref, text)?.text === text) other.failure = null;
         }
       }
       const newerPending = [...state.pending].some((other) => other > state.answered);

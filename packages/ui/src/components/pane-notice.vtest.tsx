@@ -856,6 +856,22 @@ describe("one document in two panes: each pane tells about its own text", () => 
     expect(strip(1)).toBeNull();
   });
 
+  it("the refused text got more, and the other pane saves the refused one: the notice stays with the text that is not on the disk", async () => {
+    const app = await failed();
+    const [first] = app.manager.panes();
+    const tabId = first!.tabs.activeTabId()!;
+    await type("?", 0);
+    await open(app, doc);
+    await bothPanes(app);
+    refuse = () => null;
+    await type("!", 1);
+    await autosave();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+    await showTab(app, first!, tabId);
+    expect(first!.editorContent()).toBe("notes!?");
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), null]);
+  });
+
   it("the same text saved in one pane before the other one failed with it: the later failure stays", async () => {
     const app = await mountApp();
     await open(app, notes);
@@ -1077,6 +1093,16 @@ describe("what changes while the dialog of Save a copy is open", () => {
     });
   }
 
+  it("deleted, another tab shown, and its own place is picked: the text of the notice is written there", async () => {
+    const { app, pick } = await asking();
+    await app.folder.handleDelete(notes, ROOT);
+    await settle();
+    await open(app, doc);
+    await pick(`${ROOT}/notes.md`);
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes!");
+    expect(app.toasts).toEqual([]);
+  });
+
   it("moved to the other pane, and its own file picked: it is the save of the document", async () => {
     const { app, tabId, pick } = await asking();
     app.actions.moveTab(tabId, 0);
@@ -1098,6 +1124,19 @@ describe("what changes while the dialog of Save a copy is open", () => {
 });
 
 describe("the place of a document", () => {
+  it("another file with the same text is saved: the notice of the first one stays", async () => {
+    disk.set(`${ROOT}/doc.md`, "notes");
+    const app = await failed();
+    app.manager.splitFromActive();
+    flush();
+    await open(app, doc);
+    refuse = () => null;
+    await type("!", 1);
+    await autosave();
+    expect([disk.get(`${ROOT}/doc.md`), disk.get(`${ROOT}/notes.md`)]).toEqual(["notes!", "notes"]);
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), null]);
+  });
+
   it("the notice follows a document moved to another folder of the app", async () => {
     disk.set("/other/x.md", "x");
     const app = await mountApp();
