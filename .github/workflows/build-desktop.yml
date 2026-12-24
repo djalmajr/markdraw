@@ -2,6 +2,14 @@ name: Build Desktop App
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_without:
+        description: >-
+          Publish the draft of the chosen tag without these systems, on purpose
+          (comma-separated: macos-arm64, macos-x64, linux-x64, windows-x64).
+          Builds nothing.
+        type: string
+        default: ""
   push:
     tags:
       - "v*"
@@ -19,6 +27,11 @@ on:
 # Flow: create-release (draft + notes) → build (matrix, uploads renamed assets
 # to the draft) → finalize-release (latest.json, then publishes the draft). The
 # draft keeps /latest/ pointing at the PREVIOUS release until everything is in.
+#
+# A build that fails leaves the draft unpublished, and finalize-release fails
+# naming the missing files. Re-run the failed jobs to finish the release. To
+# publish without a system on purpose, run this workflow on the tag with
+# `publish_without` (scripts/release-manifest.mjs holds the rule).
 
 permissions:
   contents: write
@@ -26,7 +39,7 @@ permissions:
 jobs:
   create-release:
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.publish_without
     steps:
       - name: Checkout source repository
         uses: actions/checkout@v7
@@ -296,59 +309,23 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Generate latest.json from the uploaded signatures
+      - uses: actions/checkout@v7
+
+      - name: Check every installer and generate latest.json
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH_WITHOUT: ${{ inputs.publish_without }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          REPO="$GITHUB_REPOSITORY"
+          export TAG="${GITHUB_REF_NAME}" REPO="$GITHUB_REPOSITORY"
           mkdir -p sigs
-          # Pull just the small .sig files back from the (draft) release.
-          gh release download "$TAG" --repo "$REPO" --pattern '*.sig' --dir sigs --clobber || true
-          NOTES="$(gh release view "$TAG" --repo "$REPO" --json body --jq .body 2>/dev/null || true)"
-          export TAG REPO NOTES
-          python <<'PY'
-          import json, os
-          from datetime import datetime, timezone
-
-          tag = os.environ["TAG"]
-          repo = os.environ["REPO"]
-          version = tag.lstrip("v")
-          base = f"https://github.com/{repo}/releases/download/{tag}"
-
-          # (update-asset name, signature file, updater platform key)
-          targets = [
-              ("Markdraw-macos-arm64.app.tar.gz", "Markdraw-macos-arm64.app.tar.gz.sig", "darwin-aarch64"),
-              ("Markdraw-macos-x64.app.tar.gz",   "Markdraw-macos-x64.app.tar.gz.sig",   "darwin-x86_64"),
-              ("Markdraw-linux-x64.AppImage",     "Markdraw-linux-x64.AppImage.sig",     "linux-x86_64"),
-              ("Markdraw-windows-x64.exe",        "Markdraw-windows-x64.exe.sig",        "windows-x86_64"),
-          ]
-
-          platforms = {}
-          for asset, sig, key in targets:
-              path = os.path.join("sigs", sig)
-              if not os.path.exists(path):
-                  print(f"WARN: missing {sig} — skipping {key} (its build may have failed)")
-                  continue
-              platforms[key] = {
-                  "signature": open(path, encoding="utf-8").read().strip(),
-                  "url": f"{base}/{asset}",
-              }
-
-          if not platforms:
-              raise SystemExit("ERROR: no signatures found — latest.json would be empty")
-
-          latest = {
-              "version": version,
-              "notes": os.environ.get("NOTES", "") or "",
-              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "platforms": platforms,
-          }
-          with open("latest.json", "w", encoding="utf-8") as f:
-              f.write(json.dumps(latest, indent=2))
-          print(json.dumps(latest, indent=2))
-          PY
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' > assets.txt
+          if grep -q '\.sig$' assets.txt; then
+            gh release download "$TAG" --repo "$REPO" --pattern '*.sig' --dir sigs --clobber
+          fi
+          NOTES="$(gh release view "$TAG" --repo "$REPO" --json body --jq .body)"
+          export NOTES
+          node scripts/release-manifest.mjs assets.txt sigs latest.json
           gh release upload "$TAG" latest.json --repo "$REPO" --clobber
 
       - name: Publish the release
