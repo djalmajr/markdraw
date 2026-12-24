@@ -21,7 +21,7 @@ import { ConfirmDialog } from "./confirm-dialog.tsx";
 import { AboutDialog } from "./about-dialog.tsx";
 import { PaneView, fromPaneDropDndId } from "./pane-view.tsx";
 import { PaneSplitter } from "./pane-splitter.tsx";
-import { fromTabDndId } from "./tab-bar.tsx";
+import { fromTabDndId, tabTitle } from "./tab-bar.tsx";
 import { TocPanel } from "./toc-panel.tsx";
 import { fromRpTabDndId } from "./right-panel-tabs.tsx";
 import { BacklinksList, type BacklinkEntry } from "./backlinks-list.tsx";
@@ -1132,8 +1132,8 @@ export function AppShell(props: AppShellProps) {
                         }
                         moveTabLabel={
                           s.paneManager.panes().length > 1
-                            ? "Move to Other Pane"
-                            : "Open in Split Pane"
+                            ? (useLocale(), m.tree_move_to_other_pane())
+                            : (useLocale(), m.tree_open_in_split_pane())
                         }
                         onOpenFolder={props.onOpenFolder}
                         onOpenRecentFile={props.onOpenRecentFile}
@@ -1157,7 +1157,7 @@ export function AppShell(props: AppShellProps) {
                   const tab = sourcePane?.tabs.getTab(parsed.tabId);
                   return (
                     <div class="tab-bar-item tab-bar-item-active tab-bar-drag-overlay">
-                      <span class="tab-bar-item-name">{tab?.fileName ?? ""}</span>
+                      <span class="tab-bar-item-name">{tab ? (useLocale(), tabTitle(tab)) : ""}</span>
                     </div>
                   );
                 }}

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSignal, flush, untrack } from "solid-js";
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
+import { switchLocale } from "@markdraw/i18n/solid";
 
 // Controlled diagram renderers: the readiness tests hold a diagram in a
 // promise while a navigation request arrives, then decide when (or whether)
@@ -1454,5 +1455,32 @@ describe("setupTocScrollTracking — stale active cleanup (split→unsplit desyn
     // still carry the stale highlight.
     expect(toc.querySelectorAll(".toc-active").length).toBe(0);
     cleanup?.();
+  });
+});
+
+describe("Preview — a Kroki diagram still on its way", () => {
+  it("says so in the language of the screen, and the drawn diagram is not touched", async () => {
+    diagramCtl.reset();
+    diagramCtl.mode.kroki = "pending";
+    try {
+      const { container } = render(() => (
+        <Preview {...withDefaults({ html: '<div class="kroki" data-type="plantuml">A -> B</div>' })} />
+      ));
+      const block = () => container.querySelector(".kroki")!;
+      await waitFor(() => expect(block().textContent).toBe("Rendering diagram..."));
+      switchLocale("pt-BR");
+      flush();
+      expect(block().textContent).toBe("Renderizando diagrama...");
+      diagramCtl.pending.kroki!('<svg viewBox="0 0 10 400"><text>Ready</text></svg>');
+      await waitFor(() => expect(block().textContent).toBe("Ready"));
+      switchLocale("en");
+      flush();
+      expect(block().textContent).toBe("Ready");
+    } finally {
+      switchLocale("en");
+      flush();
+      diagramCtl.reset();
+      cleanup();
+    }
   });
 });

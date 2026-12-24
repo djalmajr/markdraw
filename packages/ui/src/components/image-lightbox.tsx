@@ -2,6 +2,8 @@ import { Show, createEffect } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { createPanZoom } from "../composables/create-pan-zoom.ts";
 import { ZoomControls } from "./zoom-controls.tsx";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 
 // Full-screen modal lightbox for a raster image, with the SAME zoom + pan as the
 // diagram/mermaid viewer (shared createPanZoom + ZoomControls). Opened by passing
@@ -71,7 +73,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
         class="diagram-viewer-overlay"
         role="dialog"
         aria-modal="true"
-        aria-label="Image viewer"
+        aria-label={(useLocale(), m.media_image_viewer())}
         onClick={handleBackdropClick}
       >
         <ZoomControls

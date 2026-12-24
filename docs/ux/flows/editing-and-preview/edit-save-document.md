@@ -38,7 +38,7 @@ Corrigir um trecho de uma nota e manter a correção.
    - **Devolver a permissão e clicar em "Try again"** → o texto vai para o disco, a faixa some e o foco volta ao texto.
    - **Clicar em "Save a copy…" e escolher outro lugar** → a cópia é gravada; o documento aberto continua sem salvar e a faixa continua.
    - **Renomear, mover, excluir ou fechar o documento com o diálogo de "Save a copy…" aberto e então escolher o lugar** → o texto vai para o lugar escolhido, ou uma mensagem diz por que não foi.
-   - Conhecido: ao sair, se um arquivo não puder ser gravado, a pergunta de saída o nomeia. Depois de "Cancelar", a faixa só aparece na próxima edição ou no próximo `Ctrl+S`; até lá, só o ponto de não salvo na aba indica isso.
+   - Conhecido: ao sair, se um arquivo não puder ser gravado, a pergunta de saída o nomeia. Depois de "Cancel", a faixa só aparece na próxima edição ou no próximo `Ctrl+S`; até lá, só o ponto de não salvo na aba indica isso.
 
 ## Resultado esperado
 A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.

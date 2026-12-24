@@ -11,11 +11,9 @@
 // handled the Tab, which took it out. e2e-tauri 0.4.0 leaves the
 // focus alone when the page prevents the keydown or moves the focus
 // itself, and otherwise looks for the next element after the
-// keydown: this test is a plain regression. It presses Tab on the
-// currently focused element each round (read back through evalJs;
-// `tauri.press` could do it since e2e-tauri 0.4.0). The descriptor has a
-// positional fallback for name-less controls (run 2 died on
-// getByRole("checkbox", "") instead).
+// keydown: this test is a plain regression. Tab goes to the focused
+// element (`tauri.press`), not to a locator: a locator needs a name,
+// and the window, the dialog and the chat tab each have a "Close".
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,30 +73,21 @@ describe("bugbash AB3 settings focus trap", () => {
 
       // More Tabs than the dialog has controls: a trapping dialog
       // wraps; a non-trapping (or trap-overriding) Tab ends up on
-      // background toolbar buttons. Each round re-reads the
-      // focused element (role|name) and presses Tab on it, the
-      // way a user's sequential Tab follows focus.
+      // background toolbar buttons. The focused element is read after
+      // each Tab: its place among the elements of the dialog, or -1.
+      const places = new Set<number>();
       for (let i = 0; i < 25; i++) {
-        const descriptor = String(
+        await tauri.press("Tab");
+        const place = Number(
           await tauri.evalJs(
-            `(() => { const a = document.activeElement; if (!a || a === document.body) return ''; function roleOf(el) { const r = (el.getAttribute('role') || '').trim().split(/\\s+/)[0]; if (r) return r; if (el.tagName === 'BUTTON') return 'button'; if (el.tagName === 'INPUT') { const t = (el.getAttribute('type') || 'text').toLowerCase(); if (t === 'checkbox') return 'checkbox'; if (t === 'radio') return 'radio'; if (t === 'button' || t === 'submit' || t === 'reset' || t === 'image') return 'button'; if (t === 'range') return 'slider'; if (t === 'number') return 'spinbutton'; return 'textbox'; } if (el.tagName === 'A' && el.hasAttribute('href')) return 'link'; return ''; } const role = roleOf(a); if (!role) return ''; const name = (a.getAttribute('aria-label') || a.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 60); const idx = Array.prototype.slice.call(document.querySelectorAll('*')).filter(function (el) { return roleOf(el) === role; }).indexOf(a); return role + '|' + name + '|' + idx; })()`,
+            `(() => { const d = document.querySelector('[role="alertdialog"]'); return d ? Array.prototype.indexOf.call(d.querySelectorAll('*'), document.activeElement) : -1; })()`,
           ),
         );
-        const parts = descriptor.split("|");
-        if (parts.length < 3 || !parts[0]) break;
-        const [role, name, idxRaw] = parts as [string, string, string];
-        // Name-less controls (settings switches/checkboxes) have no
-        // accessible name to locate by; press by position instead.
-        const target = name
-          ? screen.getByRole(role as never, name)
-          : screen.getByRole(role as never).nth(Number(idxRaw));
-        await target.press("Tab");
+        expect(place).toBeGreaterThanOrEqual(0);
+        places.add(place);
       }
-
-      const inside = await tauri.evalJs(
-        `(() => { const a = document.activeElement; const d = document.querySelector('div[role="alertdialog"], [role="alertdialog"]'); return a && d ? d.contains(a) : false; })()`,
-      );
-      expect(inside).toBe(true);
+      // The Tab did move the focus.
+      expect(places.size).toBeGreaterThan(2);
     },
   );
 });

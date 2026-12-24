@@ -2276,8 +2276,8 @@ describe("the mounted app restores the saved session at startup", () => {
 
       await press(tabIn(1, draftId), 1);
 
-      expect(dialog()?.textContent).toContain("Salvar rascunho?");
-      await answer("Cancelar");
+      expect(dialog()?.textContent).toContain("Save draft?");
+      await answer("Cancel");
       expect(paneTabs(1)).toContain(draftId);
       expect(editor.state.doc.toString()).toBe("only in memory");
 
@@ -2290,7 +2290,7 @@ describe("the mounted app restores the saved session at startup", () => {
       tabIn(1, draftId).querySelector<HTMLElement>(".tab-bar-item-close")!.click();
       await settleApp();
       expect(activePanes()).toEqual(["0"]);
-      await answer("Salvar");
+      await answer("Save");
       expect(calls("write_file")).toContainEqual(expect.objectContaining({ path: `${workspace}/draft.md`, content: "only in memory" }));
     }, APP_TIMEOUT);
 
@@ -2945,10 +2945,10 @@ describe("the mounted app restores the saved session at startup", () => {
     const OTHER = `${workspace}/beta.md`;
     const DRAWING = `${workspace}/one.excalidraw`;
     const box = (id: string) => ({ id, type: "rectangle", x: 0, y: 0, width: 10, height: 10 });
-    const QUESTION = "Rascunhos não salvos";
-    const FILES = "Alterações não salvas";
+    const QUESTION = "Unsaved drafts";
+    const FILES = "Unsaved changes";
     const filesText = (list: string) =>
-      `Estes arquivos têm alterações que não foram salvas e serão perdidas ao sair: ${list}. Sair mesmo assim?`;
+      `These files have changes that were not saved and will be lost if you quit: ${list}. Quit anyway?`;
     type Way = "close button" | "tray" | "menu";
     const ways: Way[] = ["close button", "tray", "menu"];
 
@@ -2993,7 +2993,7 @@ describe("the mounted app restores the saved session at startup", () => {
       install.resolve();
       await vi.advanceTimersByTimeAsync(3_000);
       await settleApp();
-      for (const title of [QUESTION, FILES]) if (dialogs(title).length > 0) await press(title, "Cancelar");
+      for (const title of [QUESTION, FILES]) if (dialogs(title).length > 0) await press(title, "Cancel");
       _devSetDownloadProgress(null);
       _devSetPendingUpdate(null);
       workerAnswers = false;
@@ -3147,17 +3147,17 @@ describe("the mounted app restores the saved session at startup", () => {
         await openDraft(0, "only in memory");
         await leave(way);
         expect(dialogs(QUESTION)).toHaveLength(1);
-        expect(dialogs(QUESTION)[0]!.textContent).toContain("Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?");
+        expect(dialogs(QUESTION)[0]!.textContent).toContain("You have unsaved drafts that will be lost if you quit. Quit anyway?");
         expect(log).not.toContain("exit 0");
 
-        await press(QUESTION, "Cancelar");
+        await press(QUESTION, "Cancel");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(dialogs(QUESTION)).toHaveLength(0);
         expect(log.filter((step) => /exit|destroy/.test(step))).toEqual([]);
         expect(editorOf(0).state.doc.toString()).toBe("only in memory");
 
         await leave(way);
-        await press(QUESTION, "Sair");
+        await press(QUESTION, "Quit");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log.filter((step) => /exit|destroy/.test(step))).toEqual(["exit 0"]);
       }, APP_TIMEOUT);
@@ -3187,7 +3187,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await settleApp();
         expect(log).toEqual(["show", "focus"]);
         expect(dialogs(QUESTION)).toHaveLength(1);
-        await press(QUESTION, "Cancelar");
+        await press(QUESTION, "Cancel");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log).toEqual(["show", "focus"]);
         expect(windowVisible).toBe(true);
@@ -3202,7 +3202,7 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(dialogs(QUESTION)).toHaveLength(1);
         expect(log.filter((step) => /exit|destroy/.test(step))).toEqual([]);
         // The open question is still the one that answers.
-        await press(QUESTION, "Sair");
+        await press(QUESTION, "Quit");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log.filter((step) => /exit|destroy/.test(step))).toEqual(["exit 0"]);
       }, APP_TIMEOUT);
@@ -3242,7 +3242,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await settleApp();
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
         expect(log).toEqual(["show", "focus"]);
-        await press(FILES, "Sair");
+        await press(FILES, "Quit");
         await vi.advanceTimersByTimeAsync(100);
         expect(log).toEqual(["show", "focus", "exit 0"]);
         expect(calls("write_file")).toHaveLength(1);
@@ -3256,7 +3256,7 @@ describe("the mounted app restores the saved session at startup", () => {
         held.set("write_file", refused);
         await leave(way);
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        await press(FILES, "Cancelar");
+        await press(FILES, "Cancel");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log).toEqual(["show", "focus"]);
         expect([disk.get(NOTES), editorOf(0).state.doc.toString()]).toEqual(["alpha", "refused alpha"]);
@@ -3313,7 +3313,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await leave("tray");
         expect(dialogs(FILES)).toHaveLength(1);
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        await press(FILES, "Cancelar");
+        await press(FILES, "Cancel");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log).toEqual(["show", "focus"]);
         expect([disk.has(NOTES), disk.get(NOTES)]).toEqual([before !== undefined, before]);
@@ -3328,7 +3328,7 @@ describe("the mounted app restores the saved session at startup", () => {
         }
 
         await leave("tray");
-        await press(FILES, "Sair");
+        await press(FILES, "Quit");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log).toEqual(["show", "focus", "show", "focus", "exit 0"]);
         expect([disk.has(NOTES), disk.get(NOTES)]).toEqual([before !== undefined, before]);
@@ -3345,7 +3345,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await press("Update available", "Install and restart");
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
         expect(log.filter((step) => /download|write/.test(step))).toEqual([]);
-        await press(FILES, "Sair");
+        await press(FILES, "Quit");
         download.resolve(91);
         install.resolve();
         await settleApp();
@@ -3361,7 +3361,7 @@ describe("the mounted app restores the saved session at startup", () => {
         disk.delete(`${workspace}/sub/note.md`);
         await leave("tray");
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("sub/note.md"));
-        await press(FILES, "Sair");
+        await press(FILES, "Quit");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log.at(-1)).toBe("exit 0");
         expect(calls("write_file")).toEqual([]);
@@ -3380,7 +3380,7 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(disk.has(NOTES)).toBe(false);
         await leave("tray");
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        await press(FILES, "Sair");
+        await press(FILES, "Quit");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log.at(-1)).toBe("exit 0");
         expect(disk.has(NOTES)).toBe(false);
@@ -3423,7 +3423,7 @@ describe("the mounted app restores the saved session at startup", () => {
         log.length = 0;
         await leave("tray");
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        await press(FILES, "Sair");
+        await press(FILES, "Quit");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log).toEqual(["show", "focus", "exit 0"]);
         expect(disk.get(NOTES)).toBe("new alpha");
@@ -3442,7 +3442,7 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(dialogs(FILES)).toHaveLength(1);
         await vi.advanceTimersByTimeAsync(wait);
         expect(disk.get(NOTES)).toBe(NEWER);
-        await press(FILES, "Cancelar");
+        await press(FILES, "Cancel");
         await vi.advanceTimersByTimeAsync(5_000);
         expect(calls("write_file")).toEqual([]);
         expect(editorOf(0).state.doc.toString()).toBe("old alpha");
@@ -3499,8 +3499,8 @@ describe("the mounted app restores the saved session at startup", () => {
       await leave("tray");
       expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1);
       expect(dialogs(FILES)[0]!.textContent).toContain(
-        "Há rascunhos não salvos, e estes arquivos têm alterações que não foram salvas: alpha.md, beta.md. Tudo isso será perdido ao sair. Sair mesmo assim?");
-      await press(FILES, "Sair");
+        "You have unsaved drafts, and these files have changes that were not saved: alpha.md, beta.md. All of this will be lost if you quit. Quit anyway?");
+      await press(FILES, "Quit");
       await vi.advanceTimersByTimeAsync(3_000);
       expect(log).toEqual(["show", "focus", "exit 0"]);
     }, APP_TIMEOUT);
@@ -3526,7 +3526,7 @@ describe("the mounted app restores the saved session at startup", () => {
       await vi.advanceTimersByTimeAsync(150);
       await settleApp();
       expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-      await press(FILES, "Cancelar");
+      await press(FILES, "Cancel");
       reading.resolve();
       await vi.advanceTimersByTimeAsync(3_000);
       expect(disk.get(NOTES)).toBe("alpha");
@@ -3557,7 +3557,7 @@ describe("the mounted app restores the saved session at startup", () => {
       await leave("tray");
       await vi.advanceTimersByTimeAsync(2_050);
       await settleApp();
-      await press(FILES, "Cancelar");
+      await press(FILES, "Cancel");
       type(0, "second ");
       await leave("tray");
       await vi.advanceTimersByTimeAsync(500);
@@ -3575,7 +3575,7 @@ describe("the mounted app restores the saved session at startup", () => {
       await openDraft(0, "only in memory");
       await leave("tray");
       type(1, "meanwhile ");
-      await press(QUESTION, "Sair");
+      await press(QUESTION, "Quit");
       await vi.advanceTimersByTimeAsync(3_000);
       expect(log).toEqual(["show", "focus", `write ${OTHER}`, "exit 0"]);
       expect(disk.get(OTHER)).toBe("meanwhile beta");
@@ -3586,11 +3586,11 @@ describe("the mounted app restores the saved session at startup", () => {
       await openDraft(0, "only in memory");
       await leave("tray");
       type(0, "more, ");
-      await press(QUESTION, "Sair");
+      await press(QUESTION, "Quit");
       await vi.advanceTimersByTimeAsync(3_000);
       expect(dialogs(QUESTION)).toHaveLength(1);
       expect(log).not.toContain("exit 0");
-      await press(QUESTION, "Sair");
+      await press(QUESTION, "Quit");
       await vi.advanceTimersByTimeAsync(3_000);
       expect(log.at(-1)).toBe("exit 0");
     }, APP_TIMEOUT);
@@ -3614,7 +3614,7 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(dialogs(QUESTION)).toHaveLength(1);
         expect(log).not.toContain("download");
 
-        await press(QUESTION, "Cancelar");
+        await press(QUESTION, "Cancel");
         await vi.advanceTimersByTimeAsync(3_000);
         expect(log.filter((step) => /download|install|restart/.test(step))).toEqual([]);
         expect(dialogs(OFFER)).toHaveLength(1);
@@ -3622,7 +3622,7 @@ describe("the mounted app restores the saved session at startup", () => {
 
         // The offer that stayed still works, and nothing asks again.
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Sair");
+        await press(QUESTION, "Quit");
         expect(log).toContain("download");
         download.resolve(91);
         install.resolve();
@@ -3701,7 +3701,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await openDraft(0, "accepted");
         await offerUpdate();
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Sair");
+        await press(QUESTION, "Quit");
         expect(log).toContain("download");
         await openDraft(0, "made meanwhile");
         download.resolve(91);
@@ -3723,7 +3723,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await openDraft(0, "accepted");
         await offerUpdate();
         await press(OFFER, INSTALL);
-        await press(QUESTION, "Sair");
+        await press(QUESTION, "Quit");
         // This question is open when the install starts.
         await leave("tray");
         expect(dialogs(QUESTION)).toHaveLength(1);
@@ -3731,7 +3731,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await settleApp();
         await vi.advanceTimersByTimeAsync(300);
         expect(log).toContain("install");
-        await press(QUESTION, "Sair");
+        await press(QUESTION, "Quit");
         await leave("menu");
         // The app restarts whatever the answer is: there is nothing to ask.
         expect(dialogs(QUESTION)).toHaveLength(0);
@@ -3752,7 +3752,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await vi.advanceTimersByTimeAsync(3_000);
         expect(dialogs(QUESTION)).toHaveLength(1);
         expect(log).not.toContain("exit 0");
-        await press(QUESTION, "Sair");
+        await press(QUESTION, "Quit");
         expect(log).toContain("download");
         expect(log).not.toContain("exit 0");
       }, APP_TIMEOUT);
@@ -3776,7 +3776,7 @@ describe("the mounted app restores the saved session at startup", () => {
       await openDraft(1, "");
       await leave("tray");
       expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-      await press(FILES, "Sair");
+      await press(FILES, "Quit");
       await vi.advanceTimersByTimeAsync(3_000);
       expect(log).toEqual(["show", "focus", "exit 0"]);
       expect(disk.get(NOTES)).toBe("alpha");
@@ -3803,7 +3803,7 @@ describe("the mounted app restores the saved session at startup", () => {
       await vi.advanceTimersByTimeAsync(300);
       expect(log).toEqual([`write ${NOTES}`, "show", "focus"]);
       expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-      await press(FILES, "Sair");
+      await press(FILES, "Quit");
       await vi.advanceTimersByTimeAsync(300);
       expect(log.at(-1)).toBe("exit 0");
       expect(disk.get(NOTES)).toBe("right alpha");
@@ -3872,7 +3872,7 @@ describe("the mounted app restores the saved session at startup", () => {
       await focusPane(1);
       type(1, "right ");
       await leave("tray");
-      await press(FILES, "Cancelar");
+      await press(FILES, "Cancel");
       await leave("tray");
       await vi.advanceTimersByTimeAsync(300);
       expect(dialogs(FILES)).toHaveLength(1);
@@ -3899,7 +3899,7 @@ describe("the mounted app restores the saved session at startup", () => {
       type(0, "old ");
       disk.set(NOTES, "newer, from another program");
       await leave("tray");
-      await press(FILES, "Cancelar");
+      await press(FILES, "Cancel");
       await focusPane(1);
       type(1, "typed ");
       await vi.advanceTimersByTimeAsync(1_500);
@@ -3915,7 +3915,7 @@ describe("the mounted app restores the saved session at startup", () => {
       held.set("write_file", refused);
       await leave("tray");
       await vi.advanceTimersByTimeAsync(300);
-      await press(FILES, "Cancelar");
+      await press(FILES, "Cancel");
       held.delete("write_file");
       type(0, "x");
       await vi.advanceTimersByTimeAsync(3_000);
@@ -3953,7 +3953,7 @@ describe("the mounted app restores the saved session at startup", () => {
       write.reject("The network path was not found");
       await vi.advanceTimersByTimeAsync(1_000);
       await settleApp();
-      await press("Não foi possível salvar", "OK");
+      await press("The drawing could not be saved", "OK");
       held.delete("write_file");
       await vi.advanceTimersByTimeAsync(1_000);
       expect(log).not.toContain("exit 0");
@@ -4004,7 +4004,7 @@ describe("the mounted app restores the saved session at startup", () => {
       type(1, "late ");
       const write = Promise.withResolvers<void>();
       held.set("write_file", write.promise);
-      await press(QUESTION, "Sair");
+      await press(QUESTION, "Quit");
       await leave("tray");
       expect(log).not.toContain("exit 0");
       write.resolve();
@@ -4044,13 +4044,13 @@ describe("the mounted app restores the saved session at startup", () => {
       await openDraft(0, "only in memory");
       document.querySelector<HTMLElement>('[data-pane-index="0"] .tab-bar-item-active .tab-bar-item-close')!.click();
       await settleApp();
-      expect(dialogs("Salvar rascunho?")).toHaveLength(1);
+      expect(dialogs("Save draft?")).toHaveLength(1);
       await leave("tray");
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(dialogs("Salvar rascunho?")).toHaveLength(1);
+      expect(dialogs("Save draft?")).toHaveLength(1);
       expect(dialogs(QUESTION)).toHaveLength(0);
       expect(log).toEqual(["show", "focus"]);
-      await press("Salvar rascunho?", "Cancelar");
+      await press("Save draft?", "Cancel");
       await leave("tray");
       expect(dialogs(QUESTION)).toHaveLength(1);
     }, APP_TIMEOUT);

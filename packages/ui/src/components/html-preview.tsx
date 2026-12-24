@@ -1,5 +1,7 @@
 import { For, Loading, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 
 /** Desktop folder-rooted preview host. When provided, a directory is served as
  *  an isolated `markdraw-preview://<token>` origin. The Rust side picks WHICH
@@ -174,7 +176,7 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
       fallback={
         <iframe
           class="html-preview-frame"
-          title="HTML preview"
+          title={(useLocale(), m.preview_html_title())}
           sandbox={SANDBOX_SRCDOC}
           srcdoc={doc()}
         />
@@ -190,7 +192,7 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
           {(url) => (
             <iframe
               class="html-preview-frame"
-              title="HTML preview"
+              title={(useLocale(), m.preview_html_title())}
               sandbox={SANDBOX_FOLDER}
               src={url}
               onLoad={(event) => {

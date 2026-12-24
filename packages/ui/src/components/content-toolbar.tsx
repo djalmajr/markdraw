@@ -7,6 +7,8 @@ import IconType from "~icons/lucide/type";
 import IconTable from "~icons/lucide/table";
 
 import type { FontPrefs } from "@markdraw/core/font-prefs.ts";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 import { Toggle } from "./ui/toggle.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { Separator } from "./ui/separator.tsx";
@@ -62,11 +64,11 @@ export function ContentToolbar(props: ContentToolbarProps) {
       {/* Auto-refresh */}
       <Tooltip>
         <TooltipTrigger
-          aria-label="Auto-refresh"
+          aria-label={(useLocale(), m.preview_auto_refresh())}
           render={(triggerProps) => (
             <Toggle
               {...triggerProps}
-              aria-label="Auto-refresh"
+              aria-label={(useLocale(), m.preview_auto_refresh())}
               size="sm"
               pressed={props.autoRefresh}
               onChange={props.onToggleAutoRefresh}
@@ -75,16 +77,16 @@ export function ContentToolbar(props: ContentToolbarProps) {
             </Toggle>
           )}
         />
-        <TooltipContent>Auto-refresh</TooltipContent>
+        <TooltipContent>{(useLocale(), m.preview_auto_refresh())}</TooltipContent>
       </Tooltip>
       {/* Wrap wide tables (fit width) vs horizontal scroll */}
       <Tooltip>
         <TooltipTrigger
-          aria-label="Wrap wide tables"
+          aria-label={(useLocale(), m.preview_wrap_tables())}
           render={(triggerProps) => (
             <Toggle
               {...triggerProps}
-              aria-label="Wrap wide tables"
+              aria-label={(useLocale(), m.preview_wrap_tables())}
               size="sm"
               pressed={props.tableWrap}
               onChange={props.onToggleTableWrap}
@@ -93,16 +95,16 @@ export function ContentToolbar(props: ContentToolbarProps) {
             </Toggle>
           )}
         />
-        <TooltipContent>Wrap wide tables (no horizontal scroll)</TooltipContent>
+        <TooltipContent>{(useLocale(), m.preview_wrap_tables_hint())}</TooltipContent>
       </Tooltip>
       <Show when={props.onFind || props.onToggleFind}>
         <Tooltip>
           <TooltipTrigger
-            aria-label="Find in preview"
+            aria-label={(useLocale(), m.preview_find())}
             render={(triggerProps) => (
               <Toggle
                 {...triggerProps}
-              aria-label="Find in preview"
+              aria-label={(useLocale(), m.preview_find())}
                 size="sm"
                 pressed={!!props.searchOpen}
                 onChange={() => {
@@ -117,7 +119,7 @@ export function ContentToolbar(props: ContentToolbarProps) {
               </Toggle>
             )}
           />
-          <TooltipContent>Find in preview</TooltipContent>
+          <TooltipContent>{(useLocale(), m.preview_find())}</TooltipContent>
         </Tooltip>
       </Show>
       <Separator orientation="vertical" class="content-toolbar-separator" />
@@ -128,12 +130,12 @@ export function ContentToolbar(props: ContentToolbarProps) {
             as="button"
             class="content-toolbar-btn"
             disabled={currentSizeIndex() <= 0}
-            aria-label="Decrease font size"
+            aria-label={(useLocale(), m.preview_font_decrease())}
             onClick={decreaseFont}
           >
             <IconMinus width={12} height={12} />
           </TooltipTrigger>
-          <TooltipContent>Decrease font size</TooltipContent>
+          <TooltipContent>{(useLocale(), m.preview_font_decrease())}</TooltipContent>
         </Tooltip>
         <span class="content-toolbar-value">{props.fontPrefs.fontSize}</span>
         <Tooltip>
@@ -141,12 +143,12 @@ export function ContentToolbar(props: ContentToolbarProps) {
             as="button"
             class="content-toolbar-btn"
             disabled={currentSizeIndex() >= props.fontSizes.length - 1}
-            aria-label="Increase font size"
+            aria-label={(useLocale(), m.preview_font_increase())}
             onClick={increaseFont}
           >
             <IconPlus width={12} height={12} />
           </TooltipTrigger>
-          <TooltipContent>Increase font size</TooltipContent>
+          <TooltipContent>{(useLocale(), m.preview_font_increase())}</TooltipContent>
         </Tooltip>
       </div>
       <Separator orientation="vertical" class="content-toolbar-separator" />
@@ -156,7 +158,7 @@ export function ContentToolbar(props: ContentToolbarProps) {
           <TooltipTrigger
             as={DropdownMenuTrigger}
             class="content-toolbar-btn"
-            aria-label={`Font family (${currentFontLabel()})`}
+            aria-label={(useLocale(), m.preview_font_family({ name: currentFontLabel() }))}
           >
             <IconType width={14} height={14} />
           </TooltipTrigger>

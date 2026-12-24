@@ -6,6 +6,8 @@ import {
   AlertDialogTitle,
 } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 
 interface ConfirmOptions {
   title: string;
@@ -121,7 +123,7 @@ export function ConfirmDialog() {
         </Show>
         <div class="flex justify-end gap-2 mt-2">
           <Button variant="outline" size="sm" onClick={() => settle("cancel")}>
-            {options().cancelLabel ?? "Cancel"}
+            {options().cancelLabel ?? (useLocale(), m.dialog_cancel())}
           </Button>
           <Show when={options().denyLabel}>
             <Button variant="outline" size="sm" onClick={() => settle("deny")}>
@@ -133,7 +135,7 @@ export function ConfirmDialog() {
             size="sm"
             onClick={() => settle("confirm")}
           >
-            {options().confirmLabel ?? "Confirm"}
+            {options().confirmLabel ?? (useLocale(), m.dialog_confirm())}
           </Button>
         </div>
       </AlertDialogContent>

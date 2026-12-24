@@ -12,10 +12,9 @@
 // values in packages/i18n/messages/pt-BR.json; the tab strip's
 // new-tab button is title="New Tab" / aria-label="New Tab"
 // (packages/ui/src/components/tab-bar.tsx) although tab_new_tab
-// exists ("Nova aba" in pt-BR). Each case pins only that the
-// English string is gone after switching to Portuguese (Brazil)
-// (the exact replacement wording is the fixer's, via the
-// existing keys where they exist). The workspace-root button's
+// exists ("Nova aba" in pt-BR). Fixed by MRK-93: each case waits
+// for the Portuguese text after the switch and pins that the
+// English one is gone. The workspace-root button's
 // stale-locale variant is drafted separately
 // (workspace-button-locale-stale.e2e.ts).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
@@ -91,11 +90,13 @@ describe("bugbash OS1/OS5/OS10 hardcoded tree and tab labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS1 app defect: file-tree.tsx hardcodes aria-label/title 'Tree options' with no i18n key",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await switchToPortuguese(screen as never);
+      await expect
+        .poll(async () => String(await tauri.evalJs(BUTTON_LABELS)).split("|"), { timeout: 10_000 })
+        .toContain("Opções da árvore");
       const labels = String(await tauri.evalJs(BUTTON_LABELS));
       expect(labels.split("|")).not.toContain("Tree options");
     },
@@ -106,14 +107,16 @@ describe("bugbash OS1/OS5/OS10 hardcoded tree and tab labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS5 app defect: 'Show Hidden'/'Show All Folders'/'Show All Files' are hardcoded spans next to a localized sibling, although pt-BR keys exist",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await switchToPortuguese(screen as never);
       await tauri.evalJs(
-        `(() => { const b = document.querySelector('button[aria-label="Tree options"], button[title="Tree options"]'); if (!(b instanceof HTMLElement)) throw new Error('tree options button not found'); b.click(); return 'opened'; })()`,
+        `(() => { const b = document.querySelector('button.file-tree-levels'); if (!(b instanceof HTMLElement)) throw new Error('tree options button not found'); b.click(); return 'opened'; })()`,
       );
+      for (const pt of [/Mostrar ocultos/, /Mostrar todas as pastas/, /Mostrar todos os arquivos/]) {
+        await expect(screen.getByRole("menuitem", { name: pt })).toBeVisible();
+      }
       const items = String(
         await tauri.evalJs(
           `(() => { const labels = ['Show Hidden', 'Show All Folders', 'Show All Files']; const texts = Array.prototype.map.call(document.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]'), (el) => (el.textContent || '').trim()); return labels.filter((l) => texts.concat(texts).some((t) => t === l)).join(','); })()`,
@@ -128,12 +131,14 @@ describe("bugbash OS1/OS5/OS10 hardcoded tree and tab labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS10 app defect: tab-bar.tsx hardcodes 'New Tab' although tab_new_tab exists in pt-BR ('Nova aba')",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("navigation").getByText("notes.md").tap();
       await switchToPortuguese(screen as never);
+      await expect
+        .poll(async () => String(await tauri.evalJs(BUTTON_LABELS)).split("|"), { timeout: 10_000 })
+        .toContain("Nova aba");
       const labels = String(await tauri.evalJs(BUTTON_LABELS));
       expect(labels.split("|")).not.toContain("New Tab");
     },

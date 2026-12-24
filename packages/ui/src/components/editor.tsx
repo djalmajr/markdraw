@@ -31,6 +31,8 @@ import { asciidoc } from "../lib/adoc-language.ts";
 function markdownLanguage() {
   return markdown({ codeLanguages: knownLanguages });
 }
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 import { findTextMatches, SearchOverlay, type SearchOptions } from "./search-overlay.tsx";
 import type { EditorHistory, EditorHistoryEntry } from "../composables/create-editor-history-store.ts";
 import {
@@ -951,7 +953,7 @@ export function Editor(props: EditorProps) {
         class="search-overlay-editor"
         currentIndex={currentMatchIndex()}
         matchCount={matchCount()}
-        placeholder="Find in editor..."
+        placeholder={(useLocale(), m.search_editor_placeholder())}
         visible={props.searchOpen}
         onClose={closeFind}
         onNext={goNextMatch}

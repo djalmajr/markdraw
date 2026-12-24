@@ -2,6 +2,8 @@ import { createSignal, onSettled, createEffect, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import IconCaseSensitive from "~icons/lucide/case-sensitive";
 import IconLanguages from "~icons/lucide/languages";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 
 export interface SearchOptions {
   ignoreCase: boolean;
@@ -361,7 +363,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
     <div class={`search-overlay search-overlay-inline ${props.class ?? ""} ${props.visible ? "" : "search-overlay-hidden"}`}>
       <input
         class="search-input"
-        placeholder={props.placeholder ?? "Find in page..."}
+        placeholder={props.placeholder ?? (useLocale(), m.search_page_placeholder())}
         ref={inputRef}
         type="text"
         value={query()}
@@ -371,8 +373,8 @@ export function SearchOverlay(props: SearchOverlayProps) {
       <button
         class={["search-option-btn", { "search-option-btn-active": options().ignoreCase }]}
         
-        aria-label="Ignore case"
-        title="Ignore case"
+        aria-label={(useLocale(), m.search_ignore_case())}
+        title={(useLocale(), m.search_ignore_case())}
         onClick={toggleIgnoreCase}
       >
         <IconCaseSensitive width={13} height={13} />
@@ -380,8 +382,8 @@ export function SearchOverlay(props: SearchOverlayProps) {
       <button
         class={["search-option-btn", { "search-option-btn-active": options().ignoreDiacritics }]}
         
-        aria-label="Ignore accents"
-        title="Ignore accents"
+        aria-label={(useLocale(), m.search_ignore_accents())}
+        title={(useLocale(), m.search_ignore_accents())}
         onClick={toggleIgnoreDiacritics}
       >
         <IconLanguages width={13} height={13} />
@@ -389,13 +391,13 @@ export function SearchOverlay(props: SearchOverlayProps) {
       <span class="search-count">
         {displayMatchCount() > 0 ? `${displayCurrentIndex() + 1}/${displayMatchCount()}` : "0/0"}
       </span>
-      <button class="search-nav-btn" aria-label="Previous" onClick={goPrev}>
+      <button class="search-nav-btn" aria-label={(useLocale(), m.search_previous())} onClick={goPrev}>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15" /></svg>
       </button>
-      <button class="search-nav-btn" aria-label="Next" onClick={goNext}>
+      <button class="search-nav-btn" aria-label={(useLocale(), m.search_next())} onClick={goNext}>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9" /></svg>
       </button>
-      <button class="search-nav-btn" aria-label="Close" onClick={props.onClose}>
+      <button class="search-nav-btn" aria-label={(useLocale(), m.about_close())} onClick={props.onClose}>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
       </button>
     </div>

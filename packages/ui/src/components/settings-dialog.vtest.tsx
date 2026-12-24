@@ -1,6 +1,8 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, getAllByRole, getByRole, queryAllByRole, render, screen, waitFor, within } from "@solidjs/testing-library";
+import type { ByRoleMatcher } from "@testing-library/dom";
+import { setStoredKeybinding } from "@markdraw/core/keybindings.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { SettingsDialog, parseStoredSettingsSection } from "./settings-dialog.tsx";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
@@ -686,11 +688,7 @@ describe("SettingsDialog", () => {
 
   describe("Servidor MCP do Markdraw — máscara de segredos", () => {
     function maskSwitch(baseElement: HTMLElement): HTMLElement {
-      const found = [...baseElement.querySelectorAll('[role="switch"]')].find(
-        (s) => s.getAttribute("aria-label") === "Mask secrets",
-      );
-      expect(found, "switch named Mask secrets").toBeTruthy();
-      return found as HTMLElement;
+      return getByRole(baseElement, "switch", { name: "Mask secrets", hidden: true });
     }
 
     function confirmDialog(baseElement: HTMLElement): HTMLElement | null {
@@ -1041,5 +1039,345 @@ describe("SettingsDialog About commit row (MRK-89)", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
+  type Locale = "en" | "pt-BR" | "es";
+  const LOCALES: Locale[] = ["en", "pt-BR", "es"];
+  const speak = (locale: Locale) => {
+    switchLocale(locale);
+    flush();
+  };
+  beforeEach(() => speak("en"));
+  afterEach(() => {
+    cleanup();
+    speak("en");
+  });
+
+  const SECTIONS = ["ai", "mcp", "skills", "indexing", "editor", "appearance", "keybindings", "about"] as const;
+  type Section = (typeof SECTIONS)[number];
+
+  const everything = (initialSection: Section) => ({
+    initialSection,
+    aiProviders: [
+      { id: "openai", name: "OpenAI", models: ["gpt"] },
+      { id: "claude-cli", name: "Claude CLI", models: ["c"], connectMode: "cli-subscription" },
+    ],
+    // One provider twice (key and subscription), with the same model.
+    allModels: [
+      { id: "openai", name: "OpenAI", origin: "api", models: [{ value: "openai/gpt", label: "GPT" }] },
+      { id: "openai-cli", name: "OpenAI", origin: "subscription", models: [{ value: "openai-cli/gpt", label: "GPT" }] },
+    ],
+    refreshableProviders: ["openai", "openai-cli"],
+    embeddingModelGroups: [{ id: "openai", name: "OpenAI", models: [{ value: "openai/embed", label: "Embed 3" }] }],
+    embeddingSelectedModel: "openai/embed",
+    onSelectEmbeddingModel: vi.fn(),
+    onSaveCustomProvider: vi.fn(),
+    onRemoveProvider: vi.fn(),
+    onRefreshModels: vi.fn(),
+    onShowTrayIconChange: vi.fn(),
+    showTrayIcon: true,
+    onOpenExternal: vi.fn(),
+    onShowReleaseNotes: vi.fn(),
+    onSetMcpServerMaskSecrets: vi.fn(async () => {}),
+    platform: "other",
+    mcpServers: [
+      { id: "files", name: "Files", transport: "stdio", command: "node", connected: true, enabled: true, toolCount: 0 },
+      // The same name as the other one, in the same group of the list.
+      { id: "files-2", name: "Files", transport: "stdio", command: "node", connected: true, enabled: true, toolCount: 0 },
+      {
+        id: "found", transport: "stdio", command: "node", connected: false, enabled: true, toolCount: 0,
+        discovered: { tools: ["claude"], scope: "project" },
+      },
+    ],
+    skills: [{
+      id: "s", name: "review", scope: "project", slashCommands: ["r"],
+      sources: [
+        { tool: "codex", scope: "project", path: "/r", active: true },
+        { tool: "claude", scope: "global", path: "/g", active: false },
+      ],
+    }],
+  });
+  const open = (section: Section) => {
+    const view = setup(everything(section));
+    return screen.getAllByRole("alertdialog").find((d) => view.baseElement.contains(d))!;
+  };
+  const click = (element: Element | null | undefined) => {
+    expect(element).toBeTruthy();
+    fireEvent.click(element!);
+    flush();
+  };
+
+  /** Pages of a section that a click opens. */
+  const PAGES: [string, Section, (dialog: HTMLElement) => void][] = [
+    ...SECTIONS.map((s): [string, Section, (dialog: HTMLElement) => void] => [s, s, () => {}]),
+    ["ai: list of providers", "ai", (d) => click(getByRole(d, "button", { name: "Connect provider" }))],
+    ["ai: a provider", "ai", (d) => click(getAllByRole(d, "button", { name: "Edit provider: OpenAI" })[0])],
+    ["ai: custom provider", "ai", (d) => {
+      click(getByRole(d, "button", { name: "Connect provider" }));
+      click(getByRole(d, "button", { name: "Custom provider" }));
+      click(getByRole(d, "button", { name: "Add model" }));
+    }],
+    ["mcp: new server", "mcp", (d) => click(d.querySelector(".settings-mcp-new-row"))],
+    ["mcp: edit a server", "mcp", (d) => click(getAllByRole(d, "button", { name: "Edit" })[0])],
+    ["skills: a skill", "skills", (d) => click(d.querySelector(".settings-skill-card"))],
+  ];
+
+  /** The names of the elements of a role. The hidden field that a select keeps
+   *  for a form is out: nobody hears it. */
+  const namesOf = (dialog: HTMLElement, role: ByRoleMatcher) => {
+    const names: [Element, string][] = [];
+    queryAllByRole(dialog, role, { name: (name, element) => names.push([element, name]) > 0 });
+    return names.filter(([element]) => !element.closest('[aria-hidden="true"]'));
+  };
+  /** What a person hears of each control: its group, when it has one, and its name. */
+  const heard = (dialog: HTMLElement) => {
+    const groups = new Map(namesOf(dialog, "group"));
+    return [
+      ...groups.values(),
+      ...(["button", "switch", "combobox", "radio", "radiogroup", "textbox", "tab"] as const).flatMap((role) =>
+        namesOf(dialog, role).map(([element, name]) => {
+          const group = groups.get(element.closest('[role="group"]')!);
+          return group === undefined ? name : `${group} > ${name}`;
+        })),
+    ];
+  };
+
+  it.each(PAGES)("no two controls are heard the same way: %s", (_name, section, go) => {
+    setStoredKeybinding("app.settings", { mac: ["⌘", "1"], other: ["Ctrl", "1"] });
+    setStoredKeybinding("help.shortcuts", { mac: ["⌘", "2"], other: ["Ctrl", "2"] });
+    try {
+      const dialog = open(section);
+      go(dialog);
+      for (const locale of LOCALES) {
+        speak(locale);
+        const all = heard(dialog);
+        expect(all.length).toBeGreaterThan(SECTIONS.length);
+        expect(all.filter((name, i) => all.indexOf(name) !== i), locale).toEqual([]);
+      }
+    } finally {
+      localStorage.removeItem("markdraw-keybindings");
+    }
+  });
+
+  it("tells the servers of one name, the providers of one name and the models of a form apart", () => {
+    const names = (dialog: HTMLElement) => namesOf(dialog, "group").map(([, name]) => name);
+    expect(names(open("mcp"))).toEqual(["Files (files)", "Files (files-2)", "found"]);
+    cleanup();
+    expect(names(open("ai"))).toEqual(["OpenAI · API", "OpenAI · Subscription"]);
+  });
+
+  it("the form of a provider keeps its fields and what was typed when the language changes", () => {
+    const dialog = open("ai");
+    click(getByRole(dialog, "button", { name: "Connect provider" }));
+    click(getByRole(dialog, "button", { name: "Custom provider" }));
+    click(getByRole(dialog, "button", { name: "Add model" }));
+    const type = (field: HTMLElement, value: string) => {
+      fireEvent.input(field, { target: { value } });
+      flush();
+      return field;
+    };
+    const model = (name: string) => within(getByRole(dialog, "group", { name }));
+    const provider = type(getByRole(dialog, "textbox", { name: "Display name" }), "Mine");
+    const first = type(model("Model 1").getByRole("textbox", { name: "Model ID" }), "small");
+    const second = type(model("Model 2").getByRole("textbox", { name: "Model display name" }), "Large one");
+    for (const [locale, name, group, id, shown, remove] of [
+      ["pt-BR", "Nome de exibição", "Modelo", "ID do modelo", "Nome de exibição do modelo", "Remover modelo"],
+      ["es", "Nombre visible", "Modelo", "ID del modelo", "Nombre visible del modelo", "Quitar modelo"],
+      ["en", "Display name", "Model", "Model ID", "Model display name", "Remove model"],
+    ] as const) {
+      speak(locale);
+      expect(getByRole(dialog, "textbox", { name })).toBe(provider);
+      expect(provider).toHaveProperty("value", "Mine");
+      expect(model(`${group} 1`).getByRole("textbox", { name: id })).toBe(first);
+      expect(first).toHaveProperty("value", "small");
+      expect(model(`${group} 2`).getByRole("textbox", { name: shown })).toBe(second);
+      expect(second).toHaveProperty("value", "Large one");
+      expect(model(`${group} 2`).getByRole("button", { name: remove })).toBeTruthy();
+    }
+    // The second row becomes the first one, with its text.
+    click(model("Model 1").getByRole("button", { name: "Remove model" }));
+    expect(queryAllByRole(dialog, "group", { name: /^Model/ }).length).toBe(1);
+    expect(model("Model 1").getByRole("textbox", { name: "Model display name" })).toHaveProperty("value", "Large one");
+  });
+
+  it.each(PAGES)("every control has a name: %s", (_name, section, go) => {
+    const dialog = open(section);
+    go(dialog);
+    let controls = 0;
+    for (const role of ["button", "switch", "combobox", "radio", "radiogroup", "textbox", "tab"] as const) {
+      const names = namesOf(dialog, role);
+      controls += names.length;
+      expect(names.filter(([, name]) => name === "").map(([element]) => element.outerHTML), role).toEqual([]);
+    }
+    expect(controls).toBeGreaterThan(SECTIONS.length);
+    // A password field has no role: its name is the text it points to.
+    for (const field of dialog.querySelectorAll('input[type="password"]')) {
+      expect(dialog.querySelector(`[id="${field.getAttribute("aria-labelledby")}"]`)?.textContent).toBe(
+        "API key (stored in OS keychain)",
+      );
+    }
+  });
+
+  // Role and name in English, Portuguese and Spanish.
+  type Named = [string, string, string, string];
+  const REPEATED = ["OpenAI", "GPT", "Files", "Edit provider: OpenAI", "Editar provedor: OpenAI", "Editar proveedor: OpenAI"];
+  it.each([
+    ["editor", () => {}, [
+      ["switch", "Wrap text", "Quebrar linha", "Ajustar texto"],
+      ["switch", "Line numbers", "Números de linha", "Números de línea"],
+      ["switch", "Show invisibles", "Mostrar invisíveis", "Mostrar invisibles"],
+      ["switch", "Sync scroll", "Rolagem sincronizada", "Desplazamiento sincronizado"],
+      ["combobox", "Indentation", "Indentação", "Indentación"],
+      ["combobox", "Indent size", "Tamanho da indentação", "Tamaño de indentación"],
+    ]],
+    ["appearance", () => {}, [
+      ["combobox", "Theme", "Tema", "Tema"],
+      ["combobox", "Document font", "Fonte do documento", "Fuente del documento"],
+      ["combobox", "Font size", "Tamanho da fonte", "Tamaño de fuente"],
+    ]],
+    ["indexing", () => {}, [
+      ["radiogroup", "Workspace indexing", "Indexação do workspace", "Indexación del workspace"],
+      ["radio", "Off", "Desligado", "Desactivado"],
+      ["radio", "Fast", "Rápido", "Rápido"],
+      ["radio", "Complete", "Completo", "Completo"],
+      [
+        "button",
+        "Provider for meaning-based search Embed 3",
+        "Provedor para busca por significado Embed 3",
+        "Proveedor para búsqueda por significado Embed 3",
+      ],
+    ]],
+    ["ai", () => {}, [
+      ["textbox", "Search models…", "Buscar modelos…", "Buscar modelos…"],
+      ["switch", "Streaming responses (beta)", "Respostas em streaming (beta)", "Respuestas en streaming (beta)"],
+      ["switch", "OpenAI", "OpenAI", "OpenAI"],
+      ["switch", "GPT", "GPT", "GPT"],
+      ["button", "Edit provider: OpenAI", "Editar provedor: OpenAI", "Editar proveedor: OpenAI"],
+      ["button", "Close", "Fechar", "Cerrar"],
+    ]],
+    ["ai", (d) => {
+      click(getByRole(d, "button", { name: "Connect provider" }));
+      click(getByRole(d, "button", { name: "Custom provider" }));
+    }, [
+      ["textbox", "Provider ID", "ID do provedor", "ID del proveedor"],
+      ["textbox", "Display name", "Nome de exibição", "Nombre visible"],
+      ["textbox", "Base URL", "Base URL", "Base URL"],
+      ["group", "Model 1", "Modelo 1", "Modelo 1"],
+      ["textbox", "Model ID", "ID do modelo", "ID del modelo"],
+      ["textbox", "Model display name", "Nome de exibição do modelo", "Nombre visible del modelo"],
+      ["navigation", "Breadcrumb", "Trilha de navegação", "Ruta de navegación"],
+    ]],
+    ["mcp", () => {}, [
+      ["switch", "Mask secrets", "Mascarar segredos", "Enmascarar secretos"],
+      ["switch", "Import MCP servers from OpenCode", "Importar servidores MCP do OpenCode", "Importar servidores MCP de OpenCode"],
+      ["switch", "Files", "Files", "Files"],
+    ]],
+    ["mcp", (d) => click(d.querySelector(".settings-mcp-new-row")), [
+      ["textbox", "ID", "ID", "ID"],
+      ["textbox", "Name (optional)", "Nome (opcional)", "Nombre (opcional)"],
+      ["combobox", "Transport", "Transporte", "Transporte"],
+      ["textbox", "Command", "Comando", "Comando"],
+      ["textbox", "Arguments (space-separated)", "Argumentos (separados por espaço)", "Argumentos (separados por espacios)"],
+    ]],
+    ["keybindings", () => {}, [
+      ["button", "Open Settings Ctrl+,", "Abrir Configurações Ctrl+,", "Abrir Ajustes Ctrl+,"],
+    ]],
+  ] as [Section, (dialog: HTMLElement) => void, Named[]][])("names in the three languages: %s (%#)", (section, go, rows) => {
+    const dialog = open(section);
+    go(dialog);
+    for (const locale of ["en", "pt-BR", "es", "en"] as const) {
+      speak(locale);
+      for (const row of rows) {
+        const name = row[1 + LOCALES.indexOf(locale)]!;
+        // The provider and the server that come twice are told apart by their group.
+        const times = REPEATED.includes(name) ? 2 : 1;
+        expect(queryAllByRole(dialog, row[0], { name }).length, `${locale}: ${row[0]} "${name}"`).toBe(times);
+      }
+    }
+  });
+
+  it("names the fields of an http server", () => {
+    const view = setup({
+      ...everything("mcp"),
+      mcpServers: [{ id: "web", transport: "http", url: "https://x", connected: false, enabled: true, toolCount: 0 }],
+    });
+    click(getByRole(view.baseElement, "button", { name: "Edit" }));
+    for (const name of ["URL", "Headers (one per line, Key: Value)"]) {
+      expect(getByRole(view.baseElement, "textbox", { name })).toBeTruthy();
+    }
+  });
+
+  it("describes a tier by its text, apart from the name", () => {
+    const dialog = open("indexing");
+    const radio = getByRole(dialog, "radio", { name: "Fast" });
+    const description = dialog.querySelector(`[id="${radio.getAttribute("aria-describedby")}"]`);
+    expect(description?.textContent).toContain("quickly finds notes");
+  });
+
+  it("the captions of the skills and of a discovered server follow the language, open and opened again", () => {
+    const caption = (dialog: HTMLElement) => dialog.querySelector(".settings-mcp-badge")!.textContent;
+    const chips = (dialog: HTMLElement) =>
+      [...dialog.querySelectorAll(".settings-mcp-tool-chip")].map((c) => c.textContent);
+    const expected = {
+      en: ["Preferred source Codex · project", ["Codex · project", "Claude · global"], "Discovered via Claude · project"],
+      "pt-BR": ["Fonte preferida Codex · projeto", ["Codex · projeto", "Claude · global"], "Descoberto via Claude · projeto"],
+      es: ["Fuente preferida Codex · proyecto", ["Codex · proyecto", "Claude · global"], "Descubierto vía Claude · proyecto"],
+    } as const;
+    for (const section of ["skills", "mcp"] as const) {
+      const check = (dialog: HTMLElement, locale: Locale) => {
+        const [preferred, tools, discovered] = expected[locale];
+        expect(caption(dialog)).toBe(section === "skills" ? preferred : discovered);
+        if (section === "skills") expect(chips(dialog)).toEqual(tools);
+      };
+      const dialog = open(section);
+      for (const locale of ["pt-BR", "es", "pt-BR", "en", "pt-BR"] as const) {
+        speak(locale);
+        check(dialog, locale);
+      }
+      cleanup();
+      const again = open(section);
+      check(again, "pt-BR");
+      speak("en");
+      check(again, "en");
+      cleanup();
+    }
+  });
+
+  it("the groups and the rows of Keybindings follow the language, open and opened again", () => {
+    const groups = (dialog: HTMLElement) => [...dialog.querySelectorAll(".settings-kb-group-title")].map((g) => g.textContent);
+    const rows = (dialog: HTMLElement) => [...dialog.querySelectorAll(".settings-kb-desc")].map((d) => d.textContent);
+    const expected = {
+      en: [["Tabs", "Navigation", "AI", "Help"], "New tab"],
+      "pt-BR": [["Abas", "Navegação", "IA", "Ajuda"], "Nova aba"],
+      es: [["Pestañas", "Navegación", "IA", "Ayuda"], "Nueva pestaña"],
+    } as const;
+    const check = (dialog: HTMLElement, locale: Locale) => {
+      expect([...groups(dialog)].sort()).toEqual([...expected[locale][0]].sort());
+      expect(rows(dialog)).toContain(expected[locale][1]);
+    };
+    const dialog = open("keybindings");
+    for (const locale of ["en", "pt-BR", "es", "pt-BR", "en", "pt-BR"] as const) {
+      speak(locale);
+      check(dialog, locale);
+    }
+    cleanup();
+    const again = open("keybindings");
+    check(again, "pt-BR");
+    speak("en");
+    check(again, "en");
+  });
+
+  it("an error on the screen follows the language", async () => {
+    const dialogView = setup({
+      ...everything("mcp"),
+      onSetMcpServerMaskSecrets: vi.fn(async () => { throw new Error("disk"); }),
+    });
+    const alert = () => dialogView.baseElement.querySelector('[role="alert"]')?.textContent;
+    click(getByRole(dialogView.baseElement, "switch", { name: "Mask secrets" }));
+    await waitFor(() => expect(alert()).toBe("Could not change secret masking."));
+    speak("pt-BR");
+    expect(alert()).toBe("Não foi possível alterar a máscara de segredos.");
   });
 });

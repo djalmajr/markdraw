@@ -91,7 +91,7 @@ describe("createAiChatStore", () => {
     expect(store.providerReady()).toBe(false);
     await store.sendMessage("hi");
     expect(store.messages()).toEqual([]);
-    expect(store.error()?.message).toBe("No AI provider configured");
+    expect(store.error()).toEqual({ code: "no_provider" });
   });
 
   it("ignores blank input and re-entrant sends", async () => {
@@ -520,7 +520,7 @@ describe("createAiChatStore", () => {
       { role: "user", content: "q2" },
       { role: "assistant", content: "a2" },
     ]);
-    expect(store.error()?.message).toBe("No AI provider configured");
+    expect(store.error()).toEqual({ code: "no_provider" });
   });
 
   it("resolves and forwards tools to the provider chat opts", async () => {

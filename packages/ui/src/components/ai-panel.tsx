@@ -1280,13 +1280,6 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     props.onNavigateDocument?.(target.path, target.fragment);
   }
 
-  function scrollBottomLabel(): string {
-    const locale = useLocale();
-    if (locale.startsWith("pt")) return "Ir para o fim";
-    if (locale.startsWith("es")) return "Ir al final";
-    return "Scroll to bottom";
-  }
-
   return (
     <div class="ai-panel style-mira">
       <div class="ai-messages-wrap">
@@ -1349,13 +1342,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           <Show when={props.store.error()}>
             {(err) => (
               <div class="ai-error" role="alert">
-                {err().message || (useLocale(), m.ai_error_generic())}
+                {(useLocale(), err().code === "no_provider" ? m.ai_error_no_provider() : err().message || m.ai_error_generic())}
               </div>
             )}
           </Show>
             </MessageScrollerContent>
           </MessageScrollerViewport>
-          <MessageScrollerButton ariaLabel={scrollBottomLabel()} />
+          <MessageScrollerButton ariaLabel={(useLocale(), m.ai_panel_scroll_to_end())} />
         </MessageScroller>
       </div>
 
@@ -1681,7 +1674,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             <PillPicker
               options={(props.reasoningLevels ?? []).map((level) => ({ value: level, label: level }))}
               current={props.reasoningEffort ?? "default"}
-              currentLabel={props.reasoningEffort ?? "default"}
+              currentLabel={props.reasoningEffort ?? (useLocale(), m.settings_ai_reasoning_default())}
               onSelect={(v) => props.onReasoningEffortChange?.(v)}
               ariaLabel={(useLocale(), m.settings_ai_reasoning_label())}
               title={(useLocale(), m.settings_ai_reasoning_label())}
@@ -1851,6 +1844,7 @@ function AiEmptyState(
           <Suggestions
             class="w-full flex-wrap justify-center"
             suggestions={suggestions()}
+            aria-label={(useLocale(), m.ai_panel_suggestions())}
             onSelect={(text) => props.onSuggestion(text)}
           />
         </EmptyContent>

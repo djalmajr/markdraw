@@ -13,8 +13,8 @@
 // exact wording is the fixer's choice).
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators, notably
-// the row's shortcut button, identified here by its current
-// "Ctrl+/" label).
+// the row's shortcut button, identified here by the name of the
+// row and its current keys).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,7 +73,7 @@ describe("bugbash ST3 duplicate keybinding", () => {
       await screen.getByRole("menuitem", /settings/i).tap();
       await screen.getByRole("tab", /keybindings/i).tap();
 
-      const rowButton = screen.getByRole("button", "Ctrl+/");
+      const rowButton = screen.getByRole("button", "Show keyboard shortcuts Ctrl+/");
       await rowButton.tap();
       // Tapping enters recording and the button renames itself to
       // "Press a key…", so the press must re-locate by that label
