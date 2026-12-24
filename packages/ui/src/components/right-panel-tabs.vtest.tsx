@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush, OBSERVE } from "solid-js";
 import { attribution } from "solid-js/attribution";
 import {
@@ -11,6 +11,7 @@ import {
   type RightPanelTabsProps,
 } from "./right-panel-tabs.tsx";
 import { fromTabDndId, toTabDndId } from "./tab-bar.tsx";
+import { DragDropProvider } from "../lib/dnd/index.ts";
 
 afterEach(cleanup);
 
@@ -194,6 +195,60 @@ describe("RightPanelTabs — drag-and-drop wiring", () => {
     expect(baseElement.querySelectorAll(".rp-tab")).toHaveLength(3);
     fireEvent.click(baseElement.querySelector('[data-rp-tab="chat:s2"]')!);
     expect(onSelect).toHaveBeenCalledWith("chat:s2");
+  });
+
+  describe("keys and mouse inside the drag provider (MRK-216)", () => {
+    const animations = Object.getOwnPropertyDescriptor(document, "getAnimations");
+    beforeEach(() => {
+      Object.defineProperty(document, "getAnimations", { configurable: true, value: () => [] });
+    });
+    afterEach(() => {
+      cleanup();
+      if (animations) Object.defineProperty(document, "getAnimations", animations);
+      else Reflect.deleteProperty(document, "getAnimations");
+    });
+
+    function mount() {
+      const onSelect = vi.fn();
+      const onClose = vi.fn();
+      const start = vi.fn();
+      const { baseElement } = render(() => (
+        <DragDropProvider onBeforeDragStart={start}>
+          <RightPanelTabs {...baseProps({ onSelect, onClose })} />
+        </DragDropProvider>
+      ));
+      return { onSelect, onClose, start, tab: baseElement.querySelector<HTMLElement>('[data-rp-tab="chat:s1"]')! };
+    }
+
+    it.each([["Enter", "Enter"], ["Space", " "]])("%s shows the focused tab and picks nothing up", async (code, key) => {
+      const { onSelect, start, tab } = mount();
+      await waitFor(() => expect(tab.tabIndex).toBe(0));
+      tab.focus();
+      expect(document.activeElement).toBe(tab);
+      expect(fireEvent.keyDown(tab, { key, code })).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith("chat:s1");
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("leaves the keys of the close button to the button", () => {
+      const { onSelect, start, tab } = mount();
+      const close = tab.querySelector<HTMLElement>(".rp-tab-close")!;
+      expect(fireEvent.keyDown(close, { key: "Enter", code: "Enter" })).toBe(true);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("the mouse still drags a tab, and the status says its title", async () => {
+      const { start, tab } = mount();
+      const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 10, clientY: 10 };
+      fireEvent.pointerDown(tab, { ...pointer, buttons: 1 });
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientX: 30 });
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      await waitFor(() => expect(document.querySelector("[role=status]")?.textContent).toMatch(/^Chat one /));
+      fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientX: 30 });
+    });
   });
 
   it("a single-tab strip (drag disabled) still renders and selects", () => {

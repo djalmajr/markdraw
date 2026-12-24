@@ -5,6 +5,7 @@ import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { hasTextBuffer, isMdFile, isSupportedFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import type { AppState, ConvertedDoc, DocReader } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { hasMediaFailed } from "@markdraw/ui/lib/failed-media.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
 import {
   readFileByPath,
@@ -306,6 +307,10 @@ export function createFileLoader(deps: FileLoaderDeps) {
       // Nothing to read, but the file was opened: the tree goes back to its
       // folder when another one was selected meanwhile.
       targetPane.setSelectedRootId(targetRootId);
+      // An image or PDF whose viewer shows an error is tried again: a new entry
+      // makes the viewer start over. One that is fine keeps its page and zoom.
+      const shown = targetPane.selectedFile();
+      if (shown && hasMediaFailed(targetPane)) targetPane.setSelectedFile({ ...shown });
       return;
     }
     if (external && targetPane.tabs.getActiveTab()?.needsLoad) return;

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { Feedback } from "@dnd-kit/dom";
 
 afterEach(cleanup);
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
@@ -53,6 +52,8 @@ function mockVisibleOffsetParent(): () => void {
   Object.defineProperty(HTMLElement.prototype, "offsetParent", {
     configurable: true,
     get(this: HTMLElement) {
+      // As in a browser: code that walks up the offset parents ends here.
+      if (this === document.body) return null;
       const wrapper = this.closest<HTMLElement>(".tree-item-wrapper");
       return wrapper?.style.display === "none" ? null : document.body;
     },
@@ -680,47 +681,199 @@ describe("FileTree", () => {
       expect(getByText("README.md")).not.toBeNull();
     });
 
-    it.each(["Enter", "Space"])("drags a focused file with %s and cancels with Escape", async (code) => {
-      const animationDescriptor = Object.getOwnPropertyDescriptor(document, "getAnimations");
+  });
+
+  // MRK-216: a click leaves the focus on the clicked row while the arrows move
+  // the marked one. The rows get a real box each (happy-dom has no layout), so
+  // a drag that starts can also find a folder and drop there.
+  describe("keys on a row after a click", () => {
+    const ROOTS: WorkspaceRoot[] = [
+      makeRoot("r1", "vault", [
+        dir("notes", [file("a.md", "notes/a.md")], "notes"),
+        file("README.md"),
+        file("todo.md"),
+      ]),
+      makeRoot("r2", "second", [file("other.md")]),
+    ];
+    /** The lines of the tree from top to bottom, ROW px each. */
+    const LINES = ["vault", "notes", "README.md", "todo.md", "second", "other.md"];
+    const ROW = 20;
+    let restore: (() => void)[] = [];
+
+    beforeEach(() => {
+      const animations = Object.getOwnPropertyDescriptor(document, "getAnimations");
       Object.defineProperty(document, "getAnimations", { configurable: true, value: () => [] });
-      const assignedWhileConnected: boolean[] = [];
-      const setOverlay = Object.getOwnPropertyDescriptor(Feedback.prototype, "overlay")!.set!;
-      const overlay = vi.spyOn(Feedback.prototype, "overlay", "set").mockImplementation(function (this: Feedback, element) {
-        if (element) assignedWhileConnected.push(element.isConnected);
-        setOverlay.call(this, element);
+      const box = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        const line = LINES.indexOf(
+          this.closest<HTMLElement>(".tree-item")?.dataset.path
+            ?? this.closest(".workspace-root-header")?.querySelector(".workspace-root-name")?.textContent
+            ?? "",
+        );
+        if (line >= 0) return new DOMRect(0, line * ROW, 200, ROW);
+        // The dragged label follows the operation, as its CSS makes it do.
+        const moved = this instanceof HTMLElement && this.style.getPropertyValue("--dnd-translate");
+        return moved ? new DOMRect(0, parseFloat(moved.split(" ")[1] ?? "0"), 200, ROW) : new DOMRect(0, 0, 200, 600);
       });
-      const move = vi.fn();
-      const [selected, setSelected] = createSignal("");
-      const select = vi.fn((entry: FSEntry) => { setSelected(entry.path); });
-      const { container, getByTestId, unmount } = render(() => (
+      restore = [
+        mockVisibleOffsetParent(),
+        () => box.mockRestore(),
+        () => {
+          if (animations) Object.defineProperty(document, "getAnimations", animations);
+          else Reflect.deleteProperty(document, "getAnimations");
+        },
+      ];
+    });
+    afterEach(() => {
+      cleanup();
+      for (const undo of restore) undo();
+    });
+
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+    function mountTree() {
+      const onSelect = vi.fn((_entry: FSEntry, _rootId: string) => {});
+      const onMove = vi.fn();
+      const onReorderRoots = vi.fn();
+      const view = render(() => (
         <AppProvider state={makeAppStub()}>
-          <FileTree roots={SINGLE_ROOT} selectedPath={null} selectedRootId={null} onSelect={select} onMove={move} />
-          <output data-testid="selected-file">{selected()}</output>
+          <FileTree
+            roots={ROOTS}
+            selectedPath={null}
+            selectedRootId={null}
+            onSelect={onSelect}
+            onMove={onMove}
+            onReorderRoots={onReorderRoots}
+          />
         </AppProvider>
       ));
-      try {
-        const row = container.querySelector<HTMLElement>('.tree-item[data-path="README.md"]')!;
-        row.focus();
-        expect(document.activeElement).toBe(row);
-        fireEvent.keyDown(row, { key: code === "Space" ? " " : code, code });
-        await waitFor(() => expect(container.querySelector(".workspace-root-overlay")?.textContent).toBe("README.md"));
-        await waitFor(() => expect(assignedWhileConnected).toEqual([true]));
-        expect(select).not.toHaveBeenCalled();
+      const row = (path: string) => view.container.querySelector<HTMLElement>(`.tree-item[data-path="${path}"]`)!;
+      return {
+        onMove,
+        onReorderRoots,
+        row,
+        opened: () => onSelect.mock.calls.map(([entry, rootId]) => `${rootId}:${entry.path}`),
+        marked: () => view.container.querySelector<HTMLElement>(".tree-item.focused")?.dataset.path,
+        overlay: () => view.container.querySelector(".workspace-root-overlay")?.textContent ?? null,
+        status: () => [...document.querySelectorAll("[role=status]")].map((el) => el.textContent).join(""),
+        handle: () => view.container.querySelector<HTMLElement>(".workspace-root-drag-handle")!,
+        /** What a real click does: the row takes the focus, then the click. */
+        click(path: string) {
+          row(path).focus();
+          fireEvent.click(row(path));
+          flush();
+        },
+        async press(...codes: string[]) {
+          for (const code of codes) {
+            fireEvent.keyDown(document.activeElement!, { key: code === "Space" ? " " : code, code });
+            flush();
+            await settle();
+          }
+        },
+      };
+    }
 
-        fireEvent.keyDown(row, { key: "Escape", code: "Escape" });
-        await waitFor(() => expect(container.querySelector(".workspace-root-overlay")).toBeNull());
-        expect(move).not.toHaveBeenCalled();
+    it.each(["Enter", "Space"])("%s, two arrows and the same key again never move the clicked file into a folder", async (code) => {
+      const tree = mountTree();
+      await settle();
+      tree.click("README.md");
+      await tree.press(code, "ArrowUp", "ArrowUp", code);
+      expect(tree.onMove).not.toHaveBeenCalled();
+      expect(tree.overlay()).toBeNull();
+      expect(tree.status()).toBe("");
+    });
 
-        fireEvent.click(row);
-        flush();
-        expect(select).toHaveBeenCalled();
-        expect(getByTestId("selected-file").textContent).toBe("README.md");
-      } finally {
-        unmount();
-        overlay.mockRestore();
-        if (animationDescriptor) Object.defineProperty(document, "getAnimations", animationDescriptor);
-        else Reflect.deleteProperty(document, "getAnimations");
-      }
+    it.each(["Enter", "Space"])("%s opens the marked file, not the clicked one", async (code) => {
+      const tree = mountTree();
+      await settle();
+      tree.click("README.md");
+      expect(tree.opened()).toEqual(["r1:README.md"]);
+      await tree.press("ArrowDown");
+      expect(document.activeElement).toBe(tree.row("README.md"));
+      expect(tree.marked()).toBe("todo.md");
+      await tree.press(code);
+      expect(tree.opened()).toEqual(["r1:README.md", "r1:todo.md"]);
+      expect(tree.overlay()).toBeNull();
+      expect(tree.onMove).not.toHaveBeenCalled();
+    });
+
+    // MRK-191: the same keys, on the row of a folder.
+    it.each(["Enter", "Space"])("%s on a marked folder opens it, the same key closes it, and the arrows go on", async (code) => {
+      const tree = mountTree();
+      await settle();
+      tree.click("README.md");
+      await tree.press("ArrowUp");
+      expect(tree.marked()).toBe("notes");
+      expect(tree.row("notes").dataset.expanded).toBe("false");
+      await tree.press(code);
+      expect(tree.row("notes").dataset.expanded).toBe("true");
+      expect(tree.row("notes/a.md")).not.toBeNull();
+      await tree.press("ArrowDown");
+      expect(tree.marked()).toBe("notes/a.md");
+      await tree.press("ArrowUp", code);
+      expect(tree.row("notes").dataset.expanded).toBe("false");
+      expect(tree.row("notes/a.md")).toBeNull();
+      await tree.press("ArrowDown");
+      expect(tree.marked()).toBe("README.md");
+      expect(tree.opened()).toEqual(["r1:README.md"]);
+      expect(tree.overlay()).toBeNull();
+      expect(tree.status()).toBe("");
+      expect(tree.onMove).not.toHaveBeenCalled();
+    });
+
+    it.each(["Enter", "Space"])("%s opens a folder after a click on its row", async (code) => {
+      const tree = mountTree();
+      await settle();
+      tree.click("notes");
+      expect(tree.row("notes").dataset.expanded).toBe("false");
+      await tree.press(code);
+      expect(tree.row("notes").dataset.expanded).toBe("true");
+      expect(tree.marked()).toBe("notes");
+      expect(tree.overlay()).toBeNull();
+    });
+
+    it("the mouse still drags a file into a folder, and the status names both without a path", async () => {
+      const tree = mountTree();
+      await settle();
+      const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 20 };
+      const center = (path: string) => tree.row(path).getBoundingClientRect().top + ROW / 2;
+      const from = center("README.md");
+      const to = center("notes");
+      fireEvent.pointerDown(tree.row("README.md"), { ...pointer, buttons: 1, clientY: from });
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: from - 8 });
+      await waitFor(() => expect(tree.overlay()).toBe("README.md"));
+      await waitFor(() => expect(tree.status()).toBe("README.md picked up."));
+      fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: to });
+      await settle();
+      fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: to });
+      await waitFor(() => expect(tree.onMove).toHaveBeenCalledTimes(1));
+      expect(tree.onMove).toHaveBeenCalledWith(
+        { name: "README.md", path: "README.md", kind: "file" }, "notes", "r1", "r1",
+      );
+      await waitFor(() => expect(tree.status()).toBe("README.md dropped on notes."));
+    });
+
+    it("the reorder handle of an open folder keeps its keyboard drag, and its keys stay there", async () => {
+      const tree = mountTree();
+      await settle();
+      tree.click("README.md");
+      tree.handle().focus();
+      expect(document.activeElement).toBe(tree.handle());
+      await tree.press("Space");
+      await waitFor(() => expect(tree.overlay()).toBe("vault"));
+      expect(tree.status()).toBe("vault picked up.");
+      // Header r1 is line 0 and header r2 is line 4: 80 px below, 10 per press.
+      await tree.press(...Array.from({ length: 8 }, () => "ArrowDown"));
+      expect(tree.marked()).toBe("README.md");
+      await tree.press("Space");
+      await waitFor(() => expect(tree.onReorderRoots).toHaveBeenCalledWith(["r2", "r1"]));
+      expect(tree.opened()).toEqual(["r1:README.md"]);
+      expect(tree.onMove).not.toHaveBeenCalled();
+      await waitFor(() => expect(tree.status()).toBe("vault dropped on second."));
+      const hint = document.getElementById(tree.handle().getAttribute("aria-describedby")!);
+      expect(hint?.textContent).toMatch(/^To reorder/);
+      expect(hint?.contains(tree.row("README.md"))).toBe(false);
+      expect(tree.row("README.md").getAttribute("aria-describedby")).not.toBe(hint!.id);
     });
   });
 

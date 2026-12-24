@@ -22,6 +22,7 @@ import IconExternalLink from "~icons/lucide/external-link";
 import IconSparkles from "~icons/lucide/sparkles";
 import IconFilePlus from "~icons/lucide/file-plus";
 import IconFolderPlus from "~icons/lucide/folder-plus";
+import { PointerSensor } from "@dnd-kit/dom";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import { CreateRow } from "./create-row.tsx";
 import { type ItemDndData, siblingDropParent, toItemDndId } from "./tree-dnd.ts";
@@ -444,6 +445,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
     get disabled() {
       return dragDisabled();
     },
+    // No keyboard sensor: a click leaves the focus on this row, and the sensor
+    // would take Enter and Space there to pick the row up. They belong to the
+    // tree (`handleKeyDown` in file-tree.tsx), which acts on the marked row.
+    sensors: [PointerSensor],
   });
   // Both folders and files are drop targets: dropping onto a folder moves the
   // entry inside it; dropping onto a file moves it next to that file (into the
