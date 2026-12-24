@@ -19,6 +19,20 @@ files:
   - packages/core/src/ai-chat-sessions.ts
   - packages/core/src/right-panel-tabs.ts
   - packages/ui/src/lib/chat-export.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ui/src/composables/create-app-state.ts#newChat
+  - 2 packages/ui/src/components/chat-history-menu.tsx#setQuery(e.currentTarget.value)
+  - 3 packages/ui/src/components/chat-history-menu.tsx#props.onArchive(p.s.id)
+  - 3 packages/ui/src/components/chat-history-menu.tsx#props.onRestore(p.s.id)
+  - 3 packages/ui/src/components/chat-history-menu.tsx#props.onForkSession?.(p.s.id)
+  - 3 packages/ui/src/components/chat-history-menu.tsx#props.onDelete(p.s.id)
+  - 4 packages/ui/src/composables/create-ai-chat-sessions.ts#setPinned
+  - 4 packages/ui/src/composables/create-ai-chat-sessions.ts#renameSession
+  - 5 packages/ui/src/components/ai-panel.tsx#draftRegistry.set(sessionId, {
+skip:
+  - 4 "Export…" opens a dialog of the system
 ---
 
 ## Objetivo do usuário

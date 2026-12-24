@@ -19,6 +19,7 @@ files:
   - packages/ui/src/components/ai-elements/confirmation.tsx
   - apps/desktop/src/lib/approval-arrival.ts
   - apps/desktop/src/lib/mcp-live-state.ts
+blocked: "it needs a second program: an MCP client connected to the app"
 ---
 
 ## Objetivo do usuário

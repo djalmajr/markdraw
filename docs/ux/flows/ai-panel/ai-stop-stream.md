@@ -17,13 +17,17 @@ files:
   - packages/ui/src/composables/create-ai-chat-store.ts
   - packages/ui/src/components/ai-tool-approval.tsx
   - packages/ai/src/mock-provider.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ui/src/components/ai-panel.tsx#props.store.cancel()
 ---
 
 ## Objetivo do usuário
 Cortar uma resposta errada ou indesejada.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. **Durante o streaming, clicar em "Stop"** (ele substitui o botão de enviar) → a geração é abortada.
+1. **Durante o streaming, clicar em "Stop"** (ele substitui o botão de enviar) → a geração é abortada. O texto do mock termina em menos de um segundo; para ter tempo, no modo "Ask" enviar `#mock-tool app__create_file {"path": "notes/ideas.md", "content": "# Ideas"}`: o turno fica parado no cartão de aprovação, com o "Stop" à mostra.
 2. **Conferir a resposta parcial** → se cortada no meio do turno, a mensagem pode mostrar "Response stopped before it finished.".
 3. Variação: parar com uma aprovação de ferramenta pendente limpa a trava sem registrar decisão.
 

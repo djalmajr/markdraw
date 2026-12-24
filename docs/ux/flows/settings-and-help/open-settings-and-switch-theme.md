@@ -14,6 +14,13 @@ files:
   - packages/ui/src/components/settings-dialog.tsx
   - packages/core/src/font-prefs.ts
   - packages/core/src/command-palette.ts
+start: workspace
+allows: [settings]
+steps:
+  - 1 packages/ui/src/components/settings-dialog.tsx#SettingsDialog
+  - 2 packages/ui/src/components/settings-dialog.tsx#`${state.selectedOption()}px`
+  - 3 packages/ui/src/components/settings-dialog.tsx#props.onThemeChange?.(value)
+  - 4 apps/desktop/src/app.tsx#switchLocale(loc)
 ---
 
 ## Objetivo do usuário

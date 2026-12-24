@@ -16,6 +16,12 @@ files:
   - packages/ui/src/components/palette.tsx
   - packages/core/src/headings.ts
   - packages/core/src/workspace-symbols.ts
+start: workspace
+steps:
+  - 1 packages/ui/src/components/symbol-palette.tsx#Row
+  - 2 packages/ui/src/components/app-shell.tsx#pane.setScrollToLine?.(heading.line);
+  - 3 packages/ui/src/components/workspace-symbol-palette.tsx#Row
+  - 4 packages/ui/src/components/app-shell.tsx#s.setPendingHeadingText(symbol.heading.text);
 ---
 
 ## Objetivo do usuário
