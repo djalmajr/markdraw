@@ -5,12 +5,13 @@
 // Every system must have all its files. A release with one missing would drop
 // that system from the updater feed and break its download link on the site.
 //
-// usage: release-manifest.mjs <assets.txt> <signatures dir> <out.json>
-//   assets.txt  one published asset name per line
-//   env         TAG, REPO, NOTES, PUBLISH_WITHOUT (systems to leave out on
-//               purpose, comma-separated, e.g. "macos-x64")
+// usage: release-manifest.mjs <release.json> <signatures dir> <out.json>
+//   release.json  `gh release view <tag> --json assets,body`
+//   env           TAG, REPO, BUILD_RESULT (result of the build job), and
+//                 PUBLISH_WITHOUT (systems to leave out on purpose,
+//                 comma-separated, e.g. "macos-x64"; that run builds nothing)
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -70,20 +71,27 @@ export function createManifest({ tag, repo, notes, date, without = [], signature
   return { version: tag.replace(/^v/, ""), notes, pub_date: date, platforms };
 }
 
-function main([assetsFile, signatures, out]) {
-  const { TAG: tag, REPO: repo, NOTES: notes = "", PUBLISH_WITHOUT = "" } = process.env;
-  if (!assetsFile || !signatures || !out || !tag || !repo) {
-    throw new Error("usage: TAG=… REPO=… release-manifest.mjs <assets.txt> <signatures dir> <out.json>");
+function main([releaseFile, signatures, out]) {
+  const { TAG: tag, REPO: repo, BUILD_RESULT, PUBLISH_WITHOUT = "" } = process.env;
+  if (!releaseFile || !signatures || !out || !tag || !repo) {
+    throw new Error("usage: TAG=… REPO=… release-manifest.mjs <release.json> <signatures dir> <out.json>");
   }
-  const list = (text, separator) => text.split(separator).map((item) => item.trim()).filter(Boolean);
-  const without = list(PUBLISH_WITHOUT, ",");
-  const missing = missingFiles(list(readFileSync(assetsFile, "utf8"), "\n"), without);
+  const { assets, body: notes } = JSON.parse(readFileSync(releaseFile, "utf8"));
+  const without = PUBLISH_WITHOUT.split(",").map((name) => name.trim()).filter(Boolean);
+  // An upload cut short can leave its name behind, in another state.
+  const uploaded = assets.filter((asset) => asset.state === "uploaded").map((asset) => asset.name);
+  const missing = missingFiles(uploaded, without);
+  for (const [name, files] of Object.entries(missing)) console.log(`::error::${name} is missing ${files.join(", ")}`);
+  const finish = `Re-run the failed jobs of the run that built ${tag} to finish it`;
   if (Object.keys(missing).length > 0) {
-    for (const [name, files] of Object.entries(missing)) console.log(`::error::${name} is missing ${files.join(", ")}`);
     throw new Error(
-      `${tag} was not published. Re-run the failed jobs of this run to finish it, or publish without a system on purpose: `
-        + `gh workflow run build-desktop.yml --ref ${tag} -f publish_without=${Object.keys(missing).join(",")}`,
+      `${tag} was not published. ${finish}, or publish without a system on purpose: `
+        + `gh workflow run build-desktop.yml --ref ${tag} -f publish_without=${[...without, ...Object.keys(missing)].join(",")}`,
     );
+  }
+  // Every file is there, but one may come from an earlier attempt.
+  if (without.length === 0 && BUILD_RESULT !== "success") {
+    throw new Error(`${tag} was not published: the builds ended as "${BUILD_RESULT}". ${finish}.`);
   }
   if (without.length > 0) console.log(`::warning::${tag} goes out without ${without.join(", ")}, as asked`);
   const manifest = createManifest({
@@ -98,7 +106,7 @@ function main([assetsFile, signatures, out]) {
   console.log(JSON.stringify(manifest, null, 2));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     main(process.argv.slice(2));
   } catch (error) {

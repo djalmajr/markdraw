@@ -134,12 +134,18 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          # Re-runnable: update notes if the release already exists, else create
-          # it as a DRAFT so /latest/ keeps pointing at the previous release
-          # until finalize-release publishes it with all assets in place.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # Re-runnable: a published release only gets its notes updated. Else
+          # it starts as a DRAFT, so /latest/ keeps pointing at the previous
+          # release until finalize-release publishes it with all assets in
+          # place. A draft left by an earlier run is replaced: its files may be
+          # of another commit, when the tag was moved to a fix.
+          DRAFT="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [ "$DRAFT" = false ]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
           else
+            if [ "$DRAFT" = true ]; then
+              gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+            fi
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
               --title "Markdraw $TAG" --notes-file release-notes.md
           fi
@@ -226,7 +232,8 @@ jobs:
         working-directory: apps/desktop
         env:
           # Signs the updater artifacts (produces the .sig files latest.json
-          # needs). If missing, the build still succeeds but finalize warns.
+          # needs). If missing, the build still succeeds, but finalize-release
+          # fails and the release stays a draft.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Apple Developer ID signing + notarization (macOS). Tauri auto-signs,
@@ -314,18 +321,17 @@ jobs:
       - name: Check every installer and generate latest.json
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_RESULT: ${{ needs.build.result }}
           PUBLISH_WITHOUT: ${{ inputs.publish_without }}
         run: |
           set -euo pipefail
           export TAG="${GITHUB_REF_NAME}" REPO="$GITHUB_REPOSITORY"
           mkdir -p sigs
-          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' > assets.txt
-          if grep -q '\.sig$' assets.txt; then
+          gh release view "$TAG" --repo "$REPO" --json assets,body > release.json
+          if grep -q '\.sig"' release.json; then
             gh release download "$TAG" --repo "$REPO" --pattern '*.sig' --dir sigs --clobber
           fi
-          NOTES="$(gh release view "$TAG" --repo "$REPO" --json body --jq .body)"
-          export NOTES
-          node scripts/release-manifest.mjs assets.txt sigs latest.json
+          node scripts/release-manifest.mjs release.json sigs latest.json
           gh release upload "$TAG" latest.json --repo "$REPO" --clobber
 
       - name: Publish the release

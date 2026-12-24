@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Runs the script as the release workflow does: a list of the published
-// assets, a folder with the signatures, and the release in the environment.
+// Runs the shell steps of the release workflow themselves, with the real
+// release-manifest.mjs. Only GitHub is replaced.
 
-const SCRIPT = join(import.meta.dir, "release-manifest.mjs");
 const REPOSITORY = join(import.meta.dir, "..");
 const WORKFLOW = join(REPOSITORY, ".github/workflows/build-desktop.yml");
 
@@ -28,43 +27,113 @@ const COMPLETE = [
 const MACOS_INTEL = COMPLETE.filter((name) => name.startsWith("Markdraw-macos-x64"));
 const withoutMacosIntel = COMPLETE.filter((name) => !MACOS_INTEL.includes(name));
 
+/** What GitHub gives the jobs of a run, for the expressions in their `env`. */
+interface Context {
+  build: string;
+  publishWithout: string;
+}
+
+interface Job {
+  if?: string;
+  needs?: string;
+  steps: { name?: string; run?: string; env?: Record<string, string> }[];
+  strategy?: { matrix: { include: { asset_prefix: string }[] } };
+}
+
+const workflow = Bun.YAML.parse(readFileSync(WORKFLOW, "utf8")) as {
+  on: { workflow_dispatch: { inputs: Record<string, { type: string; default: string }> } };
+  jobs: Record<string, Job>;
+};
+
+/** Stands in for GitHub: answers from `release.json` and records each call. */
+const FAKE_GH = `#!/usr/bin/env bash
+echo "$*" >> "$GH_FOLDER/calls.txt"
+case "$2" in
+  view)
+    [ -f "$GH_FOLDER/release.json" ] || { echo "release not found" >&2; exit 1; }
+    case "$*" in
+      *"--json isDraft --jq .isDraft"*) cat "$GH_FOLDER/draft.txt" ;;
+      *"--json assets,body"*) cat "$GH_FOLDER/release.json" ;;
+      *) echo "unexpected: $*" >&2; exit 1 ;;
+    esac ;;
+  download) cp "$GH_FOLDER"/published/*.sig sigs/ ;;
+  upload) cp "$4" "$GH_FOLDER/uploaded.json" ;;
+esac
+`;
+
 let folder: string;
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), "markdraw-release-"));
+  mkdirSync(join(folder, "bin"));
+  writeFileSync(join(folder, "bin/gh"), FAKE_GH, { mode: 0o755 });
 });
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
-function finalize(assets: string[], publishWithout = "") {
-  const signatures = join(folder, "sigs");
-  mkdirSync(signatures, { recursive: true });
-  for (const name of assets.filter((asset) => asset.endsWith(".sig"))) {
-    writeFileSync(join(signatures, name), `signature of ${name}\n`);
+function onGitHub(assets: (string | { name: string; state: string })[], { draft = true } = {}) {
+  mkdirSync(join(folder, "published"), { recursive: true });
+  const list = assets.map((asset) => (typeof asset === "string" ? { name: asset, state: "uploaded" } : asset));
+  for (const { name } of list.filter((asset) => asset.name.endsWith(".sig"))) {
+    writeFileSync(join(folder, "published", name), `signature of ${name}\n`);
   }
-  writeFileSync(join(folder, "assets.txt"), `${assets.join("\n")}\n`);
-  const out = join(folder, "latest.json");
-  const run = Bun.spawnSync(["node", SCRIPT, join(folder, "assets.txt"), signatures, out], {
-    env: {
-      PATH: process.env.PATH ?? "",
-      TAG: "v0.26.1",
-      REPO: "djalmajr/markdraw",
-      NOTES: "## Fixes\n- \"quoted\"",
-      PUBLISH_WITHOUT: publishWithout,
-    },
-  });
-  return {
-    code: run.exitCode,
-    output: `${run.stdout}${run.stderr}`,
-    manifest: existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null,
+  writeFileSync(join(folder, "release.json"), JSON.stringify({ assets: list, body: "## Fixes\n- \"quoted\"" }));
+  writeFileSync(join(folder, "draft.txt"), `${draft}\n`);
+}
+
+/** Runs the shell steps of a job as the runner does: in order, up to the first
+ *  one that fails. Only GitHub (`gh`) is replaced. */
+function runSteps(steps: Job["steps"], tag: string, context: Context) {
+  const work = join(folder, "work");
+  mkdirSync(work, { recursive: true });
+  if (!existsSync(join(work, "scripts"))) symlinkSync(import.meta.dir, join(work, "scripts"));
+  const values: Record<string, string> = {
+    "${{ github.token }}": "token",
+    "${{ needs.build.result }}": context.build,
+    "${{ inputs.publish_without }}": context.publishWithout,
   };
+  let code = 0;
+  let output = "";
+  for (const { run, env = {} } of steps) {
+    if (!run) continue;
+    const step = Bun.spawnSync(["bash", "-e", "-c", run], {
+      cwd: work,
+      env: {
+        PATH: `${join(folder, "bin")}:${process.env.PATH}`,
+        GH_FOLDER: folder,
+        GITHUB_REF_NAME: tag,
+        GITHUB_REPOSITORY: "djalmajr/markdraw",
+        ...Object.fromEntries(Object.entries(env).map(([name, value]) => {
+          if (value.includes("${{") && !(value in values)) throw new Error(`unknown expression: ${value}`);
+          return [name, values[value] ?? value];
+        })),
+      },
+    });
+    output += `${step.stdout}${step.stderr}`;
+    code = step.exitCode;
+    if (code !== 0) break;
+  }
+  const calls = existsSync(join(folder, "calls.txt")) ? readFileSync(join(folder, "calls.txt"), "utf8").trim().split("\n") : [];
+  const feed = join(folder, "uploaded.json");
+  return { code, output, calls, manifest: existsSync(feed) ? JSON.parse(readFileSync(feed, "utf8")) : null };
+}
+
+/** The last job, on the files the release has. */
+function finalize(
+  assets: Parameters<typeof onGitHub>[0],
+  { publishWithout = "", build = publishWithout ? "skipped" : "success", tag = "v0.26.1" } = {},
+) {
+  onGitHub(assets);
+  const result = runSteps(workflow.jobs["finalize-release"]!.steps, tag, { build, publishWithout });
+  return { ...result, published: result.calls.filter((call) => call.includes("--draft=false")) };
 }
 
 describe("a release leaves the draft only when it is complete (MRK-192)", () => {
-  test("with the four systems, the updater feed has all of them", () => {
-    const { code, manifest } = finalize(COMPLETE);
+  test("with the four systems, it is published and the updater feed has all of them", () => {
+    const { code, manifest, published } = finalize(COMPLETE);
 
     expect(code).toBe(0);
+    expect(published).toEqual(["release edit v0.26.1 --repo djalmajr/markdraw --draft=false --latest"]);
     expect(manifest.version).toBe("0.26.1");
-    expect(manifest.notes).toBe("## Fixes\n- \"quoted\"");
+    expect(manifest.notes).toBe('## Fixes\n- "quoted"');
     expect(manifest.pub_date).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
     const download = "https://github.com/djalmajr/markdraw/releases/download/v0.26.1";
     expect(manifest.platforms).toEqual({
@@ -87,10 +156,23 @@ describe("a release leaves the draft only when it is complete (MRK-192)", () => 
     });
   });
 
-  test("with a system missing, as in v0.26.1-11, it fails and names the files", () => {
-    const { code, output, manifest } = finalize(withoutMacosIntel);
+  test("the feed is on the release before the release is public", () => {
+    const { calls } = finalize(COMPLETE);
+
+    expect(calls.map((call) => call.split(" ")[1])).toEqual(["view", "download", "upload", "edit"]);
+  });
+
+  test("a version with a suffix goes out as a prerelease", () => {
+    expect(finalize(COMPLETE, { tag: "v0.26.1-12" }).published).toEqual([
+      "release edit v0.26.1-12 --repo djalmajr/markdraw --draft=false --prerelease",
+    ]);
+  });
+
+  test("with a system missing, as in v0.26.1-11, it stays a draft and the run names the files", () => {
+    const { code, output, manifest, published } = finalize(withoutMacosIntel, { build: "failure" });
 
     expect(code).toBe(1);
+    expect(published).toEqual([]);
     expect(manifest).toBeNull();
     expect(output).toContain(`::error::macos-x64 is missing ${[
       "Markdraw-macos-x64.app.tar.gz",
@@ -100,56 +182,115 @@ describe("a release leaves the draft only when it is complete (MRK-192)", () => 
     expect(output).toContain("gh workflow run build-desktop.yml --ref v0.26.1 -f publish_without=macos-x64");
   });
 
-  test.each(COMPLETE)("without %s alone, it fails and names it", (file) => {
-    const { code, output, manifest } = finalize(COMPLETE.filter((name) => name !== file));
+  test.each(COMPLETE)("without %s alone, it stays a draft and the run names it", (file) => {
+    const { code, output, published } = finalize(COMPLETE.filter((name) => name !== file));
 
     expect(code).toBe(1);
-    expect(manifest).toBeNull();
+    expect(published).toEqual([]);
     expect(output).toContain(` is missing ${file}\n`);
   });
 
-  test("a release with no file fails", () => {
-    expect(finalize([]).code).toBe(1);
+  test("a file whose upload was cut short counts as missing", () => {
+    const { code, output, published } = finalize(COMPLETE.map((name) =>
+      name === "Markdraw-windows-x64.msi" ? { name, state: "starter" } : name));
+
+    expect(code).toBe(1);
+    expect(published).toEqual([]);
+    expect(output).toContain("::error::windows-x64 is missing Markdraw-windows-x64.msi");
   });
 
-  test("a system left out on purpose is not in the feed, and the others are", () => {
-    const { code, output, manifest } = finalize(withoutMacosIntel, "macos-x64");
+  test.each(["failure", "cancelled", "skipped"])("with every file there but builds that ended as %s, it stays a draft", (build) => {
+    const { code, output, published } = finalize(COMPLETE, { build });
+
+    expect(code).toBe(1);
+    expect(published).toEqual([]);
+    expect(output).toContain(`the builds ended as "${build}"`);
+  });
+
+  test("a release with no file stays a draft", () => {
+    const { code, published } = finalize([]);
+
+    expect(code).toBe(1);
+    expect(published).toEqual([]);
+  });
+
+  test("an empty signature stops the release", () => {
+    onGitHub(COMPLETE);
+    writeFileSync(join(folder, "published/Markdraw-linux-x64.AppImage.sig"), "\n");
+    const { code, output } = runSteps(workflow.jobs["finalize-release"]!.steps, "v0.26.1", { build: "success", publishWithout: "" });
+
+    expect(code).toBe(1);
+    expect(output).toContain("empty signature: Markdraw-linux-x64.AppImage.sig");
+  });
+});
+
+describe("publishing without a system on purpose (MRK-192)", () => {
+  test("the system is not in the feed, and the others are", () => {
+    const { code, output, manifest, published } = finalize(withoutMacosIntel, { publishWithout: "macos-x64" });
 
     expect(code).toBe(0);
+    expect(published).toHaveLength(1);
     expect(Object.keys(manifest.platforms).sort()).toEqual(["darwin-aarch64", "linux-x86_64", "windows-x86_64"]);
     expect(output).toContain("::warning::v0.26.1 goes out without macos-x64");
   });
 
-  test("leaving one system out does not excuse another", () => {
-    const { code, output } = finalize(
+  test("leaving one system out does not excuse another, and the command shown covers both", () => {
+    const { code, output, published } = finalize(
       withoutMacosIntel.filter((name) => name !== "Markdraw-windows-x64.msi"),
-      "macos-x64",
+      { publishWithout: "macos-x64" },
     );
 
     expect(code).toBe(1);
+    expect(published).toEqual([]);
     expect(output).toContain("::error::windows-x64 is missing Markdraw-windows-x64.msi");
+    expect(output).toContain("-f publish_without=macos-x64,windows-x64\n");
   });
 
   test("a mistyped system stops the release", () => {
-    const { code, output } = finalize(withoutMacosIntel, "macos-intel");
+    const { code, output, published } = finalize(withoutMacosIntel, { publishWithout: "macos-intel" });
 
     expect(code).toBe(1);
+    expect(published).toEqual([]);
     expect(output).toContain('unknown system "macos-intel"');
   });
 
   test("leaving every system out publishes nothing", () => {
-    expect(finalize(COMPLETE, "macos-arm64, macos-x64, linux-x64, windows-x64").code).toBe(1);
+    const { code, published } = finalize(COMPLETE, { publishWithout: "macos-arm64, macos-x64, linux-x64, windows-x64" });
+
+    expect(code).toBe(1);
+    expect(published).toEqual([]);
+  });
+});
+
+describe("the draft a tag starts from (MRK-192)", () => {
+  const start = () => {
+    const step = workflow.jobs["create-release"]!.steps.filter(({ run }) => run?.includes("gh release create"));
+    expect(step).toHaveLength(1);
+    const { code, calls } = runSteps(step, "v0.26.1", { build: "", publishWithout: "" });
+    expect(code).toBe(0);
+    return calls.slice(1);
+  };
+  const created = "release create v0.26.1 --repo djalmajr/markdraw --draft --title Markdraw v0.26.1 --notes-file release-notes.md";
+
+  test("a new tag gets a draft", () => {
+    expect(start()).toEqual([created]);
+  });
+
+  test("a draft of an earlier run is replaced, so no file of another commit stays", () => {
+    onGitHub(COMPLETE);
+
+    expect(start()).toEqual(["release delete v0.26.1 --repo djalmajr/markdraw --yes", created]);
+  });
+
+  test("a published release only gets its notes", () => {
+    onGitHub(COMPLETE, { draft: false });
+
+    expect(start()).toEqual(["release edit v0.26.1 --repo djalmajr/markdraw --notes-file release-notes.md"]);
   });
 });
 
 describe("the release workflow", () => {
-  const { jobs } = Bun.YAML.parse(readFileSync(WORKFLOW, "utf8")) as {
-    jobs: Record<string, {
-      if?: string;
-      steps: { name?: string; run?: string }[];
-      strategy?: { matrix: { include: { asset_prefix: string }[] } };
-    }>;
-  };
+  const { jobs, on } = workflow;
 
   test("builds every system the check asks for", async () => {
     const { SYSTEMS } = await import("./release-manifest.mjs");
@@ -158,17 +299,15 @@ describe("the release workflow", () => {
     expect(built.sort()).toEqual(Object.keys(SYSTEMS).sort());
   });
 
-  test("checks the files before it publishes, also when a build failed", () => {
-    const { if: condition, steps } = jobs["finalize-release"]!;
-    const check = steps.findIndex((step) => step.run?.includes("node scripts/release-manifest.mjs"));
-    const publish = steps.findIndex((step) => step.run?.includes("--draft=false"));
-
-    expect(condition).toContain("always()");
-    expect(check).toBeGreaterThanOrEqual(0);
-    expect(publish).toBeGreaterThan(check);
+  // GitHub evaluates these; the text is what can be checked here.
+  test("a tag creates the draft, except when publishing without a system", () => {
+    expect(jobs["create-release"]!.if).toBe("startsWith(github.ref, 'refs/tags/v') && !inputs.publish_without");
+    expect(on.workflow_dispatch.inputs.publish_without).toMatchObject({ type: "string", default: "" });
   });
 
-  test("publishing without a system builds nothing and does not touch the draft's notes", () => {
-    expect(jobs["create-release"]!.if).toContain("!inputs.publish_without");
+  test("the last job runs after the builds, also when one failed, and not when a person cancels", () => {
+    expect(jobs.build!.needs).toBe("create-release");
+    expect(jobs["finalize-release"]!.needs).toBe("build");
+    expect(jobs["finalize-release"]!.if).toBe("always() && startsWith(github.ref, 'refs/tags/v') && !cancelled()");
   });
 });
