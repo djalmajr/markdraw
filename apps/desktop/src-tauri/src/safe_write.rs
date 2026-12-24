@@ -7,7 +7,8 @@
 //! only when the replacement would lose something the file has, or cannot be
 //! done there at all. That is:
 //! - the target is not a regular file (a device, a pipe) or its path does not
-//!   resolve (a link to a file that does not exist yet, some network drives);
+//!   resolve (a link to a file that does not exist yet; on Windows, a drive that
+//!   cannot tell the real path);
 //! - the file has more than one hard link, a set-user/group-id bit, or an owner,
 //!   attribute or flag that this process cannot give to a new file;
 //! - this process cannot both read and write the target;
@@ -15,8 +16,10 @@
 //!   replacement (a file mounted by itself; on Windows, a program that holds
 //!   the file open without sharing its deletion).
 //!
-//! A failure to write or flush the new content, a full disk above all, is never
-//! one of them: it is returned, and the old content stays whole.
+//! Any other failure, a full disk or a failing one above all, is never one of
+//! them: it is returned, and the old content stays whole.
+//!
+//! Two operations of this app on one file wait for each other in `file_queue`.
 use std::{
     collections::HashSet,
     ffi::OsStr,
@@ -36,20 +39,41 @@ const ID_LENGTH: usize = 16;
 /// A temporary file this old belongs to no save in progress.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Another program that replaces the file each time stops the save.
+const ATTEMPTS: usize = 5;
+
 enum Stop {
     /// Nothing was changed; the file must be written in place.
     InPlace,
     /// Nothing was changed; the save failed.
     Failed(io::Error),
+    /// Nothing was changed; the path names another file than the one that was
+    /// opened: another program replaced it meanwhile.
+    Changed,
+}
+
+impl From<io::Error> for Stop {
+    fn from(error: io::Error) -> Self {
+        if refused(&error) {
+            Stop::InPlace
+        } else {
+            Stop::Failed(error)
+        }
+    }
 }
 
 /// Replace the content of `path`, or create it. The folder must exist.
 pub(crate) fn write(path: &Path, content: &[u8]) -> io::Result<()> {
-    match replace(path, content) {
-        Ok(()) => Ok(()),
-        Err(Stop::InPlace) => fs::write(path, content),
-        Err(Stop::Failed(error)) => Err(error),
+    for _ in 0..ATTEMPTS {
+        match replace(path, content) {
+            Ok(()) => return Ok(()),
+            Err(Stop::InPlace) => return fs::write(path, content),
+            Err(Stop::Failed(error)) => return Err(error),
+            // Again, now with the attributes of the file that is there.
+            Err(Stop::Changed) => {}
+        }
     }
+    Err(ErrorKind::ResourceBusy.into())
 }
 
 /// Is this the name of a file that only exists during a save (or was left by a
@@ -84,13 +108,19 @@ fn replace(path: &Path, content: &[u8]) -> Result<(), Stop> {
         {
             (path.to_path_buf(), None)
         }
-        Err(_) => return Err(Stop::InPlace),
+        // A link to a file that does not exist. On Windows, also a drive that
+        // cannot tell the real path.
+        Err(error) if cfg!(windows) || error.kind() == ErrorKind::NotFound => {
+            return Err(Stop::InPlace)
+        }
+        Err(error) => return Err(error.into()),
     };
     let folder = real.parent().ok_or(Stop::InPlace)?;
     let (temporary, file) = create(folder, old.is_some())?;
     // `file` moves in, so it is closed before the replacement and the removal.
     fill(file, old.as_ref(), content)?;
 
+    unchanged(&real, old.as_ref())?;
     // Closed before the replacement: on Windows our own handle would refuse it,
     // and elsewhere the end of the old file is one of the events a watcher gets,
     // which then come all together, as the ones of a write in place.
@@ -106,13 +136,7 @@ fn replace(path: &Path, content: &[u8]) -> Result<(), Stop> {
     #[cfg(not(windows))]
     let replaced = fs::rename(&temporary.0, &real);
 
-    replaced.map_err(|error| {
-        if refused(&error) {
-            Stop::InPlace
-        } else {
-            Stop::Failed(error)
-        }
-    })?;
+    replaced?;
     // The name is free now: nothing to remove.
     std::mem::forget(temporary);
     remove_leftovers(folder);
@@ -123,31 +147,65 @@ fn replace(path: &Path, content: &[u8]) -> Result<(), Stop> {
 /// stay refused, also where the folder would accept the replacement.
 fn open_old(real: &Path) -> Result<File, Stop> {
     // Before opening: opening a pipe waits for its other end.
-    if !fs::metadata(real).is_ok_and(|m| m.is_file()) || !writable(real) {
+    if !fs::metadata(real)?.is_file() {
         return Err(Stop::InPlace);
     }
-    let old = File::open(real).map_err(|_| Stop::InPlace)?;
-    match hard_links(&old) {
-        Ok(1) => Ok(old),
-        _ => Err(Stop::InPlace),
+    writable(real)?;
+    let old = File::open(real)?;
+    if identity(&old)?.links != 1 {
+        return Err(Stop::InPlace);
     }
+    Ok(old)
 }
 
 /// Asked, not tried: closing a file open for writing is a change for a watcher.
 #[cfg(unix)]
-fn writable(path: &Path) -> bool {
+fn writable(path: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: the name ends in NUL and lives for the whole call.
-    unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::W_OK, libc::AT_EACCESS) == 0 }
+    match unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::W_OK, libc::AT_EACCESS) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Only opening tells: another program may hold the file without sharing it.
 #[cfg(windows)]
-fn writable(path: &Path) -> bool {
-    OpenOptions::new().write(true).open(path).is_ok()
+fn writable(path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path).map(|_| ())
+}
+
+/// Does the path still name the file that was opened, or still nothing? The last
+/// thing before the replacement: another program can rename, delete or replace
+/// the file while the new content goes to the disk. What it does between this
+/// and the replacement is not seen.
+fn unchanged(real: &Path, old: Option<&File>) -> Result<(), Stop> {
+    let now = match fs::symlink_metadata(real) {
+        Ok(now) => now,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return match old {
+                None => Ok(()),
+                // Renamed or deleted: its old name must not come back.
+                Some(_) => Err(Stop::Failed(error)),
+            };
+        }
+        Err(error) => return Err(Stop::Failed(error)),
+    };
+    let Some(old) = old else {
+        return Err(Stop::Changed);
+    };
+    let is = |a: Identity, b: Identity| (a.volume, a.file) == (b.volume, b.file);
+    // `old` is open, so its number is of no other file.
+    #[cfg(unix)]
+    let same = is(identity_of(&now), identity(old)?);
+    #[cfg(windows)]
+    let same = now.is_file() && is(identity(&File::open(real)?)?, identity(old)?);
+    if same {
+        Ok(())
+    } else {
+        Err(Stop::Changed)
+    }
 }
 
 fn create(folder: &Path, private: bool) -> Result<(Temporary, File), Stop> {
@@ -167,8 +225,7 @@ fn create(folder: &Path, private: bool) -> Result<(Temporary, File), Stop> {
     let _ = private;
     match options.open(&path) {
         Ok(file) => Ok((Temporary(path), file)),
-        Err(error) if refused(&error) => Err(Stop::InPlace),
-        Err(error) => Err(Stop::Failed(error)),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -176,10 +233,11 @@ fn fill(mut file: File, old: Option<&File>, content: &[u8]) -> Result<(), Stop> 
     if let Some(old) = old {
         // Before the content: a file that must be written in place costs nothing.
         keep(old, &file).map_err(|error| {
-            if no_space(&error) {
-                Stop::Failed(error)
-            } else {
+            if not_allowed(&error) {
                 Stop::InPlace
+            } else {
+                // The disk may be failing: the old content is the only one.
+                Stop::Failed(error)
             }
         })?;
     }
@@ -223,10 +281,16 @@ fn cannot_flush(error: &io::Error) -> bool {
     )
 }
 
-fn no_space(error: &io::Error) -> bool {
+/// Not permitted, or not supported there.
+fn not_allowed(error: &io::Error) -> bool {
+    // macOS has two codes for "not supported", and `ErrorKind` knows one.
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ENOTSUP) {
+        return true;
+    }
     matches!(
         error.kind(),
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::FileTooLarge
+        ErrorKind::PermissionDenied | ErrorKind::Unsupported
     )
 }
 
@@ -236,15 +300,17 @@ fn refused(error: &io::Error) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{
-            ERROR_INVALID_FUNCTION, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
-            ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
-            ERROR_UNABLE_TO_REMOVE_REPLACED, ERROR_USER_MAPPED_FILE,
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION,
+            ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+            ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, ERROR_UNABLE_TO_REMOVE_REPLACED,
+            ERROR_USER_MAPPED_FILE,
         };
         let code = error.raw_os_error().map(|code| code as u32);
         if matches!(
             code,
             Some(
                 ERROR_INVALID_FUNCTION
+                    | ERROR_INVALID_PARAMETER
                     | ERROR_LOCK_VIOLATION
                     | ERROR_SHARING_VIOLATION
                     | ERROR_UNABLE_TO_MOVE_REPLACEMENT
@@ -256,25 +322,40 @@ fn refused(error: &io::Error) -> bool {
             return true;
         }
     }
-    matches!(
-        error.kind(),
-        ErrorKind::PermissionDenied
-            | ErrorKind::ReadOnlyFilesystem
-            | ErrorKind::ResourceBusy
-            | ErrorKind::CrossesDevices
-            | ErrorKind::AlreadyExists
-            | ErrorKind::Unsupported
-    )
+    not_allowed(error)
+        || matches!(
+            error.kind(),
+            ErrorKind::ReadOnlyFilesystem
+                | ErrorKind::ResourceBusy
+                | ErrorKind::CrossesDevices
+                | ErrorKind::AlreadyExists
+        )
+}
+
+/// Which file this is, whatever its name.
+struct Identity {
+    volume: u64,
+    file: u64,
+    links: u64,
 }
 
 #[cfg(unix)]
-fn hard_links(file: &File) -> io::Result<u64> {
+fn identity_of(metadata: &fs::Metadata) -> Identity {
     use std::os::unix::fs::MetadataExt;
-    file.metadata().map(|m| m.nlink())
+    Identity {
+        volume: metadata.dev(),
+        file: metadata.ino(),
+        links: metadata.nlink(),
+    }
+}
+
+#[cfg(unix)]
+fn identity(file: &File) -> io::Result<Identity> {
+    file.metadata().map(|m| identity_of(&m))
 }
 
 #[cfg(windows)]
-fn hard_links(file: &File) -> io::Result<u64> {
+fn identity(file: &File) -> io::Result<Identity> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
@@ -285,7 +366,11 @@ fn hard_links(file: &File) -> io::Result<u64> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(info.nNumberOfLinks.into())
+    Ok(Identity {
+        volume: info.dwVolumeSerialNumber.into(),
+        file: u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
+        links: info.nNumberOfLinks.into(),
+    })
 }
 
 /// Give the new file what the old one has besides its content. `ReplaceFileW`
@@ -437,16 +522,26 @@ fn replace_existing(new: &Path, target: &Path) -> io::Result<()> {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if fs::symlink_metadata(target).is_err() && fs::rename(&old, target).is_err() {
+    // Without the old file aside, another program took the target away: its
+    // name must not come back.
+    if fs::symlink_metadata(target).is_err()
+        && fs::symlink_metadata(&old).is_ok()
+        && fs::rename(&old, target).is_err()
+    {
         return fs::rename(new, target);
     }
     Err(error)
 }
 
 /// Remove what a crash in the middle of a save left in `folder`, once for each
-/// folder while the app is open. Only our names, and only old files: a recent
-/// one may belong to a save of another copy of the app. A new content whose old
-/// one is still set aside (Windows) stays, for it may be the only whole copy.
+/// folder while the app is open. Only our names.
+/// - A new content alone never reached its document. Only when it is old: a
+///   recent one may belong to a save of another copy of the app.
+/// - An old content alone (Windows) was replaced: the new content only loses its
+///   name when it takes the one of the document. Something else held the old one
+///   when the save tried to remove it.
+/// - Both together (Windows) are a replacement that stopped half way: they stay,
+///   for they may be the only copies.
 fn remove_leftovers(folder: &Path) {
     static SEEN: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
     let first = SEEN
@@ -457,17 +552,26 @@ fn remove_leftovers(folder: &Path) {
     if !first {
         return;
     }
+    let absent = |id: &str, suffix: &str| {
+        let other = folder.join(format!("{PREFIX}{id}{suffix}"));
+        fs::symlink_metadata(other).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let Some(id) = id_of(&name, NEW) else {
-            continue;
+        let is_old = || {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > LEFTOVER_AGE))
         };
-        let old = entry.metadata().is_ok_and(|m| {
-            m.is_file()
-                && m.modified()
-                    .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > LEFTOVER_AGE))
-        });
-        if old && !folder.join(format!("{PREFIX}{id}{OLD}")).exists() {
+        let useless = if let Some(id) = id_of(&name, NEW) {
+            is_old() && absent(id, OLD)
+        } else if let Some(id) = id_of(&name, OLD) {
+            absent(id, NEW)
+        } else {
+            false
+        };
+        if useless && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -482,9 +586,11 @@ mod tests {
     /// The command the frontend calls, on the thread of the test.
     fn save(path: &Path, content: &str) -> Result<(), String> {
         tokio::runtime::Builder::new_current_thread()
+            .enable_time()
             .build()
             .unwrap()
             .block_on(crate::write_file(
+                crate::file_queue::Place::last(&[path]),
                 path.to_string_lossy().into_owned(),
                 content.to_owned(),
             ))
@@ -658,6 +764,8 @@ mod tests {
         // Windows, between the two renames: the new content may be needed.
         plant(".markdraw-save-00000000000000cc.tmp", 48);
         plant(".markdraw-save-00000000000000cc.bak", 48);
+        // Windows, after them: only the old content is left.
+        plant(".markdraw-save-00000000000000dd.bak", 1);
         plant(".markdraw-save-mine.tmp", 48);
         save(&doc, "new").unwrap();
         assert_eq!(
@@ -871,27 +979,64 @@ mod tests {
             errno: libc::c_int,
             work: impl FnOnce() -> T + Send,
         ) -> T {
-            let step = |code: u32, k: u32, jf: u8| libc::sock_filter {
+            with_filter(refusing(syscall, errno), work)
+        }
+
+        fn step(code: u32, k: u32, jf: u8) -> libc::sock_filter {
+            libc::sock_filter {
                 code: code as u16,
                 jt: 0,
                 jf,
                 k,
-            };
-            let mut program = [
+            }
+        }
+        const LOAD: u32 = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+        const EQUAL: u32 = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+        const RETURN: u32 = libc::BPF_RET | libc::BPF_K;
+
+        fn refusing(syscall: libc::c_long, errno: libc::c_int) -> Vec<libc::sock_filter> {
+            vec![
                 // The number of the call is the first field of `seccomp_data`.
-                step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-                step(
-                    libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-                    syscall as u32,
-                    1,
-                ),
-                step(
-                    libc::BPF_RET | libc::BPF_K,
-                    libc::SECCOMP_RET_ERRNO | errno as u32,
-                    0,
-                ),
-                step(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW, 0),
-            ];
+                step(LOAD, 0, 0),
+                step(EQUAL, syscall as u32, 1),
+                step(RETURN, libc::SECCOMP_RET_ERRNO | errno as u32, 0),
+                step(RETURN, libc::SECCOMP_RET_ALLOW, 0),
+            ]
+        }
+
+        /// Refuses the writes to files. The ones of 8 bytes wake threads, also of
+        /// other tests, through the shared list of operations.
+        fn writes(errno: libc::c_int) -> Vec<libc::sock_filter> {
+            let size = 16 + 2 * 8 + if cfg!(target_endian = "big") { 4 } else { 0 };
+            vec![
+                step(LOAD, 0, 0),
+                step(EQUAL, libc::SYS_write as u32, 2),
+                step(LOAD, size, 0),
+                step(EQUAL, 8, 1),
+                step(RETURN, libc::SECCOMP_RET_ALLOW, 0),
+                step(RETURN, libc::SECCOMP_RET_ERRNO | errno as u32, 0),
+            ]
+        }
+
+        /// Refuses `openat` with `O_EXCL`, the third argument.
+        fn creations(errno: libc::c_int) -> Vec<libc::sock_filter> {
+            // The arguments have 64 bits and start at byte 16.
+            let flags = 16 + 2 * 8 + if cfg!(target_endian = "big") { 4 } else { 0 };
+            let set = libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K;
+            vec![
+                step(LOAD, 0, 0),
+                step(EQUAL, libc::SYS_openat as u32, 3),
+                step(LOAD, flags, 0),
+                step(set, libc::O_EXCL as u32, 1),
+                step(RETURN, libc::SECCOMP_RET_ERRNO | errno as u32, 0),
+                step(RETURN, libc::SECCOMP_RET_ALLOW, 0),
+            ]
+        }
+
+        fn with_filter<T: Send>(
+            mut program: Vec<libc::sock_filter>,
+            work: impl FnOnce() -> T + Send,
+        ) -> T {
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
@@ -932,9 +1077,13 @@ mod tests {
 
         /// The save fails with `errno`, and nothing is lost or left behind.
         fn fails_whole(syscall: libc::c_long, errno: libc::c_int) {
+            filtered_whole(refusing(syscall, errno), errno);
+        }
+
+        fn filtered_whole(program: Vec<libc::sock_filter>, errno: libc::c_int) {
             let (dir, doc) = folder_with_doc();
             set_attribute(&doc, "user.tag", b"red");
-            let result = failing(syscall, errno, || save(&doc, "new"));
+            let result = with_filter(program, || save(&doc, "new"));
             assert_eq!(result, Err(text(errno)));
             assert_eq!(read(&doc), "old");
             assert_eq!(names(dir.path()), ["doc.md"]);
@@ -948,9 +1097,32 @@ mod tests {
 
         #[test]
         fn a_full_disk_is_an_error_at_every_step() {
-            for step in [libc::SYS_write, libc::SYS_fsetxattr, RENAME] {
-                fails_whole(step, libc::ENOSPC);
-                fails_whole(step, libc::EDQUOT);
+            for errno in [libc::ENOSPC, libc::EDQUOT] {
+                filtered_whole(writes(errno), errno);
+                filtered_whole(creations(errno), errno);
+                fails_whole(libc::SYS_fsetxattr, errno);
+                fails_whole(RENAME, errno);
+            }
+        }
+
+        /// Only "not permitted" and "not supported" write in place: after any
+        /// other error the old content may be the only one that can be read.
+        #[test]
+        fn a_failing_disk_is_an_error_while_the_attributes_are_copied() {
+            for step in [
+                libc::SYS_flistxattr,
+                libc::SYS_fgetxattr,
+                libc::SYS_fsetxattr,
+            ] {
+                fails_whole(step, libc::EIO);
+            }
+            fails_whole(libc::SYS_faccessat2, libc::EIO);
+            filtered_whole(creations(libc::EIO), libc::EIO);
+            for errno in [libc::EPERM, libc::EACCES, libc::EOPNOTSUPP] {
+                let (_dir, doc) = folder_with_doc();
+                set_attribute(&doc, "user.tag", b"red");
+                let replaced = failing(libc::SYS_fsetxattr, errno, || replaced_by_a_save(&doc));
+                assert!(!replaced, "{errno}");
             }
         }
 
@@ -968,6 +1140,56 @@ mod tests {
             let (dir, doc) = folder_with_doc();
             let replaced = failing(RENAME, libc::EBUSY, || replaced_by_a_save(&doc));
             assert!(!replaced);
+            assert_eq!(names(dir.path()), ["doc.md"]);
+        }
+
+        /// Another program acts while the new content goes to the disk: the save
+        /// is stopped at its flush, on a file system in user space being the
+        /// only other way.
+        fn during_the_flush(doc: &Path, act: impl FnOnce() + Send) -> Result<(), String> {
+            use notify::Watcher;
+            let folder = doc.parent().unwrap().to_path_buf();
+            let (sender, events) = std::sync::mpsc::channel();
+            let mut watcher = notify::recommended_watcher(sender).unwrap();
+            watcher
+                .watch(&folder, notify::RecursiveMode::NonRecursive)
+                .unwrap();
+            // Long enough for the other program to act before the write ends.
+            let content = "n".repeat(64 * 1024 * 1024);
+            std::thread::scope(|scope| {
+                let saving = scope.spawn(|| save(doc, &content));
+                loop {
+                    let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
+                    if event.unwrap().kind.is_create() {
+                        break;
+                    }
+                }
+                act();
+                saving.join().unwrap()
+            })
+        }
+
+        #[test]
+        fn a_file_another_program_took_away_during_the_save_does_not_come_back() {
+            let (dir, doc) = folder_with_doc();
+            let moved = dir.path().join("moved.md");
+            let result = during_the_flush(&doc, || fs::rename(&doc, &moved).unwrap());
+            assert_eq!(result, Err(text(libc::ENOENT)));
+            assert_eq!(names(dir.path()), ["moved.md"]);
+            assert_eq!(read(&moved), "old");
+        }
+
+        /// The file that is there now gives the attributes.
+        #[test]
+        fn a_file_another_program_replaced_during_the_save_keeps_its_attributes() {
+            let (dir, doc) = folder_with_doc();
+            chmod(&doc, 0o644);
+            let other = dir.path().join("other.md");
+            fs::write(&other, "other").unwrap();
+            chmod(&other, 0o600);
+            during_the_flush(&doc, || fs::rename(&other, &doc).unwrap()).unwrap();
+            assert_eq!(mode(&doc), 0o600);
+            assert_eq!(fs::metadata(&doc).unwrap().len(), 64 * 1024 * 1024);
             assert_eq!(names(dir.path()), ["doc.md"]);
         }
 

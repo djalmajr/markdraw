@@ -6,7 +6,8 @@
 //! Secret Service) via the cross-platform `keyring` crate. The `ai.json` config
 //! holds the provider catalog WITHOUT keys.
 
-use tauri::{AppHandle, Manager};
+use crate::file_queue::Place;
+use tauri::{AppHandle, Manager, Runtime};
 
 /// Keychain service name; the account is the provider id (e.g. "anthropic").
 /// Uses the app's own reverse-DNS identifier (`app.markdraw`).
@@ -178,7 +179,7 @@ pub async fn ai_delete_api_key(provider_id: String) -> Result<(), String> {
 }
 
 /// `<app_config_dir>/ai.json` — the provider catalog (never the keys).
-fn config_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn config_path<R: Runtime>(app: &impl Manager<R>) -> Result<std::path::PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     Ok(dir.join("ai.json"))
 }
@@ -194,17 +195,35 @@ pub async fn ai_read_config(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub async fn ai_write_config(app: AppHandle, contents: String) -> Result<(), String> {
+pub async fn ai_write_config(place: Place, app: AppHandle, contents: String) -> Result<(), String> {
     let path = config_path(&app)?;
+    place.run(move |_| write_config(&path, &contents)).await
+}
+
+fn write_config(path: &std::path::Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    crate::safe_write::write(&path, contents.as_bytes()).map_err(|e| e.to_string())
+    crate::safe_write::write(path, contents.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_provider_list_is_replaced_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config").join("ai.json");
+        write_config(&path, "old").unwrap();
+        // A handle on a file written in place would read the new text.
+        let mut held = std::fs::File::open(&path).unwrap();
+        write_config(&path, "new").unwrap();
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut held, &mut seen).unwrap();
+        assert_eq!(seen, "old");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
 
     #[test]
     fn service_defaults_without_env_override() {

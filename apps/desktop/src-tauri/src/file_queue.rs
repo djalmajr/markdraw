@@ -1,0 +1,1106 @@
+//! One operation at a time on a file: the saves, renames, moves, copies and
+//! deletes the frontend asks for, in the order it asked.
+//!
+//! A list holds the operations that wait or run, each with the paths it touches.
+//! One runs when no earlier one touches the same path, or a folder above or
+//! below it, so a document never waits for another one: a drive that does not
+//! answer stops only the operations on its own files.
+//!
+//! The place in the list is taken in `in_order`, on the thread that receives the
+//! calls: Tauri runs each async command in a task of its own, and those start in
+//! any order. Nothing there touches the disk, for that thread is the one of the
+//! window.
+//!
+//! Paths are compared by name and by what they really are (through links). The
+//! second needs the disk, so an operation learns it on a thread of its own, and
+//! again after each wait. An operation that has not learned it yet makes the
+//! later ones wait for at most `UNKNOWN`: past that, only a link to a drive that
+//! does not answer could put two operations on one file out of order.
+use std::{
+    collections::HashSet,
+    ffi::OsString,
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
+    time::Duration,
+};
+use tauri::{
+    ipc::{CommandArg, CommandItem, Invoke, InvokeBody, InvokeError, InvokeMessage},
+    Runtime,
+};
+use tokio::{sync::watch, time::Instant};
+
+/// How long an operation waits for an earlier one that has not learned yet
+/// which files it touches.
+const UNKNOWN: Duration = Duration::from_millis(200);
+
+/// The answer to a save whose document an earlier operation renamed, moved or
+/// deleted. The frontend keeps the text as unsaved.
+pub(crate) const GONE: &str = "The file was renamed, moved or deleted before it was saved";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Waiting,
+    Running,
+}
+
+struct Operation {
+    id: u64,
+    arrived: Instant,
+    stage: Stage,
+    /// Every name of what it touches, as asked and as found on the disk.
+    names: HashSet<PathBuf>,
+    /// The names in `names` include the ones found on the disk.
+    known: bool,
+    /// Which call of the frontend this is, until its command starts.
+    call: Option<usize>,
+}
+
+/// What an operation took away, for the ones that were already waiting.
+struct Removal {
+    by: u64,
+    /// The operations before this one had arrived.
+    before: u64,
+    names: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct List {
+    next: u64,
+    operations: Vec<Operation>,
+    removals: Vec<Removal>,
+}
+
+enum Look {
+    Free,
+    Blocked,
+    /// By an operation whose files are not known, and only until then.
+    Until(Instant),
+}
+
+impl List {
+    fn position(&self, id: u64) -> usize {
+        self.operations
+            .iter()
+            .position(|o| o.id == id)
+            .expect("an operation stays in the list until its place is dropped")
+    }
+
+    fn look(&self, id: u64) -> Look {
+        let own = &self.operations[self.position(id)];
+        let mut until = None;
+        for other in &self.operations {
+            // A later one counts only when it already runs.
+            if other.id == id || (other.id > id && other.stage == Stage::Waiting) {
+                continue;
+            }
+            if overlap(&own.names, &other.names) {
+                return Look::Blocked;
+            }
+            let end = other.arrived + UNKNOWN;
+            if !other.known && end > Instant::now() {
+                until = until.max(Some(end));
+            }
+        }
+        until.map_or(Look::Free, Look::Until)
+    }
+
+    /// Does it wait, by name, for one that has not learned its files? Then the
+    /// same drive may not answer this one either.
+    fn behind_unknown(&self, id: u64) -> bool {
+        let own = &self.operations[self.position(id)];
+        self.operations
+            .iter()
+            .any(|o| o.id < id && !o.known && overlap(&own.names, &o.names))
+    }
+
+    fn gone(&self, id: u64) -> bool {
+        let own = &self.operations[self.position(id)];
+        self.removals.iter().any(|removal| {
+            removal.by < id
+                && id < removal.before
+                && own
+                    .names
+                    .iter()
+                    .any(|name| removal.names.iter().any(|gone| within(name, gone)))
+        })
+    }
+
+    fn leave(&mut self, id: u64) {
+        self.operations.retain(|o| o.id != id);
+        let oldest = self.operations.iter().map(|o| o.id).min();
+        self.removals
+            .retain(|r| oldest.is_some_and(|oldest| oldest < r.before));
+    }
+}
+
+/// Is `path` the same as `folder`, or in it? Two names that differ only in case
+/// can be one file on Windows and macOS: there, waiting for nothing is better.
+fn within(path: &Path, folder: &Path) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        let fold = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        fold(path).starts_with(fold(folder))
+    } else {
+        path.starts_with(folder)
+    }
+}
+
+fn overlap(a: &HashSet<PathBuf>, b: &HashSet<PathBuf>) -> bool {
+    a.iter()
+        .any(|a| b.iter().any(|b| within(a, b) || within(b, a)))
+}
+
+/// Without `.` and `..`, by name only.
+fn plain(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+/// The real path, also of what does not exist (yet, or any more).
+fn real(path: &Path, links: u8) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_path_buf();
+    };
+    match std::fs::read_link(path) {
+        Ok(target) if links > 0 => real(&parent.join(target), links - 1),
+        _ => real(parent, links).join(name),
+    }
+}
+
+/// The names on the disk of what `path` names: the file, and the entry itself
+/// when that is a link.
+fn found(path: &Path) -> Vec<PathBuf> {
+    let mut found = vec![real(path, 40)];
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        found.push(real(parent, 40).join(name));
+    }
+    found
+}
+
+pub(crate) struct Queue {
+    list: Mutex<List>,
+    changed: watch::Sender<()>,
+}
+
+impl Queue {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            list: Mutex::default(),
+            changed: watch::Sender::new(()),
+        })
+    }
+
+    fn list(&self) -> MutexGuard<'_, List> {
+        self.list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Adds an operation at the end of the list.
+    fn arrive(&self, paths: &[PathBuf], call: Option<usize>) -> u64 {
+        let mut list = self.list();
+        let id = list.next;
+        list.next += 1;
+        list.operations.push(Operation {
+            id,
+            arrived: Instant::now(),
+            stage: Stage::Waiting,
+            names: paths.iter().cloned().collect(),
+            known: false,
+            call,
+        });
+        id
+    }
+
+    fn enter(self: &Arc<Self>, paths: Vec<PathBuf>, removes: bool) -> Place {
+        let id = self.arrive(&paths, None);
+        Place {
+            queue: self.clone(),
+            id,
+            paths,
+            removes,
+        }
+    }
+}
+
+static QUEUE: LazyLock<Arc<Queue>> = LazyLock::new(Queue::new);
+
+/// A place in the list. Dropping it, also by a panic or a cancelled command,
+/// frees it.
+pub(crate) struct Place {
+    queue: Arc<Queue>,
+    id: u64,
+    paths: Vec<PathBuf>,
+    /// It takes the first path away: a rename, a move or a delete.
+    removes: bool,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.queue.list().leave(self.id);
+        self.queue.changed.send_replace(());
+    }
+}
+
+enum Step<T, W> {
+    Done(Result<T, String>),
+    Wait(Place, W),
+}
+
+impl Place {
+    /// At the end of the list, for a test that calls no command of the page.
+    #[cfg(test)]
+    pub(crate) fn last(paths: &[&Path]) -> Self {
+        QUEUE.enter(paths.iter().map(|p| plain(p)).collect(), true)
+    }
+
+    /// Waits for the turn and runs `work` on a thread that may block. `work`
+    /// must find its files again: what waited before it may have moved them. It
+    /// is told whether an operation before it took the file away.
+    ///
+    /// The place goes with the work: it is held until the work ends, also when
+    /// nobody waits for the answer any more.
+    pub(crate) async fn run<T, W>(self, work: W) -> Result<T, String>
+    where
+        T: Send + 'static,
+        W: FnOnce(bool) -> Result<T, String> + Send + 'static,
+    {
+        let (mut place, mut work) = (self, work);
+        loop {
+            // Before looking: a change in between must not be missed.
+            let mut changed = place.queue.changed.subscribe();
+            let look = {
+                let list = place.queue.list();
+                let known = list.operations[list.position(place.id)].known;
+                match list.look(place.id) {
+                    // It waits, but the later ones must know for which files.
+                    Look::Blocked | Look::Until(_) if !known && !list.behind_unknown(place.id) => {
+                        Look::Free
+                    }
+                    look => look,
+                }
+            };
+            match look {
+                Look::Free => {
+                    let step = tokio::task::spawn_blocking(move || place.step(work))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    match step {
+                        Step::Done(result) => return result,
+                        Step::Wait(back, again) => (place, work) = (back, again),
+                    }
+                }
+                Look::Blocked => {
+                    let _ = changed.changed().await;
+                }
+                Look::Until(end) => {
+                    let _ = tokio::time::timeout_at(end, changed.changed()).await;
+                }
+            }
+        }
+    }
+
+    /// Learns the files and, when it is its turn, does the work.
+    fn step<T, W>(self, work: W) -> Step<T, W>
+    where
+        W: FnOnce(bool) -> Result<T, String>,
+    {
+        let names: Vec<_> = self.paths.iter().flat_map(|path| found(path)).collect();
+        let gone = {
+            let mut list = self.queue.list();
+            let position = list.position(self.id);
+            let own = &mut list.operations[position];
+            own.names.extend(names);
+            own.known = true;
+            let free = matches!(list.look(self.id), Look::Free);
+            if free {
+                list.operations[position].stage = Stage::Running;
+            }
+            let gone = list.gone(self.id);
+            drop(list);
+            self.queue.changed.send_replace(());
+            if !free {
+                return Step::Wait(self, work);
+            }
+            gone
+        };
+        let present = if self.removes { self.present() } else { vec![] };
+        let result = work(gone);
+        if result.is_ok() {
+            self.note_removal(present);
+        }
+        Step::Done(result)
+    }
+
+    /// The names of the first path that exist now: what a rename, a move or a
+    /// delete takes away.
+    fn present(&self) -> Vec<PathBuf> {
+        let source = self.paths.first();
+        let mut names: Vec<_> = source.iter().flat_map(|path| found(path)).collect();
+        names.extend(source.cloned());
+        names.retain(|name| std::fs::symlink_metadata(name).is_ok());
+        names
+    }
+
+    fn note_removal(&self, mut names: Vec<PathBuf>) {
+        names.retain(|name| {
+            std::fs::symlink_metadata(name).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        });
+        if names.is_empty() {
+            return;
+        }
+        let mut list = self.queue.list();
+        let before = list.next;
+        list.removals.push(Removal {
+            by: self.id,
+            before,
+            names,
+        });
+    }
+}
+
+/// The arguments that make the paths of each command, in pairs: a folder and
+/// what is in it. The first path is the one a rename, move or delete takes away.
+fn arguments(command: &str) -> Option<&'static [(&'static str, Option<&'static str>)]> {
+    Some(match command {
+        "write_file" => &[("path", None)],
+        "create_file" | "create_dir" | "trash_path" => &[("root", Some("relative"))],
+        "rename_file" => &[("root", Some("oldRelative")), ("root", Some("newRelative"))],
+        "copy_path" => &[
+            ("srcRoot", Some("fromRelative")),
+            ("dstRoot", Some("toRelative")),
+        ],
+        "move_path" => &[
+            ("srcRoot", Some("srcRelative")),
+            ("dstRoot", Some("dstRelative")),
+        ],
+        _ => return None,
+    })
+}
+
+/// The paths of a call, and which call it is; `None` when it changes no file, or
+/// when an argument is missing, which its command refuses.
+fn call<R: Runtime>(command: &str, message: &InvokeMessage<R>) -> Option<(Vec<PathBuf>, usize)> {
+    let InvokeBody::Json(payload) = message.payload() else {
+        return None;
+    };
+    let text = |key: &str| payload.get(key)?.as_str().filter(|text| !text.is_empty());
+    // The place of the text in memory: the message owns it from its arrival to
+    // the end of the command, so no other call can have the same.
+    let id = |text: &str| text.as_ptr() as usize;
+    if command == "ai_write_config" {
+        let path = crate::ai_keychain::config_path(message.webview_ref()).ok()?;
+        return Some((vec![path], id(text("contents")?)));
+    }
+    let arguments = arguments(command)?;
+    let paths = arguments
+        .iter()
+        .map(|(folder, name)| {
+            let folder = Path::new(text(folder)?);
+            Some(match name {
+                Some(name) => plain(&folder.join(OsString::from(text(name)?))),
+                None => plain(folder),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((paths, id(text(arguments[0].0)?)))
+}
+
+/// Gives each call that changes files its place in the list, in the order the
+/// calls arrive, before `handler` starts its command.
+pub(crate) fn in_order<R: Runtime>(
+    handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if let Some((paths, id)) = call(invoke.message.command(), &invoke.message) {
+            // The command takes it back by `id` (`from_command`).
+            QUEUE.arrive(&paths, Some(id));
+        }
+        handler(invoke)
+    }
+}
+
+/// The place of this call. Commands take it as their first argument, so it is
+/// freed when another argument is refused.
+impl<'a, R: Runtime> CommandArg<'a, R> for Place {
+    fn from_command(command: CommandItem<'a, R>) -> Result<Self, InvokeError> {
+        let refused = || InvokeError::from(format!("invalid arguments for `{}`", command.name));
+        let (paths, id) = call(command.name, command.message).ok_or_else(refused)?;
+        let removes = matches!(command.name, "rename_file" | "move_path" | "trash_path");
+        let mut list = QUEUE.list();
+        let own = list.operations.iter_mut().find(|o| o.call == Some(id));
+        if let Some(own) = own {
+            own.call = None;
+            return Ok(Self {
+                queue: QUEUE.clone(),
+                id: own.id,
+                paths,
+                removes,
+            });
+        }
+        drop(list);
+        Ok(QUEUE.enter(paths, removes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_links::{link_dir, link_file};
+    use serde_json::{json, Value};
+    use std::{fs, sync::mpsc};
+    use tauri::{
+        ipc::{CallbackFn, InvokeResponse},
+        test::{mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY},
+        webview::InvokeRequest,
+        WebviewWindow, WebviewWindowBuilder,
+    };
+    use tempfile::tempdir;
+
+    /// Longer than anything here takes, so it only ends a test that hangs.
+    const DEADLINE: Duration = Duration::from_secs(20);
+
+    /// The commands behind the same entry as in the app.
+    struct Page {
+        _app: tauri::App<MockRuntime>,
+        webview: WebviewWindow<MockRuntime>,
+    }
+
+    struct Answer(mpsc::Receiver<Result<(), Value>>);
+    impl Answer {
+        fn get(&self) -> Result<(), String> {
+            self.0
+                .recv_timeout(DEADLINE)
+                .expect("the call is answered")
+                .map_err(|e| e.as_str().unwrap_or_default().to_owned())
+        }
+        fn arrived(&self) -> bool {
+            self.0.try_recv().is_ok()
+        }
+    }
+
+    impl Page {
+        fn new() -> Self {
+            let app = mock_builder()
+                .invoke_handler(in_order(tauri::generate_handler![
+                    crate::write_file,
+                    crate::rename_file,
+                    crate::trash_path,
+                    crate::create_file,
+                    crate::create_dir,
+                    crate::copy_path,
+                    crate::move_path
+                ]))
+                .build(mock_context(noop_assets()))
+                .unwrap();
+            let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .unwrap();
+            Self { _app: app, webview }
+        }
+
+        /// Calls a command without waiting for it, as the page does.
+        fn call(&self, command: &str, arguments: Value) -> Answer {
+            let (sender, answer) = mpsc::channel();
+            let origin = if cfg!(windows) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            };
+            self.webview.as_ref().clone().on_message(
+                InvokeRequest {
+                    cmd: command.into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: origin.parse().unwrap(),
+                    body: InvokeBody::Json(arguments),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.to_string(),
+                },
+                Box::new(move |_, _, response, _, _| {
+                    let _ = sender.send(match response {
+                        InvokeResponse::Ok(_) => Ok(()),
+                        InvokeResponse::Err(InvokeError(error)) => Err(error),
+                    });
+                }),
+            );
+            Answer(answer)
+        }
+
+        fn save(&self, path: &Path, content: &str) -> Answer {
+            self.call("write_file", json!({ "path": path, "content": content }))
+        }
+
+        fn rename(&self, root: &Path, old: &str, new: &str) -> Answer {
+            self.call(
+                "rename_file",
+                json!({ "root": root, "oldRelative": old, "newRelative": new }),
+            )
+        }
+
+        fn move_to(&self, from: &Path, old: &str, to: &Path, new: &str) -> Answer {
+            self.call(
+                "move_path",
+                json!({ "srcRoot": from, "srcRelative": old, "dstRoot": to, "dstRelative": new }),
+            )
+        }
+    }
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    /// An operation that works on a path until this is dropped: what is called
+    /// meanwhile has all arrived before anything on that path runs.
+    struct Held(#[allow(dead_code)] mpsc::Sender<()>);
+    fn hold(path: &Path) -> Held {
+        let (end, ends) = mpsc::channel::<()>();
+        let (started, starts) = mpsc::channel();
+        drop(spawn(Place::last(&[path]), move |_| {
+            started.send(()).unwrap();
+            let _ = ends.recv();
+            Ok(())
+        }));
+        starts.recv_timeout(DEADLINE).unwrap();
+        Held(end)
+    }
+
+    /// Runs work in a place without the page, for what the commands cannot do
+    /// in a test (the trash of the person, a panic).
+    fn spawn(
+        place: Place,
+        work: impl FnOnce(bool) -> Result<(), String> + Send + 'static,
+    ) -> tauri::async_runtime::JoinHandle<Result<(), String>> {
+        tauri::async_runtime::spawn(place.run(work))
+    }
+
+    #[test]
+    fn saves_land_in_the_order_they_were_called() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        for round in 0..100 {
+            // The older texts are longer, so they take longer to reach the disk.
+            let texts: Vec<_> = (0..8)
+                .map(|i| format!("{round}-{i}-{}", "x".repeat((7 - i) * 40_000)))
+                .collect();
+            let answers: Vec<_> = texts.iter().map(|text| page.save(&doc, text)).collect();
+            for answer in answers {
+                answer.get().unwrap();
+            }
+            let seen = read(&doc);
+            assert!(seen == texts[7], "round {round}: {}", &seen[..6]);
+        }
+    }
+
+    #[test]
+    fn a_rename_takes_the_newest_text_and_the_old_name_stays_away() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let held = hold(&doc);
+        let saves = [page.save(&doc, "newer"), page.save(&doc, "newest")];
+        let renamed = page.rename(dir.path(), "doc.md", "moved.md");
+        let late = page.save(&doc, "late");
+        drop(held);
+        for answer in saves {
+            answer.get().unwrap();
+        }
+        renamed.get().unwrap();
+        assert_eq!(
+            late.get().unwrap_err(),
+            "The file was renamed, moved or deleted before it was saved"
+        );
+        assert!(!doc.exists());
+        assert_eq!(read(&dir.path().join("moved.md")), "newest");
+    }
+
+    #[test]
+    fn a_renamed_folder_takes_the_newest_text_and_does_not_come_back() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        fs::create_dir_all(folder.join("deep")).unwrap();
+        let doc = folder.join("deep").join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let held = hold(&doc);
+        let saved = page.save(&doc, "newest");
+        let renamed = page.rename(dir.path(), "folder", "moved");
+        let late = page.save(&doc, "late");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!renamed.arrived(), "it waits for a save inside the folder");
+        drop(held);
+        saved.get().unwrap();
+        renamed.get().unwrap();
+        assert_eq!(late.get().unwrap_err(), GONE);
+        assert!(!folder.exists());
+        assert_eq!(read(&dir.path().join("moved/deep/doc.md")), "newest");
+    }
+
+    /// The copy and the delete of a move between disks are one operation.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_move_between_disks_takes_the_newest_text() {
+        use std::os::unix::fs::MetadataExt;
+        let page = Page::new();
+        let (from, to) = (
+            tempdir().unwrap(),
+            tempfile::tempdir_in("/dev/shm").unwrap(),
+        );
+        let device = |path: &Path| fs::metadata(path).unwrap().dev();
+        assert_ne!(device(from.path()), device(to.path()), "needs two disks");
+        let doc = from.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let held = hold(&doc);
+        let saved = page.save(&doc, "newest");
+        let moved = page.move_to(from.path(), "doc.md", to.path(), "doc.md");
+        let after = page.save(&to.path().join("doc.md"), "after the move");
+        let late = page.save(&doc, "late");
+        drop(held);
+        saved.get().unwrap();
+        moved.get().unwrap();
+        after.get().unwrap();
+        assert_eq!(late.get().unwrap_err(), GONE);
+        assert!(!doc.exists());
+        assert_eq!(read(&to.path().join("doc.md")), "after the move");
+    }
+
+    #[test]
+    fn a_deleted_document_does_not_come_back() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let held = hold(&doc);
+        let saved = page.save(&doc, "newest");
+        let target = doc.clone();
+        let deleted = spawn(Place::last(&[&doc]), move |_| {
+            fs::remove_file(target).map_err(|e| e.to_string())
+        });
+        let late = page.save(&doc, "late");
+        drop(held);
+        saved.get().unwrap();
+        tauri::async_runtime::block_on(deleted).unwrap().unwrap();
+        assert_eq!(late.get().unwrap_err(), GONE);
+        assert!(!doc.exists());
+        // A call made after the delete is a new document.
+        page.save(&doc, "again").get().unwrap();
+        assert_eq!(read(&doc), "again");
+    }
+
+    #[test]
+    fn a_save_after_a_rename_that_failed_is_done() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        fs::write(dir.path().join("taken.md"), "other").unwrap();
+        let held = hold(&doc);
+        let renamed = page.rename(dir.path(), "doc.md", "taken.md");
+        let saved = page.save(&doc, "new");
+        drop(held);
+        assert_eq!(renamed.get().unwrap_err(), "destination already exists");
+        saved.get().unwrap();
+        assert_eq!(read(&doc), "new");
+        assert_eq!(read(&dir.path().join("taken.md")), "other");
+    }
+
+    #[test]
+    fn a_link_and_its_target_are_one_file() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let doc = real.join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        link_dir(&real, dir.path().join("linked"));
+        link_file(&doc, dir.path().join("link.md"));
+        for link in ["linked/doc.md", "link.md"] {
+            let link = dir.path().join(link);
+            let held = hold(&doc);
+            let through = page.save(&link, "through the link");
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!through.arrived(), "it waits for the real file");
+            let direct = page.save(&doc, "direct");
+            drop(held);
+            through.get().unwrap();
+            direct.get().unwrap();
+            assert_eq!(read(&doc), "direct");
+        }
+        // The rename takes the document away under its other name too.
+        let held = hold(&doc);
+        let renamed = page.rename(&real, "doc.md", "moved.md");
+        let late = page.save(&dir.path().join("linked/doc.md"), "late");
+        std::thread::sleep(Duration::from_millis(50));
+        drop(held);
+        renamed.get().unwrap();
+        assert_eq!(late.get().unwrap_err(), GONE);
+        assert!(!doc.exists());
+    }
+
+    #[test]
+    fn a_renamed_link_does_not_come_back_under_another_name_of_its_folder() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("doc.md"), "old").unwrap();
+        link_file("doc.md", real.join("link.md"));
+        let alias = dir.path().join("alias");
+        link_dir(&real, &alias);
+        let held = hold(&alias);
+        let renamed = page.rename(&alias, "link.md", "other.md");
+        let late = page.save(&real.join("link.md"), "late");
+        std::thread::sleep(Duration::from_millis(50));
+        drop(held);
+        renamed.get().unwrap();
+        assert_eq!(late.get().unwrap_err(), GONE);
+        assert!(fs::symlink_metadata(real.join("link.md")).is_err());
+        assert_eq!(read(&real.join("doc.md")), "old");
+    }
+
+    /// What it waited for changed the files its path leads to.
+    #[test]
+    fn an_operation_looks_for_its_files_again_after_the_wait() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        for name in ["one", "two"] {
+            fs::create_dir(folder(name)).unwrap();
+            fs::write(folder(name).join("doc.md"), name).unwrap();
+        }
+        link_dir(folder("one"), folder("link"));
+        let first = hold(&folder("link"));
+        let second = hold(&folder("two").join("doc.md"));
+        let saved = page.save(&folder("link").join("doc.md"), "new");
+        std::thread::sleep(Duration::from_millis(50));
+        fs::rename(folder("link"), folder("away")).unwrap();
+        link_dir(folder("two"), folder("link"));
+        drop(first);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!saved.arrived(), "it waits for the file it leads to now");
+        drop(second);
+        saved.get().unwrap();
+        assert_eq!(read(&folder("one").join("doc.md")), "one");
+        assert_eq!(read(&folder("two").join("doc.md")), "new");
+    }
+
+    /// Renaming a link leaves its target where it is.
+    #[test]
+    fn a_save_to_the_target_of_a_renamed_link_is_done() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        link_file(&doc, dir.path().join("link.md"));
+        let held = hold(&doc);
+        let renamed = page.rename(dir.path(), "link.md", "other.md");
+        let saved = page.save(&doc, "new");
+        drop(held);
+        renamed.get().unwrap();
+        saved.get().unwrap();
+        assert_eq!(read(&doc), "new");
+    }
+
+    /// Each command waits for an operation on each of its paths.
+    #[test]
+    fn every_command_waits_for_its_files() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let two = |from: &str, to: &str| json!({ "srcRoot": root, from: "missing/a", "dstRoot": root, to: "missing/b" });
+        // The sources do not exist: nothing reaches the trash of the person.
+        let calls = [
+            (
+                "write_file",
+                json!({ "path": root.join("missing/a"), "content": "x" }),
+                &["a"][..],
+            ),
+            (
+                "create_file",
+                json!({ "root": root, "relative": "missing/a" }),
+                &["a"],
+            ),
+            (
+                "create_dir",
+                json!({ "root": root, "relative": "missing/a" }),
+                &["a"],
+            ),
+            (
+                "trash_path",
+                json!({ "root": root, "relative": "missing/a" }),
+                &["a"],
+            ),
+            (
+                "rename_file",
+                json!({ "root": root, "oldRelative": "missing/a", "newRelative": "missing/b" }),
+                &["a", "b"],
+            ),
+            ("copy_path", two("fromRelative", "toRelative"), &["a", "b"]),
+            ("move_path", two("srcRelative", "dstRelative"), &["a", "b"]),
+        ];
+        for (command, arguments, paths) in calls {
+            for path in paths {
+                let held = hold(&root.join("missing").join(path));
+                let answer = page.call(command, arguments.clone());
+                std::thread::sleep(Duration::from_millis(30));
+                assert!(!answer.arrived(), "{command} did not wait for {path}");
+                drop(held);
+                let _ = answer.get();
+                let _ = fs::remove_dir_all(root.join("missing"));
+            }
+        }
+    }
+
+    /// The save of a pipe that nobody reads never ends, like the one on a drive
+    /// that does not answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_that_hangs_stops_only_its_own_file() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let doc = dir.path().join("doc.md");
+        let hung: Vec<_> = (0..20).map(|_| page.save(&pipe, "text")).collect();
+        for i in 0..20 {
+            let start = Instant::now();
+            page.save(&doc, &i.to_string()).get().unwrap();
+            // The exit of the app gives its saves 2 s.
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "{:?}",
+                start.elapsed()
+            );
+        }
+        assert_eq!(read(&doc), "19");
+        assert!(!hung[0].arrived());
+        // Lets them end, so nothing of this test stays behind.
+        let mut texts = String::new();
+        while texts.len() < 20 * "text".len() {
+            texts += &read(&pipe);
+        }
+        assert_eq!(texts, "text".repeat(20));
+        for answer in hung {
+            answer.get().unwrap();
+        }
+    }
+
+    /// The drive hangs before the operation learns its files: the others do not
+    /// know whether it is about theirs, and wait only a moment.
+    #[test]
+    fn an_operation_with_unknown_files_holds_the_others_only_for_a_moment() {
+        let queue = Queue::new();
+        let dir = tempdir().unwrap();
+        queue.arrive(&[dir.path().join("hung/doc.md")], None);
+        let run = || {
+            let place = queue.enter(vec![dir.path().join("doc.md")], false);
+            let start = Instant::now();
+            tauri::async_runtime::block_on(spawn(place, |_| Ok(())))
+                .unwrap()
+                .unwrap();
+            start.elapsed()
+        };
+        let first = run();
+        assert!(first > Duration::from_millis(100), "{first:?}");
+        assert!(first < Duration::from_millis(900), "{first:?}");
+        let second = run();
+        assert!(second < Duration::from_millis(100), "{second:?}");
+    }
+
+    #[test]
+    fn an_operation_that_ends_badly_leaves_the_list() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        let then_saved = |text: &str| {
+            page.save(&doc, text).get().unwrap();
+            assert_eq!(read(&doc), text);
+        };
+        // An error.
+        page.rename(dir.path(), "doc.md", "b.md").get().unwrap_err();
+        then_saved("after an error");
+        // An argument that is refused after the place was taken.
+        page.call("write_file", json!({ "path": doc }))
+            .get()
+            .unwrap_err();
+        then_saved("after a refused argument");
+        // A panic.
+        let panicked = spawn(Place::last(&[&doc]), |_| panic!("on purpose"));
+        tauri::async_runtime::block_on(panicked)
+            .unwrap()
+            .unwrap_err();
+        then_saved("after a panic");
+        // A cancelled wait.
+        let held = hold(&doc);
+        let cancelled = spawn(Place::last(&[&doc]), |_| panic!("it never runs"));
+        std::thread::sleep(Duration::from_millis(30));
+        cancelled.abort();
+        let _ = tauri::async_runtime::block_on(cancelled);
+        drop(held);
+        then_saved("after a cancelled wait");
+    }
+
+    /// Cancelled while it works, it keeps its place until the work ends.
+    #[test]
+    fn work_that_nobody_waits_for_keeps_its_place() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        let (started, starts) = mpsc::channel();
+        let (end, ends) = mpsc::channel::<()>();
+        let working = spawn(Place::last(&[&doc]), move |_| {
+            started.send(()).unwrap();
+            let _ = ends.recv();
+            Ok(())
+        });
+        starts.recv_timeout(DEADLINE).unwrap();
+        working.abort();
+        let _ = tauri::async_runtime::block_on(working);
+        let saved = page.save(&doc, "text");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!saved.arrived());
+        end.send(()).unwrap();
+        saved.get().unwrap();
+    }
+
+    /// Saves, renames of the document and of its folder, moves to another
+    /// workspace and deletes, all called without waiting. Whatever the order in
+    /// which their tasks run, there is one document, with the newest text.
+    /// `MARKDRAW_TEST_SEED` repeats a run.
+    #[test]
+    fn overlapping_operations_leave_one_document_with_the_newest_text() {
+        let seed = std::env::var("MARKDRAW_TEST_SEED")
+            .ok()
+            .and_then(|seed| seed.parse().ok())
+            .unwrap_or_else(|| {
+                let mut seed = [0; 8];
+                getrandom::fill(&mut seed).unwrap();
+                u64::from_le_bytes(seed)
+            });
+        println!("MARKDRAW_TEST_SEED={seed}");
+        let mut state = seed;
+        // SplitMix64.
+        let mut random = move |below: u64| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) % below
+        };
+        let page = Page::new();
+        let end = Instant::now() + Duration::from_secs(3);
+        let mut round = 0;
+        while Instant::now() < end {
+            round += 1;
+            let dir = tempdir().unwrap();
+            let roots = [dir.path().join("one"), dir.path().join("two")];
+            for root in &roots {
+                fs::create_dir(root).unwrap();
+            }
+            let (mut root, mut folder, mut name, mut fresh) =
+                (0, "f0".to_string(), "d0".to_string(), 0);
+            fs::create_dir(roots[0].join("f0")).unwrap();
+            fs::write(roots[0].join("f0/d0"), "start").unwrap();
+            let mut text = "start".to_string();
+            // Held: everything arrives before anything runs, so a save called
+            // with a name that an operation took away must be refused.
+            let held = (random(2) == 0).then(|| hold(dir.path()));
+            let mut done = Vec::new();
+            let mut late = Vec::new();
+            let mut alive = true;
+            for step in 0..3 + random(10) {
+                let path = roots[root].join(&folder).join(&name);
+                let mut took = true;
+                match random(8) {
+                    0 => {
+                        fresh += 1;
+                        let new = format!("d{fresh}");
+                        done.push(page.rename(
+                            &roots[root],
+                            &format!("{folder}/{name}"),
+                            &format!("{folder}/{new}"),
+                        ));
+                        name = new;
+                    }
+                    1 => {
+                        fresh += 1;
+                        let new = format!("f{fresh}");
+                        done.push(page.rename(&roots[root], &folder, &new));
+                        folder = new;
+                    }
+                    2 => {
+                        fresh += 1;
+                        let new = format!("f{fresh}");
+                        done.push(page.move_to(
+                            &roots[root],
+                            &format!("{folder}/{name}"),
+                            &roots[1 - root],
+                            &format!("{new}/{name}"),
+                        ));
+                        (root, folder) = (1 - root, new);
+                    }
+                    3 if held.is_some() && random(4) == 0 => {
+                        let target = path.clone();
+                        drop(spawn(Place::last(&[&path]), move |_| {
+                            fs::remove_file(target).map_err(|e| e.to_string())
+                        }));
+                        alive = false;
+                    }
+                    _ => {
+                        text = format!("{step}-{}", "x".repeat(random(60_000) as usize));
+                        done.push(page.save(&path, &text));
+                        took = false;
+                    }
+                }
+                if took && held.is_some() {
+                    late.push(page.save(&path, "late"));
+                }
+                if !alive {
+                    break;
+                }
+            }
+            drop(held);
+            for answer in done {
+                answer.get().unwrap();
+            }
+            for answer in late {
+                assert_eq!(answer.get().unwrap_err(), GONE, "round {round}");
+            }
+            let mut found = Vec::new();
+            let mut folders = roots.to_vec();
+            while let Some(folder) = folders.pop() {
+                for entry in fs::read_dir(folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        folders.push(path);
+                    } else {
+                        found.push(path);
+                    }
+                }
+            }
+            let expected = roots[root].join(&folder).join(&name);
+            assert_eq!(
+                found,
+                if alive { vec![expected] } else { vec![] },
+                "round {round}"
+            );
+            if alive {
+                assert!(read(&found[0]) == text, "round {round}: an older text");
+            }
+        }
+        println!("{round} rounds");
+    }
+}

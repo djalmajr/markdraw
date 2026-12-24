@@ -117,4 +117,37 @@ describe("edit-save-document: a save replaces the file in one step (MRK-204)", (
       await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toBe("from another program");
     },
   );
+
+  // The page calls and does not wait, as an autosave followed by Ctrl+S or by a
+  // rename. The rules are tested in apps/desktop/src-tauri/src/file_queue.rs;
+  // only the real webview shows that its calls arrive in the order it made them.
+  test(
+    "edit-save-document: calls made in a row take effect in the order the page made them",
+    { platforms: ["tauri"] },
+    async ({ tauri, folder }) => {
+      const result = JSON.parse(String(await tauri.evalJs(`(async () => {
+        const { invoke } = window.__TAURI__.core;
+        const root = ${JSON.stringify(folder.real)};
+        const wrong = [];
+        for (let round = 0; round < 50; round++) {
+          const from = 'order-' + round + '.md';
+          const to = 'moved-' + round + '.md';
+          const calls = [];
+          // The older texts are longer, so they take longer to reach the disk.
+          for (let i = 0; i < 8; i++) {
+            calls.push(invoke('write_file', { path: root + '/' + from, content: round + '-' + i + 'x'.repeat((7 - i) * 20000) }));
+          }
+          calls.push(invoke('rename_file', { root, oldRelative: from, newRelative: to }));
+          await Promise.all(calls);
+          const text = await invoke('read_file', { path: root + '/' + to });
+          if (text !== round + '-7') wrong.push(round + ': ' + text.slice(0, 8));
+        }
+        return JSON.stringify(wrong);
+      })()`))) as string[];
+      expect(result).toEqual([]);
+      const names = readdirSync(folder.real);
+      expect(names.filter((name) => name.startsWith("order-"))).toEqual([]);
+      expect(names.filter((name) => name.startsWith("moved-"))).toHaveLength(50);
+    },
+  );
 });

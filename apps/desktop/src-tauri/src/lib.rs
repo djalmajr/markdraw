@@ -87,6 +87,9 @@ mod hyprland;
 mod media_guard;
 mod media_read;
 mod safe_write;
+// One operation at a time on a file, in the order the frontend asked.
+mod file_queue;
+use file_queue::Place;
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
 mod window_caps;
@@ -382,71 +385,99 @@ async fn read_files_relative(
 }
 
 #[tauri::command]
-async fn write_file(path: String, content: String) -> Result<(), String> {
-    // Create parent dirs first so callers can write into not-yet-existing
-    // folders (e.g. `.markdraw/plans/`) without a separate mkdir round-trip.
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    safe_write::write(Path::new(&path), content.as_bytes()).map_err(|e| e.to_string())
+async fn write_file(place: Place, path: String, content: String) -> Result<(), String> {
+    place
+        .run(move |gone| {
+            // The text belongs to a document that has another name now, or none.
+            if gone {
+                return Err(file_queue::GONE.into());
+            }
+            // Create parent dirs first so callers can write into not-yet-existing
+            // folders (e.g. `.markdraw/plans/`) without a separate mkdir round-trip.
+            if let Some(parent) = std::path::Path::new(&path).parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            safe_write::write(Path::new(&path), content.as_bytes()).map_err(|e| e.to_string())
+        })
+        .await
 }
 
 #[tauri::command]
 async fn rename_file(
+    place: Place,
     root: String,
     old_relative: String,
     new_relative: String,
 ) -> Result<(), String> {
-    rename_file_impl(&PathBuf::from(&root), &old_relative, &new_relative)
+    place
+        .run(move |_| rename_file_impl(&PathBuf::from(&root), &old_relative, &new_relative))
+        .await
 }
 
 #[tauri::command]
-async fn trash_path(root: String, relative: String) -> Result<(), String> {
-    let target_canon = resolve_within_root(&PathBuf::from(&root), &relative)?;
-    trash::delete(&target_canon).map_err(|e| e.to_string())
+async fn trash_path(place: Place, root: String, relative: String) -> Result<(), String> {
+    place
+        .run(move |_| {
+            let target_canon = resolve_within_root(&PathBuf::from(&root), &relative)?;
+            trash::delete(&target_canon).map_err(|e| e.to_string())
+        })
+        .await
 }
 
 #[tauri::command]
-async fn create_file(root: String, relative: String) -> Result<(), String> {
-    create_file_impl(&PathBuf::from(&root), &relative)
+async fn create_file(place: Place, root: String, relative: String) -> Result<(), String> {
+    place
+        .run(move |_| create_file_impl(&PathBuf::from(&root), &relative))
+        .await
 }
 
 #[tauri::command]
-async fn create_dir(root: String, relative: String) -> Result<(), String> {
-    create_dir_impl(&PathBuf::from(&root), &relative)
+async fn create_dir(place: Place, root: String, relative: String) -> Result<(), String> {
+    place
+        .run(move |_| create_dir_impl(&PathBuf::from(&root), &relative))
+        .await
 }
 
 #[tauri::command]
 async fn copy_path(
+    place: Place,
     src_root: String,
     from_relative: String,
     dst_root: String,
     to_relative: String,
 ) -> Result<(), String> {
-    copy_path_impl(
-        &PathBuf::from(&src_root),
-        &from_relative,
-        &PathBuf::from(&dst_root),
-        &to_relative,
-    )
+    place
+        .run(move |_| {
+            copy_path_impl(
+                &PathBuf::from(&src_root),
+                &from_relative,
+                &PathBuf::from(&dst_root),
+                &to_relative,
+            )
+        })
+        .await
 }
 
 #[tauri::command]
 async fn move_path(
+    place: Place,
     src_root: String,
     src_relative: String,
     dst_root: String,
     dst_relative: String,
 ) -> Result<(), String> {
-    move_path_impl(
-        &PathBuf::from(&src_root),
-        &src_relative,
-        &PathBuf::from(&dst_root),
-        &dst_relative,
-    )
+    place
+        .run(move |_| {
+            move_path_impl(
+                &PathBuf::from(&src_root),
+                &src_relative,
+                &PathBuf::from(&dst_root),
+                &dst_relative,
+            )
+        })
+        .await
 }
 
-/// Read a file by joining `relative` to `root`. Public for testing.
 pub fn read_file_relative_impl(root: &Path, relative: &str) -> Result<String, String> {
     let full = root.join(relative);
     std::fs::read_to_string(&full).map_err(|e| e.to_string())
@@ -929,6 +960,12 @@ impl Watched {
 
     /// `None` when nothing in the event is left for the caller.
     fn filter(&self, mut event: notify::Event) -> Option<notify::Event> {
+        // The system lost events, and says neither which nor where: anything the
+        // caller asked for may have changed.
+        if event.need_rescan() && event.paths.is_empty() {
+            event.paths = self.asked.iter().cloned().collect();
+            return Some(event);
+        }
         if !is_content_change(&event.kind) {
             return None;
         }
@@ -943,7 +980,6 @@ impl Watched {
         {
             return None;
         }
-        // An event without paths (a rescan) is for the caller as it is.
         if event.paths.is_empty() {
             return Some(event);
         }
@@ -1851,7 +1887,7 @@ pub fn run() {
         .manage(CliStreamManager::default())
         .manage(IndexManager::default())
         .manage(html_preview::HtmlPreviewState::default())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(file_queue::in_order(tauri::generate_handler![
             mcp_set_roots,
             mcp_state_respond,
             mcp_approval_respond,
@@ -1920,7 +1956,7 @@ pub fn run() {
             html_preview_register,
             html_preview_set_overlay,
             html_preview_clear_overlay,
-        ])
+        ]))
         .build({
             let mut context = tauri_context();
             #[cfg(target_os = "linux")]
@@ -3305,7 +3341,12 @@ mod tests {
     ) {
         let only = vec![shown(doc)];
         for text in ["first save", "second save"] {
-            tauri::async_runtime::block_on(super::write_file(shown(through), text.into())).unwrap();
+            tauri::async_runtime::block_on(super::write_file(
+                Place::last(&[through]),
+                shown(through),
+                text.into(),
+            ))
+            .unwrap();
             let (batches, paths, seen) = reported(payloads);
             assert_eq!((&paths, seen.as_str()), (&only, text));
             // The debouncer sometimes delivers one change twice, when its events
@@ -3358,6 +3399,45 @@ mod tests {
         let payloads = collect_payloads(&app, "fs-tree-change", &doc);
         start_watching(&app, true, &root);
         reports_only(&payloads, &doc, &doc);
+    }
+
+    /// The system drops events when too many come at once: thousands of files in
+    /// the folder of the document. It says so, and the document is reported.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_document_is_reported_when_the_system_loses_events() {
+        use notify::{event::Flag, Event, EventKind};
+        // What `notify` sends for it (`Q_OVERFLOW`).
+        let lost = || Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        let mut watched = Watched::default();
+        watched.asked.insert(PathBuf::from("/folder/doc.md"));
+        watched.folders.insert(PathBuf::from("/folder"));
+        let seen = watched.filter(lost()).unwrap();
+        assert_eq!(seen.paths, [PathBuf::from("/folder/doc.md")]);
+
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let payloads = collect_payloads(&app, "fs-change", &doc);
+        start_watching(&app, false, &doc);
+        // More events than the queue of the system holds (16384 by default),
+        // and the change of the document after it is full.
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let (dir, doc) = (dir.path(), &doc);
+                scope.spawn(move || {
+                    for i in 0..10_000 {
+                        fs::write(dir.join(format!("{writer}-{i}")), "x").unwrap();
+                        if (writer, i) == (0, 9_000) {
+                            fs::write(doc, "in the burst").unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let (_, paths, seen) = reported(&payloads);
+        assert_eq!((paths, seen.as_str()), (vec![shown(&doc)], "in the burst"));
     }
 
     // Linux only: macOS names the target of the link, and Windows watches the
@@ -3895,9 +3975,13 @@ mod tests {
         let file_path = root.join("out.txt");
         let payload = "markdraw-write-guard\n";
 
-        super::write_file(file_path.to_string_lossy().to_string(), payload.to_string())
-            .await
-            .unwrap();
+        super::write_file(
+            Place::last(&[&file_path]),
+            file_path.to_string_lossy().to_string(),
+            payload.to_string(),
+        )
+        .await
+        .unwrap();
         let read_back = fs::read_to_string(&file_path).unwrap();
         assert_eq!(read_back, payload, "Ok(()) mutation would skip the write");
     }
@@ -3909,6 +3993,7 @@ mod tests {
         write_file(&root.join("old.md"), "x");
 
         super::rename_file(
+            Place::last(&[&root.join("old.md"), &root.join("new.md")]),
             root.to_string_lossy().to_string(),
             "old.md".to_string(),
             "new.md".to_string(),
@@ -3931,6 +4016,7 @@ mod tests {
         write_file(&root.join("inside.md"), "x");
 
         let escape = super::trash_path(
+            Place::last(&[&root.join("../escape.md")]),
             root.to_string_lossy().to_string(),
             "../escape.md".to_string(),
         )
