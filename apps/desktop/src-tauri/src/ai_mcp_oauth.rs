@@ -8,7 +8,6 @@
 
 use std::time::Duration;
 
-use keyring::Entry;
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, CredentialStore, InMemoryStateStore, StoredCredentials,
 };
@@ -16,6 +15,8 @@ use tauri::{AppHandle, Runtime};
 use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+use crate::ai_keychain::SecretEntry;
 
 /// Keychain service for stored MCP OAuth credentials: the API-key service
 /// (see the SERVICE doc in ai_keychain.rs) plus `.mcp-oauth`, so the two
@@ -44,8 +45,8 @@ impl KeychainCredentialStore {
         }
     }
 
-    fn entry(&self) -> Result<Entry, AuthError> {
-        Entry::new(&oauth_service(), &self.server_id)
+    fn entry(&self) -> Result<SecretEntry, AuthError> {
+        SecretEntry::open(&oauth_service(), &self.server_id)
             .map_err(|e| AuthError::InternalError(format!("keychain entry: {e}")))
     }
 }
@@ -53,11 +54,11 @@ impl KeychainCredentialStore {
 #[async_trait::async_trait]
 impl CredentialStore for KeychainCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        match self.entry()?.get_password() {
-            Ok(json) => serde_json::from_str(&json)
+        match self.entry()?.get() {
+            Ok(Some(json)) => serde_json::from_str(&json)
                 .map(Some)
                 .map_err(|e| AuthError::InternalError(format!("deserialize credentials: {e}"))),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Ok(None) => Ok(None),
             Err(e) => Err(AuthError::InternalError(format!("keychain read: {e}"))),
         }
     }
@@ -66,15 +67,14 @@ impl CredentialStore for KeychainCredentialStore {
         let json = serde_json::to_string(&credentials)
             .map_err(|e| AuthError::InternalError(format!("serialize credentials: {e}")))?;
         self.entry()?
-            .set_password(&json)
+            .set(&json)
             .map_err(|e| AuthError::InternalError(format!("keychain write: {e}")))
     }
 
     async fn clear(&self) -> Result<(), AuthError> {
-        match self.entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(AuthError::InternalError(format!("keychain delete: {e}"))),
-        }
+        self.entry()?
+            .delete()
+            .map_err(|e| AuthError::InternalError(format!("keychain delete: {e}")))
     }
 }
 

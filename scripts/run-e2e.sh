@@ -21,7 +21,10 @@
 #     the OS-keychain service name (ai_keychain.rs). This script exports
 #     `app.markdraw-e2e` for its instance, so API keys and MCP OAuth tokens
 #     never touch the hand-run dev app's `app.markdraw-dev` items.
-#     Release builds ignore the variable.
+#     `MARKDRAW_KEYRING_STORE=memory` goes further: the instance keeps its
+#     keys in its own memory and never calls the OS password service. They
+#     survive a page reload and are gone when the instance closes.
+#     Release builds ignore both variables.
 # This script NEVER reuses a bridge it did not spawn: if either port is
 # already bound before launch it refuses to run, instead of driving (and
 # tearing down) someone else's app.
@@ -57,6 +60,9 @@ export MARKDRAW_VITE_PORT="$VITE_PORT"
 # MCP OAuth tokens live under `app.markdraw-e2e[.mcp-oauth]`, never under
 # the hand-run dev app's `app.markdraw-dev`.
 export MARKDRAW_KEYRING_SERVICE=app.markdraw-e2e
+# Debug-only too: keep them in the memory of the app, out of the user's own
+# password service (gnome-keyring crashes under the suite's page reloads).
+export MARKDRAW_KEYRING_STORE=memory
 
 mkdir -p .tmp
 LOG_DIR="$(mktemp -d "$PWD/.tmp/e2e-run-XXXXXX")"
