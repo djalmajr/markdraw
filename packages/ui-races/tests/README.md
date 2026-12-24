@@ -190,15 +190,15 @@ to disk.
 Mounts the **real** `Editor` and reuses the **real** `createFileAutosave`
 over an in-memory file API — the module loads without a Tauri runtime,
 so the production guard logic (1 s timer, fire-time identity/dirty
-guards) is what runs; the pane behind it is a signal-only harness stub
-(the slice the autosave reads: buffers, file identity, tab), and the
-save target mirrors `folder.ts handleEditorSave` (read buffer
-synchronously, write, update `savedContent` under the post-await
+guards) is what runs; the panes behind it are the **real** pane manager,
+tab store, merge and history store, and the save target mirrors
+`folder.ts handleEditorSave` (read buffer synchronously, write, update `savedContent` under the post-await
 identity guards). Competing actions, one per step: **type** (real
 keystrokes at the document end), **swap** (the tab-switch content
 change), **undo** (the toolbar `undoTrigger` path — offered only while
 the UI offers it, i.e. `canUndo`), **clock advance** (50 ms races the
-autosave timer, 1100 ms crosses the delay).
+autosave timer, 1100 ms crosses the delay), **collapse** (the split is
+collapsed and the closing pane's version moves into this one).
 
 Invariants asserted in `check` after every settled step:
 
@@ -258,16 +258,23 @@ soho mutation-guard <copy> --source <worktree>
 cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install   # lefthook prepare may fail (no git in copy)
 ```
 
-Plant the defect back in the copy's `packages/ui/src/components/editor.tsx`
-(swap dispatch: drop `Transaction.addToHistory.of(false)` from the
-annotations — `annotations: [externalContentSwap.of(true)]`), then from
-the copy's `packages/ui-races`:
+Plant the defect back in the copy's `packages/ui/src/components/editor.tsx`:
+in the tab-change branch of the document effect, replace the
+`installState(restored ?? EditorState.create(...))` call with a dispatch
+that replaces the whole document and is tagged only
+`externalContentSwap.of(true)`, so that the undo history records it. Then
+from the copy's `packages/ui-races`:
 
 ```sh
 bunx tear test tests/editor-swap-undo.tear.tsx --runs 10
 # as shipped (fixed):  exit 0 — the search finds no violation
 # defect planted back: exit 1 — swap-not-undoable / no-cross-write fire
 ```
+
+Since MRK-161 a tab change installs a whole state, and only a disk reload
+goes through `swapDocument`. Dropping `Transaction.addToHistory.of(false)`
+there does not fail this model, which has no reload action:
+`packages/ui/src/components/editor.vtest.tsx` covers it (three tests fail).
 
 Release the copy with `soho copies release <copy>`.
 

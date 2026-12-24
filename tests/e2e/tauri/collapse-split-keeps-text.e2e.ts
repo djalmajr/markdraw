@@ -1,0 +1,204 @@
+// MRK-161 — collapsing the split keeps the text of the pane that closes.
+//
+// The editor used to be given only the saved text of a tab: after a collapse,
+// the merged tab opened without its unsaved text (empty for a draft), and the
+// next keystroke replaced the whole document with that one character. With a
+// file on disk, autosave then wrote the loss.
+import { cpSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, test as baseTest } from "e2e";
+import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
+import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "./support/settled.ts";
+
+type TauriTestFixtures = TestFixtures & TauriFixtures;
+const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
+
+const PROJECT_ROOT = join(
+  fileURLToPath(new URL(".", import.meta.url)),
+  "..",
+  "..",
+  "..",
+);
+const SAMPLE = join(
+  PROJECT_ROOT,
+  "apps/desktop/e2e/fixtures/sample-workspace",
+);
+
+const test = base.extend<{ wsRoot: string }>({
+  wsRoot: async ({ app, screen, tauri }, use) => {
+    const root = join(
+      PROJECT_ROOT,
+      ".tmp",
+      "e2e",
+      `mrk161-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+    );
+    cpSync(SAMPLE, root, { recursive: true });
+    try {
+      await app.clearState();
+      await tauri.evalJs(
+        `const __dev = window.__DEV__; if (!__dev || typeof __dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); await __dev.openFolder(${JSON.stringify(root)}); 'opened'`,
+      );
+      await expect(screen.getByText("notes.md")).toBeVisible();
+      await use(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+});
+
+interface PaneState {
+  active: boolean;
+  tabs: string[];
+  /** Text of the pane's editor; null when none is visible (Preview hides the
+   *  editor, it does not remove it). */
+  editor: string | null;
+}
+
+/** Every pane on screen, in order. */
+const readPanes = async (
+  tauri: TauriFixtures["tauri"],
+): Promise<PaneState[]> =>
+  JSON.parse(
+    String(
+      await tauri.evalJs(
+        `(() => JSON.stringify(Array.from(document.querySelectorAll('[data-pane-index]')).map((pane) => {
+          const editor = Array.from(pane.querySelectorAll('.cm-content')).find((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible');
+          return {
+            active: pane.classList.contains('pane-view-active'),
+            tabs: Array.from(pane.querySelectorAll('[data-tab-id]')).map((tab) => tab.getAttribute('aria-label')),
+            editor: editor ? editor.textContent : null,
+          };
+        })))()`,
+      ),
+    ),
+  ) as PaneState[];
+
+/** Typed in pane 2 and never present in the fixture documents. */
+const TYPED = "mrk161";
+
+const PANE_ONE = { tabs: ["notes.md"], editor: null };
+
+/** Pane 1 shows a saved file in Preview (its editor is hidden); pane 2 is
+ *  open, empty and active. */
+async function openSplit(
+  screen: TauriTestFixtures["screen"],
+  tauri: TauriFixtures["tauri"],
+) {
+  await screen.getByRole("navigation").getByText("notes.md").doubleTap();
+  await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
+  await screen.getByRole("button", /split editor/i).tap();
+  await expect
+    .poll(() => readPanes(tauri), { timeout: 10_000 })
+    .toEqual([
+      { active: false, ...PANE_ONE },
+      { active: true, tabs: [], editor: null },
+    ]);
+}
+
+/** Focus pane 1 by clicking its document, then collapse the split. */
+async function collapseFromPaneOne(
+  screen: TauriTestFixtures["screen"],
+  tauri: TauriFixtures["tauri"],
+  mergedTab: string,
+) {
+  await screen.getByRole("heading", "Sample notes").tap();
+  await screen.getByRole("button", /split editor/i).tap();
+  await expect
+    .poll(
+      async () =>
+        (await readPanes(tauri)).map(({ tabs, editor }) => ({ tabs, editor })),
+      { timeout: 10_000 },
+    )
+    .toEqual([{ tabs: ["notes.md", mergedTab], editor: null }]);
+}
+
+const visibleText = async (tauri: TauriFixtures["tauri"]) =>
+  (await readPanes(tauri)).map((pane) => pane.editor);
+
+/** The visible editor: the first textbox is the sidebar filter. */
+const editor = (screen: TauriTestFixtures["screen"]) =>
+  screen.getByRole("textbox").nth(1);
+
+describe("collapse the split with unsaved text (MRK-161)", () => {
+  test(
+    "split-panes: a draft of the pane that closes keeps its text, and typing adds to it",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await openSplit(screen, tauri);
+      await screen.getByRole("navigation").press("Control+Shift+p");
+      const palette = screen.getByPlaceholder("Type a command…");
+      await expect(palette).toBeVisible();
+      await palette.fill("New Scratch: Markdown");
+      await screen
+        .getByRole("option", { name: /New Scratch: Markdown/ })
+        .tap();
+      await expect(palette).toBeHidden();
+      await expect
+        .poll(async () => (await readPanes(tauri))[1]?.editor, {
+          timeout: 10_000,
+        })
+        .toBe("");
+      const draftName = (await readPanes(tauri))[1]!.tabs[0]!;
+      expect(draftName).toMatch(/^Untitled-\d+\.md$/);
+      await editor(screen).pressSequentially(TYPED);
+      await expect
+        .poll(async () => (await readPanes(tauri))[1]?.editor, {
+          timeout: 10_000,
+        })
+        .toBe(TYPED);
+
+      await collapseFromPaneOne(screen, tauri, draftName);
+      await screen.getByRole("button", draftName).tap();
+      expect(await settled(() => visibleText(tauri))).toEqual([TYPED]);
+
+      await editor(screen).press("Control+End");
+      await editor(screen).pressSequentially("X");
+      expect(await settled(() => visibleText(tauri))).toEqual([`${TYPED}X`]);
+    },
+  );
+
+  test(
+    "split-panes: an unsaved edit of a saved file survives the collapse, on screen and on disk",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      const path = join(wsRoot, "README.md");
+      const original = readFileSync(path, "utf8");
+      await openSplit(screen, tauri);
+      await screen.getByRole("navigation").getByText("README.md").doubleTap();
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+      await screen.getByRole("tab", "Edit").tap();
+      await expect
+        .poll(async () => (await readPanes(tauri))[1]?.editor ?? "", {
+          timeout: 10_000,
+        })
+        .toContain("Sample workspace");
+      const before = (await readPanes(tauri))[1]!.editor!;
+      await editor(screen).press("Control+End");
+      await editor(screen).pressSequentially(TYPED);
+
+      // Leaving the pane cancels its pending autosave: the edit stays unsaved.
+      await collapseFromPaneOne(screen, tauri, "README.md");
+      expect(await settled(async () => readFileSync(path, "utf8"))).toBe(
+        original,
+      );
+
+      // The tree has a README.md of its own, before the tab strip.
+      await screen.getByRole("button", "README.md").last().tap();
+      expect(await settled(() => visibleText(tauri))).toEqual([
+        `${before}${TYPED}`,
+      ]);
+
+      await editor(screen).press("Control+End");
+      await editor(screen).pressSequentially("X");
+      await expect
+        .poll(() => readFileSync(path, "utf8"), { timeout: 10_000 })
+        .toBe(`${original}${TYPED}X`);
+      expect(await settled(() => visibleText(tauri))).toEqual([
+        `${before}${TYPED}X`,
+      ]);
+    },
+  );
+});

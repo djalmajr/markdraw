@@ -6,7 +6,7 @@
 #    when the defect is planted back). Any other outcome fails the gate.
 # 2. Both tests: a short search round (25 runs each).
 #    editor-swap-undo (MRK-75) asserts its invariants directly since the
-#    fix landed (Transaction.addToHistory.of(false) on the swap dispatch) —
+#    fix landed (a tab change installs a whole editor state) —
 #    the knownBug masks and the masked-identity assertion (removed here,
 #    README: "Known-bug flip (MRK-75) — done"). The bite proof is
 #    a copy run: plant the defect back and the test must fail.

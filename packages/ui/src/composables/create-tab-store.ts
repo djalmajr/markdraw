@@ -396,7 +396,18 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   ): TabState | null | undefined {
     const currentId = activeId();
     let nextId = currentId;
-    const remaining = [...tabList()];
+    // The active tab's text lives in the pane until a snapshot: read it here,
+    // or the reopen history would keep the text of the last snapshot.
+    const remaining = tabList().map((tab) => tab.id === currentId && !tab.needsLoad
+      ? {
+          ...tab,
+          editorContent: pane.editorContent(),
+          savedContent: pane.savedContent(),
+          html: pane.html(),
+          frontmatter: pane.frontmatter(),
+          editorMode: pane.editorMode(),
+        }
+      : tab);
     for (const id of tabIds) {
       const index = remaining.findIndex((tab) => tab.id === id);
       if (index < 0) continue;

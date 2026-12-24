@@ -48,7 +48,21 @@ export interface PaneManager {
    *  survivor's is clean, appended as a separate tab when both carry
    *  different unsaved edits. No confirmation dialog. */
   collapseRightPane: () => void;
+  /** Called for every tab whose text the collapse moves, while the closing
+   *  pane still holds it: what the app keeps beside the pane signals (undo
+   *  steps, a preview conversion in flight, the include reader) moves with it. */
+  setTabMergeHandler: (handler: TabMergeHandler | null) => void;
 }
+
+export interface TabMerge {
+  source: PaneStore;
+  target: PaneStore;
+  /** The closing pane's tab. */
+  tab: TabState;
+  /** The id of the survivor's tab that holds its text now. */
+  targetId: TabId;
+}
+export type TabMergeHandler = (merge: TabMerge) => void;
 
 export interface PaneManagerConfig {
   /** Optional initial split ratio (0..1). Used by session restore so the
@@ -121,13 +135,15 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
     return newPane;
   }
 
+  let onTabMerged: TabMergeHandler | null = null;
+
   function collapseRightPane(): void {
     const list = paneList();
     if (list.length <= 1) return;
     // MRK-72: merge the closing pane's tabs into the survivor's strip
     // BEFORE the store is discarded — both collapse callers rely on the
     // manager for this (they invoke `collapseRightPane` bare).
-    mergeTabsInto(list[0]!, list[list.length - 1]!);
+    mergeTabsInto(list[0]!, list[list.length - 1]!, (merge) => onTabMerged?.(merge));
     const next = list.slice(0, -1);
     const index = Math.min(activeIndex(), next.length - 1);
     // Its store must not write the key again (a debounced write may be waiting).
@@ -165,6 +181,7 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
     setSplitRatio,
     splitFromActive,
     collapseRightPane,
+    setTabMergeHandler: (handler) => { onTabMerged = handler; },
   };
 }
 
@@ -217,7 +234,7 @@ function liveTabBuffer(pane: PaneStore, tab: TabState): MergedBuffer {
  *  different unsaved edits. Merged tabs land pinned and in the
  *  background: the tab store can pin but not unpin, and a background
  *  landing can never displace one of the survivor's own tabs. */
-function mergeTabsInto(target: PaneStore, source: PaneStore): void {
+function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeHandler): void {
   // Tabs this merge has already placed live only in this local record for
   // the rest of the synchronous turn: the browser build stages signal
   // writes until flush, so the `findTabByFile` read below still sees the
@@ -241,6 +258,7 @@ function mergeTabsInto(target: PaneStore, source: PaneStore): void {
       // File the survivor does not hold: append in the background with
       // the live buffer.
       const id = openMergedTab(target, tab, buffer);
+      onMerged({ source, target, tab, targetId: id });
       placed.set(key, { id, editorContent: buffer.editorContent, savedContent: buffer.savedContent, active: false });
       continue;
     }
@@ -272,6 +290,7 @@ function mergeTabsInto(target: PaneStore, source: PaneStore): void {
         target.setFrontmatter(buffer.frontmatter);
         target.setEditorMode(buffer.editorMode);
       }
+      onMerged({ source, target, tab, targetId: survivor.id });
       placed.set(key, {
         id: survivor.id,
         editorContent: buffer.editorContent,
@@ -284,7 +303,7 @@ function mergeTabsInto(target: PaneStore, source: PaneStore): void {
     // Both dirty and different: append the closing tab as a separate tab
     // (`openTab` gives it a `#n` id) so both versions stay visible. The
     // local record keeps pointing at the first version.
-    openMergedTab(target, tab, buffer);
+    onMerged({ source, target, tab, targetId: openMergedTab(target, tab, buffer) });
   }
 }
 

@@ -17,6 +17,8 @@ coverage:
   - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
   - `tests/e2e/tauri/bugbash/middle-click-closes-own-pane.e2e.ts`
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
+  - `packages/ui/src/composables/collapse-editor.vtest.tsx`
+  - `tests/e2e/tauri/collapse-split-keeps-text.e2e.ts`
 ---
 
 ## Objetivo do usuário
@@ -27,10 +29,10 @@ Comparar ou editar dois arquivos lado a lado.
 2. **Abrir outro arquivo no segundo painel** → cada painel tem abas e modos próprios.
 3. **Pressionar `Ctrl+1` e `Ctrl+2`** → o foco alterna entre os painéis.
 4. No menu da aba, **clicar em "Move to Other Pane"** → a aba se move para o outro painel.
-5. **Pressionar `Ctrl+\` de novo** → o layout recolhe para um painel só.
+5. **Pressionar `Ctrl+\` de novo** → o layout recolhe para um painel só; as abas do painel que fechou passam para o que ficou. **Clicar em uma delas** → o editor mostra o texto que ela tinha, inclusive o de um rascunho ou de uma edição ainda não salva; digitar só acrescenta a esse texto, e desfazer volta apenas pelas edições daquele documento.
 6. Variação: com o foco em um painel, **clicar com o botão do meio na aba do outro painel** → a aba fecha no painel dela, mesmo quando o mesmo arquivo está aberto nos dois; o painel clicado passa a ser o ativo.
 7. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
 8. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancelar"** → ele continua aberto, com os dois painéis e o texto do rascunho.
 
 ## Resultado esperado
-Dois painéis independentes lado a lado, com foco alternável e layout persistido.
+Dois painéis independentes lado a lado, com foco alternável e layout persistido. Recolher o layout não perde abas nem texto.

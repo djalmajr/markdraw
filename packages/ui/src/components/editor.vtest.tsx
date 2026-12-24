@@ -871,6 +871,137 @@ describe("Editor per-tab undo history (MRK-126)", () => {
   });
 });
 
+/** MRK-161: the view shows the text the document really holds (`buffer`), and
+ *  never publishes a document that does not come from it. */
+describe("Editor buffer: the unsaved text the host holds (MRK-161)", () => {
+  function mount(initial: { content: string; buffer: string; key?: string }) {
+    const [content, setContent] = createSignal(initial.content);
+    const [buffer, setBuffer] = createSignal(initial.buffer);
+    const [key, setKey] = createSignal(initial.key ?? "tab-a");
+    const [undoTrigger, setUndoTrigger] = createSignal(0);
+    const entries = new Map<string, EditorHistoryEntry>();
+    const history: EditorHistory = {
+      save: (tabId, entry) => { entries.set(tabId, entry); },
+      load: (tabId) => entries.get(tabId),
+      drop: (tabId) => { entries.delete(tabId); },
+    };
+    const sent: string[] = [];
+    const { container } = render(() => (
+      <Editor
+        {...withDefaults({
+          content: content(),
+          undoTrigger: undoTrigger(),
+          onChange: (value) => { sent.push(value); setBuffer(value); },
+        })}
+        buffer={buffer()}
+        documentKey={key()}
+        history={history}
+      />
+    ));
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const text = () => view.state.doc.toString();
+    const type = (value: string) => view.dispatch({
+      changes: { from: view.state.doc.length, insert: value }, userEvent: "input.type",
+    });
+    return { view, text, type, sent, entries, buffer, setContent, setBuffer, setKey, setUndoTrigger };
+  }
+
+  it("mounts on the unsaved text, not on the saved one", () => {
+    const e = mount({ content: "saved", buffer: "saved and more" });
+    expect(e.text()).toBe("saved and more");
+    expect(undoDepth(e.view.state)).toBe(0);
+    e.type("X");
+    expect(e.sent).toEqual(["saved and moreX"]);
+  });
+
+  it("a key change shows the unsaved text of the new document, and publishes nothing", () => {
+    const e = mount({ content: "same", buffer: "same" });
+    e.setKey("tab-b");
+    e.setBuffer("same, unsaved");
+    flush();
+    expect(e.text()).toBe("same, unsaved");
+    expect(e.sent).toEqual([]);
+  });
+
+  it("a saved state of another text is dropped, not shown", () => {
+    const e = mount({ content: "one", buffer: "one" });
+    e.type(" edited");
+    flush();
+    e.setKey("tab-b");
+    e.setBuffer("one");
+    flush();
+    expect(e.entries.has("tab-a")).toBe(true);
+    // While away, somebody else gave tab-a another unsaved text.
+    e.setKey("tab-a");
+    e.setBuffer("one replaced");
+    flush();
+    expect(e.text()).toBe("one replaced");
+    expect(undoDepth(e.view.state)).toBe(0);
+    expect(e.entries.has("tab-a")).toBe(false);
+  });
+
+  it("unsaved text written by somebody else replaces the document on screen and its undo steps", () => {
+    const e = mount({ content: "one", buffer: "one" });
+    e.view.dispatch({ changes: { from: 0, to: 2 }, userEvent: "delete.selection" });
+    flush();
+    e.setBuffer("from the other pane");
+    flush();
+    expect(e.text()).toBe("from the other pane");
+    expect(undoDepth(e.view.state)).toBe(0);
+    expect(e.sent).toEqual(["e"]);
+  });
+
+  it("typing and an undo in one turn end on the undone text", () => {
+    const e = mount({ content: "one", buffer: "one" });
+    e.type(" two");
+    e.setUndoTrigger(1);
+    flush();
+    expect(e.text()).toBe("one");
+    expect(e.buffer()).toBe("one");
+    expect(e.sent).toEqual(["one two", "one"]);
+  });
+
+  it("a save that ends after more typing keeps the newer text and its undo steps", () => {
+    const e = mount({ content: "one", buffer: "one" });
+    e.type(" two");
+    flush();
+    e.setContent("one two");
+    e.type(" three");
+    flush();
+    expect(e.text()).toBe("one two three");
+    e.setContent("one");
+    flush();
+    expect(e.text()).toBe("one two three");
+    expect(undoDepth(e.view.state)).toBeGreaterThan(0);
+  });
+
+  it("a disk reload still replaces the document without publishing it", () => {
+    const e = mount({ content: "one", buffer: "one" });
+    e.setContent("from disk");
+    e.setBuffer("from disk");
+    flush();
+    expect(e.text()).toBe("from disk");
+    expect(e.sent).toEqual([]);
+    expect(undoDepth(e.view.state)).toBe(0);
+  });
+
+  it("CRLF text is the same document: its undo steps come back", () => {
+    const e = mount({ content: "a\r\nb", buffer: "a\r\nb" });
+    e.view.dispatch({ selection: { anchor: 2 } });
+    e.setKey("tab-b");
+    e.setBuffer("other");
+    e.setContent("other");
+    flush();
+    expect(e.text()).toBe("other");
+    e.setKey("tab-a");
+    e.setBuffer("a\r\nb");
+    e.setContent("a\r\nb");
+    flush();
+    expect(e.text()).toBe("a\nb");
+    expect(e.view.state.selection.main.head).toBe(2);
+  });
+});
+
 const toolbarDefaults = {
   canGoBack: false,
   canGoForward: false,

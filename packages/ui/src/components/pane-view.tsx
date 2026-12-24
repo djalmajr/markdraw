@@ -595,6 +595,7 @@ export function PaneView(props: PaneViewProps) {
             </Show>
             <Editor
               content={pane().savedContent()}
+              buffer={pane().editorContent()}
               documentKey={pane().tabs.activeTabId()}
               history={editorHistory}
               darkMode={s.darkMode()}

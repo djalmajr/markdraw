@@ -15,12 +15,18 @@
  * text to disk.
  *
  * This test mounts the REAL Editor and reuses the REAL createFileAutosave
- * over an in-memory file API; the pane behind them is a minimal signal-only
- * harness stub (the guards under test are the production ones — the module
- * loads without a Tauri runtime, verified with `bun -e "import(...)"`).
+ * over an in-memory file API (the module loads without a Tauri runtime,
+ * verified with `bun -e "import(...)"`).
  * Competing actions per step: type an edit, swap the document, press Undo
  * (only while the UI offers it — canUndo), advance the clock past the
- * autosave delay.
+ * autosave delay, collapse a split whose closing pane holds an unsaved
+ * version of one of the files (MRK-161).
+ *
+ * The pane, the tab store, the split and its merge, and the undo-history
+ * store are the production ones (createPaneManager + createAppState). The
+ * collapse is offered for a file whose copy here is clean, the branch that
+ * writes into a tab this Editor already knows; the branches that add a tab
+ * are covered by packages/ui/src/composables/collapse-editor.vtest.tsx.
  *
  * Invariants (checked after every settled step):
  *   - swap-not-undoable: right after a swap with no edits since, Undo is not
@@ -40,24 +46,26 @@
  *     legitimate set, or that contains the other file's text, fails the
  *     check.
  *
- * MRK-75 is fixed (`Transaction.addToHistory.of(false)` on the swap
- * dispatch), so both invariants are hard asserts — no knownBug masks.
- * Bite proof (README, "Proving the test against the defect"): plant the
- * defect back (drop the annotation) in a throwaway copy and these
+ * MRK-75 is fixed (a tab change installs a whole editor state), so both
+ * invariants are hard asserts — no knownBug masks. Bite proof (README,
+ * "Proving the test against the defect"): plant the defect back (a tab
+ * change that the undo history records) in a throwaway copy and these
  * assertions must fire.
+ *
+ *   - collapse-keeps-text (MRK-161): after a collapse, and after every swap
+ *     to the file it wrote, the document is the text the file's tab holds.
  *
  * Reachability: swapCount/saveCount are counted in the page snapshot; the
  * final settle asserts both >= 1, and choices stops offering no-progress
- * actions near maxSteps, so no run can pass vacuously. The live buffer text
- * is tracked by the harness (onChange + the two content-change paths that
- * dispatch outside onChange), not re-read from CodeMirror, so observe stays
- * a pure read.
+ * actions near maxSteps, so no run can pass vacuously.
  */
 import { assert, choice, test, type Choice, type World } from "@anomaly/tear/mbt";
 import { browser, type MountContext } from "@anomaly/tear-browser";
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, runWithOwner } from "solid-js";
 import { render } from "@solidjs/web";
 import { Editor } from "@markdraw/ui/components/editor.tsx";
+import { createAppState, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
+import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import { createFileAutosave } from "../../../apps/desktop/src/lib/file-autosave.ts";
 import "@markdraw/ui/styles/index.css";
 
@@ -79,13 +87,17 @@ const ROOT_ID = "root-tear";
 const MAX_STEPS = 14;
 const AUTOSAVE_DELAY_MS = 1000; // file-autosave.ts setTimeout
 
-type UiAction = { kind: "type"; text: string } | { kind: "swap" } | { kind: "undo" };
+type UiAction =
+  | { kind: "type"; text: string }
+  | { kind: "swap" }
+  | { kind: "undo" }
+  | { kind: "collapse"; file: FileKey; text: string };
 type Act = { ui: UiAction } | { env: { kind: "advance"; by: { ms: number } } };
 
 interface Snap {
   canUndo: boolean;
   canRedo: boolean;
-  /** The harness's mirror of the CodeMirror document text. */
+  /** The pane's live buffer: the text the active tab holds. */
   liveDoc: string;
   /** The same text read back from the rendered DOM (cross-check). */
   domText: string;
@@ -100,12 +112,19 @@ interface Snap {
   saveCount: number;
   /** editorContent !== savedContent — a pending timer would write. */
   dirty: boolean;
+  /** Files whose tab here has no unsaved edit (a collapse writes into it). */
+  clean: { a: boolean; b: boolean };
+  /** Tabs in the pane: a collapse into a clean copy never adds one. */
+  tabCount: number;
 }
 
 interface Ref {
   activeFile: FileKey;
   edits: number;
-  lastAction: "type" | "swap" | "undo" | "advance" | null;
+  collapses: number;
+  /** The document expected right after the last collapse. */
+  afterCollapse: string;
+  lastAction: "type" | "swap" | "undo" | "advance" | "collapse" | null;
   lastSwap: { to: FileKey; expected: string; clean: boolean } | null;
   /** Texts that legitimately belonged to each file (original + user edits
    *  made while that file was active and uncontaminated). Undo results are
@@ -152,6 +171,12 @@ export default test<Act, Ref>({
         if (a.kind === "swap") {
           return page.evaluate(() => window.__TEAR_EDITOR_HARNESS__!.swap());
         }
+        if (a.kind === "collapse") {
+          return page.evaluate(
+            ({ file, text }) => window.__TEAR_EDITOR_HARNESS__!.collapse(file, text),
+            { file: a.file, text: a.text },
+          );
+        }
         return page.evaluate(() => window.__TEAR_EDITOR_HARNESS__!.undo());
       },
       observe: (page) =>
@@ -165,6 +190,8 @@ export default test<Act, Ref>({
   state: (): Ref => ({
     activeFile: "a",
     edits: 0,
+    collapses: 0,
+    afterCollapse: "",
     lastAction: null,
     lastSwap: null,
     textsOfA: [A0],
@@ -194,6 +221,12 @@ export default test<Act, Ref>({
     // Undo only while the UI offers it (the toolbar button is disabled when
     // canUndo is false) — an unreachable action would pass vacuously.
     if (s.canUndo) out.push(choice<Act>({ ui: { kind: "undo" } }, 2));
+    // Collapse a split whose closing pane edited one of these files.
+    if (st.collapses < 3) {
+      for (const file of ["a", "b"] as const) {
+        if (s.clean[file]) out.push(choice<Act>({ ui: { kind: "collapse", file, text: ` ${file === "a" ? "alpha" : "beta"} pane two ${st.collapses}` } }, 1));
+      }
+    }
     // The clock: the autosave timer is 1 s; a partial advance races it, the
     // full one crosses the delay.
     out.push(choice<Act>({ env: { kind: "advance", by: { ms: 50 } } }, 1));
@@ -211,6 +244,9 @@ export default test<Act, Ref>({
       w.state.lastAction = "type";
     } else if (a.ui.kind === "undo") {
       w.state.lastAction = "undo";
+    } else if (a.ui.kind === "collapse") {
+      w.state.collapses += 1;
+      w.state.lastAction = "collapse";
     } else {
       w.state.lastAction = "swap";
     }
@@ -229,6 +265,13 @@ export default test<Act, Ref>({
         if (w.state.activeFile === "a") w.state.textsOfA.push(text);
         else w.state.textsOfB.push(text);
       }
+      return;
+    }
+    if (a.kind === "collapse") {
+      // The closing pane's version of the file belongs to that file.
+      const { merged, expected } = r as { merged: string; expected: string };
+      (a.file === "a" ? w.state.textsOfA : w.state.textsOfB).push(merged);
+      w.state.afterCollapse = expected;
       return;
     }
     if (a.kind === "swap") {
@@ -254,10 +297,9 @@ export default test<Act, Ref>({
   check(w) {
     const s = snapOf(w as World<Ref>);
     const st = w.state;
-    // The harness's document mirror must equal what CodeMirror really holds,
-    // or every buffer-based invariant below would prove the wrong thing.
+    // The editor on screen shows the text the pane holds (MRK-161).
     assert(s.domText === s.liveDoc, "doc-tracking-sound",
-      `harness liveDoc ${JSON.stringify(s.liveDoc.slice(0, 48))} != rendered DOM ${JSON.stringify(s.domText.slice(0, 48))}`);
+      `pane buffer ${JSON.stringify(s.liveDoc.slice(0, 48))} != rendered DOM ${JSON.stringify(s.domText.slice(0, 48))}`);
     // swap-not-undoable (buffer half): right after a swap the buffer equals
     // the swapped-in file. Hard assert: it holds today and after the fix —
     // if it breaks, the swap itself did not land.
@@ -267,6 +309,11 @@ export default test<Act, Ref>({
         "swap-buffer-matches",
         `buffer after swap to ${st.lastSwap.to}: ${JSON.stringify(s.liveDoc.slice(0, 48))} != swapped-in content`,
       );
+    }
+    if (st.lastAction === "collapse") {
+      assert(s.liveDoc === st.afterCollapse, "collapse-keeps-text",
+        `document after the collapse: ${JSON.stringify(s.liveDoc)} != ${JSON.stringify(st.afterCollapse)}`);
+      assert(s.tabCount === 2, "collapse-tab-count", `${s.tabCount} tabs after a merge into a clean copy`);
     }
     // swap-not-undoable: right after a clean swap (no user edit in the
     // session) Undo is not available — the swap dispatch keeps the history
@@ -311,6 +358,9 @@ interface EditorHarness {
   swap(): { applied: boolean; from: FileKey; to: FileKey; buffer: string; canUndo: boolean };
   undo(): { buffer: string; canUndo: boolean };
   afterEdit(): { buffer: string; canUndo: boolean };
+  /** Split, give the new pane an unsaved version of `file` (its saved text
+   *  plus `text`), and collapse. */
+  collapse(file: FileKey, text: string): { merged: string; expected: string };
   snapshot(): Snap;
 }
 declare global {
@@ -319,143 +369,132 @@ declare global {
   }
 }
 
-/** Runs in the page: the real Editor + the real createFileAutosave over an
- *  in-memory file API. The pane is a signal-only stub of the slice the
- *  production autosave reads (PaneViewSlice + tab identity); every guard
- *  under test is the production one in file-autosave.ts. */
+/** Runs in the page: the real Editor over a real pane (createPaneManager +
+ *  createAppState: tab store, collapse merge, undo-history store) and the real
+ *  createFileAutosave, over an in-memory file API. */
 function HarnessApp() {
   const disk = new Map<string, string>([
     [FILES.a.path, A0],
     [FILES.b.path, B0],
   ]);
   const writeLog: { file: string; content: string }[] = [];
-  const tabBuffer: Record<FileKey, string> = { a: A0, b: B0 };
-  let liveDoc = A0;
   let swapCount = 0;
   let saveCount = 0;
   const historyState = { canUndo: false, canRedo: false };
 
-  const [activeFile, setActiveFile] = createSignal<FileKey>("a");
-  const [editorContent, setEditorContent] = createSignal(A0);
-  const [savedContent, setSavedContent] = createSignal(A0);
-  const [selectedFile, setSelectedFile] = createSignal<FileRec>(FILES.a);
-  const [selectedRootId, setSelectedRootId] = createSignal<string | null>(ROOT_ID);
+  localStorage.clear();
+  const manager = createPaneManager();
+  const state: AppState = createAppState({
+    paneManager: manager,
+    applyTheme: () => {},
+    getStoredTheme: () => "system",
+    convertAdoc: async () => ({ html: "", frontmatter: null }),
+    convertMarkdown: async () => ({ html: "", frontmatter: null }),
+  });
+  const pane = manager.panes()[0]!;
   const [undoTrigger, setUndoTrigger] = createSignal(0);
+  const fsEntry = (key: FileKey) => ({ kind: "file" as const, name: FILES[key].name, path: FILES[key].path });
+  const tabId = {} as Record<FileKey, string>;
 
-  const tabA = { id: "tab-a", needsLoad: false, filePath: FILES.a.path, rootId: ROOT_ID, isPinned: true };
-  const tabB = { id: "tab-b", needsLoad: false, filePath: FILES.b.path, rootId: ROOT_ID, isPinned: true };
+  // What the loader leaves for two open files, with a.md on screen.
+  runWithOwner(null, () => {
+    for (const key of ["a", "b"] as const) {
+      const text = disk.get(FILES[key].path)!;
+      tabId[key] = pane.tabs.openTab(fsEntry(key), ROOT_ID, { background: true });
+      pane.tabs.updateTabContent(tabId[key], { editorContent: text, savedContent: text, editorMode: "edit" });
+    }
+    flush();
+    pane.tabs.activateTab(tabId.a);
+    pane.setSelectedFile(fsEntry("a"));
+    pane.setSelectedRootId(ROOT_ID);
+    flush();
+  });
 
-  const pane = {
-    editorContent,
-    setEditorContent,
-    savedContent,
-    setSavedContent,
-    selectedFile,
-    setSelectedFile,
-    selectedRootId,
-    setSelectedRootId,
-    html: () => "",
-    setHtml: () => {},
-    editorMode: () => "edit" as const,
-    setEditorMode: () => {},
-    loading: () => false,
-    setLoading: () => {},
-    frontmatter: () => null,
-    setFrontmatter: () => {},
-    paneId: "pane-tear",
-    tabs: {
-      getActiveTab: () => (activeFile() === "a" ? tabA : tabB),
-      activeTabId: () => (activeFile() === "a" ? "tab-a" : "tab-b"),
-    },
-  };
+  const activeFile = (): FileKey => (pane.tabs.activeTabId() === tabId.b ? "b" : "a");
+  /** The text a file's tab holds: the pane's buffer while it is active. */
+  const bufferOf = (key: FileKey) =>
+    activeFile() === key ? pane.editorContent() : pane.tabs.getTab(tabId[key])!.editorContent;
+  const savedOf = (key: FileKey) =>
+    activeFile() === key ? pane.savedContent() : pane.tabs.getTab(tabId[key])!.savedContent;
 
   // The save target over the in-memory file API. Mirrors
   // apps/desktop/src/lib/folder.ts handleEditorSave: read the buffer
-  // synchronously, write, then update savedContent under the identity guards
-  // the production save re-checks after its await.
+  // synchronously, write, then update the saved text of the tab it wrote.
   const save = async () => {
     const entry = pane.selectedFile();
     const tab = pane.tabs.getActiveTab();
-    if (!entry || tab?.needsLoad) return;
-    if (entry.path !== tab!.filePath) return;
+    if (!entry || !tab || tab.needsLoad || entry.path !== tab.filePath) return;
     const text = pane.editorContent();
     await Promise.resolve(); // the await boundary a disk write has
     disk.set(entry.path, text);
     writeLog.push({ file: entry.path, content: text });
     saveCount += 1;
-    if (pane.tabs.activeTabId() === (tab?.id ?? null) && pane.selectedFile()?.path === entry.path) {
-      setSavedContent(text);
-      flush();
-      // The Editor's content effect mirrors: doc !== content -> replace-all
-      // dispatch (externalContentSwap-tagged, so no onChange fires).
-      if (liveDoc !== text) liveDoc = text;
+    if (pane.tabs.activeTabId() === tab.id && pane.selectedFile()?.path === entry.path) {
+      pane.setSavedContent(text);
+    } else {
+      pane.tabs.updateTabContent(tab.id, { savedContent: text });
     }
+    flush();
   };
 
   // The REAL production autosave: 1 s timer, guards checked at fire time.
-  createFileAutosave(
-    { paneManager: { activePane: () => pane } } as unknown as Parameters<typeof createFileAutosave>[0],
-    save,
-    () => {},
-  );
-
-  const onChange = (value: string) => {
-    // pane-view.tsx onChange -> debouncedConvert -> setEditorContent: the
-    // buffer write is synchronous there; the debounce only gates the preview
-    // conversion, which this harness does not mount.
-    liveDoc = value;
-    tabBuffer[activeFile()] = value;
-    setEditorContent(value);
-  };
+  createFileAutosave(state, save, () => {});
 
   const swap = () => {
     const from = activeFile();
     const to: FileKey = from === "a" ? "b" : "a";
-    // create-tab-store.ts snapshotActiveTab mirror: the source tab keeps the
-    // pane's current buffer.
-    tabBuffer[from] = pane.editorContent();
-    // activateTab/restoreTab mirror: the pane takes the target tab's state —
-    // its working buffer and its saved (on-disk) content.
-    setActiveFile(to);
-    setEditorContent(tabBuffer[to]);
-    setSavedContent(disk.get(FILES[to].path)!);
-    setSelectedFile(FILES[to]);
-    setSelectedRootId(ROOT_ID);
-    flush(); // the Editor content effect (swap dispatch) + autosave re-arm
+    const buffer = bufferOf(to);
+    pane.tabs.activateTab(tabId[to]);
+    pane.setSelectedFile(fsEntry(to));
+    pane.setSelectedRootId(ROOT_ID);
+    flush(); // the Editor document effect + autosave re-arm
     flush();
-    // The Editor content effect mirror: doc !== new content -> replace-all
-    // dispatch (externalContentSwap + addToHistory.of(false): no onChange,
-    // no history entry — the MRK-75 fix under test).
-    const newContent = disk.get(FILES[to].path)!;
-    const pre = liveDoc;
-    if (pre !== newContent) liveDoc = newContent;
-    if (liveDoc !== pre) swapCount += 1;
-    return { applied: liveDoc !== pre, from, to, buffer: liveDoc, canUndo: historyState.canUndo };
+    swapCount += 1;
+    return { applied: true, from, to, buffer, canUndo: historyState.canUndo };
   };
 
   const undo = () => {
     // The app's Undo path: the toolbar bumps undoTrigger; the Editor's
-    // effect runs undo(view). The undo dispatch carries no
-    // externalContentSwap tag, so onChange fires and this handler updates
-    // the buffer bookkeeping synchronously.
+    // effect runs undo(view), and its onChange updates the buffer.
     setUndoTrigger((n) => n + 1);
     flush();
     flush();
-    return { buffer: liveDoc, canUndo: historyState.canUndo };
+    return { buffer: pane.editorContent(), canUndo: historyState.canUndo };
   };
 
-  const afterEdit = () => ({ buffer: liveDoc, canUndo: historyState.canUndo });
+  const afterEdit = () => {
+    flush();
+    return { buffer: pane.editorContent(), canUndo: historyState.canUndo };
+  };
+
+  const collapse = (key: FileKey, text: string) => {
+    const saved = savedOf(key);
+    const merged = saved + text;
+    const expected = activeFile() === key ? merged : pane.editorContent();
+    const closing = manager.splitFromActive()!;
+    flush();
+    const id = closing.tabs.openTab(fsEntry(key), ROOT_ID, { background: true });
+    closing.tabs.updateTabContent(id, { editorContent: merged, savedContent: saved, editorMode: "edit" });
+    flush();
+    manager.setActivePane(0);
+    flush();
+    manager.collapseRightPane();
+    flush();
+    flush();
+    return { merged, expected };
+  };
 
   window.__TEAR_EDITOR_HARNESS__ = {
     swap,
     undo,
     afterEdit,
+    collapse,
     snapshot: () => ({
       canUndo: historyState.canUndo,
       canRedo: historyState.canRedo,
-      liveDoc,
-      // Cross-check of the liveDoc mirror: CodeMirror renders one .cm-line
-      // div per document line; the join reproduces doc.toString().
+      liveDoc: pane.editorContent(),
+      // The document on screen: CodeMirror renders one .cm-line div per
+      // document line; the join reproduces doc.toString().
       domText: [...document.querySelectorAll<HTMLElement>(".cm-content .cm-line")]
         .map((el) => el.textContent ?? "")
         .join("\n"),
@@ -466,15 +505,20 @@ function HarnessApp() {
       swapCount,
       saveCount,
       dirty: pane.editorContent() !== pane.savedContent(),
+      clean: { a: bufferOf("a") === savedOf("a"), b: bufferOf("b") === savedOf("b") },
+      tabCount: pane.tabs.tabs().length,
     }),
   };
 
   return (
     <div style={{ height: "100%", display: "flex", "flex-direction": "column" }}>
       <Editor
-        content={savedContent()}
+        content={pane.savedContent()}
+        buffer={pane.editorContent()}
+        documentKey={pane.tabs.activeTabId()}
+        history={state.editorHistoryFor(pane)}
         darkMode={false}
-        fileName={FILES[activeFile()].name}
+        fileName={pane.selectedFile()?.name}
         findTrigger={0}
         indentMode="spaces"
         indentSize={2}
@@ -487,7 +531,11 @@ function HarnessApp() {
         syncScrollTargetVersion={0}
         undoTrigger={undoTrigger()}
         wrapText={false}
-        onChange={onChange}
+        onReady={(api) => { (pane as typeof pane & { editorApi?: typeof api }).editorApi = api; }}
+        onChange={(value) => {
+          const file = pane.selectedFile();
+          if (file) state.debouncedConvert(value, file.path, async () => null, pane);
+        }}
         onHistoryStateChange={(h) => {
           historyState.canUndo = h.canUndo;
           historyState.canRedo = h.canRedo;
