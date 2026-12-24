@@ -191,7 +191,7 @@ describe("edit-save-document: a save that fails (MRK-219)", () => {
       // The split closes: the app keeps both texts, as two tabs.
       await screen.getByRole("button", /split editor/i).tap();
       await expect.poll(tabCount, { timeout: 10_000 }).toBe(2);
-      await tauri.evalJs(`(() => { document.querySelectorAll('[data-pane-index="0"] [data-tab-id]')[1].click(); return 'shown'; })()`);
+      await tauri.evalJs(`(() => { document.querySelectorAll('[data-pane-index="0"] .tab-bar-item')[1].click(); return 'shown'; })()`);
       await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toBe(second);
       await expect.poll(() => noticeTexts(tauri), { timeout: 10_000 }).toEqual([REFUSED]);
 
@@ -199,7 +199,7 @@ describe("edit-save-document: a save that fails (MRK-219)", () => {
       await screen.getByRole("button", "Try again").tap();
       await expect.poll(() => readFileSync(folder.doc, "utf8"), { timeout: 10_000 }).toBe(second);
       await expect.poll(() => noticeTexts(tauri), { timeout: 10_000 }).toEqual([]);
-      await tauri.evalJs(`(() => { document.querySelectorAll('[data-pane-index="0"] [data-tab-id]')[0].click(); return 'shown'; })()`);
+      await tauri.evalJs(`(() => { document.querySelectorAll('[data-pane-index="0"] .tab-bar-item')[0].click(); return 'shown'; })()`);
       await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toBe(first);
       expect(await noticeTexts(tauri)).toEqual([REFUSED]);
     },
