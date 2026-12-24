@@ -195,6 +195,18 @@ pub async fn initialize_from_store_discovered(
         .map_err(|e| oauth_failure(Stage::StoredCredentials, &e))
 }
 
+/// Show the consent page in the person's browser.
+fn open_browser<R: Runtime>(app: &AppHandle<R>, url: &str) -> Result<(), String> {
+    match crate::child_env::open_link(url) {
+        Some(opened) => opened.map_err(|e| e.to_string()),
+        None => app
+            .opener()
+            .open_url(url, None::<String>)
+            .map_err(|e| e.to_string()),
+    }
+    .map_err(|e| format!("open browser: {e}"))
+}
+
 /// Run the interactive authorization-code + PKCE flow for an OAuth-gated MCP
 /// server and persist the resulting tokens in the keychain. GENERIC: every step
 /// (RFC 9728 discovery, Dynamic Client Registration, scope selection, the
@@ -251,9 +263,7 @@ pub async fn authorize<R: Runtime>(
         .await
         .map_err(|e| oauth_failure(Stage::AuthorizationUrl, &e))?;
 
-    app.opener()
-        .open_url(auth_url, None::<String>)
-        .map_err(|e| format!("open browser: {e}"))?;
+    open_browser(app, &auth_url)?;
 
     // Block (≤5 min) for the browser to redirect back to the loopback.
     let callback = wait_for_callback(listener).await?;
@@ -901,5 +911,34 @@ mod tests {
         );
         // Neither code nor error → stray connection, not an error redirect.
         assert_eq!(parse_callback_error("GET /favicon.ico HTTP/1.1"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "runs as the app of the test below"]
+    fn open_the_consent_page() {
+        let app = tauri::test::mock_builder()
+            .plugin_boxed(crate::link_opener())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        super::open_browser(app.handle(), "https://example.com/authorize?a=1&b=c d").unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_browser_of_the_consent_page_gets_the_environment_of_the_person() {
+        use crate::child_env::testkit::FakeApp;
+        for app in [FakeApp::packaged(), FakeApp::installed()] {
+            let app = app.finding_programs();
+            let browser = app.program("xdg-open", "");
+            app.run("ai_mcp_oauth::tests::open_the_consent_page", &browser);
+            let (args, _) = app.report(&browser);
+            assert_eq!(args, ["https://example.com/authorize?a=1&b=c d"]);
+            if app.is_packaged() {
+                app.assert_person_environment(&browser);
+            } else {
+                app.assert_same_environment(&browser);
+            }
+        }
     }
 }

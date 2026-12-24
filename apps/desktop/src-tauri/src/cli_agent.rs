@@ -81,7 +81,7 @@ pub enum CliStreamEvent {
     Error { message: String },
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
@@ -140,7 +140,7 @@ fn run_path_query(
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
-    let mut child = std::process::Command::new(shell)
+    let mut child = crate::child_env::command(shell)
         .args(["-lc", script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -279,7 +279,7 @@ fn cli_search_dirs() -> &'static [PathBuf] {
     static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
     DIRS.get_or_init(|| {
         build_search_dirs(
-            std::env::var_os("PATH"),
+            crate::child_env::var_os("PATH"),
             login_shell_path(),
             common_cli_dirs(),
         )
@@ -302,7 +302,8 @@ pub(crate) fn cli_path_env_for(binary: &str) -> OsString {
         }
     }
     dirs.extend(cli_search_dirs().iter().cloned());
-    std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+    std::env::join_paths(dirs)
+        .unwrap_or_else(|_| crate::child_env::var_os("PATH").unwrap_or_default())
 }
 
 /// Resolve a bare program name through the augmented search dirs (Windows: each
@@ -410,7 +411,7 @@ fn format_prompt(messages: &[CliMessage], system: Option<&str>) -> String {
 }
 
 fn build_probe_command(provider: &str, binary: &str) -> Result<Command, String> {
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::from(crate::child_env::command(binary));
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -467,7 +468,7 @@ fn build_probe_command(provider: &str, binary: &str) -> Result<Command, String> 
 
 fn build_chat_command(request: &CliChatRequest, binary: &str) -> Result<Command, String> {
     let prompt = format_prompt(&request.messages, request.system.as_deref());
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::from(crate::child_env::command(binary));
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1138,5 +1139,73 @@ mod tests {
             path_override: None,
         };
         assert!(build_chat_command(&req, "agy").is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "runs as the app of the tests below"]
+    async fn start_an_agent() {
+        let agent = crate::child_env::testkit::fake_program();
+        let request = CliChatRequest {
+            provider: "claude-cli".to_string(),
+            model: "m".to_string(),
+            system: None,
+            messages: Vec::new(),
+            path_override: None,
+        };
+        if crate::child_env::in_appimage() {
+            // A folder with a `:` cannot go in the list, which stays as it was.
+            assert_eq!(cli_path_env_for("/a:b/claude"), "/usr/bin:/bin");
+        }
+        let mut command = match std::env::var("MD_TEST_START").unwrap().as_str() {
+            "probe" => build_probe_command("claude-cli", &agent).unwrap(),
+            "chat" => build_chat_command(&request, &agent).unwrap(),
+            _ => {
+                // The fake program is the login shell.
+                assert_eq!(login_shell_path().unwrap(), "/from/the/shell");
+                return;
+            }
+        };
+        assert!(command.output().await.unwrap().status.success());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn an_agent_started_by(app: crate::child_env::testkit::FakeApp, start: &str) {
+        let program = app.program("tool", &format!("echo '{PATH_MARKER}/from/the/shell'"));
+        let packaged = app.is_packaged();
+        let mut app = app.env("MD_TEST_START", start);
+        if start == "shell" {
+            app = app.env("SHELL", program.to_str().unwrap());
+        }
+        app.run("cli_agent::tests::start_an_agent", &program);
+        if packaged {
+            app.assert_person_environment(&program);
+        } else {
+            app.assert_same_environment(&program);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_login_shell_gets_the_environment_of_the_person() {
+        use crate::child_env::testkit::FakeApp;
+        an_agent_started_by(FakeApp::packaged(), "shell");
+        an_agent_started_by(FakeApp::installed(), "shell");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_probe_of_an_agent_gets_the_environment_of_the_person() {
+        use crate::child_env::testkit::FakeApp;
+        an_agent_started_by(FakeApp::packaged(), "probe");
+        an_agent_started_by(FakeApp::installed(), "probe");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_agent_in_a_chat_gets_the_environment_of_the_person() {
+        use crate::child_env::testkit::FakeApp;
+        an_agent_started_by(FakeApp::packaged(), "chat");
+        an_agent_started_by(FakeApp::installed(), "chat");
     }
 }
