@@ -759,7 +759,8 @@ export function createFolder(deps: FolderDeps) {
     const targetPane = state.paneManager.activePane();
     const tab = targetPane.tabs.getActiveTab();
     const entry = targetPane.selectedFile();
-    if (!entry || tab?.needsLoad) return;
+    // A tab with no file has an empty path: there is nowhere to write its text.
+    if (!entry?.path || tab?.needsLoad) return;
     // The destination is the active document's own identity (root and path of
     // its tab), never the root the sidebar happens to have selected: opening a
     // folder moves the selection while the open tab stays where it was. When

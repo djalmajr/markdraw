@@ -191,6 +191,7 @@ import {
   type WorkspaceSymbol,
 } from "@markdraw/core/workspace-symbols.ts";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
+import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
 import {
   replayPendingOpenFiles,
@@ -2667,15 +2668,8 @@ export function App() {
    *  Skips scratch docs, unsupported files, and the Off tier. */
   function reindexActiveFile(): void {
     if (indexingTier() === "off") return;
-    const file = state.selectedFile();
-    const rootId = documentRootId(state.paneManager.activePane());
-    if (!file || !rootId || rootId === SCRATCH_ROOT_ID || isScratchPath(file.path)) return;
-    const rootAbs = rootPaths().get(rootId);
-    if (!rootAbs) return;
-    let rel = file.path;
-    if (rel.startsWith(rootAbs)) rel = rel.slice(rootAbs.length).replace(/^\/+/, "");
-    if (!rel || !isSupportedFile(rel)) return;
-    void workspaceIndexer.reindexFile(rootAbs, rel);
+    const target = savedFileIndexTarget(state.paneManager.activePane(), rootPaths());
+    if (target) void workspaceIndexer.reindexFile(target.root, target.path);
   }
 
   // ── Tab session restore ──────────────────────────────────────────────────

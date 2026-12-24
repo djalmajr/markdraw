@@ -13,10 +13,12 @@ import type { FSEntry } from "@markdraw/core/types.ts";
 import { createFileAutosave } from "../../../../apps/desktop/src/lib/file-autosave.ts";
 import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.ts";
 import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
+import { savedFileIndexTarget } from "../../../../apps/desktop/src/lib/index-target.ts";
 import { captureMcpState } from "../../../../apps/desktop/src/lib/mcp-live-state.ts";
 import { createNavigation } from "../../../../apps/desktop/src/lib/navigation.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
+import { SCRATCH_ROOT_ID, scratchPath } from "../../../../apps/desktop/src/lib/scratch.ts";
 import type { OwnWrites } from "../../../../apps/desktop/src/lib/external-reload.ts";
 import { ExcalidrawFrame } from "../../../../apps/desktop/src/components/excalidraw-frame.tsx";
 import { PaneView } from "../components/pane-view.tsx";
@@ -377,6 +379,41 @@ describe("text of the open document", () => {
   });
 });
 
+describe("a tab with no file", () => {
+  it("filed under the scratch folder and shown again writes nothing when another folder opens", async () => {
+    const t = app();
+    await openRoot(t, "/a");
+    const pane = t.paneManager.activePane();
+    // app.tsx opens a scratch and then `handleNewTab` files the empty tab under
+    // the folder selected at that moment: the scratch one.
+    const show = (entry: FSEntry, selected: FSEntry | null) => {
+      pane.tabs.snapshotActiveTab();
+      pane.tabs.openTab(entry, SCRATCH_ROOT_ID);
+      pane.setSelectedFile(selected);
+      pane.setSelectedRootId(SCRATCH_ROOT_ID);
+      pane.setEditorContent("");
+      pane.setSavedContent("");
+      flush();
+      return pane.tabs.activeTabId()!;
+    };
+    const scratch = { kind: "file" as const, name: "one.md", path: scratchPath("one.md") };
+    const draft = show(scratch, scratch);
+    const empty = show({ kind: "file", name: "New Tab", path: "" }, null);
+    void t.actions.activateTab(pane, draft);
+    await settle();
+    void t.actions.activateTab(pane, empty);
+    await settle();
+    await openRoot(t, "/b");
+    // The premise: the pane holds an entry with no path, and B is selected.
+    expect([pane.selectedFile()?.path, pane.selectedRootId()]).toEqual(["", "/b"]);
+    type(pane, "typed in the empty tab");
+    await autosave();
+    await t.folder.handleEditorSave();
+    expect(invoke.mock.calls.filter(([command]) => command === "write_file")).toEqual([]);
+    expect(pane.editorContent()).toBe("typed in the empty tab");
+  });
+});
+
 describe("files of the other folder", () => {
   it("a refresh of B during the load of A does not leave A empty", async () => {
     const t = app();
@@ -670,6 +707,25 @@ describe("what the app says about the open document", () => {
     flush();
     expect(t.state.documentRootName()).toBe("a");
     expect(t.state.sentContextItems().map((item) => item.rootId)).toEqual(["/a"]);
+  });
+
+  it("the search index reads the saved file from the folder of the document", async () => {
+    const t = await documentOfAWithBSelected(notes);
+    expect(savedFileIndexTarget(t.pane, t.rootPaths())).toEqual({ root: "/a", path: "notes.md" });
+  });
+
+  it("the search index skips a scratch, a picture and a pane with no file", async () => {
+    const t = app();
+    await openRoot(t, "/a");
+    const pane = t.paneManager.activePane();
+    expect(savedFileIndexTarget(pane, t.rootPaths())).toBeNull();
+    await open(t, photo, "/a");
+    expect(pane.selectedFile()?.path).toBe("photo.png");
+    expect(savedFileIndexTarget(pane, t.rootPaths())).toBeNull();
+    pane.tabs.openTab({ kind: "file", name: "one.md", path: scratchPath("one.md") }, SCRATCH_ROOT_ID);
+    pane.setSelectedFile({ kind: "file", name: "one.md", path: scratchPath("one.md") });
+    flush();
+    expect(savedFileIndexTarget(pane, t.rootPaths())).toBeNull();
   });
 
   it("the MCP server answers with the document of A", async () => {
