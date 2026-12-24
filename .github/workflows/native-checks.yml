@@ -24,7 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-latest, macos-latest]
+        # An Intel Mac on purpose: an arm64 one (macos-latest) can take hours to
+        # be free. build-desktop.yml compiles for arm64.
+        platform: [windows-latest, macos-26-intel]
     runs-on: ${{ matrix.platform }}
 
     steps:
