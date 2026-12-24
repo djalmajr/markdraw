@@ -11,14 +11,18 @@ coverage:
   - `packages/ui/src/components/editor.vtest.tsx:59`
   - `packages/ui/src/components/editor.vtest.tsx:66`
   - `packages/ui/src/components/editor.vtest.tsx:101`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:256`
+  - `tests/e2e/tauri/save-failure-notice.e2e.ts:76`
 files:
   - packages/ui/src/components/editor.tsx
   - packages/ui/src/components/editor-toolbar.tsx
   - packages/ui/src/components/toolbar.tsx
+  - packages/ui/src/components/pane-notice.tsx
   - packages/ui/src/composables/create-editor-history-store.ts
   - apps/desktop/src/lib/file-autosave.ts
   - apps/desktop/src/lib/external-reload.ts
   - apps/desktop/src/lib/fs.ts
+  - apps/desktop/src/lib/save-failure.ts
 ---
 
 ## Objetivo do usuário
@@ -30,6 +34,9 @@ Corrigir um trecho de uma nota e manter a correção.
 3. **Alternar a barra de ferramentas para "Preview"** → o texto salvo aparece renderizado.
 4. Na barra do editor, **clicar em "Undo" e "Redo"** → a edição volta e é reaplicada.
 5. Variação: alternar de modo com edição não salva mantém o conteúdo no editor.
+6. Variação: o arquivo não pode ser gravado (arquivo e pasta sem permissão de escrita, disco cheio, unidade que sumiu). **Digitar e esperar o salvamento automático** → uma faixa acima do texto diz o nome do arquivo, o motivo e que o texto continua ali, com "Try again" e "Save a copy…". Ela fica enquanto o documento não for salvo, não pisca nem tira o foco a cada tentativa, e aparece nos dois painéis se o documento estiver nos dois.
+   - **Devolver a permissão e clicar em "Try again"** → o texto vai para o disco, a faixa some e o foco volta ao texto.
+   - **Clicar em "Save a copy…" e escolher outro lugar** → a cópia é gravada; o documento aberto continua sem salvar e a faixa continua.
 
 ## Resultado esperado
-A alteração persiste em disco e aparece na prévia.
+A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.

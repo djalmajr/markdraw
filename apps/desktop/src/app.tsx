@@ -222,6 +222,7 @@ const RELEASES_INDEX_URL =
   "https://github.com/djalmajr/markdraw/releases";
 import { UpdateAvailableDialog } from "@markdraw/ui/components/update-available-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
+import { createSaveFailures, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -430,6 +431,7 @@ export function App() {
     paneManager: createPaneManager({
       onTabSelected: (pane, tab) => { void tabActions.selectTab(pane, tab); },
     }),
+    documentNotice: (rootId, path) => saveFailures.noticeOf(rootId, path),
     applyTheme,
     convertAdoc,
     convertMarkdown,
@@ -1740,11 +1742,25 @@ export function App() {
     });
   }
 
+  const saveAsDeps: SaveAsDeps = {
+    pick: (defaultName) => invoke<string | null>("save_file_dialog", { defaultDir: null, defaultName }),
+    write: writeFile,
+    tell: (title) => showToast({ title, variant: "error", duration: 8000 }),
+    platform: navigator.platform,
+  };
+  const saveFailures: SaveFailures = createSaveFailures({
+    panes: () => state.paneManager.panes(),
+    rootPathOf: (rootId) => rootPaths().get(rootId),
+    saveDocument: (rootId, path, pane) => folder.saveDocument(rootId, path, pane),
+    saveAs: saveAsDeps,
+  });
+
   const folder = createFolder({
     rootPaths,
     setRootPaths,
     state,
     watcher,
+    saveFailures,
     // MRK-108 round 2: the request flow's gesture closes the snapshot roots'
     // tabs in every current pane itself, synchronously with its final scan
     // (folder.ts closeSnapshotRootTabs). This hook sweeps a DIRECT close's
@@ -1757,6 +1773,7 @@ export function App() {
       // The root whose tab could not be saved stays open; name the file so
       // the user knows what to retry (folder.ts requestCloseRoot/All).
       console.error("Failed to save before closing the workspace:", error);
+      if (saveFailures.reportClose(error, tab)) return;
       showToast({ title: m.tree_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
     },
   });
@@ -3345,18 +3362,18 @@ export function App() {
   }
 
   /** Persist a scratch's content to a user-chosen path. Returns true when saved,
-   *  false when the user cancels the dialog (caller then keeps the tab). On
+   *  false when the user cancels the dialog or the write fails, which a toast
+   *  tells (caller then keeps the tab). On
    *  success the saved file is opened so editing continues on the real file. */
   async function saveScratchAs(content: string, defaultName: string): Promise<boolean> {
-    const dest = await invoke<string | null>("save_file_dialog", { defaultDir: null, defaultName });
+    const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
     try {
-      await writeFile(dest, content);
       // Open the real file so editing continues there (becomes the active tab).
       await openFileByAbsolutePath(dest);
       return true;
     } catch (e) {
-      console.error("save scratch failed:", e);
+      console.error("open saved scratch failed:", e);
       return false;
     }
   }
@@ -3551,6 +3568,7 @@ export function App() {
         // The tab whose write failed stays open; name the file so the user
         // knows what to retry (the workspace gesture toasts the same way).
         console.error("Failed to save before closing tabs:", error);
+        if (saveFailures.reportClose(error, tab)) return;
         showToast({ title: m.tab_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
       },
     });
