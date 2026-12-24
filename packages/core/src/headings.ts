@@ -33,12 +33,11 @@ export interface Heading {
  * — CommonMark §4.2. Four+ spaces would be code blocks. The trailing
  * `#`s are optional; `stripClosingHashes` removes them, because a lazy group
  * here takes quadratic time on a long run of spaces.
- * The `s` flag lets the text end with the `\r` of a Windows line end.
  */
-const ATX_HEADING = /^ {0,3}(#{1,6})\s+(.+)$/s;
+const ATX_HEADING = /^ {0,3}(#{1,6})\s+(\S.*)$/;
 
 /** Asciidoc section title: `=` to `=====`, then a space, then text. */
-const ADOC_HEADING = /^(={1,6})\s+(.+)$/s;
+const ADOC_HEADING = /^(={1,6})\s+(\S.*)$/;
 
 /** Setext H1 (`=== under it`) requires the *next* line to be all `=`. H2 uses `-`. */
 const SETEXT_UNDERLINE_H1 = /^=+\s*$/;
@@ -54,12 +53,14 @@ function stripClosingHashes(raw: string): string {
   return (closes ? text.slice(0, end) : text).trim();
 }
 
-/** The lines the preview renders (front matter removed) and the source line
- *  of the first one, so headings keep their position in the whole file. */
+/** The lines the preview renders (front matter removed), without the `\r` of a
+ *  Windows line end, and the source line of the first one, so headings keep
+ *  their position in the whole file. */
 function linesAfterFrontmatter(content: string): { lines: string[]; firstLine: number } {
   const { body } = extractFrontmatter(content);
   const removed = content.slice(0, content.length - body.length);
-  return { lines: body.split("\n"), firstLine: removed.split("\n").length - 1 };
+  const lines = body.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  return { lines, firstLine: removed.split("\n").length - 1 };
 }
 
 /**

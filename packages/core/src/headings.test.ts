@@ -164,12 +164,23 @@ describe("front matter gives no heading", () => {
   });
 
   it("Windows line ends: no heading from the block, ATX and Setext after it are found", () => {
-    const md = "---\r\ntitle: X\r\n---\r\n\r\n# Real\r\n\r\nSub\r\n---\r\n\r\n## Closed ##\r\n";
+    const md = "---\r\ntitle: X\r\n---\r\n\r\n# Real\r\n\r\nSub\r\n---\r\n\r\n## Closed ##\r\n\r\nTop\r\n===\r\n";
     expect(extractMarkdownHeadings(md)).toEqual([
       { level: 1, text: "Real", line: 4 },
       { level: 2, text: "Sub", line: 6 },
       { level: 2, text: "Closed", line: 9 },
+      { level: 1, text: "Top", line: 11 },
     ]);
+  });
+
+  it.each(["\n", "\r\n"])("a heading without text gives no row (line end %j)", (end) => {
+    expect(extractMarkdownHeadings(["## ", "##  ", "# Real"].join(end))).toEqual(REAL(2));
+    expect(extractAsciidocHeadings(["== ", "= Real"].join(end))).toEqual(REAL(1));
+  });
+
+  it("a lone carriage return is not a line end, and not the text of a heading", () => {
+    expect(extractMarkdownHeadings("# Old Mac\rtext\r## B\rend")).toEqual([]);
+    expect(extractAsciidocHeadings("= Old Mac\rtext")).toEqual([]);
   });
 
   it("a file that is only front matter has no headings", () => {
@@ -271,6 +282,11 @@ describe("large input takes linear time", () => {
     expect(timed(() => extractMarkdownHeadings(block))).toEqual([]);
     expect(timed(() => extractAsciidocHeadings(block))).toEqual([]);
     expect(timed(() => extractMarkdownHeadings("---\n" + "x".repeat(MB)))).toEqual([]);
+  });
+
+  it("1 MB of spaces after the mark, and no text", () => {
+    expect(timed(() => extractMarkdownHeadings(`#${" ".repeat(MB)}`))).toEqual([]);
+    expect(timed(() => extractAsciidocHeadings(`=${" ".repeat(MB)}`))).toEqual([]);
   });
 
   it("a heading with 1 MB of spaces inside", () => {
