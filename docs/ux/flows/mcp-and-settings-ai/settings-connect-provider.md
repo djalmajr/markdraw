@@ -27,6 +27,7 @@ files:
   - packages/ai/src/model-catalog.ts
   - packages/ai/src/models-dev.ts
   - packages/ai/src/resolve-credential.ts
+blocked: "it needs the key of a real provider"
 ---
 
 ## Objetivo do usuário

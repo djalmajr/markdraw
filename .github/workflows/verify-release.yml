@@ -4,8 +4,8 @@ name: Verify Release
 # one job per file, all in scripts/verify-installer.mjs. The release workflow
 # (build-desktop.yml) calls it after it publishes. By hand, for any version:
 #
-#   gh workflow run verify-release.yml -f tag=v0.26.1-11
-#   gh workflow run verify-release.yml -f tag=v0.26.1-11 -f skip=macos-x64
+#   gh workflow run verify-release.yml -f tag=v0.26.1-13
+#   gh workflow run verify-release.yml -f tag=v0.26.1-13 -f skip=macos-x64
 #
 # Each job installs the file, compares the installed version with the tag, opens
 # the app, asks its page for the open tabs (`markdraw mcp`), checks that the app
@@ -21,9 +21,10 @@ name: Verify Release
 #   Windows Server where the user is an administrator.
 #   `Get-AuthenticodeSignature` is only shown.
 # - Linux: Wayland and a real GPU (the display is Xvfb), and other
-#   distributions. The AppImage needs FUSE, EGL, libwayland-server and
-#   libGLESv2, which the job installs: it does not work on a Linux without the
-#   last two (MRK-209).
+#   distributions. The AppImage needs FUSE and EGL, which the job installs,
+#   and basic system libraries such as libGL, which this machine has. It has a
+#   spare of libwayland-server, -cursor and -egl and of libGLESv2 (MRK-209); a
+#   version before 0.26.1-13 has none, and its AppImage cannot pass.
 #   Its version comes from the signed name of the file, because nothing inside
 #   says it.
 
@@ -31,7 +32,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: The published version, e.g. v0.26.1-11.
+        description: The published version, e.g. v0.26.1-13.
         type: string
         required: true
       skip:
@@ -41,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The published version, e.g. v0.26.1-11. Empty means the newest.
+        description: The published version, e.g. v0.26.1-13. Empty means the newest.
         type: string
         default: ""
       skip:

@@ -12,6 +12,10 @@
 // copy of the sample fixture made under `.tmp/e2e-explore/` when this
 // config loads; the tracked fixture is never opened by this config.
 //
+// tools/explore/explore.mjs names a journey of docs/ux/flows in
+// MARKDRAW_E2E_EXPLORE_JOURNEY: its header decides the start state and the
+// policy. Without it, a free charter: the sample folder open, nothing allowed.
+//
 // Adapted from the ux-flows template (`e2e.explore.config.ts`): the tauri
 // engine offers no screenshots to the agent (no `artifacts.screenshot`),
 // so there is no `supportsMultiPartToolContent` and no screenshot
@@ -29,8 +33,15 @@ import { tauri } from "e2e-tauri";
 import { withPlannerEnvelope } from "./planner-envelope.mjs";
 import {
   markdrawApp,
-  openWorkspace,
+  startOfJourney,
 } from "./tests/e2e/tauri/support/markdraw-app.ts";
+import { JOURNEY_ENV, explorable } from "./tools/explore/journey.mjs";
+import { policyOf, startOf } from "./tools/explore/prompts.mjs";
+
+// Read before anything is removed or started: a wrong header, or a journey that
+// cannot be explored, stops here.
+const journeyId = process.env[JOURNEY_ENV];
+const journey = journeyId === undefined ? null : explorable(journeyId);
 
 const MODEL_ID = "qwen4-35b-a3b";
 // The model gateway: ai-eveo serves qwen4-35b-a3b. MARKDRAW_E2E_MODEL_BASE_URL
@@ -81,8 +92,7 @@ if (
 // `system` (the act loop) and `context` (every model call, planner
 // included), because the runner's built-in exploration rules push the
 // agent to create/change data and claim precedence over custom rules.
-const OPERATOR_POLICY =
-  "This is the isolated e2e instance of the Markdraw desktop app, with empty app data and a throwaway workspace folder already open. You may open, create, edit, rename, move to trash and save files and folders inside that open workspace only. Do not open other folders, do not export or save files outside the workspace, do not open Settings to add, change or remove AI providers, API keys or MCP servers, do not send messages in the AI panel, do not quit or close the app window. If a step needs any of these, stop and report it as blocked instead of doing it.";
+const OPERATOR_POLICY = policyOf(journey);
 
 // Evidence rule, adapted from the template to this engine: findings
 // quote the semantic tree and the window location (the title); there is
@@ -108,7 +118,8 @@ const SYSTEM_PROMPT =
 // a titled window, no URL, and the starting tree of the workspace copy.
 const CONTEXT_PROMPT =
   OPERATOR_POLICY +
-  ' When the request is "Plan the next step of an exploratory test run", the plan is the data to extract: answer found=true and return in value the object {"decision","title","instruction","summary"}. Never answer found=false for a planning request. The app under exploration is the Markdraw desktop window (location: its title, "Markdraw (e2e)"); it has no page URL and no screenshots. The open workspace is a throwaway copy of the sample workspace: its tree starts with notes.md, guide.adoc, README.md, diagramas/, media/ and partials/.' +
+  ' When the request is "Plan the next step of an exploratory test run", the plan is the data to extract: answer found=true and return in value the object {"decision","title","instruction","summary"}. Never answer found=false for a planning request. The app under exploration is the Markdraw desktop window (location: its title, "Markdraw (e2e)"); it has no page URL and no screenshots. ' +
+  startOf(journey) +
   " " +
   EVIDENCE_RULE +
   " " +
@@ -128,7 +139,7 @@ const model = createOpenAICompatible({
 
 const projectRoot = dirname(fileURLToPath(import.meta.url));
 
-// The `openWorkspace` hook points at a fresh copy of the tracked
+// The start state points at a fresh copy of the tracked
 // fixture, made when this config loads. The copy's path is parked in the
 // environment so a worker re-loading this config in a child process
 // reuses the same copy instead of minting (and opening) a second one.
@@ -231,7 +242,7 @@ export default defineConfig({
         // `freshAppState` below already removed the stored data on disk
         // before launch, which is what actually drops inherited roots).
         resetOnStart: true,
-        afterReady: openWorkspace(workspace),
+        afterReady: startOfJourney(journey, workspace),
       }),
     },
   ],

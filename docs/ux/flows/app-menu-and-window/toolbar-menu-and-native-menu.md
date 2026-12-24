@@ -24,6 +24,18 @@ files:
   - apps/desktop/src/lib/navigation.ts
   - apps/desktop/src/lib/navigation-target.ts
   - packages/core/src/window-prefs.ts
+start: workspace
+steps:
+  - 1 packages/ui/src/components/toolbar.tsx#settingsShortcutHint
+  - 3 apps/desktop/src/lib/navigation.ts#handleGoBack
+  - 3 apps/desktop/src/lib/navigation.ts#handleGoForward
+skip:
+  - 2 the native menu is of the system
+  - 4 it closes or hides the window
+  - 5 it closes or hides the window
+  - 6 it closes or hides the window
+  - 7 it closes or hides the window
+  - 8 it closes or hides the window
 ---
 
 ## Objetivo do usuário

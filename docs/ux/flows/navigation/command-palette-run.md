@@ -17,6 +17,10 @@ files:
   - packages/ui/src/components/palette.tsx
   - packages/core/src/command-palette.ts
   - packages/core/src/keyboard-shortcuts.ts
+start: workspace
+steps:
+  - 1 packages/ui/src/components/command-palette.tsx#Row
+  - 3 apps/desktop/src/app.tsx#state.handleThemeChange("dark");
 ---
 
 ## Objetivo do usuário

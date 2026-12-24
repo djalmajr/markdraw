@@ -13,6 +13,11 @@ files:
   - packages/ui/src/components/ai-panel.tsx
   - packages/ui/src/components/ai-elements/suggestion.tsx
   - packages/ui/src/components/chat-history-menu.tsx
+start: workspace
+steps:
+  - 1 packages/ui/src/components/ai-panel.tsx#return { title: m.ai_empty_title(), body: m.ai_empty_body() };
+skip:
+  - 2 only the release build has this screen
 ---
 
 ## Objetivo do usuário

@@ -463,8 +463,14 @@ bunx e2e doctor --config e2e.explore.config.ts
 # With the key exported by whoever holds it (never committed):
 export MARKDRAW_E2E_MODEL_API_KEY=…
 bunx e2e doctor --config e2e.explore.config.ts --check-model   # one short call
+node tools/explore/explore.mjs create-rename-delete-in-tree    # a journey, measured
+# A free charter, not measured:
 bun run e2e:explore "$(awk 'BEGIN{n=0} /^---$/{n++;next} n>=2' docs/ux/charters/create-rename-delete-in-tree.md)"
 ```
+
+`tools/explore/explore.mjs` takes the id of a journey of `docs/ux/flows/`. Its
+header chooses the start state and what the explorer may do (see "Explorar uma
+jornada" in `docs/ux/README.md`).
 
 The `e2e:explore` script runs `bunx e2e explore --config
 e2e.explore.config.ts --target tauri --max-steps 20 --timeout 3600000`

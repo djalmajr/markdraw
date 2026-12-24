@@ -114,6 +114,7 @@ import {
 } from "@markdraw/core/favorites.ts";
 import { fileKind, isMdFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import { extractTocFromHtml } from "../lib/html-fragment.ts";
+import type { DocumentNotice } from "../components/pane-notice.tsx";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -204,6 +205,9 @@ interface AppStateConfig {
    *  manager keeps standalone callers (tests, the storybook ext if
    *  any) working without any boilerplate. */
   paneManager?: PaneManager;
+  /** What `pane` says above the text it shows (a save that failed), or null.
+   *  Tracked: the host reads its own signals here. */
+  documentNotice?: (pane: PaneStore) => DocumentNotice | null;
   /** Builds the active AI provider for chat/inline/diagram, or null when none
    *  is configured. The single DI seam every AI surface consumes. M1 hosts
    *  inject the MockProvider; DJA-11F swaps in a real engine. */
@@ -2281,6 +2285,8 @@ export function createAppState(config: AppStateConfig) {
     // PaneView per pane and the host (app.tsx) can wire shortcuts
     // to splitFromActive / setActivePane.
     paneManager,
+
+    documentNotice: (pane: PaneStore) => config.documentNotice?.(pane) ?? null,
 
     // AI assistant — multi-chat session manager + encoded right-panel tab
     aiSessions,

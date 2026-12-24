@@ -16,6 +16,11 @@ files:
   - packages/ui/src/composables/ai-context.ts
   - packages/ui/src/components/ai-panel.tsx
   - packages/ui/src/components/editor.tsx
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ui/src/composables/create-app-state.ts#addSelectionToContext
+  - 2 packages/ui/src/composables/create-ai-chat-store.ts#sendMessage
 ---
 
 ## Objetivo do usuário

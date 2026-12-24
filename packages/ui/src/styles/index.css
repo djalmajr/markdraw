@@ -1346,6 +1346,35 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   overflow: hidden;
 }
 
+/* === Notice of a pane (above its text) === */
+.pane-notice {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid hsl(var(--destructive) / 0.4);
+  background: hsl(var(--destructive) / 0.1);
+  color: hsl(var(--foreground));
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* The buttons go below the text when a pane is narrow. */
+.pane-notice-text {
+  flex: 1 1 260px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pane-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* === Editor Panel === */
 .editor-panel {
   display: flex;

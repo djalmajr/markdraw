@@ -19,6 +19,7 @@ import { Editor, type EditorApi } from "./editor.tsx";
 import { EditorToolbar } from "./editor-toolbar.tsx";
 import { EmptyState } from "./empty-state.tsx";
 import { MediaViewer } from "./media-viewer.tsx";
+import { PaneNotice } from "./pane-notice.tsx";
 import { Preview } from "./preview.tsx";
 import { HtmlPreview } from "./html-preview.tsx";
 import { TabBar } from "./tab-bar.tsx";
@@ -186,6 +187,35 @@ export function PaneView(props: PaneViewProps) {
   const docRootId = createMemo(() => documentRootId(pane()));
   const matchesPane = (target: { rootId: string; path: string }) =>
     docRootId() === target.rootId && pane().selectedFile()?.path === target.path;
+  const notice = createMemo(() => s.documentNotice?.(pane()) ?? null);
+  // Two panes can say the same words about one document: screen readers hear the
+  // first one. Another reason, or another document, is heard too.
+  const announcesNotice = createMemo(() => {
+    const rootId = docRootId();
+    const path = pane().selectedFile()?.path;
+    const text = notice()?.text();
+    const first = s.paneManager.panes().find((other) =>
+      other.selectedFile()?.path === path && documentRootId(other) === rootId
+      && s.documentNotice(other)?.text() === text);
+    return first === undefined || first === pane();
+  });
+  /** The button that had the focus is gone: back to the text, unless the focus
+   *  already went somewhere else. */
+  function focusText() {
+    queueMicrotask(() => {
+      const panels = contentPanelsRef;
+      const active = panels?.ownerDocument.activeElement;
+      if (!panels?.isConnected || (active && active !== panels.ownerDocument.body)) return;
+      if (editorPanelRef?.isConnected && untrack(editorMode) !== "preview") {
+        (pane() as PaneStore & { editorApi?: EditorApi }).editorApi?.focus();
+        return;
+      }
+      const text = previewPanelRef?.querySelector<HTMLElement>(".content");
+      if (!text) return;
+      text.tabIndex = -1;
+      text.focus({ preventScroll: true });
+    });
+  }
   // F6: a pending fragment belongs to the pane that navigated. Other panes
   // render no pending fragment, so their Previews never consume or clear it.
   const ownsPendingFragment = () => {
@@ -536,6 +566,11 @@ export function PaneView(props: PaneViewProps) {
           }
           moveToOtherPaneLabel={props.moveTabLabel}
         />
+      </Show>
+      <Show when={notice()}>
+        {(shown) => (
+          <PaneNotice notice={shown()} announce={announcesNotice()} onFocusLost={focusText} />
+        )}
       </Show>
       <div class="content-panels" ref={contentPanelsRef}>
         <Show when={isExcalidraw()}>

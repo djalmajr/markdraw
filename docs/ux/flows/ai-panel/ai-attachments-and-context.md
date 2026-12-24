@@ -22,6 +22,15 @@ files:
   - apps/desktop/src/lib/skill-discovery.ts
   - apps/desktop/src/lib/selection-shortcut.ts
   - apps/desktop/src/lib/dnd.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ui/src/components/ai-panel.tsx#selectMention
+  - 2 packages/ui/src/composables/create-app-state.ts#addSelectionToContext
+  - 5 packages/ui/src/components/ai-panel.tsx#onClick={() => props.onRemoveContext?.(item.id)}
+  - 6 packages/ui/src/components/ai-panel.tsx#if (open) void loadBase();
+skip:
+  - 4 a file dropped from outside the window needs a second program
 ---
 
 ## Objetivo do usuário

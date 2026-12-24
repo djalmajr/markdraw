@@ -25,6 +25,7 @@ files:
   - apps/desktop/src/lib/file-loader.ts
   - packages/core/src/file-type-visibility.ts
   - packages/core/src/frontmatter.ts
+blocked: "it needs the folder dialog of the system"
 ---
 
 ## Objetivo do usuário

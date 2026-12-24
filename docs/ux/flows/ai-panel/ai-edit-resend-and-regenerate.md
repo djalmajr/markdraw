@@ -17,6 +17,12 @@ files:
   - packages/ui/src/components/ai-message.tsx
   - packages/ui/src/composables/create-ai-chat-store.ts
   - packages/ui/src/composables/create-ai-drafts.ts
+start: workspace
+allows: [ai-mock]
+steps:
+  - 1 packages/ui/src/components/ai-panel.tsx#startEditing
+  - 2 packages/ui/src/composables/create-ai-chat-store.ts#editAndResend
+  - 3 packages/ui/src/composables/create-ai-chat-store.ts#retryLast
 ---
 
 ## Objetivo do usuário

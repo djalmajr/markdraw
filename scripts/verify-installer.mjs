@@ -257,14 +257,14 @@ const KINDS = {
 
   // Not installed: the file is the program. It mounts itself, which needs FUSE.
   // libegl1 comes with every X server, and this machine has only a virtual one.
-  // The last two hide a defect: without libwayland-server0 the AppImage does not
-  // open, and without libgles2 its window stays empty. They go with MRK-209.
+  // libwayland-server0 and libgles2 are left out on purpose: the package has a
+  // spare of each (MRK-209). A version before 0.26.1-13 cannot pass here.
   AppImage: ({ file }) => ({
     program: file,
     version: () => (existsSync(file) ? signedVersion(file) : ""),
     install() {
       run(...aptGet("update", "-qq"));
-      run(...aptGet("install", "-y", "libfuse2t64", "fuse3", "libegl1", "libwayland-server0", "libgles2"));
+      run(...aptGet("install", "-y", "libfuse2t64", "fuse3", "libegl1"));
       chmodSync(file, 0o755);
     },
     remove: () => rmSync(file),
