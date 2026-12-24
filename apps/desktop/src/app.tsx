@@ -3381,11 +3381,18 @@ export function App() {
     void folder.handleEditorSave();
   }
 
-  /** "+" button: create an empty tab (shows empty state). */
-  function handleNewTab() {
-    const rootId = state.selectedRootId() ?? "";
+  /** Creates an empty tab (shows the empty state) in the pane at `paneIndex`,
+   *  which becomes the active one. The "+" of a tab bar passes its own pane;
+   *  the keyboard shortcut omits it and uses the active pane (MRK-74). */
+  function handleNewTab(paneIndex: number = state.paneManager.activePaneIndex()) {
+    const pane = state.paneManager.panes()[paneIndex];
+    if (!pane) return;
+    // The activation is only published after this turn: everything below
+    // writes to `pane`, never through the active pane.
+    state.paneManager.setActivePane(paneIndex);
+    const rootId = pane.selectedRootId() ?? "";
     // Snapshot current tab, then clear state for the empty tab
-    tabStore().snapshotActiveTab();
+    pane.tabs.snapshotActiveTab();
 
     // Create a minimal empty tab
     const emptyEntry: import("@markdraw/core/types.ts").FSEntry = {
@@ -3393,18 +3400,25 @@ export function App() {
       kind: "file",
       path: "",
     };
-    tabStore().openTab(emptyEntry, rootId);
+    pane.tabs.openTab(emptyEntry, rootId);
 
-    state.setSelectedFile(null);
-    state.setHtml("");
-    state.setFrontmatter(null);
-    state.setEditorContent("");
-    state.setSavedContent("");
-    state.setEditorMode("preview");
+    pane.setSelectedFile(null);
+    pane.setHtml("");
+    pane.setFrontmatter(null);
+    pane.setEditorContent("");
+    pane.setSavedContent("");
+    pane.setEditorMode("preview");
   }
 
-  function handleActivateTab(tabId: string) {
-    return tabActions.activateTab(state.paneManager.activePane(), tabId);
+  /** Shows a tab of the pane at `paneIndex` and makes that pane the active
+   *  one. The tab bar passes its own pane (MRK-74: tab ids are unique only
+   *  within a pane, so the active pane may hold a tab with the same id); the
+   *  shortcuts and the navigation omit it and use the active pane. */
+  function handleActivateTab(tabId: string, paneIndex: number = state.paneManager.activePaneIndex()) {
+    const pane = state.paneManager.panes()[paneIndex];
+    if (!pane?.tabs.getTab(tabId)) return;
+    state.paneManager.setActivePane(paneIndex);
+    return tabActions.activateTab(pane, tabId);
   }
 
   /** Closes one tab of the pane at `paneIndex`. The tab bar passes its own

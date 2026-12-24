@@ -1,6 +1,7 @@
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
+import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
@@ -1817,11 +1818,13 @@ describe("the mounted app restores the saved session at startup", () => {
   // finished conversion turn the answers on here, not on a new stub.
   let workerAnswers = false;
 
+  /** Answers a command before the default tree does; undefined leaves it to the tree. */
+  type AppAnswer = (command: string, args: Record<string, unknown>) => Promise<unknown> | undefined;
+
   async function mountApp(options: {
     held?: Record<string, Promise<FSEntry[]>>;
     args?: string[];
-    /** Answers a command before the default tree does; undefined leaves it to the tree. */
-    answer?: (command: string, args: Record<string, unknown>) => Promise<unknown> | undefined;
+    answer?: AppAnswer;
   } = {}) {
     const tree: Record<string, FSEntry[]> = { [workspace]: [alpha, beta], [otherRoot]: [beta] };
     invoke.mockImplementation(async (command, args) => {
@@ -2134,53 +2137,55 @@ describe("the mounted app restores the saved session at startup", () => {
     expect(localStorage.getItem("markdraw-open-roots-v1")).toBe("[]");
   }, APP_TIMEOUT);
 
+  // Two panes of the mounted app, seen through the DOM.
+  const rightKey = "markdraw-tab-session-pane-1";
+  const paneTabs = (index: number) => Array.from(
+    document.querySelectorAll(`[data-pane-index="${index}"] [data-tab-id]`),
+    (el) => el.getAttribute("data-tab-id"),
+  );
+  const tabIn = (index: number, id: string) =>
+    document.querySelector<HTMLElement>(`[data-pane-index="${index}"] [data-tab-id="${id}"] .tab-bar-item`)!;
+  const activePanes = () => Array.from(document.querySelectorAll(".pane-view-active"), (el) => el.getAttribute("data-pane-index"));
+  const storedLayout = () => JSON.parse(localStorage.getItem(layoutKey)!);
+  const editorIn = (index: number) =>
+    EditorView.findFromDOM(document.querySelector<HTMLElement>(`[data-pane-index="${index}"] .cm-editor`)!)!;
+  const dialog = () => document.querySelector('[role="alertdialog"]');
+
+  async function press(target: HTMLElement, button: number) {
+    target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button }));
+    await settleApp();
+  }
+
+  async function answer(label: string) {
+    const button = Array.from(dialog()!.querySelectorAll("button")).find((el) => el.textContent?.trim() === label);
+    expect(button, `the dialog has a "${label}" button`).toBeDefined();
+    button!.click();
+    await settleApp();
+  }
+
+  /** Two panes from a saved session; the second tab list is the right pane's. */
+  async function mountSplit(left: string[], right: string[], active: 0 | 1, answer?: AppAnswer) {
+    const ids = (paths: string[]) => paths.map((path) => persistedTab(workspace, path));
+    const [leftTabs, rightTabs] = [ids(left), ids(right)];
+    localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: active }));
+    setOpenRoots([{ id: workspace, path: workspace }]);
+    setTabSession({ tabs: leftTabs, activeTabId: leftTabs[0]!.id }, sessionKey);
+    setTabSession({ tabs: rightTabs, activeTabId: rightTabs[0]!.id }, rightKey);
+    await mountApp({ answer });
+    expect(paneTabs(0)).toEqual(leftTabs.map((tab) => tab.id));
+    expect(paneTabs(1)).toEqual(rightTabs.map((tab) => tab.id));
+    expect(activePanes()).toEqual([String(active)]);
+  }
+
+  const alphaId = `${workspace}::alpha.md`;
+  const betaId = `${workspace}::beta.md`;
+
   // MRK-137 — the real gesture: DOM event → TabBar → PaneView → AppShell →
   // handleCloseTab (app.tsx) → pane store. A middle button closes on
   // `mousedown`, which reaches the tab before the pane root activates its pane.
   describe("closing a tab of the inactive pane (MRK-137)", () => {
-    const rightKey = "markdraw-tab-session-pane-1";
     beforeEach(() => { workerAnswers = true; });
     afterEach(() => { workerAnswers = false; });
-    const paneTabs = (index: number) => Array.from(
-      document.querySelectorAll(`[data-pane-index="${index}"] [data-tab-id]`),
-      (el) => el.getAttribute("data-tab-id"),
-    );
-    const tabIn = (index: number, id: string) =>
-      document.querySelector<HTMLElement>(`[data-pane-index="${index}"] [data-tab-id="${id}"] .tab-bar-item`)!;
-    const activePanes = () => Array.from(document.querySelectorAll(".pane-view-active"), (el) => el.getAttribute("data-pane-index"));
-    const storedLayout = () => JSON.parse(localStorage.getItem(layoutKey)!);
-    const editorIn = (index: number) =>
-      EditorView.findFromDOM(document.querySelector<HTMLElement>(`[data-pane-index="${index}"] .cm-editor`)!)!;
-    const dialog = () => document.querySelector('[role="alertdialog"]');
-
-    async function press(target: HTMLElement, button: number) {
-      target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button }));
-      await settleApp();
-    }
-
-    async function answer(label: string) {
-      const button = Array.from(dialog()!.querySelectorAll("button")).find((el) => el.textContent?.trim() === label);
-      expect(button, `the dialog has a "${label}" button`).toBeDefined();
-      button!.click();
-      await settleApp();
-    }
-
-    /** Two panes from a saved session; the second tab list is the right pane's. */
-    async function mountSplit(left: string[], right: string[], active: 0 | 1) {
-      const ids = (paths: string[]) => paths.map((path) => persistedTab(workspace, path));
-      const [leftTabs, rightTabs] = [ids(left), ids(right)];
-      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: active }));
-      setOpenRoots([{ id: workspace, path: workspace }]);
-      setTabSession({ tabs: leftTabs, activeTabId: leftTabs[0]!.id }, sessionKey);
-      setTabSession({ tabs: rightTabs, activeTabId: rightTabs[0]!.id }, rightKey);
-      await mountApp();
-      expect(paneTabs(0)).toEqual(leftTabs.map((tab) => tab.id));
-      expect(paneTabs(1)).toEqual(rightTabs.map((tab) => tab.id));
-      expect(activePanes()).toEqual([String(active)]);
-    }
-
-    const alphaId = `${workspace}::alpha.md`;
-    const betaId = `${workspace}::beta.md`;
 
     it.each([
       { closing: 1, other: 0 },
@@ -2300,6 +2305,315 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(paneTabs(0)).toEqual([alphaId, betaId]);
       expect(paneTabs(1)).toEqual([betaId]);
     }, APP_TIMEOUT);
+  });
+
+  // MRK-74 — the same real path for the bar's activation and its "+" button:
+  // DOM event → TabBar → PaneView → AppShell → app.tsx → pane store.
+  describe("a tab bar acts on its own pane (MRK-74)", () => {
+    const names = ["alpha.md", "beta.md", "gamma.md", "delta.md"];
+    const id = (name: string) => `${workspace}::${name}`;
+    const onDisk = (name: string) => `text of ${name}\n`;
+    let holds: Map<string, Promise<void>>;
+
+    beforeEach(() => { workerAnswers = true; holds = new Map(); });
+    afterEach(() => { workerAnswers = false; });
+
+    const disk: AppAnswer = (command, args) => {
+      if (command === "read_dir") {
+        return Promise.resolve(names.map((name): FSEntry => ({ kind: "file", name, path: name })));
+      }
+      if (command !== "read_file") return undefined;
+      const name = names.find((candidate) => args.path === `${workspace}/${candidate}`);
+      return name && (holds.get(name) ?? Promise.resolve()).then(() => onDisk(name));
+    };
+
+    /** Holds the next reads of `name` until the returned function is called. */
+    function holdRead(name: string) {
+      const held = Promise.withResolvers<void>();
+      holds.set(name, held.promise);
+      return async () => {
+        held.resolve();
+        await loaded();
+      };
+    }
+
+    /** Lets the reads and conversions that can finish do so; stays far below
+     *  the autosave delay, so unsaved text stays unsaved. */
+    async function loaded() {
+      for (let i = 0; i < 4; i++) {
+        await vi.advanceTimersByTimeAsync(5);
+        await settleApp(4);
+      }
+    }
+
+    async function mountPanes(left: string[], right: string[], active: 0 | 1) {
+      await mountSplit(left, right, active, disk);
+      await loaded();
+      const shown = [left, right].map((paths) => (paths[0] ? { tab: id(paths[0]), text: onDisk(paths[0]) } : EMPTY));
+      expect([screenOf(0), screenOf(1)]).toEqual(shown);
+    }
+
+    const EMPTY = { tab: null, text: null };
+    /** What a pane shows: its selected tab and the text of its editor. */
+    const screenOf = (index: number) => {
+      const root = document.querySelector<HTMLElement>(`[data-pane-index="${index}"]`)!;
+      const editor = root.querySelector<HTMLElement>(".cm-editor");
+      return {
+        tab: root.querySelector(".tab-bar-item-active")?.closest("[data-tab-id]")?.getAttribute("data-tab-id") ?? null,
+        text: editor ? EditorView.findFromDOM(editor)!.state.doc.toString() : null,
+      };
+    };
+
+    const mouse = (target: HTMLElement, type: string) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }));
+    const key = (target: EventTarget, init: KeyboardEventInit) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+
+    /** Every way to use a tab or the "+": the pointer sends the whole sequence. */
+    const gestures = {
+      // The browser gives each event of a click its own task.
+      click: async (target: HTMLElement) => {
+        mouse(target, "mousedown");
+        await settleApp(2);
+        mouse(target, "mouseup");
+        mouse(target, "click");
+        await loaded();
+      },
+      // A driver sends them in one task: nothing is published in between.
+      "click in one task": async (target: HTMLElement) => {
+        for (const type of ["mousedown", "mouseup", "click"]) mouse(target, type);
+        await loaded();
+      },
+      Enter: async (target: HTMLElement) => {
+        target.focus();
+        // A focused `<button>` turns Enter into a click with no mousedown.
+        if (target.tagName === "BUTTON") mouse(target, "click");
+        else key(target, { key: "Enter" });
+        await loaded();
+      },
+      Space: async (target: HTMLElement) => {
+        target.focus();
+        if (target.tagName === "BUTTON") mouse(target, "click");
+        else key(target, { key: " " });
+        await loaded();
+      },
+    };
+    const ways = Object.keys(gestures) as (keyof typeof gestures)[];
+    const directions = [{ target: 0, other: 1 }, { target: 1, other: 0 }] as const;
+    const cases = ways.flatMap((way) => directions.map((direction) => ({ way, ...direction })));
+
+    /** Unsaved text, caret and scroll in the pane that must not change. */
+    function edit(index: number) {
+      const editor = editorIn(index);
+      editor.dispatch({ changes: { from: 0, insert: "unsaved " }, selection: { anchor: 3 } });
+      editor.scrollDOM.scrollTop = 17;
+      flush();
+      const text = editor.state.doc.toString();
+      return {
+        expectUntouched(tab: string) {
+          expect(screenOf(index)).toEqual({ tab, text });
+          expect(editorIn(index), "the editor was not mounted again").toBe(editor);
+          expect(editor.state.selection.main.anchor).toBe(3);
+          expect(editor.scrollDOM.scrollTop).toBe(17);
+          // One step back is the edit itself, and there is nothing before it.
+          expect(undo(editor)).toBe(true);
+          expect(editor.state.doc.toString()).toBe(text.replace("unsaved ", ""));
+          expect(undo(editor)).toBe(false);
+        },
+      };
+    }
+
+    it.each(cases)("$way on a tab of inactive pane $target shows it there and leaves pane $other as it was", async ({ way, target, other }) => {
+      const tabs = { [target]: ["alpha.md", "beta.md"], [other]: ["gamma.md", "delta.md"] };
+      await mountPanes(tabs[0]!, tabs[1]!, other);
+      const untouched = edit(other);
+
+      await gestures[way](tabIn(target, id("beta.md")));
+
+      expect(screenOf(target)).toEqual({ tab: id("beta.md"), text: onDisk("beta.md") });
+      expect(activePanes()).toEqual([String(target)]);
+      expect(storedLayout()).toEqual({ paneCount: 2, activePaneIndex: target });
+      // The file watcher follows the document of the pane that is active now.
+      expect(calls("watch_paths").at(-1)).toEqual({ paths: [`${workspace}/beta.md`] });
+      untouched.expectUntouched(id("gamma.md"));
+    }, APP_TIMEOUT);
+
+    it.each(cases)("$way on a file open in both panes changes only pane $target", async ({ way, target, other }) => {
+      // Pane `other` holds the same file twice over: on screen with edits
+      // (beta) and in the background (alpha).
+      const tabs = { [target]: ["alpha.md", "beta.md"], [other]: ["beta.md", "alpha.md"] };
+      await mountPanes(tabs[0]!, tabs[1]!, other);
+      const untouched = edit(other);
+
+      await gestures[way](tabIn(target, id("beta.md")));
+      expect(screenOf(target)).toEqual({ tab: id("beta.md"), text: onDisk("beta.md") });
+
+      await press(document.querySelector<HTMLElement>(`[data-pane-index="${other}"]`)!, 0);
+      expect(activePanes()).toEqual([String(other)]);
+      await gestures[way](tabIn(target, id("alpha.md")));
+      expect(screenOf(target)).toEqual({ tab: id("alpha.md"), text: onDisk("alpha.md") });
+      expect(activePanes()).toEqual([String(target)]);
+      untouched.expectUntouched(id("beta.md"));
+    }, APP_TIMEOUT);
+
+    it.each(cases)("$way on the tab already on screen in pane $target only makes the pane active", async ({ way, target, other }) => {
+      const tabs = { [target]: ["alpha.md", "beta.md"], [other]: ["gamma.md"] };
+      await mountPanes(tabs[0]!, tabs[1]!, target);
+      const clicked = edit(target);
+      await press(document.querySelector<HTMLElement>(`[data-pane-index="${other}"]`)!, 0);
+      expect(activePanes()).toEqual([String(other)]);
+      const reads = calls("read_file").length;
+
+      await gestures[way](tabIn(target, id("alpha.md")));
+
+      expect(activePanes()).toEqual([String(target)]);
+      expect(calls("read_file")).toHaveLength(reads);
+      expect(screenOf(other)).toEqual({ tab: id("gamma.md"), text: onDisk("gamma.md") });
+      clicked.expectUntouched(id("alpha.md"));
+    }, APP_TIMEOUT);
+
+    const newTabIn = (index: number) =>
+      document.querySelector<HTMLElement>(`[data-pane-index="${index}"] .tab-bar-new`)!;
+    const tabNames = (index: number) => Array.from(
+      document.querySelectorAll(`[data-pane-index="${index}"] .tab-bar-item-name`), (el) => el.textContent);
+
+    it.each(cases)("$way on the + of empty pane $target opens the tab there", async ({ way, target, other }) => {
+      const tabs = { [target]: [] as string[], [other]: ["gamma.md", "delta.md"] };
+      await mountPanesWithEmpty(tabs[0]!, tabs[1]!, other);
+      const untouched = edit(other);
+
+      await gestures[way](newTabIn(target));
+
+      expect(tabNames(target)).toEqual(["New Tab"]);
+      expect(tabNames(other)).toEqual(["gamma.md", "delta.md"]);
+      expect(activePanes()).toEqual([String(target)]);
+      untouched.expectUntouched(id("gamma.md"));
+    }, APP_TIMEOUT);
+
+    it.each(cases)("$way on the + of pane $target keeps the unsaved text of the tab it covers", async ({ way, target, other }) => {
+      const tabs = { [target]: ["alpha.md"], [other]: ["gamma.md"] };
+      await mountPanes(tabs[0]!, tabs[1]!, target);
+      const editor = editorIn(target);
+      editor.dispatch({ changes: { from: 0, insert: "unsaved " } });
+      flush();
+      await press(document.querySelector<HTMLElement>(`[data-pane-index="${other}"]`)!, 0);
+
+      await gestures[way](newTabIn(target));
+
+      expect(tabNames(target)).toEqual(["alpha.md", "New Tab"]);
+      expect(screenOf(target).text).toBeNull();
+      expect(screenOf(other)).toEqual({ tab: id("gamma.md"), text: onDisk("gamma.md") });
+      expect(tabNames(other)).toEqual(["gamma.md"]);
+      await gestures.click(tabIn(target, id("alpha.md")));
+      expect(screenOf(target)).toEqual({ tab: id("alpha.md"), text: `unsaved ${onDisk("alpha.md")}` });
+    }, APP_TIMEOUT);
+
+    /** `mountPanes` for a pane whose saved session has no tab. */
+    async function mountPanesWithEmpty(left: string[], right: string[], active: 0 | 1) {
+      const saved = [left, right].map((paths) => paths.map((path) => persistedTab(workspace, path)));
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: active }));
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      [sessionKey, rightKey].forEach((storageKey, index) => {
+        const tabs = saved[index]!;
+        if (tabs.length > 0) setTabSession({ tabs, activeTabId: tabs[0]!.id }, storageKey);
+      });
+      await mountApp({ answer: disk });
+      await loaded();
+      expect([tabNames(0), tabNames(1)]).toEqual([left, right]);
+      expect(activePanes()).toEqual([String(active)]);
+    }
+
+    describe("while a read is pending in each pane", () => {
+      const orders = directions.flatMap((direction) =>
+        (["click", "Enter"] as const).flatMap((way) =>
+          (["target", "other"] as const).map((first) => ({ way, first, ...direction }))));
+
+      it.each(orders)("$way in pane $target, the $first read ends first", async ({ way, first, target, other }) => {
+        const tabs = { [target]: ["alpha.md", "beta.md"], [other]: ["gamma.md", "delta.md"] };
+        await mountPanes(tabs[0]!, tabs[1]!, other);
+        const release = { target: holdRead("beta.md"), other: holdRead("delta.md") };
+        await gestures[way](tabIn(other, id("delta.md")));
+        await gestures[way](tabIn(target, id("beta.md")));
+        // Both reads are waiting: neither document is on screen yet.
+        expect([screenOf(target).tab, screenOf(other).tab]).toEqual([id("beta.md"), id("delta.md")]);
+        expect([screenOf(target).text, screenOf(other).text]).toEqual([null, null]);
+
+        await release[first]();
+        const second = first === "target" ? "other" : "target";
+        const [ready, waiting] = first === "target" ? [target, other] : [other, target];
+        const file = { [target]: "beta.md", [other]: "delta.md" } as Record<number, string>;
+        expect(screenOf(ready)).toEqual({ tab: id(file[ready]!), text: onDisk(file[ready]!) });
+        expect(screenOf(waiting)).toEqual({ tab: id(file[waiting]!), text: null });
+
+        await release[second]();
+        expect(screenOf(target)).toEqual({ tab: id("beta.md"), text: onDisk("beta.md") });
+        expect(screenOf(other)).toEqual({ tab: id("delta.md"), text: onDisk("delta.md") });
+        expect(activePanes()).toEqual([String(target)]);
+        expect(calls("watch_paths").at(-1)).toEqual({ paths: [`${workspace}/beta.md`] });
+      }, APP_TIMEOUT);
+
+      it.each(["click", "Enter"] as const)("%s on another tab of the pane drops the read it replaces, in both orders", async (way) => {
+        for (const late of ["beta.md", "gamma.md"]) {
+          await mountPanes(["alpha.md", "beta.md", "gamma.md"], ["delta.md"], 1);
+          const release = { "beta.md": holdRead("beta.md"), "gamma.md": holdRead("gamma.md") };
+          await gestures[way](tabIn(0, id("beta.md")));
+          await press(document.querySelector<HTMLElement>('[data-pane-index="1"]')!, 0);
+          await gestures[way](tabIn(0, id("gamma.md")));
+
+          const early = late === "beta.md" ? "gamma.md" : "beta.md";
+          await release[early]();
+          await release[late as "beta.md"]();
+
+          expect(screenOf(0)).toEqual({ tab: id("gamma.md"), text: onDisk("gamma.md") });
+          expect(screenOf(1)).toEqual({ tab: id("delta.md"), text: onDisk("delta.md") });
+          cleanup();
+          holds.clear();
+          localStorage.clear();
+        }
+      }, APP_TIMEOUT);
+    });
+
+    describe("the shortcuts keep acting on the active pane", () => {
+      it.each(directions)("next tab, New Tab and close tab with pane $target active", async ({ target, other }) => {
+        const tabs = { [target]: ["alpha.md", "beta.md"], [other]: ["alpha.md", "beta.md"] };
+        await mountPanes(tabs[0]!, tabs[1]!, other);
+        // The focus stays on a tab of the other pane: only the active pane counts.
+        await gestures.click(tabIn(other, id("alpha.md")));
+        tabIn(other, id("alpha.md")).focus();
+        key(document, { key: target === 0 ? "1" : "2", ctrlKey: true });
+        await loaded();
+        expect(activePanes()).toEqual([String(target)]);
+
+        key(document, { key: "Tab", ctrlKey: true });
+        await loaded();
+        expect(screenOf(target)).toEqual({ tab: id("beta.md"), text: onDisk("beta.md") });
+
+        key(document, { key: "t", ctrlKey: true });
+        await loaded();
+        expect(tabNames(target)).toEqual(["alpha.md", "beta.md", "New Tab"]);
+
+        key(document, { key: "w", ctrlKey: true });
+        await loaded();
+        expect(tabNames(target)).toEqual(["alpha.md", "beta.md"]);
+
+        expect(activePanes()).toEqual([String(target)]);
+        expect(tabNames(other)).toEqual(["alpha.md", "beta.md"]);
+        expect(screenOf(other)).toEqual({ tab: id("alpha.md"), text: onDisk("alpha.md") });
+      }, APP_TIMEOUT);
+
+      it("the palette's Close Tab closes in the active pane", async () => {
+        await mountPanes(["alpha.md", "beta.md"], ["alpha.md", "beta.md"], 1);
+        key(document, { key: "p", ctrlKey: true, shiftKey: true });
+        await settleApp();
+        const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+          .find((el) => /close tab/i.test(el.textContent ?? ""));
+        expect(option, "the palette lists Close Tab").toBeDefined();
+        await press(option!, 0);
+        await loaded();
+        expect(tabNames(0)).toEqual(["alpha.md", "beta.md"]);
+        expect(tabNames(1)).toEqual(["beta.md"]);
+      }, APP_TIMEOUT);
+    });
   });
 
   // MRK-185: the lines of `app.tsx` that hand an open drawing to the file queue.
