@@ -3422,6 +3422,153 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(disk.get(NOTES)).toBe("right alpha");
     }, APP_TIMEOUT);
 
+    /** Both panes with the editor and the preview, where the autosave works. */
+    async function mountEditing(right?: string) {
+      await mount(right);
+      for (const index of [1, 0]) {
+        await focusPane(index);
+        await pick((item) => item.id === "mode-split");
+      }
+      await vi.advanceTimersByTimeAsync(1_500);
+      log.length = 0;
+    }
+
+    it("asks nothing when both panes hold the same unsaved text and it was written", async () => {
+      await mount("alpha.md");
+      type(0, "same ");
+      await focusPane(1);
+      type(1, "same ");
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(log).toEqual([`write ${NOTES}`, "exit 0"]);
+      expect(disk.get(NOTES)).toBe("same alpha");
+    }, APP_TIMEOUT);
+
+    it("asks again about the text of the other pane after Cancelar, and never writes it", async () => {
+      await mount("alpha.md");
+      type(0, "left ");
+      await focusPane(1);
+      type(1, "right ");
+      await leave("tray");
+      await press(FILES, "Cancelar");
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(dialogs(FILES)).toHaveLength(1);
+      expect(disk.get(NOTES)).toBe("right alpha");
+    }, APP_TIMEOUT);
+
+    it("does not write the active text over the one the other pane saved after it", async () => {
+      await mountEditing("alpha.md");
+      type(0, "old ");
+      await focusPane(1);
+      type(1, "new ");
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(disk.get(NOTES)).toBe("new alpha");
+      type(1, "more ");
+      await focusPane(0);
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(dialogs(FILES)).toHaveLength(1);
+      expect(disk.get(NOTES)).toBe("new alpha");
+    }, APP_TIMEOUT);
+
+    it("after Cancelar the autosave still works for the other files", async () => {
+      await mountEditing();
+      type(0, "old ");
+      disk.set(NOTES, "newer, from another program");
+      await leave("tray");
+      await press(FILES, "Cancelar");
+      await focusPane(1);
+      type(1, "typed ");
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(disk.get(OTHER)).toBe("typed beta");
+      expect(disk.get(NOTES)).toBe("newer, from another program");
+    }, APP_TIMEOUT);
+
+    it("after Cancelar the autosave comes back when the text changes, also back to what it was", async () => {
+      await mountEditing();
+      type(0, "old ");
+      const refused = Promise.reject("busy");
+      refused.catch(() => {});
+      held.set("write_file", refused);
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(300);
+      await press(FILES, "Cancelar");
+      held.delete("write_file");
+      type(0, "x");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(disk.get(NOTES)).toBe("xold alpha");
+      editorOf(0).dispatch({ changes: { from: 0, to: 1, insert: "" } });
+      flush();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(disk.get(NOTES)).toBe("old alpha");
+    }, APP_TIMEOUT);
+
+    it("writes the text typed while a drawing is being saved", async () => {
+      await mount("one.excalidraw");
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(50);
+      expect(log).not.toContain("exit 0");
+      type(0, "late ");
+      await vi.advanceTimersByTimeAsync(300);
+      await settleApp();
+      expect(dialogs(FILES)).toHaveLength(0);
+      expect(disk.get(NOTES)).toBe("late alpha");
+      expect(log.at(-1)).toBe("exit 0");
+    }, APP_TIMEOUT);
+
+    it("can still quit after another dialog took the place of the question", async () => {
+      await mount("one.excalidraw");
+      await openDraft(0, "only in memory");
+      const write = Promise.withResolvers<void>();
+      held.set("write_file", write.promise);
+      const guest = document.querySelector('[data-pane-index="1"] z-frame') as unknown as { save: (scene: unknown) => Promise<unknown> };
+      await guest.save({ elements: [box("one"), box("last")] });
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(2_100);
+      await settleApp();
+      expect(dialogs(QUESTION)).toHaveLength(1);
+      write.reject("The network path was not found");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settleApp();
+      await press("Não foi possível salvar", "OK");
+      held.delete("write_file");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(log).not.toContain("exit 0");
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settleApp();
+      expect(dialogs(QUESTION)).toHaveLength(1);
+    }, APP_TIMEOUT);
+
+    it("knows one file opened through a folder and through its parent", async () => {
+      const inner = `${workspace}/sub`;
+      const path = `${inner}/a.md`;
+      disk.set(path, "base");
+      const [left, right] = [persistedTab(workspace, "sub/a.md"), persistedTab(inner, "a.md")];
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+      setOpenRoots([workspace, inner].map((root) => ({ id: root, path: root })));
+      setTabSession({ tabs: [left], activeTabId: left.id }, sessionKey);
+      setTabSession({ tabs: [right], activeTabId: right.id }, "markdraw-tab-session-pane-1");
+      await mountApp({
+        answer: (command, args) => command === "read_dir" && args.path === inner
+          ? Promise.resolve([{ kind: "file", name: "a.md", path: "a.md" }])
+          : answerSystem(command, args),
+        transformCallback: (callback) => callbacks.push(callback),
+      });
+      await vi.advanceTimersByTimeAsync(20);
+      await settleApp();
+      log.length = 0;
+      type(0, "left ");
+      await focusPane(1);
+      type(1, "right ");
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(log).toEqual([`write ${path}`, "show", "focus"]);
+      expect(disk.get(path)).toBe("right base");
+      expect(dialogs(FILES)).toHaveLength(1);
+    }, APP_TIMEOUT);
+
     it("asks once and ends once, also when Quit comes again while the window shows or the text is written", async () => {
       await mount();
       await openDraft(0, "only in memory");

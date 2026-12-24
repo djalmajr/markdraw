@@ -108,11 +108,14 @@ export function createQuit(deps: QuitDeps) {
     for (const copy of openCopies().filter(isDirty)) {
       const { rootId, filePath } = copy.tab;
       if (rootId === SCRATCH_ROOT_ID) continue;
-      const key = fileKey(rootId, filePath);
+      const root = deps.rootPathOf(rootId);
+      const path = root && `${root}/${filePath}`;
+      // By its place on the disk: with a folder and its parent both open, two
+      // tabs can hold one file.
+      const key = path ?? fileKey(rootId, filePath);
       let file = files.get(key);
       if (!file) {
-        const root = deps.rootPathOf(rootId);
-        file = { key, path: root && `${root}/${filePath}`, dirty: [] };
+        file = { key, path, dirty: [] };
         files.set(key, file);
       }
       file.dirty.push(copy);
@@ -184,11 +187,18 @@ export function createQuit(deps: QuitDeps) {
   async function save(accepted: Set<string>): Promise<Copy[]> {
     const pass = { over: false };
     saving += 1;
-    const text = Promise.race([
+    const limit = new Promise<void>((resolve) => setTimeout(resolve, TEXT_LIMIT_MS));
+    const write = () => Promise.race([
       writeText(pass, accepted).catch((error: unknown) => console.error("Failed to save before leaving:", error)),
-      new Promise<void>((resolve) => setTimeout(resolve, TEXT_LIMIT_MS)),
+      limit,
     ]);
-    await quitAfterSavingDrawings(async () => { await text; });
+    const text = write();
+    await quitAfterSavingDrawings(async () => {
+      await text;
+      // What the person typed while the drawings were written, and the other
+      // copies of a text the first pass wrote.
+      await write();
+    });
     pass.over = true;
     saving -= 1;
     return [...drafts(), ...unsavedFiles().flatMap(({ dirty }) => dirty)]
@@ -202,10 +212,10 @@ export function createQuit(deps: QuitDeps) {
 
   async function mayLose(lost: Copy[]): Promise<boolean> {
     asking = true;
-    held = new Set(lost.map(textId));
     try {
       await show();
       if (deps.isDialogOpen()) return false;
+      held = new Set(lost.map(textId));
       return await deps.ask({
         drafts: lost.some(({ tab }) => tab.rootId === SCRATCH_ROOT_ID),
         files: lost.filter(({ tab }) => tab.rootId !== SCRATCH_ROOT_ID).map(({ tab, text }) => ({
@@ -271,7 +281,12 @@ export function createQuit(deps: QuitDeps) {
   /** The autosave compares nothing with the disk. It stays out while the exit
    *  does its own writes, and leaves alone a text the question named. */
   function mayAutosave(): boolean {
-    return saving === 0 && !openCopies().some((copy) => copy.active && held.has(textId(copy)));
+    const copies = openCopies();
+    // A text that changed is no longer the one of the question, even if the
+    // person types it again.
+    const present = new Set(copies.map(textId));
+    for (const id of held) if (!present.has(id)) held.delete(id);
+    return saving === 0 && !copies.some((copy) => copy.active && held.has(textId(copy)));
   }
 
   return { quit, update, mayAutosave };
