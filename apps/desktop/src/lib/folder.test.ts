@@ -2951,7 +2951,7 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
       const failures: SaveFailures = createSaveFailures({
         panes: () => paneManager.panes(),
         rootPathOf: () => "/work/root1",
-        saveDocument: async () => null,
+        saveTab: async () => null,
         saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
       });
       const folder = createFolder({
@@ -3025,13 +3025,13 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
     writeHook = async () => {};
     pane.setSelectedFile({ name: "b.md", path: "b.md", kind: "file" });
     flush();
-    await folder.saveDocument("root1", "a.md", pane);
+    await folder.saveTab({ pane, tabId: pane.tabs.activeTabId()!, rootId: "root1", path: "a.md" });
     expect(writeFileCalls).toEqual([]);
     pane.setSelectedFile(ENTRY);
     flush();
-    await folder.saveDocument("root1", "a.md", pane);
+    await folder.saveTab({ pane, tabId: pane.tabs.activeTabId()!, rootId: "root1", path: "a.md" });
     expect(writeFileCalls).toEqual([{ path: "/work/root1/a.md", content: "typed" }]);
-    await folder.saveDocument("root1", "a.md", pane);
+    await folder.saveTab({ pane, tabId: pane.tabs.activeTabId()!, rootId: "root1", path: "a.md" });
     expect(writeFileCalls).toHaveLength(1);
   });
 

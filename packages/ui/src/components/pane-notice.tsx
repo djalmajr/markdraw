@@ -1,6 +1,5 @@
 import { For, createMemo, onCleanup } from "solid-js";
 import { useLocale } from "@markdraw/i18n/solid";
-import type { PaneStore } from "../composables/create-pane-store.ts";
 import { Button } from "./ui/button.tsx";
 
 /** What the host has to say about one document, with what the person can do
@@ -10,14 +9,12 @@ export interface DocumentNotice {
   text: () => string;
   actions: readonly {
     label: () => string;
-    /** `pane` is the one whose button was pressed. */
-    run: (pane: PaneStore) => void;
+    run: () => void;
   }[];
 }
 
 export interface PaneNoticeProps {
   notice: DocumentNotice;
-  pane: PaneStore;
   /** Screen readers hear the text. False when another pane says the same, or they
    *  would hear it twice. */
   announce: boolean;
@@ -41,7 +38,7 @@ export function PaneNotice(props: PaneNoticeProps) {
         {/* By position, so a button keeps the focus when the notice changes. */}
         <For each={props.notice.actions} keyed={false}>
           {(action) => (
-            <Button type="button" variant="outline" onClick={() => action().run(props.pane)}>
+            <Button type="button" variant="outline" onClick={() => action().run()}>
               {(useLocale(), action().label())}
             </Button>
           )}

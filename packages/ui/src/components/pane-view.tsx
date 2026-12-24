@@ -569,7 +569,7 @@ export function PaneView(props: PaneViewProps) {
       </Show>
       <Show when={notice()}>
         {(shown) => (
-          <PaneNotice notice={shown()} pane={pane()} announce={announcesNotice()} onFocusLost={focusText} />
+          <PaneNotice notice={shown()} announce={announcesNotice()} onFocusLost={focusText} />
         )}
       </Show>
       <div class="content-panels" ref={contentPanelsRef}>

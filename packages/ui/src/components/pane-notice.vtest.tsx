@@ -87,6 +87,7 @@ beforeEach(() => {
         }
         return;
       }
+      case "trash_path": disk.delete(`${args.root}/${args.relative}`); return;
       case "move_path": {
         const [from, to] = [`${args.srcRoot}/${args.srcRelative}`, `${args.dstRoot}/${args.dstRelative}`];
         disk.set(to, disk.get(from)!);
@@ -145,7 +146,7 @@ async function mountApp(platform = "Linux x86_64") {
     const failures: SaveFailures = createSaveFailures({
       panes: () => manager.panes(),
       rootPathOf: (rootId) => rootPaths().get(rootId),
-      saveDocument: (rootId, path, pane) => folder.saveDocument(rootId, path, pane),
+      saveTab: (tab) => folder.saveTab(tab),
       saveAs: {
         pick: (defaultName) => invoke("save_file_dialog", { defaultName }) as Promise<string | null>,
         write: writeFile,
@@ -249,23 +250,22 @@ const showTab = async (app: App, pane: PaneStore, id: string) => {
 };
 
 describe("PaneNotice", () => {
-  it("draws the text and the buttons it is given, and tells which pane was used", () => {
+  it("draws the text and the buttons it is given, and runs the one that is pressed", () => {
     const run = vi.fn();
-    const pane = {} as PaneStore;
     const { container } = render(() => (
-      <PaneNotice pane={pane} announce notice={{ text: () => "It changed.", actions: [{ label: () => "Reload", run }] }} />
+      <PaneNotice announce notice={{ text: () => "It changed.", actions: [{ label: () => "Reload", run }] }} />
     ));
     expect(container.querySelector('[role="alert"]')!.textContent).toBe("It changed.");
     const buttons = [...container.querySelectorAll("button")];
     expect(buttons.map((el) => [el.textContent, el.tabIndex, el.disabled])).toEqual([["Reload", 0, false]]);
     buttons[0]!.click();
-    expect(run.mock.calls).toEqual([[pane]]);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("keeps its elements, and so the focus, when another notice takes its place", () => {
     const notice = (text: string): DocumentNotice => ({ text: () => text, actions: [{ label: () => "Go", run: () => {} }] });
     const [current, setCurrent] = createSignal(notice("one"));
-    const { container } = render(() => <PaneNotice pane={{} as PaneStore} announce notice={current()} />);
+    const { container } = render(() => <PaneNotice announce notice={current()} />);
     const [alert, go] = [container.querySelector("p"), container.querySelector("button")!];
     go.focus();
     setCurrent(notice("two"));
@@ -856,6 +856,26 @@ describe("one document in two panes: each pane tells about its own text", () => 
     expect(strip(1)).toBeNull();
   });
 
+  it("the same text saved in one pane before the other one failed with it: the later failure stays", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await bothPanes(app);
+    const gates = [Promise.withResolvers<string | null>(), Promise.withResolvers<string | null>()];
+    const answers = gates.map((gate) => gate.promise);
+    refuse = () => answers.shift()!;
+    for (const index of [0, 1]) {
+      await type("!", index);
+      await focusPane(app, index);
+      void app.folder.handleEditorSave();
+      await settle();
+    }
+    gates[1]!.resolve(FULL);
+    await settle();
+    gates[0]!.resolve(null);
+    await settle();
+    expect([noticeText(0), noticeText(1)]).toEqual([null, fullText("notes.md")]);
+  });
+
   it("two reasons are both heard", async () => {
     const app = await failed();
     await bothPanes(app);
@@ -1045,6 +1065,18 @@ describe("what changes while the dialog of Save a copy is open", () => {
     ]);
   });
 
+  for (const place of [`${ROOT}/notes.md`, "/elsewhere/copy.md"]) {
+    it(`deleted, and ${place} is picked: the text of the notice is written there`, async () => {
+      const { app, pick } = await asking();
+      await app.folder.handleDelete(notes, ROOT);
+      await settle();
+      expect(disk.has(`${ROOT}/notes.md`)).toBe(false);
+      await pick(place);
+      expect(disk.get(place)).toBe("notes!");
+      expect(app.toasts).toEqual([]);
+    });
+  }
+
   it("moved to the other pane, and its own file picked: it is the save of the document", async () => {
     const { app, tabId, pick } = await asking();
     app.actions.moveTab(tabId, 0);
@@ -1153,4 +1185,146 @@ describe("the place of a document", () => {
     expect([disk.get(`${ROOT}/Notes.md`), disk.get(`${ROOT}/notes.md`)]).toEqual(["notes!", "notes"]);
     expect(noticeText()).toBe(deniedText("notes.md"));
   });
+});
+
+describe("two tabs of one document in one pane", () => {
+  /** The texts "notes!" and "notesB" both failed, one in each pane, and then
+   *  became two tabs of the first pane. The ids are in the order of the texts. */
+  async function twoTabs(how: "the split closed" | "a tab dragged") {
+    const app = await failed();
+    await bothPanes(app);
+    await type("B", 1);
+    await autosave();
+    const [pane, other] = app.manager.panes();
+    if (how === "the split closed") app.manager.collapseRightPane();
+    else app.actions.moveTab(other!.tabs.activeTabId()!, 1);
+    await settle();
+    const ids = ["notes!", "notesB"].map((text) => pane!.tabs.tabs().find((tab) =>
+      (tab.id === pane!.tabs.activeTabId() ? pane!.editorContent() : tab.editorContent) === text)!.id);
+    const show = (index: number) => showTab(app, pane!, ids[index]!);
+    await show(1);
+    await show(0);
+    refuse = () => null;
+    return { app, pane: pane!, ids, show };
+  }
+  const texts = ["notes!", "notesB"];
+
+  for (const how of ["the split closed", "a tab dragged"] as const) {
+    for (const pressed of [0, 1]) {
+      it(`${how}: Try again of tab ${pressed + 1} saves its text, and the other keeps its notice`, async () => {
+        const { show } = await twoTabs(how);
+        await show(pressed);
+        expect(noticeText()).toBe(deniedText("notes.md"));
+        button("Try again").click();
+        await settle();
+        expect(disk.get(`${ROOT}/notes.md`)).toBe(texts[pressed]);
+        expect(strip()).toBeNull();
+        await show(1 - pressed);
+        expect(noticeText()).toBe(deniedText("notes.md"));
+      });
+
+      it(`${how}: Save a copy of tab ${pressed + 1} writes its text`, async () => {
+        const { show } = await twoTabs(how);
+        await show(pressed);
+        picked = "/elsewhere/copy.md";
+        button("Save a copy…").click();
+        await settle();
+        expect(disk.get("/elsewhere/copy.md")).toBe(texts[pressed]);
+        expect(noticeText()).toBe(deniedText("notes.md"));
+      });
+
+      it(`${how}: tab ${pressed + 1} asks for a place, the other one is shown, and its own file is picked: the text of tab ${pressed + 1}`, async () => {
+        const { app, pane, show } = await twoTabs(how);
+        await show(pressed);
+        const answer = Promise.withResolvers<string>();
+        picked = answer.promise;
+        button("Save a copy…").click();
+        await settle();
+        await show(1 - pressed);
+        answer.resolve(`${ROOT}/notes.md`);
+        await settle();
+        expect(disk.get(`${ROOT}/notes.md`)).toBe(texts[pressed]);
+        expect(noticeText()).toBe(deniedText("notes.md"));
+        expect(pane.editorContent()).toBe(texts[1 - pressed]);
+        await show(pressed);
+        expect(strip()).toBeNull();
+        expect(app.toasts).toEqual([]);
+      });
+    }
+  }
+
+  it("a third text in the other pane: each notice saves its own", async () => {
+    const { app, show } = await twoTabs("the split closed");
+    await bothPanes(app);
+    refuse = () => FULL;
+    await type("C", 1);
+    await autosave();
+    refuse = () => null;
+    await focusPane(app, 0);
+    await show(1);
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), fullText("notes.md")]);
+    button("Try again", 1).click();
+    await settle();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notesC");
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("notes.md"), null]);
+    button("Try again", 0).click();
+    await settle();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notesB");
+    await show(0);
+    expect(noticeText(0)).toBe(deniedText("notes.md"));
+  });
+
+  it("the place refuses the hidden tab again: a message, although the shown tab has its own notice", async () => {
+    const { app, show } = await twoTabs("the split closed");
+    const answer = Promise.withResolvers<string>();
+    picked = answer.promise;
+    button("Save a copy…").click();
+    await settle();
+    await show(1);
+    refuse = () => FULL;
+    answer.resolve(`${ROOT}/notes.md`);
+    await settle();
+    expect(app.toasts).toEqual([fullText("notes.md")]);
+    expect(noticeText()).toBe(deniedText("notes.md"));
+  });
+
+  it("the document renamed: both notices follow it, each with its text", async () => {
+    const { app } = await twoTabs("the split closed");
+    await app.folder.handleRename(notes, ROOT, "renamed.md");
+    await settle();
+    const pane = app.manager.activePane();
+    const second = pane.tabs.tabs().find((tab) => tab.id !== pane.tabs.activeTabId())!;
+    expect(noticeText()).toBe(deniedText("renamed.md"));
+    await showTab(app, pane, second.id);
+    expect(noticeText()).toBe(deniedText("renamed.md"));
+    button("Try again").click();
+    await settle();
+    expect(disk.get(`${ROOT}/renamed.md`)).toBe("notesB");
+  });
+});
+
+describe("a save answered after its tab went to the other pane", () => {
+  for (const [answer, notice] of [[null, null], [FULL, fullText("notes.md")]] as const) {
+    it(answer ? "refused: the notice is there, with that text" : "saved: that tab is saved", async () => {
+      const app = await mountApp();
+      await open(app, notes);
+      await bothPanes(app);
+      await type("B", 1);
+      await type("!", 0);
+      await focusPane(app, 0);
+      const gate = Promise.withResolvers<string | null>();
+      refuse = () => gate.promise;
+      void app.folder.handleEditorSave();
+      app.actions.moveTab(app.manager.panes()[0]!.tabs.activeTabId()!, 0);
+      await settle();
+      gate.resolve(answer);
+      await settle();
+      const pane = app.manager.panes()[1]!;
+      expect(pane.editorContent()).toBe("notes!");
+      expect(pane.savedContent()).toBe(answer ? "notes" : "notes!");
+      expect(noticeText(1)).toBe(notice);
+      const other = pane.tabs.tabs().find((tab) => tab.id !== pane.tabs.activeTabId())!;
+      expect([other.editorContent, other.savedContent]).toEqual(["notesB", "notes"]);
+    });
+  }
 });

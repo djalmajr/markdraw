@@ -79,19 +79,33 @@ const isRefused = (error: unknown) =>
  *  file (close-unsaved-tabs.ts): the disk refused nothing. */
 const isConflict = (error: unknown) => messageOf(error).endsWith("have different buffers");
 
-export interface DocumentCopy {
+/** One open tab and its document. The app can hold several unsaved texts of one
+ *  document, also in one pane (a split that closed): only the tab names a text.
+ *  Work that waits keeps one of these instead of the tab it started with: a
+ *  rename changes the id and the place meanwhile. */
+export interface TabRef {
+  pane: PaneStore;
+  tabId: string;
+  rootId: string;
+  path: string;
+}
+
+export const refOf = ({ pane, tab }: { pane: PaneStore; tab: TabState }): TabRef =>
+  ({ pane, tabId: tab.id, rootId: tab.rootId, path: tab.filePath });
+
+const isTab = (ref: TabRef, pane: PaneStore, tabId: string) => ref.pane === pane && ref.tabId === tabId;
+
+/** A tab with the text it holds now. */
+interface OpenCopy {
   pane: PaneStore;
   tab: TabState;
   text: string;
-}
-
-interface OpenCopy extends DocumentCopy {
   unsaved: boolean;
   /** The pane shows another file than its tab: the text may be of that one. */
   inTransition: boolean;
 }
 
-function openCopies(panes: readonly PaneStore[], rootId: string, path: string): OpenCopy[] {
+function openCopies(panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, "rootId" | "path">): OpenCopy[] {
   return panes.flatMap((pane) => {
     const activeId = pane.tabs.activeTabId();
     return pane.tabs.tabs()
@@ -111,25 +125,12 @@ function openCopies(panes: readonly PaneStore[], rootId: string, path: string): 
   });
 }
 
-/** The unsaved text `pane` holds of a document. Another pane may hold another
- *  text of it, which is never a substitute. */
-export function unsavedCopy(pane: PaneStore, rootId: string, path: string): DocumentCopy | undefined {
-  return openCopies([pane], rootId, path).find((copy) => copy.unsaved && !copy.inTransition);
+/** The tab of `ref`, whatever it holds now. When it is gone, a tab of the same
+ *  document with `text`: it went to the other pane, which gives it a new id. */
+export function copyOf(panes: readonly PaneStore[], ref: TabRef, text?: string): OpenCopy | undefined {
+  const copies = openCopies(panes, ref);
+  return copies.find((copy) => isTab(ref, copy.pane, copy.tab.id)) ?? copies.find((copy) => copy.text === text);
 }
-
-/** One open tab and its document. Work that waits keeps one of these instead of
- *  the tab it started with: a rename changes the id and the place meanwhile. */
-export interface TabRef {
-  pane: PaneStore;
-  tabId: string;
-  rootId: string;
-  path: string;
-}
-
-export const refOf = ({ pane, tab }: Pick<DocumentCopy, "pane" | "tab">): TabRef =>
-  ({ pane, tabId: tab.id, rootId: tab.rootId, path: tab.filePath });
-
-const isTab = (ref: TabRef, pane: PaneStore, tabId: string) => ref.pane === pane && ref.tabId === tabId;
 
 /** The tab `tabId` of `pane` has another identity now. */
 export function moveRefs(
@@ -153,9 +154,8 @@ export interface SaveAttempt {
 export interface SaveFailuresDeps {
   panes: () => readonly PaneStore[];
   rootPathOf: (rootId: string) => string | undefined;
-  /** Saves the text `pane` holds of a document; null when there is none to save
-   *  (folder.ts). */
-  saveDocument: (rootId: string, path: string, pane: PaneStore) => Promise<SaveResult | null>;
+  /** Saves the text of one tab; null when it has none to save (folder.ts). */
+  saveTab: (tab: TabRef) => Promise<SaveResult | null>;
   saveAs: SaveAsDeps;
 }
 
@@ -194,10 +194,10 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
 
   const stateAt = (pane: PaneStore, tabId: string) => [...states].find(({ ref }) => isTab(ref, pane, tabId));
 
-  function stateOf(copy: DocumentCopy): CopyState {
-    const known = stateAt(copy.pane, copy.tab.id);
+  function stateOf(tab: TabRef): CopyState {
+    const known = stateAt(tab.pane, tab.tabId);
     if (known) return known;
-    const ref = refOf(copy);
+    const ref = { ...tab };
     const state: CopyState = {
       ref, pending: new Set(), answered: 0, saved: false, failure: null,
       notice: {
@@ -206,8 +206,8 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
           return state.failure ? saveFailureText(baseName(ref.path), state.failure.error, deps.saveAs.platform) : "";
         },
         actions: [
-          { label: () => m.save_failed_retry(), run: (pane) => { void deps.saveDocument(ref.rootId, ref.path, pane); } },
-          { label: () => m.save_failed_copy(), run: (pane) => { void saveCopy(ref.rootId, ref.path, pane); } },
+          { label: () => m.save_failed_retry(), run: () => { void deps.saveTab(ref); } },
+          { label: () => m.save_failed_copy(), run: () => { void saveCopy({ ...ref }); } },
         ],
       },
     };
@@ -215,49 +215,49 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     return state;
   }
 
-  /** "Save a copy…" of the notice in `pane`. The document stays as it is,
-   *  unsaved, unless the person picks its own file: then this is the save that
-   *  failed, again. The dialog can stay open while the document is renamed,
-   *  saved or closed, so its place and its text are read after the answer. */
-  async function saveCopy(rootId: string, path: string, pane: PaneStore): Promise<void> {
-    const copy = unsavedCopy(pane, rootId, path);
-    if (!copy) return;
-    let { text } = copy;
-    const ref = refOf(copy);
+  /** "Save a copy…" of the notice of a tab. The document stays as it is, unsaved,
+   *  unless the person picks its own file: then this is the save that failed,
+   *  again. The dialog can stay open while the document is renamed, saved,
+   *  deleted or closed, so its place and its text are read after the answer. */
+  async function saveCopy(ref: TabRef): Promise<void> {
+    let text = copyOf(deps.panes(), ref)?.text;
+    if (text === undefined) return;
     asking.add(ref);
-    const picked = await deps.saveAs.pick(copy.tab.fileName).finally(() => asking.delete(ref));
-    if (!picked) return;
-    const copies = openCopies(deps.panes(), ref.rootId, ref.path);
-    const live = copies.find((open) => isTab(ref, open.pane, open.tab.id))
-      // The tab went to the other pane.
-      ?? copies.find((open) => open.text === text);
-    if (live && isSamePath(picked, placeOf(ref), deps.saveAs.platform)) {
-      const result = await deps.saveDocument(ref.rootId, ref.path, live.pane);
-      if (result === "saved") return;
-      if (result) {
-        if (isRefused(result.error) || !showsNotice(ref)) {
-          deps.saveAs.tell(saveFailureText(nameOf(picked), result.error, deps.saveAs.platform));
+    try {
+      const picked = await deps.saveAs.pick(baseName(ref.path));
+      if (!picked) return;
+      const live = copyOf(deps.panes(), ref, text);
+      // In transition, as after a delete, the pane holds no text of the document.
+      if (live && !live.inTransition && isSamePath(picked, placeOf(ref), deps.saveAs.platform)) {
+        Object.assign(ref, refOf(live));
+        const result = await deps.saveTab(ref);
+        if (result === "saved") return;
+        if (result) {
+          if (isRefused(result.error) || !isShown(ref)) {
+            deps.saveAs.tell(saveFailureText(nameOf(picked), result.error, deps.saveAs.platform));
+          }
+          return;
         }
-        return;
+        // Nothing is unsaved: an older text must not replace the one it has.
+        text = live.text;
       }
-      // Nothing is unsaved: an older text must not replace the one it has.
-      text = live.text;
+      // Also when the document is closed: the person chose this place for it.
+      await writeTextTo(deps.saveAs, picked, text);
+    } finally {
+      asking.delete(ref);
     }
-    // Also when the document is closed: the person chose this place for it.
-    await writeTextTo(deps.saveAs, picked, text);
   }
 
   function tidy(): void {
     for (const state of states) if (!state.failure && state.pending.size === 0) states.delete(state);
   }
 
-  /** Called before the write of `copy` starts. The answers can arrive in any
-   *  order, and the notice tells about the last text of that copy: an older
+  /** Called before the write of `text`, the one of `tab`, starts. The answers can arrive in any
+   *  order, and the notice tells about the last text of that tab: an older
    *  answer changes nothing, and a success hides the notice only when no newer
    *  write is on its way. */
-  function begin(copy: DocumentCopy): SaveAttempt {
-    const state = stateOf(copy);
-    const { text } = copy;
+  function begin(tab: TabRef, text: string): SaveAttempt {
+    const state = stateOf(tab);
     attempts += 1;
     const id = attempts;
     state.pending.add(id);
@@ -297,46 +297,37 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     if (states.size > 0 || displaced) publish();
   }
 
-  /** The notice about the text `pane` shows. A pane whose own text is on the disk
-   *  shows none, although the text of the other pane may have failed: "could not
-   *  be saved" would be false there. */
+  /** The notice about the tab `pane` shows. Another tab with the same document
+   *  has its own: "could not be saved" would be false over a text that is on the
+   *  disk. */
   function noticeOf(pane: PaneStore): DocumentNotice | null {
     version();
-    if (states.size === 0) return null;
-    const tab = pane.tabs.getActiveTab();
-    if (!tab || pane.selectedFile()?.path !== tab.filePath) return null;
-    const own = stateAt(pane, tab.id);
-    if (own?.failure) return own.notice;
-    const text = pane.editorContent();
-    if (text === pane.savedContent()) return null;
-    return [...states].find(({ ref, failure }) =>
-      failure?.text === text && ref.rootId === tab.rootId && ref.path === tab.filePath)?.notice ?? null;
+    const tabId = pane.tabs.activeTabId();
+    const state = tabId === null ? undefined : stateAt(pane, tabId);
+    return state?.failure && pane.selectedFile()?.path === state.ref.path ? state.notice : null;
   }
 
-  const showsNotice = ({ rootId, path }: Pick<TabRef, "rootId" | "path">) => deps.panes().some((pane) => {
-    const active = pane.tabs.getActiveTab();
-    return active?.rootId === rootId && active.filePath === path && noticeOf(pane) !== null;
-  });
+  const isShown = ({ pane, tabId }: TabRef) =>
+    deps.panes().includes(pane) && pane.tabs.activeTabId() === tabId && noticeOf(pane) !== null;
 
   /** "Save and close" could not write `tab`, which stays open. Returns whether a
    *  pane shows the notice about it, so the caller says nothing more. */
   function reportClose(error: unknown, tab: Pick<UnsavedTab, "rootId" | "filePath" | "content">): boolean {
     if (isRefused(error) || isConflict(error)) return false;
-    const unsaved = openCopies(deps.panes(), tab.rootId, tab.filePath).filter((copy) => copy.unsaved);
+    const unsaved = openCopies(deps.panes(), { rootId: tab.rootId, path: tab.filePath }).filter((copy) => copy.unsaved);
     const written = unsaved.filter((copy) => copy.text === tab.content);
     // None has that text when the person typed during the write.
-    for (const copy of written.length > 0 ? written : unsaved) begin(copy).failed(error);
-    return showsNotice({ rootId: tab.rootId, path: tab.filePath });
+    const failed = written.length > 0 ? written : unsaved;
+    for (const copy of failed) begin(refOf(copy), copy.text).failed(error);
+    return failed.some((copy) => isShown(refOf(copy)));
   }
 
-  /** The open copy that still holds the text of a failure: the tab that failed,
-   *  whatever was typed since, or a tab that got its text (the same tab in the
-   *  other pane). */
-  function holderOf({ ref, failure }: CopyState): OpenCopy | undefined {
-    const copies = openCopies(deps.panes(), ref.rootId, ref.path).filter((copy) => copy.unsaved);
-    return copies.find((copy) => isTab(ref, copy.pane, copy.tab.id))
-      ?? copies.find((copy) => copy.text === failure?.text);
-  }
+  /** The tab that still holds the text of a failure: the one that failed,
+   *  whatever was typed since, or one that has its text. */
+  const holderOf = ({ ref, failure }: CopyState) => {
+    const copy = copyOf(deps.panes(), ref, failure?.text);
+    return copy?.unsaved ? copy : undefined;
+  };
 
   /** The failures whose tab is not the one they know. */
   const adrift = () => [...states].filter((state) => {
@@ -346,18 +337,17 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
   });
 
   function settle(): void {
-    let changed = false;
     for (const state of adrift()) {
       const holder = holderOf(state);
       const known = holder && stateAt(holder.pane, holder.tab.id);
-      // That tab is saving the same text: its answer decides, and settles this.
-      if (known && !known.failure) continue;
-      if (holder && !known) Object.assign(state.ref, refOf(holder));
-      else state.failure = null;
-      changed = true;
+      if (holder && !known) {
+        Object.assign(state.ref, refOf(holder));
+      } else {
+        // That tab may still be saving the text: its answer decides.
+        if (known) known.failure ??= state.failure;
+        state.failure = null;
+      }
     }
-    // Only a change is told: this runs again after each one.
-    if (!changed) return;
     tidy();
     publish();
   }

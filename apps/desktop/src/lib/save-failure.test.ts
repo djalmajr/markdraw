@@ -102,8 +102,9 @@ describe("saveTextAs", () => {
 
 describe("saveDraft", () => {
   /** A draft with text in the first pane, and the answer of the save. */
-  function setup(kind: "markdown" | "excalidraw" = "markdown") {
+  function setup(kind: "markdown" | "excalidraw" = "markdown", inSecondPane = false) {
     const manager = createPaneManager();
+    if (inSecondPane) { manager.splitFromActive(); flush(); }
     const pane = manager.activePane();
     const entry = makeScratchEntry(kind);
     pane.tabs.openTab(entry, SCRATCH_ROOT_ID);
@@ -112,14 +113,15 @@ describe("saveDraft", () => {
     flush();
     const answer = Promise.withResolvers<boolean>();
     const saved: string[][] = [];
+    const closed: string[] = [];
     const saving = saveDraft({
       panes: manager.panes,
       textOf: (owner, tab) => (tab.id === owner.tabs.activeTabId() ? owner.editorContent() : tab.editorContent),
       saveAs: (text, name) => { saved.push([text, name]); return answer.promise; },
-      close: (owner, tab) => { owner.tabs.closeTab(tab.id); },
+      close: (owner, tab) => { closed.push(tab.filePath); owner.tabs.closeTab(tab.id); },
     }, pane, pane.tabs.getActiveTab()!);
     const finish = async (ok: boolean) => { answer.resolve(ok); await saving; flush(); };
-    return { manager, pane, entry, saved, finish };
+    return { manager, pane, entry, saved, closed, finish };
   }
 
   it("closes the draft that was written, in its own pane although another one is active now", async () => {
@@ -129,6 +131,15 @@ describe("saveDraft", () => {
     await finish(true);
     expect(saved).toEqual([["draft", entry.name]]);
     expect(pane.tabs.tabs()).toHaveLength(0);
+  });
+
+  it("closes nothing when the pane of the draft closed: the draft is in the other pane now", async () => {
+    const { manager, entry, closed, finish } = setup("markdown", true);
+    manager.collapseRightPane();
+    flush();
+    await finish(true);
+    expect(closed).toEqual([]);
+    expect(manager.activePane().tabs.tabs().map((tab) => tab.filePath)).toEqual([entry.path]);
   });
 
   it("keeps the draft when nothing was written", async () => {

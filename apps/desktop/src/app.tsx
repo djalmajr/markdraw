@@ -1751,7 +1751,7 @@ export function App() {
   const saveFailures: SaveFailures = createSaveFailures({
     panes: () => state.paneManager.panes(),
     rootPathOf: (rootId) => rootPaths().get(rootId),
-    saveDocument: (rootId, path, pane) => folder.saveDocument(rootId, path, pane),
+    saveTab: (tab) => folder.saveTab(tab),
     saveAs: saveAsDeps,
   });
 

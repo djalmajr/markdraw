@@ -166,6 +166,46 @@ describe("edit-save-document: a save that fails (MRK-219)", () => {
   );
 
   test(
+    "edit-save-document: two texts of the document as two tabs of one pane, and Try again saves the one on the screen",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, folder }) => {
+      const tabCount = () => tauri.evalJs(`document.querySelectorAll('[data-pane-index="0"] [data-tab-id]').length`);
+      folder.lock();
+      await type(tauri, "1");
+      await expect.poll(() => noticeTexts(tauri), { timeout: 10_000 }).toEqual([REFUSED]);
+      const first = await editorText(tauri);
+
+      await screen.getByRole("button", /split editor/i).tap();
+      await expect.poll(() => tauri.evalJs(`document.querySelectorAll('[data-pane-index]').length`), { timeout: 10_000 }).toBe(2);
+      await screen.getByRole("navigation").getByText("notes.md").doubleTap();
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+      await screen.getByRole("tab", "Edit").tap();
+      const secondText = () => tauri.evalJs(`(() => document.querySelector('[data-pane-index="1"] .cm-content')?.textContent ?? '')()`);
+      await expect.poll(secondText, { timeout: 10_000 }).toBe("start");
+      await tauri.evalJs(`(() => { document.querySelector('[data-pane-index="1"] .cm-content').focus(); return 'focused'; })()`);
+      await typeHere(tauri, "2");
+      await expect.poll(() => tauri.evalJs(`document.querySelectorAll('${NOTICE}').length`), { timeout: 10_000 }).toBe(2);
+      const second = String(await secondText());
+      expect(second).not.toBe(first);
+
+      // The split closes: the app keeps both texts, as two tabs.
+      await screen.getByRole("button", /split editor/i).tap();
+      await expect.poll(tabCount, { timeout: 10_000 }).toBe(2);
+      await tauri.evalJs(`(() => { document.querySelectorAll('[data-pane-index="0"] [data-tab-id]')[1].click(); return 'shown'; })()`);
+      await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toBe(second);
+      await expect.poll(() => noticeTexts(tauri), { timeout: 10_000 }).toEqual([REFUSED]);
+
+      folder.unlock();
+      await screen.getByRole("button", "Try again").tap();
+      await expect.poll(() => readFileSync(folder.doc, "utf8"), { timeout: 10_000 }).toBe(second);
+      await expect.poll(() => noticeTexts(tauri), { timeout: 10_000 }).toEqual([]);
+      await tauri.evalJs(`(() => { document.querySelectorAll('[data-pane-index="0"] [data-tab-id]')[0].click(); return 'shown'; })()`);
+      await expect.poll(() => editorText(tauri), { timeout: 10_000 }).toBe(first);
+      expect(await noticeTexts(tauri)).toEqual([REFUSED]);
+    },
+  );
+
+  test(
     "edit-save-document: the notice fits a pane of 360 px, in light and dark",
     { platforms: ["tauri"] },
     async ({ tauri, folder }) => {

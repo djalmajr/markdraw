@@ -23,7 +23,7 @@ import {
   type UnsavedCloseScanDeps,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
-import { moveRefs, refOf, unsavedCopy, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
+import { copyOf, moveRefs, refOf, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
 
@@ -765,13 +765,13 @@ export function createFolder(deps: FolderDeps) {
     await saveShownDocument(state.paneManager.activePane());
   }
 
-  /** "Try again" of the notice in `pane`: the text that pane holds of the
-   *  document, active pane or not. Null when it holds none to save. */
-  async function saveDocument(rootId: string, path: string, pane: PaneStore): Promise<SaveResult | null> {
-    const copy = unsavedCopy(pane, rootId, path);
-    const rootPath = rootPaths().get(rootId);
-    if (!copy || !rootPath) return null;
-    return writeTab(pane, copy.tab, rootPath, copy.text);
+  /** "Try again" of the notice of a tab, shown or not. Null when it holds no text
+   *  to save. */
+  async function saveTab(ref: TabRef): Promise<SaveResult | null> {
+    const copy = copyOf(state.paneManager.panes(), ref);
+    const rootPath = rootPaths().get(ref.rootId);
+    if (!copy?.unsaved || copy.inTransition || !rootPath) return null;
+    return writeTab(ref, rootPath, copy.text);
   }
 
   async function saveShownDocument(targetPane: PaneStore) {
@@ -810,24 +810,23 @@ export function createFolder(deps: FolderDeps) {
     const rootId = documentRootId(targetPane);
     const rootPath = rootId ? rootPaths().get(rootId) : null;
     if (!rootId || !rootPath) return;
-    await writeTab(targetPane, tab, rootPath, targetPane.editorContent());
+    await writeTab(refOf({ pane: targetPane, tab }), rootPath, targetPane.editorContent());
   }
 
   /** The tabs with a write on its way, which a rename can change meanwhile. */
   const writing = new Set<TabRef>();
 
-  async function writeTab(targetPane: PaneStore, tab: TabState, rootPath: string, content: string): Promise<SaveResult> {
-    const attempt = saveFailures?.begin({ pane: targetPane, tab, text: content });
-    const written = refOf({ pane: targetPane, tab });
+  async function writeTab(ref: TabRef, rootPath: string, content: string): Promise<SaveResult> {
+    const attempt = saveFailures?.begin(ref, content);
+    const written = { ...ref };
     writing.add(written);
     try {
-      await writeFile(`${rootPath}/${tab.filePath}`, content);
-      const stillCurrent = targetPane.tabs.activeTabId() === written.tabId
-        && targetPane.selectedFile()?.path === written.path
-        && documentRootId(targetPane) === written.rootId;
-      if (stillCurrent) {
-        targetPane.setSavedContent(content);
-      } else {
+      await writeFile(`${rootPath}/${ref.path}`, content);
+      // Undefined when the tab closed: there is nothing to mark.
+      const live = copyOf(state.paneManager.panes(), written, content);
+      if (live && live.pane.tabs.activeTabId() === live.tab.id && !live.inTransition) {
+        live.pane.setSavedContent(content);
+      } else if (live) {
         // MRK-108 F4: the tab this save wrote is no longer the pane's
         // current document — a tab switch during the write flushed the
         // buffer into the record (create-tab-store.ts activateTab →
@@ -835,7 +834,7 @@ export function createFolder(deps: FolderDeps) {
         // saved, active or not: the dirty readers (the workspace-close scan,
         // the Close Tab prompt, the tab bar) must not keep seeing a stale
         // savedContent for a tab whose content is now on disk.
-        targetPane.tabs.updateTabContent(written.tabId, { savedContent: content });
+        live.pane.tabs.updateTabContent(live.tab.id, { savedContent: content });
       }
       attempt?.saved();
       return "saved";
@@ -1111,7 +1110,7 @@ export function createFolder(deps: FolderDeps) {
     handleRevealInFileManager,
     handleDelete,
     handleEditorSave,
-    saveDocument,
+    saveTab,
     handleOpenFolder,
     handleRename,
     openFolderPath,
