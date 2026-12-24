@@ -26,12 +26,16 @@ interface TabBarProps {
    *  (same pane) vs moves (different pane). */
   paneIndex: number;
   activeTabDirty?: boolean;
-  onActivateTab: (tabId: string) => void;
+  /** Carries the bar's own pane, like every callback of this bar that the
+   *  host resolves (MRK-74): the keyboard activates a tab with no `mousedown`,
+   *  so the pane is not the active one, and the activation a `mousedown` asks
+   *  for may not be published yet when the `click` arrives. */
+  onActivateTab: (tabId: string, paneIndex: number) => void;
   /** MRK-137: carries the bar's own pane. The middle button closes on
    *  `mousedown`, before the pane root's `mousedown` activates the pane, so
    *  the host cannot resolve it from the active pane. */
   onCloseTab: (tabId: string, paneIndex: number) => void;
-  onNewTab?: () => void;
+  onNewTab?: (paneIndex: number) => void;
   /** MRK-131: host handlers for the bulk close items (Close Others / Close to
    *  the Right / Close All). When provided, the context menu routes through
    *  the host, which snapshots the tab ids the action closes in this pane and
@@ -314,7 +318,7 @@ export function TabBar(props: TabBarProps) {
               isDirty={tab().id === activeTabId() ? (props.activeTabDirty ?? false) : tab().editorContent !== tab().savedContent}
               displayName={displayNames().get(tab().id) ?? tabDisplayName(tab())}
               canDrag={canDrag()}
-              onActivate={() => props.onActivateTab(tab().id)}
+              onActivate={() => props.onActivateTab(tab().id, props.paneIndex)}
               onClose={() => props.onCloseTab(tab().id, props.paneIndex)}
               onCloseOthers={() => {
                 if (props.onCloseOthers) props.onCloseOthers(tab().id, props.paneIndex);
@@ -349,7 +353,7 @@ export function TabBar(props: TabBarProps) {
         <button
           class="tab-bar-new"
           onClick={() => {
-            props.onNewTab!();
+            props.onNewTab!(props.paneIndex);
             queueMicrotask(() => {
               listRef?.scrollTo({ left: listRef.scrollWidth, behavior: "smooth" });
               updateScrollState();
