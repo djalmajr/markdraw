@@ -61,7 +61,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function project(header = STEPS): string {
+function project(header = STEPS, rest = "3. Variar.\n4. Sair."): string {
   mkdirSync(join(ROOT, ".tmp"), { recursive: true });
   const root = mkdtempSync(join(ROOT, ".tmp", "explore-test-"));
   roots.push(root);
@@ -73,7 +73,7 @@ function project(header = STEPS): string {
     "package.json": JSON.stringify({ scripts: { "e2e:explore": "node fake.mjs explore --max-steps 20" } }),
     "coverage.config.json": JSON.stringify(CONFIG),
     "docs/ux/personas/rushed.md": "---\nid: rushed\n---\n",
-    "docs/ux/flows/a/a-journey.md": `---\nid: a-journey\nname: Uma\npersona: rushed\nfiles:\n  - ${APP}\n${header}---\n\n## Objetivo\nAbrir; $(touch pwned) "x" \`touch pwned\`\n\n## Passos\n1. Abrir.\n2. Fechar.\n3. Variar.\n4. Sair.\n`,
+    "docs/ux/flows/a/a-journey.md": `---\nid: a-journey\nname: Uma\npersona: rushed\nfiles:\n  - ${APP}\n${header}---\n\n## Objetivo\nAbrir; $(touch pwned) "x" \`touch pwned\`\n\n## Passos\n1. Abrir.\n2. Fechar.\n${rest}\n`,
     ".gitignore": "/.coverage-runs\n/.e2e\n/seen.json\n",
   };
   for (const [path, text] of Object.entries(files)) {
@@ -141,14 +141,21 @@ describe("an exploration, run and recorded", () => {
     expect([ended, status]).toEqual(["partial", 3]);
   });
 
-  test.each([1, 0])("finished, when every step happened and the explorer went on until the step limit (exit %i)", (exit) => {
-    const { output, ended, status } = explore(project(), { does: ["open", "close"], ended: "step-limit", exit });
-    expect(output).toContain("the exploration reached its step limit, and the steps with a proof happened");
+  const VARIATIONS = "3. **Variação:** de novo.\n4. Variações: outras.";
+  test.each([1, 0])("finished, when every step happened and the explorer went on with variations until the step limit (exit %i)", (exit) => {
+    const { output, ended, status } = explore(project(STEPS, VARIATIONS), { does: ["open", "close"], ended: "step-limit", exit });
+    expect(output).toContain("the exploration reached its step limit, and the steps with a proof happened; not checked: 3, 4");
     expect([ended, status]).toEqual(["finished", 0]);
   });
 
+  test("partial at the step limit, while a step that is not a variation has no proof", () => {
+    const { output, ended, status } = explore(project(STEPS, "3. Alternar.\n4. Variação: outra."), { does: ["open", "close"], ended: "step-limit", exit: 0 });
+    expect(output).toContain("nothing says that these steps happened: 3\n");
+    expect([ended, status]).toEqual(["partial", 1]);
+  });
+
   test("partial at the step limit, when the journey has no proof of its steps", () => {
-    const { ended, status } = explore(project(""), { does: ["open", "close"], ended: "step-limit", exit: 0 });
+    const { ended, status } = explore(project("", VARIATIONS), { does: ["open", "close"], ended: "step-limit", exit: 0 });
     expect([ended, status]).toEqual(["partial", 1]);
   });
 
@@ -168,7 +175,7 @@ describe("an exploration, run and recorded", () => {
     ["left no report", { does: ["open", "close"], exit: 0 }, 1],
     ["failed", { does: ["open", "close"], ended: "finished", exit: 5 }, 5],
   ] as [string, FakeRun, number][])("partial, when the explorer %s", (_what, run, code) => {
-    const { ended, status } = explore(project(), run);
+    const { ended, status } = explore(project(STEPS, VARIATIONS), run);
     expect([ended, status]).toEqual(["partial", code]);
   });
 

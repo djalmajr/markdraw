@@ -56,7 +56,7 @@ node tools/explore/explore.mjs reopen-recent-folder                    # explora
 bun test tools/explore                                                 # os testes destes scripts
 ```
 
-Conta como terminada a exploração em que o modelo disse que terminou, e também a que chegou ao limite de passos depois de fazer todos os passos com prova: o resto foi variação. Tempo, interrupção ou erro a deixam `partial`, e o limite de passos também quando falta um passo ou a jornada não tem prova nenhuma. Se um passo de `steps` não rodou, a execução termina com o código 3, mesmo que o modelo diga que terminou: o `record` a grava como `partial`, e a lista do que faltou fica na saída e em `losses`, no `run.json` dela. O código 4 diz que o aplicativo usou um comando de provedor real; isso é visto depois da execução, não a impede. A trava da janela, a variável do Hyprland e a chave do modelo são de quem chama o script.
+Conta como terminada a exploração em que o modelo disse que terminou. A que chegou ao limite de passos também conta, se todos os passos têm prova e aconteceram; só os que começam com "Variação" podem ficar sem prova. Tempo, interrupção ou erro a deixam `partial`. Se o modelo disse que terminou e um passo de `steps` não rodou, a execução termina com o código 3: o `record` a grava como `partial`, e a lista do que faltou fica na saída e em `losses`, no `run.json` dela. O código 4 diz que o aplicativo usou um comando de provedor real; isso é visto depois da execução, não a impede. A trava da janela, a variável do Hyprland e a chave do modelo são de quem chama o script.
 
 ## Mapa de cobertura
 

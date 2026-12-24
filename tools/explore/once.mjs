@@ -2,11 +2,11 @@
 // usage: once.mjs <journey-id>   one exploration, inside `coverage.mjs run`.
 // explore.mjs starts it. Its exit code is what the record says of the run:
 //   0  the exploration finished, and every step of the journey happened. The
-//      step limit counts as an end when the journey has proofs and all of them
-//      are there: the explorer went on to variations until its last step
+//      step limit counts as an end when every step has its proof, except the
+//      variations: the explorer went on with them until its last step
 //   1  the explorer did not finish
 //   2  the journey cannot be explored, or the run is not measured
-//   3  a step did not happen, also when the explorer said "finished"
+//   3  the explorer said "finished", and a step did not happen
 //   4  the app used a command of a real provider
 //   other  the code of `e2e explore`
 import { spawn } from "node:child_process"
@@ -76,18 +76,18 @@ export async function runOnce(id, { root = ROOT, dir = process.env.COVERAGE_DIR,
   }
   if (status !== 0 && status !== 1) return status
   const ended = endOf(root)
-  const reachedAll = ended === "step-limit" && journey.steps.length > 0 && missing.length === 0
-  if (ended !== "finished" && !reachedAll) {
-    say(`the run is partial: the exploration did not finish (${ended})`)
+  const told = new Set([...journey.steps, ...journey.skip].map(({ step }) => step))
+  const open = journey.actions.filter(({ number }) => !told.has(number))
+  // At the step limit nobody says that a step without a proof happened.
+  const unsaid = open.filter(({ text }) => !text.startsWith("Variaç")).map(({ number }) => number)
+  const atLimit = ended === "step-limit" && journey.steps.length > 0 && missing.length === 0
+  if (ended !== "finished" && !(atLimit && unsaid.length === 0)) {
+    say(`the run is partial: the exploration did not finish (${ended})${atLimit ? `, and nothing says that these steps happened: ${unsaid.join(", ")}` : ""}`)
     return 1
   }
   if (missing.length > 0) return 3
   if (journey.steps.length === 0) say("the exploration finished; its steps are not checked: the journey names none in its header")
-  else {
-    const told = new Set([...journey.steps, ...journey.skip].map(({ step }) => step))
-    const open = journey.actions.map(({ number }) => number).filter((number) => !told.has(number))
-    say(`the exploration ${reachedAll ? "reached its step limit" : "finished"}, and the steps with a proof happened${open.length > 0 ? `; not checked: ${open.join(", ")}` : ""}`)
-  }
+  else say(`the exploration ${atLimit ? "reached its step limit" : "finished"}, and the steps with a proof happened${open.length > 0 ? `; not checked: ${open.map(({ number }) => number).join(", ")}` : ""}`)
   return 0
 }
 
