@@ -221,6 +221,36 @@ describe("open-file-from-tree: media, and the keys after a click", () => {
   );
 
   test(
+    "open-file-from-tree: closing the folder of the clicked file with Enter leaves the arrows working",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("partials").doubleTap();
+      await rowOf(screen, "intro.adoc").tap();
+      await expect.poll(async () => (await readTree(tauri)).focus).toBe("partials/intro.adoc");
+
+      // Its only file: the folder is the row right above.
+      await rowOf(screen, "intro.adoc").press("ArrowUp");
+      await expect.poll(async () => (await readTree(tauri)).marked).toBe("partials");
+      await rowOf(screen, "intro.adoc").press("Enter");
+      await expect(nav.getByText("intro.adoc")).toBeHidden();
+
+      // The keys go to whatever has the focus now, as a person's do.
+      const press = (key: string) =>
+        tauri.evalJs(
+          `(() => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, code: ${JSON.stringify(key)}, bubbles: true, cancelable: true })); return 'ok'; })()`,
+        );
+      await press("ArrowDown");
+      await expect.poll(async () => (await readTree(tauri)).marked).toBe(FIRST.name);
+      await press("ArrowUp");
+      await expect.poll(async () => (await readTree(tauri)).marked).toBe("partials");
+      await press("Enter");
+      await expect(nav.getByText("intro.adoc")).toBeVisible();
+    },
+  );
+
+  test(
     "open-file-from-tree: Enter, arrows over the folders and Enter again leave the file in its folder",
     { platforms: ["tauri"] },
     async ({ screen, tauri, wsRoot }) => {

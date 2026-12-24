@@ -1,4 +1,4 @@
-import { createMemo, Show, For, onSettled, createEffect, untrack } from "solid-js";
+import { createMemo, Show, For, onCleanup, onSettled, createEffect, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
@@ -213,6 +213,15 @@ export function FileTreeItem(props: FileTreeItemProps) {
       setExpanded(ea.action === "expand");
     }
     lastExpandVersion = ea.version;
+  });
+
+  // A row that leaves the page (its folder closes, a refresh, a delete) with the
+  // focus on it hands the focus to the tree: it would fall to `body`, where the
+  // tree gets no key. Focus anywhere else stays there. A name being edited is
+  // left out: its blur commits the rename.
+  onCleanup(() => {
+    const active = document.activeElement;
+    if (active && active !== nameRef && itemRef?.contains(active)) focusNav();
   });
 
   // Listen for custom expand/collapse/rename/copy-path events from keyboard handler

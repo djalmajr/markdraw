@@ -730,14 +730,16 @@ describe("FileTree", () => {
 
     const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
 
-    function mountTree() {
+    function mountTree(host: { roots?: () => WorkspaceRoot[]; expansion?: FileTreeExpansion; onRename?: () => Promise<void> } = {}) {
       const onSelect = vi.fn((_entry: FSEntry, _rootId: string) => {});
       const onMove = vi.fn();
       const onReorderRoots = vi.fn();
       const view = render(() => (
         <AppProvider state={makeAppStub()}>
           <FileTree
-            roots={ROOTS}
+            roots={host.roots?.() ?? ROOTS}
+            expansion={host.expansion}
+            onRename={host.onRename}
             selectedPath={null}
             selectedRootId={null}
             onSelect={onSelect}
@@ -829,6 +831,136 @@ describe("FileTree", () => {
       expect(tree.row("notes").dataset.expanded).toBe("true");
       expect(tree.marked()).toBe("notes");
       expect(tree.overlay()).toBeNull();
+    });
+
+    // MRK-216 (review F1): the focused row can leave the page. Without a new
+    // place the focus falls to `body`, and the tree gets no key at all.
+    describe("when the focused row leaves the page", () => {
+      const NESTED: WorkspaceRoot[] = [
+        makeRoot("r1", "vault", [
+          dir("notes", [
+            dir("deep", [file("x.md", "notes/deep/x.md")], "notes/deep"),
+            file("a.md", "notes/a.md"),
+          ], "notes"),
+          file("README.md"),
+        ]),
+      ];
+      const inTree = () => document.activeElement?.classList.contains("file-tree") ?? false;
+
+      function mountNested() {
+        const [roots, setRoots] = createSignal(NESTED);
+        const expansion = createFileTreeExpansion();
+        expansion.expandPaths("r1", ["notes", "notes/deep"]);
+        const onRename = vi.fn(async () => {});
+        const tree = mountTree({ roots, expansion, onRename });
+        return {
+          ...tree,
+          onRename,
+          refresh(entries: FSEntry[]) {
+            setRoots([makeRoot("r1", "vault", entries)]);
+            flush();
+          },
+          collapse(path: string) {
+            expansion.setPathExpanded("r1", path, false);
+            flush();
+          },
+        };
+      }
+
+      it.each([
+        ["Enter", "notes/a.md", "notes"],
+        ["Space", "notes/a.md", "notes"],
+        ["ArrowLeft", "notes/a.md", "notes"],
+        ["Enter", "notes/deep/x.md", "notes/deep"],
+        ["Enter", "notes/deep/x.md", "notes"],
+        ["Space", "notes/deep/x.md", "notes"],
+        ["ArrowLeft", "notes/deep/x.md", "notes"],
+      ] as const)("%s after a click on %s closes %s and the arrows go on from it", async (code, clicked, folder) => {
+        const tree = mountNested();
+        await settle();
+        tree.click(clicked);
+        expect(document.activeElement).toBe(tree.row(clicked));
+        while (tree.marked() !== folder) await tree.press("ArrowUp");
+        await tree.press(code);
+        expect(tree.row(folder).dataset.expanded).toBe("false");
+        expect(tree.row(clicked)).toBeNull();
+        expect(inTree()).toBe(true);
+        expect(tree.marked()).toBe(folder);
+        await tree.press("ArrowDown");
+        expect(tree.marked()).toBe(folder === "notes" ? "README.md" : "notes/a.md");
+        await tree.press("ArrowUp", "Enter");
+        expect(tree.row(folder).dataset.expanded).toBe("true");
+      });
+
+      it("a refresh that reads the folder again keeps the focus in the tree and the marked file", async () => {
+        const tree = mountNested();
+        await settle();
+        tree.click("notes/a.md");
+        tree.refresh([
+          dir("notes", [file("a.md", "notes/a.md"), file("new.md", "notes/new.md")], "notes"),
+          file("README.md"),
+        ]);
+        expect(inTree() || document.activeElement === tree.row("notes/a.md")).toBe(true);
+        expect(tree.marked()).toBe("notes/a.md");
+        await tree.press("ArrowDown");
+        expect(tree.marked()).toBe("notes/new.md");
+      });
+
+      it("a deleted file leaves the focus in the tree", async () => {
+        const tree = mountNested();
+        await settle();
+        tree.click("README.md");
+        tree.refresh([dir("notes", [file("a.md", "notes/a.md")], "notes")]);
+        expect(tree.row("README.md")).toBeNull();
+        expect(inTree()).toBe(true);
+        await tree.press("ArrowDown");
+        expect(tree.marked()).toBe("notes");
+      });
+
+      it("the menu button of a row that leaves passes its focus on too", async () => {
+        const tree = mountNested();
+        await settle();
+        tree.row("notes/a.md").querySelector<HTMLElement>(".tree-item-more")!.focus();
+        tree.collapse("notes");
+        expect(inTree()).toBe(true);
+      });
+
+      it("a row that leaves while its name is being edited does not commit the name", async () => {
+        const tree = mountNested();
+        await settle();
+        tree.click("README.md");
+        await tree.press("F2");
+        const name = tree.row("README.md").querySelector<HTMLElement>(".tree-name")!;
+        expect(document.activeElement).toBe(name);
+        name.textContent = "half a na";
+        tree.refresh([dir("notes", [file("a.md", "notes/a.md")], "notes")]);
+        await settle();
+        expect(tree.row("README.md")).toBeNull();
+        expect(tree.onRename).not.toHaveBeenCalled();
+      });
+
+      it("takes no focus from the filter, nor from a field outside the tree", async () => {
+        const tree = mountNested();
+        await settle();
+        const outside = document.createElement("textarea");
+        document.body.append(outside);
+        try {
+          const filter = document.querySelector<HTMLElement>(".file-tree-search")!;
+          for (const field of [filter, outside]) {
+            tree.click("notes/a.md");
+            field.focus();
+            tree.collapse("notes");
+            expect(tree.row("notes/a.md")).toBeNull();
+            expect(document.activeElement).toBe(field);
+            fireEvent.click(tree.row("notes").querySelector(".tree-chevron")!);
+            flush();
+            tree.refresh([dir("notes", [file("a.md", "notes/a.md")], "notes")]);
+            expect(document.activeElement).toBe(field);
+          }
+        } finally {
+          outside.remove();
+        }
+      });
     });
 
     it("the mouse still drags a file into a folder, and the status names both without a path", async () => {

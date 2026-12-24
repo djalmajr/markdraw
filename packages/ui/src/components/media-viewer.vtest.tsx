@@ -710,6 +710,23 @@ describe("open-file-from-tree: a click in the tree on the media already open", (
       </AppProvider>
     ));
     return {
+      pane,
+      /** A second pane, on its own, and active from now on. */
+      split() {
+        const other = state.paneManager.splitFromActive()!;
+        flush();
+        const view = render(() => (
+          <AppProvider state={state}>
+            <PaneView pane={other} paneIndex={1} isActive state={state} resolveFileSrc={(_rootId, path) => `asset://${path}`} />
+          </AppProvider>
+        ));
+        this.activate(other);
+        return view.container;
+      },
+      activate(target: typeof pane) {
+        state.paneManager.setActivePane(state.paneManager.panes().indexOf(target));
+        flush();
+      },
       async click(path: string) {
         fireEvent.click(container.querySelector(`.tree-item[data-path="${path}"]`)!);
         await settle();
@@ -776,6 +793,52 @@ describe("open-file-from-tree: a click in the tree on the media already open", (
     await app.click("doc.pdf");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(app.pages()).toBe(3);
+  });
+
+  it("an error in one pane does not make a click in the other pane reload its PDF", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = mountApp();
+    await app.click("photo.png");
+    fireEvent.error(app.image()!);
+    flush();
+    const broken = app.pane;
+    const good = app.split();
+    await app.click("doc.pdf");
+    const page = good.querySelector("canvas.media-pdf-page");
+    expect(page).not.toBeNull();
+    expect(app.message()).toBe("Unable to display photo.png");
+    fetchMock.mockClear();
+    await app.click("doc.pdf");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(good.querySelector("canvas.media-pdf-page")).toBe(page);
+
+    // The pane with the error still tries its own file again.
+    app.activate(broken);
+    await app.click("photo.png");
+    expect(app.message()).toBeNull();
+    error.mockRestore();
+  });
+
+  it("the late read failure of a file that was left does not make a click reload the next one", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    URL.createObjectURL = vi.fn(() => "blob:test/next");
+    URL.revokeObjectURL = vi.fn();
+    let refuse!: () => void;
+    const read = vi.fn(async () => new Blob([new Uint8Array([1])]));
+    read.mockImplementationOnce(() => new Promise((_, reject) => (refuse = () => reject({ code: "gone" }))));
+    const app = mountApp(read);
+    await app.click("photo.png");
+    await app.click("doc.pdf");
+    refuse();
+    await settle();
+    expect(app.pages()).toBe(3);
+    const page = app.canvas();
+    read.mockClear();
+    await app.click("doc.pdf");
+    expect(read).not.toHaveBeenCalled();
+    expect(app.canvas()).toBe(page);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 
   it("tries a file that could not be read again", async () => {
