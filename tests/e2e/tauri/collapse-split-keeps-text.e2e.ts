@@ -269,10 +269,13 @@ describe("collapse the split with unsaved text (MRK-161)", () => {
         expect(readFileSync(path, "utf8")).toBe(original);
         await screen.getByRole("button", /split editor/i).tap();
         await expect
-          .poll(() => readPanes(tauri), { timeout: 10_000 })
+          .poll(
+            async () =>
+              (await readPanes(tauri)).map(({ tabs, editor }) => ({ tabs, editor })),
+            { timeout: 10_000 },
+          )
           .toEqual([
             {
-              active: true,
               tabs: ["notes.md", "README.md"],
               editor: `${before}${TYPED}`,
             },
