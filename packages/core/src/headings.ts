@@ -9,8 +9,12 @@
  * AsciiDoc: `= Title`, `== Subsection`, `=== …` — the level is the count
  * of `=` signs. The block title attribute (`.Title` on a non-section
  * block) is intentionally NOT extracted — it's not navigable.
+ *
+ * Front matter gives no heading in either format: `extractFrontmatter`, the
+ * parser the preview uses, decides what is front matter.
  */
 
+import { extractFrontmatter } from "./frontmatter.ts";
 import { isAdocFile, isMdFile } from "./utils.ts";
 
 export interface Heading {
@@ -27,16 +31,36 @@ export interface Heading {
 /**
  * Lines starting with up to three spaces of indent count as ATX headings
  * — CommonMark §4.2. Four+ spaces would be code blocks. The trailing
- * `#`s are optional and stripped.
+ * `#`s are optional; `stripClosingHashes` removes them, because a lazy group
+ * here takes quadratic time on a long run of spaces.
+ * The `s` flag lets the text end with the `\r` of a Windows line end.
  */
-const ATX_HEADING = /^ {0,3}(#{1,6})\s+(.+?)(\s+#+\s*)?$/;
+const ATX_HEADING = /^ {0,3}(#{1,6})\s+(.+)$/s;
 
 /** Asciidoc section title: `=` to `=====`, then a space, then text. */
-const ADOC_HEADING = /^(={1,6})\s+(.+?)\s*$/;
+const ADOC_HEADING = /^(={1,6})\s+(.+)$/s;
 
 /** Setext H1 (`=== under it`) requires the *next* line to be all `=`. H2 uses `-`. */
 const SETEXT_UNDERLINE_H1 = /^=+\s*$/;
 const SETEXT_UNDERLINE_H2 = /^-+\s*$/;
+
+/** Removes the optional closing `#`s of an ATX heading (`Title ##`). They only
+ *  count as a closing sequence after whitespace: `C#` stays `C#`. */
+function stripClosingHashes(raw: string): string {
+  const text = raw.trimEnd();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end -= 1;
+  const closes = end > 0 && end < text.length && /\s/.test(text[end - 1]!);
+  return (closes ? text.slice(0, end) : text).trim();
+}
+
+/** The lines the preview renders (front matter removed) and the source line
+ *  of the first one, so headings keep their position in the whole file. */
+function linesAfterFrontmatter(content: string): { lines: string[]; firstLine: number } {
+  const { body } = extractFrontmatter(content);
+  const removed = content.slice(0, content.length - body.length);
+  return { lines: body.split("\n"), firstLine: removed.split("\n").length - 1 };
+}
 
 /**
  * Extracts headings from the given source. Returns them in the order they
@@ -58,7 +82,7 @@ export function extractHeadings(filename: string, content: string): Heading[] {
 }
 
 export function extractMarkdownHeadings(content: string): Heading[] {
-  const lines = content.split("\n");
+  const { lines, firstLine } = linesAfterFrontmatter(content);
   const out: Heading[] = [];
   let inFence = false;
   let fenceMarker = "";
@@ -85,7 +109,7 @@ export function extractMarkdownHeadings(content: string): Heading[] {
 
     const atx = line.match(ATX_HEADING);
     if (atx) {
-      out.push({ level: atx[1]!.length, text: atx[2]!.trim(), line: i });
+      out.push({ level: atx[1]!.length, text: stripClosingHashes(atx[2]!), line: firstLine + i });
       continue;
     }
 
@@ -95,9 +119,9 @@ export function extractMarkdownHeadings(content: string): Heading[] {
     const next = lines[i + 1] ?? "";
     if (line.trim().length > 0 && !line.match(/^ {0,3}[>*+\-]/) && next.length > 0) {
       if (next.match(SETEXT_UNDERLINE_H1)) {
-        out.push({ level: 1, text: line.trim(), line: i });
+        out.push({ level: 1, text: line.trim(), line: firstLine + i });
       } else if (next.match(SETEXT_UNDERLINE_H2)) {
-        out.push({ level: 2, text: line.trim(), line: i });
+        out.push({ level: 2, text: line.trim(), line: firstLine + i });
       }
     }
   }
@@ -106,7 +130,7 @@ export function extractMarkdownHeadings(content: string): Heading[] {
 }
 
 export function extractAsciidocHeadings(content: string): Heading[] {
-  const lines = content.split("\n");
+  const { lines, firstLine } = linesAfterFrontmatter(content);
   const out: Heading[] = [];
   let inListing = false;
 
@@ -125,7 +149,7 @@ export function extractAsciidocHeadings(content: string): Heading[] {
     const match = line.match(ADOC_HEADING);
     if (match) {
       const level = match[1]!.length;
-      out.push({ level, text: match[2]!.trim(), line: i });
+      out.push({ level, text: match[2]!.trim(), line: firstLine + i });
     }
   }
 

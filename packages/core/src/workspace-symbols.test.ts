@@ -64,6 +64,26 @@ describe("buildWorkspaceSymbols", () => {
     // "=== Install" is 4, blank 5, "== Usage" is 6.
     expect(usage.heading.line).toBe(6);
   });
+
+  it("lists the headings of a file with front matter, and no line of the block", () => {
+    const symbols = buildWorkspaceSymbols([
+      {
+        rootId: "r",
+        rootName: "Root",
+        path: "docs/notes.md",
+        content: "---\ntitle: X\ntags: [e2e, demo]\n---\n\n# Real\n",
+      },
+    ]);
+    expect(symbols).toEqual([
+      {
+        rootId: "r",
+        rootName: "Root",
+        path: "docs/notes.md",
+        fileName: "notes.md",
+        heading: { level: 1, text: "Real", line: 5 },
+      },
+    ]);
+  });
 });
 
 describe("filterWorkspaceSymbols", () => {
