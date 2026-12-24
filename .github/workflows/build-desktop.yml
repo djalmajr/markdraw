@@ -259,9 +259,10 @@ jobs:
 
       # The AppImage ships this runner's libwayland (1.20), which is too old for
       # the Mesa EGL on current distros: WebKit can't create an EGL display and
-      # the window opens blank. Drop the bundled copies, repack and re-sign the
-      # updater artifact. Details in the script header.
-      - name: Drop bundled libwayland from the AppImage (Linux)
+      # the window opens blank. Keep the bundled copies only as spares, for a
+      # system that has none, repack and re-sign the updater artifact. Details
+      # in the script header.
+      - name: Keep bundled libwayland only as a spare in the AppImage (Linux)
         if: matrix.kind == 'linux'
         shell: bash
         working-directory: apps/desktop
