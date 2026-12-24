@@ -8,10 +8,9 @@ import type { TauriFixtures } from "e2e-tauri";
  * opacity 0 until the header is hovered or focused
  * (`packages/ui/src/styles/index.css`). The engine's pointer is made of events,
  * which never match `:hover`, and `:focus-within` matches nothing while the
- * window is not in front. The menu itself is a popover: it is in the top layer,
- * where the opacity of that ancestor does not reach it, but e2e-tauri 0.4.0
- * leaves out everything inside an ancestor at opacity 0. So this sets what the
- * `:hover` rule sets, and the rest goes through the button a person clicks.
+ * window is not in front. So this sets what the `:hover` rule sets, and the rest
+ * goes through the button a person clicks. Only the button needs it: the open
+ * menu is a popover, which the engine reads whatever the opacity around it.
  */
 export async function openWorkspaceMenu(
   screen: Screen,
