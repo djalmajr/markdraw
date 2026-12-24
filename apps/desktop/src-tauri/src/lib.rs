@@ -1289,9 +1289,9 @@ fn gtk_theme(settings: &gtk::Settings) -> &'static str {
 }
 
 /// The desktop's current light/dark scheme (Linux; `None` elsewhere). Read
-/// from the same GTK setting the `system-theme-changed` event follows, not
-/// from the window's theme, which tao keeps as it was when the window was
-/// created. A sync command, so it runs on the main thread like GTK needs.
+/// from the same GTK setting the `system-theme-changed` event follows, so the
+/// two never disagree. A sync command, so it runs on the main thread like GTK
+/// needs.
 #[cfg(target_os = "linux")]
 #[tauri::command]
 fn system_theme() -> Option<&'static str> {
@@ -1302,6 +1302,31 @@ fn system_theme() -> Option<&'static str> {
 #[tauri::command]
 fn system_theme() -> Option<&'static str> {
     None
+}
+
+/// Make the hidden menu bar in `vbox` answer its accelerators, all but Ctrl+Z
+/// and Ctrl+Y. A menu set later brings a new bar and registers every key again,
+/// so this has to run after each one.
+#[cfg(target_os = "linux")]
+fn keep_menu_shortcuts(window: &gtk::Window, vbox: &gtk::Box) {
+    use gtk::gdk::{keys::constants, ModifierType};
+    use gtk::prelude::*;
+    for child in vbox.children() {
+        if let Ok(bar) = child.downcast::<gtk::MenuBar>() {
+            bar.connect_can_activate_accel(|_, _| true);
+            // Showing a hidden window again (tray, second launch, updater)
+            // runs show_all on its widgets, which would bring this bar back;
+            // show_all skips it with this set.
+            bar.set_no_show_all(true);
+        }
+    }
+    // The menu's Undo and Redo would take these keys before the page sees them
+    // and run WebKit's own undo, but the editor keeps its own history.
+    for group in gtk::accel_groups_from_object(window) {
+        for key in [constants::z, constants::y] {
+            group.disconnect_key(*key, ModifierType::CONTROL_MASK);
+        }
+    }
 }
 
 /// Hide the window's menu bar but keep its accelerators (Ctrl+O has no JS
@@ -1319,16 +1344,9 @@ fn hide_window_menu(window: tauri::Window) -> Result<(), String> {
         let win = window.clone();
         window
             .run_on_main_thread(move || {
-                use gtk::prelude::*;
-                let Ok(vbox) = win.default_vbox() else { return };
-                for child in vbox.children() {
-                    if let Ok(bar) = child.downcast::<gtk::MenuBar>() {
-                        bar.connect_can_activate_accel(|_, _| true);
-                        // Showing a hidden window again (tray, second launch,
-                        // updater) runs show_all on its widgets, which would
-                        // bring this bar back; show_all skips it with this set.
-                        bar.set_no_show_all(true);
-                    }
+                use gtk::prelude::Cast;
+                if let (Ok(gtk_window), Ok(vbox)) = (win.gtk_window(), win.default_vbox()) {
+                    keep_menu_shortcuts(gtk_window.upcast_ref(), &vbox);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -1634,10 +1652,8 @@ pub fn run() {
             }
             // Tell the front-end when the desktop switches between light and
             // dark (the Linux tray icon follows it). tao watches the
-            // freedesktop portal, but sends the change with a placeholder
-            // window id that Tauri drops, so `onThemeChanged` never fires for
-            // it. What does happen is that tao sets this GTK setting to match,
-            // here on the main thread, so watch it instead.
+            // freedesktop portal and sets this GTK setting to match, here on
+            // the main thread, so watch the setting.
             #[cfg(target_os = "linux")]
             if let Some(settings) = gtk::Settings::default() {
                 use gtk::prelude::*;
@@ -1799,6 +1815,57 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ctrl+Z and Ctrl+Y belong to the editor, every other menu shortcut to the
+    /// menu, also after the menu is set again (a page reload does that), be it a
+    /// new menu or the same one. The window is never shown.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a display"]
+    fn hidden_menu_leaves_undo_and_redo_to_the_page() {
+        use gtk::gdk::{keys::constants, ModifierType};
+        use gtk::prelude::*;
+        use muda::{accelerator::Accelerator, Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+        gtk::init().expect("a display");
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        window.add(&vbox);
+        let new_menu = || {
+            let open: Accelerator = "CmdOrCtrl+O".parse().unwrap();
+            let edit = Submenu::with_items(
+                "Edit",
+                true,
+                &[
+                    &MenuItem::new("Open Folder...", true, Some(open)),
+                    &PredefinedMenuItem::undo(None),
+                    &PredefinedMenuItem::redo(None),
+                ],
+            )
+            .unwrap();
+            Menu::with_items(&[&edit]).unwrap()
+        };
+        let menu_takes =
+            |key: u32| gtk::accel_groups_activate(&window, key, ModifierType::CONTROL_MASK);
+
+        let first = new_menu();
+        let second = new_menu();
+        for (step, menu) in [
+            ("first menu", &first),
+            ("new menu", &second),
+            ("same menu again", &second),
+        ] {
+            menu.init_for_gtk_window(&window, Some(&vbox)).unwrap();
+            menu.hide_for_gtk_window(&window).unwrap();
+            keep_menu_shortcuts(&window, &vbox);
+
+            assert!(menu_takes(*constants::o), "{step}: Ctrl+O is lost");
+            assert!(!menu_takes(*constants::z), "{step}: the menu takes Ctrl+Z");
+            assert!(!menu_takes(*constants::y), "{step}: the menu takes Ctrl+Y");
+
+            menu.remove_for_gtk_window(&window).unwrap();
+        }
+    }
 
     /// The Linux native drag-and-drop switch touches only the main window:
     /// the drop handler and the drag-over highlight are wired to `main`, and

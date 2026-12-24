@@ -222,8 +222,8 @@ export async function setupTrayWithRuntime<
       themeQueue = task;
       return task;
     };
-    // The desktop's scheme now. Not `getCurrentWindow().theme()`: on Linux tao
-    // keeps the window's theme as it was when the window was created.
+    // The desktop's scheme now, from the GTK setting that the
+    // `system-theme-changed` event below follows.
     const systemTheme = () =>
       isLinux ? invoke<TrayTheme>("system_theme").catch(() => null) : Promise.resolve(null);
     const theme = await systemTheme();
@@ -248,8 +248,8 @@ export async function setupTrayWithRuntime<
     });
 
     // Follow the desktop's light/dark switch (Linux only; macOS tints the
-    // template image itself). The Rust side emits `system-theme-changed`:
-    // the window's `onThemeChanged` never fires for a desktop switch there.
+    // template image itself). The Rust side emits `system-theme-changed` from
+    // the same GTK setting that `system_theme` reads.
     // Once listening, the scheme is read again to catch a switch made while
     // the tray was being created (`themeFollower` orders it all).
     if (isLinux) {
