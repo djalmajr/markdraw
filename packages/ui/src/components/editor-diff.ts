@@ -11,6 +11,8 @@ import { type EditorState, type Range, StateEffect, StateField } from "@codemirr
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { diffLines, type DiffOp } from "@markdraw/core/line-diff.ts";
 import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
+import { createEffect, createRoot } from "solid-js";
 
 /** A live diff region: the applied (new) span plus the old text to restore. */
 export interface AiDiffRegion {
@@ -72,6 +74,9 @@ class DeletionWidget extends WidgetType {
   }
 }
 
+/** Per bar on the screen: ends its subscription to the language. */
+const stopFollowingLocale = new WeakMap<HTMLElement, () => void>();
+
 /** The per-region Keep / Undo control, anchored just below the applied block. */
 class DiffBarWidget extends WidgetType {
   constructor(private readonly id: string) {
@@ -90,7 +95,6 @@ class DiffBarWidget extends WidgetType {
     const undoBtn = document.createElement("button");
     undoBtn.type = "button";
     undoBtn.className = "cm-ai-diff-btn cm-ai-diff-btn-undo";
-    undoBtn.textContent = `${m.ai_diff_undo()} (${MOD_LABEL}N)`;
     undoBtn.onclick = (e) => {
       e.preventDefault();
       undoAiDiff(view, this.id);
@@ -99,14 +103,29 @@ class DiffBarWidget extends WidgetType {
     const keepBtn = document.createElement("button");
     keepBtn.type = "button";
     keepBtn.className = "cm-ai-diff-btn cm-ai-diff-btn-keep";
-    keepBtn.textContent = `${m.ai_diff_keep()} (${MOD_LABEL}Y)`;
     keepBtn.onclick = (e) => {
       e.preventDefault();
       keepAiDiff(view, this.id);
     };
 
+    const setTexts = () => {
+      undoBtn.textContent = `${m.ai_diff_undo()} (${MOD_LABEL}N)`;
+      keepBtn.textContent = `${m.ai_diff_keep()} (${MOD_LABEL}Y)`;
+    };
+    setTexts();
+    // The bar stays while the user decides, so it follows the language.
+    createRoot((dispose) => {
+      stopFollowingLocale.set(bar, dispose);
+      createEffect(useLocale, setTexts, { defer: true });
+    });
+
     bar.append(undoBtn, keepBtn);
     return bar;
+  }
+
+  destroy(dom: HTMLElement): void {
+    stopFollowingLocale.get(dom)?.();
+    stopFollowingLocale.delete(dom);
   }
 
   ignoreEvent(): boolean {

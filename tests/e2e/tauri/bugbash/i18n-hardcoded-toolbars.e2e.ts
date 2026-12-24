@@ -26,10 +26,12 @@
 // and Keybindings group headings render the raw English group
 // names (settings-dialog.tsx KeybindingsSection) although
 // ShortcutsHelp already maps them through GROUP_TITLE_KEYS.
-// Each case but OS15 pins only that the English string is gone
+// Fixed by MRK-93: the texts come from packages/i18n/messages.
+// Each case waits for the Portuguese text and then pins that the
+// English one is gone
 // after switching to Portuguese (Brazil) — OS9/OS16 are the same
 // preview surface in Spanish/Portuguese, OS8/OS17 the same
-// Suggestions group; wording of replacements is the fixer's.
+// Suggestions group.
 // Not defects in this batch (no drafts): OS4 font-family
 // option names are CSS generic-family display names
 // (packages/core/src/font-prefs.ts), OS12 "Skills" is the
@@ -113,12 +115,16 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS16 app defect: content-toolbar.tsx aria-labels are hardcoded English ('Auto-refresh', 'Wrap wide tables', 'Find in preview', …)",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("navigation").getByText("guide.adoc").tap();
       await switchToPortuguese(screen as never);
+      await expect
+        .poll(async () => (await buttonLabels(tauri as never)).split("|"), { timeout: 10_000 })
+        .toEqual(
+          expect.arrayContaining(["Atualização automática", "Quebrar tabelas largas", "Buscar na visualização"]),
+        );
       const labels = String(await buttonLabels(tauri as never));
       for (const en of ["Auto-refresh", "Wrap wide tables", "Find in preview"]) {
         expect(labels.split("|")).not.toContain(en);
@@ -131,7 +137,6 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS18 app defect: editor-toolbar.tsx aria-labels are hardcoded English ('Find in editor', 'Show line numbers', 'Sync scroll', …)",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -140,6 +145,7 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
       await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
       await switchToPortuguese(screen as never);
+      await expect(screen.getByRole("button", "Buscar no editor")).toBeVisible();
       await expect(screen.getByRole("button", "Find in editor")).toHaveCount(0);
     },
   );
@@ -180,11 +186,11 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS17 app defect: Suggestions falls back to the literal 'Suggestions' group label; AiPanel passes no localized label",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
       await switchToPortuguese(screen as never);
+      await expect(screen.getByRole("group", "Sugestões")).toBeVisible();
       await expect(screen.getByRole("group", "Suggestions")).toHaveCount(0);
     },
   );
@@ -194,12 +200,13 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS2/OS3 app defect: 'Refresh Workspace'/'Find in Files…' titles are literal registrations and rows render the raw English command.group",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await switchToPortuguese(screen as never);
       await screen.getByRole("navigation").getByText("notes.md").press("Control+Shift+p");
+      await expect(screen.getByRole("option", /Buscar nos arquivos…/)).toHaveCount(1);
+      await expect(screen.getByRole("option", /Atualizar workspace/)).toHaveCount(1);
       await expect(screen.getByRole("option", /Find in Files…/)).toHaveCount(0);
       await expect(screen.getByRole("option", /Refresh Workspace/)).toHaveCount(0);
       const tags = String(
@@ -207,7 +214,11 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
           `(() => Array.prototype.map.call(document.querySelectorAll('.quick-open-row-root'), (el) => (el.textContent || '').trim()).join('|'))()`,
         ),
       );
-      for (const en of ["File", "View", "Theme", "Language", "Workspace", "Help"]) {
+      for (const pt of ["Arquivo", "Visualização", "Tema", "Idioma", "Workspace", "Ajuda"]) {
+        expect(tags.split("|")).toContain(pt);
+      }
+      // "Workspace" is also the word of the Portuguese messages.
+      for (const en of ["File", "View", "Theme", "Language", "Help"]) {
         expect(tags.split("|")).not.toContain(en);
       }
     },
@@ -218,13 +229,13 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS20 app defect: command-palette.tsx passes literal emptyResultsMessage 'No matching command'",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
       await switchToPortuguese(screen as never);
       await screen.getByRole("navigation").getByText("notes.md").press("Control+Shift+p");
       await screen.getByPlaceholder("Digite um comando…").fill("zzzqx");
+      await expect(screen.getByText("Nenhum comando correspondente")).toBeVisible();
       await expect(screen.getByText("No matching command")).toHaveCount(0);
     },
   );
@@ -234,7 +245,6 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS13 app defect: KeybindingsSection renders raw group names ('Tabs', 'Navigation', …) while ShortcutsHelp localizes them via GROUP_TITLE_KEYS",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -246,6 +256,9 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
           `(() => Array.prototype.map.call(document.querySelectorAll('.settings-kb-group-title'), (el) => (el.textContent || '').trim()).join('|'))()`,
         ),
       );
+      for (const pt of ["Abas", "Navegação", "Ajuda"]) {
+        expect(headings.split("|")).toContain(pt);
+      }
       for (const en of ["Tabs", "Navigation", "Help"]) {
         expect(headings.split("|")).not.toContain(en);
       }

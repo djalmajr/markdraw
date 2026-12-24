@@ -412,7 +412,7 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
           class={["rp-strip-scroll", { "rp-strip-scroll-disabled": !canScrollLeft() }]}
           
           onClick={() => listRef?.scrollBy({ left: -SCROLL_STEP, behavior: "smooth" })}
-          aria-label="Scroll tabs left"
+          aria-label={(useLocale(), m.tab_scroll_left())}
         >
           <IconChevronLeft width={14} height={14} />
         </button>
@@ -427,7 +427,7 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
           class={["rp-strip-scroll", { "rp-strip-scroll-disabled": !canScrollRight() }]}
           
           onClick={() => listRef?.scrollBy({ left: SCROLL_STEP, behavior: "smooth" })}
-          aria-label="Scroll tabs right"
+          aria-label={(useLocale(), m.tab_scroll_right())}
         >
           <IconChevronRight width={14} height={14} />
         </button>

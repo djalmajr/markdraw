@@ -1,4 +1,6 @@
 import { createSignal, onSettled } from "solid-js";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 
 export interface PaneSplitterProps {
   /** Current ratio of the left pane width to the container width
@@ -87,7 +89,7 @@ export function PaneSplitter(props: PaneSplitterProps) {
       aria-valuenow={Math.round(props.ratio * 100)}
       aria-valuemin={Math.round(MIN_RATIO * 100)}
       aria-valuemax={Math.round(MAX_RATIO * 100)}
-      title="Drag to resize · double-click to reset"
+      title={(useLocale(), m.pane_splitter_hint())}
       onMouseDown={onMouseDown}
       onDblClick={onDoubleClick}
     >

@@ -11,13 +11,8 @@
 // DropdownMenuTrigger), so the attribute is evaluated once at
 // mount with the boot locale and never re-read on a locale
 // change; menu content mounts lazily on open, which is why
-// the first expansion "fixed" it in OS6. Expected failure
-// until the label subscribes to the locale like its siblings.
-//
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably
-// the second language switch, whose palette entry is titled in
-// Portuguese after the first switch).
+// the first expansion "fixed" it in OS6. Fixed by MRK-92: the
+// label subscribes to the locale like its siblings.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,7 +77,6 @@ describe("bugbash OS6/OS7 workspace button locale", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS6/OS7 app defect: tree_workspace_actions() is read without a useLocale() subscription, freezing the boot-locale label until the menu remounts it",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -94,9 +88,7 @@ describe("bugbash OS6/OS7 workspace button locale", () => {
       await screen.getByText("notes.md").press("Control+Shift+p");
       await screen.getByPlaceholder("Digite um comando…").fill("Idioma");
       await screen.getByRole("option", /espanhol/i).tap();
-      const es = await readLabel(tauri as never);
-      expect(es).not.toBe("Ações do workspace");
-      expect(es).not.toBe("Workspace actions");
+      await expect.poll(() => readLabel(tauri as never)).toBe("Acciones del espacio de trabajo");
     },
   );
 });

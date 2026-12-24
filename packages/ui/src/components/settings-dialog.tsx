@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, createUniqueId, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import IconX from "~icons/lucide/x";
 import IconSearch from "~icons/lucide/search";
@@ -52,6 +52,7 @@ import {
   SwitchControl,
   SwitchThumb,
 } from "./ui/switch.tsx";
+import { GROUP_TITLE_KEYS } from "./shortcuts-help.tsx";
 import { TierCard } from "./settings/tier-card.tsx";
 import {
   ModelPicker,
@@ -370,7 +371,7 @@ function setStoredSettingsSection(section: SettingsSection): void {
  *  the title below it) own the navigation. */
 function SettingsBreadcrumb(props: { segments: string[] }): JSX.Element {
   return (
-    <nav class="settings-breadcrumb" aria-label="Breadcrumb">
+    <nav class="settings-breadcrumb" aria-label={(useLocale(), label("settings_breadcrumb"))}>
       <For each={props.segments}>
         {(seg, i) => (
           <>
@@ -392,6 +393,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
   const [section, setSection] = createSignal<SettingsSection>(
     props.initialSection ?? getStoredSettingsSection(),
   );
+  const ids = createUniqueId();
   // MRK-89: the build commit for the About section (constant per build).
   const buildCommit = injectedBuildCommit();
   const trayKeys = () => traySettingKeys(
@@ -403,7 +405,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
       <AlertDialogContent class="flex h-[540px] max-h-[90vh] min-h-0 w-full max-w-[720px] flex-col gap-0 overflow-hidden p-0 shadow-none sm:rounded-[2px]">
         <button
           type="button"
-          aria-label={(useLocale(), label("ai_inline_reject"))}
+          aria-label={(useLocale(), label("about_close"))}
           class="absolute right-3 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-muted-foreground ring-inset hover:bg-accent hover:text-foreground focus:outline-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           onClick={props.onClose}
         >
@@ -515,15 +517,15 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                   >
                     {(row) => (
                       <div class="settings-row">
-                        <label class="settings-label">{(useLocale(), label(row.key))}</label>
-                        <ToggleSwitch checked={row.value} onChange={(c) => row.onChange?.(c)} aria-label={label(row.key)}>
+                        <label id={`${ids}-${row.key}`} class="settings-label">{(useLocale(), label(row.key))}</label>
+                        <ToggleSwitch checked={row.value} onChange={(c) => row.onChange?.(c)} aria-labelledby={`${ids}-${row.key}`}>
                           <SwitchControl size="sm"><SwitchThumb size="sm" /></SwitchControl>
                         </ToggleSwitch>
                       </div>
                     )}
                   </For>
                   <div class="settings-row">
-                    <label class="settings-label">{(useLocale(), label("settings_editor_indent_mode"))}</label>
+                    <label id={`${ids}-indent-mode`} class="settings-label">{(useLocale(), label("settings_editor_indent_mode"))}</label>
                     <Select<string>
                       value={props.indentMode ?? "spaces"}
                       onChange={(value) => value && props.onIndentModeChange?.(value as "spaces" | "tabs")}
@@ -534,7 +536,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                         </SelectItem>
                       )}
                     >
-                      <SelectTrigger class="h-6 w-36">
+                      <SelectTrigger aria-labelledby={`${ids}-indent-mode`} class="h-6 w-36">
                         <SelectValue<string>>
                           {(state) => (useLocale(), label(`settings_editor_indent_${state.selectedOption()}`))}
                         </SelectValue>
@@ -543,7 +545,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                     </Select>
                   </div>
                   <div class="settings-row">
-                    <label class="settings-label">{(useLocale(), label("settings_editor_indent_size"))}</label>
+                    <label id={`${ids}-indent-size`} class="settings-label">{(useLocale(), label("settings_editor_indent_size"))}</label>
                     <Select<number>
                       value={props.indentSize ?? 2}
                       onChange={(value) => value != null && props.onIndentSizeChange?.(value)}
@@ -552,7 +554,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                         <SelectItem item={itemProps.item}>{itemProps.item.rawValue}</SelectItem>
                       )}
                     >
-                      <SelectTrigger class="h-6 w-36">
+                      <SelectTrigger aria-labelledby={`${ids}-indent-size`} class="h-6 w-36">
                         <SelectValue<number>>{(state) => state.selectedOption()}</SelectValue>
                       </SelectTrigger>
                       <SelectContent />
@@ -564,7 +566,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                 <h3 class="settings-h3">{(useLocale(), label("settings_nav_appearance"))}</h3>
                 <div class="settings-fields">
                   <div class="settings-row">
-                    <label class="settings-label">{(useLocale(), label("menu_theme"))}</label>
+                    <label id={`${ids}-theme`} class="settings-label">{(useLocale(), label("menu_theme"))}</label>
                     <Select<string>
                       value={props.themeMode ?? "system"}
                       onChange={(value) => value && props.onThemeChange?.(value)}
@@ -575,7 +577,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                         </SelectItem>
                       )}
                     >
-                      <SelectTrigger class="h-6 w-36">
+                      <SelectTrigger aria-labelledby={`${ids}-theme`} class="h-6 w-36">
                         <SelectValue<string>>
                           {(state) => (useLocale(), label(`menu_theme_${state.selectedOption()}`))}
                         </SelectValue>
@@ -586,7 +588,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                   {/* Document font (family + size) — applies to the rendered
                       preview; already wired into the font-prefs store. */}
                   <div class="settings-row">
-                    <label class="settings-label">{(useLocale(), label("settings_appearance_font_family"))}</label>
+                    <label id={`${ids}-font-family`} class="settings-label">{(useLocale(), label("settings_appearance_font_family"))}</label>
                     <Select<string>
                       value={props.fontFamily ?? "sans-serif"}
                       onChange={(value) => value && props.onFontPrefsChange?.({ fontFamily: value })}
@@ -597,7 +599,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                         </SelectItem>
                       )}
                     >
-                      <SelectTrigger class="h-6 w-36">
+                      <SelectTrigger aria-labelledby={`${ids}-font-family`} class="h-6 w-36">
                         <SelectValue<string>>
                           {(state) => FontFamilies.find((f) => f.id === state.selectedOption())?.label ?? state.selectedOption()}
                         </SelectValue>
@@ -606,7 +608,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                     </Select>
                   </div>
                   <div class="settings-row">
-                    <label class="settings-label">{(useLocale(), label("settings_appearance_font_size"))}</label>
+                    <label id={`${ids}-font-size`} class="settings-label">{(useLocale(), label("settings_appearance_font_size"))}</label>
                     <Select<number>
                       value={props.fontSize ?? 15}
                       onChange={(value) => value != null && props.onFontPrefsChange?.({ fontSize: value })}
@@ -615,7 +617,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                         <SelectItem item={itemProps.item}>{itemProps.item.rawValue}px</SelectItem>
                       )}
                     >
-                      <SelectTrigger class="h-6 w-36">
+                      <SelectTrigger aria-labelledby={`${ids}-font-size`} class="h-6 w-36">
                         <SelectValue<number>>{(state) => `${state.selectedOption()}px`}</SelectValue>
                       </SelectTrigger>
                       <SelectContent />
@@ -653,6 +655,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
 }
 
 function AiSection(props: SettingsDialogProps): JSX.Element {
+  const ids = createUniqueId();
   const initialProvider = props.selectedModel?.split("/")[0] ?? props.aiProviders[0]?.id ?? "";
   const initialModel = props.selectedModel?.split("/").slice(1).join("/") ?? "";
   const [providerId, setProviderId] = createSignal(initialProvider);
@@ -710,6 +713,7 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
   const [cpBaseURL, setCpBaseURL] = createSignal("");
   const [cpKey, setCpKey] = createSignal("");
   const [cpModels, setCpModels] = createSignal<{ id: string; name: string }[]>([{ id: "", name: "" }]);
+  /** A message key, or the text of a failure: `label` returns a text as it is. */
   const [cpError, setCpError] = createSignal<string | null>(null);
 
   function setCpModel(i: number, field: "id" | "name", value: string): void {
@@ -726,7 +730,7 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
   async function submitCustom(): Promise<void> {
     setCpError(null);
     if (!cpId().trim() || !cpBaseURL().trim()) {
-      setCpError(label("settings_ai_custom_required"));
+      setCpError("settings_ai_custom_required");
       return;
     }
     try {
@@ -982,13 +986,14 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
           {/* API key — for any api-key provider in this group (e.g. Anthropic). */}
           <Show when={groupApiIds().length > 0}>
             <p class="settings-prose">{(useLocale(), label("settings_ai_connect_desc"))}</p>
-            <label class="settings-label">{(useLocale(), label("settings_ai_api_key"))}</label>
+            <label id={`${ids}-key`} class="settings-label">{(useLocale(), label("settings_ai_api_key"))}</label>
             {/* Saved key → masked placeholder (prefix…suffix) so it doesn't look
                 empty; typing replaces it, leaving it blank keeps the stored key. */}
             <input
               type="password"
               autocomplete="off"
               class="settings-input ai-composer-input"
+              aria-labelledby={`${ids}-key`}
               placeholder={groupMaskedKey() ?? "sk-…"}
               value={apiKey()}
               onInput={(e) => setApiKey(e.currentTarget.value)}
@@ -1094,20 +1099,20 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
           </div>
           <p class="settings-prose">{(useLocale(), label("settings_ai_custom_desc"))}</p>
           <div class="settings-custom">
-            <label class="settings-label">{(useLocale(), label("settings_ai_custom_id"))}</label>
-            <input class="settings-input ai-composer-input" placeholder="myprovider" value={cpId()} onInput={(e) => setCpId(e.currentTarget.value)} />
-            <label class="settings-label">{(useLocale(), label("settings_ai_custom_name"))}</label>
-            <input class="settings-input ai-composer-input" placeholder="My AI Provider" value={cpName()} onInput={(e) => setCpName(e.currentTarget.value)} />
-            <label class="settings-label">{(useLocale(), label("settings_ai_custom_baseurl"))}</label>
-            <input class="settings-input ai-composer-input" placeholder="https://api.myprovider.com/v1" value={cpBaseURL()} onInput={(e) => setCpBaseURL(e.currentTarget.value)} />
-            <label class="settings-label">{(useLocale(), label("settings_ai_api_key"))}</label>
-            <input type="password" autocomplete="off" class="settings-input ai-composer-input" placeholder="API key" value={cpKey()} onInput={(e) => setCpKey(e.currentTarget.value)} />
-            <label class="settings-label">{(useLocale(), label("settings_ai_custom_models"))}</label>
+            <label id={`${ids}-cp-id`} class="settings-label">{(useLocale(), label("settings_ai_custom_id"))}</label>
+            <input aria-labelledby={`${ids}-cp-id`} class="settings-input ai-composer-input" placeholder="myprovider" value={cpId()} onInput={(e) => setCpId(e.currentTarget.value)} />
+            <label id={`${ids}-cp-name`} class="settings-label">{(useLocale(), label("settings_ai_custom_name"))}</label>
+            <input aria-labelledby={`${ids}-cp-name`} class="settings-input ai-composer-input" placeholder={(useLocale(), label("settings_ai_custom_name_example"))} value={cpName()} onInput={(e) => setCpName(e.currentTarget.value)} />
+            <label id={`${ids}-cp-url`} class="settings-label">{(useLocale(), label("settings_ai_custom_baseurl"))}</label>
+            <input aria-labelledby={`${ids}-cp-url`} class="settings-input ai-composer-input" placeholder="https://api.myprovider.com/v1" value={cpBaseURL()} onInput={(e) => setCpBaseURL(e.currentTarget.value)} />
+            <label id={`${ids}-cp-key`} class="settings-label">{(useLocale(), label("settings_ai_api_key"))}</label>
+            <input type="password" autocomplete="off" class="settings-input ai-composer-input" aria-labelledby={`${ids}-cp-key`} placeholder={(useLocale(), label("settings_ai_custom_key_placeholder"))} value={cpKey()} onInput={(e) => setCpKey(e.currentTarget.value)} />
+            <label id={`${ids}-cp-models`} class="settings-label">{(useLocale(), label("settings_ai_custom_models"))}</label>
             <For each={cpModels()} keyed={false}>
               {(mdl, i) => (
                 <div class="settings-custom-model">
-                  <input class="settings-input ai-composer-input" placeholder="model-id" value={mdl().id} onInput={(e) => setCpModel(i, "id", e.currentTarget.value)} />
-                  <input class="settings-input ai-composer-input" placeholder="Display Name" value={mdl().name} onInput={(e) => setCpModel(i, "name", e.currentTarget.value)} />
+                  <input class="settings-input ai-composer-input" aria-labelledby={`${ids}-cp-models`} placeholder="model-id" value={mdl().id} onInput={(e) => setCpModel(i, "id", e.currentTarget.value)} />
+                  <input class="settings-input ai-composer-input" aria-label={(useLocale(), label("settings_ai_custom_model_name"))} placeholder={(useLocale(), label("settings_ai_custom_model_name"))} value={mdl().name} onInput={(e) => setCpModel(i, "name", e.currentTarget.value)} />
                   <button
                     type="button"
                     class="settings-custom-remove"
@@ -1125,7 +1130,7 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
               </Button>
             </div>
             <Show when={cpError()}>
-              <div class="ai-error">{cpError()}</div>
+              <div class="ai-error">{(useLocale(), label(cpError() ?? ""))}</div>
             </Show>
             <div class="settings-row settings-row-end">
               <Button size="sm" onClick={() => void submitCustom()} disabled={!cpId().trim() || !cpBaseURL().trim()}>
@@ -1145,6 +1150,7 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
             <IconSearch width={14} height={14} />
             <input
               type="text"
+              aria-label={(useLocale(), label("ai_model_search"))}
               placeholder={(useLocale(), label("ai_model_search"))}
               value={modelQuery()}
               onInput={(e) => setModelQuery(e.currentTarget.value)}
@@ -1199,7 +1205,7 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
                       type="button"
                       class="ai-mp-icon-btn"
                       title={(useLocale(), label("settings_ai_edit_provider"))}
-                      aria-label={`${label("settings_ai_edit_provider")}: ${group.name}`}
+                      aria-label={(useLocale(), `${label("settings_ai_edit_provider")}: ${group.name}`)}
                       onClick={() =>
                         enterProvider({ name: group.name, ids: groupProviderIds(group) }, "manage")
                       }
@@ -1251,14 +1257,14 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
         <ToggleSwitch
           checked={props.aiStreaming ?? false}
           onChange={(checked) => props.onAiStreamingChange?.(checked)}
-          aria-label={(useLocale(), label("settings_ai_streaming_label"))}
+          aria-labelledby={`${ids}-streaming`}
         >
           <SwitchControl size="sm">
             <SwitchThumb size="sm" />
           </SwitchControl>
         </ToggleSwitch>
         <div>
-          <label class="settings-label" style={{ margin: "0" }}>
+          <label id={`${ids}-streaming`} class="settings-label" style={{ margin: "0" }}>
             {(useLocale(), label("settings_ai_streaming_label"))}
           </label>
           <p class="settings-prose" style={{ margin: "2px 0 0" }}>
@@ -1286,6 +1292,7 @@ function scopeLabel(scope: "global" | "project"): string {
 function SkillCard(props: { skill: SettingsSkill; onOpen: () => void }): JSX.Element {
   const active = createMemo(() => props.skill.sources.find((s) => s.active) ?? props.skill.sources[0]);
   const sourceSummary = createMemo(() => {
+    useLocale();
     const source = active();
     if (!source) return "";
     return `${m.settings_skills_preferred_source()} ${capitalizeTool(source.tool)} · ${scopeLabel(source.scope)}`;
@@ -1315,7 +1322,7 @@ function SkillCard(props: { skill: SettingsSkill; onOpen: () => void }): JSX.Ele
               class="settings-mcp-tool-chip"
               title={source.path}
             >
-              {capitalizeTool(source.tool)} · {scopeLabel(source.scope)}
+              {capitalizeTool(source.tool)} · {(useLocale(), scopeLabel(source.scope))}
             </span>
           )}
         </For>
@@ -1366,7 +1373,7 @@ function SkillDetail(props: { skill: SettingsSkill; onBack: () => void }): JSX.E
                 
               >
                 <span class="settings-mcp-tool-chip">
-                  {capitalizeTool(source.tool)} · {scopeLabel(source.scope)}
+                  {capitalizeTool(source.tool)} · {(useLocale(), scopeLabel(source.scope))}
                 </span>
                 <span class="settings-skill-source-path" title={source.path}>
                   {source.path}
@@ -1425,6 +1432,7 @@ function McpServerCard(props: {
   onEdit: () => void;
 }): JSX.Element {
   const [expanded, setExpanded] = createSignal(false);
+  const nameId = createUniqueId();
   const [authorizing, setAuthorizing] = createSignal(false);
   const [approving, setApproving] = createSignal(false);
 
@@ -1479,13 +1487,13 @@ function McpServerCard(props: {
           <span class={dotClass()} />
         </span>
         <div class="settings-mcp-card-info">
-          <span class="settings-mcp-card-name">{props.server.name || props.server.id}</span>
+          <span id={nameId} class="settings-mcp-card-name">{props.server.name || props.server.id}</span>
           <span class="settings-mcp-cmd" title={subtitle()}>{subtitle()}</span>
         </div>
         <Show when={!discovered()}>
           <div class="settings-mcp-card-actions">
             <ToggleSwitch
-              aria-label={(useLocale(), label("settings_mcp_connected"))}
+              aria-labelledby={nameId}
               checked={props.server.enabled}
               onChange={(checked) => props.onToggle(checked)}
             >
@@ -1592,6 +1600,7 @@ function mcpGroupOf(s: SettingsMcpServer): McpGroupKey {
 const MCP_MASK_DECLINED = "declined";
 
 function MarkdrawMcpServerSettings(props: SettingsDialogProps): JSX.Element {
+  const ids = createUniqueId();
   const [maskSecrets, setMaskSecrets] = createSignal(props.mcpServerMaskSecrets ?? true);
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -1616,7 +1625,7 @@ function MarkdrawMcpServerSettings(props: SettingsDialogProps): JSX.Element {
       setMaskSecrets(previous);
       // "declined" is the user saying no (or the pause after a no): not a failure.
       const declined = reason === MCP_MASK_DECLINED || (reason instanceof Error && reason.message === MCP_MASK_DECLINED);
-      if (!declined) setError(label("settings_mcp_server_mask_error"));
+      if (!declined) setError("settings_mcp_server_mask_error");
     } finally {
       setSaving(false);
     }
@@ -1631,11 +1640,11 @@ function MarkdrawMcpServerSettings(props: SettingsDialogProps): JSX.Element {
           checked={maskSecrets()}
           disabled={saving() || !props.onSetMcpServerMaskSecrets}
           onChange={(checked) => void apply(checked)}
-          aria-label={(useLocale(), label("settings_mcp_server_mask_secrets"))}
+          aria-labelledby={`${ids}-mask`}
         >
           <SwitchControl size="sm"><SwitchThumb size="sm" /></SwitchControl>
         </ToggleSwitch>
-        <label class="settings-label" style={{ margin: "0" }}>
+        <label id={`${ids}-mask`} class="settings-label" style={{ margin: "0" }}>
           {(useLocale(), label("settings_mcp_server_mask_secrets"))}
         </label>
       </div>
@@ -1645,13 +1654,14 @@ function MarkdrawMcpServerSettings(props: SettingsDialogProps): JSX.Element {
         </p>
       </Show>
       <Show when={error()}>
-        <p role="alert" class="settings-prose text-destructive">{(useLocale(), error() ?? "")}</p>
+        <p role="alert" class="settings-prose text-destructive">{(useLocale(), label(error() ?? ""))}</p>
       </Show>
     </section>
   );
 }
 
 function McpSection(props: SettingsDialogProps): JSX.Element {
+  const ids = createUniqueId();
   // Same sub-page pattern as the AI section: a dedicated form view entered from
   // the "New MCP Server" row (add) or a card's pencil (edit), with a back arrow
   // to the list. `editingId` distinguishes the two: non-null = editing that id.
@@ -1787,13 +1797,13 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
             <ToggleSwitch
               checked={props.importOpenCodeMcps ?? false}
               onChange={(checked) => props.onImportOpenCodeMcpsChange?.(checked)}
-              aria-label={(useLocale(), label("settings_mcp_import_opencode"))}
+              aria-labelledby={`${ids}-import`}
             >
               <SwitchControl size="sm">
                 <SwitchThumb size="sm" />
               </SwitchControl>
             </ToggleSwitch>
-            <label class="settings-label" style={{ margin: "0" }}>
+            <label id={`${ids}-import`} class="settings-label" style={{ margin: "0" }}>
               {(useLocale(), label("settings_mcp_import_opencode"))}
             </label>
           </div>
@@ -1866,10 +1876,10 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
               label(editingId() ? "settings_mcp_edit_server" : "settings_mcp_new_server"))}
             </h3>
           </div>
-      <label class="settings-label">{(useLocale(), label("settings_mcp_id"))}</label>
+      <label id={`${ids}-id`} class="settings-label">{(useLocale(), label("settings_mcp_id"))}</label>
       {/* The id keys the server in ai.json, so it's immutable once created —
           editing it would orphan the old entry instead of updating it. */}
-      <input
+      <input aria-labelledby={`${ids}-id`}
         class="ai-composer-input settings-input"
         autocomplete="off"
         readonly={editingId() !== null}
@@ -1877,15 +1887,15 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
         onInput={(e) => setId(e.currentTarget.value)}
       />
 
-      <label class="settings-label">{(useLocale(), label("settings_mcp_name"))}</label>
-      <input
+      <label id={`${ids}-name`} class="settings-label">{(useLocale(), label("settings_mcp_name"))}</label>
+      <input aria-labelledby={`${ids}-name`}
         class="ai-composer-input settings-input"
         autocomplete="off"
         value={name()}
         onInput={(e) => setName(e.currentTarget.value)}
       />
 
-      <label class="settings-label">{(useLocale(), label("settings_mcp_transport"))}</label>
+      <label id={`${ids}-transport`} class="settings-label">{(useLocale(), label("settings_mcp_transport"))}</label>
       <Select<McpTransport>
         value={transport()}
         onChange={(value) => value && setTransport(value)}
@@ -1896,7 +1906,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
       >
         <SelectTrigger
           class="settings-input settings-select"
-          aria-label={label("settings_mcp_transport")}
+          aria-labelledby={`${ids}-transport`}
         >
           <SelectValue<McpTransport>>{(state) => state.selectedOption()}</SelectValue>
         </SelectTrigger>
@@ -1904,15 +1914,15 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
       </Select>
 
       <Show when={transport() === "stdio"}>
-        <label class="settings-label">{(useLocale(), label("settings_mcp_command"))}</label>
-        <input
+        <label id={`${ids}-command`} class="settings-label">{(useLocale(), label("settings_mcp_command"))}</label>
+        <input aria-labelledby={`${ids}-command`}
           class="ai-composer-input settings-input"
           autocomplete="off"
           value={command()}
           onInput={(e) => setCommand(e.currentTarget.value)}
         />
-        <label class="settings-label">{(useLocale(), label("settings_mcp_args"))}</label>
-        <input
+        <label id={`${ids}-args`} class="settings-label">{(useLocale(), label("settings_mcp_args"))}</label>
+        <input aria-labelledby={`${ids}-args`}
           class="ai-composer-input settings-input"
           autocomplete="off"
           value={args()}
@@ -1921,16 +1931,16 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
       </Show>
 
       <Show when={transport() === "http"}>
-        <label class="settings-label">{(useLocale(), label("settings_mcp_url"))}</label>
-        <input
+        <label id={`${ids}-url`} class="settings-label">{(useLocale(), label("settings_mcp_url"))}</label>
+        <input aria-labelledby={`${ids}-url`}
           class="ai-composer-input settings-input"
           autocomplete="off"
           placeholder="https://…"
           value={url()}
           onInput={(e) => setUrl(e.currentTarget.value)}
         />
-        <label class="settings-label">{(useLocale(), label("settings_mcp_headers"))}</label>
-        <textarea
+        <label id={`${ids}-headers`} class="settings-label">{(useLocale(), label("settings_mcp_headers"))}</label>
+        <textarea aria-labelledby={`${ids}-headers`}
           class="ai-composer-input settings-input"
           rows={2}
           autocomplete="off"
@@ -1962,6 +1972,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
 }
 
 function IndexingSection(props: SettingsDialogProps): JSX.Element {
+  const ids = createUniqueId();
   const embeddingGroups = (): Array<{ id: string; name: string; models: Array<{ value: string; label: string }> }> =>
     props.embeddingModelGroups ?? [];
   const embeddingCurrentLabel = (): string => {
@@ -1975,8 +1986,8 @@ function IndexingSection(props: SettingsDialogProps): JSX.Element {
   };
   return (
     <div class="settings-section">
-      <h3 class="settings-h3">{(useLocale(), label("settings_indexing_title"))}</h3>
-      <div class="settings-tiers" role="radiogroup">
+      <h3 id={`${ids}-title`} class="settings-h3">{(useLocale(), label("settings_indexing_title"))}</h3>
+      <div class="settings-tiers" role="radiogroup" aria-labelledby={`${ids}-title`}>
         <TierCard
           title={(useLocale(), label("settings_indexing_off_title"))}
           description={(useLocale(), label("settings_indexing_off_desc"))}
@@ -2005,13 +2016,14 @@ function IndexingSection(props: SettingsDialogProps): JSX.Element {
       </div>
       <Show when={props.onSelectEmbeddingModel}>
         <div class="settings-field">
-          <label class="settings-label">
+          <label id={`${ids}-embedding`} class="settings-label">
             {(useLocale(), label("settings_indexing_embedding_label"))}
           </label>
           <ModelPicker
             groups={embeddingGroups()}
             current={props.embeddingSelectedModel ?? undefined}
             currentLabel={embeddingCurrentLabel()}
+            labelledBy={`${ids}-embedding`}
             variant="form"
             onSelect={(v) => props.onSelectEmbeddingModel?.(v)}
           />
@@ -2074,6 +2086,7 @@ function keyToken(e: KeyboardEvent): string {
 }
 
 function KeybindingsSection(props: { platform: Platform }): JSX.Element {
+  const ids = createUniqueId();
   const [version, setVersion] = createSignal(0);
   const [recordingId, setRecordingId] = createSignal<string | null>(null);
   const grouped = groupShortcuts(SHORTCUTS.filter((s) => !NON_REMAPPABLE.has(s.id)));
@@ -2114,11 +2127,11 @@ function KeybindingsSection(props: { platform: Platform }): JSX.Element {
       <For each={[...grouped.entries()]}>
         {([group, items]) => (
           <div class="settings-kb-group">
-            <div class="settings-kb-group-title">{group}</div>
+            <div class="settings-kb-group-title">{(useLocale(), label(GROUP_TITLE_KEYS[group]))}</div>
             <For each={items}>
               {(s) => (
                 <div class="settings-kb-row">
-                  <span class="settings-kb-desc">{label(s.descriptionKey)}</span>
+                  <span id={`${ids}-${s.id}`} class="settings-kb-desc">{(useLocale(), label(s.descriptionKey))}</span>
                   <Show when={isOverridden(s.id)}>
                     <button
                       type="button"
@@ -2137,6 +2150,8 @@ function KeybindingsSection(props: { platform: Platform }): JSX.Element {
                     type="button"
                     class={["settings-kb-keys", { "settings-kb-recording": recordingId() === s.id }]}
                     
+                    id={`${ids}-${s.id}-keys`}
+                    aria-labelledby={`${ids}-${s.id} ${ids}-${s.id}-keys`}
                     onClick={() => startRecording(s.id)}
                     title={(useLocale(), m.settings_kb_change())}
                   >

@@ -378,7 +378,7 @@ function setupMermaidBlocks(
       continue;
     }
     pendingMermaidSources.set(block, source);
-    block.textContent = "Rendering diagram...";
+    block.textContent = m.preview_rendering_diagram();
     block.style.color = "hsl(var(--muted-foreground))";
     block.style.fontStyle = "italic";
     block.style.minHeight = "160px";
@@ -485,6 +485,15 @@ function wrapImagesForScroll(container: HTMLElement): void {
   }
 }
 
+/** The text of a block whose diagram is not there yet is plain DOM: rewrite it
+ *  in the language of the screen. */
+function relabelWaitingDiagrams(article: HTMLElement): void {
+  for (const block of article.querySelectorAll<HTMLElement>("div.mermaid, div.kroki")) {
+    if (!block.hasAttribute("data-mermaid-pending") && !pendingKrokiSources.has(block)) continue;
+    block.textContent = m.preview_rendering_diagram();
+  }
+}
+
 /** Render Kroki diagram blocks (plantuml, graphviz, ditaa, etc.) */
 async function renderKrokiBlocks(
   container: HTMLElement,
@@ -502,7 +511,7 @@ async function renderKrokiBlocks(
     if (!source.trim()) return;
     pendingKrokiSources.set(block, source);
 
-    block.textContent = "Rendering diagram...";
+    block.textContent = m.preview_rendering_diagram();
     block.style.color = "hsl(var(--muted-foreground))";
     block.style.fontStyle = "italic";
 
@@ -540,7 +549,7 @@ function setupTocCollapse(tocEl: HTMLElement): () => void {
     toggle.className = "toc-toggle";
     toggle.setAttribute("role", "button");
     toggle.setAttribute("tabindex", "0");
-    toggle.setAttribute("aria-label", "Toggle section");
+    toggle.setAttribute("aria-label", m.toc_toggle_section());
     toggle.setAttribute("aria-expanded", "true");
 
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1571,11 +1580,19 @@ export function Preview(props: PreviewProps) {
   });
 
   // The notices live in the article's own HTML, so a language switch has to
-  // rewrite them, in the parked articles too.
+  // rewrite them, in the parked articles too. The toggles of the table of
+  // contents are plain DOM as well; a parked one gets new toggles when it shows.
   createEffect(useLocale, () => {
+    for (const toggle of tocNode?.querySelectorAll(".toc-toggle") ?? []) {
+      toggle.setAttribute("aria-label", m.toc_toggle_section());
+    }
     const text = mediaNoticeText();
-    if (articleRef) setMediaNoticeText(articleRef, text);
-    for (const { article } of parkedPreviews.values()) setMediaNoticeText(article, text);
+    const articles = [...parkedPreviews.values()].map((parked) => parked.article);
+    if (articleRef) articles.push(articleRef);
+    for (const article of articles) {
+      setMediaNoticeText(article, text);
+      relabelWaitingDiagrams(article);
+    }
   }, { defer: true });
 
   createEffect(cacheTabs, (tabs) => {
@@ -1957,20 +1974,20 @@ export function Preview(props: PreviewProps) {
           class="img-size-menu"
           style={`top:${sizeMenuPos().top}px; left:${sizeMenuPos().left}px`}
         >
-          <button class="img-size-btn" title="Small" onClick={() => applyImageSize("small")}>
+          <button class="img-size-btn" title={(useLocale(), m.media_size_small())} onClick={() => applyImageSize("small")}>
             <IconMinimize width={13} height={13} />
           </button>
-          <button class="img-size-btn" title="Fit (default)" onClick={() => applyImageSize("fit")}>
+          <button class="img-size-btn" title={(useLocale(), m.media_size_fit())} onClick={() => applyImageSize("fit")}>
             <IconScan width={13} height={13} />
           </button>
-          <button class="img-size-btn" title="Full width" onClick={() => applyImageSize("wide")}>
+          <button class="img-size-btn" title={(useLocale(), m.media_size_wide())} onClick={() => applyImageSize("wide")}>
             <IconStretch width={13} height={13} />
           </button>
-          <button class="img-size-btn" title="Original size" onClick={() => applyImageSize("original")}>
+          <button class="img-size-btn" title={(useLocale(), m.media_size_original())} onClick={() => applyImageSize("original")}>
             <IconMaximize width={13} height={13} />
           </button>
           <span class="img-size-sep" />
-          <button class="img-size-btn" title="Zoom (open viewer)" onClick={openImageZoom}>
+          <button class="img-size-btn" title={(useLocale(), m.media_size_zoom())} onClick={openImageZoom}>
             <IconExpand width={13} height={13} />
           </button>
         </div>

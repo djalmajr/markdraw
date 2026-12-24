@@ -41,8 +41,8 @@ export function QuickOpen(props: QuickOpenProps) {
       getKey={(result) => `${result.file.rootId}::${result.file.path}`}
       placeholder={(useLocale(), m.find_placeholder())}
       ariaLabel={(useLocale(), m.find_placeholder())}
-      emptyItemsMessage="No files in workspace"
-      emptyResultsMessage="No matches"
+      emptyItemsMessage={(useLocale(), m.quick_open_empty())}
+      emptyResultsMessage={(useLocale(), m.find_in_files_no_results())}
       renderRow={(result) => <Row result={result} />}
       onSelect={(result) => props.onSelect(result.file)}
       onClose={props.onClose}

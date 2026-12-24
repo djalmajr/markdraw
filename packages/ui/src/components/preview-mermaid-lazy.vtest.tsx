@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal, flush } from "solid-js";
+import { switchLocale } from "@markdraw/i18n/solid";
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 
 const ctl = vi.hoisted(() => {
@@ -214,6 +215,35 @@ afterEach(() => {
 });
 
 describe("Preview — Mermaid sob demanda", () => {
+  it("o texto de um diagrama à espera segue o idioma, e o diagrama desenhado fica como está", async () => {
+    const scroller = document.createElement("div");
+    scroller.className = "content";
+    document.body.appendChild(scroller);
+    try {
+      render(() => <Preview {...props({ html: doc("A", "B") })} />, { container: scroller });
+      const blocks = Array.from(scroller.querySelectorAll<HTMLElement>(".mermaid"));
+      place(scroller, 0, 200);
+      place(blocks[0]!, 10, 60);
+      place(blocks[1]!, 1000, 1050);
+      await waitFor(() => expect(blocks[0]!.querySelector("svg")).not.toBeNull());
+      const drawn = blocks[0]!.innerHTML;
+      for (const [locale, text] of [
+        ["pt-BR", "Renderizando diagrama..."],
+        ["en", "Rendering diagram..."],
+        ["es", "Renderizando diagrama..."],
+      ] as const) {
+        switchLocale(locale);
+        flush();
+        expect(blocks[1]!.textContent).toBe(text);
+        expect(blocks[0]!.innerHTML).toBe(drawn);
+      }
+    } finally {
+      switchLocale("en");
+      flush();
+      scroller.remove();
+    }
+  });
+
   it("só chama render para diagramas visíveis; o observer desenha o que entra na margem", async () => {
     const scroller = document.createElement("div");
     scroller.className = "content";

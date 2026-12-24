@@ -69,6 +69,12 @@ const tabPointerSensor = PointerSensor.configure({
   },
 });
 
+/** An empty tab has no file: its stored name is fixed, so the text comes from
+ *  the messages. Call it where the locale is followed. */
+export function tabTitle(tab: Pick<TabState, "fileName" | "filePath">): string {
+  return tab.filePath ? tabDisplayName(tab) : m.tab_new_tab();
+}
+
 /** Build the dnd id for a tab, encoding both pane index + tab id. */
 export function toTabDndId(paneIndex: number, tabId: string): string {
   return `${TAB_DND_PREFIX}${paneIndex}::${tabId}`;
@@ -200,7 +206,7 @@ function DraggableTab(props: {
         <ContextMenuContent class="min-w-40">
           <Show when={props.onMove}>
             <ContextMenuItem onSelect={() => props.onMove?.()}>
-              {props.moveLabel ?? "Move to Other Pane"}
+              {props.moveLabel ?? (useLocale(), m.tree_move_to_other_pane())}
             </ContextMenuItem>
             <ContextMenuSeparator />
           </Show>
@@ -275,7 +281,7 @@ export function TabBar(props: TabBarProps) {
   const displayNames = createMemo(() => {
     useLocale();
     const list = tabs();
-    const names = new Map(list.map((t) => [t.id, tabDisplayName(t)]));
+    const names = new Map(list.map((t) => [t.id, tabTitle(t)]));
     const nameCount = new Map<string, number>();
     for (const name of names.values()) {
       nameCount.set(name, (nameCount.get(name) ?? 0) + 1);
@@ -318,7 +324,7 @@ export function TabBar(props: TabBarProps) {
               paneIndex={props.paneIndex}
               isActive={tab().id === activeTabId()}
               isDirty={tab().id === activeTabId() ? (props.activeTabDirty ?? false) : tab().editorContent !== tab().savedContent}
-              displayName={displayNames().get(tab().id) ?? tabDisplayName(tab())}
+              displayName={displayNames().get(tab().id) ?? tabTitle(tab())}
               canDrag={canDrag()}
               onActivate={() => props.onActivateTab(tab().id, props.paneIndex)}
               onClose={() => props.onCloseTab(tab().id, props.paneIndex)}
@@ -361,8 +367,8 @@ export function TabBar(props: TabBarProps) {
               updateScrollState();
             });
           }}
-          title="New Tab"
-          aria-label="New Tab"
+          title={(useLocale(), m.tab_new_tab())}
+          aria-label={(useLocale(), m.tab_new_tab())}
         >
           <IconPlus width={14} height={14} />
         </button>

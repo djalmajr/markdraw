@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { Show, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import IconCheck from "~icons/lucide/check";
 
@@ -17,10 +17,15 @@ export interface TierCardProps {
 
 /** A Workspace-indexing tier card (Off / Fast / Complete) — DJA-15. */
 export function TierCard(props: TierCardProps): JSX.Element {
+  const titleId = createUniqueId();
+  const descriptionId = createUniqueId();
+  const noteId = createUniqueId();
   return (
     <button
       type="button"
       role="radio"
+      aria-labelledby={titleId}
+      aria-describedby={props.note ? `${descriptionId} ${noteId}` : descriptionId}
       aria-checked={props.selected ? "true" : "false"}
       aria-disabled={props.disabled ? "true" : "false"}
       disabled={props.disabled}
@@ -34,7 +39,7 @@ export function TierCard(props: TierCardProps): JSX.Element {
       }}
     >
       <div class="settings-tier-head">
-        <span class="settings-tier-title">{props.title}</span>
+        <span id={titleId} class="settings-tier-title">{props.title}</span>
         <Show when={props.badge}>
           <span class="settings-tier-badge">{props.badge}</span>
         </Show>
@@ -42,9 +47,9 @@ export function TierCard(props: TierCardProps): JSX.Element {
           <IconCheck width={14} height={14} class="settings-tier-check" />
         </Show>
       </div>
-      <p class="settings-tier-desc">{props.description}</p>
+      <p id={descriptionId} class="settings-tier-desc">{props.description}</p>
       <Show when={props.note}>
-        <p class="settings-tier-note">{props.note}</p>
+        <p id={noteId} class="settings-tier-note">{props.note}</p>
       </Show>
     </button>
   );
