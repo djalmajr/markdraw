@@ -1342,7 +1342,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           <Show when={props.store.error()}>
             {(err) => (
               <div class="ai-error" role="alert">
-                {err().message || (useLocale(), m.ai_error_generic())}
+                {(useLocale(), err().code === "no_provider" ? m.ai_error_no_provider() : err().message || m.ai_error_generic())}
               </div>
             )}
           </Show>

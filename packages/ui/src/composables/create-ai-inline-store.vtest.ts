@@ -91,7 +91,7 @@ describe("createAiInlineStore", () => {
     await store.run("rewrite");
     flush();
     expect(store.status()).toBe("error");
-    expect(store.error()).toBe("bad key");
+    expect(store.error()).toEqual({ code: "provider", message: "bad key" });
   });
 
   it("reports a friendly error when no provider is configured", async () => {
@@ -101,7 +101,7 @@ describe("createAiInlineStore", () => {
     await store.run("rewrite");
     flush();
     expect(store.status()).toBe("error");
-    expect(store.error()).toContain("No AI provider");
+    expect(store.error()).toEqual({ code: "no_provider" });
   });
 
   it("close() resets everything", async () => {
@@ -161,7 +161,7 @@ describe("createAiInlineStore diagram validation", () => {
     await store.runDiagram("two boxes");
     flush();
     expect(store.status()).toBe("error");
-    expect(store.error()).toContain("Something went wrong");
+    expect(store.error()).toEqual({ code: "invalid_diagram" });
     store.accept();
     expect(replace).not.toHaveBeenCalled();
   });

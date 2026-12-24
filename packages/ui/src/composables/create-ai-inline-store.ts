@@ -4,7 +4,6 @@
 // chat store; shares the provider + the pure action prompts.
 
 import { createSignal } from "solid-js";
-import * as m from "@markdraw/i18n";
 import type { AIProvider } from "@markdraw/ai/types.ts";
 import {
   buildInlineActionPrompt,
@@ -24,6 +23,11 @@ export interface InlineAnchor {
   top: number;
   bottom: number;
 }
+/** What failed. A `provider` error keeps its own words; the screen reads the
+ *  text of the others in the language of the moment. */
+export type InlineError =
+  | { code: "provider"; message: string }
+  | { code: "no_provider" | "invalid_diagram" };
 export type InlineStatus = "menu" | "streaming" | "done" | "error";
 /** "actions" = transform a selection; "diagram" = generate mermaid in a block. */
 export type InlineMode = "actions" | "diagram";
@@ -47,7 +51,7 @@ export interface AiInlineStore {
   action: () => InlineActionId | null;
   result: () => string;
   status: () => InlineStatus;
-  error: () => string | null;
+  error: () => InlineError | null;
   /** Open the overlay for a captured selection, anchored at `anchor`. */
   openFor(selection: InlineSelection, anchor: InlineAnchor | null, replace: ReplaceFn): void;
   /** Open the overlay in diagram mode for a mermaid block (DJA-14). */
@@ -90,7 +94,7 @@ export function createAiInlineStore(config: AiInlineStoreConfig): AiInlineStore 
   const [action, setAction] = createSignal<InlineActionId | null>(null);
   const [result, setResult] = createSignal("");
   const [status, setStatus] = createSignal<InlineStatus>("menu");
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<InlineError | null>(null);
   let replaceFn: ReplaceFn | null = null;
   let diagramTarget: DiagramTarget | null = null;
   let controller: AbortController | null = null;
@@ -131,7 +135,7 @@ export function createAiInlineStore(config: AiInlineStoreConfig): AiInlineStore 
   ): Promise<void> {
     const provider = config.getProvider();
     if (!provider) {
-      setError(m.ai_error_no_provider());
+      setError({ code: "no_provider" });
       setStatus("error");
       return;
     }
@@ -148,7 +152,7 @@ export function createAiInlineStore(config: AiInlineStoreConfig): AiInlineStore 
           setResult((r) => r + part.text);
         } else if (part.type === "error") {
           if (part.code !== "aborted") {
-            setError(part.message);
+            setError({ code: "provider", message: part.message });
             setStatus("error");
           } else {
             setStatus("done");
@@ -160,7 +164,7 @@ export function createAiInlineStore(config: AiInlineStoreConfig): AiInlineStore 
       }
       setStatus("done");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError({ code: "provider", message: e instanceof Error ? e.message : String(e) });
       setStatus("error");
     } finally {
       controller = null;
@@ -179,7 +183,7 @@ export function createAiInlineStore(config: AiInlineStoreConfig): AiInlineStore 
     if (status() !== "done") return;
     const dsl = extractMermaid(result());
     if (!dsl || !(await isValidMermaid(dsl))) {
-      setError(m.ai_error_generic());
+      setError({ code: "invalid_diagram" });
       setStatus("error");
     }
   }

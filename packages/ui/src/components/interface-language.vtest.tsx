@@ -8,13 +8,16 @@ import type { JSX } from "@solidjs/web";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createMockProvider } from "@markdraw/ai/mock-provider.ts";
+import type { AIProvider } from "@markdraw/ai/types.ts";
 import type { Command } from "@markdraw/core/command-palette.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { createAiChatStore } from "../composables/create-ai-chat-store.ts";
+import { createAiInlineStore } from "../composables/create-ai-inline-store.ts";
 import { createAppState } from "../composables/create-app-state.ts";
 import { createPaneStore } from "../composables/create-pane-store.ts";
 import { AppProvider } from "../context/app-context.tsx";
 import { DragDropProvider } from "../lib/dnd/index.ts";
+import { AiInlineOverlay } from "./ai-inline-overlay.tsx";
 import { AiPanel } from "./ai-panel.tsx";
 import { AppShell } from "./app-shell.tsx";
 import { CommandPalette } from "./command-palette.tsx";
@@ -612,6 +615,20 @@ describe("document area", () => {
 });
 
 describe("chat and dialogs", () => {
+  const NO_PROVIDER = [
+    ["en", "No AI provider configured"],
+    ["pt-BR", "Nenhum provedor de IA configurado"],
+    ["es", "Ningún proveedor de IA configurado"],
+    ["en", "No AI provider configured"],
+  ] as const;
+  const failing = (message: string) =>
+    ({
+      ...createMockProvider({ reply: () => "" }),
+      async *chat() {
+        yield { type: "error", code: "unknown", message };
+      },
+    }) as AIProvider;
+
   it("the group of suggestions and the default reasoning level", () => {
     const store = createAiChatStore({ getProvider: () => createMockProvider({ reply: () => "ok", chunkDelayMs: 0 }) });
     render(() => (
@@ -629,6 +646,68 @@ describe("chat and dialogs", () => {
       ["default", "padrão", "predeterminado"],
       ...label("Scroll to bottom", "Ir para o fim", "Ir al final"),
     ]);
+  });
+
+  it("the error of a chat without a provider, on the screen; the words of a provider stay as they came", async () => {
+    let provider: AIProvider | null = null;
+    const store = createAiChatStore({ getProvider: () => provider });
+    render(() => <AiPanel store={store} contextItems={[]} providerLabel="Mock" />);
+    const alert = () => document.querySelector('.ai-error[role="alert"]')?.textContent;
+    await store.sendMessage("hi");
+    flush();
+    for (const [locale, text] of NO_PROVIDER) {
+      speak(locale);
+      expect(alert()).toBe(text);
+    }
+    provider = failing("model overloaded");
+    await store.sendMessage("hi");
+    flush();
+    for (const locale of ["en", "pt-BR", "es"] as const) {
+      speak(locale);
+      expect(alert()).toBe("model overloaded");
+    }
+    provider = failing("");
+    await store.sendMessage("hi");
+    flush();
+    expect(alert()).toBe("Algo salió mal. Inténtalo de nuevo.");
+  });
+
+  it("the errors of the inline assistant, on the screen", async () => {
+    let provider: AIProvider | null = null;
+    const store = createAiInlineStore({ getProvider: () => provider });
+    render(() => <AiInlineOverlay store={store} />);
+    const error = () => document.querySelector(".ai-inline-overlay .ai-error")?.textContent;
+    const ask = async () => {
+      store.openFor({ from: 0, to: 4, text: "text" }, null, noop);
+      flush();
+      await store.run("rewrite");
+      flush();
+    };
+    await ask();
+    for (const [locale, text] of NO_PROVIDER) {
+      speak(locale);
+      expect(error()).toBe(text);
+    }
+    provider = failing("bad key");
+    await ask();
+    for (const locale of ["en", "pt-BR", "es"] as const) {
+      speak(locale);
+      expect(error()).toBe("bad key");
+    }
+    // An answer with no diagram in it.
+    provider = createMockProvider({ reply: () => "", chunkDelayMs: 0 });
+    store.openForDiagram({ contentFrom: 0, contentTo: 0, isEmpty: true, existingSource: "" }, null, noop);
+    flush();
+    await store.runDiagram("two boxes");
+    flush();
+    for (const [locale, text] of [
+      ["en", "Something went wrong. Please try again."],
+      ["pt-BR", "Algo deu errado. Tente novamente."],
+      ["es", "Algo salió mal. Inténtalo de nuevo."],
+    ] as const) {
+      speak(locale);
+      expect(error()).toBe(text);
+    }
   });
 
   it("the buttons of a confirmation without texts of its own", async () => {

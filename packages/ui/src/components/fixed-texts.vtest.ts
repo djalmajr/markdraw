@@ -215,29 +215,6 @@ const STILL_OPEN: Record<string, string[]> = {
   ],
   // MRK-222 has this bar.
   "packages/ui/src/components/find-in-files.tsx": ["Clear search", "Clear search", "Searching…"],
-  // Dialogs written in Portuguese: the English and Spanish texts are to be decided.
-  "apps/desktop/src/app.tsx": [
-    "Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?",
-    "Há rascunhos não salvos, e estes arquivos têm alterações que não foram salvas:",
-    ". Tudo isso será perdido ao sair. Sair mesmo assim?",
-    "Estes arquivos têm alterações que não foram salvas e serão perdidas ao sair:",
-    ". Sair mesmo assim?",
-    "Alterações não salvas",
-    "Rascunhos não salvos",
-    "Sair",
-    "Cancelar",
-    "Não foi possível salvar o diagrama",
-    "As alterações em \"",
-    "\" não puderam ser gravadas no disco:",
-    "Verifique as permissões da pasta e se o arquivo não está bloqueado por",
-    "outro programa (ex.: OneDrive, antivírus).",
-    "OK",
-    "Salvar rascunho?",
-    "\" é um rascunho não salvo. Salvar antes de fechar?",
-    "Salvar",
-    "Descartar",
-    "Cancelar",
-  ],
   // A tool of the developers that no screen mounts.
   "apps/desktop/src/components/figma-capture-button.tsx": [
     "Figma Capture",
