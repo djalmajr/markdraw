@@ -71,7 +71,8 @@ function base64ToBytes(base64: string): Uint8Array {
  * template image — the black pixels adapt to the menu bar theme (white
  * on dark bar, black on light bar), matching native tray icons. Linux
  * trays don't tint icons, so there the glyph is picked from the desktop's
- * color scheme and swapped when it changes (`trayIconFor`).
+ * color scheme and swapped when it changes (`trayIconFor`). The Omarchy bar
+ * does tint symbolic icons, so there one takes the glyph's place.
  */
 /**
  * Stable id for the Markdraw tray entry. Used both when creating
@@ -92,6 +93,7 @@ export async function setupTrayWithRuntime<
   let unlisten: (() => void | Promise<void>) | undefined;
   let tray: Awaited<ReturnType<typeof runtime.createTray>> | undefined;
   let disposed = false;
+  let symbolic = false;
 
   const keep = <T extends DisposableResource>(resource: T): T => {
     if (disposed) {
@@ -205,7 +207,7 @@ export async function setupTrayWithRuntime<
     updateIcon = (next) => {
       const task = themeQueue
         .then(async () => {
-          if (disposed || !tray) return;
+          if (disposed || symbolic || !tray) return;
           const image = keep(await iconFor(next));
           try {
             if (disposed) return;
@@ -246,6 +248,20 @@ export async function setupTrayWithRuntime<
         }
       },
     });
+
+    // Where the bar can paint the icon with its own text color (Omarchy), the
+    // Rust side sets a symbolic one, and no glyph may replace it afterwards.
+    // It goes first in the icon queue, so a theme event that arrives meanwhile
+    // waits for the answer, and so does `dispose`.
+    if (isLinux) {
+      themeQueue = themeQueue
+        .then(async () => {
+          symbolic = await invoke<boolean>("set_symbolic_tray_icon", { id: TRAY_ID }) === true;
+        })
+        .catch((error: unknown) => {
+          console.warn("Failed to set the symbolic tray icon:", error);
+        });
+    }
 
     // Follow the desktop's light/dark switch (Linux only; macOS tints the
     // template image itself). The Rust side emits `system-theme-changed` from
