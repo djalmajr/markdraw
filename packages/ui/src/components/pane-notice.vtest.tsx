@@ -1367,3 +1367,293 @@ describe("a save answered after its tab went to the other pane", () => {
     });
   }
 });
+
+/** The disk answers each write when the test says so, one at a time and in the
+ *  order of the calls, as the queue of the backend does (file_queue.rs). */
+function slowDisk() {
+  const answers: ((refusal: string | null) => void)[] = [];
+  let last: Promise<unknown> = Promise.resolve();
+  refuse = () => {
+    const answer = Promise.withResolvers<string | null>();
+    answers.push(answer.resolve);
+    const turn = last.then(() => answer.promise);
+    last = turn;
+    return turn;
+  };
+  return answers;
+}
+const written = () => invoke.mock.calls.filter(([command]) => command === "write_file").map(([, args]) => [args.path, args.content]);
+const replaceWith = async (text: string) => {
+  const view = editor();
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, userEvent: "input.type" });
+  await settle();
+};
+
+describe("Save with a text equal to the last saved one (MRK-186)", () => {
+  it("edit, Save, undo, Save over a slow disk leaves the text of the screen on the disk", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    const answers = slowDisk();
+    await type("!");
+    void app.folder.handleEditorSave();
+    await replaceWith("notes");
+    void app.folder.handleEditorSave();
+    await settle();
+    expect(written().map(([, text]) => text)).toEqual(["notes!", "notes"]);
+    for (const answer of answers) answer(null);
+    await settle();
+    expect(disk.get(`${ROOT}/notes.md`)).toBe("notes");
+    expect(editor().state.doc.toString()).toBe("notes");
+    expect(isUnsaved(app, 0)).toBe(false);
+  });
+
+  it("an undo during a slow save, without another Save, is written by the autosave", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    const answers = slowDisk();
+    await type("!");
+    void app.folder.handleEditorSave();
+    await replaceWith("notes");
+    // The autosave of the undo finds nothing to write: the save still runs.
+    await autosave();
+    await autosave();
+    expect(written()).toHaveLength(1);
+    answers[0]!(null);
+    await settle();
+    expect([disk.get(`${ROOT}/notes.md`), isUnsaved(app, 0)]).toEqual(["notes!", true]);
+    await autosave();
+    answers[1]?.(null);
+    await settle();
+    expect([disk.get(`${ROOT}/notes.md`), isUnsaved(app, 0)]).toEqual(["notes", false]);
+  });
+
+  it("after a save that failed, Save writes the text again, also under a new name, and once", async () => {
+    const app = await failed();
+    await replaceWith("notes");
+    await app.folder.handleRename(notes, ROOT, "renamed.md");
+    await settle();
+    refuse = () => null;
+    const before = written().length;
+    await app.folder.handleEditorSave();
+    expect(written().slice(before)).toEqual([[`${ROOT}/renamed.md`, "notes"]]);
+    // The disk has it now: nothing is in doubt any more.
+    await app.folder.handleEditorSave();
+    expect(written()).toHaveLength(before + 1);
+  });
+
+  it("when that Save fails too, the notice says it, and Try again writes", async () => {
+    const app = await failed();
+    await replaceWith("notes");
+    expect(strip()).toBeNull();
+    refuse = () => FULL;
+    await app.folder.handleEditorSave();
+    await settle();
+    expect(noticeText()).toBe(fullText("notes.md"));
+    refuse = () => null;
+    const before = written().length;
+    button("Try again").click();
+    await settle();
+    expect(written().slice(before)).toEqual([[`${ROOT}/notes.md`, "notes"]]);
+    expect(strip()).toBeNull();
+  });
+
+  it("a text read again from the disk after the failure is not written", async () => {
+    const app = await failed();
+    const pane = app.manager.activePane();
+    pane.setEditorContent("from outside");
+    pane.setSavedContent("from outside");
+    await settle();
+    const before = written().length;
+    await app.folder.handleEditorSave();
+    expect(written()).toHaveLength(before);
+  });
+
+  it("the other pane, with nothing edited, does not write its older text over a save that runs", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await bothPanes(app);
+    const answers = slowDisk();
+    await type("!", 0);
+    await focusPane(app, 0);
+    void app.folder.handleEditorSave();
+    await focusPane(app, 1);
+    await app.folder.handleEditorSave();
+    expect(written().map(([, text]) => text)).toEqual(["notes!"]);
+    answers[0]!(null);
+    await settle();
+  });
+});
+
+describe("an autosave that meets a rename (MRK-171)", () => {
+  /** The rename answers when the test says so. */
+  function slowRename() {
+    const answer = Promise.withResolvers<void>();
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      const result = await real(command, args);
+      if (command === "rename_file") await answer.promise;
+      return result;
+    });
+    return answer.resolve;
+  }
+
+  it("asked between the rename on the disk and the new name in the tab, goes to the new name", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await type("!");
+    const renamed = slowRename();
+    const renaming = app.folder.handleRename(notes, ROOT, "Notes.md");
+    await autosave();
+    // Done on the disk, and the page does not know yet.
+    expect([disk.has(`${ROOT}/notes.md`), disk.get(`${ROOT}/Notes.md`)]).toEqual([false, "notes"]);
+    renamed();
+    await done(renaming);
+    await autosave();
+    expect(written()).toEqual([[`${ROOT}/Notes.md`, "notes!"]]);
+    expect([disk.has(`${ROOT}/notes.md`), isUnsaved(app, 0)]).toEqual([false, false]);
+  });
+
+  for (const how of ["rename", "move"] as const) {
+    it(`the document is also open through the folder above: after a ${how} its old name stays away`, async () => {
+      disk.set(`${ROOT}/docs/deep.md`, "deep");
+      disk.set(`${ROOT}/docs/sub/x.md`, "x");
+      const app = await mountApp();
+      await app.folder.openFolderPath(`${ROOT}/docs`);
+      await settle();
+      await open(app, { kind: "file", name: "deep.md", path: "docs/deep.md" });
+      const entry = file("deep.md");
+      if (how === "rename") await app.folder.handleRename(entry, `${ROOT}/docs`, "new.md");
+      else await app.folder.handleMove(entry, "sub", `${ROOT}/docs`);
+      await settle();
+      await type("!");
+      await autosave();
+      const now = how === "rename" ? "docs/new.md" : "docs/sub/deep.md";
+      expect(disk.has(`${ROOT}/docs/deep.md`)).toBe(false);
+      expect(app.manager.activePane().selectedFile()?.path).toBe(now);
+      expect(disk.get(`${ROOT}/${now}`)).toBe("deep!");
+    });
+  }
+
+  it("a folder that is also open by itself is renamed: its tabs follow, and the old folder stays away", async () => {
+    disk.set(`${ROOT}/docs/deep.md`, "deep");
+    const app = await mountApp();
+    await app.folder.openFolderPath(`${ROOT}/docs`);
+    await settle();
+    await open(app, file("deep.md"), app.manager.activePane(), `${ROOT}/docs`);
+    await app.folder.handleRename({ kind: "directory", name: "docs", path: "docs", children: [] }, ROOT, "papers");
+    await settle();
+    await type("!");
+    await autosave();
+    expect([...disk.keys()].sort()).toEqual([`${ROOT}/doc.md`, `${ROOT}/notes.md`, `${ROOT}/papers/deep.md`]);
+    expect(disk.get(`${ROOT}/papers/deep.md`)).toBe("deep!");
+    expect(isUnsaved(app, 0)).toBe(false);
+  });
+
+  it("the document is open through the inner folder, and a move of the outer one takes it out: the tab follows", async () => {
+    disk.set(`${ROOT}/docs/deep.md`, "deep");
+    const app = await mountApp();
+    await app.folder.openFolderPath(`${ROOT}/docs`);
+    await settle();
+    await open(app, file("deep.md"), app.manager.activePane(), `${ROOT}/docs`);
+    await app.folder.handleMove({ kind: "file", name: "deep.md", path: "docs/deep.md" }, "", ROOT);
+    await settle();
+    await type("!");
+    await autosave();
+    expect(disk.has(`${ROOT}/docs/deep.md`)).toBe(false);
+    expect(disk.get(`${ROOT}/deep.md`)).toBe("deep!");
+  });
+
+  it("a file of the same name in another open folder keeps its place and its text", async () => {
+    disk.set("/other/notes.md", "other");
+    const app = await mountApp();
+    await app.folder.openFolderPath("/other");
+    await settle();
+    await open(app, notes, app.manager.activePane(), "/other");
+    await app.folder.handleRename(notes, ROOT, "renamed.md");
+    await settle();
+    await type("!");
+    await autosave();
+    expect([...disk].filter(([path]) => path !== `${ROOT}/doc.md`).sort()).toEqual([
+      ["/other/notes.md", "other!"], [`${ROOT}/renamed.md`, "notes"],
+    ]);
+  });
+});
+
+describe("a save that takes long (MRK-186)", () => {
+  const SLOW = "“notes.md” is still being saved. The disk is taking longer than usual.";
+
+  /** `notes.md` edited, with a save that has no answer yet. */
+  async function saving() {
+    const app = await mountApp();
+    await open(app, notes);
+    const answers = slowDisk();
+    await type("!");
+    void app.folder.handleEditorSave();
+    await vi.advanceTimersByTimeAsync(4_900);
+    flush();
+    return { app, answers };
+  }
+
+  it("is told after 5 seconds, not as a failure, and the notice leaves when the save ends", async () => {
+    const { app, answers } = await saving();
+    expect(strip()).toBeNull();
+    await settle(50);
+    expect(noticeText()).toBe(SLOW);
+    expect([...strip()!.querySelectorAll("button")].map((el) => el.textContent)).toEqual(["Save a copy…"]);
+    expect(isUnsaved(app, 0)).toBe(true);
+    for (const answer of answers) answer(null);
+    await settle();
+    expect(strip()).toBeNull();
+    expect([disk.get(`${ROOT}/notes.md`), isUnsaved(app, 0)]).toEqual(["notes!", false]);
+  });
+
+  it("stays while a later save still runs, and becomes the failure when that one is refused", async () => {
+    const { app, answers } = await saving();
+    await type("?");
+    void app.folder.handleEditorSave();
+    await settle(2_000);
+    answers[0]!(null);
+    await settle();
+    expect(noticeText()).toBe(SLOW);
+    for (const answer of answers) answer(FULL);
+    await settle();
+    expect(noticeText()).toBe(fullText("notes.md"));
+    expect([...strip()!.querySelectorAll("button")].map((el) => el.textContent)).toEqual(["Try again", "Save a copy…"]);
+  });
+
+  it("each save has its own 5 seconds", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    const answers = slowDisk();
+    await type("!");
+    void app.folder.handleEditorSave();
+    await vi.advanceTimersByTimeAsync(2_000);
+    void app.folder.handleEditorSave();
+    answers[0]!(null);
+    // The first one would be slow now; the autosave started 1 s after it.
+    await vi.advanceTimersByTimeAsync(3_500);
+    flush();
+    expect(strip()).toBeNull();
+    await settle(400);
+    expect(noticeText()).toBe(SLOW);
+  });
+
+  it("a slow save that was refused does not make the next one slow", async () => {
+    const { app, answers } = await saving();
+    await settle(100);
+    for (const answer of answers) answer(FULL);
+    await settle();
+    expect(noticeText()).toBe(fullText("notes.md"));
+    void app.folder.handleEditorSave();
+    // Nothing is unsaved: the failure is gone, and the new save just started.
+    await replaceWith("notes");
+    expect(strip()).toBeNull();
+  });
+
+  it("a save that ends in time shows nothing later", async () => {
+    const { answers } = await saving();
+    for (const answer of answers) answer(null);
+    await settle(3_000);
+    expect(strip()).toBeNull();
+  });
+});

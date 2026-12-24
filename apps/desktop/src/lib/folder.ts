@@ -2,7 +2,7 @@ import { flush, type Accessor, type Setter } from "solid-js";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { FSEntry } from "@markdraw/core/types.ts";
-import { hasTextBuffer } from "@markdraw/core/utils.ts";
+import { fileKind, hasTextBuffer } from "@markdraw/core/utils.ts";
 import {
   getPendingTabRoots,
   loadOpenRoots,
@@ -23,9 +23,12 @@ import {
   type UnsavedCloseScanDeps,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
-import { copyOf, moveRefs, refOf, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
+import { copyOf, isTab, moveRefs, refOf, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
+
+/** Longer than the 80 ms the drawing page waits before it reports a change. */
+const DRAWING_REPORT_MS = 120;
 
 interface FolderDeps {
   rootPaths: Accessor<Map<string, string>>;
@@ -770,7 +773,8 @@ export function createFolder(deps: FolderDeps) {
   async function saveTab(ref: TabRef): Promise<SaveResult | null> {
     const copy = copyOf(state.paneManager.panes(), ref);
     const rootPath = rootPaths().get(ref.rootId);
-    if (!copy?.unsaved || copy.inTransition || !rootPath) return null;
+    if (!copy || copy.inTransition || !rootPath) return null;
+    if (!copy.unsaved && !isInDoubt(refOf(copy), copy.text)) return null;
     return writeTab(ref, rootPath, copy.text);
   }
 
@@ -796,8 +800,10 @@ export function createFolder(deps: FolderDeps) {
     // Only an edit is written, the rule the autosave already follows. With no
     // edit there is nothing to save, and the buffer may not be the file: it is
     // empty for a viewer or a drawing, and old when the file changed on disk or
-    // could not be read again.
-    if (targetPane.editorContent() === targetPane.savedContent()) return;
+    // could not be read again. After a save that failed, or with one running,
+    // the last saved text says nothing about the disk (MRK-186).
+    const content = targetPane.editorContent();
+    if (content === targetPane.savedContent() && !isInDoubt(refOf({ pane: targetPane, tab }), content)) return;
     // The destination is the active document's own identity (root and path of
     // its tab), never the root the sidebar happens to have selected: opening a
     // folder moves the selection while the open tab stays where it was. When
@@ -810,11 +816,26 @@ export function createFolder(deps: FolderDeps) {
     const rootId = documentRootId(targetPane);
     const rootPath = rootId ? rootPaths().get(rootId) : null;
     if (!rootId || !rootPath) return;
-    await writeTab(refOf({ pane: targetPane, tab }), rootPath, targetPane.editorContent());
+    await writeTab(refOf({ pane: targetPane, tab }), rootPath, content);
   }
 
   /** The tabs with a write on its way, which a rename can change meanwhile. */
   const writing = new Set<TabRef>();
+  /** The tabs whose last write failed, with the text that was the saved one then:
+   *  another saved text means that the file was read or written since. */
+  const failedWrites = new Set<TabRef & { saved: string }>();
+
+  /** May the disk hold something else than `saved`, the last saved text of the tab? */
+  const isInDoubt = ({ pane, tabId }: TabRef, saved: string) =>
+    [...writing].some((ref) => isTab(ref, pane, tabId))
+    || [...failedWrites].some((ref) => isTab(ref, pane, tabId) && ref.saved === saved);
+
+  /** Forgets the failed writes of a tab, and of the tabs that are gone. */
+  function forgetFailedWrites({ pane, tabId }: TabRef): void {
+    for (const ref of failedWrites) {
+      if (isTab(ref, pane, tabId) || !ref.pane.tabs.getTab(ref.tabId)) failedWrites.delete(ref);
+    }
+  }
 
   async function writeTab(ref: TabRef, rootPath: string, content: string): Promise<SaveResult> {
     const attempt = saveFailures?.begin(ref, content);
@@ -836,10 +857,14 @@ export function createFolder(deps: FolderDeps) {
         // savedContent for a tab whose content is now on disk.
         live.pane.tabs.updateTabContent(live.tab.id, { savedContent: content });
       }
+      forgetFailedWrites(written);
       attempt?.saved();
       return "saved";
     } catch (e) {
       console.error("Failed to save file:", e);
+      forgetFailedWrites(written);
+      const live = copyOf(state.paneManager.panes(), written, content);
+      if (live) failedWrites.add({ ...refOf(live), saved: live.saved });
       attempt?.failed(e);
       return { error: e };
     } finally {
@@ -877,6 +902,7 @@ export function createFolder(deps: FolderDeps) {
   }
 
   // Publish every open document's new identity before the tree read can wait.
+  // An empty `oldPath` is the folder of the root itself.
   function repointTabs(rootId: string, oldPath: string, newPath: string, newRootId = rootId) {
     for (const pane of state.paneManager.panes()) {
       const tabs = pane.tabs.tabs();
@@ -885,8 +911,9 @@ export function createFolder(deps: FolderDeps) {
       const ordered = active ? [active, ...tabs.filter((tab) => tab.id !== activeId)] : tabs;
       for (const tab of ordered) {
         if (tab.rootId !== rootId) continue;
-        if (tab.filePath !== oldPath && !tab.filePath.startsWith(oldPath + "/")) continue;
-        const path = newPath + tab.filePath.slice(oldPath.length);
+        if (!tab.filePath) continue;
+        if (oldPath && tab.filePath !== oldPath && !tab.filePath.startsWith(oldPath + "/")) continue;
+        const path = oldPath ? newPath + tab.filePath.slice(oldPath.length) : `${newPath}/${tab.filePath}`;
         // MRK-170: a drawing or image that takes a text name has no text yet.
         // Its empty buffer would pass for the file and the first character
         // typed would replace it, so the tab reads the file as if just opened.
@@ -906,10 +933,49 @@ export function createFolder(deps: FolderDeps) {
         if (!onFileRenamed) continue;
         const to = { tabId: pane.tabs.resolveTabId(tab.id), rootId: newRootId, path };
         moveRefs(writing, pane, tab.id, to);
+        moveRefs(failedWrites, pane, tab.id, to);
         saveFailures?.moved(pane, tab.id, to);
       }
     }
   }
+
+  /** Two open folders can hold one file, when one is inside the other. The tabs
+   *  opened through the other folder follow it too: with the old name, their next
+   *  save would create the file again. */
+  function repointOtherRoots(rootId: string, oldPath: string, newPath: string, newRootId = rootId) {
+    const from = `${rootPaths().get(rootId)}/${oldPath}`;
+    const to = `${rootPaths().get(newRootId)}/${newPath}`;
+    for (const [otherId, otherPath] of rootPaths()) {
+      if (otherId === rootId) continue;
+      // The other folder itself went away with the name: its documents stay open
+      // through the folder that knows the new one.
+      if (otherPath === from || otherPath.startsWith(`${from}/`)) {
+        repointTabs(otherId, "", newPath + otherPath.slice(from.length), newRootId);
+        continue;
+      }
+      if (!from.startsWith(`${otherPath}/`)) continue;
+      supersedeTreeReads(otherId);
+      const old = from.slice(otherPath.length + 1);
+      if (to.startsWith(`${otherPath}/`)) repointTabs(otherId, old, to.slice(otherPath.length + 1));
+      else repointTabs(otherId, old, newPath, newRootId);
+    }
+  }
+
+  /** Is a drawing on the screen, this file or one in this folder? */
+  function isDrawingShown(rootPath: string, path: string): boolean {
+    const from = `${rootPath}/${path}`;
+    return state.paneManager.panes().some((pane) => {
+      const shown = pane.selectedFile();
+      if (!shown || fileKind(shown.path) !== "excalidraw") return false;
+      const file = `${rootPaths().get(documentRootId(pane) ?? "")}/${shown.path}`;
+      return file === from || file.startsWith(`${from}/`);
+    });
+  }
+
+  /** The page of a drawing reports a stroke a moment after it, and is gone once
+   *  the file has another name. What it reports during this wait goes to the new
+   *  name: `relocate` (drawing-files.ts) runs around the rename. */
+  const lastStrokes = () => new Promise<void>((resolve) => setTimeout(resolve, DRAWING_REPORT_MS));
 
   async function handleRename(entry: FSEntry, rootId: string, newName: string): Promise<void> {
     const rootPath = rootPaths().get(rootId);
@@ -921,6 +987,7 @@ export function createFolder(deps: FolderDeps) {
     const newRelative = parentRel + newName;
     if (newRelative === entry.path) return;
 
+    if (isDrawingShown(rootPath, entry.path)) await lastStrokes();
     // Pin the per-doc target BEFORE the rename round-trip so a
     // mid-await pane flip can't redirect the path rewrite to the
     // wrong pane. See Round 4 Lesson 6.
@@ -946,6 +1013,7 @@ export function createFolder(deps: FolderDeps) {
     // again: the pane already points at the new path, and an autosave that fires
     // while the refresh is pending must find the tab and the pane in agreement.
     repointTabs(rootId, entry.path, newRelative);
+    repointOtherRoots(rootId, entry.path, newRelative);
     await refreshRoot(rootId);
   }
 
@@ -1028,6 +1096,7 @@ export function createFolder(deps: FolderDeps) {
       throw new Error("Cannot move a folder into itself");
     }
 
+    if (isDrawingShown(rootPath, entry.path)) await lastStrokes();
     const targetPane = state.paneManager.activePane();
     if (sameRoot) {
       await renameFile(rootPath, entry.path, newRelative);
@@ -1059,6 +1128,7 @@ export function createFolder(deps: FolderDeps) {
     // same relative path in two workspaces, a tab still filed under the old
     // root would let an autosave in that window write to the origin.
     repointTabs(rootId, entry.path, newRelative, targetRootId);
+    repointOtherRoots(rootId, entry.path, newRelative, targetRootId);
     await refreshRoot(rootId);
     if (!sameRoot) await refreshRoot(targetRootId);
   }
