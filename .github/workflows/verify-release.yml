@@ -1,0 +1,111 @@
+name: Verify Release
+
+# Installs and opens every installer of a published version, on clean machines:
+# one job per file, all in scripts/verify-installer.mjs. The release workflow
+# (build-desktop.yml) calls it after it publishes. By hand, for any version:
+#
+#   gh workflow run verify-release.yml -f tag=v0.26.1-11
+#   gh workflow run verify-release.yml -f tag=v0.26.1-11 -f skip=macos-x64
+#
+# Each job installs the file, compares the installed version with the tag, opens
+# the app, asks its page for the open tabs (`markdraw mcp`), checks that the app
+# is still open some seconds later, closes it and uninstalls it. A version older
+# than `markdraw mcp` cannot pass. A failure changes nothing in the release.
+#
+# What a pass does NOT prove:
+# - All: what the window looks like, and the update from inside the app.
+# - macOS: the Gatekeeper prompt. The file is downloaded with `gh`, not with a
+#   browser, so it has no quarantine mark, and the app is started by its
+#   executable, not from the Finder. `codesign` and `spctl` are only shown.
+# - Windows: the SmartScreen prompt, for the same reason. The machine is a
+#   Windows Server where the user is an administrator.
+#   `Get-AuthenticodeSignature` is only shown.
+# - Linux: Wayland and a real GPU (the display is Xvfb), and other
+#   distributions. The AppImage needs FUSE, which the job installs. Its version
+#   comes from the signed name of the file, because nothing inside says it.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The published version, e.g. v0.26.1-11.
+        type: string
+        required: true
+      skip:
+        description: Systems left out on purpose, comma-separated.
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The published version, e.g. v0.26.1-11. Empty means the newest.
+        type: string
+        default: ""
+      skip:
+        description: >-
+          Systems left out on purpose
+          (comma-separated: macos-arm64, macos-x64, linux-x64, windows-x64).
+        type: string
+        default: ""
+  # A change to the check itself runs against the newest published version.
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/verify-release.yml"
+      - "scripts/verify-installer.mjs"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Choose the installers
+    # `!cancelled()` here and below: without it, a release published without a
+    # system would skip these jobs, because its build jobs were skipped.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: List the installers of the version
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          SKIP: ${{ inputs.skip }}
+        run: node scripts/verify-installer.mjs plan
+
+  verify:
+    name: "${{ matrix.system }}: ${{ matrix.file }}"
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install, open and uninstall
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          FILE: ${{ matrix.file }}
+        run: node scripts/verify-installer.mjs "$FILE"
+
+      - name: Keep the screenshot and the app's output
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: evidence-${{ matrix.file }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: ignore
+          retention-days: 7

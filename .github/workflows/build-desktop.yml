@@ -370,3 +370,16 @@ jobs:
           else
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           fi
+
+  # Installs and opens what was just published. A failure turns this run red and
+  # leaves the release as it is. The condition names the job that publishes: the
+  # default one also looks at the builds, which `publish_without` skips.
+  verify-release:
+    needs: finalize-release
+    if: ${{ !cancelled() && needs.finalize-release.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+      skip: ${{ inputs.publish_without }}
