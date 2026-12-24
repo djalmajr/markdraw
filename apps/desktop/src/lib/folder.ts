@@ -1,7 +1,8 @@
-import type { Accessor, Setter } from "solid-js";
+import { flush, type Accessor, type Setter } from "solid-js";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { FSEntry } from "@markdraw/core/types.ts";
+import { hasTextBuffer } from "@markdraw/core/utils.ts";
 import {
   getPendingTabRoots,
   loadOpenRoots,
@@ -630,10 +631,17 @@ export function createFolder(deps: FolderDeps) {
    *  await between the two — so no edit can slip in after the scan and
    *  before the close. The panes are read live here: tabs a collapse merged
    *  into the survivor go with the root, and a root opened meanwhile is not
-   *  in the snapshot, so its tabs (and the root itself) stay. */
+   *  in the snapshot, so its tabs (and the root itself) stay.
+   *
+   *  MRK-170: one close per pane, with the tabs of every root. The tab store
+   *  reads its list and active tab as of the last flush, so a second close in
+   *  the same turn would still see the tabs the first one removed and could
+   *  leave one of them on screen. */
   function closeSnapshotRootTabs(rootIds: readonly string[]): void {
     for (const pane of state.paneManager.panes()) {
-      for (const rootId of rootIds) pane.tabs.closeTabsByRoot(rootId);
+      const tabs = pane.tabs.tabs();
+      pane.tabs.closeTabs(rootIds.flatMap((rootId) =>
+        tabs.filter((tab) => tab.rootId === rootId).map((tab) => tab.id)));
     }
   }
 
@@ -760,13 +768,26 @@ export function createFolder(deps: FolderDeps) {
     const tab = targetPane.tabs.getActiveTab();
     const entry = targetPane.selectedFile();
     // A tab with no file has an empty path: there is nowhere to write its text.
-    if (!entry?.path || tab?.needsLoad) return;
+    if (!entry?.path) return;
+    // MRK-170: the buffer only speaks for the file when a tab holds that file
+    // and its text was read. Every open document has a tab, so a file without
+    // one is a pane in transition, and its buffer may be empty.
+    if (!tab) {
+      console.warn("Skipped saving: the open file has no tab");
+      return;
+    }
+    if (tab.needsLoad) return;
+    // Only an edit is written, the rule the autosave already follows. With no
+    // edit there is nothing to save, and the buffer may not be the file: it is
+    // empty for a viewer or a drawing, and old when the file changed on disk or
+    // could not be read again.
+    if (targetPane.editorContent() === targetPane.savedContent()) return;
     // The destination is the active document's own identity (root and path of
     // its tab), never the root the sidebar happens to have selected: opening a
     // folder moves the selection while the open tab stays where it was. When
     // the pane's file is not the tab's file (a rename still settling) nothing
     // is guessed and nothing is written; the next autosave retries.
-    if (tab && entry.path !== tab.filePath) {
+    if (entry.path !== tab.filePath) {
       console.warn("Skipped saving: the open file and its tab disagree");
       return;
     }
@@ -778,12 +799,12 @@ export function createFolder(deps: FolderDeps) {
       const absolutePath = `${rootPath}/${entry.path}`;
       const content = targetPane.editorContent();
       await writeFile(absolutePath, content);
-      const stillCurrent = targetPane.tabs.activeTabId() === (tab?.id ?? null)
+      const stillCurrent = targetPane.tabs.activeTabId() === tab.id
         && targetPane.selectedFile()?.path === entry.path
         && documentRootId(targetPane) === rootId;
       if (stillCurrent) {
         targetPane.setSavedContent(content);
-      } else if (tab) {
+      } else {
         // MRK-108 F4: the tab this save wrote is no longer the pane's
         // current document — a tab switch during the write flushed the
         // buffer into the record (create-tab-store.ts activateTab →
@@ -838,6 +859,19 @@ export function createFolder(deps: FolderDeps) {
         if (tab.rootId !== rootId) continue;
         if (tab.filePath !== oldPath && !tab.filePath.startsWith(oldPath + "/")) continue;
         const path = newPath + tab.filePath.slice(oldPath.length);
+        // MRK-170: a drawing or image that takes a text name has no text yet.
+        // Its empty buffer would pass for the file and the first character
+        // typed would replace it, so the tab reads the file as if just opened.
+        // Published here because the rename below copies the tab as last flushed.
+        if (!hasTextBuffer(tab.filePath) && hasTextBuffer(path) && !tab.needsLoad) {
+          const [text, saved] = tab.id === activeId
+            ? [pane.editorContent(), pane.savedContent()]
+            : [tab.editorContent, tab.savedContent];
+          if (text === saved) {
+            pane.tabs.markTabNeedsLoad(tab.id);
+            flush();
+          }
+        }
         onFileRenamed?.(pane, rootId, tab.filePath, {
           kind: "file", path, name: path.slice(path.lastIndexOf("/") + 1),
         }, newRootId, tab.id);
