@@ -85,6 +85,9 @@ export function ConfirmDialog() {
   let resolveFn: ((value: ConfirmResult) => void) | null = null;
 
   showFn = (opts) => {
+    // Only one dialog shows: the one it replaces gets the safe answer, or its
+    // caller would wait for ever.
+    resolveFn?.("cancel");
     setOptions(opts);
     setConfirmOpen(true);
     return new Promise<ConfirmResult>((resolve) => {

@@ -8,6 +8,8 @@ preconditions:
 walkable: partial
 coverage:
   - `apps/desktop/src/lib/tray.test.ts`
+  - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
+  - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - apps/desktop/src/components/window-controls.tsx
@@ -16,6 +18,7 @@ files:
   - apps/desktop/src/lib/tray-icon.ts
   - apps/desktop/src/lib/tray-native.ts
   - apps/desktop/src/lib/window-close.ts
+  - apps/desktop/src/lib/quit.ts
   - apps/desktop/src/lib/window-frame.ts
   - apps/desktop/src/lib/hyprland-maximize.ts
   - apps/desktop/src/lib/navigation.ts
@@ -32,6 +35,9 @@ Alcançar as ações de nível de aplicativo.
 3. **Clicar nas setas de voltar e avançar** ("Go back" / "Go forward") → navegam pelo histórico do documento.
 4. Os controles da janela minimizam, maximizam e fecham o aplicativo.
 5. Variação: o comportamento de fechar depende da preferência de janela (minimizar para a bandeja ou sair).
+6. Variação: com um rascunho com texto, **sair pelo botão de fechar (preferência "Quit app"), pelo "Quit" da bandeja ou pelo "Quit" do menu nativo** (`Cmd+Q` no macOS) → o aplicativo faz a mesma pergunta; se a janela estava escondida ou minimizada, ela aparece antes. **Clicar em "Cancelar"** → ele continua aberto, com a janela à vista. Pedir para sair outra vez com a pergunta aberta não abre uma segunda pergunta nem fecha o aplicativo.
+7. Variação: sem rascunho com texto e com tudo escrito no disco, sair não pergunta nada nem mostra a janela; o texto e o desenho mudados logo antes são escritos primeiro, por no máximo 2 segundos.
+8. Variação: com um texto não salvo de um arquivo que mudou no disco, sumiu, não aceitou a escrita ou está aberto com outro texto no outro painel, **sair** → a pergunta "Alterações não salvas" diz o nome do arquivo, e o disco não é tocado. **Clicar em "Cancelar"** → o texto continua na aba, sem salvar. **Clicar em "Sair"** → o aplicativo termina sem escrever esse arquivo.
 
 ## Resultado esperado
 Os itens de menu disparam os mesmos comandos da paleta. O menu da barra é caminhável; a barra de menu nativa, a bandeja e os controles da janela são superfícies do sistema operacional, não dirigíveis pela ponte e2e — por isso o fluxo é parcial.

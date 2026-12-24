@@ -1,12 +1,48 @@
 //! Shared test doubles for the `main` webview: records every event the
 //! server emits and can answer from inside `emit`, which is exactly when a
 //! request is registered but its receiver has not been polled yet.
-use super::{Confirm, MainEmitter, Registry};
+use super::{platform::Endpoint, Confirm, MainEmitter, Registry};
 use serde_json::Value;
-use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Mutex, OnceLock, Weak,
+use std::{
+    io,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+    },
+    time::Duration,
 };
+
+/// One test at a time may have an endpoint on Windows, where the pipe is named
+/// after the user and not after the folder. Take the turn before the endpoint,
+/// so that it is given back after it. Elsewhere the tests run side by side.
+pub(super) async fn endpoint_turn() -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if cfg!(windows) {
+        Some(TURN.lock().await)
+    } else {
+        None
+    }
+}
+
+/// The product's own start. On Windows the pipe of an endpoint that was dropped
+/// closes a moment later, when its task ends, and until then a new one gets
+/// ERROR_ACCESS_DENIED (5) from the system: wait for it. A refusal of the
+/// endpoint itself carries no system code and is returned at once.
+pub(super) async fn start_endpoint(
+    directory: &Path,
+    registry: Arc<Registry>,
+) -> io::Result<Endpoint> {
+    for _ in 0..500 {
+        match Endpoint::start(directory, registry.clone()) {
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(5) => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            started => return started,
+        }
+    }
+    panic!("the pipe of another endpoint is still open (is Markdraw running?)");
+}
 
 type Hook = Box<dyn Fn(&Registry, &str, &Value) + Send + Sync>;
 

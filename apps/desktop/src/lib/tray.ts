@@ -28,6 +28,7 @@ export interface TrayHandle {
 export interface TrayDeps {
   onOpenFolder: () => void;
   hideWindow: () => Promise<void>;
+  onQuit: () => Promise<void>;
 }
 
 export interface TrayWindowRuntime {
@@ -50,9 +51,14 @@ export interface TraySetupRuntime<Item, Menu, Image> extends TrayWindowRuntime {
   runtimeDir: () => Promise<string>;
   appCacheDir: () => Promise<string>;
   listenForTheme: (listener: (theme: TrayTheme) => void) => Promise<() => void | Promise<void>>;
-  exit: (code: number) => Promise<void>;
 }
 
+/** Brings the main window back from the tray, with the focus. */
+export async function showWindow(runtime: Pick<TrayWindowRuntime, "getCurrentWindow" | "invoke">): Promise<void> {
+  await runtime.invoke("set_dock_visible", { visible: true });
+  await runtime.invoke("show_main_window");
+  await runtime.getCurrentWindow().setFocus();
+}
 
 function base64ToBytes(base64: string): Uint8Array {
   const binary = atob(base64);
@@ -162,13 +168,10 @@ export async function setupTrayWithRuntime<
       id: "tray-show-hide",
       text: "Show/Hide",
       action: async () => {
-        const win = getCurrentWindow();
-        if (await win.isVisible()) {
+        if (await getCurrentWindow().isVisible()) {
           await deps.hideWindow();
         } else {
-          await invoke("set_dock_visible", { visible: true });
-          await invoke("show_main_window");
-          await win.setFocus();
+          await showWindow(runtime);
         }
       },
     }));
@@ -182,7 +185,7 @@ export async function setupTrayWithRuntime<
     const quitItem = keep(await runtime.createItem({
       id: "tray-quit",
       text: "Quit",
-      action: () => runtime.exit(0),
+      action: deps.onQuit,
     }));
 
     const menu = keep(await runtime.createMenu([
@@ -241,10 +244,7 @@ export async function setupTrayWithRuntime<
       tooltip: "Markdraw",
       action: async (event) => {
         if (event.type === "Click" && event.button === "Left") {
-          const win = getCurrentWindow();
-          await invoke("set_dock_visible", { visible: true });
-          await invoke("show_main_window");
-          await win.setFocus();
+          await showWindow(runtime);
         }
       },
     });

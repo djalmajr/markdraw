@@ -6,9 +6,16 @@ import type { TauriFixtures } from "e2e-tauri";
 /** Finds the Excalidraw iframe through any shadow root, as `frame`. */
 export const WITH_FRAME = `const find = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'IFRAME' && el.contentDocument?.querySelector('.excalidraw')) return el; const inner = el.shadowRoot && find(el.shadowRoot); if (inner) return inner; } return null; }; const frame = find(document);`;
 
-/** Ids of the elements in a `.excalidraw` file on disk. */
-export const elementIds = (path: string): string[] =>
-  (JSON.parse(readFileSync(path, "utf8")) as { elements: { id: string }[] }).elements.map((el) => el.id);
+/**
+ * The ids of the elements in the file. The app writes a file in place (MRK-204),
+ * so a read can meet it empty for an instant: that is a value like any other,
+ * which `settled` waits to pass and which fails the test when it stays.
+ */
+export const elementIds = (path: string): string[] => {
+  const text = readFileSync(path, "utf8");
+  if (text === "") return ["(empty file)"];
+  return (JSON.parse(text) as { elements: { id: string }[] }).elements.map((element) => element.id);
+};
 
 /**
  * Draws a rectangle in the guest with its own tool and pointer handlers: the

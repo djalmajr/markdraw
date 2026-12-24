@@ -121,9 +121,10 @@ async function waitFor(
   }
 }
 
-/** The fixture's guide.adoc body line — identifies pane 2's editor among
- *  the two mounted textboxes. */
-const GUIDE_TEXT = "AsciiDoc file used by the desktop E2E harness";
+/** The first lines of guide.adoc: they identify pane 2's editor among the two
+ *  mounted textboxes. The tap lands in the middle of the editor and the test
+ *  types there, so the text to look for cannot be a line from the middle. */
+const GUIDE_TEXT = "title: Sample guide";
 /** Unique to this test: never present in the fixture documents. */
 const TOKEN = "mrk102-pane2-token-417";
 
