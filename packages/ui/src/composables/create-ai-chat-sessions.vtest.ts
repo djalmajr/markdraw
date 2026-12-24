@@ -729,3 +729,53 @@ describe("createAiChatSessions — Go session id", () => {
     });
   });
 });
+
+describe("createAiChatSessions — what a reopened chat still says (MRK-236)", () => {
+  it("the typed lines, the failure of a reply and the place of its file survive closing and reopening", async () => {
+    localStorage.clear();
+    const provider: AIProvider = {
+      async *chat() {
+        yield { type: "tool-call", toolCallId: "t", toolName: "app__create_file", source: "app", args: { path: "a.md" } };
+        yield { type: "tool-result", toolCallId: "t", toolName: "app__create_file", result: { status: "created" } };
+        yield { type: "text-delta", text: "half" };
+        yield { type: "error", code: "network", message: "offline" };
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+    const opened: unknown[] = [];
+    const { sessions, dispose } = createRoot((dispose) => ({
+      dispose,
+      sessions: createAiChatSessions({
+        getProvider: () => provider,
+        locateFile: (path) => ({ rootPath: "/w", path }),
+        openFile: (path, file) => opened.push([path, file]),
+      }),
+    }));
+    try {
+      const id = sessions.createSession();
+      flush();
+      await sessions.storeFor(id)!.sendMessage("first line\n  second line");
+      flush();
+      sessions.closeSession(id);
+      flush();
+      expect(sessions.storeFor(id)).toBeUndefined();
+      sessions.openFromHistory(id);
+      flush();
+      const store = sessions.storeFor(id)!;
+      const [question, reply] = store.messages();
+      expect(question!.content).toBe("first line\n  second line");
+      expect(reply!.error).toEqual({ code: "network", message: "offline" });
+      expect(reply!.tools![0]!.file).toEqual({ rootPath: "/w", path: "a.md" });
+      expect(store.error()).toBeNull();
+      store.openFile!("a.md", reply!.tools![0]!.file);
+      expect(opened).toEqual([["a.md", { rootPath: "/w", path: "a.md" }]]);
+    } finally {
+      dispose();
+    }
+  });
+});

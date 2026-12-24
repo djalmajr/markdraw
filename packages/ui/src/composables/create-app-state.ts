@@ -11,7 +11,7 @@ import {
   type EditorHistoryEntry,
 } from "./create-editor-history-store.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
-import type { ChatTurn } from "./create-ai-chat-store.ts";
+import type { ChatFileLocation, ChatTurn } from "./create-ai-chat-store.ts";
 import { createAiInlineStore } from "./create-ai-inline-store.ts";
 import { installAiDraftRegistry } from "./create-ai-drafts.ts";
 import {
@@ -229,6 +229,10 @@ interface AppStateConfig {
   /** Persist a plan produced in Plan mode (the host writes it to
    *  `.markdraw/plans`). Called with the assistant's plan text. */
   onPlanComplete?: (content: string) => void;
+  /** Where the path of a finished chat tool call is on the disk. */
+  locateChatFile?: (path: string, source?: string) => ChatFileLocation | null;
+  /** Open a file that a chat reply created or changed. */
+  openChatFile?: (path: string, file?: ChatFileLocation) => void;
   /** Export a chat transcript (the host shows a Save dialog + writes the file). */
   onExportChat?: (payload: { title: string; markdown: string }) => void;
   /** Host Accept/Reject gate for prompt-tier tool calls, enforced by the
@@ -759,12 +763,13 @@ export function createAppState(config: AppStateConfig) {
   // label-only and the desktop read tool serves a scene outline for diagrams;
   // images/PDFs stay out since there's nothing textual to read). Re-appears
   // when the user switches files.
-  const activeFileContext = createMemo<{ label: string; path: string } | null>(() => {
+  const activeFileContext = createMemo<{ label: string; path: string; rootId?: string } | null>(() => {
     if (activeFileContextDismissed()) return null;
     const f = selectedFile();
     const k = f ? fileKind(f.name) : null;
     if (!f || (k !== "document" && k !== "excalidraw")) return null;
-    return { label: f.name, path: f.path };
+    const rootId = documentRootId(paneManager.activePane());
+    return { label: f.name, path: f.path, ...(rootId !== null ? { rootId } : {}) };
   });
   createEffect(
     () => selectedFile()?.path, // re-show the active-file chip on a file switch
@@ -1030,6 +1035,8 @@ export function createAppState(config: AppStateConfig) {
       if (aiMode() !== "ask") return tools;
       return tools.map((tool) => ({ ...tool, approval: "prompt" as const }));
     },
+    ...(config.locateChatFile ? { locateFile: config.locateChatFile } : {}),
+    ...(config.openChatFile ? { openFile: config.openChatFile } : {}),
     onAssistantTurn: (content) => {
       if (aiMode() === "plan") config.onPlanComplete?.(content);
     },

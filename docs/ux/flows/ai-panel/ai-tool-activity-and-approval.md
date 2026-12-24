@@ -15,6 +15,9 @@ coverage:
   - `packages/ui/src/components/ai-tool-approval.vtest.tsx:53`
   - `packages/ui/src/components/ai-tool-approval.vtest.tsx:70`
   - `packages/ui/src/components/ai-tool-approval.vtest.tsx:79`
+  - `packages/ui/src/components/ai-panel-conversation.vtest.tsx`
+  - `tests/e2e/tauri/chat-conversation.e2e.ts`
+  - `packages/ui/src/composables/create-ai-chat-files.vtest.ts`
 files:
   - packages/ui/src/components/ai-message.tsx
   - packages/ui/src/components/ai-tool-approval.tsx
@@ -45,7 +48,8 @@ Deixar o assistente ler o workspace mantendo o controle sobre as ações.
 2. Para uma ferramenta que exige confirmação, **conferir o cartão inline** "Allow this tool to run?" com "Details" → **"Accept" executa** a ferramenta; **"Reject" nega**. Fazer as duas coisas, uma em cada chamada.
 3. No seletor de modo, **alternar para "Build"** → nenhum cartão de aprovação aparece.
 4. Alternar para "Plan" → o turno roda sem ferramentas: nenhuma linha de ferramenta nem cartão de aprovação aparece.
-5. Variações: cartões simultâneos de ferramentas internas e de MCP aparecem lado a lado, cada um decidindo uma vez; argumentos hostis são renderizados escapados; desmontar ou parar não conta como recusa.
+5. **Clicar na linha de um arquivo criado ou alterado** (com o mock: `#mock-tool app__create_file {"path": "a.md"}`), ou pressionar Enter nela → o arquivo abre. Se ele não existe mais, o aviso "This file is no longer there." aparece.
+6. Variações: cartões simultâneos de ferramentas internas e de MCP aparecem lado a lado, cada um decidindo uma vez; argumentos hostis são renderizados escapados; desmontar ou parar não conta como recusa.
 
 ## Resultado esperado
 A atividade de cada ferramenta fica visível e a aprovação decide exatamente uma vez, seja aceitando, seja negando.

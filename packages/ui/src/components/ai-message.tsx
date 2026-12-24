@@ -24,6 +24,8 @@ import IconRefreshCw from "~icons/lucide/refresh-cw";
 import IconSearch from "~icons/lucide/search";
 import IconTerminal from "~icons/lucide/terminal";
 import type {
+  AiChatError,
+  ChatFileLocation,
   ChatTurnContextItem,
   ChatTurnSource,
   ToolActivity,
@@ -100,6 +102,13 @@ export interface AiMessageProps {
   sources?: ChatTurnSource[];
   /** The engine ended the run without a complete answer. */
   incomplete?: "empty" | "pending";
+  /** Why this reply failed. */
+  error?: AiChatError;
+  /** The failure is the one of the last send: announce it. A failure read
+   *  again from the history is only shown. */
+  errorIsNew?: boolean;
+  /** Open a file that this reply created or changed. */
+  onOpenFile?: (path: string, file?: ChatFileLocation) => void;
   /** Restore the conversation up to this (user) turn. The action renders
    *  only when this is provided. */
   onRestoreCheckpoint?: () => void;
@@ -430,15 +439,29 @@ function normalizeFileTreePath(path: string): string {
     .join("/");
 }
 
+/** True when the tool itself answered that it did not do it: the app's tools
+ *  end with `{ status: "error" }`, which the engine reports as `done`. */
+function answeredError(tool: ToolActivity): boolean {
+  const result = tool.result;
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    (result as { status?: unknown }).status === "error"
+  );
+}
+
+/** A row of the FileTree and the call behind it. */
+type ChangedFile = FileTreeEntry & { tool: ToolActivity };
+
 /** Files created/edited in the turn, deduped by normalized path (first
  *  wins). Only `done` calls count: a running, failed or rejected
  *  create/edit never touched the file, so it must not show up as
  *  added/modified. */
-function changedFiles(tools: ToolActivity[]): FileTreeEntry[] {
+function changedFiles(tools: ToolActivity[]): ChangedFile[] {
   const seen = new Set<string>();
-  const files: FileTreeEntry[] = [];
+  const files: ChangedFile[] = [];
   for (const tool of tools) {
-    if (tool.status !== "done" || isRejectedTool(tool)) continue;
+    if (tool.status !== "done" || isRejectedTool(tool) || answeredError(tool)) continue;
     const name = toolDisplayName(tool.toolName).toLowerCase();
     const status =
       name === "create_file" || name === "create_folder"
@@ -450,7 +473,7 @@ function changedFiles(tools: ToolActivity[]): FileTreeEntry[] {
     const path = normalizeFileTreePath(toolTargetPath(tool));
     if (!path || seen.has(path)) continue;
     seen.add(path);
-    files.push({ path, status });
+    files.push({ path, status, tool, ...(name === "create_folder" ? { folder: true } : {}) });
   }
   return files;
 }
@@ -571,6 +594,10 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
 
   const segments = createMemo(() => partitionTools(props.tools ?? []));
   const files = createMemo(() => changedFiles(props.tools ?? []));
+  function openChangedFile(path: string): void {
+    const tool = files().find((file) => file.path === path)?.tool;
+    if (tool) props.onOpenFile?.(toolTargetPath(tool), tool.file);
+  }
   const reasoningDurationSeconds = (): number | undefined => {
     if (props.streaming) {
       const startedAt = props.reasoningStartedAt;
@@ -799,7 +826,14 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
             <Show when={files().length > 0}>
               <FileTree
                 files={files()}
+                // A row opens its file; it is never the selected one of a list.
+                selectedPath=""
+                onSelect={openChangedFile}
                 labels={{
+                  file: props.onOpenFile
+                    ? (path, status) =>
+                        (useLocale(), m.ai_message_file_open({ path, status: status ?? "" }))
+                    : undefined,
                   empty: (useLocale(), m.ai_message_file_tree_empty()),
                   added: (useLocale(), m.ai_message_file_tree_added()),
                   modified: (useLocale(), m.ai_message_file_tree_modified()),
@@ -855,6 +889,24 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
                 </Show>
               </Marker>
             </Show>
+            <Show when={props.error}>
+              {(error) => (
+                <>
+                  <Marker>
+                    <MarkerIcon>
+                      <IconCircleAlert width={13} height={13} />
+                    </MarkerIcon>
+                    <MarkerContent>{(useLocale(), m.ai_message_failed())}</MarkerContent>
+                  </Marker>
+                  <div
+                    class="ai-error [overflow-wrap:anywhere]"
+                    role={props.errorIsNew ? "alert" : undefined}
+                  >
+                    {(useLocale(), error().message || m.ai_error_generic())}
+                  </div>
+                </>
+              )}
+            </Show>
             {renderActionsFooter()}
             {/* Checkpoint lives between exchanges: rendered at the end of a
                 complete assistant reply, never before a user turn (restoring
@@ -877,7 +929,10 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       <Message align="end">
         <MessageContent class="gap-2">
           <Bubble align="end" variant="outline">
-            <BubbleContent>{props.content}</BubbleContent>
+            {/* The lines as typed (Shift+Enter): the text is plain, not markdown. */}
+            <BubbleContent class="whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {props.content}
+            </BubbleContent>
           </Bubble>
           <Show when={contextItems().length > 0}>
             <div
