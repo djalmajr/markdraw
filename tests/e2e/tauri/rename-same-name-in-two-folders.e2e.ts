@@ -58,6 +58,16 @@ const sortedRows = async (tauri: Tauri) => {
   return { all: all.toSorted(), editing };
 };
 
+/** Enter in the name being typed. The engine refuses this key in a
+ *  contenteditable, so the event goes to the row that has the focus. */
+const pressEnter = (tauri: TauriFixtures["tauri"]) =>
+  tauri.evalJs(`(() => {
+    const name = document.activeElement;
+    if (!name?.matches('.tree-item [contenteditable]')) throw new Error('no name is being edited');
+    name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+    return 'pressed';
+  })()`);
+
 /** ALL_ROWS after a rename in the second folder. */
 const renamedRows = (from: string, to: string) =>
   ALL_ROWS.map((row) => (row === `folder-two/${from}` ? `folder-two/${to}` : row)).toSorted();
@@ -113,7 +123,7 @@ describe("create-rename-delete-in-tree: two open folders with the same file name
       await editing.fill("renamed.md");
       const typed = tree.getByRole("textbox").filter({ hasText: "renamed.md" });
       await typed.waitFor();
-      await typed.press("Enter");
+      await pressEnter(tauri);
 
       await expect
         .poll(() => sortedRows(tauri), { timeout: 10_000 })
@@ -152,7 +162,7 @@ describe("create-rename-delete-in-tree: two open folders with the same file name
         await editing.fill(target.to);
         const typed = tree.getByRole("textbox").filter({ hasText: target.to });
         await typed.waitFor();
-        await typed.press("Enter");
+        await pressEnter(tauri);
 
         await expect
           .poll(() => sortedRows(tauri), { timeout: 10_000 })
