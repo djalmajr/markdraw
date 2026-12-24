@@ -231,12 +231,42 @@ export function FileTree(props: FileTreeProps) {
       }
 
       queueMicrotask(() => {
-        if (!navRef) return;
+        // The name field of a new entry scrolls to itself when it takes the
+        // focus; scrolling to the open file could push it out of view.
+        if (!navRef || untrack(() => app.creatingAt())) return;
         const el = navRef.querySelector<HTMLElement>(
           `.tree-item[data-path="${CSS.escape(sel)}"][data-root-id="${CSS.escape(rootId)}"]`,
         );
         el?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
       });
+    },
+  );
+
+  /** The folders the name field of a new entry sits in, outermost first
+   *  (none at the top of a workspace). */
+  function createTargetDirs(rootId: string): string[] {
+    const target = app.creatingAt();
+    if (!target || target.rootId !== rootId || !target.parentPath) return [];
+    const parts = target.parentPath.split("/");
+    return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+  }
+
+  // The name field is a row inside its folder: open that folder, the folders
+  // above it and the workspace, or the field has no place on the screen.
+  createEffect(
+    () => {
+      const rootId = app.creatingAt()?.rootId;
+      if (!rootId) return null;
+      return {
+        rootId,
+        closed: createTargetDirs(rootId).filter((path) => !expansion.isPathExpanded(rootId, path)),
+        rootCollapsed: !!findRoot(rootId)?.collapsed,
+      };
+    },
+    (target) => {
+      if (!target) return;
+      if (target.rootCollapsed) props.onToggleRootCollapsed?.(target.rootId);
+      if (target.closed.length > 0) untrack(() => expansion.expandPaths(target.rootId, target.closed));
     },
   );
 
@@ -1081,7 +1111,7 @@ export function FileTree(props: FileTreeProps) {
         </DropdownMenu>
       </div>
       <div class="file-tree-list" ref={navRef} onContextMenu={handleListContextMenu}>
-        <Show when={hasAnyEntries()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
+        <Show when={hasAnyEntries() || !!findRoot(app.creatingAt()?.rootId ?? "")} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
           <Show when={canReorderRoots()}>
             <span id={reorderHintId} hidden>{(useLocale(), m.tree_reorder_root_hint())}</span>
           </Show>
@@ -1093,7 +1123,7 @@ export function FileTree(props: FileTreeProps) {
             <For each={rootIds()}>
               {(rootId) => {
                 const root = createMemo(() => findRoot(rootId)!);
-                const visiblePaths = createMemo(() => {
+                const matchingPaths = createMemo(() => {
                   const r = root();
                   if (!r) return new Set<string>();
                   return computeVisiblePaths(
@@ -1102,6 +1132,12 @@ export function FileTree(props: FileTreeProps) {
                     props.showAllFiles ?? false,
                     filterText(),
                   );
+                });
+                // The folders of the name field show while it is open, even
+                // when the filter leaves them out; the filter text stays.
+                const visiblePaths = createMemo(() => {
+                  const dirs = createTargetDirs(rootId);
+                  return dirs.length > 0 ? new Set([...matchingPaths(), ...dirs]) : matchingPaths();
                 });
                 const isActiveRoot = () => activeRootId() === rootId;
                 const rootSelectedPath = () => isActiveRoot() ? focusedPath() : null;

@@ -357,7 +357,13 @@ export function createAppState(config: AppStateConfig) {
   // The tree row being renamed. Two open folders can hold the same relative
   // path, so the folder is part of it.
   const [editingPath, setEditingPath] = createSignal<QualifiedPath | null>(null);
-  const [creatingAt, setCreatingAt] = createSignal<CreatingAt | null>(null);
+  const [creatingAt, setCreatingAtSignal] = createSignal<CreatingAt | null>(null);
+  /** The name field is a row of the file tree, so asking for one shows the
+   *  sidebar. Reader mode hides it on purpose and stays as it is. */
+  function setCreatingAt(target: CreatingAt | null): void {
+    if (target && !readerMode()) setSidebarVisible(true);
+    setCreatingAtSignal(target);
+  }
   const [moveClipboard, setMoveClipboard] = createSignal<MoveClipboard | null>(null);
   const loading = (): boolean => paneManager.activePane().loading();
   const setLoading = ((value: unknown) =>
