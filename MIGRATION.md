@@ -226,7 +226,11 @@ against a held instance. The lifecycle unit tests live in the
   computed `opacity` is `0` — on itself or any ancestor, crossing
   same-origin frames like the inert/hidden walk, and including the
   host `documentElement` — is excluded as hidden (a mid-transition
-  opacity above `0` stays visible). Entry transitions are the
+  opacity above `0` stays visible). An open popover or `showModal()`
+  dialog is read even inside a transparent ancestor of its own
+  document, because the top layer draws it without that opacity; its
+  own `opacity: 0`, or that of an element around its frame, still hides
+  it. Entry transitions are the other
   exception: menus mount at opacity `0` with `data-starting-style`,
   removed on the next animation frame before opacity transitions
   to `1`, so an observation first settles entry (a bounded ≤300ms
@@ -276,7 +280,8 @@ outer-to-inner — on the entered chain, then `pointermove` (move
   events carry `relatedTarget: null`; only the boundary events own
   that field); the
 previously hovered element is remembered across calls, so hover-driven
-UI such as HoverCards opens), and `tap`/`doubleTap` then dispatch
+UI such as HoverCards opens; it does not turn on CSS `:hover`, so what
+only a `:hover` rule shows stays hidden), and `tap`/`doubleTap` then dispatch
 `pointerdown → mousedown → pointerup → mouseup
 → click` with the native mousedown focus default between `mousedown`
 and `pointerup` (skipped when `mousedown` is defaultPrevented; focus
@@ -340,7 +345,7 @@ popup) or Space (keybinding recorder) therefore wins over the engine.
 | `Shift`+digit/punctuation | refused everywhere — the shifted form depends on the keyboard layout | refused | refused | refused |
 | `Space` | insert a space (text-like); refused on non-text-like inputs | activate: click after `keyup` (link refused — native scrolls; `<summary>` activates like a button) | insert a space | refused (native default is page scroll) |
 | `Enter` | single-line input in a form, as WebKit does it: click the form's first submit button (nothing happens when it is disabled); with no submit button, submit only when the input is the form's single text field; file/color: open the picker; textarea: newline; text-like with no form: dispatched; other non-text-like outside a form: refused | activate via click, `<summary>` included (checkbox/radio: never toggled; in a form, submit it through its submit button) | refused | dispatched |
-| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree. From an element Tab skips, such as a dialog with `tabindex="-1"` that took the focus, it goes to the closest one in that direction, or wraps to the other end; with a `showModal()` dialog open, only what is inside it counts. Refused when no successor/predecessor or focus does not land (the `activeElement` of the owning document or shadow root is verified) | same | refused | same |
+| `Tab` / `Shift+Tab` | dispatch `keydown` first; when the page handles it (`preventDefault()` or focus already moved — a modal focus trap wrapping focus) focus is **not** moved by the engine. Otherwise recompute tab order after the `keydown` and move focus, skipping focusables under hidden / `display:none` / `inert` ancestors — including host ancestors when the focusable is inside a same-origin frame — and never focusing inside an `inert` subtree. From an element Tab skips, such as a dialog with `tabindex="-1"` that took the focus, it goes to the closest one in that direction, or wraps to the other end; with a `showModal()` dialog open, only what is inside it counts, also when the dialog lets the pointer through or is outside the window. Refused when no successor/predecessor or focus does not land (the `activeElement` of the owning document or shadow root is verified) | same | refused | same |
 | `Backspace` / `Delete` | edit at caret (text-like); refused on non-text-like inputs | dispatched | refused | dispatched |
 | arrows / `Home` / `End` | move caret (text-like); adjust value on range/number inputs; refused on other non-text-like inputs | dispatched, then scroll the nearest container a person could scroll (`overflow` `auto` or `scroll`, or the page itself; line step for arrows, start/end for `Home`/`End`) unless a handler called `preventDefault()`; radio-group arrows refused | refused | dispatched, then the same container scroll unless `preventDefault()`ed (no scrollable container: ok, no default exists) |
 | Ctrl/Cmd+A | select all | refused | refused | refused |
