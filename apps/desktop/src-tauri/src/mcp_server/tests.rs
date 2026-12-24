@@ -447,15 +447,20 @@ async fn simultaneous_peers_are_bounded_without_blocking_authenticated_reads() {
     .await
     .expect("excess peer must be rejected before its authentication deadline")
     .is_err());
-    // The refused peer leaves the others, and the listener, as they were.
-    let (stream, _) = platform::connect(&directory).await.unwrap();
-    assert!(tokio::time::timeout(
-        Duration::from_millis(250),
-        receive::<_, Response>(&mut BufReader::new(stream)),
-    )
-    .await
-    .expect("a second excess peer is rejected too")
-    .is_err());
+    // Refused peers that keep their end open take no place: the listener goes on
+    // refusing the next ones, and the good peers stay.
+    let mut refused = Vec::new();
+    for _ in 0..4 {
+        let (stream, _) = platform::connect(&directory).await.unwrap();
+        let mut stream = BufReader::new(stream);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), receive::<_, Response>(&mut stream))
+                .await
+                .expect("the next excess peers are rejected too")
+                .is_err()
+        );
+        refused.push(stream);
+    }
     send(
         &mut peers[0],
         &Request {
@@ -913,10 +918,8 @@ fn round2_manifest_keeps_existing_read_dir_callable() {
     println!("existing_read_dir_main=allowed empty_fixture_result=[]");
 }
 
-// Linux only: 90 bytes fit its socket paths and leave room for the temporary
-// folder, which on macOS is longer. `maximum_direct_bind_path_...` in `unix.rs`
-// finds the limit of either system.
-#[cfg(target_os = "linux")]
+// Windows has no socket path: its endpoint is a named pipe.
+#[cfg(unix)]
 #[tokio::test]
 async fn round2_valid_unix_socket_path_survives_private_publication() {
     let fixture = fixture();

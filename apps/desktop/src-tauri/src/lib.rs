@@ -3142,6 +3142,7 @@ mod tests {
         assert_eq!(names(&entries), vec!["apple.md", "Banana.md", "Cherry.md"]);
     }
 
+    // `macos_maximize` exists only on macOS.
     #[cfg(target_os = "macos")]
     #[test]
     fn ease_out_cubic_clamped_to_endpoints() {
@@ -3298,6 +3299,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    // `macos_maximize` exists only on macOS.
     #[cfg(target_os = "macos")]
     #[test]
     fn interpolate_frame_endpoints() {

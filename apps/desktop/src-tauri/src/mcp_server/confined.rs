@@ -459,6 +459,7 @@ mod tests {
         }
     }
 
+    // The listing through `NtQueryDirectoryFile` is the Windows code.
     #[cfg(windows)]
     #[test]
     fn windows_lists_empty_and_single_entry_directories() {
@@ -475,6 +476,7 @@ mod tests {
         assert_eq!(names, ["only.txt"]);
     }
 
+    // As above.
     #[cfg(windows)]
     #[test]
     fn windows_overlapping_listings_have_independent_cursors() {

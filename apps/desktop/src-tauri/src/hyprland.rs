@@ -827,6 +827,7 @@ mod tests {
         );
     }
 
+    // Hyprland is a Linux compositor.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires a live Hyprland window PID"]

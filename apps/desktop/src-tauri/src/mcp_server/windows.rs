@@ -300,15 +300,26 @@ impl Endpoint {
                             tokio::time::sleep(RETRY).await;
                         };
                         let stream = std::mem::replace(&mut pipe, next);
-                        // The peer left before the listener saw it.
+                        // The pipe itself failed: a peer that left is not an error here.
                         if connected.is_err() {
                             tokio::time::sleep(RETRY).await;
                             continue;
                         }
-                        let permit = match limit.clone().try_acquire_owned() { Ok(permit) => permit, Err(_) => continue };
+                        // An instance lives while the peer keeps its end open, so a
+                        // peer that is refused is also disconnected.
+                        let Ok(permit) = limit.clone().try_acquire_owned() else {
+                            let _ = stream.disconnect();
+                            continue;
+                        };
                         let registry = registry.clone();
                         let token = token.clone();
-                        tasks.spawn(async move { let _permit = permit; let _ = handle_connection(stream, registry, &token).await; });
+                        tasks.spawn(async move {
+                            let _permit = permit;
+                            let mut stream = stream;
+                            if handle_connection(&mut stream, registry, &token).await.is_err() {
+                                let _ = stream.disconnect();
+                            }
+                        });
                     },
                     _ = tasks.join_next(), if !tasks.is_empty() => (),
                 }
