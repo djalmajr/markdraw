@@ -29,6 +29,16 @@ export function measurePage() {
   return process.env.COVERAGE_DIR ? [pageCollector(resolve(process.env.COVERAGE_DIR))] : []
 }
 
+async function whole(request) {
+  const parts = []
+  try {
+    for await (const part of request) parts.push(part)
+  } catch {
+    return null
+  }
+  return Buffer.concat(parts).toString("utf8")
+}
+
 function pageCollector(dir) {
   const counters = countProduct()
   const totals = new Totals(dir)
@@ -65,9 +75,9 @@ function pageCollector(dir) {
             await totals.flush()
             response.statusCode = 204
           } else {
-            const parts = []
-            for await (const part of request) parts.push(part)
-            totals.take(JSON.parse(Buffer.concat(parts).toString("utf8")))
+            const text = await whole(request)
+            // Cut short by a reload: the last message of that page has it all.
+            if (text !== null) totals.take(JSON.parse(text))
             response.statusCode = 204
           }
         } catch (err) {
