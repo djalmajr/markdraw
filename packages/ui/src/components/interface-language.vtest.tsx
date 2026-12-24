@@ -339,7 +339,7 @@ describe("file tree", () => {
     await waitFor(() => expect(said()).toContain("Show Hidden"));
     followsTheLanguage([
       ["Show Hidden", "Mostrar ocultos", "Mostrar ocultos"],
-      ["Show All Folders", "Mostrar todos os diretórios", "Mostrar todos los directorios"],
+      ["Show All Folders", "Mostrar todas as pastas", "Mostrar todas las carpetas"],
       ["Show All Files", "Mostrar todos os arquivos", "Mostrar todos los archivos"],
     ]);
   });

@@ -1,6 +1,8 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, getByRole, queryAllByRole, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, getAllByRole, getByRole, queryAllByRole, render, screen, waitFor, within } from "@solidjs/testing-library";
+import type { ByRoleMatcher } from "@testing-library/dom";
+import { setStoredKeybinding } from "@markdraw/core/keybindings.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { SettingsDialog, parseStoredSettingsSection } from "./settings-dialog.tsx";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
@@ -1062,8 +1064,12 @@ describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
       { id: "openai", name: "OpenAI", models: ["gpt"] },
       { id: "claude-cli", name: "Claude CLI", models: ["c"], connectMode: "cli-subscription" },
     ],
-    allModels: [{ id: "openai", name: "OpenAI", origin: "api", models: [{ value: "openai/gpt", label: "GPT" }] }],
-    refreshableProviders: ["openai"],
+    // One provider twice (key and subscription), with the same model.
+    allModels: [
+      { id: "openai", name: "OpenAI", origin: "api", models: [{ value: "openai/gpt", label: "GPT" }] },
+      { id: "openai-cli", name: "OpenAI", origin: "subscription", models: [{ value: "openai-cli/gpt", label: "GPT" }] },
+    ],
+    refreshableProviders: ["openai", "openai-cli"],
     embeddingModelGroups: [{ id: "openai", name: "OpenAI", models: [{ value: "openai/embed", label: "Embed 3" }] }],
     embeddingSelectedModel: "openai/embed",
     onSelectEmbeddingModel: vi.fn(),
@@ -1078,6 +1084,8 @@ describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
     platform: "other",
     mcpServers: [
       { id: "files", name: "Files", transport: "stdio", command: "node", connected: true, enabled: true, toolCount: 0 },
+      // The same name as the other one, in the same group of the list.
+      { id: "files-2", name: "Files", transport: "stdio", command: "node", connected: true, enabled: true, toolCount: 0 },
       {
         id: "found", transport: "stdio", command: "node", connected: false, enabled: true, toolCount: 0,
         discovered: { tools: ["claude"], scope: "project" },
@@ -1105,23 +1113,103 @@ describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
   const PAGES: [string, Section, (dialog: HTMLElement) => void][] = [
     ...SECTIONS.map((s): [string, Section, (dialog: HTMLElement) => void] => [s, s, () => {}]),
     ["ai: list of providers", "ai", (d) => click(getByRole(d, "button", { name: "Connect provider" }))],
-    ["ai: a provider", "ai", (d) => click(getByRole(d, "button", { name: "Edit provider: OpenAI" }))],
+    ["ai: a provider", "ai", (d) => click(getAllByRole(d, "button", { name: "Edit provider: OpenAI" })[0])],
     ["ai: custom provider", "ai", (d) => {
       click(getByRole(d, "button", { name: "Connect provider" }));
       click(getByRole(d, "button", { name: "Custom provider" }));
+      click(getByRole(d, "button", { name: "Add model" }));
     }],
     ["mcp: new server", "mcp", (d) => click(d.querySelector(".settings-mcp-new-row"))],
-    ["mcp: edit a server", "mcp", (d) => click(getByRole(d, "button", { name: "Edit" }))],
+    ["mcp: edit a server", "mcp", (d) => click(getAllByRole(d, "button", { name: "Edit" })[0])],
     ["skills: a skill", "skills", (d) => click(d.querySelector(".settings-skill-card"))],
   ];
+
+  /** The names of the elements of a role. The hidden field that a select keeps
+   *  for a form is out: nobody hears it. */
+  const namesOf = (dialog: HTMLElement, role: ByRoleMatcher) => {
+    const names: [Element, string][] = [];
+    queryAllByRole(dialog, role, { name: (name, element) => names.push([element, name]) > 0 });
+    return names.filter(([element]) => !element.closest('[aria-hidden="true"]'));
+  };
+  /** What a person hears of each control: its group, when it has one, and its name. */
+  const heard = (dialog: HTMLElement) => {
+    const groups = new Map(namesOf(dialog, "group"));
+    return [
+      ...groups.values(),
+      ...(["button", "switch", "combobox", "radio", "radiogroup", "textbox", "tab"] as const).flatMap((role) =>
+        namesOf(dialog, role).map(([element, name]) => {
+          const group = groups.get(element.closest('[role="group"]')!);
+          return group === undefined ? name : `${group} > ${name}`;
+        })),
+    ];
+  };
+
+  it.each(PAGES)("no two controls are heard the same way: %s", (_name, section, go) => {
+    setStoredKeybinding("app.settings", { mac: ["⌘", "1"], other: ["Ctrl", "1"] });
+    setStoredKeybinding("help.shortcuts", { mac: ["⌘", "2"], other: ["Ctrl", "2"] });
+    try {
+      const dialog = open(section);
+      go(dialog);
+      for (const locale of LOCALES) {
+        speak(locale);
+        const all = heard(dialog);
+        expect(all.length).toBeGreaterThan(SECTIONS.length);
+        expect(all.filter((name, i) => all.indexOf(name) !== i), locale).toEqual([]);
+      }
+    } finally {
+      localStorage.removeItem("markdraw-keybindings");
+    }
+  });
+
+  it("tells the servers of one name, the providers of one name and the models of a form apart", () => {
+    const names = (dialog: HTMLElement) => namesOf(dialog, "group").map(([, name]) => name);
+    expect(names(open("mcp"))).toEqual(["Files (files)", "Files (files-2)", "found"]);
+    cleanup();
+    expect(names(open("ai"))).toEqual(["OpenAI · API", "OpenAI · Subscription"]);
+  });
+
+  it("the form of a provider keeps its fields and what was typed when the language changes", () => {
+    const dialog = open("ai");
+    click(getByRole(dialog, "button", { name: "Connect provider" }));
+    click(getByRole(dialog, "button", { name: "Custom provider" }));
+    click(getByRole(dialog, "button", { name: "Add model" }));
+    const type = (field: HTMLElement, value: string) => {
+      fireEvent.input(field, { target: { value } });
+      flush();
+      return field;
+    };
+    const model = (name: string) => within(getByRole(dialog, "group", { name }));
+    const provider = type(getByRole(dialog, "textbox", { name: "Display name" }), "Mine");
+    const first = type(model("Model 1").getByRole("textbox", { name: "Model ID" }), "small");
+    const second = type(model("Model 2").getByRole("textbox", { name: "Model display name" }), "Large one");
+    for (const [locale, name, group, id, shown, remove] of [
+      ["pt-BR", "Nome de exibição", "Modelo", "ID do modelo", "Nome de exibição do modelo", "Remover modelo"],
+      ["es", "Nombre visible", "Modelo", "ID del modelo", "Nombre visible del modelo", "Quitar modelo"],
+      ["en", "Display name", "Model", "Model ID", "Model display name", "Remove model"],
+    ] as const) {
+      speak(locale);
+      expect(getByRole(dialog, "textbox", { name })).toBe(provider);
+      expect(provider).toHaveProperty("value", "Mine");
+      expect(model(`${group} 1`).getByRole("textbox", { name: id })).toBe(first);
+      expect(first).toHaveProperty("value", "small");
+      expect(model(`${group} 2`).getByRole("textbox", { name: shown })).toBe(second);
+      expect(second).toHaveProperty("value", "Large one");
+      expect(model(`${group} 2`).getByRole("button", { name: remove })).toBeTruthy();
+    }
+    // The second row becomes the first one, with its text.
+    click(model("Model 1").getByRole("button", { name: "Remove model" }));
+    expect(queryAllByRole(dialog, "group", { name: /^Model/ }).length).toBe(1);
+    expect(model("Model 1").getByRole("textbox", { name: "Model display name" })).toHaveProperty("value", "Large one");
+  });
 
   it.each(PAGES)("every control has a name: %s", (_name, section, go) => {
     const dialog = open(section);
     go(dialog);
     let controls = 0;
     for (const role of ["button", "switch", "combobox", "radio", "radiogroup", "textbox", "tab"] as const) {
-      controls += queryAllByRole(dialog, role).length;
-      expect(queryAllByRole(dialog, role, { name: "" }).map((e) => e.outerHTML), role).toEqual([]);
+      const names = namesOf(dialog, role);
+      controls += names.length;
+      expect(names.filter(([, name]) => name === "").map(([element]) => element.outerHTML), role).toEqual([]);
     }
     expect(controls).toBeGreaterThan(SECTIONS.length);
     // A password field has no role: its name is the text it points to.
@@ -1134,6 +1222,7 @@ describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
 
   // Role and name in English, Portuguese and Spanish.
   type Named = [string, string, string, string];
+  const REPEATED = ["OpenAI", "GPT", "Files", "Edit provider: OpenAI", "Editar provedor: OpenAI", "Editar proveedor: OpenAI"];
   it.each([
     ["editor", () => {}, [
       ["switch", "Wrap text", "Quebrar linha", "Ajustar texto"],
@@ -1175,8 +1264,9 @@ describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
       ["textbox", "Provider ID", "ID do provedor", "ID del proveedor"],
       ["textbox", "Display name", "Nome de exibição", "Nombre visible"],
       ["textbox", "Base URL", "Base URL", "Base URL"],
-      ["textbox", "Models", "Modelos", "Modelos"],
-      ["textbox", "Display Name", "Nome de exibição", "Nombre visible"],
+      ["group", "Model 1", "Modelo 1", "Modelo 1"],
+      ["textbox", "Model ID", "ID do modelo", "ID del modelo"],
+      ["textbox", "Model display name", "Nome de exibição do modelo", "Nombre visible del modelo"],
       ["navigation", "Breadcrumb", "Trilha de navegação", "Ruta de navegación"],
     ]],
     ["mcp", () => {}, [
@@ -1201,7 +1291,9 @@ describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
       speak(locale);
       for (const row of rows) {
         const name = row[1 + LOCALES.indexOf(locale)]!;
-        expect(queryAllByRole(dialog, row[0], { name }).length, `${locale}: ${row[0]} "${name}"`).toBeGreaterThan(0);
+        // The provider and the server that come twice are told apart by their group.
+        const times = REPEATED.includes(name) ? 2 : 1;
+        expect(queryAllByRole(dialog, row[0], { name }).length, `${locale}: ${row[0]} "${name}"`).toBe(times);
       }
     }
   });

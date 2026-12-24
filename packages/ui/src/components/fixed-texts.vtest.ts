@@ -5,7 +5,8 @@
 // What it sees: the text of an element, the attributes and props that carry a
 // text (`aria-label`, `title`, `placeholder`, `moveTabLabel`, …), the same names
 // in an object (`title: "…"` of a command or of a dialog), in a variable, in
-// `setAttribute` and in an assignment to the DOM. It follows `a ? b : c`,
+// `setAttribute`, in an assignment to the DOM, in a default value and in
+// `fallback`. It follows `a ? b : c`,
 // `a ?? b`, `a + b` and templates. What it does not see: a text that reaches the
 // screen through a function or a constant of another name.
 import { readFileSync, readdirSync } from "node:fs";
@@ -302,13 +303,15 @@ function textsOf(node: Node): string[] {
     case "JSXFragment":
       return node.children.filter((c: Node) => c.type === "JSXExpressionContainer").flatMap(literals);
     case "JSXAttribute":
-      return carries(node.name.name) ? literals(node.value) : [];
+      return carries(node.name.name) || node.name.name === "fallback" ? literals(node.value) : [];
     case "Property":
       return !node.computed && carries(node.key.name ?? node.key.value) ? literals(node.value) : [];
     case "VariableDeclarator":
       return carries(node.id.name) ? literals(node.init) : [];
+    case "AssignmentPattern":
+      return carries(node.left.name) ? literals(node.right) : [];
     case "AssignmentExpression":
-      return carries(node.left.name ?? node.left.property?.name) ? literals(node.right) : [];
+      return carries(node.left.name ?? node.left.property?.name ?? node.left.property?.value) ? literals(node.right) : [];
     case "CallExpression":
       return node.callee.property?.name === "setAttribute" && carries(node.arguments[0]?.value)
         ? literals(node.arguments[1])
@@ -377,6 +380,9 @@ describe("texts of the interface written in the code", () => {
     ["a variable", 'let description = "Fixed text"'],
     ["setAttribute", 'el.setAttribute("aria-label", "Fixed text")'],
     ["the DOM", 'el.textContent = "Fixed text"'],
+    ["the DOM, by a name in brackets", 'el["title"] = "Fixed text"'],
+    ["a default value", 'function A({ label = "Fixed text" }) {}'],
+    ["fallback", '<Show when={on} fallback="Fixed text" />'],
   ])("finds %s", (_name, code) => {
     expect(fixedTexts("a.tsx", code)).toEqual(["Fixed text"]);
   });

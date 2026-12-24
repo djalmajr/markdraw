@@ -1107,12 +1107,12 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
             <input aria-labelledby={`${ids}-cp-url`} class="settings-input ai-composer-input" placeholder="https://api.myprovider.com/v1" value={cpBaseURL()} onInput={(e) => setCpBaseURL(e.currentTarget.value)} />
             <label id={`${ids}-cp-key`} class="settings-label">{(useLocale(), label("settings_ai_api_key"))}</label>
             <input type="password" autocomplete="off" class="settings-input ai-composer-input" aria-labelledby={`${ids}-cp-key`} placeholder={(useLocale(), label("settings_ai_custom_key_placeholder"))} value={cpKey()} onInput={(e) => setCpKey(e.currentTarget.value)} />
-            <label id={`${ids}-cp-models`} class="settings-label">{(useLocale(), label("settings_ai_custom_models"))}</label>
+            <label class="settings-label">{(useLocale(), label("settings_ai_custom_models"))}</label>
             <For each={cpModels()} keyed={false}>
               {(mdl, i) => (
-                <div class="settings-custom-model">
-                  <input class="settings-input ai-composer-input" aria-labelledby={`${ids}-cp-models`} placeholder="model-id" value={mdl().id} onInput={(e) => setCpModel(i, "id", e.currentTarget.value)} />
-                  <input class="settings-input ai-composer-input" aria-label={(useLocale(), label("settings_ai_custom_model_name"))} placeholder={(useLocale(), label("settings_ai_custom_model_name"))} value={mdl().name} onInput={(e) => setCpModel(i, "name", e.currentTarget.value)} />
+                <div class="settings-custom-model" role="group" aria-label={(useLocale(), m.settings_ai_custom_model_group({ number: i + 1 }))}>
+                  <input class="settings-input ai-composer-input" aria-label={(useLocale(), label("settings_ai_custom_model_id"))} placeholder="model-id" value={mdl().id} onInput={(e) => setCpModel(i, "id", e.currentTarget.value)} />
+                  <input class="settings-input ai-composer-input" aria-label={(useLocale(), label("settings_ai_custom_model_display_name"))} placeholder={(useLocale(), label("settings_ai_custom_model_name"))} value={mdl().name} onInput={(e) => setCpModel(i, "name", e.currentTarget.value)} />
                   <button
                     type="button"
                     class="settings-custom-remove"
@@ -1171,13 +1171,19 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
           >
             <div class="settings-models">
           <For each={filteredGroups()}>
-            {(group) => (
-              <>
+            {(group, index) => (
+              // Two providers can offer the same model, and one provider can come
+              // twice (key and subscription): the group tells their controls apart.
+              <div
+                role="group"
+                aria-labelledby={`${ids}-provider-${index()}`}
+                style={{ "border-top": index() > 0 ? "1px solid hsl(var(--border))" : undefined }}
+              >
                 <div class="settings-models-group">
                   {/* The name is a plain label; an explicit pencil opens the
                       provider sub-page (connect / remove / manage). The toggle
                       stays a separate control, so neither flips the other. */}
-                  <span class="settings-models-group-name">
+                  <span id={`${ids}-provider-${index()}`} class="settings-models-group-name">
                     {(useLocale(),
                     group.origin
                       ? `${group.name} · ${group.origin === "subscription" ? label("ai_origin_subscription") : label("ai_origin_api")}`
@@ -1244,7 +1250,7 @@ function AiSection(props: SettingsDialogProps): JSX.Element {
                     </div>
                   )}
                 </For>
-              </>
+              </div>
             )}
           </For>
           <Show when={filteredGroups().length === 0}>
@@ -1425,6 +1431,8 @@ const MCP_TOOLS_VISIBLE = 6;
 
 function McpServerCard(props: {
   server: SettingsMcpServer;
+  /** Names the card for assistive technology; no other card has it. */
+  title: string;
   onRemove: () => void;
   onToggle: (enabled: boolean) => void;
   onAuthorize: () => void | Promise<void>;
@@ -1480,7 +1488,7 @@ function McpServerCard(props: {
         : "settings-mcp-status-dot";
 
   return (
-    <div class="settings-mcp-card">
+    <div class="settings-mcp-card" role="group" aria-label={props.title}>
       <div class="settings-mcp-card-header">
         <span class="settings-mcp-avatar" aria-hidden="true">
           {(props.server.name || props.server.id).charAt(0).toUpperCase()}
@@ -1578,6 +1586,14 @@ function McpServerCard(props: {
       </Show>
     </div>
   );
+}
+
+/** The name of a server, with its id when another server has the same name. */
+function mcpServerTitle(server: SettingsMcpServer, all: readonly SettingsMcpServer[]): string {
+  const name = server.name || server.id;
+  return all.some((other) => other.id !== server.id && (other.name || other.id) === name)
+    ? `${name} (${server.id})`
+    : name;
 }
 
 type McpGroupKey = "connected" | "available" | "disabled";
@@ -1826,6 +1842,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
                         {(server) => (
                           <McpServerCard
                             server={server}
+                            title={mcpServerTitle(server, props.mcpServers ?? [])}
                             onRemove={() => void props.onRemoveMcpServer?.(server.id)}
                             onToggle={(checked) => void props.onToggleMcpServer?.(server.id, checked)}
                             onAuthorize={() => props.onAuthorizeMcpServer?.(server.id)}
@@ -2135,6 +2152,8 @@ function KeybindingsSection(props: { platform: Platform }): JSX.Element {
                   <Show when={isOverridden(s.id)}>
                     <button
                       type="button"
+                      id={`${ids}-${s.id}-reset`}
+                      aria-labelledby={`${ids}-${s.id}-reset ${ids}-${s.id}`}
                       class="settings-kb-reset"
                       onClick={() => {
                         resetStoredKeybinding(s.id);

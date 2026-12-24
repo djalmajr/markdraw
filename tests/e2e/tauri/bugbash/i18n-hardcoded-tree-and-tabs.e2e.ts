@@ -114,7 +114,7 @@ describe("bugbash OS1/OS5/OS10 hardcoded tree and tab labels", () => {
       await tauri.evalJs(
         `(() => { const b = document.querySelector('button.file-tree-levels'); if (!(b instanceof HTMLElement)) throw new Error('tree options button not found'); b.click(); return 'opened'; })()`,
       );
-      for (const pt of [/Mostrar ocultos/, /Mostrar todos os diretórios/, /Mostrar todos os arquivos/]) {
+      for (const pt of [/Mostrar ocultos/, /Mostrar todas as pastas/, /Mostrar todos os arquivos/]) {
         await expect(screen.getByRole("menuitem", { name: pt })).toBeVisible();
       }
       const items = String(

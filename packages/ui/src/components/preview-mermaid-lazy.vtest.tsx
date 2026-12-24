@@ -244,6 +244,46 @@ describe("Preview — Mermaid sob demanda", () => {
     }
   });
 
+  it("o texto de um diagrama à espera numa aba fora da tela volta no idioma do momento", async () => {
+    const scroller = document.createElement("div");
+    scroller.className = "content";
+    document.body.appendChild(scroller);
+    const html = doc("A", "B");
+    const cacheTabs = [{ id: "a", diskChange: null }, { id: "b", diskChange: null }] as never;
+    const [tab, setTab] = createSignal({ id: "a", html, version: 1 });
+    try {
+      render(() => (
+        <Preview
+          {...props({ html })}
+          html={tab().html}
+          currentTabId={tab().id}
+          tabActivationVersion={tab().version}
+          cacheTabs={cacheTabs}
+        />
+      ), { container: scroller });
+      const blocks = Array.from(scroller.querySelectorAll<HTMLElement>(".mermaid"));
+      place(scroller, 0, 200);
+      place(blocks[0]!, 10, 60);
+      place(blocks[1]!, 1000, 1050);
+      await waitFor(() => expect(blocks[0]!.querySelector("svg")).not.toBeNull());
+      expect(blocks[1]!.textContent).toBe("Rendering diagram...");
+      const drawn = blocks[0]!.innerHTML;
+      setTab({ id: "b", html: "<p>other</p>", version: 2 });
+      await waitFor(() => expect(scroller.querySelector("article")?.textContent).toBe("other"));
+      expect(blocks[1]!.isConnected).toBe(false);
+      switchLocale("pt-BR");
+      flush();
+      setTab({ id: "a", html, version: 3 });
+      await waitFor(() => expect(blocks[1]!.isConnected).toBe(true));
+      expect(blocks[1]!.textContent).toBe("Renderizando diagrama...");
+      expect(blocks[0]!.innerHTML).toBe(drawn);
+    } finally {
+      switchLocale("en");
+      flush();
+      scroller.remove();
+    }
+  });
+
   it("só chama render para diagramas visíveis; o observer desenha o que entra na margem", async () => {
     const scroller = document.createElement("div");
     scroller.className = "content";

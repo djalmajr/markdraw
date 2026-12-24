@@ -205,6 +205,8 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
       void wsRoot;
       await switchToPortuguese(screen as never);
       await screen.getByRole("navigation").getByText("notes.md").press("Control+Shift+p");
+      // The palette comes back with the last search ("Language").
+      await screen.getByPlaceholder("Digite um comando…").fill("");
       await expect(screen.getByRole("option", /Buscar nos arquivos…/)).toHaveCount(1);
       await expect(screen.getByRole("option", /Atualizar workspace/)).toHaveCount(1);
       await expect(screen.getByRole("option", /Find in Files…/)).toHaveCount(0);

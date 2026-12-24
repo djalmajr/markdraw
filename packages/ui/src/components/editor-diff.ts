@@ -12,7 +12,7 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { diffLines, type DiffOp } from "@markdraw/core/line-diff.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { createEffect, createRoot } from "solid-js";
+import { createEffect, createRoot, getOwner, runWithOwner } from "solid-js";
 
 /** A live diff region: the applied (new) span plus the old text to restore. */
 export interface AiDiffRegion {
@@ -77,6 +77,10 @@ class DeletionWidget extends WidgetType {
 /** Per bar on the screen: ends its subscription to the language. */
 const stopFollowingLocale = new WeakMap<HTMLElement, () => void>();
 
+// CodeMirror can build a bar inside a callback of an effect (a jump to a
+// heading), where Solid refuses a root without an owner.
+const barOwner = createRoot(() => getOwner());
+
 /** The per-region Keep / Undo control, anchored just below the applied block. */
 class DiffBarWidget extends WidgetType {
   constructor(private readonly id: string) {
@@ -114,10 +118,11 @@ class DiffBarWidget extends WidgetType {
     };
     setTexts();
     // The bar stays while the user decides, so it follows the language.
-    createRoot((dispose) => {
-      stopFollowingLocale.set(bar, dispose);
-      createEffect(useLocale, setTexts, { defer: true });
-    });
+    runWithOwner(barOwner, () =>
+      createRoot((dispose) => {
+        stopFollowingLocale.set(bar, dispose);
+        createEffect(useLocale, setTexts, { defer: true });
+      }));
 
     bar.append(undoBtn, keepBtn);
     return bar;
