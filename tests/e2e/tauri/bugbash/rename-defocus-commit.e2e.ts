@@ -69,14 +69,17 @@ describe("bugbash F6 rename defocus", () => {
       await nav.getByText("notes.md").press("F2");
       await nav.getByText("notes.md").fill("notes-renamed.md");
 
+      // The inline box has no accessible name: find it by its text. Seen here
+      // first, so that its absence below means something.
+      const editing = nav.getByRole("textbox").filter({ hasText: "notes-renamed.md" });
+      await editing.waitFor();
+
       // Defocus click on the (non-focusable) preview article: the
       // rename must resolve — commit on blur — not stay stuck.
       await screen.getByRole("article").tap();
 
-      // The editing textbox is gone once the rename resolves.
-      await expect(
-        screen.getByRole("textbox", /notes-renamed/),
-      ).toBeHidden();
+      // The box goes away only after the file was renamed on disk.
+      await expect(editing).toBeHidden();
 
       const tree = (await tauri.invoke("read_dir", {
         path: wsRoot,
