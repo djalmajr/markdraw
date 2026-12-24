@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // usage: once.mjs <journey-id>   one exploration, inside `coverage.mjs run`.
 // explore.mjs starts it. Its exit code is what the record says of the run:
-//   0  the exploration finished, and every step of the journey happened
+//   0  the exploration finished, and every step of the journey happened. The
+//      step limit counts as an end when the journey has proofs and all of them
+//      are there: the explorer went on to variations until its last step
 //   1  the explorer did not finish
 //   2  the journey cannot be explored, or the run is not measured
 //   3  a step did not happen, also when the explorer said "finished"
@@ -74,7 +76,8 @@ export async function runOnce(id, { root = ROOT, dir = process.env.COVERAGE_DIR,
   }
   if (status !== 0 && status !== 1) return status
   const ended = endOf(root)
-  if (ended !== "finished") {
+  const reachedAll = ended === "step-limit" && journey.steps.length > 0 && missing.length === 0
+  if (ended !== "finished" && !reachedAll) {
     say(`the run is partial: the exploration did not finish (${ended})`)
     return 1
   }
@@ -83,7 +86,7 @@ export async function runOnce(id, { root = ROOT, dir = process.env.COVERAGE_DIR,
   else {
     const told = new Set([...journey.steps, ...journey.skip].map(({ step }) => step))
     const open = journey.actions.map(({ number }) => number).filter((number) => !told.has(number))
-    say(`the exploration finished, and the steps with a proof happened${open.length > 0 ? `; not checked: ${open.join(", ")}` : ""}`)
+    say(`the exploration ${reachedAll ? "reached its step limit" : "finished"}, and the steps with a proof happened${open.length > 0 ? `; not checked: ${open.join(", ")}` : ""}`)
   }
   return 0
 }

@@ -141,6 +141,17 @@ describe("an exploration, run and recorded", () => {
     expect([ended, status]).toEqual(["partial", 3]);
   });
 
+  test.each([1, 0])("finished, when every step happened and the explorer went on until the step limit (exit %i)", (exit) => {
+    const { output, ended, status } = explore(project(), { does: ["open", "close"], ended: "step-limit", exit });
+    expect(output).toContain("the exploration reached its step limit, and the steps with a proof happened");
+    expect([ended, status]).toEqual(["finished", 0]);
+  });
+
+  test("partial at the step limit, when the journey has no proof of its steps", () => {
+    const { ended, status } = explore(project(""), { does: ["open", "close"], ended: "step-limit", exit: 0 });
+    expect([ended, status]).toEqual(["partial", 1]);
+  });
+
   test("a journey that names no step ends as the explorer says", () => {
     const { output, ended } = explore(project(""), { does: [], ended: "finished", exit: 0 });
     expect(output).toContain("its steps are not checked: the journey names none in its header");
@@ -148,8 +159,8 @@ describe("an exploration, run and recorded", () => {
   });
 
   test.each([
-    ["reached the step limit with findings", { does: ["open", "close"], ended: "step-limit", exit: 1 }, 1],
-    ["reached the step limit without findings", { does: ["open", "close"], ended: "step-limit", exit: 0 }, 1],
+    ["reached the step limit without a step of the journey", { does: ["open"], ended: "step-limit", exit: 1 }, 1],
+    ["reached the step limit with an error", { does: ["open", "close"], ended: "step-limit", errors: ["x"], exit: 1 }, 1],
     ["ran out of time", { does: ["open", "close"], ended: "time", exit: 0 }, 1],
     ["was stuck", { does: ["open", "close"], ended: "stuck", exit: 0 }, 1],
     ["was aborted", { does: ["open", "close"], ended: "aborted", exit: 0 }, 1],
