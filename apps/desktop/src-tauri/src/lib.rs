@@ -86,6 +86,7 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod media_guard;
 mod media_read;
+mod safe_write;
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
 mod window_caps;
@@ -179,6 +180,11 @@ pub fn read_dir_recursive(
     for entry in read {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
+
+        // A save in progress is not a file of the person, hidden or not.
+        if safe_write::is_temporary(&entry.file_name()) {
+            continue;
+        }
 
         // Hidden files (dotfiles) — skipped unless the user wants to see them.
         if name.starts_with('.') && !include_hidden_entries {
@@ -382,7 +388,7 @@ async fn write_file(path: String, content: String) -> Result<(), String> {
     if let Some(parent) = std::path::Path::new(&path).parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, &content).map_err(|e| e.to_string())
+    safe_write::write(Path::new(&path), content.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -523,6 +529,9 @@ pub fn find_in_files_impl(
                 break;
             }
             let name = entry.file_name().to_string_lossy().to_string();
+            if safe_write::is_temporary(&entry.file_name()) {
+                continue;
+            }
             if name.starts_with('.') && !include_hidden_entries {
                 continue;
             }
@@ -885,35 +894,153 @@ fn is_content_change(kind: &notify::EventKind) -> bool {
     CONTENT_EVENTS.matches(kind)
 }
 
-/// `RecommendedWatcher` that drops non-content events before the debouncer
-/// sees them.
-pub struct ContentWatcher(notify::RecommendedWatcher);
+/// What a `ContentWatcher` looks at besides the paths it was asked for.
+#[derive(Default)]
+struct Watched {
+    /// Paths the caller asked for.
+    asked: std::collections::HashSet<PathBuf>,
+    /// Folders watched only to follow some files in them, and those files: the
+    /// real path of each, and the path the caller knows it by.
+    #[cfg(target_os = "linux")]
+    folders: std::collections::HashSet<PathBuf>,
+    #[cfg(target_os = "linux")]
+    files: std::collections::HashMap<PathBuf, PathBuf>,
+}
+
+impl Watched {
+    /// The path the caller must see for an event on `path`; `None` when the
+    /// event is not about something it asked for.
+    fn seen_as(&self, path: PathBuf) -> Option<PathBuf> {
+        if path.file_name().is_some_and(safe_write::is_temporary) {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(asked) = self.files.get(&path) {
+                return Some(asked.clone());
+            }
+            let helper = |p: &Path| self.folders.contains(p) && !self.asked.contains(p);
+            if !self.asked.contains(&path) && (helper(&path) || path.parent().is_some_and(helper)) {
+                return None;
+            }
+        }
+        Some(path)
+    }
+
+    /// `None` when nothing in the event is left for the caller.
+    fn filter(&self, mut event: notify::Event) -> Option<notify::Event> {
+        if !is_content_change(&event.kind) {
+            return None;
+        }
+        // Windows also reports a folder as modified when an entry in it comes
+        // or goes, as in every save. The entry has its own event; the one of the
+        // folder would tell the frontend that every file in it changed.
+        #[cfg(windows)]
+        if matches!(
+            event.kind,
+            notify::EventKind::Modify(notify::event::ModifyKind::Any)
+        ) && event.paths.iter().all(|p| p.is_dir())
+        {
+            return None;
+        }
+        // An event without paths (a rescan) is for the caller as it is.
+        if event.paths.is_empty() {
+            return Some(event);
+        }
+        event.paths = std::mem::take(&mut event.paths)
+            .into_iter()
+            .filter_map(|path| self.seen_as(path))
+            .collect();
+        (!event.paths.is_empty()).then_some(event)
+    }
+}
+
+/// `RecommendedWatcher` that drops, before the debouncer sees them, the events
+/// that change no content and the ones of a save in progress, and that keeps
+/// following a file after a save replaced it.
+pub struct ContentWatcher {
+    inner: notify::RecommendedWatcher,
+    watched: std::sync::Arc<Mutex<Watched>>,
+}
+
+impl ContentWatcher {
+    fn watched(&self) -> std::sync::MutexGuard<'_, Watched> {
+        self.watched.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// inotify watches the file itself, not its name: the watch dies with the
+    /// file a save replaces. The folder tells about the file that took the name.
+    /// The watch on the file stays, for a change through another hard link.
+    #[cfg(target_os = "linux")]
+    fn follow_replacements(&mut self, path: &Path) -> notify::Result<()> {
+        let Ok(real) = std::fs::canonicalize(path) else {
+            return Ok(());
+        };
+        let Some(folder) = real.parent().filter(|_| real.is_file()) else {
+            return Ok(());
+        };
+        let folder = folder.to_path_buf();
+        {
+            let mut watched = self.watched();
+            watched.files.insert(real, path.to_path_buf());
+            if !watched.folders.insert(folder.clone()) || watched.asked.contains(&folder) {
+                return Ok(());
+            }
+        }
+        notify::Watcher::watch(
+            &mut self.inner,
+            &folder,
+            notify::RecursiveMode::NonRecursive,
+        )
+    }
+}
 
 impl notify::Watcher for ContentWatcher {
     fn new<F: notify::EventHandler>(
         mut handler: F,
         config: notify::Config,
     ) -> notify::Result<Self> {
-        notify::RecommendedWatcher::new(
-            move |res: notify::Result<notify::Event>| match res {
-                Ok(event) if !is_content_change(&event.kind) => {}
-                res => handler.handle_event(res),
+        let watched = std::sync::Arc::<Mutex<Watched>>::default();
+        let filter = watched.clone();
+        let inner = notify::RecommendedWatcher::new(
+            move |res: notify::Result<notify::Event>| {
+                let res = match res {
+                    Ok(event) => {
+                        let watched = filter.lock().unwrap_or_else(|e| e.into_inner());
+                        match watched.filter(event) {
+                            Some(event) => Ok(event),
+                            None => return,
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                handler.handle_event(res);
             },
             config,
-        )
-        .map(Self)
+        )?;
+        Ok(Self { inner, watched })
     }
 
     fn watch(&mut self, path: &Path, mode: notify::RecursiveMode) -> notify::Result<()> {
-        self.0.watch(path, mode)
+        self.watched().asked.insert(path.to_path_buf());
+        self.inner.watch(path, mode)?;
+        #[cfg(target_os = "linux")]
+        self.follow_replacements(path)?;
+        Ok(())
     }
 
     fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
-        self.0.unwatch(path)
+        {
+            let mut watched = self.watched();
+            watched.asked.remove(path);
+            #[cfg(target_os = "linux")]
+            watched.files.retain(|_, asked| asked != path);
+        }
+        self.inner.unwatch(path)
     }
 
     fn configure(&mut self, option: notify::Config) -> notify::Result<bool> {
-        self.0.configure(option)
+        self.inner.configure(option)
     }
 
     fn kind() -> notify::WatcherKind {
@@ -3114,6 +3241,154 @@ mod tests {
             events.iter().any(|p| p.contains("a.md")),
             "expected a fs-change event payload mentioning a.md; got {events:?}",
         );
+    }
+
+    // ── A save and the watchers ──────────────────────────────────────────
+
+    /// The payloads of one event of the app, with the text `doc` had when each
+    /// arrived: what the frontend compares to know its own save.
+    fn collect_payloads(
+        app: &tauri::App<MockRuntime>,
+        event: &str,
+        doc: &Path,
+    ) -> std::sync::mpsc::Receiver<(Vec<String>, String)> {
+        let (sender, payloads) = std::sync::mpsc::channel();
+        let sender = StdMutex::new(sender);
+        let doc = doc.to_path_buf();
+        app.listen(event, move |event| {
+            let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+            let paths = payload["paths"].as_array().unwrap().iter();
+            let paths = paths.map(|p| p.as_str().unwrap().to_string()).collect();
+            let text = fs::read_to_string(&doc).unwrap_or_default();
+            let _ = sender.lock().unwrap().send((paths, text));
+        });
+        payloads
+    }
+
+    /// Every path the app reports until it stays quiet, and the last text read.
+    /// The quiet time is longer than the delay of both watchers (500 and 800 ms).
+    fn reported(
+        payloads: &std::sync::mpsc::Receiver<(Vec<String>, String)>,
+    ) -> (usize, Vec<String>, String) {
+        let mut batches = 0;
+        let mut all = std::collections::BTreeSet::new();
+        let mut last = String::new();
+        let mut wait = Duration::from_secs(10);
+        while let Ok((paths, text)) = payloads.recv_timeout(wait) {
+            batches += 1;
+            all.extend(paths);
+            last = text;
+            wait = Duration::from_millis(1200);
+        }
+        (batches, all.into_iter().collect(), last)
+    }
+
+    fn shown(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    /// macOS reports the real path, and its temporary folder is behind a link.
+    fn real_folder(dir: &tempfile::TempDir) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            fs::canonicalize(dir.path()).unwrap()
+        } else {
+            dir.path().to_path_buf()
+        }
+    }
+
+    /// Saves twice through `through`, as autosave does, and then changes the
+    /// file as another program: each time the app reports `doc` and nothing else.
+    fn reports_only(
+        payloads: &std::sync::mpsc::Receiver<(Vec<String>, String)>,
+        doc: &Path,
+        through: &Path,
+    ) {
+        let only = vec![shown(doc)];
+        for text in ["first save", "second save"] {
+            tauri::async_runtime::block_on(super::write_file(shown(through), text.into())).unwrap();
+            let (batches, paths, seen) = reported(payloads);
+            assert_eq!((&paths, seen.as_str()), (&only, text));
+            // The debouncer sometimes delivers one change twice, when its events
+            // are some microseconds apart. Never more than that.
+            assert!((1..=2).contains(&batches), "{text}: {batches}");
+        }
+        fs::write(through, "from another program").unwrap();
+        let (_, paths, seen) = reported(payloads);
+        assert_eq!((paths, seen.as_str()), (only, "from another program"));
+    }
+
+    fn start_watching(app: &tauri::App<MockRuntime>, dirs: bool, path: &Path) {
+        let (handle, paths) = (app.handle().clone(), vec![shown(path)]);
+        tauri::async_runtime::block_on(async {
+            if dirs {
+                watch_dirs(handle, paths).await.unwrap();
+            } else {
+                watch_paths(handle, paths).await.unwrap();
+            }
+        });
+        // macOS takes a moment to start the stream.
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    #[test]
+    fn a_save_reports_only_the_watched_file_and_keeps_following_it() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let doc = real_folder(&dir).join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        // A neighbour in the same folder is not reported.
+        fs::write(real_folder(&dir).join("other.md"), "old").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let payloads = collect_payloads(&app, "fs-change", &doc);
+        start_watching(&app, false, &doc);
+        fs::write(real_folder(&dir).join("other.md"), "new").unwrap();
+        reports_only(&payloads, &doc, &doc);
+    }
+
+    #[test]
+    fn a_save_reports_only_the_file_in_a_watched_folder() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = real_folder(&dir);
+        // In a subfolder: Windows reports a change of the subfolder too.
+        let doc = root.join("sub").join("doc.md");
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(&doc, "old").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let payloads = collect_payloads(&app, "fs-tree-change", &doc);
+        start_watching(&app, true, &root);
+        reports_only(&payloads, &doc, &doc);
+    }
+
+    // Linux only: macOS names the target of the link, and Windows watches the
+    // folder of the link, where nothing happens. Both as before.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_through_a_watched_link_reports_the_link() {
+        let app = build_test_app();
+        let (dir, elsewhere) = (tempdir().unwrap(), tempdir().unwrap());
+        let doc = elsewhere.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let link = dir.path().join("link.md");
+        crate::test_links::link_file(&doc, &link);
+        let payloads = collect_payloads(&app, "fs-change", &link);
+        start_watching(&app, false, &link);
+        reports_only(&payloads, &link, &link);
+    }
+
+    /// The watch on the file itself, which the one on its folder does not replace.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_change_through_another_hard_link_reports_the_watched_name() {
+        let app = build_test_app();
+        let (dir, elsewhere) = (tempdir().unwrap(), tempdir().unwrap());
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let other = elsewhere.path().join("other.md");
+        fs::hard_link(&doc, &other).unwrap();
+        let payloads = collect_payloads(&app, "fs-change", &doc);
+        start_watching(&app, false, &doc);
+        reports_only(&payloads, &doc, &other);
     }
 
     /// Deep recursion must not stack-overflow. Use 100 levels with very short

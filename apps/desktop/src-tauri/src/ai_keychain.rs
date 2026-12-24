@@ -199,7 +199,7 @@ pub async fn ai_write_config(app: AppHandle, contents: String) -> Result<(), Str
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, contents).map_err(|e| e.to_string())
+    crate::safe_write::write(&path, contents.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
