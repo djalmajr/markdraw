@@ -876,7 +876,9 @@ export function FileTreeItem(props: FileTreeItemProps) {
                 : <IconFilePlain width={14} height={14} />
             }
             onCommit={(name) => {
-              const c = app.creatingAt()!;
+              const c = app.creatingAt();
+              // Its workspace closed while the row was leaving the page.
+              if (!c) return;
               app.setCreatingAt(null);
               props.onCreate?.(c.parentPath, name, c.kind, props.rootId);
             }}

@@ -1577,6 +1577,8 @@ export function createAppState(config: AppStateConfig) {
     });
     // Remove from order
     setRootOrder((prev) => prev.filter((id) => id !== rootId));
+    // A name field asked for in this folder has nowhere to open any more.
+    if (creatingAt()?.rootId === rootId) setCreatingAt(null);
     for (const pane of paneManager.panes()) {
       const documentRoot = documentRootId(pane);
       if (documentRoot !== rootId) {

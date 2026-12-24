@@ -7,7 +7,7 @@
 // the palette themselves are in tests/e2e/tauri/create-with-hidden-sidebar.e2e.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flush } from "solid-js";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { createAppState } from "../composables/create-app-state.ts";
 import { AppShell } from "./app-shell.tsx";
@@ -235,6 +235,23 @@ describe("the name field of a new entry where the tree hides its place", () => {
     expect(shownRows(shell)).toEqual(["docs", "top.md"]);
   });
 
+  it("New File of a collapsed workspace's own menu opens it", async () => {
+    const shell = mountShell([ONE()]);
+    shell.state.toggleRootCollapsed("/one");
+    flush();
+    const press = (el: HTMLElement) => {
+      fireEvent.pointerDown(el, { button: 0, pointerType: "mouse" });
+      flush();
+      fireEvent.pointerUp(el, { button: 0, pointerType: "mouse" });
+      flush();
+      fireEvent.click(el);
+      flush();
+    };
+    press(shell.container.querySelector<HTMLElement>(".workspace-root-btn")!);
+    press(screen.getByRole("menuitem", { name: "New File" }));
+    expect(placeOf(await openField(shell))).toBe("one:");
+  });
+
   it("a filter that leaves the folder out shows it while the field is open, and keeps its text", async () => {
     const shell = mountShell([ONE(), TWO()]);
     const filter = typeFilter(shell, "top");
@@ -277,5 +294,164 @@ describe("the name field of a new entry where the tree hides its place", () => {
     hideSidebar(shell);
     shell.state.setCreatingAt({ parentPath: "", rootId: "/empty", kind: "file" });
     expect(placeOf(await openField(shell))).toBe("empty:");
+  });
+});
+
+// Review F1 of MRK-226. A request can outlive its field, or never get one: the
+// document of a folder the tree does not list still names that folder. What the
+// person does on the tree must keep working, as with no request at all.
+describe("the tree while a new entry was asked for", () => {
+    function workspaceChevron(shell: Shell, name: string): void {
+    const header = [...shell.container.querySelectorAll<HTMLElement>(".workspace-root-header")]
+      .find((el) => el.querySelector(".workspace-root-name")!.textContent === name)!;
+    fireEvent.click(header.querySelector(".tree-chevron")!);
+    flush();
+  }
+
+  const collapsed = ({ state }: Shell, id: string) => state.rootsList().find((r) => r.id === id)!.collapsed;
+
+  function openFile(shell: Shell, rootId: string, entry: FSEntry): void {
+    scrolled = [];
+    shell.state.setSelectedRootId(rootId);
+    shell.state.setSelectedFile(entry);
+    flush();
+  }
+
+  /** Asks for a field in a folder the tree does not list. */
+  function askUnlisted(shell: Shell): void {
+    shell.state.setCreatingAt({ parentPath: ".notes/private", rootId: "/one", kind: "file" });
+    flush();
+    expect(fields(shell)).toHaveLength(0);
+  }
+
+  it("folder not listed: a collapsed workspace is left alone, and one the person collapses stays collapsed", () => {
+    const shell = mountShell([ONE(), TWO()]);
+    workspaceChevron(shell, "one");
+    askUnlisted(shell);
+    expect(collapsed(shell, "/one")).toBe(true);
+    workspaceChevron(shell, "one");
+    expect(collapsed(shell, "/one")).toBe(false);
+    workspaceChevron(shell, "one");
+    expect(collapsed(shell, "/one")).toBe(true);
+    expect(shownRows(shell)).toEqual(["docs", "top.md"]);
+  });
+
+  it("folder not listed: the tree scrolls to another file that opens", async () => {
+    const shell = mountShell([ONE()]);
+    askUnlisted(shell);
+    openFile(shell, "/one", DEEP);
+    await vi.waitFor(() => expect(scrolled).toContain(DEEP.path));
+  });
+
+  it("folder not listed: a filter with no match shows the empty message", () => {
+    const shell = mountShell([ONE()]);
+    askUnlisted(shell);
+    typeFilter(shell, "no-such-name");
+    expect(shell.container.querySelector(".file-tree-empty")).not.toBeNull();
+    expect(shownRows(shell)).toEqual([]);
+  });
+
+  it("folder partly listed: nothing opens and no row is added", () => {
+    const shell = mountShell([ONE()]);
+    shell.state.setCreatingAt({ parentPath: "docs/.private", rootId: "/one", kind: "file" });
+    flush();
+    expect(shownRows(shell)).toEqual(["docs", "top.md"]);
+    typeFilter(shell, "top");
+    expect(shownRows(shell)).toEqual(["top.md"]);
+  });
+
+  it("workspace closed: the request ends, and the tree scrolls to a file of another workspace", async () => {
+    const shell = mountShell([ONE(), TWO()]);
+    shell.state.setCreatingAt({ parentPath: "docs", rootId: "/two", kind: "file" });
+    await openField(shell);
+    shell.state.removeRoot("/two");
+    flush();
+    expect(shell.state.creatingAt()).toBeNull();
+    openFile(shell, "/one", DEEP);
+    await vi.waitFor(() => expect(scrolled).toContain(DEEP.path));
+
+    // The folder opened again does not bring the field back.
+    shell.state.addRoot(TWO());
+    flush();
+    expect(fields(shell)).toHaveLength(0);
+  });
+
+  it("another workspace closed: the field stays", async () => {
+    const shell = mountShell([ONE(), TWO()]);
+    shell.state.setCreatingAt({ parentPath: "docs", rootId: "/two", kind: "file" });
+    await openField(shell);
+    shell.state.removeRoot("/one");
+    flush();
+    expect(placeOf(await openField(shell))).toBe("two:docs");
+  });
+
+  for (const parentPath of ["", "docs"]) {
+    it(`workspace closed: a blur of the leaving field creates nothing (in "${parentPath}")`, async () => {
+      const shell = mountShell([ONE(), TWO()]);
+      shell.state.setCreatingAt({ parentPath, rootId: "/two", kind: "file" });
+      const field = await openField(shell);
+      fireEvent.keyDown(field, { key: "i" });
+      field.value = "idea.md";
+      const errors: unknown[] = [];
+      const onError = (event: ErrorEvent) => { errors.push(event.error); event.preventDefault(); };
+      window.addEventListener("error", onError);
+      try {
+        shell.state.removeRoot("/two");
+        flush();
+        // Some engines send the blur of a focused field that leaves the page.
+        field.dispatchEvent(new FocusEvent("blur"));
+        flush();
+      } finally {
+        window.removeEventListener("error", onError);
+      }
+      expect(errors).toEqual([]);
+      expect(shell.onCreate).not.toHaveBeenCalled();
+    });
+  }
+
+  it("field untouched: the workspace the person collapses stays collapsed, and the next request opens it", async () => {
+    const shell = mountShell([ONE()]);
+    shell.state.setCreatingAt({ parentPath: "docs", rootId: "/one", kind: "file" });
+    await openField(shell);
+    workspaceChevron(shell, "one");
+    expect(collapsed(shell, "/one")).toBe(true);
+    expect(fields(shell)).toHaveLength(0);
+    // With no field on the screen, a filter with no match says so.
+    const filter = typeFilter(shell, "no-such-name");
+    expect(shell.container.querySelector(".file-tree-empty")).not.toBeNull();
+    fireEvent.input(filter, { target: { value: "" } });
+    flush();
+
+    shell.state.setCreatingAt({ parentPath: "docs", rootId: "/one", kind: "file" });
+    expect(placeOf(await openField(shell))).toBe("one:docs");
+  });
+
+  it("field untouched: the folder the person closes stays closed, also after the sidebar comes back", async () => {
+    const shell = mountShell([ONE()]);
+    shell.state.setCreatingAt({ parentPath: "docs", rootId: "/one", kind: "file" });
+    await openField(shell);
+    chevron(shell, "docs");
+    expect(fields(shell)).toHaveLength(0);
+    expect(shownRows(shell)).toEqual(["docs", "top.md"]);
+    hideSidebar(shell);
+    shell.state.setSidebarVisible(true);
+    flush();
+    expect(shownRows(shell)).toEqual(["docs", "top.md"]);
+    openFile(shell, "/one", file("top.md"));
+    await vi.waitFor(() => expect(scrolled).toContain("top.md"));
+  });
+
+  it("field untouched: closing a folder that only the field kept in the list brings the empty message back", async () => {
+    const shell = mountShell([root("/one", [dir("media", [file("media/photo.png")])])]);
+    shell.state.setShowAllDirs(false);
+    shell.state.setShowAllFiles(false);
+    flush();
+    expect(shell.container.querySelector(".file-tree-empty")).not.toBeNull();
+    shell.state.setCreatingAt({ parentPath: "media", rootId: "/one", kind: "file" });
+    await openField(shell);
+    expect(shell.container.querySelector(".file-tree-empty")).toBeNull();
+    chevron(shell, "media");
+    expect(shell.container.querySelector(".file-tree-empty")).not.toBeNull();
+    expect(shownRows(shell)).toEqual([]);
   });
 });
