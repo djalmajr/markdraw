@@ -48,6 +48,10 @@ function fixture(platform = "Linux x86_64") {
   let setupPause: ReturnType<typeof pause> | undefined;
   let hidePause: ReturnType<typeof pause> | undefined;
   let visibilityPause: ReturnType<typeof pause> | undefined;
+  let symbolicPause: ReturnType<typeof pause> | undefined;
+  let symbolicAnswer: () => boolean = () => false;
+  // What the bar shows: the last icon the live tray received.
+  let shown: "none" | "image" | "symbolic" = "none";
 
   const resource = (live: Set<number>) => {
     const rid = nextRid++;
@@ -66,6 +70,14 @@ function fixture(platform = "Linux x86_64") {
     async invoke<T>(command: string, args?: InvokeArgs) {
       calls.push({ command, args });
       if (command === "system_theme") return "light" as T;
+      if (command === "set_symbolic_tray_icon") {
+        await symbolicPause?.wait();
+        // Like the Rust side: a tray that is gone answers false.
+        const accepted = symbolicAnswer() && args !== undefined && "id" in args
+          && args.id === "markdraw-tray" && trayRid !== undefined;
+        if (accepted) shown = "symbolic";
+        return accepted as T;
+      }
       if (command === "hide_main_window") {
         await hidePause?.wait();
         visible = false;
@@ -92,6 +104,7 @@ function fixture(platform = "Linux x86_64") {
       calls.push({ command: "plugin:tray|remove_by_id", args: { id } });
       if (trayRid !== undefined) icons.delete(trayRid);
       trayRid = undefined;
+      shown = "none";
     },
     async createItem(options) {
       if (options.id === "tray-show-hide") {
@@ -111,6 +124,7 @@ function fixture(platform = "Linux x86_64") {
       const icon = resource(icons);
       const { rid } = icon;
       trayRid = rid;
+      shown = "image";
       calls.push({ command: "plugin:tray|new", args: { rid } });
 
       const update = (command: string) => {
@@ -123,7 +137,10 @@ function fixture(platform = "Linux x86_64") {
       return {
         ...icon,
         async setTempDirPath() { update("plugin:tray|set_temp_dir_path"); },
-        async setIcon() { update("plugin:tray|set_icon"); },
+        async setIcon() {
+          update("plugin:tray|set_icon");
+          shown = "image";
+        },
       };
     },
     runtimeDir: async () => "/fixture",
@@ -153,6 +170,7 @@ function fixture(platform = "Linux x86_64") {
     setupPause?.resume();
     hidePause?.resume();
     visibilityPause?.resume();
+    symbolicPause?.resume();
     await sync.sync(false);
   };
 
@@ -162,6 +180,7 @@ function fixture(platform = "Linux x86_64") {
     get available() { return available; },
     get visible() { return visible; },
     get minimized() { return minimized; },
+    get shown() { return shown; },
     get commands() { return calls.map((call) => call.command); },
     calls, icons, menus, images, closed, unlistens, invalidUpdates, errors, listeners,
     failNextSetup() { failNextTray = true; },
@@ -171,6 +190,10 @@ function fixture(platform = "Linux x86_64") {
     releaseHide() { hidePause?.resume(); },
     waitForVisibilityRead() { return (visibilityPause = pause()).started; },
     releaseVisibility() { visibilityPause?.resume(); },
+    answerSymbolic(answer: () => boolean) { symbolicAnswer = answer; },
+    waitForSymbolicStart() { return (symbolicPause = pause()).started; },
+    releaseSymbolic() { symbolicPause?.resume(); },
+    count(command: string) { return calls.filter((call) => call.command === command).length; },
     async triggerShowHide() {
       expect(showHideAction).toBeDefined();
       await showHideAction!();
@@ -321,6 +344,135 @@ describe("ciclo de vida do tray", () => {
 
     expect(setup).not.toHaveBeenCalled();
     expect(t.commands).not.toContain("plugin:tray|remove_by_id");
+  });
+});
+
+describe("ícone simbólico no Linux", () => {
+  const SET_ICON = "plugin:tray|set_icon";
+  const SYMBOLIC = "set_symbolic_tray_icon";
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("mantém o ícone simbólico aceito quando o tema muda", async () => {
+    const t = fixture();
+    t.answerSymbolic(() => true);
+    await t.sync.sync(true);
+    await settle();
+    expect(t.shown).toBe("symbolic");
+
+    await t.themeChange("dark");
+    await t.themeChange("light");
+
+    expect(t.calls.filter((call) => call.command === SYMBOLIC).map((call) => call.args))
+      .toEqual([{ id: "markdraw-tray" }]);
+    expect(t.commands.indexOf(SYMBOLIC)).toBeGreaterThan(t.commands.indexOf("plugin:tray|new"));
+    expect(t.count(SET_ICON)).toBe(0);
+    expect(t.shown).toBe("symbolic");
+  });
+
+  it("mantém o ícone aceito quando o tema muda com o comando em curso", async () => {
+    const t = fixture();
+    t.answerSymbolic(() => true);
+    const started = t.waitForSymbolicStart();
+    await t.sync.sync(true);
+    await started;
+    expect(t.available).toBe(true);
+
+    await t.themeChange("dark");
+    expect(t.count(SET_ICON)).toBe(0);
+    t.releaseSymbolic();
+    await settle();
+
+    expect(t.count(SET_ICON)).toBe(0);
+    expect(t.shown).toBe("symbolic");
+  });
+
+  it("aplica o tema que chegou com o comando em curso quando ele recusa", async () => {
+    const t = fixture();
+    const started = t.waitForSymbolicStart();
+    await t.sync.sync(true);
+    await started;
+    await t.themeChange("dark");
+
+    t.releaseSymbolic();
+    await settle();
+
+    expect(t.count(SET_ICON)).toBe(1);
+    expect(t.shown).toBe("image");
+  });
+
+  it.each([
+    ["recusa", () => false],
+    ["falha", () => { throw new Error("synthetic symbolic failure"); }],
+  ])("segue o tema como antes quando o comando %s", async (_name, answer) => {
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      const t = fixture();
+      t.answerSymbolic(answer);
+      await t.sync.sync(true);
+      expect(t.available).toBe(true);
+      expect(t.errors).toEqual([]);
+
+      await t.themeChange("dark");
+      await t.themeChange("light");
+
+      expect(t.count(SYMBOLIC)).toBe(1);
+      expect(t.count(SET_ICON)).toBe(2);
+      expect(t.shown).toBe("image");
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  it.each([true, false])("não toca no tray desligado com o comando em curso (resposta %p)", async (answer) => {
+    const t = fixture();
+    t.answerSymbolic(() => answer);
+    const started = t.waitForSymbolicStart();
+    await t.sync.sync(true);
+    await started;
+    await t.themeChange("dark");
+
+    const disabling = t.sync.sync(false);
+    await settle();
+    // The icon outlives the command, so the answer never meets a dead tray.
+    expect(t.icons.size).toBe(1);
+    t.releaseSymbolic();
+    await disabling;
+    await settle();
+
+    expect(t.count(SET_ICON)).toBe(0);
+    expect(t.invalidUpdates).toEqual([]);
+    expect(t.icons.size).toBe(0);
+    expect(t.images.size).toBe(0);
+    expect(t.shown).toBe("none");
+  });
+
+  it("publica o ícone simbólico de novo ao desligar e religar", async () => {
+    const t = fixture();
+    t.answerSymbolic(() => true);
+    await t.sync.sync(true);
+    await settle();
+    await t.sync.sync(false);
+    expect(t.shown).toBe("none");
+
+    await t.sync.sync(true);
+    await settle();
+    await t.themeChange("dark");
+
+    expect(t.count(SYMBOLIC)).toBe(2);
+    expect(t.shown).toBe("symbolic");
+    expect(t.count(SET_ICON)).toBe(0);
+  });
+
+  it.each(["MacIntel", "Win32"])("não chama o comando em %s", async (platform) => {
+    const t = fixture(platform);
+    t.answerSymbolic(() => true);
+    await t.sync.sync(true);
+    await settle();
+
+    expect(t.count("plugin:tray|new")).toBe(1);
+    expect(t.count(SYMBOLIC)).toBe(0);
+    expect(t.shown).toBe("image");
   });
 });
 

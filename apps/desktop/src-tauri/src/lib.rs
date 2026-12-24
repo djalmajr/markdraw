@@ -78,6 +78,8 @@ use html_preview::{html_preview_clear_overlay, html_preview_register, html_previ
 #[cfg(any(target_os = "linux", test))]
 mod hyprland;
 mod media_read;
+#[cfg(target_os = "linux")]
+mod tray_symbolic;
 mod window_caps;
 
 // Pure-Rust helpers split out of this file so the Miri sub-crate
@@ -1276,6 +1278,24 @@ async fn hyprland_window_control() -> bool {
     }
 }
 
+/// Show the tray icon `id` as a symbolic one, which the Omarchy bar paints with
+/// its own text color (see tray_symbolic.rs). `false` means that the icon was
+/// left as it was: another desktop, no such tray, or a step that failed.
+#[tauri::command]
+async fn set_symbolic_tray_icon(app: tauri::AppHandle, id: String) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        tauri::async_runtime::spawn_blocking(move || tray_symbolic::show(&app, &id))
+            .await
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, id);
+        false
+    }
+}
+
 /// "dark" or "light" from GTK's dark-theme setting, which tao sets from the
 /// freedesktop portal when the window is created and on every switch.
 #[cfg(target_os = "linux")]
@@ -1710,6 +1730,7 @@ pub fn run() {
             hyprland_window_control,
             hide_window_menu,
             system_theme,
+            set_symbolic_tray_icon,
             window_capabilities,
             print_webview,
             write_file,
