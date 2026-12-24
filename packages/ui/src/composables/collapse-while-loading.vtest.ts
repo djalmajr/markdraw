@@ -582,4 +582,49 @@ describe("collapsing the split while a file loads (MRK-164)", () => {
 
     expect(shown(app.left)).toMatchObject({ text: "newer notes", saved: "newer notes", loading: false });
   });
+
+  it("an edit moved into a text file being read again, and saved before the read ends, stays on screen", async () => {
+    const app = await openSplit();
+    await app.open(0, notes);
+    await app.open(0, doc);
+    await app.open(1, notes);
+    app.type(app.right, "edited notes");
+    const read = holdRead("/a/notes.txt");
+    await app.open(0, notes);
+    await app.collapse();
+    await app.save();
+    read.resolve();
+    await settle();
+
+    expect(shown(app.left)).toMatchObject({ text: "edited notes", saved: "edited notes", loading: false });
+    expect(disk.get("/a/notes.txt")).toBe("edited notes");
+  });
+
+  it("an edit that moves into a background tab does not end the loading of the tab on screen", async () => {
+    const app = await openSplit();
+    await app.open(0, doc);
+    await app.open(1, doc);
+    app.type(app.right, "edited");
+    const read = holdRead("/a/other.md");
+    await app.open(0, other);
+    await app.collapse();
+    expect(shown(app.left)).toMatchObject({ loading: true, needsLoad: true });
+    read.resolve();
+    await settle();
+
+    expect(shown(app.left)).toMatchObject({ text: "disk /a/other.md", loading: false });
+  });
+
+  it("a clean tab that changed on disk keeps its mark when an edit moves in", async () => {
+    const app = await openSplit();
+    await app.open(0, doc);
+    await app.open(0, other);
+    app.left.tabs.updateTabContent("/a::doc.md", { diskChange: Symbol() });
+    flush();
+    await app.open(1, doc);
+    app.type(app.right, "edited");
+    await app.collapse();
+
+    expect(app.left.tabs.getTab("/a::doc.md")?.diskChange).toBeDefined();
+  });
 });
