@@ -26,7 +26,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 
@@ -64,10 +67,23 @@ impl From<io::Error> for Stop {
 
 /// Replace the content of `path`, or create it. The folder must exist.
 pub(crate) fn write(path: &Path, content: &[u8]) -> io::Result<()> {
+    write_beside_copies(path, content, || {})
+}
+
+/// The same, while the file may be read for a copy: `before_in_place` is called
+/// before a write in place, which such a reader could see half done.
+pub(crate) fn write_beside_copies(
+    path: &Path,
+    content: &[u8],
+    before_in_place: impl FnOnce(),
+) -> io::Result<()> {
     for _ in 0..ATTEMPTS {
         match replace(path, content) {
             Ok(()) => return Ok(()),
-            Err(Stop::InPlace) => return fs::write(path, content),
+            Err(Stop::InPlace) => {
+                before_in_place();
+                return fs::write(path, content);
+            }
             Err(Stop::Failed(error)) => return Err(error),
             // Again, now with the attributes of the file that is there.
             Err(Stop::Changed) => {}
@@ -88,12 +104,61 @@ fn id_of<'a>(name: &'a OsStr, suffix: &str) -> Option<&'a str> {
     ours.then_some(id)
 }
 
-/// Removes the file unless the save took it.
+/// Removes the new content unless the save took it. It stays while the old one
+/// is still aside (Windows): then neither could be put back, and alone the old
+/// one would pass for replaced (`remove_leftovers`).
 struct Temporary(PathBuf);
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let old = fs::symlink_metadata(self.0.with_extension(&OLD[1..]));
+        if old.is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            let _ = fs::remove_file(&self.0);
+        }
     }
+}
+
+/// Replacements that began and that ended, of any file. While one runs, a list
+/// of its folder can miss the file: its name goes from one entry to another.
+static BEGUN: AtomicU64 = AtomicU64::new(0);
+static ENDED: AtomicU64 = AtomicU64::new(0);
+
+struct Replacement;
+impl Replacement {
+    fn begin() -> Self {
+        BEGUN.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Replacement {
+    fn drop(&mut self) {
+        ENDED.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Calls `list` until no file was replaced meanwhile, and returns that result.
+/// If saves never leave it alone, returns all the results: a file that one of
+/// them missed is in another.
+pub(crate) fn undisturbed<T>(mut list: impl FnMut() -> T) -> Vec<T> {
+    const ATTEMPTS: usize = 10;
+    let mut all = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let ended = ENDED.load(Ordering::SeqCst);
+        let quiet = BEGUN.load(Ordering::SeqCst) == ended;
+        let listed = list();
+        if quiet && BEGUN.load(Ordering::SeqCst) == ended {
+            return vec![listed];
+        }
+        all.push(listed);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    all
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What another program does after the new content is on the disk and before
+    /// the last check: no wait of a test can hit that moment for sure.
+    static MEANWHILE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn replace(path: &Path, content: &[u8]) -> Result<(), Stop> {
@@ -120,6 +185,8 @@ fn replace(path: &Path, content: &[u8]) -> Result<(), Stop> {
     // `file` moves in, so it is closed before the replacement and the removal.
     fill(file, old.as_ref(), content)?;
 
+    #[cfg(test)]
+    MEANWHILE.with_borrow_mut(|act| act.iter_mut().for_each(|act| act()));
     unchanged(&real, old.as_ref())?;
     // Closed before the replacement: on Windows our own handle would refuse it,
     // and elsewhere the end of the old file is one of the events a watcher gets,
@@ -127,6 +194,7 @@ fn replace(path: &Path, content: &[u8]) -> Result<(), Stop> {
     #[cfg(windows)]
     let existed = old.is_some();
     drop(old);
+    let replacement = Replacement::begin();
     #[cfg(windows)]
     let replaced = if existed {
         replace_existing(&temporary.0, &real)
@@ -136,6 +204,7 @@ fn replace(path: &Path, content: &[u8]) -> Result<(), Stop> {
     #[cfg(not(windows))]
     let replaced = fs::rename(&temporary.0, &real);
 
+    drop(replacement);
     replaced?;
     // The name is free now: nothing to remove.
     std::mem::forget(temporary);
@@ -233,7 +302,9 @@ fn fill(mut file: File, old: Option<&File>, content: &[u8]) -> Result<(), Stop> 
     if let Some(old) = old {
         // Before the content: a file that must be written in place costs nothing.
         keep(old, &file).map_err(|error| {
-            if not_allowed(&error) {
+            // "Invalid": this file system, or the list of users of a sandbox,
+            // does not know the value.
+            if not_allowed(&error) || error.kind() == ErrorKind::InvalidInput {
                 Stop::InPlace
             } else {
                 // The disk may be failing: the old content is the only one.
@@ -540,8 +611,8 @@ fn replace_existing(new: &Path, target: &Path) -> io::Result<()> {
 /// - An old content alone (Windows) was replaced: the new content only loses its
 ///   name when it takes the one of the document. Something else held the old one
 ///   when the save tried to remove it.
-/// - Both together (Windows) are a replacement that stopped half way: they stay,
-///   for they may be the only copies.
+/// - Both together (Windows) are a replacement that stopped half way, or one
+///   that could put neither back: they stay, for they may be the only copies.
 fn remove_leftovers(folder: &Path) {
     static SEEN: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
     let first = SEEN
@@ -583,17 +654,23 @@ mod tests {
     use crate::test_links::link_file;
     use tempfile::{tempdir, TempDir};
 
+    /// Only ends a test that hangs.
+    const DEADLINE: Duration = Duration::from_secs(60);
+
     /// The command the frontend calls, on the thread of the test.
     fn save(path: &Path, content: &str) -> Result<(), String> {
-        tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
-            .unwrap()
-            .block_on(crate::write_file(
-                crate::file_queue::Place::last(&[path]),
-                path.to_string_lossy().into_owned(),
-                content.to_owned(),
-            ))
+            .unwrap();
+        let place = crate::file_queue::Place::last(&[path]);
+        let (path, content) = (path.to_string_lossy().into_owned(), content.to_owned());
+        let saved = runtime.block_on(async {
+            tokio::time::timeout(DEADLINE, crate::write_file(place, path, content)).await
+        });
+        // Without waiting for a save that hangs.
+        runtime.shutdown_background();
+        saved.expect("the save ends")
     }
 
     fn names(folder: &Path) -> Vec<String> {
@@ -957,13 +1034,130 @@ mod tests {
         let pipe = dir.path().join("pipe");
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
-        let (sender, received) = std::sync::mpsc::channel();
-        let reader = pipe.clone();
-        std::thread::spawn(move || sender.send(fs::read_to_string(reader)));
+        // Open for both, so neither this nor the save waits for the other end.
+        let mut held = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap();
         save(&pipe, "text").unwrap();
-        let text = received.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(text.unwrap(), "text");
         assert!(fs::metadata(&pipe).unwrap().file_type().is_fifo());
+        let mut text = [0; 4];
+        io::Read::read_exact(&mut held, &mut text).unwrap();
+        assert_eq!(&text, b"text");
+    }
+
+    /// Saves while another program acts just before each check of the target.
+    fn write_while(path: &Path, content: &str, act: impl FnMut() + 'static) -> io::Result<()> {
+        MEANWHILE.set(Some(Box::new(act)));
+        let written = write(path, content.as_bytes());
+        MEANWHILE.set(None);
+        written
+    }
+
+    #[test]
+    fn a_file_another_program_took_away_during_the_save_does_not_come_back() {
+        let (dir, doc) = folder_with_doc();
+        let (from, to) = (doc.clone(), dir.path().join("moved.md"));
+        let result = write_while(&doc, "new", move || fs::rename(&from, &to).unwrap());
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(names(dir.path()), ["moved.md"]);
+        assert_eq!(read(&dir.path().join("moved.md")), "old");
+    }
+
+    /// Puts another file, which only its owner can read, at `path`.
+    #[cfg(unix)]
+    fn put_private(path: &Path, content: &str) {
+        let other = path.with_file_name("other.md");
+        fs::write(&other, content).unwrap();
+        chmod(&other, 0o600);
+        fs::rename(&other, path).unwrap();
+    }
+
+    /// The file that is there now gives the attributes.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_another_program_replaced_during_the_save_keeps_its_attributes() {
+        let (dir, doc) = folder_with_doc();
+        chmod(&doc, 0o644);
+        let (target, mut acts) = (doc.clone(), 0);
+        write_while(&doc, "new", move || {
+            acts += 1;
+            if acts == 1 {
+                put_private(&target, "other");
+            }
+        })
+        .unwrap();
+        assert_eq!(mode(&doc), 0o600);
+        assert_eq!(read(&doc), "new");
+        assert_eq!(names(dir.path()), ["doc.md"]);
+    }
+
+    /// The save began without a file, and another program created it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_another_program_created_during_the_save_keeps_its_attributes() {
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        let (target, mut acts) = (doc.clone(), 0);
+        write_while(&doc, "new", move || {
+            acts += 1;
+            if acts == 1 {
+                put_private(&target, "other");
+            }
+        })
+        .unwrap();
+        assert_eq!(mode(&doc), 0o600);
+        assert_eq!(read(&doc), "new");
+        assert_eq!(names(dir.path()), ["doc.md"]);
+    }
+
+    /// It never answers "saved" without the text on the disk.
+    #[test]
+    fn a_file_another_program_replaces_each_time_is_an_error() {
+        let (dir, doc) = folder_with_doc();
+        let (target, mut acts) = (doc.clone(), 0);
+        let result = write_while(&doc, "new", move || {
+            acts += 1;
+            let other = target.with_file_name("other.md");
+            fs::write(&other, format!("other {acts}")).unwrap();
+            fs::rename(&other, &target).unwrap();
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::ResourceBusy);
+        assert_eq!(read(&doc), "other 5");
+        assert_eq!(names(dir.path()), ["doc.md"]);
+    }
+
+    /// Windows, when neither content could be put back under the name of the
+    /// document: both stay, now and after the cleaning.
+    #[test]
+    fn two_contents_that_could_not_be_put_back_both_stay() {
+        let dir = tempdir().unwrap();
+        let Ok((temporary, file)) = create(dir.path(), false) else {
+            panic!("the folder accepts a new file");
+        };
+        drop(file);
+        let (new, old) = (temporary.0.clone(), temporary.0.with_extension("bak"));
+        fs::write(&new, "new").unwrap();
+        fs::write(&old, "old").unwrap();
+        drop(temporary);
+        save(&dir.path().join("other.md"), "text").unwrap();
+        assert_eq!(read(&new), "new");
+        assert_eq!(read(&old), "old");
+    }
+
+    #[test]
+    fn a_folder_is_listed_again_when_a_file_was_replaced_meanwhile() {
+        let (_dir, doc) = folder_with_doc();
+        let mut lists = 0;
+        // Saves of other tests may disturb more lists, never fewer.
+        undisturbed(|| {
+            lists += 1;
+            if lists <= 2 {
+                save(&doc, "new").unwrap();
+            }
+        });
+        assert!(lists >= 3, "{lists}");
     }
 
     #[cfg(target_os = "linux")]
@@ -1118,7 +1312,7 @@ mod tests {
             }
             fails_whole(libc::SYS_faccessat2, libc::EIO);
             filtered_whole(creations(libc::EIO), libc::EIO);
-            for errno in [libc::EPERM, libc::EACCES, libc::EOPNOTSUPP] {
+            for errno in [libc::EPERM, libc::EACCES, libc::EOPNOTSUPP, libc::EINVAL] {
                 let (_dir, doc) = folder_with_doc();
                 set_attribute(&doc, "user.tag", b"red");
                 let replaced = failing(libc::SYS_fsetxattr, errno, || replaced_by_a_save(&doc));
@@ -1140,56 +1334,6 @@ mod tests {
             let (dir, doc) = folder_with_doc();
             let replaced = failing(RENAME, libc::EBUSY, || replaced_by_a_save(&doc));
             assert!(!replaced);
-            assert_eq!(names(dir.path()), ["doc.md"]);
-        }
-
-        /// Another program acts while the new content goes to the disk: the save
-        /// is stopped at its flush, on a file system in user space being the
-        /// only other way.
-        fn during_the_flush(doc: &Path, act: impl FnOnce() + Send) -> Result<(), String> {
-            use notify::Watcher;
-            let folder = doc.parent().unwrap().to_path_buf();
-            let (sender, events) = std::sync::mpsc::channel();
-            let mut watcher = notify::recommended_watcher(sender).unwrap();
-            watcher
-                .watch(&folder, notify::RecursiveMode::NonRecursive)
-                .unwrap();
-            // Long enough for the other program to act before the write ends.
-            let content = "n".repeat(64 * 1024 * 1024);
-            std::thread::scope(|scope| {
-                let saving = scope.spawn(|| save(doc, &content));
-                loop {
-                    let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
-                    if event.unwrap().kind.is_create() {
-                        break;
-                    }
-                }
-                act();
-                saving.join().unwrap()
-            })
-        }
-
-        #[test]
-        fn a_file_another_program_took_away_during_the_save_does_not_come_back() {
-            let (dir, doc) = folder_with_doc();
-            let moved = dir.path().join("moved.md");
-            let result = during_the_flush(&doc, || fs::rename(&doc, &moved).unwrap());
-            assert_eq!(result, Err(text(libc::ENOENT)));
-            assert_eq!(names(dir.path()), ["moved.md"]);
-            assert_eq!(read(&moved), "old");
-        }
-
-        /// The file that is there now gives the attributes.
-        #[test]
-        fn a_file_another_program_replaced_during_the_save_keeps_its_attributes() {
-            let (dir, doc) = folder_with_doc();
-            chmod(&doc, 0o644);
-            let other = dir.path().join("other.md");
-            fs::write(&other, "other").unwrap();
-            chmod(&other, 0o600);
-            during_the_flush(&doc, || fs::rename(&other, &doc).unwrap()).unwrap();
-            assert_eq!(mode(&doc), 0o600);
-            assert_eq!(fs::metadata(&doc).unwrap().len(), 64 * 1024 * 1024);
             assert_eq!(names(dir.path()), ["doc.md"]);
         }
 
@@ -1354,9 +1498,13 @@ mod tests {
             assert!(replaced_by_a_save(&doc));
             assert_eq!(fs::metadata(&doc).unwrap().gid(), group);
             save(&doc, "old").unwrap();
-            let replaced = failing(libc::SYS_fchown, libc::EPERM, || replaced_by_a_save(&doc));
-            assert!(!replaced);
-            assert_eq!(fs::metadata(&doc).unwrap().gid(), group);
+            // "Invalid" is the answer in a sandbox that does not know the group.
+            for errno in [libc::EPERM, libc::EINVAL] {
+                let replaced = failing(libc::SYS_fchown, errno, || replaced_by_a_save(&doc));
+                assert!(!replaced, "{errno}");
+                assert_eq!(fs::metadata(&doc).unwrap().gid(), group);
+                save(&doc, "old").unwrap();
+            }
             assert_eq!(names(dir.path()), ["doc.md"]);
         }
 

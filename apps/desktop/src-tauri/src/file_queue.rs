@@ -11,6 +11,11 @@
 //! any order. Nothing there touches the disk, for that thread is the one of the
 //! window.
 //!
+//! The folder a copy reads is different: a save inside it does not wait for the
+//! copy, which can take long. A save replaces its file in one step, so the copy
+//! gets the old text or the new one, whole; one that must write in place waits
+//! for the copy (`Turn::wait_for_copies`). All else waits as usual.
+//!
 //! Paths are compared by name and by what they really are (through links). The
 //! second needs the disk, so an operation learns it on a thread of its own, and
 //! again after each wait. An operation that has not learned it yet makes the
@@ -50,10 +55,56 @@ struct Operation {
     stage: Stage,
     /// Every name of what it touches, as asked and as found on the disk.
     names: HashSet<PathBuf>,
+    /// The ones of `names` that a copy only reads: its source.
+    read: HashSet<PathBuf>,
+    kind: Kind,
     /// The names in `names` include the ones found on the disk.
     known: bool,
     /// Which call of the frontend this is, until its command starts.
     call: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Save,
+    /// It only reads its first path.
+    Copy,
+    /// It takes its first path away: a rename, a move or a delete.
+    Removal,
+    Creation,
+}
+
+impl Kind {
+    fn of(command: &str) -> Self {
+        match command {
+            "write_file" | "ai_write_config" => Self::Save,
+            "copy_path" => Self::Copy,
+            "rename_file" | "move_path" | "trash_path" => Self::Removal,
+            _ => Self::Creation,
+        }
+    }
+}
+
+impl Operation {
+    fn touches(&self, other: &Operation) -> bool {
+        overlap(&self.names, &other.names)
+    }
+
+    /// Does this save only touch files inside the folder that `copy` reads?
+    fn is_beside(&self, copy: &Operation) -> bool {
+        let inside = |name: &PathBuf| {
+            copy.read
+                .iter()
+                .any(|folder| within(name, folder) && !within(folder, name))
+        };
+        let written = copy.names.difference(&copy.read).cloned().collect();
+        self.kind == Kind::Save
+            && copy.kind == Kind::Copy
+            && !overlap(&self.names, &written)
+            && self.names.iter().all(|name| {
+                inside(name) || !copy.read.iter().any(|f| within(f, name) || within(name, f))
+            })
+    }
 }
 
 /// What an operation took away, for the ones that were already waiting.
@@ -94,7 +145,7 @@ impl List {
             if other.id == id || (other.id > id && other.stage == Stage::Waiting) {
                 continue;
             }
-            if overlap(&own.names, &other.names) {
+            if own.touches(other) && !own.is_beside(other) {
                 return Look::Blocked;
             }
             let end = other.arrived + UNKNOWN;
@@ -111,7 +162,15 @@ impl List {
         let own = &self.operations[self.position(id)];
         self.operations
             .iter()
-            .any(|o| o.id < id && !o.known && overlap(&own.names, &o.names))
+            .any(|o| o.id < id && !o.known && own.touches(o) && !own.is_beside(o))
+    }
+
+    /// Is one of its files being read for a copy?
+    fn is_copied(&self, id: u64) -> bool {
+        let own = &self.operations[self.position(id)];
+        self.operations
+            .iter()
+            .any(|o| o.kind == Kind::Copy && o.stage == Stage::Running && own.touches(o))
     }
 
     fn gone(&self, id: u64) -> bool {
@@ -207,7 +266,7 @@ impl Queue {
     }
 
     /// Adds an operation at the end of the list.
-    fn arrive(&self, paths: &[PathBuf], call: Option<usize>) -> u64 {
+    fn arrive(&self, paths: &[PathBuf], kind: Kind, call: Option<usize>) -> u64 {
         let mut list = self.list();
         let id = list.next;
         list.next += 1;
@@ -216,19 +275,24 @@ impl Queue {
             arrived: Instant::now(),
             stage: Stage::Waiting,
             names: paths.iter().cloned().collect(),
+            read: match kind {
+                Kind::Copy => paths.first().cloned().into_iter().collect(),
+                _ => HashSet::new(),
+            },
+            kind,
             known: false,
             call,
         });
         id
     }
 
-    fn enter(self: &Arc<Self>, paths: Vec<PathBuf>, removes: bool) -> Place {
-        let id = self.arrive(&paths, None);
+    fn enter(self: &Arc<Self>, paths: Vec<PathBuf>, kind: Kind) -> Place {
+        let id = self.arrive(&paths, kind, None);
         Place {
             queue: self.clone(),
             id,
             paths,
-            removes,
+            kind,
         }
     }
 }
@@ -241,14 +305,33 @@ pub(crate) struct Place {
     queue: Arc<Queue>,
     id: u64,
     paths: Vec<PathBuf>,
-    /// It takes the first path away: a rename, a move or a delete.
-    removes: bool,
+    kind: Kind,
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
         self.queue.list().leave(self.id);
         self.queue.changed.send_replace(());
+    }
+}
+
+/// What the work of an operation may ask about its turn.
+pub(crate) struct Turn {
+    /// An operation before it took the file away.
+    pub(crate) gone: bool,
+    queue: Arc<Queue>,
+    id: u64,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Turn {
+    /// Until no copy reads the files of this save. No other starts meanwhile,
+    /// because a copy waits for the saves that run.
+    pub(crate) fn wait_for_copies(&self) {
+        let mut changed = self.queue.changed.subscribe();
+        while self.queue.list().is_copied(self.id) {
+            let _ = self.runtime.block_on(changed.changed());
+        }
     }
 }
 
@@ -261,19 +344,18 @@ impl Place {
     /// At the end of the list, for a test that calls no command of the page.
     #[cfg(test)]
     pub(crate) fn last(paths: &[&Path]) -> Self {
-        QUEUE.enter(paths.iter().map(|p| plain(p)).collect(), true)
+        QUEUE.enter(paths.iter().map(|p| plain(p)).collect(), Kind::Removal)
     }
 
     /// Waits for the turn and runs `work` on a thread that may block. `work`
-    /// must find its files again: what waited before it may have moved them. It
-    /// is told whether an operation before it took the file away.
+    /// must find its files again: what waited before it may have moved them.
     ///
     /// The place goes with the work: it is held until the work ends, also when
     /// nobody waits for the answer any more.
     pub(crate) async fn run<T, W>(self, work: W) -> Result<T, String>
     where
         T: Send + 'static,
-        W: FnOnce(bool) -> Result<T, String> + Send + 'static,
+        W: FnOnce(Turn) -> Result<T, String> + Send + 'static,
     {
         let (mut place, mut work) = (self, work);
         loop {
@@ -313,14 +395,19 @@ impl Place {
     /// Learns the files and, when it is its turn, does the work.
     fn step<T, W>(self, work: W) -> Step<T, W>
     where
-        W: FnOnce(bool) -> Result<T, String>,
+        W: FnOnce(Turn) -> Result<T, String>,
     {
-        let names: Vec<_> = self.paths.iter().flat_map(|path| found(path)).collect();
+        let mut names = self.paths.iter().map(|path| found(path));
+        let first = names.next().unwrap_or_default();
+        let others: Vec<_> = names.flatten().collect();
         let gone = {
             let mut list = self.queue.list();
             let position = list.position(self.id);
             let own = &mut list.operations[position];
-            own.names.extend(names);
+            if self.kind == Kind::Copy {
+                own.read.extend(first.iter().cloned());
+            }
+            own.names.extend(first.into_iter().chain(others));
             own.known = true;
             let free = matches!(list.look(self.id), Look::Free);
             if free {
@@ -334,8 +421,16 @@ impl Place {
             }
             gone
         };
-        let present = if self.removes { self.present() } else { vec![] };
-        let result = work(gone);
+        let present = match self.kind {
+            Kind::Removal => self.present(),
+            _ => vec![],
+        };
+        let result = work(Turn {
+            gone,
+            queue: self.queue.clone(),
+            id: self.id,
+            runtime: tokio::runtime::Handle::current(),
+        });
         if result.is_ok() {
             self.note_removal(present);
         }
@@ -424,7 +519,7 @@ pub(crate) fn in_order<R: Runtime>(
     move |invoke| {
         if let Some((paths, id)) = call(invoke.message.command(), &invoke.message) {
             // The command takes it back by `id` (`from_command`).
-            QUEUE.arrive(&paths, Some(id));
+            QUEUE.arrive(&paths, Kind::of(invoke.message.command()), Some(id));
         }
         handler(invoke)
     }
@@ -436,7 +531,7 @@ impl<'a, R: Runtime> CommandArg<'a, R> for Place {
     fn from_command(command: CommandItem<'a, R>) -> Result<Self, InvokeError> {
         let refused = || InvokeError::from(format!("invalid arguments for `{}`", command.name));
         let (paths, id) = call(command.name, command.message).ok_or_else(refused)?;
-        let removes = matches!(command.name, "rename_file" | "move_path" | "trash_path");
+        let kind = Kind::of(command.name);
         let mut list = QUEUE.list();
         let own = list.operations.iter_mut().find(|o| o.call == Some(id));
         if let Some(own) = own {
@@ -445,11 +540,11 @@ impl<'a, R: Runtime> CommandArg<'a, R> for Place {
                 queue: QUEUE.clone(),
                 id: own.id,
                 paths,
-                removes,
+                kind,
             });
         }
         drop(list);
-        Ok(QUEUE.enter(paths, removes))
+        Ok(QUEUE.enter(paths, kind))
     }
 }
 
@@ -468,7 +563,7 @@ mod tests {
     use tempfile::tempdir;
 
     /// Longer than anything here takes, so it only ends a test that hangs.
-    const DEADLINE: Duration = Duration::from_secs(20);
+    const DEADLINE: Duration = Duration::from_secs(60);
 
     /// The commands behind the same entry as in the app.
     struct Page {
@@ -579,9 +674,56 @@ mod tests {
     /// in a test (the trash of the person, a panic).
     fn spawn(
         place: Place,
-        work: impl FnOnce(bool) -> Result<(), String> + Send + 'static,
+        work: impl FnOnce(Turn) -> Result<(), String> + Send + 'static,
     ) -> tauri::async_runtime::JoinHandle<Result<(), String>> {
         tauri::async_runtime::spawn(place.run(work))
+    }
+
+    /// The answer of a spawned operation; a hang ends with a failure.
+    fn finish(
+        operation: tauri::async_runtime::JoinHandle<Result<(), String>>,
+    ) -> Result<Result<(), String>, tauri::Error> {
+        tauri::async_runtime::block_on(async { tokio::time::timeout(DEADLINE, operation).await })
+            .expect("the operation ends")
+    }
+
+    /// Until `condition` holds in the list; a hang ends with a failure.
+    fn until(queue: &Queue, what: &str, condition: impl Fn(&List) -> bool) {
+        let end = Instant::now() + DEADLINE;
+        while !condition(&queue.list()) {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Until every operation on `folder` knows its files. Before that, one that
+    /// stays unknown for `UNKNOWN`, on a slow machine, may be passed.
+    fn all_known(folder: &Path) {
+        until(&QUEUE, "the operations learn their files", |list| {
+            let mut own = list
+                .operations
+                .iter()
+                .filter(|o| o.names.iter().any(|name| within(name, folder)));
+            own.all(|o| o.known)
+        });
+    }
+
+    /// A pipe, open for both ends: nobody waits for the other one any more.
+    #[cfg(unix)]
+    fn open_pipe(pipe: &Path) -> fs::File {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe)
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn make_pipe(pipe: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(pipe).status();
+        assert!(made.unwrap().success());
     }
 
     #[test]
@@ -691,7 +833,7 @@ mod tests {
         let late = page.save(&doc, "late");
         drop(held);
         saved.get().unwrap();
-        tauri::async_runtime::block_on(deleted).unwrap().unwrap();
+        finish(deleted).unwrap().unwrap();
         assert_eq!(late.get().unwrap_err(), GONE);
         assert!(!doc.exists());
         // A call made after the delete is a new document.
@@ -730,6 +872,7 @@ mod tests {
             let link = dir.path().join(link);
             let held = hold(&doc);
             let through = page.save(&link, "through the link");
+            all_known(dir.path());
             std::thread::sleep(Duration::from_millis(50));
             assert!(!through.arrived(), "it waits for the real file");
             let direct = page.save(&doc, "direct");
@@ -741,8 +884,8 @@ mod tests {
         // The rename takes the document away under its other name too.
         let held = hold(&doc);
         let renamed = page.rename(&real, "doc.md", "moved.md");
+        all_known(dir.path());
         let late = page.save(&dir.path().join("linked/doc.md"), "late");
-        std::thread::sleep(Duration::from_millis(50));
         drop(held);
         renamed.get().unwrap();
         assert_eq!(late.get().unwrap_err(), GONE);
@@ -761,8 +904,8 @@ mod tests {
         link_dir(&real, &alias);
         let held = hold(&alias);
         let renamed = page.rename(&alias, "link.md", "other.md");
+        all_known(dir.path());
         let late = page.save(&real.join("link.md"), "late");
-        std::thread::sleep(Duration::from_millis(50));
         drop(held);
         renamed.get().unwrap();
         assert_eq!(late.get().unwrap_err(), GONE);
@@ -784,7 +927,7 @@ mod tests {
         let first = hold(&folder("link"));
         let second = hold(&folder("two").join("doc.md"));
         let saved = page.save(&folder("link").join("doc.md"), "new");
-        std::thread::sleep(Duration::from_millis(50));
+        all_known(dir.path());
         fs::rename(folder("link"), folder("away")).unwrap();
         link_dir(folder("two"), folder("link"));
         drop(first);
@@ -871,30 +1014,138 @@ mod tests {
         let page = Page::new();
         let dir = tempdir().unwrap();
         let pipe = dir.path().join("pipe");
-        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-        assert!(made.unwrap().success());
+        make_pipe(&pipe);
         let doc = dir.path().join("doc.md");
         let hung: Vec<_> = (0..20).map(|_| page.save(&pipe, "text")).collect();
         for i in 0..20 {
-            let start = Instant::now();
             page.save(&doc, &i.to_string()).get().unwrap();
-            // The exit of the app gives its saves 2 s.
-            assert!(
-                start.elapsed() < Duration::from_secs(1),
-                "{:?}",
-                start.elapsed()
-            );
         }
         assert_eq!(read(&doc), "19");
         assert!(!hung[0].arrived());
-        // Lets them end, so nothing of this test stays behind.
-        let mut texts = String::new();
-        while texts.len() < 20 * "text".len() {
-            texts += &read(&pipe);
-        }
-        assert_eq!(texts, "text".repeat(20));
+        // Lets them end, so nothing of this test stays behind. One handle for
+        // all: a text written while nobody has the pipe open is lost.
+        let mut pipe = open_pipe(&pipe);
         for answer in hung {
             answer.get().unwrap();
+        }
+        let mut texts = [0; 80];
+        std::io::Read::read_exact(&mut pipe, &mut texts).unwrap();
+        assert_eq!(texts, "text".repeat(20).as_bytes());
+    }
+
+    /// The copy of a folder stops at a pipe in it, as at a very large file.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_of_a_folder_stops_only_the_saves_that_could_break_it() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("folder");
+        fs::create_dir(&folder).unwrap();
+        make_pipe(&folder.join("a-pipe"));
+        fs::write(folder.join("doc.md"), "old").unwrap();
+        fs::write(folder.join("linked.md"), "old").unwrap();
+        fs::hard_link(folder.join("linked.md"), root.join("other.md")).unwrap();
+        let copied = page.call(
+            "copy_path",
+            json!({ "srcRoot": root, "fromRelative": "folder", "dstRoot": root, "toRelative": "copy" }),
+        );
+        until(&QUEUE, "the copy starts", |list| {
+            list.operations
+                .iter()
+                .any(|o| o.names.contains(&root.join("copy")) && o.stage == Stage::Running)
+        });
+
+        page.save(&folder.join("doc.md"), "new").get().unwrap();
+        page.save(&folder.join("fresh.md"), "new").get().unwrap();
+        assert_eq!(read(&folder.join("doc.md")), "new");
+        assert!(!copied.arrived());
+
+        // Written in place, for it has two names: the copy could read half of it.
+        let in_place = page.save(&folder.join("linked.md"), "new");
+        let into_the_copy = page.save(&root.join("copy/doc.md"), "new");
+        let renamed = page.rename(root, "folder", "moved");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!in_place.arrived(), "a write in place waits for the copy");
+        assert_eq!(read(&folder.join("linked.md")), "old");
+        assert!(!into_the_copy.arrived(), "the target of the copy is busy");
+        assert!(!renamed.arrived(), "a rename waits for the copy");
+
+        // A pipe cannot be copied, so the copy ends there.
+        let pipe = open_pipe(&folder.join("a-pipe"));
+        copied.get().unwrap_err();
+        drop(pipe);
+        in_place.get().unwrap();
+        assert_eq!(read(&root.join("other.md")), "new");
+        into_the_copy.get().unwrap();
+        renamed.get().unwrap();
+    }
+
+    #[test]
+    fn a_copy_waits_for_the_operations_before_it() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("folder")).unwrap();
+        let doc = root.join("folder/doc.md");
+        fs::write(&doc, "old").unwrap();
+        // Left by a crash: not a file of the person.
+        let left = "folder/.markdraw-save-0123456789abcdef.tmp";
+        fs::write(root.join(left), "half").unwrap();
+        let held = hold(&doc);
+        let saved = page.save(&doc, "new");
+        let copied = page.call(
+            "copy_path",
+            json!({ "srcRoot": root, "fromRelative": "folder", "dstRoot": root, "toRelative": "copy" }),
+        );
+        drop(held);
+        saved.get().unwrap();
+        copied.get().unwrap();
+        assert_eq!(read(&root.join("copy/doc.md")), "new");
+        assert_eq!(fs::read_dir(root.join("copy")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_folder_copied_while_it_is_saved_has_every_file_whole() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("folder")).unwrap();
+        for i in 0..200 {
+            fs::write(root.join(format!("folder/{i}.md")), "neighbour").unwrap();
+        }
+        let doc = root.join("folder/doc.md");
+        fs::write(&doc, "a".repeat(100_000)).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let page = Page::new();
+                let end = Instant::now() + DEADLINE;
+                let mut i = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < end {
+                    let text = ["b", "a"][i % 2].repeat(100_000);
+                    page.save(&doc, &text).get().unwrap();
+                    i += 1;
+                }
+            });
+            let results: Vec<_> = (0..30)
+                .map(|i| {
+                    let copied = page.call(
+                        "copy_path",
+                        json!({ "srcRoot": root, "fromRelative": "folder", "dstRoot": root, "toRelative": format!("copy{i}") }),
+                    );
+                    copied.get()
+                })
+                .collect();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(results, vec![Ok(()); 30]);
+        });
+        for i in 0..30 {
+            let copy = root.join(format!("copy{i}"));
+            let text = read(&copy.join("doc.md"));
+            let whole = ["a", "b"].map(|c| c.repeat(100_000));
+            assert!(whole.contains(&text), "copy {i}: {} bytes", text.len());
+            assert_eq!(fs::read_dir(&copy).unwrap().count(), 201, "copy {i}");
         }
     }
 
@@ -904,20 +1155,63 @@ mod tests {
     fn an_operation_with_unknown_files_holds_the_others_only_for_a_moment() {
         let queue = Queue::new();
         let dir = tempdir().unwrap();
-        queue.arrive(&[dir.path().join("hung/doc.md")], None);
+        let start = Instant::now();
+        let hung = queue.arrive(&[dir.path().join("hung/doc.md")], Kind::Save, None);
         let run = || {
-            let place = queue.enter(vec![dir.path().join("doc.md")], false);
-            let start = Instant::now();
-            tauri::async_runtime::block_on(spawn(place, |_| Ok(())))
-                .unwrap()
-                .unwrap();
-            start.elapsed()
+            let place = queue.enter(vec![dir.path().join("doc.md")], Kind::Save);
+            finish(spawn(place, |_| Ok(()))).unwrap().unwrap();
         };
-        let first = run();
-        assert!(first > Duration::from_millis(100), "{first:?}");
-        assert!(first < Duration::from_millis(900), "{first:?}");
-        let second = run();
-        assert!(second < Duration::from_millis(100), "{second:?}");
+        run();
+        // Never sooner; later only because the machine is slow.
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        // The exit of the app gives its saves 2 s.
+        assert!(UNKNOWN < Duration::from_secs(1));
+        // Later ones do not wait for it at all.
+        queue.list().operations[0].arrived -= UNKNOWN;
+        assert_eq!(queue.list().operations[0].id, hung);
+        let later = queue.enter(vec![dir.path().join("doc.md")], Kind::Save);
+        assert!(matches!(queue.list().look(later.id), Look::Free));
+        drop(later);
+        run();
+    }
+
+    /// One that was passed, because its drive did not answer in time, waits for
+    /// the one that passed it when both turn out to be on one file.
+    #[test]
+    fn an_operation_waits_for_a_later_one_that_already_runs_on_its_file() {
+        let queue = Queue::new();
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        link_dir(&real, dir.path().join("linked"));
+        let slow = queue.enter(vec![dir.path().join("linked/doc.md")], Kind::Save);
+        let slow_id = slow.id;
+        queue.list().operations[0].arrived -= UNKNOWN;
+        let later = queue.enter(vec![real.join("doc.md")], Kind::Save);
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (end, ends) = mpsc::channel::<()>();
+        let (started, starts) = mpsc::channel();
+        let ending = ended.clone();
+        let later = spawn(later, move |_| {
+            started.send(()).unwrap();
+            let _ = ends.recv();
+            ending.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        starts.recv_timeout(DEADLINE).unwrap();
+        let slow = spawn(slow, move |_| {
+            match ended.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Ok(()),
+                false => Err("both ran at once".into()),
+            }
+        });
+        until(&queue, "the slow one learns its file, or runs", |list| {
+            list.operations.iter().all(|o| o.id != slow_id || o.known)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        end.send(()).unwrap();
+        finish(slow).unwrap().unwrap();
+        finish(later).unwrap().unwrap();
     }
 
     #[test]
@@ -939,16 +1233,14 @@ mod tests {
         then_saved("after a refused argument");
         // A panic.
         let panicked = spawn(Place::last(&[&doc]), |_| panic!("on purpose"));
-        tauri::async_runtime::block_on(panicked)
-            .unwrap()
-            .unwrap_err();
+        finish(panicked).unwrap().unwrap_err();
         then_saved("after a panic");
         // A cancelled wait.
         let held = hold(&doc);
         let cancelled = spawn(Place::last(&[&doc]), |_| panic!("it never runs"));
         std::thread::sleep(Duration::from_millis(30));
         cancelled.abort();
-        let _ = tauri::async_runtime::block_on(cancelled);
+        let _ = finish(cancelled);
         drop(held);
         then_saved("after a cancelled wait");
     }
@@ -968,7 +1260,7 @@ mod tests {
         });
         starts.recv_timeout(DEADLINE).unwrap();
         working.abort();
-        let _ = tauri::async_runtime::block_on(working);
+        let _ = finish(working);
         let saved = page.save(&doc, "text");
         std::thread::sleep(Duration::from_millis(50));
         assert!(!saved.arrived());

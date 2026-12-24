@@ -387,9 +387,9 @@ async fn read_files_relative(
 #[tauri::command]
 async fn write_file(place: Place, path: String, content: String) -> Result<(), String> {
     place
-        .run(move |gone| {
+        .run(move |turn| {
             // The text belongs to a document that has another name now, or none.
-            if gone {
+            if turn.gone {
                 return Err(file_queue::GONE.into());
             }
             // Create parent dirs first so callers can write into not-yet-existing
@@ -397,7 +397,10 @@ async fn write_file(place: Place, path: String, content: String) -> Result<(), S
             if let Some(parent) = std::path::Path::new(&path).parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            safe_write::write(Path::new(&path), content.as_bytes()).map_err(|e| e.to_string())
+            safe_write::write_beside_copies(Path::new(&path), content.as_bytes(), || {
+                turn.wait_for_copies()
+            })
+            .map_err(|e| e.to_string())
         })
         .await
 }
@@ -478,6 +481,7 @@ async fn move_path(
         .await
 }
 
+/// Read a file by joining `relative` to `root`. Public for testing.
 pub fn read_file_relative_impl(root: &Path, relative: &str) -> Result<String, String> {
     let full = root.join(relative);
     std::fs::read_to_string(&full).map_err(|e| e.to_string())
@@ -777,11 +781,52 @@ pub fn copy_path_impl(
     }
 
     if from_canon.is_dir() {
-        copy_dir_recursive(&from_canon, &to)
+        copy_dir_beside_saves(&from_canon, &to)
     } else {
         std::fs::copy(&from_canon, &to)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Copy a folder while files in it are saved: the saves do not wait for a copy,
+/// which can take long. A save replaces its file in one step, so each file is
+/// copied whole, with the old text or the new one.
+fn copy_dir_beside_saves(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    let mut entries = std::collections::BTreeMap::new();
+    for listed in safe_write::undisturbed(|| {
+        std::fs::read_dir(from)?
+            .map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?))))
+            .collect::<std::io::Result<Vec<_>>>()
+    }) {
+        entries.extend(listed.map_err(|e| e.to_string())?);
+    }
+    for (name, file_type) in entries {
+        // Gone before it could be copied, or the leftover of a crash.
+        if safe_write::is_temporary(&name) {
+            continue;
+        }
+        let (source, dest) = (from.join(&name), to.join(&name));
+        if file_type.is_dir() {
+            copy_dir_beside_saves(&source, &dest)?;
+        } else {
+            copy_saved_file(&source, &dest).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// On Windows the name of a file is free, or refused, for a moment while a save
+/// replaces it.
+fn copy_saved_file(from: &Path, to: &Path) -> std::io::Result<u64> {
+    let mut attempts = if cfg!(windows) { 20 } else { 1 };
+    loop {
+        attempts -= 1;
+        match std::fs::copy(from, to) {
+            Err(_) if attempts > 0 => std::thread::sleep(Duration::from_millis(5)),
+            copied => return copied,
+        }
     }
 }
 
@@ -3341,11 +3386,12 @@ mod tests {
     ) {
         let only = vec![shown(doc)];
         for text in ["first save", "second save"] {
-            tauri::async_runtime::block_on(super::write_file(
-                Place::last(&[through]),
-                shown(through),
-                text.into(),
-            ))
+            tauri::async_runtime::block_on(async {
+                let place = Place::last(&[through]);
+                let save = super::write_file(place, shown(through), text.into());
+                tokio::time::timeout(Duration::from_secs(60), save).await
+            })
+            .expect("the save ends")
             .unwrap();
             let (batches, paths, seen) = reported(payloads);
             assert_eq!((&paths, seen.as_str()), (&only, text));
@@ -3411,9 +3457,14 @@ mod tests {
         let lost = || Event::new(EventKind::Other).set_flag(Flag::Rescan);
         let mut watched = Watched::default();
         watched.asked.insert(PathBuf::from("/folder/doc.md"));
+        watched.asked.insert(PathBuf::from("/folder/chapter.md"));
         watched.folders.insert(PathBuf::from("/folder"));
-        let seen = watched.filter(lost()).unwrap();
-        assert_eq!(seen.paths, [PathBuf::from("/folder/doc.md")]);
+        let mut seen = watched.filter(lost()).unwrap().paths;
+        seen.sort();
+        assert_eq!(
+            seen,
+            ["/folder/chapter.md", "/folder/doc.md"].map(PathBuf::from)
+        );
 
         let app = build_test_app();
         let dir = tempdir().unwrap();
