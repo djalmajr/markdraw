@@ -17,6 +17,9 @@ export const elementIds = (path: string): string[] =>
  * dispatched in the guest's document. Pointer capture is refused for a pointer
  * the browser does not know, so it is a no-op here. `after` is code of the page
  * that runs right after the release, before the drawing is written.
+ *
+ * The guest does not report what is drawn in the first 600 ms after it loads
+ * a file (MRK-187), so the drawing starts later than that.
  */
 export const drawRectangle = (tauri: TauriFixtures["tauri"], after = "") =>
   tauri.evalJs(
@@ -25,6 +28,7 @@ export const drawRectangle = (tauri: TauriFixtures["tauri"], after = "") =>
       const doc = frame.contentDocument, win = frame.contentWindow;
       const canvas = doc.querySelector('canvas.interactive');
       if (!canvas) throw new Error('no interactive canvas');
+      await new Promise((resolve) => setTimeout(resolve, 1000));
       canvas.setPointerCapture = () => {};
       canvas.releasePointerCapture = () => {};
       const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
