@@ -16,6 +16,7 @@ coverage:
   - `packages/ui/src/components/pane-splitter.vtest.tsx`
   - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
   - `tests/e2e/tauri/bugbash/middle-click-closes-own-pane.e2e.ts`
+  - `tests/e2e/tauri/bugbash/split-tab-click-wrong-pane.e2e.ts`
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
   - `packages/ui/src/composables/collapse-editor.vtest.tsx`
   - `tests/e2e/tauri/collapse-split-keeps-text.e2e.ts`
@@ -42,9 +43,11 @@ Comparar ou editar dois arquivos lado a lado.
 4. No menu da aba, **clicar em "Move to Other Pane"** → a aba se move para o outro painel.
 5. **Pressionar `Ctrl+\` de novo** → o layout recolhe para um painel só; as abas do painel que fechou passam para o que ficou. **Clicar em uma delas** → o editor mostra o texto que ela tinha, inclusive o de um rascunho ou de uma edição ainda não salva; digitar só acrescenta a esse texto, e desfazer volta apenas pelas edições daquele documento.
 6. Variação: com o foco em um painel, **clicar com o botão do meio na aba do outro painel** → a aba fecha no painel dela, mesmo quando o mesmo arquivo está aberto nos dois; o painel clicado passa a ser o ativo.
-7. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
-8. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancelar"** → ele continua aberto, com os dois painéis e o texto do rascunho.
-9. Variação: com uma edição não salva de um arquivo em um painel, **abrir o mesmo arquivo no outro painel e recolher o layout antes de a leitura terminar** → fica uma aba só, com o texto editado e ainda marcada como não salva; o fim da leitura, ou uma falha dela, não muda esse texto, e o próximo salvamento o grava. Sem edição em nenhum dos painéis, a aba mostra o texto do disco.
+7. Variação: com o foco em um painel, **clicar uma vez em uma aba do outro painel** (ou focar a aba e pressionar `Enter` ou `Espaço`) → o primeiro clique basta: o documento dela aparece no painel dela, que passa a ser o ativo; o painel que perdeu o foco fica como estava, com o documento, o texto ainda não salvo, o cursor e a rolagem, mesmo quando o mesmo arquivo está aberto nos dois. Se a aba já estava na tela, o painel dela só passa a ser o ativo.
+8. Variação: com o foco em um painel, **clicar em "+" (New Tab) no outro painel**, mesmo vazio → a aba nova abre no painel do "+" clicado, que passa a ser o ativo.
+9. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
+10. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancelar"** → ele continua aberto, com os dois painéis e o texto do rascunho.
+11. Variação: com uma edição não salva de um arquivo em um painel, **abrir o mesmo arquivo no outro painel e recolher o layout antes de a leitura terminar** → fica uma aba só, com o texto editado e ainda marcada como não salva; o fim da leitura, ou uma falha dela, não muda esse texto, e o próximo salvamento o grava. Sem edição em nenhum dos painéis, a aba mostra o texto do disco.
 
 ## Resultado esperado
 Dois painéis independentes lado a lado, com foco alternável e layout persistido. Recolher o layout não perde abas nem texto.
