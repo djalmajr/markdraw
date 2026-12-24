@@ -12,6 +12,7 @@
 //        RUNNER_TEMP     where files go; what a failure needs is in its evidence/
 //        WAIT_SECONDS    how long the page may take to load (120)
 //        ALIVE_SECONDS   how long the app must stay open after that (10)
+//        COMMAND_SECONDS how long one command, such as an installer, may take (300)
 //        APPLICATIONS    macOS folder to install into (/Applications)
 
 import { spawn, spawnSync } from "node:child_process";
@@ -33,40 +34,51 @@ const RUNNERS = {
 };
 
 const WINDOWS = process.platform === "win32";
-const COMMAND_TIMEOUT = 5 * 60_000;
 const ANSWER_TIMEOUT = 20_000;
 const STOP_TIMEOUT = 5_000;
 
 // ── Commands that end by themselves ──────────────────────────────────────────
 
 /** Runs a command, prints what it said, and returns how it ended. */
-function show(command, args) {
+function show(command, args, limit = commandLimit()) {
   console.log(`$ ${[command, ...args].join(" ")}`);
   const result = spawnSync(command, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: COMMAND_TIMEOUT,
+    timeout: limit,
+    killSignal: "SIGKILL", // a command can ignore the default signal
     maxBuffer: 64 * 1024 * 1024,
   });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
   if (output) console.log(output);
   const failure = result.error?.message ?? (result.status === 0 ? null : `ended with ${result.signal ?? result.status}`);
   if (failure) console.log(`(${failure})`);
-  return { failure, stdout: (result.stdout ?? "").trim() };
+  return { failure, output, status: result.status, stdout: (result.stdout ?? "").trim() };
 }
 
-function run(command, args) {
-  const { failure } = show(command, args);
-  if (failure) throw new Error(`${command} failed: ${failure}`);
+function run(...command) {
+  const { failure } = show(...command);
+  if (failure) throw new Error(`${command[0]} failed: ${failure}`);
 }
 
-/** What a query prints; empty when it finds nothing. */
-function read(command, args) {
-  const { failure, stdout } = show(command, args);
-  return failure ? "" : stdout;
+/** What a query prints. `nothing` is the exit code that means "not found". */
+function read(command, args, { nothing } = {}) {
+  const { failure, output, status, stdout } = show(command, args);
+  if (nothing !== undefined && status === nothing) return "";
+  if (failure) throw new Error(`${command} failed: ${failure}\n${output}`);
+  return stdout;
 }
 
-const aptGet = (...args) => run("sudo", ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", ...args]);
+/** The arguments of `show` and `run` for apt-get. It runs as root, so only root
+ *  can end it: `timeout` does, before the limit of this script. */
+function aptGet(...args) {
+  const limit = commandLimit();
+  return [
+    "sudo",
+    ["timeout", "--signal=KILL", String(limit / 1000), "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", ...args],
+    limit + 30_000,
+  ];
+}
 
 // ── Processes that stay open ─────────────────────────────────────────────────
 
@@ -208,11 +220,16 @@ function signedVersion(file) {
 
 const powershell = (script) => ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]];
 
-/** What Windows lists under "Installed apps", for one user or for all. */
+/** What Windows lists under "Installed apps", for one user or for all. A list
+ *  that does not exist is empty; any other problem ends PowerShell with an error. */
 const windowsVersion = () => read(...powershell(
-  "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
-    + "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue"
-    + " | Where-Object DisplayName -eq 'Markdraw' | ForEach-Object DisplayVersion",
+  "$ErrorActionPreference = 'Stop';"
+    + " foreach ($hive in 'HKCU:', 'HKLM:') {"
+    + " $list = \"$hive\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\";"
+    + " if (Test-Path $list) { Get-ChildItem $list"
+    + " | Where-Object { $_.GetValue('DisplayName') -eq 'Markdraw' }"
+    + " | ForEach-Object { $_.GetValue('DisplayVersion') } } };"
+    + " exit 0",
 ));
 const windowsSigning = (paths) => {
   for (const path of paths) {
@@ -227,14 +244,14 @@ const windowsSigning = (paths) => {
 const KINDS = {
   deb: ({ file }) => ({
     program: "", // the package says it, once installed
-    version: () => read("dpkg-query", ["-W", "-f=${Version}", "markdraw"]),
+    version: () => read("dpkg-query", ["-W", "-f=${Version}", "markdraw"], { nothing: 1 }),
     install() {
-      aptGet("update", "-qq");
-      aptGet("install", "-y", file);
+      run(...aptGet("update", "-qq"));
+      run(...aptGet("install", "-y", file));
       this.program = read("dpkg-query", ["-L", "markdraw"]).split("\n").find((path) => path.endsWith("/bin/markdraw"));
       if (!this.program) throw new Error("the package has no bin/markdraw");
     },
-    remove: () => aptGet("purge", "-y", "markdraw"),
+    remove: () => run(...aptGet("purge", "-y", "markdraw")),
     signing: () => console.log("a .deb has no signature of its own"),
   }),
 
@@ -243,8 +260,8 @@ const KINDS = {
     program: file,
     version: () => (existsSync(file) ? signedVersion(file) : ""),
     install() {
-      aptGet("update", "-qq");
-      aptGet("install", "-y", "libfuse2t64", "fuse3");
+      run(...aptGet("update", "-qq"));
+      run(...aptGet("install", "-y", "libfuse2t64", "fuse3"));
       chmodSync(file, 0o755);
     },
     remove: () => rmSync(file),
@@ -332,7 +349,7 @@ function takeScreenshot(out, display) {
   } else if (process.platform === "darwin") {
     show("screencapture", ["-x", out]);
   } else if (display) {
-    show("sudo", ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-qq", "scrot"]);
+    show(...aptGet("install", "-y", "-qq", "scrot"));
     show("scrot", ["-D", display, out]);
   }
 }
@@ -344,6 +361,7 @@ function milliseconds(name, fallback) {
   if (!(value > 0)) throw new Error(`${name} must be a number of seconds`);
   return value * 1000;
 }
+const commandLimit = () => milliseconds("COMMAND_SECONDS", 300);
 
 async function verifyInstaller(name) {
   const { TAG: tag, REPO: repo } = process.env;
@@ -399,7 +417,7 @@ async function verifyInstaller(name) {
     const panes = await waitForPage(app, installer.program, { env, log, wait });
     console.log(`the page answered: ${JSON.stringify({ panes })}`);
 
-    await Promise.race([app.ended, sleep(alive)]);
+    await Promise.race([app.ended, sleep(alive, undefined, { ref: false })]);
     if (app.end !== undefined) throw new Error(`the app closed after its page loaded (${app.end})`);
     console.log(`still open ${alive / 1000} s later`);
   } catch (error) {
@@ -417,10 +435,18 @@ async function verifyInstaller(name) {
 
   step("uninstall");
   installer.remove();
-  // The NSIS uninstaller returns before it is done.
+  // The NSIS uninstaller returns before it is done, and a query can fail while
+  // it removes what the query reads.
   const deadline = Date.now() + wait;
-  while (existsSync(installer.program) || installer.version()) {
-    if (Date.now() >= deadline) throw new Error("Markdraw is still there after the uninstall");
+  for (;;) {
+    let left;
+    try {
+      left = existsSync(installer.program) ? installer.program : installer.version();
+    } catch (error) {
+      left = error.message;
+    }
+    if (!left) break;
+    if (Date.now() >= deadline) throw new Error(`Markdraw is still there after the uninstall: ${left}`);
     await sleep(1000);
   }
   console.log("the program is gone");

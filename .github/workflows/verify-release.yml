@@ -53,6 +53,7 @@ on:
     paths:
       - ".github/workflows/verify-release.yml"
       - "scripts/verify-installer.mjs"
+      - "scripts/release-manifest.mjs"
 
 permissions:
   contents: read
