@@ -717,6 +717,7 @@ mod tests {
     }
 
     /// A pipe, open for both ends: nobody waits for the other one any more.
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     fn open_pipe(pipe: &Path) -> fs::File {
         use std::os::unix::fs::OpenOptionsExt;
@@ -728,6 +729,7 @@ mod tests {
             .unwrap()
     }
 
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     fn make_pipe(pipe: &Path) {
         let made = std::process::Command::new("mkfifo").arg(pipe).status();
@@ -1016,6 +1018,7 @@ mod tests {
 
     /// The save of a pipe that nobody reads never ends, like the one on a drive
     /// that does not answer.
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     #[test]
     fn a_save_that_hangs_stops_only_its_own_file() {
@@ -1042,6 +1045,7 @@ mod tests {
     }
 
     /// The copy of a folder stops at a pipe in it, as at a very large file.
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     #[test]
     fn a_copy_of_a_folder_stops_only_the_saves_that_could_break_it() {
@@ -1082,6 +1086,7 @@ mod tests {
 
     /// Copies `folder` of `root` to `copy`, and returns when the copy runs. It
     /// stops at a pipe in the folder, until `open_pipe`, and fails there.
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     fn copy_that_stops(page: &Page, root: &Path, folder: &str) -> Answer {
         make_pipe(&root.join(folder).join("a-pipe"));
@@ -1096,6 +1101,7 @@ mod tests {
 
     /// Only a save runs beside a copy: anything else would change which files
     /// the folder has while the copy reads it.
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     #[test]
     fn a_rename_a_delete_and_a_creation_wait_for_the_copy_of_their_folder() {
@@ -1195,6 +1201,8 @@ mod tests {
     /// The folder of the settings comes from the environment, which belongs to
     /// the whole process: the test runs again in a child, alone, with a folder
     /// of its own. The settings of the person are never touched.
+    // Unix only: a Windows folder cannot hold a pipe, and Windows does not take
+    // the folder of the settings from these variables.
     #[cfg(unix)]
     #[test]
     fn the_ai_settings_written_in_place_wait_for_a_copy_of_their_folder() {
@@ -1221,6 +1229,11 @@ mod tests {
             return;
         };
 
+        // Set by hand to a folder in use: nothing there may be touched.
+        assert!(
+            fs::read_dir(&home).unwrap().next().is_none(),
+            "not a new folder"
+        );
         let page = Page::new();
         let home = PathBuf::from(home);
         let settings = crate::ai_keychain::config_path(&page.webview).unwrap();
@@ -1228,12 +1241,19 @@ mod tests {
         let folder = settings.parent().unwrap();
         let root = folder.parent().unwrap();
         fs::create_dir_all(folder).unwrap();
-        fs::write(&settings, "old").unwrap();
-        // Two names: it is written in place.
-        fs::hard_link(&settings, home.join("other.json")).unwrap();
+        fs::write(&settings, "oldest").unwrap();
         let name = folder.file_name().unwrap().to_str().unwrap();
         let copied = copy_that_stops(&page, root, name);
 
+        // Replaced in one step: it does not wait for the copy.
+        let replaced = page.call("ai_write_config", json!({ "contents": "old" }));
+        replaced.get().unwrap();
+        assert_eq!(read(&settings), "old");
+        assert!(!copied.arrived());
+
+        // Two names: it is written in place.
+        fs::hard_link(&settings, home.join("other.json")).unwrap();
+        assert_eq!(QUEUE.changed.receiver_count(), 1, "only the copy listens");
         let saved = page.call("ai_write_config", json!({ "contents": "new" }));
         // Nothing else runs in this process. The two operations listen to the
         // list, and the save once more when it waits before it writes.
@@ -1243,6 +1263,14 @@ mod tests {
             assert!(Instant::now() < end, "it waits, or is answered");
             std::thread::yield_now();
         }
+        // The count alone does not tell who listens.
+        let list = QUEUE.list();
+        let own = list.operations.iter().find(|o| o.kind == Kind::Save);
+        assert!(
+            own.is_some_and(|own| list.is_copied(own.id)),
+            "the copy does not hold it"
+        );
+        drop(list);
         assert!(!saved.arrived(), "it did not wait for the copy");
         assert_eq!(read(&settings), "old");
         assert!(!copied.arrived());
