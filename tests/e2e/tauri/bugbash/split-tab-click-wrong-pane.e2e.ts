@@ -7,41 +7,30 @@
 // belongs to — TabBar calls onActivateTab(tabId) only
 // (packages/ui/src/components/tab-bar.tsx wiring), and the host
 // resolves the pane from global active state at click time via
-// paneManager.activePane() (apps/desktop/src/app.tsx:3308).
-// Trigger correction (F4): a POINTER tap cannot expose this in
-// the engine (or normally in the browser): tap fires
-// pointerdown→mousedown→click (e2e-tauri src/perform.ts),
-// and the pane's mousedown flip (packages/ui/src/components/pane-view.tsx:472
-// → setActivePane) runs BEFORE the tab click reads activePane().
-// Activation WITHOUT that mousedown — keyboard Enter/Space on
-// the tab (tab-bar.tsx onKeyDown Enter/Space calls onActivate
-// with no pane flip) or a programmatic .click() — resolves the
-// wrong pane: an id the wrong pane lacks no-ops (Split-12), a
-// same-path twin there swaps its editor (Split-11). The pointer
-// case is kept below as a plain PIN (passes on current code by
-// design); the two keyboard cases are the fail-marked
-// discriminating drafts. Space shares the same onKeyDown handler
-// as Enter; Enter is used here (engine press focuses the tab
-// without any mousedown, then dispatches the keydown). Whether
-// dnd-kit's pointerdown suppresses the compat mousedown for a
-// REAL pointer (which would make the run's pointer symptom
-// genuine on hardware while still unreproducible via engine tap)
-// is a phase-2 question — flagged in the batch-e doc.
+// paneManager.activePane() (apps/desktop/src/app.tsx, handleActivateTab).
+// The pointer case fails the same way: its tap does fire a mousedown
+// (e2e-tauri 0.4.0 sends pointerdown, mousedown, click) and the
+// pane's own mousedown handler does call setActivePane
+// (packages/ui/src/components/pane-view.tsx), but the click still
+// leaves README in pane 2. Activation without a mousedown — keyboard
+// Enter/Space on the tab (tab-bar.tsx onKeyDown calls onActivate
+// with no pane flip) — resolves the wrong pane: an id the wrong pane
+// lacks no-ops (Split-12), a same-path twin there swaps its editor
+// (Split-11). Space shares the same onKeyDown handler as Enter.
 // Setup precondition (review round 2, F1): pane 2 must hold
 // guide.adoc INACTIVE (a second tab, README.md, active there)
 // before either Split-12 activation — with guide already active
 // in pane 2, a wrong-pane no-op would leave guide on screen and
 // the assert would pass for the wrong reason. The precondition
 // is asserted from pane 2's editor text before acting.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts, confirms the keyboard
-// interleaving on the real app, and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { fileTabs } from "../support/locators.ts";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -99,7 +88,10 @@ const README_TEXT = "Sample workspace";
  * tab, becomes pane 2's active tab — the pinned guide survives
  * because there is no preview slot left to recycle). Pane 2 is
  * put in Edit & Preview and the precondition is asserted from
- * pane 2's editor text: README shown, guide NOT shown.
+ * pane 2's editor text: README shown, guide NOT shown. Each
+ * document is on screen before the next one is opened: opened in
+ * a row, the last one sometimes never loaded and the mode tabs
+ * stayed disabled.
  */
 async function setupGuideInactiveInPane2(
   screen: Screen,
@@ -107,26 +99,29 @@ async function setupGuideInactiveInPane2(
 ): Promise<void> {
   const nav = screen.getByRole("navigation");
   await nav.getByText("notes.md").tap();
+  await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
   await screen.getByRole("button", /split editor/i).tap();
   await nav.getByText("guide.adoc").doubleTap();
+  await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
   // Editor mode is per tab: store Edit & Preview on the guide tab so a
   // later activation of it mounts an editor (point check F1).
-    await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
-  await screen.getByRole("tab", "Edit & Preview").tap();
-  await nav.getByText("README.md").tap();
   await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
   await screen.getByRole("tab", "Edit & Preview").tap();
+  await expect.poll(() => paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
+  await nav.getByText("README.md").tap();
   await expect(
     screen.getByRole("heading", "Sample workspace"),
   ).toBeVisible();
+  await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
+  await screen.getByRole("tab", "Edit & Preview").tap();
+  await expect.poll(() => paneEditorText(tauri, 1)).toContain(README_TEXT);
   const pane2 = await paneEditorText(tauri, 1);
-  expect(pane2).toContain(README_TEXT);
   expect(pane2).not.toContain(GUIDE_TEXT);
 }
 
 describe("bugbash Split-11/Split-12 split tab activation", () => {
   test(
-    "PIN pointer tap on pane 2's guide tab (after focusing pane 1) shows the guide on the first click",
+    "pointer tap on pane 2's guide tab (after focusing pane 1) shows the guide on the first click",
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
@@ -146,10 +141,10 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
       // no-op leaves README on screen, so the case discriminates
       // the flip either way. Split-12 therefore covers the
       // pointer trigger too, not only the keyboard one below.
-      await screen.getByRole("button", "notes.md").first().tap();
-      await screen.getByRole("button", /^guide\.adoc/).tap();
+      await fileTabs(screen, "notes.md").first().tap();
+      await fileTabs(screen, "guide.adoc").tap();
 
-      expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
+      await expect.poll(() => paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
     },
   );
 
@@ -158,7 +153,7 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-12 app defect (keyboard trigger): handleActivateTab resolves the pane via activePane() (app.tsx:3308); keyboard activation never flips it (tab-bar onKeyDown), so Enter on pane 2's tab activates in pane 1 and no-ops",
+      fail: "Split-12 app defect (keyboard trigger): handleActivateTab (app.tsx) resolves the pane via activePane(); keyboard activation never flips it (tab-bar onKeyDown), so Enter on pane 2's tab activates in pane 1 and no-ops",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -170,12 +165,12 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
       // so no pane flip happens before the activation resolves
       // pane 1 — on current code it no-ops there (guide tab
       // absent in pane 1) and pane 2 keeps showing README.
-      await screen.getByRole("button", "notes.md").first().tap();
-      await screen.getByRole("button", /^guide\.adoc/).press("Enter");
+      await fileTabs(screen, "notes.md").first().tap();
+      await fileTabs(screen, "guide.adoc").press("Enter");
 
       // Correct routing (owner pane): pane 2 switches to guide.
       // Current code leaves README → this fails by design (fail).
-      expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
+      await expect.poll(() => paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
     },
   );
 
@@ -184,30 +179,38 @@ describe("bugbash Split-11/Split-12 split tab activation", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-11 app defect (keyboard trigger): same wrong-pane activation (app.tsx:3308) — Enter on pane 1's tab while pane 2 is active activates pane 2's same-path notes twin and swaps its editor content",
+      fail: "Split-11 app defect (keyboard trigger): same wrong-pane activation (app.tsx, handleActivateTab) — Enter on pane 1's tab while pane 2 is active activates pane 2's same-path notes twin and swaps its editor content",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.getByText("notes.md").tap();
+      await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
       await screen.getByRole("button", /split editor/i).tap();
       // Pin guide in pane 2 first (double-click) so the following
       // tree tap on notes ADDS a notes tab beside it instead of
       // recycling the pane-2 preview slot away (review sweep).
       await nav.getByText("guide.adoc").doubleTap();
+      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
       await nav.getByText("notes.md").tap();
+      await expect(
+        screen.getByRole("heading", "Sample notes"),
+      ).toHaveCount(2);
       // Pane 2 back to its guide tab (pointer is fine here: pane
       // 2 is already the active pane).
-      await screen.getByRole("button", /^guide\.adoc/).tap();
+      await fileTabs(screen, "guide.adoc").tap();
+      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
       await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
-      expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
+      await expect.poll(() => paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
 
       // Keyboard-activate pane 1's notes tab (first in document
       // order) with NO mousedown flip: pane 2 stays active.
-      await screen.getByRole("button", "notes.md").first().press("Enter");
+      await fileTabs(screen, "notes.md").first().press("Enter");
 
-      expect(await paneEditorText(tauri, 1)).toContain(GUIDE_TEXT);
+      expect(await settled(() => paneEditorText(tauri, 1))).toContain(
+        GUIDE_TEXT,
+      );
     },
   );
 });

@@ -16,14 +16,13 @@
 // drafts pin the same behaviour through the real app; the PNG
 // variant of AT1 (binary mention silently skipped) is the
 // already-drafted OM12 (add-to-chat-png.e2e.ts), not repeated here.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { mentionEntry } from "../support/locators.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -40,6 +39,8 @@ const SAMPLE = join(
   "apps/desktop/e2e/fixtures/sample-workspace",
 );
 
+const SKILL = "bugbash-fixture-skill";
+
 const test = base.extend<{ wsRoot: string }>({
   wsRoot: async ({ app, screen, tauri }, use) => {
     const root = join(
@@ -49,6 +50,14 @@ const test = base.extend<{ wsRoot: string }>({
       `tf-at1-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
     );
     cpSync(SAMPLE, root, { recursive: true });
+    // A skill of the workspace, so the test does not depend on which skills
+    // the person running it has installed.
+    const skill = join(root, ".claude", "skills", SKILL);
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(
+      join(skill, "SKILL.md"),
+      `---\nname: ${SKILL}\ndescription: Bugbash fixture\n---\n`,
+    );
     try {
       await app.clearState();
       await tauri.evalJs(
@@ -75,7 +84,7 @@ describe("bugbash AT1/AT12 inline tokens by design", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByPlaceholder(/ask about|ask anything/i).fill("@gu");
-      await screen.getByRole("button", /guide\.adoc/).tap();
+      await mentionEntry(screen, "guide.adoc").tap();
       await expect.poll(() => composerValue(tauri)).toContain("@guide.adoc ");
     },
   );
@@ -85,9 +94,22 @@ describe("bugbash AT1/AT12 inline tokens by design", () => {
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await screen.getByPlaceholder(/ask about|ask anything/i).fill("$ag");
-      await screen.getByRole("button", /\$agile-design/).tap();
-      await expect.poll(() => composerValue(tauri)).toContain("$agile-design ");
+      const composer = screen.getByPlaceholder(/ask about|ask anything/i);
+      const entry = screen.getByRole("button", new RegExp(`\\$${SKILL}`));
+      // The list opens only for text typed after the app found the skills,
+      // which it does in the background when the folder opens: type again
+      // until it is there.
+      await expect
+        .poll(
+          async () => {
+            await composer.fill("$bugbash");
+            return entry.count();
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(1);
+      await entry.tap();
+      await expect.poll(() => composerValue(tauri)).toContain(`$${SKILL} `);
     },
   );
 });

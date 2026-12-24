@@ -18,9 +18,9 @@
 // Expected failures until row-menu items stop propagation (or
 // the row activates on the title only). Case 2 archives through
 // the tab context menu (which does not bubble) to set up the
-// HI7 duplicate.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// HI7 duplicate. "Archived" stays on screen for about 200 ms after
+// the item is clicked, until the click that reached the row closes
+// the popover, so each case reads the history after opening it again.
 // Fix round 1 (review F3): the history row's "More options"
 // trigger is opened by a DOM click scoped to the history
 // popover (`.rp-history .rp-history-row-menu`, the trigger in
@@ -34,8 +34,9 @@ import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
-import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
+import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -74,6 +75,47 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+/** The groups the history popover shows, each with its number of chats. */
+async function readHistory(
+  tauri: TauriFixtures["tauri"],
+): Promise<Record<string, number>> {
+  return JSON.parse(
+    String(
+      await tauri.evalJs(
+        `(() => { const groups = {}; let label = ''; for (const el of document.querySelectorAll('.rp-history .rp-history-group-label, .rp-history .rp-history-row')) { if (el.classList.contains('rp-history-row')) groups[label]++; else { label = el.textContent.trim(); groups[label] = 0; } } return JSON.stringify(groups); })()`,
+      ),
+    ),
+  ) as Record<string, number>;
+}
+
+/** Opens the menu of the first chat of a group in the history popover. */
+async function openHistoryRowMenu(
+  tauri: TauriFixtures["tauri"],
+  group: string,
+): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const label = Array.from(document.querySelectorAll('.rp-history .rp-history-group-label')).find((el) => el.textContent.trim() === ${JSON.stringify(group)}); const button = label?.nextElementSibling?.querySelector('.rp-history-row-menu'); if (!(button instanceof HTMLElement)) throw new Error('no chat menu under ' + ${JSON.stringify(group)}); button.click(); })()`,
+  );
+}
+
+/**
+ * Closes the history and opens it again. A menu item leaves the popover as it
+ * was for about 200 ms, "Archived" included, before the click that reached the
+ * row closes it: only a new one shows what the app ended with.
+ */
+async function reopenHistory(
+  screen: Screen,
+  tauri: TauriFixtures["tauri"],
+): Promise<void> {
+  await expect(screen.getByRole("menuitem")).toHaveCount(0);
+  const isOpen = () =>
+    tauri.evalJs(`document.querySelector('.rp-history') !== null`);
+  if (await settled(isOpen)) await tauri.press("Escape");
+  await expect.poll(isOpen).toBe(false);
+  await screen.getByRole("button", /chat history/i).tap();
+  await expect.poll(isOpen).toBe(true);
+}
+
 describe("bugbash HI3/HI7/HI8 history row menu", () => {
   test(
     "Archive on a history row files the chat under Archived with a Restore item",
@@ -85,19 +127,16 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", /chat history/i).tap();
-      // Sync on the history popover's own row (the chat tab shares the
-      // "New chat" text, so a text locator would be ambiguous).
-      await expect
-        .poll(() => tauri.evalJs(`!!document.querySelector('.rp-history .rp-history-row-menu')`))
-        .toBe(true);
-      await tauri.evalJs(
-        `(() => { const b = document.querySelector('.rp-history .rp-history-row-menu'); if (!(b instanceof HTMLElement)) throw new Error('history row menu button not found'); b.click(); return 'opened'; })()`,
-      );
+      await expect.poll(() => readHistory(tauri)).toEqual({ Today: 1 });
+      await openHistoryRowMenu(tauri, "Today");
       await screen.getByRole("menuitem", /^Archive$/i).tap();
 
-      // The menu closes above the still-open popover; a correct app
-      // shows the Archived group there without reopening it.
-      await expect(screen.getByText("Archived")).toBeVisible();
+      await reopenHistory(screen, tauri);
+      expect(await settled(() => readHistory(tauri))).toMatchObject({
+        Archived: 1,
+      });
+      await openHistoryRowMenu(tauri, "Archived");
+      await expect(screen.getByRole("menuitem", /restore/i)).toBeVisible();
     },
   );
 
@@ -116,15 +155,18 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
       await screen.getByRole("menuitem", /^Archive$/i).tap();
 
       await screen.getByRole("button", /chat history/i).tap();
-      await expect(screen.getByText("Archived")).toBeVisible();
-      await tauri.evalJs(
-        `(() => { const b = document.querySelector('.rp-history .rp-history-row-menu'); if (!(b instanceof HTMLElement)) throw new Error('history row menu button not found'); b.click(); return 'opened'; })()`,
-      );
+      await expect
+        .poll(() => readHistory(tauri))
+        .toEqual({ Today: 1, Archived: 1 });
+      await openHistoryRowMenu(tauri, "Archived");
       await screen.getByRole("menuitem", /duplicate chat/i).tap();
 
-      // The menu closes above the still-open popover; a correct app
-      // shows the Archived group there without reopening it.
-      await expect(screen.getByText("Archived")).toBeVisible();
+      // The copy joins Today; the original stays archived.
+      await reopenHistory(screen, tauri);
+      expect(await settled(() => readHistory(tauri))).toEqual({
+        Today: 2,
+        Archived: 1,
+      });
     },
   );
 });

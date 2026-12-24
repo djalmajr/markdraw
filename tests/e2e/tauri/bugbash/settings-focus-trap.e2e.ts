@@ -6,28 +6,14 @@
 // (packages/ui/node_modules/@ui-sdk/solid/docs/popups.md: "modal
 // decides whether Tab can leave... Tab and Shift+Tab wrap inside
 // the content"; the modal layer also inert-outs the page), so a
-// real user's Tab cycles inside the dialog. The engine's Tab is
-// not a native Tab: perform.ts computes the next tabbable from
-// the pre-keydown list and then calls focus() on it
-// unconditionally (e2e-tauri src/perform.ts,
-// execPress Tab branch) — it never checks whether the keydown it
-// dispatched was preventDefaulted by the dialog's trap, and it
-// does not re-evaluate the list after the keydown. A trap that
-// wraps focus itself therefore gets overridden. Needed engine
-// change, for the engine batch: honor keydownPrevented on Tab
-// (skip the synthetic focus move) and re-derive the target
-// after dispatch. This draft presses Tab on the currently
-// focused element each round (read back through evalJs, since
-// the engine had no global keyboard then; `tauri.press` is one
-// since e2e-tauri 0.4.0); it is expected to
-// fail until the engine honors the trap (fail-marked: a pass
-// after the engine fix signals the mark can be dropped).
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
-// Phase 2 (2026-12-16): passes on the current engine — 25
-// synthetic Tabs stayed inside the dialog (UNEXPECTED_PASS with
-// the old mark), so the trap-honoring engine change has landed
-// and this draft is now a plain pin. The descriptor gained a
+// real user's Tab cycles inside the dialog. The engine of the time
+// moved the focus by itself even when the dialog had already
+// handled the Tab, which took it out. e2e-tauri 0.4.0 leaves the
+// focus alone when the page prevents the keydown or moves the focus
+// itself, and otherwise looks for the next element after the
+// keydown: this test is a plain regression. It presses Tab on the
+// currently focused element each round (read back through evalJs;
+// `tauri.press` could do it since e2e-tauri 0.4.0). The descriptor has a
 // positional fallback for name-less controls (run 2 died on
 // getByRole("checkbox", "") instead).
 import { cpSync, rmSync } from "node:fs";

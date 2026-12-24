@@ -6,20 +6,17 @@
 // preview" in one pane opened/closed the preview bar in both
 // (Split-16). Verdict: app defect (one cause each bar kind).
 // Bar visibility is a single app-state signal per kind —
-// editorSearchOpen (packages/ui/src/composables/create-app-state.ts:359)
-// and previewSearchOpen (:481) — and every pane passes that same
+// editorSearchOpen (packages/ui/src/composables/create-app-state.ts)
+// and previewSearchOpen — and every pane passes that same
 // signal to its toolbar/overlay
-// (packages/ui/src/components/pane-view.tsx:538 editor,
-// :391 preview), so one pane's toggle presses both Toggle
+// (packages/ui/src/components/pane-view.tsx editor,
+// and preview), so one pane's toggle presses both Toggle
 // buttons and mounts both bars. Queries live per SearchOverlay
 // instance (search-overlay.tsx:109), which is why the bars are
 // half-independent. Expected failure until visibility is
 // per-pane like the searches themselves. Contrast the global
 // editor SETTINGS signals (split-shared-editor-settings): find
 // is a per-editor widget, not a user preference.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably
-// the per-pane button ordering).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,7 +72,7 @@ const countVisibleInputs = async (
 ): Promise<number> =>
   Number(
     await tauri.evalJs(
-      `Array.prototype.slice.call(document.querySelectorAll('input[placeholder="${placeholder}"]')).filter(function (i) { return !i.closest('.search-overlay-hidden'); }).length`,
+      `(() => Array.prototype.slice.call(document.querySelectorAll('input[placeholder="${placeholder}"]')).filter(function (i) { return !i.closest('.search-overlay-hidden'); }).length)()`,
     ),
   );
 
@@ -85,7 +82,7 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-9 app defect: editorSearchOpen is one global signal (create-app-state.ts:359) read by both panes (pane-view.tsx:538), so one toggle opens both bars",
+      fail: "Split-9 app defect: editorSearchOpen is one global signal (create-app-state.ts) read by both panes (pane-view.tsx), so one toggle opens both bars",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -94,6 +91,11 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
       // Mode tabs stay disabled while the file converts; poll until enabled.
       await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
+      // The first document is loaded in its new mode before the next one
+      // is opened: opened in a row, the last one can stay unloaded.
+      await expect(
+        screen.getByRole("textbox").filter({ hasText: "Sample notes" }),
+      ).toBeVisible();
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("guide.adoc").tap();
       // Edit & Preview (not pure Edit): the heading assert below
@@ -106,7 +108,9 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
       await expect(finds).toHaveCount(2);
       await finds.nth(1).tap();
 
-      expect(await countVisibleInputs(tauri, "Find in editor...")).toBe(1);
+      await expect
+        .poll(() => countVisibleInputs(tauri, "Find in editor..."))
+        .toBe(1);
     },
   );
 
@@ -115,7 +119,7 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "Split-16 app defect: previewSearchOpen is one global signal (create-app-state.ts:481) read by both panes (pane-view.tsx:391), so one toggle opens both preview bars",
+      fail: "Split-16 app defect: previewSearchOpen is one global signal (create-app-state.ts) read by both panes (pane-view.tsx), so one toggle opens both preview bars",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -124,6 +128,11 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
       // Mode tabs stay disabled while the file converts; poll until enabled.
       await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
+      // The first document is loaded in its new mode before the next one
+      // is opened: opened in a row, the last one can stay unloaded.
+      await expect(
+        screen.getByRole("textbox").filter({ hasText: "Sample notes" }),
+      ).toBeVisible();
       await screen.getByRole("button", /split editor/i).tap();
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
@@ -132,7 +141,9 @@ describe("bugbash Split-9/Split-16 split find bars", () => {
       await expect(finds).toHaveCount(2);
       await finds.nth(0).tap();
 
-      expect(await countVisibleInputs(tauri, "Find in page...")).toBe(1);
+      await expect
+        .poll(() => countVisibleInputs(tauri, "Find in page..."))
+        .toBe(1);
     },
   );
 });

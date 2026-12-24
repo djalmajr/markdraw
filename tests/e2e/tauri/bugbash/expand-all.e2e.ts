@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
+import { openWorkspaceMenu } from "../support/workspace-menu.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -53,17 +55,6 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
-// The workspace-actions button sits in a hover-reveal wrapper
-// (resting opacity 0, .workspace-root-actions in index.css); see
-// openRowMenu above for why a locator cannot tap it.
-async function openWorkspaceMenu(
-  tauri: TauriFixtures["tauri"],
-): Promise<void> {
-  await tauri.evalJs(
-    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
-  );
-}
-
 describe("bugbash F4 Expand All", () => {
   test(
     "Expand All expands every folder in the tree",
@@ -84,10 +75,23 @@ describe("bugbash F4 Expand All", () => {
       await toggle.tap();
       await expect(nav.getByText("notes.md")).toBeVisible();
 
-      await openWorkspaceMenu(tauri);
+      await openWorkspaceMenu(screen, tauri);
       await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
       await screen.getByRole("menuitem", /expand all/i).tap();
 
+      const topFolders = async () =>
+        JSON.parse(
+          String(
+            await tauri.evalJs(
+              `JSON.stringify(Object.fromEntries(Array.from(document.querySelectorAll('.tree-item.directory'), (row) => [row.dataset.path, row.dataset.expanded]).filter(([path]) => !path.includes('/'))))`,
+            ),
+          ),
+        ) as Record<string, string>;
+      expect(await settled(topFolders)).toEqual({
+        diagramas: "true",
+        media: "true",
+        partials: "true",
+      });
       await expect(nav.getByText("arquitetura")).toBeVisible();
       await expect(nav.getByText("sample.avif")).toBeVisible();
       await expect(nav.getByText("intro.adoc")).toBeVisible();

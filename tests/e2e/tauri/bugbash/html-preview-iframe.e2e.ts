@@ -1,30 +1,27 @@
 // Bugbash OM6+OM11 (open-media-and-diagram-files explore triage,
 // 2026-12-16, phase 1 static): probe.html's Preview tab was
 // completely empty and Edit & Preview showed source only — no
-// rendered preview anywhere. Verdict: engine artifact (observation
-// blindness) over an intended design. Desktop HTML preview is an
+// rendered preview anywhere. Verdict: the test engine could not see
+// it, over an intended design. Desktop HTML preview is an
 // isolated-origin iframe (HtmlPreview in
 // packages/ui/src/components/html-preview.tsx, title "HTML
-// preview", served from markdraw-preview://<token>), and the
-// engine reader skips every IFRAME
-// (e2e-tauri src/reader.ts, SKIP table), so neither
-// the rendered document nor the frame itself can appear in a
-// semantic tree. The missing preview toolbar is by design: the
+// preview", served from markdraw-preview://<token>). The engine of
+// the time skipped every iframe; e2e-tauri 0.4.0 shows this one as
+// an `iframe` node named "HTML preview" with the text "(frame
+// content not readable)", because its document is of another origin.
+// The missing preview toolbar is by design: the
 // pane hides the font/find toolbar for html files
 // (packages/ui/src/components/pane-view.tsx, `!isHtml()` on the
-// ContentToolbar). This draft proves the frame mounts (host-side
-// src probe; the cross-origin document itself is unreadable from
-// the host page) in both Preview and Edit & Preview. Needed
-// engine change, for the engine batch: surface same-page IFRAMEs
-// as nodes (at least title/src) instead of skipping them silently.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance
-// is busy — phase 2 runs these drafts and adjusts locators/probes).
+// ContentToolbar). This test proves the frame mounts for the file
+// (its `src`, read from the host page) in both Preview and
+// Edit & Preview.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { openWorkspaceMenu } from "../support/workspace-menu.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -66,24 +63,13 @@ const test = base.extend<{ wsRoot: string }>({
 const FRAME_SRC_PROBE =
   `(() => { const f = document.querySelector('iframe.html-preview-frame'); return f ? (f.getAttribute('src') || '') : ''; })()`;
 
-// The workspace-actions button sits in a hover-reveal wrapper
-// (resting opacity 0, .workspace-root-actions in index.css); see
-// openRowMenu above for why a locator cannot tap it.
-async function openWorkspaceMenu(
-  tauri: TauriFixtures["tauri"],
-): Promise<void> {
-  await tauri.evalJs(
-    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
-  );
-}
-
 describe("bugbash OM6+OM11 html preview frame", () => {
   test(
     "probe.html mounts its preview iframe in Preview and Edit & Preview",
     { platforms: ["tauri"], tags: ["bugbash"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await openWorkspaceMenu(tauri);
+      await openWorkspaceMenu(screen, tauri);
       await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
       await screen.getByRole("menuitem", /new file/i).tap();
       const input = screen.getByPlaceholder("name.md");

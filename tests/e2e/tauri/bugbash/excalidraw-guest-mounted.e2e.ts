@@ -1,22 +1,19 @@
 // Bugbash OM2 (open-media-and-diagram-files explore triage, 2026-12-16,
 // phase 1 static): double-clicking sketch.excalidraw showed no
 // Excalidraw editor in the semantic tree — only the file name and a
-// chat chip. Verdict: engine artifact (observation blindness), app
+// chat chip. Verdict: the test engine could not see the editor, app
 // side unproven. The desktop editor is the guest app inside a
 // same-origin <z-frame> iframe (ExcalidrawFrame in
 // apps/desktop/src/components/excalidraw-frame.tsx, guestOrigin =
-// window.location.origin), and the engine reader skips every IFRAME
-// (e2e-tauri src/reader.ts, SKIP table), so the guest's
-// canvas and controls can never appear in an observation; the scene
-// itself loads through read_file in the frame host. This draft
-// probes the guest document directly through the tauri fixture
-// (same-origin, so the host page may read it) instead of asserting
-// on semantic nodes the reader cannot produce. If the probe finds
-// no guest, phase 2 must check the guest asset prep
+// window.location.origin). At the time the engine skipped every
+// iframe; e2e-tauri 0.4.0 reads a same-origin one, but never a
+// canvas, which is where the scene is drawn. The scene itself loads
+// through read_file in the frame host. So this test looks for the
+// guest's canvas in its document through the tauri fixture
+// (same-origin, so the host page may read it). If it finds no
+// guest, check the guest asset prep
 // (scripts/prepare-excalidraw-guest.mjs via dev:frontend) in the
 // spawned instance before blaming the app.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators/probes).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
