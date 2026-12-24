@@ -20,6 +20,7 @@ coverage:
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
   - `packages/ui/src/composables/collapse-editor.vtest.tsx`
   - `tests/e2e/tauri/collapse-split-keeps-text.e2e.ts`
+  - `packages/ui/src/composables/collapse-while-loading.vtest.ts`
 files:
   - packages/ui/src/components/pane-splitter.tsx
   - packages/ui/src/components/tab-bar.tsx
@@ -27,6 +28,7 @@ files:
   - packages/ui/src/composables/create-tab-store.ts
   - packages/ui/src/composables/create-editor-history-store.ts
   - apps/desktop/src/lib/tab-actions.ts
+  - apps/desktop/src/lib/file-loader.ts
   - apps/desktop/src/lib/close-unsaved-tabs.ts
   - apps/desktop/src/lib/window-close.ts
 ---
@@ -45,6 +47,7 @@ Comparar ou editar dois arquivos lado a lado.
 8. Variação: com o foco em um painel, **clicar em "+" (New Tab) no outro painel**, mesmo vazio → a aba nova abre no painel do "+" clicado, que passa a ser o ativo.
 9. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
 10. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancelar"** → ele continua aberto, com os dois painéis e o texto do rascunho.
+11. Variação: com uma edição não salva de um arquivo em um painel, **abrir o mesmo arquivo no outro painel e recolher o layout antes de a leitura terminar** → fica uma aba só, com o texto editado e ainda marcada como não salva; o fim da leitura, ou uma falha dela, não muda esse texto, e o próximo salvamento o grava. Sem edição em nenhum dos painéis, a aba mostra o texto do disco.
 
 ## Resultado esperado
 Dois painéis independentes lado a lado, com foco alternável e layout persistido. Recolher o layout não perde abas nem texto.
