@@ -26,6 +26,7 @@ import { TabBar } from "../components/tab-bar.tsx";
 import { DragDropProvider } from "../lib/dnd/index.ts";
 import { tabDisplayName } from "./create-tab-store.ts";
 import { createNavigation } from "../../../../apps/desktop/src/lib/navigation.ts";
+import { confirm } from "../components/confirm-dialog.tsx";
 
 // Partial mock: the pane tests render without a drag provider, but the mounted
 // app needs the real `DragDropProvider` and the rest of the module.
@@ -3043,6 +3044,17 @@ describe("the mounted app restores the saved session at startup", () => {
       return undefined;
     }
 
+    /** The tray and the menu load their modules in real time, which a busy
+     *  computer stretches. */
+    async function systemReady() {
+      await vi.waitFor(() => {
+        expect(items.some((item) => item.id === "tray-quit")).toBe(true);
+        expect(items.some((item) => item.id === "quit")).toBe(true);
+      }, { timeout: APP_TIMEOUT });
+      await settleApp();
+      log.length = 0;
+    }
+
     /** Two panes: alpha.md on the left, `right` on the right, left active. */
     async function mount(right = "beta.md") {
       const [left, other] = [persistedTab(workspace, "alpha.md"), persistedTab(workspace, right)];
@@ -3056,7 +3068,7 @@ describe("the mounted app restores the saved session at startup", () => {
       });
       await vi.advanceTimersByTimeAsync(20);
       await settleApp();
-      log.length = 0;
+      await systemReady();
     }
 
     /** The system calls a menu item: `text` for the app menu, an id for the tray. */
@@ -3086,6 +3098,18 @@ describe("the mounted app restores the saved session at startup", () => {
     async function focusPane(index: number) {
       document.querySelector<HTMLElement>(`[data-pane-index="${index}"]`)!
         .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+      await settleApp();
+    }
+
+    async function openTreeFile(pane: number, name: string) {
+      await focusPane(pane);
+      Array.from(document.querySelectorAll<HTMLElement>(".tree-name")).find((el) => el.textContent === name)!.click();
+      await vi.advanceTimersByTimeAsync(300);
+      await settleApp();
+    }
+    async function showTab(pane: number, path: string) {
+      document.querySelector<HTMLElement>(
+        `[data-pane-index="${pane}"] [data-tab-id="${persistedTab(workspace, path).id}"] .tab-bar-item`)!.click();
       await settleApp();
     }
 
@@ -3807,6 +3831,41 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(disk.get(NOTES)).toBe("same alpha");
     }, APP_TIMEOUT);
 
+    it("names only the file that hangs, not the one both panes have already saved", async () => {
+      await mount("alpha.md");
+      await openTreeFile(0, "beta.md");
+      type(0, "beta typed ");
+      await showTab(0, "alpha.md");
+      type(0, "same ");
+      await focusPane(1);
+      type(1, "same ");
+      const answer = invoke.getMockImplementation()!;
+      invoke.mockImplementation((command, args) =>
+        command === "read_file" && args.path === OTHER ? new Promise(() => {}) : answer(command, args));
+      await leave("tray");
+      await vi.advanceTimersByTimeAsync(2_100);
+      await settleApp();
+      expect(disk.get(NOTES)).toBe("same alpha");
+      expect(dialogs(FILES)[0]!.textContent).toContain(filesText("beta.md"));
+    }, APP_TIMEOUT);
+
+    it("a Quit that could not ask leaves the autosave working", async () => {
+      await mountEditing();
+      type(0, "typed ");
+      const refused = Promise.reject("busy");
+      refused.catch(() => {});
+      held.set("write_file", refused);
+      const other = confirm({ title: "Another question" });
+      await settleApp();
+      await leave("tray");
+      expect(dialogs(FILES)).toHaveLength(0);
+      held.delete("write_file");
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(disk.get(NOTES)).toBe("typed alpha");
+      await press("Another question", "Cancel");
+      expect(await other).toBe(false);
+    }, APP_TIMEOUT);
+
     it("asks again about the text of the other pane after Cancelar, and never writes it", async () => {
       await mount("alpha.md");
       type(0, "left ");
@@ -3921,7 +3980,7 @@ describe("the mounted app restores the saved session at startup", () => {
       });
       await vi.advanceTimersByTimeAsync(20);
       await settleApp();
-      log.length = 0;
+      await systemReady();
       type(0, "left ");
       await focusPane(1);
       type(1, "right ");

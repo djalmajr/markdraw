@@ -66,7 +66,11 @@ const textId = ({ tab, text }: Copy) => JSON.stringify([tab.rootId, tab.filePath
  *  clean copy with other text needs no rule, since the disk decides. */
 function chooseText({ dirty }: OpenFile): { text: string; from: Copy[]; bases: string[] } | undefined {
   const active = dirty.find((copy) => copy.active && !copy.inTransition);
-  if (active) return { text: active.text, from: [active], bases: [active.saved] };
+  if (active) {
+    // Another copy with the same text is saved by the same write.
+    const from = dirty.filter((copy) => copy.text === active.text && !copy.inTransition);
+    return { text: active.text, from, bases: [active.saved] };
+  }
   if (dirty.some((copy) => copy.inTransition)) return undefined;
   if (dirty.some((copy) => copy.text !== dirty[0]!.text)) return undefined;
   return { text: dirty[0]!.text, from: dirty, bases: dirty.map((copy) => copy.saved) };
@@ -195,8 +199,7 @@ export function createQuit(deps: QuitDeps) {
     const text = write();
     await quitAfterSavingDrawings(async () => {
       await text;
-      // What the person typed while the drawings were written, and the other
-      // copies of a text the first pass wrote.
+      // What the person typed while the drawings were written.
       await write();
     });
     pass.over = true;
