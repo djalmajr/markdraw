@@ -35,6 +35,8 @@ export interface QuitDeps {
   showWindow: () => Promise<void>;
   /** The update is being installed: the app restarts by itself. */
   isInstalling: () => boolean;
+  /** The text of the tab must not replace the one on the disk (save-failure.ts). */
+  isHeld?: (pane: PaneStore, tabId: string) => boolean;
   exit: (code: number) => Promise<void>;
 }
 
@@ -48,6 +50,7 @@ interface Copy {
   active: boolean;
   /** The pane shows another file than its tab: the text may be of that one. */
   inTransition: boolean;
+  held: boolean;
 }
 
 interface OpenFile {
@@ -65,6 +68,7 @@ const textId = ({ tab, text }: Copy) => JSON.stringify([tab.rootId, tab.filePath
  *  right. `bases` are the texts the disk may hold for the write to be safe: a
  *  clean copy with other text needs no rule, since the disk decides. */
 function chooseText({ dirty }: OpenFile): { text: string; from: Copy[]; bases: string[] } | undefined {
+  if (dirty.some((copy) => copy.held)) return undefined;
   const active = dirty.find((copy) => copy.active && !copy.inTransition);
   if (active) {
     // Another copy with the same text is saved by the same write.
@@ -102,6 +106,7 @@ export function createQuit(deps: QuitDeps) {
           saved: shown ? pane.savedContent() : tab.savedContent,
           active: shown && pane === activePane,
           inTransition: shown && pane.selectedFile()?.path !== tab.filePath,
+          held: deps.isHeld?.(pane, tab.id) ?? false,
         };
       });
     });

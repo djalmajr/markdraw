@@ -1951,6 +1951,7 @@ export function App() {
       });
     },
     isDialogOpen: isConfirmOpen,
+    isHeld: saveFailures.isHeld,
     showWindow,
     isInstalling: () => useDownloadProgress()?.phase === "installing",
     exit,
@@ -3569,6 +3570,7 @@ export function App() {
       isDestinationless: (tab) => tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath),
       scratchHasContent: paneScratchHasContent,
       extraUnsaved: scratchSceneHasContent,
+      isHeld: (held, tab) => saveFailures.isHeld(held, tab.id),
       onScratchClosed: (tab) => { scratchScenes.delete(tab.filePath); },
       reopenHistory,
       confirm: confirmUnsavedTabsClose,

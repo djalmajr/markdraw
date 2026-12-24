@@ -23,6 +23,10 @@ import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-
 import { writeFile } from "./fs.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
+/** Why a text is not written although the disk accepts it: it would replace what
+ *  somebody else wrote. The tab is held until the disk is as we left it. */
+export const CHANGED_ELSEWHERE = "The file was changed by someone else after the last save";
+
 /** A tab the gesture would take with it that holds edits not written to disk
  *  yet — the app's existing dirty notion (editor buffer vs. the last content
  *  written to it, as the Close Tab prompt and autosave read it). `content` is
@@ -75,6 +79,9 @@ export interface UnsavedCloseGesture {
    *  and close leaves it open); the workspace close does not (its roots never
    *  hold scratch tabs, and `rootPathOf` already drops what has no path). */
   listDestinationless: boolean;
+  /** The text of the tab must not replace the one on the disk
+   *  (`CHANGED_ELSEWHERE`): "Save and close" does not write it. */
+  isHeld?: (pane: PaneStore, tab: TabState) => boolean;
   /** Asks the user once for the whole gesture: "confirm" (Save and close —
    *  write every listed tab, then close), "deny" (Discard — close without
    *  saving) or "cancel" (close nothing). Only called when at least one tab
@@ -194,6 +201,10 @@ export async function writeUnsavedTabs(
         error: new Error(`Open tabs for ${unsaved.path} have different buffers`),
         tab: unsaved,
       });
+      continue;
+    }
+    if (liveTabs.some(({ pane, tab }) => gesture.isHeld?.(pane, tab))) {
+      failures.push({ error: new Error(CHANGED_ELSEWHERE), tab: unsaved });
       continue;
     }
     const content = buffers[0]!;
@@ -408,6 +419,8 @@ export interface PaneTabsCloseOptions {
   scratchHasContent: (pane: PaneStore, tab: TabState) => boolean;
   /** F2: unsaved content the record does not show (Excalidraw scene). */
   extraUnsaved?: (tab: TabState) => boolean;
+  /** See `UnsavedCloseGesture`. */
+  isHeld?: (pane: PaneStore, tab: TabState) => boolean;
   /** F2: a closed scratch tab — the host drops what only memory held. */
   onScratchClosed?: (tab: TabState) => void;
   /** F3: Close All bypasses the reopen history; the other actions keep it. */
@@ -454,6 +467,7 @@ export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promi
     rootNameOf: opts.rootNameOf,
     listDestinationless: true,
     extraUnsaved: opts.extraUnsaved,
+    isHeld: opts.isHeld,
     confirm: async (tabs) => {
       for (const tab of tabs) if (!tab.path) listedDestinationless.add(tab.filePath);
       const choice = await opts.confirm(tabs);

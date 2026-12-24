@@ -10,9 +10,9 @@ import { fileKind } from "@markdraw/core/utils.ts";
 import * as m from "@markdraw/i18n";
 import type { DocumentNotice } from "@markdraw/ui/components/pane-notice.tsx";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
-import { fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
+import { CHANGED_ELSEWHERE, fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
 
-type SaveFailureReason = "no-space" | "no-permission" | "missing" | "other";
+type SaveFailureReason = "no-space" | "no-permission" | "missing" | "changed" | "other";
 
 // The codes of the systems, as Rust writes them: "… (os error 28)". The text
 // before the code is in the language of the system, and one number means
@@ -48,7 +48,11 @@ const WINDOWS_CODES: Record<number, SaveFailureReason> = {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** The save was not tried: the disk has the text of somebody else. */
+const isHeldBack = (error: unknown) => messageOf(error) === CHANGED_ELSEWHERE;
+
 function saveFailureReason(error: unknown, platform: string): SaveFailureReason {
+  if (isHeldBack(error)) return "changed";
   const code = /\(os error (\d+)\)/.exec(messageOf(error))?.[1];
   const codes = platform.startsWith("Win") ? WINDOWS_CODES : UNIX_CODES;
   return (code && codes[Number(code)]) || "other";
@@ -60,6 +64,7 @@ export function saveFailureText(fileName: string, error: unknown, platform: stri
     "no-space": m.save_failed_no_space,
     "no-permission": m.save_failed_no_permission,
     missing: m.save_failed_missing,
+    changed: m.save_failed_changed,
     other: () => m.save_failed_other({ message: messageOf(error).replace(/[.\s]+$/, "") }),
   };
   return [
@@ -96,7 +101,7 @@ export const refOf = ({ pane, tab }: { pane: PaneStore; tab: TabState }): TabRef
 export const isTab = (ref: TabRef, pane: PaneStore, tabId: string) => ref.pane === pane && ref.tabId === tabId;
 
 /** A tab with the text it holds now. */
-interface OpenCopy {
+export interface OpenCopy {
   pane: PaneStore;
   tab: TabState;
   text: string;
@@ -329,6 +334,12 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     return (state?.failure || state?.slow) && pane.selectedFile()?.path === state.ref.path ? state.notice : null;
   }
 
+  /** The disk has the text of somebody else, and the one of this tab must not
+   *  replace it, whatever is typed, until the two are equal again. */
+  function isHeld(pane: PaneStore, tabId: string): boolean {
+    return isHeldBack(stateAt(pane, tabId)?.failure?.error);
+  }
+
   const isShown = ({ pane, tabId }: TabRef) =>
     deps.panes().includes(pane) && pane.tabs.activeTabId() === tabId && noticeOf(pane) !== null;
 
@@ -382,7 +393,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     },
   );
 
-  return { begin, moved, noticeOf, reportClose };
+  return { begin, isHeld, moved, noticeOf, reportClose };
 }
 
 export type SaveFailures = ReturnType<typeof createSaveFailures>;
