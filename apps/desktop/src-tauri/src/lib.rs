@@ -77,6 +77,9 @@ use html_preview::{html_preview_clear_overlay, html_preview_register, html_previ
 // custom caption buttons only offer what works.
 #[cfg(any(target_os = "linux", test))]
 mod hyprland;
+// Turns audio and video off in WebKit when this Linux cannot play them.
+#[cfg(target_os = "linux")]
+mod media_guard;
 mod media_read;
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
@@ -1580,6 +1583,11 @@ pub fn run() {
                 });
             }
         }));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        builder = builder.plugin(media_guard::plugin());
     }
 
     // macOS activates every app it opens, whatever the window's `focus` says.
