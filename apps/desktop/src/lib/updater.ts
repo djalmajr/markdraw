@@ -55,14 +55,14 @@ export type { DownloadProgress };
  *   object  — an update is pending; the host shows the dialog.
  *
  * The host wires its accept/dismiss handlers via this signal:
- *   - `update.install()` — calls downloadAndInstall + relaunch.
+ *   - `update.install()` — downloads, installs and relaunches.
  *   - `setPending(null)` — closes the dialog.
  */
 export interface PendingUpdate {
   version: string;
   currentVersion: string;
   notes: string;
-  install: () => Promise<void>;
+  install: (options?: InstallUpdateOptions) => Promise<void>;
 }
 
 const [pendingUpdate, setPendingUpdate] = createSignal<PendingUpdate | null>(null);
@@ -70,6 +70,10 @@ const [downloadProgress, setDownloadProgress] = createSignal<DownloadProgress | 
 
 interface InstallUpdateOptions {
   downloadTimeoutMs?: number;
+  /** Runs between the download and the install, the last moment the app has on
+   *  Windows, where the install ends the process. False stops the update with
+   *  nothing installed, and the offer stays. */
+  beforeInstall?: () => Promise<boolean>;
 }
 
 // Tauri's DownloadOptions.timeout is the total HTTP request timeout: it has no
@@ -78,7 +82,7 @@ interface InstallUpdateOptions {
 // remains a finite rejection into the normal catch path.
 const UPDATE_DOWNLOAD_TIMEOUT_MS = 3_600_000;
 
-// Guards against a second `downloadAndInstall` running concurrently — e.g. a
+// Guards against a second download and install running concurrently — e.g. a
 // double-click on Install before the first event swaps the buttons for the
 // progress bar. Two in-flight downloads would write the SAME progress signal
 // from two independent reducer states, making `downloaded` oscillate.
@@ -123,7 +127,7 @@ export function _devSetDownloadProgress(value: DownloadProgress | null): void {
  * (no relaunch is happening), and surfaces the error.
  */
 export async function installUpdate(
-  update: Pick<Update, "downloadAndInstall">,
+  update: Pick<Update, "download" | "install">,
   options: InstallUpdateOptions = {},
 ): Promise<void> {
   if (downloadInFlight) return;
@@ -148,7 +152,7 @@ export async function installUpdate(
   setDownloadProgress(state.progress);
   let installed = false;
   try {
-    await update.downloadAndInstall(
+    await update.download(
       (event) => {
         if (!isOperationActive()) return;
         state = reduceDownloadEvent(state, event);
@@ -156,8 +160,17 @@ export async function installUpdate(
       },
       { timeout: downloadTimeoutMs },
     );
+    // Not left to the "Finished" event, which may come late: from here on the
+    // app must not be told to quit.
+    state = reduceDownloadEvent(state, { event: "Finished" });
+    setDownloadProgress(state.progress);
+    if (options.beforeInstall && !(await options.beforeInstall())) {
+      setDownloadProgress(null);
+      markUpdating(false);
+      return;
+    }
+    await update.install();
     installed = true;
-    if (!isOperationActive()) return;
     await drainBeforeRelaunch();
     await relaunch();
   } catch (e) {
@@ -235,7 +248,7 @@ export async function checkForAppUpdates(silent: boolean): Promise<void> {
       version: update.version,
       currentVersion: update.currentVersion,
       notes: update.body?.trim() ?? "",
-      install: () => installUpdate(update),
+      install: (options) => installUpdate(update, options),
     });
   } catch (e) {
     if (silent) return;

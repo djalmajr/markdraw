@@ -1210,10 +1210,14 @@ async fn show_window(app: AppHandle) -> Result<(), String> {
             })
             .await;
         }
-        Ok(())
     }
     #[cfg(not(target_os = "linux"))]
-    window.show().map_err(|e| e.to_string())
+    window.show().map_err(|e| e.to_string())?;
+    // Showing and focusing leave a minimized window minimized.
+    if window.is_minimized().unwrap_or(false) {
+        window.unminimize().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

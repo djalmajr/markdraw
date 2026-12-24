@@ -17,6 +17,15 @@ interface MenuDeps {
   onToggleToc: () => void;
   onThemeChange: (mode: string) => void;
   onFind: () => void;
+  onQuit: () => void;
+}
+
+/** "Quit" with the text and the shortcut of the system's own item (muda
+ *  `PredefinedMenuItem::quit`), which would end the process, or close the event
+ *  loop, without telling the app. Only macOS gives it a shortcut. */
+function quitItem(platform: string): { text: string; accelerator?: string } {
+  if (platform.startsWith("Mac")) return { text: "Quit Markdraw", accelerator: "CmdOrCtrl+Q" };
+  return { text: platform.startsWith("Win") ? "&Exit" : "&Quit" };
 }
 
 /**
@@ -49,7 +58,7 @@ export async function setupAppMenu(deps: MenuDeps): Promise<void> {
       await PredefinedMenuItem.new({ item: "HideOthers" }),
       await PredefinedMenuItem.new({ item: "ShowAll" }),
       await PredefinedMenuItem.new({ item: "Separator" }),
-      await PredefinedMenuItem.new({ item: "Quit" }),
+      await MenuItem.new({ id: "quit", ...quitItem(navigator.platform), action: deps.onQuit }),
     ],
   });
 
