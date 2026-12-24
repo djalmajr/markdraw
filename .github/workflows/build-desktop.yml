@@ -36,10 +36,12 @@ on:
 permissions:
   contents: write
 
-# One run at a time writes to the release of a tag.
+# One run at a time writes to the release of a tag, and none is dropped: the
+# run of a moved tag is the one that replaces the old draft.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   create-release:
@@ -316,7 +318,8 @@ jobs:
           esac
           echo "── uploading to $TAG ──"; ls -1 out
           # A run of a commit the tag has left must not touch the release.
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" != "$GITHUB_SHA" ]; then
+          TAG_COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
             echo "::error::$TAG is now another commit; use the run of that commit."
             exit 1
           fi
@@ -340,7 +343,8 @@ jobs:
           set -euo pipefail
           export TAG="${GITHUB_REF_NAME}" REPO="$GITHUB_REPOSITORY"
           # A run of a commit the tag has left must not touch the release.
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" != "$GITHUB_SHA" ]; then
+          TAG_COMMIT="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
             echo "::error::$TAG is now another commit; use the run of that commit."
             exit 1
           fi

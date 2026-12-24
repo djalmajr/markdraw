@@ -41,7 +41,7 @@ interface Job {
 }
 
 const workflow = Bun.YAML.parse(readFileSync(WORKFLOW, "utf8")) as {
-  concurrency: { group: string; "cancel-in-progress": boolean };
+  concurrency: { group: string; "cancel-in-progress": boolean; queue: string };
   on: { workflow_dispatch: { inputs: Record<string, { type: string; default: string }> } };
   jobs: Record<string, Job>;
 };
@@ -50,7 +50,9 @@ const workflow = Bun.YAML.parse(readFileSync(WORKFLOW, "utf8")) as {
 const FAKE_GH = `#!/usr/bin/env bash
 echo "$*" >> "$GH_FOLDER/calls.txt"
 case "$2" in
-  repos/djalmajr/markdraw/commits/v*) cat "$GH_FOLDER/tag.txt" ;;
+  repos/djalmajr/markdraw/commits/v*)
+    [ ! -f "$GH_FOLDER/offline" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
+    cat "$GH_FOLDER/tag.txt" ;;
   view)
     [ ! -f "$GH_FOLDER/offline" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
     [ -f "$GH_FOLDER/release.json" ] || { echo "release not found" >&2; exit 1; }
@@ -272,6 +274,16 @@ describe("a tag moved to another commit while its old run can still write (MRK-1
   });
 });
 
+test("when GitHub does not answer, the build sends nothing and does not blame the tag", () => {
+  writeFileSync(join(folder, "offline"), "");
+  const { code, output, calls } = send();
+
+  expect(code).toBe(1);
+  expect(calls.filter((call) => call.startsWith("release"))).toEqual([]);
+  expect(output).toContain("error connecting to api.github.com");
+  expect(output).not.toContain("is now another commit");
+});
+
 test("a build sends its files to the release of its tag", () => {
   const { code, calls } = send();
 
@@ -372,7 +384,7 @@ describe("the release workflow", () => {
 
   // GitHub evaluates these; the text is what can be checked here.
   test("one run at a time writes to the release of a tag", () => {
-    expect(workflow.concurrency).toEqual({ group: "release-${{ github.ref }}", "cancel-in-progress": false });
+    expect(workflow.concurrency).toEqual({ group: "release-${{ github.ref }}", "cancel-in-progress": false, queue: "max" });
   });
 
   test("a tag creates the draft, except when publishing without a system", () => {
