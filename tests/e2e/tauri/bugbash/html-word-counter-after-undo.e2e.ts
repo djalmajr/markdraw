@@ -14,15 +14,15 @@
 // (300ms debounce), readingMetrics counts the mangled HTML instead
 // of the document. Expected failure until html (and other
 // non-document) files skip the edit conversion, as the loader does.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably the
-// unnamed CodeMirror textbox position).
-import { cpSync, rmSync } from "node:fs";
+// The document is on disk before the folder opens, so the counter
+// starts from the loader (7 words) and only the edit converts it.
+import { cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -48,6 +48,10 @@ const test = base.extend<{ wsRoot: string }>({
       `bd-om3-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
     );
     cpSync(SAMPLE, root, { recursive: true });
+    writeFileSync(
+      join(root, "probe.html"),
+      "# Probe heading\nHello from the probe file.",
+    );
     try {
       await app.clearState();
       await tauri.evalJs(
@@ -61,17 +65,6 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
-// The workspace-actions button sits in a hover-reveal wrapper
-// (resting opacity 0, .workspace-root-actions in index.css); see
-// openRowMenu above for why a locator cannot tap it.
-async function openWorkspaceMenu(
-  tauri: TauriFixtures["tauri"],
-): Promise<void> {
-  await tauri.evalJs(
-    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
-  );
-}
-
 describe("bugbash OM3 html word counter after undo", () => {
   test(
     "the counter keeps counting the html document after an edit + undo",
@@ -80,48 +73,25 @@ describe("bugbash OM3 html word counter after undo", () => {
       tags: ["bugbash"],
       fail: "OM3 app defect: editing an .html file runs it through the AsciiDoc converter, whose output drops all but the title, so the word counter reads the converted fragment (2 words) instead of the document (7)",
     },
-    async ({ screen, tauri, wsRoot }) => {
+    async ({ screen, wsRoot }) => {
       void wsRoot;
-      await openWorkspaceMenu(tauri);
-      await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
-      await screen.getByRole("menuitem", /new file/i).tap();
-      const input = screen.getByPlaceholder("name.md");
-      await expect(input).toBeVisible();
-      await input.fill("probe.html");
-      await input.press("Enter");
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("probe.html").tap();
       // Mode tabs stay disabled while the file converts; poll until enabled.
       await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
       await screen.getByRole("tab", "Edit").tap();
-      // Unnamed CodeMirror textbox; phase 2 confirms its position
-      // among the named filter/chat textboxes.
-      const editor = screen.getByRole("textbox").nth(1);
-      await editor.fill("# Probe heading\nHello from the probe file.");
-
-      // Settle past the 300ms edit-conversion debounce: a correct
-      // counter still reads the raw document's 7 words afterwards.
       const words = screen.getByText(/^\d+ words?$/);
-      const settledAt = Date.now();
-      await expect
-        .poll(
-          async () =>
-            (await words.textContent()) === "7 words" &&
-            Date.now() - settledAt > 2_500,
-          { timeout: 15_000 },
-        )
-        .toBe(true);
+      await expect(words).toHaveText("7 words");
 
-      await editor.pressSequentially("x");
+      await screen
+        .getByRole("textbox")
+        .filter({ hasText: "Probe heading" })
+        .pressSequentially("x");
       await screen.getByRole("button", "Undo").tap();
 
-      const undoneAt = Date.now();
-      await expect
-        .poll(
-          async () =>
-            (await words.textContent()) === "7 words" &&
-            Date.now() - undoneAt > 2_500,
-          { timeout: 15_000 },
-        )
-        .toBe(true);
+      // The document is what it was. The edit conversion runs 300 ms after
+      // the last change, so read the counter once it has settled.
+      expect(await settled(() => words.textContent())).toBe("7 words");
     },
   );
 });

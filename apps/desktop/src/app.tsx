@@ -3358,15 +3358,15 @@ export function App() {
     }
   }
 
-  /** Serialize a scratch tab's current content for save-as. */
-  function scratchContent(tab: TabState): string {
+  /** Serialize the current content of a scratch tab of `pane` for save-as. */
+  function scratchContent(tab: TabState, pane: PaneStore = state.paneManager.activePane()): string {
     if (fileKind(tab.fileName) === "excalidraw") {
       const scene = scratchScenes.get(tab.filePath);
       return scene
         ? sceneToFile({ elements: scene.elements ?? [], appState: scene.appState, files: scene.files })
         : EMPTY_EXCALIDRAW_SCENE;
     }
-    return tab.id === tabStore().activeTabId() ? state.editorContent() : tab.editorContent;
+    return tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;
   }
 
   /** Save the active document. Scratch docs (no path) trigger a save-as (pick a
@@ -3421,8 +3421,13 @@ export function App() {
     return tabActions.activateTab(state.paneManager.activePane(), tabId);
   }
 
-  async function handleCloseTab(tabId: string) {
-    const pane = state.paneManager.activePane();
+  /** Closes one tab of the pane at `paneIndex`. The tab bar passes its own
+   *  pane (MRK-137: a middle-click runs before that pane is active, and tab
+   *  ids are unique only within a pane); the keyboard, the native menu and
+   *  the palette omit it and close in the active pane. */
+  async function handleCloseTab(tabId: string, paneIndex: number = state.paneManager.activePaneIndex()) {
+    const pane = state.paneManager.panes()[paneIndex];
+    if (!pane) return;
     const tab = pane.tabs.getTab(tabId);
     if (!tab) return;
 
@@ -3430,7 +3435,7 @@ export function App() {
 
     if (isScratch) {
       // In-memory scratch: offer to save (save-as) before dropping it.
-      if (scratchTabHasContent(tab)) {
+      if (paneScratchHasContent(pane, tab)) {
         const choice = await confirmThree({
           title: "Salvar rascunho?",
           description: `"${tab.fileName}" é um rascunho não salvo. Salvar antes de fechar?`,
@@ -3440,7 +3445,7 @@ export function App() {
         });
         if (choice === "cancel") return; // keep the tab open
         if (choice === "confirm") {
-          const saved = await saveScratchAs(scratchContent(tab), tab.fileName);
+          const saved = await saveScratchAs(scratchContent(tab, pane), tab.fileName);
           if (!saved) return; // user cancelled the file dialog → keep open
         }
         // "deny" (discard) falls through to close

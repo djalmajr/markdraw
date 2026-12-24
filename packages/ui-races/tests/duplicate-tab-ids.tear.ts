@@ -192,6 +192,11 @@ function makeApp() {
       pushNavHistory: noop,
       rebindReader: noop,
       autoRefresh: () => false,
+      // MRK-126 per-tab undo history hooks: moveTab calls them, and the
+      // model has no editor.
+      flushEditorHistory: noop,
+      rekeyEditorHistory: noop,
+      transferEditorHistory: noop,
     };
     // The model's AppState stub is not a full SourceAccessor (autoRefresh
     // etc.) — only what openFile/activateTab/closeTabs/moveTab read, and

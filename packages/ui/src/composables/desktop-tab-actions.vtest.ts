@@ -1802,6 +1802,10 @@ describe("the mounted app restores the saved session at startup", () => {
   // busy machine.
   const APP_TIMEOUT = 60_000;
 
+  // The app keeps one worker for the whole file, so the tests that need a
+  // finished conversion turn the answers on here, not on a new stub.
+  let workerAnswers = false;
+
   async function mountApp(options: { held?: Record<string, Promise<FSEntry[]>>; args?: string[] } = {}) {
     const tree: Record<string, FSEntry[]> = { [workspace]: [alpha, beta], [otherRoot]: [beta] };
     invoke.mockImplementation(async (command, args) => {
@@ -1836,8 +1840,10 @@ describe("the mounted app restores the saved session at startup", () => {
     });
     // The converter worker is a Vite `?worker`; the app only needs it to exist.
     vi.stubGlobal("Worker", class {
-      onmessage = null;
-      postMessage() {}
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      postMessage({ id }: { id: number }) {
+        if (workerAnswers) queueMicrotask(() => this.onmessage?.({ data: { id, html: "<p>content</p>", error: null } }));
+      }
       terminate() {}
       addEventListener() {}
       removeEventListener() {}
@@ -2109,6 +2115,174 @@ describe("the mounted app restores the saved session at startup", () => {
     // The vanished folder is dropped; the (now empty) inventory is still an inventory.
     expect(localStorage.getItem("markdraw-open-roots-v1")).toBe("[]");
   }, APP_TIMEOUT);
+
+  // MRK-137 — the real gesture: DOM event → TabBar → PaneView → AppShell →
+  // handleCloseTab (app.tsx) → pane store. A middle button closes on
+  // `mousedown`, which reaches the tab before the pane root activates its pane.
+  describe("closing a tab of the inactive pane (MRK-137)", () => {
+    const rightKey = "markdraw-tab-session-pane-1";
+    beforeEach(() => { workerAnswers = true; });
+    afterEach(() => { workerAnswers = false; });
+    const paneTabs = (index: number) => Array.from(
+      document.querySelectorAll(`[data-pane-index="${index}"] [data-tab-id]`),
+      (el) => el.getAttribute("data-tab-id"),
+    );
+    const tabIn = (index: number, id: string) =>
+      document.querySelector<HTMLElement>(`[data-pane-index="${index}"] [data-tab-id="${id}"] .tab-bar-item`)!;
+    const activePanes = () => Array.from(document.querySelectorAll(".pane-view-active"), (el) => el.getAttribute("data-pane-index"));
+    const storedLayout = () => JSON.parse(localStorage.getItem(layoutKey)!);
+    const editorIn = (index: number) =>
+      EditorView.findFromDOM(document.querySelector<HTMLElement>(`[data-pane-index="${index}"] .cm-editor`)!)!;
+    const dialog = () => document.querySelector('[role="alertdialog"]');
+
+    async function press(target: HTMLElement, button: number) {
+      target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button }));
+      await settleApp();
+    }
+
+    async function answer(label: string) {
+      const button = Array.from(dialog()!.querySelectorAll("button")).find((el) => el.textContent?.trim() === label);
+      expect(button, `the dialog has a "${label}" button`).toBeDefined();
+      button!.click();
+      await settleApp();
+    }
+
+    /** Two panes from a saved session; the second tab list is the right pane's. */
+    async function mountSplit(left: string[], right: string[], active: 0 | 1) {
+      const ids = (paths: string[]) => paths.map((path) => persistedTab(workspace, path));
+      const [leftTabs, rightTabs] = [ids(left), ids(right)];
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: active }));
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      setTabSession({ tabs: leftTabs, activeTabId: leftTabs[0]!.id }, sessionKey);
+      setTabSession({ tabs: rightTabs, activeTabId: rightTabs[0]!.id }, rightKey);
+      await mountApp();
+      expect(paneTabs(0)).toEqual(leftTabs.map((tab) => tab.id));
+      expect(paneTabs(1)).toEqual(rightTabs.map((tab) => tab.id));
+      expect(activePanes()).toEqual([String(active)]);
+    }
+
+    const alphaId = `${workspace}::alpha.md`;
+    const betaId = `${workspace}::beta.md`;
+
+    it.each([
+      { closing: 1, other: 0 },
+      { closing: 0, other: 1 },
+    ] as const)("middle-click closes the tab in pane $closing and keeps the same tab id in pane $other", async ({ closing, other }) => {
+      await mountSplit(["alpha.md", "beta.md"], ["alpha.md", "beta.md"], other);
+
+      await press(tabIn(closing, alphaId), 1);
+
+      expect(paneTabs(closing)).toEqual([betaId]);
+      expect(paneTabs(other)).toEqual([alphaId, betaId]);
+      expect(dialog()).toBeNull();
+      // The event went on to the pane root: the clicked pane is the active one.
+      expect(activePanes()).toEqual([String(closing)]);
+    }, APP_TIMEOUT);
+
+    it("middle-click on the only tab of the inactive pane leaves that pane empty, open and active", async () => {
+      await mountSplit(["alpha.md"], ["beta.md"], 0);
+
+      await press(tabIn(1, betaId), 1);
+
+      // Closing the last tab does not collapse the split.
+      expect(paneTabs(0)).toEqual([alphaId]);
+      expect(paneTabs(1)).toEqual([]);
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(2);
+      expect(activePanes()).toEqual(["1"]);
+      expect(storedLayout()).toEqual({ paneCount: 2, activePaneIndex: 1 });
+
+      // The active pane is usable: the next file opened from the tree lands in it.
+      const row = Array.from(document.querySelectorAll<HTMLElement>(".tree-name")).find((el) => el.textContent === "beta.md");
+      row!.click();
+      await settleApp();
+      expect(paneTabs(0)).toEqual([alphaId]);
+      expect(paneTabs(1)).toEqual([betaId]);
+    }, APP_TIMEOUT);
+
+    it("middle-click on a dirty tab of the inactive pane asks for that file, and Cancel keeps it", async () => {
+      await mountSplit(["beta.md"], ["alpha.md", "beta.md"], 1);
+      const editMode = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+        .find((el) => (el.getAttribute("aria-label") ?? el.textContent)?.trim() === "Edit");
+      expect(editMode?.disabled, "the Edit mode is available").toBe(false);
+      editMode!.click();
+      // The editor mounts once the restored tab finished loading.
+      await vi.waitFor(() => {
+        flush();
+        expect(document.querySelector('[data-pane-index="1"] .cm-editor')).not.toBeNull();
+      }, { timeout: 5_000 });
+      const editor = editorIn(1);
+      editor.dispatch({ changes: { from: 0, insert: "unsaved " } });
+      flush();
+      // Focus the left pane before the autosave deadline.
+      await press(document.querySelector<HTMLElement>('[data-pane-index="0"]')!, 0);
+      expect(activePanes()).toEqual(["0"]);
+
+      await press(tabIn(1, alphaId), 1);
+
+      expect(dialog()?.textContent).toContain("alpha.md");
+      expect(dialog()?.textContent).not.toContain("beta.md");
+      expect(paneTabs(1)).toEqual([alphaId, betaId]);
+
+      await answer("Cancel");
+      expect(paneTabs(0)).toEqual([betaId]);
+      expect(paneTabs(1)).toEqual([alphaId, betaId]);
+      expect(editor.state.doc.toString()).toBe("unsaved # content");
+    }, APP_TIMEOUT);
+
+    it("middle-click on a draft of the inactive pane asks before dropping text typed since it was opened", async () => {
+      await mountSplit(["alpha.md"], ["beta.md"], 1);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      await settleApp();
+      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((el) => /new scratch.*markdown/i.test(el.textContent ?? ""));
+      expect(option, "the palette lists the new Markdown draft command").toBeDefined();
+      // The palette picks on mousedown.
+      await press(option!, 0);
+      const draftId = paneTabs(1).find((id) => id !== betaId)!;
+      expect(draftId).toContain("scratch://");
+      const editor = editorIn(1);
+      editor.dispatch({ changes: { from: 0, insert: "only in memory" } });
+      flush();
+      await press(document.querySelector<HTMLElement>('[data-pane-index="0"]')!, 0);
+      expect(activePanes()).toEqual(["0"]);
+
+      await press(tabIn(1, draftId), 1);
+
+      expect(dialog()?.textContent).toContain("Salvar rascunho?");
+      await answer("Cancelar");
+      expect(paneTabs(1)).toContain(draftId);
+      expect(editor.state.doc.toString()).toBe("only in memory");
+
+      // Save hands the typed text to the save dialog's file, also when the
+      // close came from the keyboard and the draft's pane is still inactive.
+      const answerInvoke = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (command, args) =>
+        command === "save_file_dialog" ? `${workspace}/draft.md` : answerInvoke(command, args));
+      await press(document.querySelector<HTMLElement>('[data-pane-index="0"]')!, 0);
+      tabIn(1, draftId).querySelector<HTMLElement>(".tab-bar-item-close")!.click();
+      await settleApp();
+      expect(activePanes()).toEqual(["0"]);
+      await answer("Salvar");
+      expect(calls("write_file")).toContainEqual(expect.objectContaining({ path: `${workspace}/draft.md`, content: "only in memory" }));
+    }, APP_TIMEOUT);
+
+    it("the close button pressed without a mouse closes in its own pane", async () => {
+      // Enter on the focused button fires `click` with no `mousedown`.
+      await mountSplit(["alpha.md", "beta.md"], ["alpha.md", "beta.md"], 0);
+      tabIn(1, alphaId).querySelector<HTMLElement>(".tab-bar-item-close")!.click();
+      await settleApp();
+      expect(paneTabs(0)).toEqual([alphaId, betaId]);
+      expect(paneTabs(1)).toEqual([betaId]);
+    }, APP_TIMEOUT);
+
+    it("Ctrl+W keeps closing the active tab of the active pane", async () => {
+      await mountSplit(["alpha.md", "beta.md"], ["alpha.md", "beta.md"], 1);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
+      await settleApp();
+      expect(paneTabs(0)).toEqual([alphaId, betaId]);
+      expect(paneTabs(1)).toEqual([betaId]);
+    }, APP_TIMEOUT);
+  });
 });
 
 describe("desktop document transitions in Solid 2", () => {

@@ -27,7 +27,10 @@ interface TabBarProps {
   paneIndex: number;
   activeTabDirty?: boolean;
   onActivateTab: (tabId: string) => void;
-  onCloseTab: (tabId: string) => void;
+  /** MRK-137: carries the bar's own pane. The middle button closes on
+   *  `mousedown`, before the pane root's `mousedown` activates the pane, so
+   *  the host cannot resolve it from the active pane. */
+  onCloseTab: (tabId: string, paneIndex: number) => void;
   onNewTab?: () => void;
   /** MRK-131: host handlers for the bulk close items (Close Others / Close to
    *  the Right / Close All). When provided, the context menu routes through
@@ -312,7 +315,7 @@ export function TabBar(props: TabBarProps) {
               displayName={displayNames().get(tab().id) ?? tabDisplayName(tab())}
               canDrag={canDrag()}
               onActivate={() => props.onActivateTab(tab().id)}
-              onClose={() => props.onCloseTab(tab().id)}
+              onClose={() => props.onCloseTab(tab().id, props.paneIndex)}
               onCloseOthers={() => {
                 if (props.onCloseOthers) props.onCloseOthers(tab().id, props.paneIndex);
                 else props.tabStore.closeOtherTabs(tab().id);

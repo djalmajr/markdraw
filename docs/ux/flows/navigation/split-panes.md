@@ -14,6 +14,8 @@ coverage:
   - `apps/desktop/e2e/specs/palettes.webview.test.ts:570`
   - `packages/ui/src/components/pane-view.vtest.tsx`
   - `packages/ui/src/components/pane-splitter.vtest.tsx`
+  - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
+  - `tests/e2e/tauri/bugbash/middle-click-closes-own-pane.e2e.ts`
 ---
 
 ## Objetivo do usuário
@@ -25,7 +27,8 @@ Comparar ou editar dois arquivos lado a lado.
 3. **Pressionar `Ctrl+1` e `Ctrl+2`** → o foco alterna entre os painéis.
 4. No menu da aba, **clicar em "Move to Other Pane"** → a aba se move para o outro painel.
 5. **Pressionar `Ctrl+\` de novo** → o layout recolhe para um painel só.
-6. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
+6. Variação: com o foco em um painel, **clicar com o botão do meio na aba do outro painel** → a aba fecha no painel dela, mesmo quando o mesmo arquivo está aberto nos dois; o painel clicado passa a ser o ativo.
+7. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
 
 ## Resultado esperado
 Dois painéis independentes lado a lado, com foco alternável e layout persistido.

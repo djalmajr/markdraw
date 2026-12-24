@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { fileTabs } from "../support/locators.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -92,9 +93,7 @@ describe("bugbash OM10 Open in New Tab dedupe", () => {
 
       // One tab button named notes.md — promoted/activated, not
       // duplicated (VSCode semantics, see header).
-      await expect(
-        screen.getByRole("button", "notes.md"),
-      ).toHaveCount(1);
+      await expect(fileTabs(screen, "notes.md")).toHaveCount(1);
     },
   );
 });

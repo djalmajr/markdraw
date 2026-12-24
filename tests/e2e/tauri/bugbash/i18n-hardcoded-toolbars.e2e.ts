@@ -10,8 +10,9 @@
 // "Properties" frontmatter title in frontmatter-panel.tsx),
 // editor toolbar labels are literals (editor-toolbar.tsx:
 // "Find in editor", "Show line numbers", "Sync scroll", …),
-// the status bar composes "{n} words" literally
-// (app-shell.tsx status-words; its reading time is NOT
+// the status bar composed "{n} words" literally (OS15, fixed by
+// MRK-139: app-shell.tsx status-words reads the catalog, and the
+// case asserts the Portuguese word; its reading time is NOT
 // asserted — formatReadingTime in
 // packages/core/src/reading-metrics.ts returns "N min", the
 // language-agnostic abbreviation valid in pt/es, review F4),
@@ -25,8 +26,8 @@
 // and Keybindings group headings render the raw English group
 // names (settings-dialog.tsx KeybindingsSection) although
 // ShortcutsHelp already maps them through GROUP_TITLE_KEYS.
-// Each case pins only that the English string is gone after
-// switching to Portuguese (Brazil) — OS9/OS16 are the same
+// Each case but OS15 pins only that the English string is gone
+// after switching to Portuguese (Brazil) — OS9/OS16 are the same
 // preview surface in Spanish/Portuguese, OS8/OS17 the same
 // Suggestions group; wording of replacements is the fixer's.
 // Not defects in this batch (no drafts): OS4 font-family
@@ -34,9 +35,6 @@
 // (packages/core/src/font-prefs.ts), OS12 "Skills" is the
 // pt-BR/es catalog value itself, OS14 "Menu" is the pt-BR
 // value of toolbar_menu (toolbar.tsx uses the key).
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably
-// the language switch and each surface's opening steps).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,26 +145,33 @@ describe("bugbash OS hardcoded toolbar/palette/status labels", () => {
   );
 
   test(
-    "status bar word count is not rendered with the English 'words' (OS15)",
+    "status bar word count is rendered in Portuguese (OS15)",
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "OS15 app defect: status bar composes '{n} words' literally (reading-time 'N min' is a language-agnostic abbreviation and is not asserted)",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
+      const wordCount = async () =>
+        String(
+          await tauri.evalJs(
+            `(() => { const el = document.querySelector('.status-bar .status-words'); return el ? el.textContent.trim() : ''; })()`,
+          ),
+        );
       await screen.getByRole("navigation").getByText("guide.adoc").tap();
+      // The count is on screen in English before the switch, so the
+      // Portuguese label below is the same counter, relabelled.
+      await expect
+        .poll(wordCount, { timeout: 10_000 })
+        .toMatch(/^[\d.,]+ words$/);
       await switchToPortuguese(screen as never);
-      const status = String(
-        await tauri.evalJs(
-          `(() => { const el = document.querySelector('.status-metrics'); return el ? el.textContent : ''; })()`,
-        ),
-      );
-      // Only `words` is asserted: "N min" from
-      // formatReadingTime is the same abbreviation in
-      // en/pt/es, so banning it would fail a correct fix
-      // forever (review F4).
-      expect(status).not.toMatch(/\bwords\b/);
+      // The Portuguese word is asserted, not only the absence of
+      // "words": an empty status bar would pass that. "N min" from
+      // formatReadingTime is the same abbreviation in en/pt/es and
+      // is not asserted (review F4).
+      await expect
+        .poll(wordCount, { timeout: 10_000 })
+        .toMatch(/^[\d.,]+ palavras$/);
     },
   );
 
