@@ -104,7 +104,10 @@ pub(crate) enum SecretEntry {
 
 impl SecretEntry {
     pub(crate) fn open(service: &str, account: &str) -> Result<Self, String> {
-        match store_from(std::env::var(STORE_ENV).ok().as_deref())? {
+        // Lossy on purpose: a value that is not Unicode is a wrong value, not
+        // an unset one.
+        let store = std::env::var_os(STORE_ENV);
+        match store_from(store.as_deref().map(|v| v.to_string_lossy()).as_deref())? {
             Store::System => keyring::Entry::new(service, account)
                 .map(Self::System)
                 .map_err(|e| e.to_string()),
@@ -256,7 +259,7 @@ mod tests {
         const SCENARIO: &str = "MARKDRAW_TEST_KEYRING_SCENARIO";
 
         /// (child passed, connections that reached the bus, child output)
-        fn run_child(scenario: &str, store: Option<&str>) -> (bool, usize, String) {
+        fn run_child(scenario: &str, store: Option<&std::ffi::OsStr>) -> (bool, usize, String) {
             let dir = tempfile::tempdir().unwrap();
             let socket = dir.path().join("bus");
             let listener = UnixListener::bind(&socket).unwrap();
@@ -302,7 +305,7 @@ mod tests {
 
         #[test]
         fn memory_store_works_without_the_password_service() {
-            let (passed, connections, output) = run_child("round-trip", Some("memory"));
+            let (passed, connections, output) = run_child("round-trip", Some("memory".as_ref()));
             assert!(passed, "{output}");
             assert_eq!(connections, 0);
         }
@@ -317,9 +320,12 @@ mod tests {
 
         #[test]
         fn unknown_store_fails_without_the_password_service() {
-            let (passed, connections, output) = run_child("refused", Some("memori"));
-            assert!(passed, "{output}");
-            assert_eq!(connections, 0);
+            let not_unicode = std::os::unix::ffi::OsStrExt::from_bytes(b"memory\xff");
+            for value in ["memori".as_ref(), not_unicode] {
+                let (passed, connections, output) = run_child("refused", Some(value));
+                assert!(passed, "{output}");
+                assert_eq!(connections, 0);
+            }
         }
 
         #[tokio::test]
