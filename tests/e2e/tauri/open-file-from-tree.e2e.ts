@@ -102,6 +102,13 @@ const readTree = async (tauri: TauriFixtures["tauri"]): Promise<TreeState> =>
 const rowOf = (screen: Screen, name: string) =>
   screen.getByRole("navigation").getByRole("button", name).first();
 
+/** A key for whatever has the focus now, as a person's. `press` of the engine
+ *  needs an element, and refuses Space on one that is not a button or a field. */
+const pressFocused = (tauri: TauriFixtures["tauri"], code: string) =>
+  tauri.evalJs(
+    `(() => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(code === "Space" ? " " : code)}, code: ${JSON.stringify(code)}, bubbles: true, cancelable: true })); return 'ok'; })()`,
+  );
+
 describe("open-file-from-tree: media, and the keys after a click", () => {
   test(
     "open-file-from-tree: an image, a PDF and an image again in the same tab each show their own content",
@@ -207,9 +214,9 @@ describe("open-file-from-tree: media, and the keys after a click", () => {
       await expect(nav.getByText("sample.pdf")).toBeVisible();
       await nav.press("Enter");
       await expect(nav.getByText("sample.pdf")).toBeHidden();
-      await nav.press("Space");
+      await pressFocused(tauri, "Space");
       await expect(nav.getByText("sample.pdf")).toBeVisible();
-      await nav.press("Space");
+      await pressFocused(tauri, "Space");
       await expect(nav.getByText("sample.pdf")).toBeHidden();
 
       const tree = await settled(() => readTree(tauri));
@@ -236,16 +243,11 @@ describe("open-file-from-tree: media, and the keys after a click", () => {
       await rowOf(screen, "intro.adoc").press("Enter");
       await expect(nav.getByText("intro.adoc")).toBeHidden();
 
-      // The keys go to whatever has the focus now, as a person's do.
-      const press = (key: string) =>
-        tauri.evalJs(
-          `(() => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, code: ${JSON.stringify(key)}, bubbles: true, cancelable: true })); return 'ok'; })()`,
-        );
-      await press("ArrowDown");
+      await pressFocused(tauri, "ArrowDown");
       await expect.poll(async () => (await readTree(tauri)).marked).toBe(FIRST.name);
-      await press("ArrowUp");
+      await pressFocused(tauri, "ArrowUp");
       await expect.poll(async () => (await readTree(tauri)).marked).toBe("partials");
-      await press("Enter");
+      await pressFocused(tauri, "Enter");
       await expect(nav.getByText("intro.adoc")).toBeVisible();
     },
   );
