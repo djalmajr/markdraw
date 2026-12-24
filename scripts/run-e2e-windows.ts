@@ -77,7 +77,7 @@ async function main() {
     stdio: ["ignore", "inherit", "inherit"],
   });
   try {
-    await untilReady(app, plan.bridge, env);
+    await untilReady(app, plan, env);
   } catch (error) {
     await close(app);
     throw error;
@@ -87,11 +87,12 @@ async function main() {
   console.log("▶ e2e instance exited");
 }
 
-async function untilReady(app: Bun.Subprocess, bridge: Address, env: Variables) {
+async function untilReady(app: Bun.Subprocess, { bridge, vite }: { bridge: Address; vite: Address }, env: Variables) {
   const ended = app.exited.then(() => "ended" as const);
   const seconds = Number(env.E2E_BRIDGE_TIMEOUT_S || 600);
   const deadline = Date.now() + seconds * 1_000;
-  const early = () => new Error(`tauri dev ended before the app was ready (exit code ${app.exitCode}).`);
+  // Its frontend command can outlive it, and has no parent left to find it by.
+  const early = () => new Error(`tauri dev ended before the app was ready (exit code ${app.exitCode}). Vite may still be running on ${vite.host}:${vite.port}.`);
 
   while (!(await isOpen(bridge))) {
     if (Date.now() > deadline) throw new Error(`the bridge did not open in ${seconds}s.`);

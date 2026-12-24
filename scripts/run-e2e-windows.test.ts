@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +9,11 @@ import { launchPlan, tauriCli } from "./run-e2e-windows.ts";
 // that only write down what they get.
 
 const REPOSITORY = join(import.meta.dir, "..");
+
+/** `node` can be a shim of a version manager, which does not work with the few
+ *  variables a test gives: its real folder comes first. */
+const NODE = Bun.spawnSync(["node", "-p", "process.execPath"]).stdout.toString().trim();
+const PATH = `${dirname(NODE)}:${process.env.PATH}`;
 
 /** Opens the bridge port as the app does, unless told otherwise. */
 const TAURI = `
@@ -26,7 +31,7 @@ setInterval(() => { if (existsSync(fake("quit"))) process.exit(0); }, 20);
 const READY_CHECK = `
 import { existsSync, writeFileSync } from "node:fs";
 const fake = (name: string) => process.env.FAKE + "/" + name;
-writeFileSync(fake("checking"), String(process.env.TAURI_MCP_BRIDGE_PORT));
+writeFileSync(fake("checking"), process.env.TAURI_MCP_BRIDGE_HOST + ":" + process.env.TAURI_MCP_BRIDGE_PORT);
 while (!existsSync(fake("answer"))) await Bun.sleep(20);
 process.exit(existsSync(fake("not-ready")) ? 1 : 0);
 `;
@@ -81,7 +86,8 @@ function alive(pid: number) {
 let launcher: Bun.Subprocess<"ignore", "pipe", "pipe"> | null;
 
 beforeEach(() => {
-  folder = mkdtempSync(join(tmpdir(), "markdraw-run-e2e-windows-"));
+  // The app sees the real path, also when the temporary folder is a link (macOS).
+  folder = realpathSync(mkdtempSync(join(tmpdir(), "markdraw-run-e2e-windows-")));
   servers = [];
   launcher = null;
   mkdirSync(join(folder, "fake"));
@@ -109,7 +115,7 @@ function launch([bridge, vite]: [number, number], variables: Record<string, stri
   const started = Bun.spawn([process.execPath, "scripts/run-e2e-windows.ts"], {
     cwd: folder,
     env: {
-      PATH: process.env.PATH,
+      PATH,
       FAKE: join(folder, "fake"),
       TAURI_MCP_BRIDGE_PORT: String(bridge),
       MARKDRAW_VITE_PORT: String(vite),
@@ -145,7 +151,7 @@ describe("the launcher of the e2e app on Windows (MRK-179)", () => {
     await until("the ready check", () => existsSync(fake("checking")));
     await Bun.sleep(150);
     expect(run.output()).not.toContain(READY);
-    expect(readFileSync(fake("checking"), "utf8")).toBe(String(ports[0]));
+    expect(readFileSync(fake("checking"), "utf8")).toBe(`127.0.0.1:${ports[0]}`);
 
     say("answer");
     await until("the ready line", () => run.output().includes(READY));
@@ -160,7 +166,8 @@ describe("the launcher of the e2e app on Windows (MRK-179)", () => {
 
   test("the app is its direct child, in the folder and with the variables and arguments of the plan", async () => {
     const [bridge, vite] = await freePorts();
-    const run = launch([bridge, vite]);
+    // What the person has set never wins: this one is their real keyring.
+    const run = launch([bridge, vite], { MARKDRAW_KEYRING_STORE: "system" });
     await until("the app", () => existsSync(fake("app.json")));
 
     const { parent, cwd, args, variables } = app();
@@ -189,7 +196,7 @@ describe("the launcher of the e2e app on Windows (MRK-179)", () => {
     const { code, output, errors } = await launch(await freePorts()).end();
 
     expect(code).toBe(1);
-    expect(errors).toContain("✖ tauri dev ended before the app was ready (exit code 3)");
+    expect(errors).toContain("✖ tauri dev ended before the app was ready (exit code 3). Vite may still be running on 127.0.0.1:");
     expect(output).not.toContain(READY);
   });
 
@@ -231,6 +238,19 @@ function piece(file: string, pattern: RegExp): string {
   return found[1]!;
 }
 
+/** The variables a script exports, one per line. */
+function exportsOf(file: string): string[] {
+  const lines = [...readFileSync(join(REPOSITORY, file), "utf8").matchAll(/^\s*export (.*)$/gm)].map(([, line]) => line!);
+  return lines
+    // dev.sh signs the app on macOS.
+    .filter((line) => !line.startsWith('"CARGO_TARGET_${triple}_RUNNER='))
+    .map((line) => {
+      const name = line.match(/^(\w+)=(?:"[^"]*"|\S*)$/)?.[1];
+      if (!name) throw new Error(`${file}: the comparison cannot read "export ${line}"`);
+      return name;
+    });
+}
+
 /** The arguments and the variables run-e2e.sh gives to `tauri`: its own lines,
  *  run by bash up to the point where the app would start. */
 function planOfTheScript(env: Record<string, string>) {
@@ -239,17 +259,20 @@ function planOfTheScript(env: Record<string, string>) {
   const extra = piece(script, /^(EXTRA_CONFIG=\(\)\n[\s\S]*?^fi)$/m);
   const toDev = piece(script, /^\(cd apps\/desktop && PATH=\S+ bash scripts\/dev\.sh (.*) >"\$DEV_LOG" 2>&1\) &$/m);
   const toTauri = piece("apps/desktop/scripts/dev.sh", /^exec tauri (.*)$/m);
-  const names = [...readFileSync(join(REPOSITORY, script), "utf8").matchAll(/^\s*export (\w+)/gm)].map(([, name]) => name!);
+  const names = [...exportsOf(script), ...exportsOf("apps/desktop/scripts/dev.sh")];
   const { stdout, stderr, exitCode } = Bun.spawnSync(
     ["bash", "-euo", "pipefail", "-c", `LOG_DIR="$1"\n${settings}\n${extra}\nset -- ${toDev}\nprintf '%s\\0' ${toTauri}\nprintf '\\0'\nfor name in ${names.join(" ")}; do printf '%s\\0' "$name" "$(printenv "$name")"; done`, "bash", folder],
     { env: { PATH: process.env.PATH, ...env } },
   );
   expect(stderr.toString()).toBe("");
   expect(exitCode).toBe(0);
-  const [args, variables] = stdout.toString().split("\0\0").map((part) => part.replace(/\0$/, "").split("\0"));
+  // An empty value also gives two zeros in a row: only the first pair divides.
+  const text = stdout.toString();
+  const end = text.indexOf("\0\0");
+  const variables = text.slice(end + 2).split("\0");
   return {
-    args: args!,
-    variables: Object.fromEntries(names.map((name, index) => [name, variables![index * 2 + 1]!])),
+    args: text.slice(0, end).split("\0"),
+    variables: Object.fromEntries(names.map((name, index) => [name, variables[index * 2 + 1]!])),
   };
 }
 
