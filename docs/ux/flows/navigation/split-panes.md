@@ -31,6 +31,7 @@ files:
   - apps/desktop/src/lib/file-loader.ts
   - apps/desktop/src/lib/close-unsaved-tabs.ts
   - apps/desktop/src/lib/window-close.ts
+  - apps/desktop/src/lib/quit.ts
 ---
 
 ## Objetivo do usuário
@@ -46,7 +47,7 @@ Comparar ou editar dois arquivos lado a lado.
 7. Variação: com o foco em um painel, **clicar uma vez em uma aba do outro painel** (ou focar a aba e pressionar `Enter` ou `Espaço`) → o primeiro clique basta: o documento dela aparece no painel dela, que passa a ser o ativo; o painel que perdeu o foco fica como estava, com o documento, o texto ainda não salvo, o cursor e a rolagem, mesmo quando o mesmo arquivo está aberto nos dois. Se a aba já estava na tela, o painel dela só passa a ser o ativo.
 8. Variação: com o foco em um painel, **clicar em "+" (New Tab) no outro painel**, mesmo vazio → a aba nova abre no painel do "+" clicado, que passa a ser o ativo.
 9. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
-10. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancelar"** → ele continua aberto, com os dois painéis e o texto do rascunho.
+10. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancelar"** → ele continua aberto, com os dois painéis e o texto do rascunho. Sem rascunho, o texto digitado logo antes em qualquer um dos painéis é escrito no disco antes de sair. Se o mesmo arquivo tem edições diferentes não salvas nos dois painéis, o texto não salvo do painel ativo é escrito, e o aplicativo pergunta antes de descartar o do outro painel; se nenhum dos dois é o documento ativo, nada é escrito e o aplicativo pergunta, com o nome do arquivo.
 11. Variação: com uma edição não salva de um arquivo em um painel, **abrir o mesmo arquivo no outro painel e recolher o layout antes de a leitura terminar** → fica uma aba só, com o texto editado e ainda marcada como não salva; o fim da leitura, ou uma falha dela, não muda esse texto, e o próximo salvamento o grava. Sem edição em nenhum dos painéis, a aba mostra o texto do disco.
 
 ## Resultado esperado

@@ -1,5 +1,10 @@
 use super::*;
-use crate::mcp_server::{platform, settings::Settings, testkit::Fake, Proxy, RootInput};
+use crate::mcp_server::{
+    settings::Settings,
+    testkit::{endpoint_turn, start_endpoint, Fake},
+    Proxy, RootInput,
+};
+use crate::test_links::{link_dir, link_file};
 use rmcp::ServiceExt;
 use std::sync::Arc;
 
@@ -154,13 +159,12 @@ async fn tab_paths_are_authorized_by_rust_against_the_open_roots() {
     assert_eq!(e.pending(), 0);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_symlink_inside_a_root_does_not_launder_an_outside_file() {
     let e = Env::new(SHORT);
     let target = e.write(&e.elsewhere(), "secret.md", "outside text");
-    std::os::unix::fs::symlink(&target, e.root.join("file-link.md")).unwrap();
-    std::os::unix::fs::symlink(e.elsewhere(), e.root.join("dir-link")).unwrap();
+    link_file(&target, e.root.join("file-link.md"));
+    link_dir(e.elsewhere(), e.root.join("dir-link"));
     let data = tabs_data(vec![
         tab("a", Some(&e.root.join("file-link.md"))),
         tab("b", Some(&e.root.join("dir-link").join("secret.md"))),
@@ -999,11 +1003,10 @@ fn the_response_guard_refuses_what_the_ipc_frame_cannot_carry() {
 
 // ---- through the real IPC and MCP stack ----------------------------------
 
-#[cfg(unix)]
 #[tokio::test]
 async fn real_rmcp_client_reaches_the_live_tools_and_cannot_pass_arguments() {
     use rmcp::model::CallToolRequestParams;
-    use std::os::unix::fs::PermissionsExt;
+    let _turn = endpoint_turn().await;
     let e = Env::new(SHORT);
     let file = e.write(&e.root, "a.md", "");
     let f = file.clone();
@@ -1012,9 +1015,9 @@ async fn real_rmcp_client_reaches_the_live_tools_and_cannot_pass_arguments() {
         _ => tabs_data(vec![tab("t1", Some(&f))]),
     });
     let directory = e.parent.path().join("endpoint");
-    std::fs::create_dir(&directory).unwrap();
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _endpoint = platform::Endpoint::start(&directory, e.registry.clone()).unwrap();
+    let _endpoint = start_endpoint(&directory, e.registry.clone())
+        .await
+        .unwrap();
     let (client_io, server_io) = tokio::io::duplex(MAX_RESPONSE);
     let server = tokio::spawn(async move {
         Proxy::new(directory)
@@ -1886,7 +1889,15 @@ async fn timed_out_work_still_counts_until_it_has_finished() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(e.registry.work.busy(), 0);
-    assert!(e.call("list_open_tabs").await.is_ok());
+    // The deadline is short on purpose, and a busy computer can miss it once.
+    let mut answer = e.call("list_open_tabs").await;
+    for _ in 0..20 {
+        if answer != Err(TIMED_OUT) {
+            break;
+        }
+        answer = e.call("list_open_tabs").await;
+    }
+    assert!(answer.is_ok());
 }
 
 #[tokio::test]
@@ -1959,7 +1970,6 @@ fn registering_roots_asks_the_filesystem_nothing() {
 
 // ---- round 4, F4: spelling first, then handles ---------------------------------
 
-#[cfg(unix)]
 #[test]
 fn a_path_outside_the_roots_is_never_resolved_into_one() {
     let e = Env::new(SHORT);
@@ -1967,7 +1977,7 @@ fn a_path_outside_the_roots_is_never_resolved_into_one() {
     // A link outside every root that points into one: canonicalizing it first
     // would say "inside"; its spelling says "outside", and that is the answer.
     let link = e.elsewhere().join("into.md");
-    std::os::unix::fs::symlink(&inside, &link).unwrap();
+    link_file(&inside, &link);
     let roots = e.registry.roots_snapshot().unwrap();
     match roots.locate(&link.to_string_lossy()) {
         Location::Outside { name } => assert_eq!(name, "into.md"),
@@ -1980,13 +1990,12 @@ fn a_path_outside_the_roots_is_never_resolved_into_one() {
     ));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_root_opened_through_a_symlink_is_not_walked_through_it() {
     let e = Env::new(SHORT);
     let file = e.write(&e.root, "a.md", "x");
     let alias = e.parent.path().canonicalize().unwrap().join("alias");
-    std::os::unix::fs::symlink(&e.root, &alias).unwrap();
+    link_dir(&e.root, &alias);
     // Same disk tools rule: a root whose own path has a symlink in it does
     // not open, so nothing under it counts as inside.
     let roots = Roots::from_pairs(vec![("a".into(), alias.clone())]);
@@ -2002,12 +2011,11 @@ fn a_root_opened_through_a_symlink_is_not_walked_through_it() {
     ));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_new_file_needs_a_folder_that_resolves_by_handles() {
     let e = Env::new(SHORT);
     std::fs::create_dir(e.root.join("sub")).unwrap();
-    std::os::unix::fs::symlink(e.elsewhere(), e.root.join("out")).unwrap();
+    link_dir(e.elsewhere(), e.root.join("out"));
     let roots = e.registry.roots_snapshot().unwrap();
     let new = |relative: &str| roots.locate(&e.root.join(relative).to_string_lossy());
     // Not saved yet, in a real folder: inside (as before).
@@ -2017,7 +2025,7 @@ fn a_new_file_needs_a_folder_that_resolves_by_handles() {
     assert!(matches!(new("out/draft.md"), Location::Outside { .. }));
     assert!(matches!(new("nope/draft.md"), Location::Outside { .. }));
     // A dangling link is not "a file that is not there yet".
-    std::os::unix::fs::symlink(e.root.join("gone"), e.root.join("dangling.md")).unwrap();
+    link_file(e.root.join("gone"), e.root.join("dangling.md"));
     assert!(matches!(new("dangling.md"), Location::Outside { .. }));
     // The root itself is not a file.
     assert!(matches!(

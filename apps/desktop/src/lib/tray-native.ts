@@ -16,6 +16,7 @@ import { invoke } from "./chaos-invoke.ts";
 import {
   createTrayPreferenceSync as createTrayPreferenceSyncWithRuntime,
   setupTrayWithRuntime,
+  showWindow as showWindowWithRuntime,
   type TrayDeps,
   type TrayHandle,
   type TrayPreferenceSyncDeps,
@@ -31,11 +32,10 @@ const tauriWindowRuntime: TrayWindowRuntime = {
 };
 
 export async function setupTray(deps: TrayDeps): Promise<TrayHandle> {
-  const [{ Menu, MenuItem, PredefinedMenuItem }, { Image }, { exit }, { appCacheDir, runtimeDir }, { listen }] =
+  const [{ Menu, MenuItem, PredefinedMenuItem }, { Image }, { appCacheDir, runtimeDir }, { listen }] =
     await Promise.all([
       import("@tauri-apps/api/menu"),
       import("@tauri-apps/api/image"),
-      import("@tauri-apps/plugin-process"),
       import("@tauri-apps/api/path"),
       import("@tauri-apps/api/event"),
     ]);
@@ -50,9 +50,10 @@ export async function setupTray(deps: TrayDeps): Promise<TrayHandle> {
     runtimeDir,
     appCacheDir,
     listenForTheme: (listener) => listen<TrayTheme>("system-theme-changed", ({ payload }) => listener(payload)),
-    exit,
   });
 }
+
+export const showWindow = () => showWindowWithRuntime(tauriWindowRuntime);
 
 export function createTrayPreferenceSync(deps: TrayPreferenceSyncDeps) {
   return createTrayPreferenceSyncWithRuntime(deps, tauriWindowRuntime);
