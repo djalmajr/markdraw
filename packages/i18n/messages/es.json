@@ -31,6 +31,7 @@
   "media_unable_to_load": "No se puede cargar {name}",
   "media_unable_to_display": "No se puede mostrar {name}",
   "viewer_unsupported_format": "Formato no compatible — no se puede previsualizar ni editar “{name}”",
+  "excalidraw_open_failed": "No se pudo abrir este dibujo. No se hizo ningún cambio en el archivo. Motivo: {reason}",
   "menu_open_folder": "Abrir carpeta",
   "menu_open_recent": "Abrir reciente",
   "menu_theme": "Tema",

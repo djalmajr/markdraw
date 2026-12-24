@@ -31,6 +31,17 @@ vi.mock("../lib/dnd/index.ts", async (importOriginal) => ({
   useDroppable: () => ({ ref: () => {}, isDropTarget: () => false }),
 }));
 
+// The configuration the mounted app gives to its state: the tools the assistant
+// gets are only reachable from there.
+const mounted: { config?: Parameters<typeof createAppState>[0] } = {};
+vi.mock("./create-app-state.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./create-app-state.ts")>();
+  return {
+    ...original,
+    createAppState: (config: Parameters<typeof createAppState>[0]) => original.createAppState(mounted.config = config),
+  };
+});
+
 const workspace = "/workspace";
 const alpha: FSEntry = { kind: "file", name: "alpha.md", path: "alpha.md" };
 const beta: FSEntry = { kind: "file", name: "beta.md", path: "beta.md" };
@@ -1806,9 +1817,16 @@ describe("the mounted app restores the saved session at startup", () => {
   // finished conversion turn the answers on here, not on a new stub.
   let workerAnswers = false;
 
-  async function mountApp(options: { held?: Record<string, Promise<FSEntry[]>>; args?: string[] } = {}) {
+  async function mountApp(options: {
+    held?: Record<string, Promise<FSEntry[]>>;
+    args?: string[];
+    /** Answers a command before the default tree does; undefined leaves it to the tree. */
+    answer?: (command: string, args: Record<string, unknown>) => Promise<unknown> | undefined;
+  } = {}) {
     const tree: Record<string, FSEntry[]> = { [workspace]: [alpha, beta], [otherRoot]: [beta] };
     invoke.mockImplementation(async (command, args) => {
+      const answered = options.answer?.(command, args);
+      if (answered) return answered;
       switch (command) {
         case "read_dir": {
           const path = args.path as string;
@@ -2281,6 +2299,267 @@ describe("the mounted app restores the saved session at startup", () => {
       await settleApp();
       expect(paneTabs(0)).toEqual([alphaId, betaId]);
       expect(paneTabs(1)).toEqual([betaId]);
+    }, APP_TIMEOUT);
+  });
+
+  // MRK-185: the lines of `app.tsx` that hand an open drawing to the file queue.
+  // Every step is the user's gesture (tree, keyboard, dialog, window) or the
+  // assistant's tool. The disk is in memory, and the test plays the drawing page.
+  describe("an open drawing keeps its changes", () => {
+    type Shapes = { id: string; type?: string; x?: number; y?: number; width?: number; height?: number }[];
+    interface Guest extends HTMLElement {
+      drawingData?: { elements: Shapes };
+      save: (scene: { elements: Shapes }) => Promise<unknown>;
+    }
+    const DRAWING = `${workspace}/one.excalidraw`;
+    const drawingId = `${workspace}::one.excalidraw`;
+    const alphaId = `${workspace}::alpha.md`;
+    const box = (id: string) => ({ id, type: "rectangle", x: 0, y: 0, width: 10, height: 10 });
+    const content = (...ids: string[]) => JSON.stringify({ type: "excalidraw", elements: ids.map(box) });
+    const change = (...ids: string[]) => ({ elements: ids.map(box) });
+    let disk: Map<string, string>;
+    /** Paths whose next writes the disk refuses, with how many. */
+    let refusals: number;
+
+    const onDisk = (path = DRAWING) => {
+      const text = disk.get(path);
+      return text === undefined ? null : (JSON.parse(text) as { elements: Shapes }).elements.map(({ id }) => id);
+    };
+    const names = () => [...disk.keys()].filter((path) => path.endsWith(".excalidraw"));
+    const guest = (pane = 0) => document.querySelector(`[data-pane-index="${pane}"] z-frame`) as unknown as Guest;
+    const paneTabs = (pane: number) => Array.from(
+      document.querySelectorAll(`[data-pane-index="${pane}"] [data-tab-id]`), (el) => el.getAttribute("data-tab-id"));
+    const treeItem = (name: string) => Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
+      .find((el) => el.textContent === name)!.closest<HTMLElement>(".tree-item")!;
+    /** Longer than the write delay and its retry. */
+    const written = async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+      await settleApp();
+    };
+
+    function moveOnDisk(from: string, to: string) {
+      if (!disk.has(from)) throw missing;
+      disk.set(to, disk.get(from)!);
+      disk.delete(from);
+    }
+
+    function diskAnswer(command: string, args: Record<string, unknown>): Promise<unknown> | undefined {
+      const arg = args as Record<string, string>;
+      const at = (path: string | undefined) => `${arg.root}/${path}`;
+      const run = (action: () => unknown) => (async () => action())();
+      switch (command) {
+        case "read_dir": return run(() => {
+          const inside = [...disk.keys()].map((path) => path.slice(arg.path!.length + 1));
+          const entry = (path: string): FSEntry => ({ kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path });
+          return [
+            { kind: "directory", name: "sub", path: "sub", children: inside.filter((path) => path.startsWith("sub/")).map(entry) },
+            ...inside.filter((path) => !path.includes("/")).map(entry),
+          ];
+        });
+        case "read_file": return disk.has(arg.path!) ? run(() => disk.get(arg.path!)) : undefined;
+        case "read_file_relative": return run(() => {
+          if (!disk.has(at(arg.relativePath))) throw missing;
+          return disk.get(at(arg.relativePath));
+        });
+        case "write_file": return run(() => {
+          if (arg.path!.endsWith(".excalidraw") && refusals > 0) { refusals -= 1; throw "locked"; }
+          disk.set(arg.path!, arg.content!);
+        });
+        case "rename_file": return run(() => moveOnDisk(at(arg.oldRelative), at(arg.newRelative)));
+        case "trash_path": return run(() => { disk.delete(at(arg.relative)); });
+      }
+      return undefined;
+    }
+
+    /** The app with `one.excalidraw` open in pane 0 (and in `alsoIn` 1). */
+    async function mountDrawing(alsoIn?: 1) {
+      const drawing = persistedTab(workspace, "one.excalidraw");
+      const text = persistedTab(workspace, "alpha.md");
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      setTabSession({ tabs: [drawing, text], activeTabId: drawing.id }, sessionKey);
+      if (alsoIn) {
+        localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+        setTabSession({ tabs: [drawing, text], activeTabId: drawing.id }, "markdraw-tab-session-pane-1");
+      }
+      await mountApp({ answer: diskAnswer });
+      await vi.advanceTimersByTimeAsync(20);
+      await settleApp();
+    }
+
+    async function callTool(name: string, args: Record<string, unknown>) {
+      const tool = (await mounted.config!.getAITools!()).find((candidate) => candidate.name === name)!;
+      let result: Record<string, unknown> | undefined;
+      void Promise.resolve(tool.execute(args)).then((value) => { result = value as Record<string, unknown>; });
+      return {
+        /** The answer, or undefined when it did not come within `ms`. */
+        async within(ms: number) {
+          for (let passed = 0; passed < ms && !result; passed += 50) {
+            await vi.advanceTimersByTimeAsync(50);
+            flush();
+          }
+          return result;
+        },
+      };
+    }
+    const spec = { nodes: [{ id: "a", lane: "left", title: "Generated" }], edges: [] };
+    const generate = (mode: "append" | "replace-all") =>
+      callTool("app__excalidraw_generate", { spec, path: "one.excalidraw", mode });
+    /** The page of the canvas answers, as after the handshake. */
+    const answerScene = () => Object.assign(guest(), { getScene: async () => ({ elements: guest().drawingData?.elements ?? [] }) });
+
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      refusals = 0;
+      disk = new Map([[DRAWING, content("one")], [`${workspace}/alpha.md`, "# content"]]);
+    });
+
+    it("closing the window writes the last change before the process ends", async () => {
+      const callbacks: ((event: unknown) => void)[] = [];
+      await mountDrawing();
+      const internals = (globalThis as unknown as { __TAURI_INTERNALS__: { transformCallback: unknown } }).__TAURI_INTERNALS__;
+      internals.transformCallback = (callback: (event: unknown) => void) => callbacks.push(callback);
+      // The app registers its listener while it mounts, so mount again to catch it.
+      cleanup();
+      invoke.mockClear();
+      const { App } = await import("../../../../apps/desktop/src/app.tsx");
+      render(() => createComponent(App, {}));
+      await settleApp();
+      await vi.advanceTimersByTimeAsync(20);
+      await settleApp();
+      const listener = calls("plugin:event|listen").find((args) => args.event === "tauri://close-requested")!;
+      await guest().save(change("one", "last"));
+      callbacks[(listener.handler as number) - 1]!({ event: "tauri://close-requested", id: 1, payload: null });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(onDisk()).toEqual(["one", "last"]);
+      const order = invoke.mock.calls.map(([command]) => command);
+      expect(order.filter((command) => command === "plugin:process|exit")).toHaveLength(1);
+      expect(order.lastIndexOf("write_file")).toBeLessThan(order.indexOf("plugin:process|exit"));
+    }, APP_TIMEOUT);
+
+    it("Save writes the change at once, also after the disk refused it", async () => {
+      await mountDrawing();
+      const save = async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
+        await settleApp();
+      };
+      await guest().save(change("one", "drawn"));
+      expect(onDisk()).toEqual(["one"]);
+      await save();
+      expect(onDisk()).toEqual(["one", "drawn"]);
+
+      refusals = 2;
+      await guest().save(change("one", "drawn", "again"));
+      await written();
+      expect(refusals).toBe(0);
+      expect(onDisk()).toEqual(["one", "drawn"]);
+      const alert = document.querySelector('[role="alertdialog"]')!;
+      expect(alert.textContent).toContain("locked");
+      Array.from(alert.querySelectorAll("button")).find((el) => el.textContent?.trim() === "OK")!.click();
+      await settleApp();
+      await save();
+      expect(onDisk()).toEqual(["one", "drawn", "again"]);
+    }, APP_TIMEOUT);
+
+    it("a rename in the tree takes the last change along and leaves one file", async () => {
+      await mountDrawing();
+      await guest().save(change("one", "last"));
+      const item = treeItem("one.excalidraw");
+      item.dispatchEvent(new Event("tree-rename"));
+      await settleApp();
+      const label = item.querySelector<HTMLElement>(".tree-name")!;
+      label.textContent = "new.excalidraw";
+      label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await settleApp();
+      await written();
+      expect(calls("rename_file")).toHaveLength(1);
+      expect([names(), onDisk(`${workspace}/new.excalidraw`)]).toEqual([[`${workspace}/new.excalidraw`], ["one", "last"]]);
+    }, APP_TIMEOUT);
+
+    it("a cut and paste in the tree takes the last change along and leaves one file", async () => {
+      await mountDrawing();
+      await guest().save(change("one", "last"));
+      treeItem("one.excalidraw").dispatchEvent(new Event("tree-cut"));
+      await settleApp();
+      treeItem("sub").dispatchEvent(new Event("tree-paste"));
+      await settleApp();
+      await written();
+      expect(calls("rename_file")).toHaveLength(1);
+      expect([names(), onDisk(`${workspace}/sub/one.excalidraw`)]).toEqual([[`${workspace}/sub/one.excalidraw`], ["one", "last"]]);
+    }, APP_TIMEOUT);
+
+    it("a delete closes the drawing in both panes, keeps the other tabs, and the file does not come back", async () => {
+      await mountDrawing(1);
+      const pages = [guest(0), guest(1)].map((page) => page.save);
+      await pages[0]!(change("one", "last"));
+      treeItem("one.excalidraw").dispatchEvent(new Event("tree-trash"));
+      await settleApp();
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+        .find((el) => el.textContent?.trim() === "Move to Trash")!.click();
+      await settleApp();
+      expect(calls("trash_path")).toHaveLength(1);
+      expect([paneTabs(0), paneTabs(1)]).toEqual([[alphaId], [alphaId]]);
+      for (const save of pages) await save(change("ghost"));
+      await written();
+      expect(names()).toEqual([]);
+    }, APP_TIMEOUT);
+
+    it("the assistant adds below the change that was still on its way", async () => {
+      await mountDrawing();
+      answerScene();
+      await guest().save(change("one", "last"));
+      const result = await (await generate("append")).within(3_000);
+      expect(result).toMatchObject({ ok: true });
+      await written();
+      expect(onDisk()!.slice(0, 2)).toEqual(["one", "last"]);
+      expect(onDisk()!.length).toBeGreaterThan(2);
+      expect(guest().drawingData!.elements.map(({ id }) => id)).toEqual(onDisk());
+    }, APP_TIMEOUT);
+
+    it.each([
+      ["the disk takes it again", 2],
+      ["the disk refuses it again", 4],
+    ])("the assistant adds below a change the disk refused, when %s", async (_when, count) => {
+      await mountDrawing();
+      answerScene();
+      refusals = count;
+      await guest().save(change("one", "kept"));
+      await written();
+      expect(onDisk()).toEqual(["one"]);
+      const result = await (await generate("append")).within(5_000);
+      expect([result?.ok, refusals]).toEqual([true, 0]);
+      const generated = onDisk()!;
+      expect(generated.slice(0, 2)).toEqual(["one", "kept"]);
+      expect(generated.length).toBeGreaterThan(2);
+      expect(guest().drawingData!.elements.map(({ id }) => id)).toEqual(generated);
+      // The old change is gone from memory: closing the tab does not write it.
+      document.querySelector<HTMLElement>(`[data-tab-id="${drawingId}"] .tab-bar-item-close`)!.click();
+      await settleApp();
+      await written();
+      expect(onDisk()).toEqual(generated);
+    }, APP_TIMEOUT);
+
+    it("a change the disk refused is still written on close after the assistant failed too", async () => {
+      await mountDrawing();
+      answerScene();
+      refusals = 5;
+      await guest().save(change("one", "kept"));
+      await written();
+      const result = await (await generate("append")).within(5_000);
+      expect([result?.ok, refusals, onDisk()]).toEqual([false, 0, ["one"]]);
+      document.querySelector<HTMLElement>(`[data-tab-id="${drawingId}"] .tab-bar-item-close`)!.click();
+      await settleApp();
+      await written();
+      expect(onDisk()).toEqual(["one", "kept"]);
+    }, APP_TIMEOUT);
+
+    it("the assistant hears at once why a file could not be opened", async () => {
+      disk.set(DRAWING, "{ not a drawing");
+      await mountDrawing();
+      const call = await callTool("app__excalidraw_write", { mermaid: "graph TD", path: "one.excalidraw" });
+      const result = await call.within(1_000);
+      expect(result).toMatchObject({ ok: false });
+      expect(result!.error).toContain("could not be opened as a drawing");
+      expect(disk.get(DRAWING)).toBe("{ not a drawing");
     }, APP_TIMEOUT);
   });
 });
