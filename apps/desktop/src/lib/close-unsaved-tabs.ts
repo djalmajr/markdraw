@@ -18,8 +18,10 @@
 // while the prompt is up is outside the snapshot and never closes).
 
 import type { TabState } from "@markdraw/core/tabs.ts";
+import { fileKind } from "@markdraw/core/utils.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { writeFile } from "./fs.ts";
+import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
 /** A tab the gesture would take with it that holds edits not written to disk
  *  yet — the app's existing dirty notion (editor buffer vs. the last content
@@ -285,6 +287,32 @@ export function capturedPaneStillHoldsTab(
   if (!panes.includes(pane)) return false;
   const tab = pane.tabs.getTab(tabId);
   return tab !== undefined && tab.filePath === filePath;
+}
+
+/** Whether a scratch tab of `pane` holds content worth keeping. The content is
+ *  read in the pane that owns the tab: that pane's live buffer for its active
+ *  tab, the tab record for the others. `sceneHasContent` answers for an
+ *  Excalidraw scratch, whose drawing lives in the host's scene map. */
+export function scratchHasContent(
+  pane: PaneStore,
+  tab: TabState,
+  sceneHasContent: (tab: TabState) => boolean,
+): boolean {
+  if (fileKind(tab.fileName) === "excalidraw") return sceneHasContent(tab);
+  const content = tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;
+  return content.trim() !== "";
+}
+
+/** MRK-150: whether quitting would drop a draft — a scratch tab with content
+ *  in ANY pane, not only the active one. `hasContent` gets the pane that owns
+ *  the tab, because tab ids are unique only within a pane. */
+export function anyPaneHoldsDraft(
+  panes: readonly PaneStore[],
+  hasContent: (pane: PaneStore, tab: TabState) => boolean,
+): boolean {
+  return panes.some((pane) =>
+    pane.tabs.tabs().some((tab) => tab.rootId === SCRATCH_ROOT_ID && hasContent(pane, tab)),
+  );
 }
 
 /** MRK-131 F4: the prompt's file list — EVERY listed tab gets an entry, one
