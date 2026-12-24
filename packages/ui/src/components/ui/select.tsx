@@ -110,6 +110,7 @@ type SelectTriggerProps = {
   class?: string | undefined
   children?: JSX.Element
   "aria-label"?: string
+  "aria-labelledby"?: string
 }
 
 const SelectTrigger = (props: SelectTriggerProps) => {

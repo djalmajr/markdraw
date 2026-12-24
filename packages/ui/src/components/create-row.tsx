@@ -1,6 +1,7 @@
 import { onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 
 interface CreateRowProps {
   kind: "file" | "folder";
@@ -117,7 +118,7 @@ export function CreateRow(props: CreateRowProps) {
         type="text"
         spellcheck={false}
         autocomplete="off"
-        placeholder={props.kind === "file" ? m.tree_create_file_placeholder() : m.tree_create_folder_placeholder()}
+        placeholder={(useLocale(), props.kind === "file" ? m.tree_create_file_placeholder() : m.tree_create_folder_placeholder())}
         onKeyDown={onKeyDown}
         onBlur={onBlur}
         onClick={(e) => e.stopPropagation()}

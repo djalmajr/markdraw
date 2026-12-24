@@ -18,7 +18,7 @@ function resolveMessage(key: string): string {
   return messages[key]?.() ?? key;
 }
 
-const GROUP_TITLE_KEYS: Record<ShortcutGroup, string> = {
+export const GROUP_TITLE_KEYS: Record<ShortcutGroup, string> = {
   File: "shortcuts_section_file",
   Tabs: "shortcuts_section_tabs",
   Navigation: "shortcuts_section_navigation",

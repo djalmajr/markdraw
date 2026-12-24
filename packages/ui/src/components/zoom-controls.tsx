@@ -1,4 +1,6 @@
 import { Show } from "solid-js";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 import IconZoomIn from "~icons/lucide/zoom-in";
 import IconZoomOut from "~icons/lucide/zoom-out";
 import IconRotateCcw from "~icons/lucide/rotate-ccw";
@@ -40,8 +42,8 @@ export function ZoomControls(props: ZoomControlsProps) {
     <div class={`zoom-controls${props.class ? ` ${props.class}` : ""}`}>
       <button
         class="zoom-controls-btn"
-        aria-label={props.zoomOutLabel ?? "Zoom out"}
-        title={`${props.zoomOutLabel ?? "Zoom out"} (−)`}
+        aria-label={props.zoomOutLabel ?? (useLocale(), m.media_zoom_out())}
+        title={`${props.zoomOutLabel ?? (useLocale(), m.media_zoom_out())} (−)`}
         disabled={props.zoomOutDisabled}
         onClick={props.onZoomOut}
       >
@@ -50,8 +52,8 @@ export function ZoomControls(props: ZoomControlsProps) {
       <span class="zoom-controls-label">{props.label ?? `${Math.round(props.scale * 100)}%`}</span>
       <button
         class="zoom-controls-btn"
-        aria-label={props.zoomInLabel ?? "Zoom in"}
-        title={`${props.zoomInLabel ?? "Zoom in"} (+)`}
+        aria-label={props.zoomInLabel ?? (useLocale(), m.media_zoom_in())}
+        title={`${props.zoomInLabel ?? (useLocale(), m.media_zoom_in())} (+)`}
         disabled={props.zoomInDisabled}
         onClick={props.onZoomIn}
       >
@@ -60,8 +62,8 @@ export function ZoomControls(props: ZoomControlsProps) {
       <Show when={props.onFit}>
         <button
           class="zoom-controls-btn"
-          aria-label={props.fitLabel ?? "Fit"}
-          title={props.fitLabel ?? "Fit"}
+          aria-label={props.fitLabel ?? (useLocale(), m.media_fit_label())}
+          title={props.fitLabel ?? (useLocale(), m.media_fit_label())}
           onClick={() => props.onFit?.()}
         >
           <IconScan width={14} height={14} />
@@ -70,8 +72,8 @@ export function ZoomControls(props: ZoomControlsProps) {
       <Show when={props.onReset}>
         <button
           class="zoom-controls-btn"
-          aria-label={props.resetLabel ?? "Reset"}
-          title={`${props.resetLabel ?? "Reset"} (0)`}
+          aria-label={props.resetLabel ?? (useLocale(), m.media_zoom_reset())}
+          title={`${props.resetLabel ?? (useLocale(), m.media_zoom_reset())} (0)`}
           onClick={() => props.onReset?.()}
         >
           <IconRotateCcw width={14} height={14} />
@@ -80,8 +82,8 @@ export function ZoomControls(props: ZoomControlsProps) {
       <Show when={props.onClose}>
         <button
           class="zoom-controls-btn"
-          aria-label={props.closeLabel ?? "Close"}
-          title={`${props.closeLabel ?? "Close"} (Esc)`}
+          aria-label={props.closeLabel ?? (useLocale(), m.about_close())}
+          title={`${props.closeLabel ?? (useLocale(), m.about_close())} (Esc)`}
           onClick={() => props.onClose?.()}
         >
           <IconX width={14} height={14} />

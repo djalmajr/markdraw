@@ -11,6 +11,8 @@ import IconListTree from "~icons/lucide/list-tree";
 import IconActivity from "~icons/lucide/activity";
 import IconUsers from "~icons/lucide/users";
 import IconList from "~icons/lucide/list";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 import { Badge } from "./ui/badge.tsx";
 import { parseWikiLink, type Frontmatter } from "@markdraw/core/frontmatter.ts";
 
@@ -240,7 +242,7 @@ export function FrontmatterPanel(props: FrontmatterPanelProps) {
         onClick={toggle}
       >
         <IconChevronDown class="frontmatter-chevron" width={14} height={14} />
-        <span class="frontmatter-title">Properties</span>
+        <span class="frontmatter-title">{(useLocale(), m.preview_properties())}</span>
       </button>
       <Show when={!collapsed()}>
         <div class="frontmatter-body">

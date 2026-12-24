@@ -100,7 +100,8 @@ const readTree = async (tauri: TauriFixtures["tauri"]): Promise<TreeState> =>
 
 /** The row of a file: the first button with its name inside the tree. */
 const rowOf = (screen: Screen, name: string) =>
-  screen.getByRole("navigation").getByRole("button", name).first();
+  // The row holds its "More options" button, so the name goes on after the file's.
+  screen.getByRole("navigation").getByRole("button", new RegExp(`^${name.replaceAll(".", "\\.")}( |$)`)).first();
 
 /** A key for whatever has the focus now, as a person's. `press` of the engine
  *  needs an element, and refuses Space on one that is not a button or a field. */

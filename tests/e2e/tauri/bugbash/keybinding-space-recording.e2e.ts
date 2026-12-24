@@ -81,7 +81,7 @@ describe("bugbash ST4 Space keybinding recording", () => {
       await screen.getByRole("menuitem", /settings/i).tap();
       await screen.getByRole("tab", /keybindings/i).tap();
 
-      const rowButton = screen.getByRole("button", "Ctrl+/");
+      const rowButton = screen.getByRole("button", "Show keyboard shortcuts Ctrl+/");
       await rowButton.tap();
       // Recording renames the button to "Press a key…"; press the
       // combination on that locator (see the duplicate sibling).
@@ -89,7 +89,7 @@ describe("bugbash ST4 Space keybinding recording", () => {
         .getByRole("button", { name: /press a key/i })
         .press("Space");
 
-      await expect(screen.getByRole("button", "Space")).toBeVisible();
+      await expect(screen.getByRole("button", "Show keyboard shortcuts Space")).toBeVisible();
     },
   );
 });

@@ -579,8 +579,8 @@ export function FileTree(props: FileTreeProps) {
             <Show when={canReorderRoots()}>
               <span
                 class="workspace-root-drag-handle"
-                aria-label="Reorder root"
-                title="Drag to reorder"
+                aria-label={(useLocale(), m.tree_reorder_root())}
+                title={(useLocale(), m.tree_drag_to_reorder())}
                 aria-describedby={reorderHintId}
                 ref={draggable.handleRef}
                 onKeyDown={(e: KeyboardEvent) => {
@@ -614,8 +614,8 @@ export function FileTree(props: FileTreeProps) {
               <DropdownMenuTrigger
                 as="button"
                 class="workspace-root-btn"
-                aria-label={m.tree_workspace_actions()}
-                title={m.tree_workspace_actions()}
+                aria-label={(useLocale(), m.tree_workspace_actions())}
+                title={(useLocale(), m.tree_workspace_actions())}
                 onClick={(e: MouseEvent) => e.stopPropagation()}
               >
                 <IconEllipsisVertical width={14} height={14} />
@@ -629,7 +629,7 @@ export function FileTree(props: FileTreeProps) {
                       app.setCreatingAt({ parentPath: "", rootId, kind: "file" });
                     }}
                   >
-                    <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {m.tree_new_file()}</span>
+                    <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {(useLocale(), m.tree_new_file())}</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     class="gap-2"
@@ -638,7 +638,7 @@ export function FileTree(props: FileTreeProps) {
                       app.setCreatingAt({ parentPath: "", rootId, kind: "folder" });
                     }}
                   >
-                    <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {m.tree_new_folder()}</span>
+                    <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {(useLocale(), m.tree_new_folder())}</span>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </Show>
@@ -660,7 +660,7 @@ export function FileTree(props: FileTreeProps) {
                       void Promise.resolve(handler?.(c.entry, "", c.rootId, rootId)).catch(() => {});
                     }}
                   >
-                    <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {m.tree_paste()}</span>
+                    <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {(useLocale(), m.tree_paste())}</span>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </Show>
@@ -676,7 +676,7 @@ export function FileTree(props: FileTreeProps) {
                       )
                     }
                   >
-                    <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {m.ai_add_to_chat()}</span>
+                    <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {(useLocale(), m.ai_add_to_chat())}</span>
                   </DropdownMenuItem>
                 </Show>
                 <DropdownMenuItem
@@ -694,7 +694,7 @@ export function FileTree(props: FileTreeProps) {
                     <Show when={nextRootBulkAction() === "expand"} fallback={<CollapseIcon width={14} height={14} />}>
                       <ExpandIcon width={14} height={14} />
                     </Show>
-                    {nextRootBulkAction() === "expand" ? m.tree_expand_all() : m.tree_collapse_all()}
+                    {(useLocale(), nextRootBulkAction() === "expand" ? m.tree_expand_all() : m.tree_collapse_all())}
                   </span>
                 </DropdownMenuItem>
                 <Show when={props.onRevealInFileManager}>
@@ -702,7 +702,7 @@ export function FileTree(props: FileTreeProps) {
                     class="gap-2"
                     onSelect={() => props.onRevealInFileManager!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
                   >
-                    <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {m.tree_reveal_file_manager()}</span>
+                    <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {(useLocale(), m.tree_reveal_file_manager())}</span>
                   </DropdownMenuItem>
                 </Show>
                 <Show when={props.onCopyPath}>
@@ -710,7 +710,7 @@ export function FileTree(props: FileTreeProps) {
                     class="gap-2"
                     onSelect={() => props.onCopyPath!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
                   >
-                    <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {m.tree_copy_path()}</span>
+                    <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {(useLocale(), m.tree_copy_path())}</span>
                   </DropdownMenuItem>
                 </Show>
                 <Show when={props.onCloseRoot}>
@@ -719,7 +719,7 @@ export function FileTree(props: FileTreeProps) {
                     class="gap-2"
                     onSelect={() => props.onCloseRoot!(rootId)}
                   >
-                    <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {m.tree_close_workspace()}</span>
+                    <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_workspace())}</span>
                   </DropdownMenuItem>
                 </Show>
               </DropdownMenuContent>
@@ -1048,7 +1048,7 @@ export function FileTree(props: FileTreeProps) {
           <Show when={filterText()}>
             <button
               class="file-tree-search-clear"
-              aria-label="Clear filter"
+              aria-label={(useLocale(), m.tree_filter_clear())}
               tabindex={-1}
               onClick={() => setFilterText("")}
             >
@@ -1060,8 +1060,8 @@ export function FileTree(props: FileTreeProps) {
           <DropdownMenuTrigger
             as="button"
             class="file-tree-levels"
-            aria-label="Tree options"
-            title="Tree options"
+            aria-label={(useLocale(), m.tree_options())}
+            title={(useLocale(), m.tree_options())}
             tabindex={-1}
           >
             <IconSlidersHorizontal width={16} height={16} />
@@ -1093,7 +1093,7 @@ export function FileTree(props: FileTreeProps) {
                   closeOnSelect={false}
                   onSelect={() => props.onToggleShowHiddenEntries?.()}
                 >
-                  <span class="flex-1">Show Hidden</span>
+                  <span class="flex-1">{(useLocale(), m.tree_show_hidden())}</span>
                   <Switch checked={props.showHiddenEntries ?? false} class="file-tree-switch">
                     <SwitchControl class="h-4 w-7">
                       <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
@@ -1106,7 +1106,7 @@ export function FileTree(props: FileTreeProps) {
                   closeOnSelect={false}
                   onSelect={() => props.onToggleShowAllDirs?.()}
                 >
-                  <span class="flex-1">Show All Folders</span>
+                  <span class="flex-1">{(useLocale(), m.tree_show_all_dirs())}</span>
                   <Switch checked={props.showAllDirs ?? false} class="file-tree-switch">
                     <SwitchControl class="h-4 w-7">
                       <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
@@ -1119,7 +1119,7 @@ export function FileTree(props: FileTreeProps) {
                   closeOnSelect={false}
                   onSelect={() => props.onToggleShowAllFiles?.()}
                 >
-                  <span class="flex-1">Show All Files</span>
+                  <span class="flex-1">{(useLocale(), m.tree_show_all_files())}</span>
                   <Switch checked={props.showAllFiles ?? false} class="file-tree-switch">
                     <SwitchControl class="h-4 w-7">
                       <SwitchThumb class="size-3 data-[checked]:translate-x-3" />

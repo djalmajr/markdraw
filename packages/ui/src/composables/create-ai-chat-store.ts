@@ -8,7 +8,6 @@
 // streaming buffer, and the message list.
 
 import { createSignal } from "solid-js";
-import * as m from "@markdraw/i18n";
 import type { AIErrorCode, AIMessage, AIProvider, AITool } from "@markdraw/ai/types.ts";
 
 /** One tool invocation surfaced during a turn (MCP server or in-process app
@@ -78,10 +77,11 @@ export interface ChatTurn {
   usage?: TurnUsage;
 }
 
-export interface AiChatError {
-  code: AIErrorCode;
-  message: string;
-}
+/** What failed. The provider's own words come in `message`; `no_provider` is
+ *  the app's, and the screen reads its text in the language of the moment. */
+export type AiChatError =
+  | { code: AIErrorCode; message: string }
+  | { code: "no_provider"; message?: undefined };
 
 export interface AiChatStore {
   /** Completed turns (user + assistant). */
@@ -294,7 +294,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // The no-provider check lives here (not only in runTurn) so the typed
     // message is NOT pushed into history when nothing can answer it.
     if (!providerReady()) {
-      setError({ code: "unknown", message: m.ai_error_no_provider() });
+      setError({ code: "no_provider" });
       return;
     }
 
@@ -314,7 +314,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // the sessions effect, so a no-provider retry would otherwise permanently
     // delete the old reply and leave only an error behind.
     if (!providerReady()) {
-      setError({ code: "unknown", message: m.ai_error_no_provider() });
+      setError({ code: "no_provider" });
       return;
     }
     const turns = messages();
@@ -338,7 +338,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // delete the later turns and leave only an error behind (same reasoning
     // as retryLast).
     if (!providerReady()) {
-      setError({ code: "unknown", message: m.ai_error_no_provider() });
+      setError({ code: "no_provider" });
       return;
     }
     if (messages()[index]?.role !== "user") return;
@@ -358,7 +358,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   async function runTurn(history: ChatTurn[], opts?: RunTurnOptions): Promise<void> {
     const provider = config.getProvider();
     if (!provider) {
-      setError({ code: "unknown", message: m.ai_error_no_provider() });
+      setError({ code: "no_provider" });
       return;
     }
 

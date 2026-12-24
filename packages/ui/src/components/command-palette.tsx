@@ -5,11 +5,23 @@ import {
   getRecentCommandIds,
   recordCommandUse,
   type Command,
+  type CommandGroup,
 } from "@markdraw/core/command-palette.ts";
 import { detectPlatform } from "@markdraw/core/keyboard-shortcuts.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { Palette } from "./palette.tsx";
+
+/** `Command.group` is an identifier (it also orders the rows); this is its text. */
+const GROUP_TITLES: Record<CommandGroup, () => string> = {
+  File: m.shortcuts_section_file,
+  View: m.command_group_view,
+  AI: m.shortcuts_section_ai,
+  Theme: m.menu_theme,
+  Workspace: m.command_group_workspace,
+  Help: m.shortcuts_section_help,
+  Language: m.menu_language,
+};
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -33,8 +45,8 @@ export function CommandPalette(props: CommandPaletteProps) {
       getKey={(c) => c.id}
       placeholder={(useLocale(), m.find_command_placeholder())}
       ariaLabel={(useLocale(), m.find_command_placeholder())}
-      emptyItemsMessage="No commands available"
-      emptyResultsMessage="No matching command"
+      emptyItemsMessage={(useLocale(), m.command_palette_empty())}
+      emptyResultsMessage={(useLocale(), m.command_palette_no_results())}
       renderRow={(command) => <Row command={command} platform={platform()} />}
       onSelect={(command) => {
         // Close BEFORE running so command side-effects (e.g. opening a
@@ -55,7 +67,7 @@ function Row(props: { command: Command; platform: "mac" | "other" }) {
     <>
       <div class="quick-open-row-name">{props.command.title}</div>
       <div class="quick-open-row-meta">
-        <span class="quick-open-row-root">{props.command.group}</span>
+        <span class="quick-open-row-root">{(useLocale(), GROUP_TITLES[props.command.group]())}</span>
         <Show when={label().length > 0}>
           <span class="quick-open-row-sep">·</span>
           <span class="command-palette-shortcut">{label()}</span>

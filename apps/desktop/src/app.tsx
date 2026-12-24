@@ -200,6 +200,7 @@ import {
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
+import { draftQuestion, drawingSaveFailure, quitQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
 import { decideCloseAction } from "./lib/window-close.ts";
 import {
@@ -1934,22 +1935,7 @@ export function App() {
     scratchHasContent: paneScratchHasContent,
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
-    ask: ({ drafts, files }) => {
-      const list = formatUnsavedTabList(files);
-      let description = "Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?";
-      if (files.length > 0) {
-        description = drafts
-          ? `Há rascunhos não salvos, e estes arquivos têm alterações que não foram salvas: ${list}. Tudo isso será perdido ao sair. Sair mesmo assim?`
-          : `Estes arquivos têm alterações que não foram salvas e serão perdidas ao sair: ${list}. Sair mesmo assim?`;
-      }
-      return confirm({
-        title: files.length > 0 ? "Alterações não salvas" : "Rascunhos não salvos",
-        description,
-        confirmLabel: "Sair",
-        cancelLabel: "Cancelar",
-        variant: "destructive",
-      });
-    },
+    ask: (losses) => confirm({ ...quitQuestion(losses), variant: "destructive" }),
     isDialogOpen: isConfirmOpen,
     isHeld: saveFailures.isHeld,
     showWindow,
@@ -2343,14 +2329,7 @@ export function App() {
   function handleExcalidrawSaveError(filePath: string, message: string): void {
     if (excalidrawSaveErrorsAlerted.has(filePath)) return;
     excalidrawSaveErrorsAlerted.add(filePath);
-    void confirm({
-      title: "Não foi possível salvar o diagrama",
-      description:
-        `As alterações em "${filePath}" não puderam ser gravadas no disco:\n\n${message}\n\n` +
-        "Verifique as permissões da pasta e se o arquivo não está bloqueado por " +
-        "outro programa (ex.: OneDrive, antivírus).",
-      confirmLabel: "OK",
-    });
+    void confirm(drawingSaveFailure(filePath, message));
   }
 
   /** Absolute path of the `.excalidraw` shown in the ACTIVE pane, or null when
@@ -3145,7 +3124,7 @@ export function App() {
       {
         id: "workspace.refresh",
         group: "Workspace",
-        title: "Refresh Workspace",
+        title: m.command_refresh_workspace(),
         when: () => hasRoot,
         run: () => {
           void folder.refreshAllRoots();
@@ -3154,7 +3133,7 @@ export function App() {
       {
         id: "nav.goToSymbol",
         group: "Workspace",
-        title: "Go to Symbol in File…",
+        title: m.command_go_to_symbol(),
         shortcut: { mac: ["⌘", "⇧", "O"], other: ["Ctrl", "Shift", "O"] },
         when: () => hasFile,
         run: () => {
@@ -3164,7 +3143,7 @@ export function App() {
       {
         id: "nav.findInFiles",
         group: "Workspace",
-        title: "Find in Files…",
+        title: m.command_find_in_files(),
         shortcut: { mac: ["⌘", "⇧", "F"], other: ["Ctrl", "Shift", "F"] },
         when: () => hasRoot,
         run: () => {
@@ -3477,13 +3456,7 @@ export function App() {
     if (isScratch) {
       // In-memory scratch: offer to save (save-as) before dropping it.
       if (paneScratchHasContent(pane, tab)) {
-        const choice = await confirmThree({
-          title: "Salvar rascunho?",
-          description: `"${tab.fileName}" é um rascunho não salvo. Salvar antes de fechar?`,
-          confirmLabel: "Salvar",
-          denyLabel: "Descartar",
-          cancelLabel: "Cancelar",
-        });
+        const choice = await confirmThree(draftQuestion(tab.fileName));
         if (choice === "cancel") return; // keep the tab open
         if (choice === "confirm") {
           // Closes it too, unless the dialog was cancelled or the draft changed.
@@ -4003,11 +3976,10 @@ export function App() {
         void folder.handleCopy(entry, targetDirRel, rootId, targetRootId);
       }}
       onDelete={async (entry, rootId) => {
-        const label = entry.kind === "directory" ? "folder" : "file";
         const confirmed = await confirm({
-          title: `Delete ${label}`,
-          description: `Move "${entry.name}" to Trash?`,
-          confirmLabel: "Move to Trash",
+          title: entry.kind === "directory" ? m.tree_delete_folder_title() : m.tree_delete_file_title(),
+          description: m.tree_delete_description({ name: entry.name }),
+          confirmLabel: m.tree_move_to_trash(),
         });
         if (confirmed) {
           // Close ALL tabs for deleted files (including duplicates)

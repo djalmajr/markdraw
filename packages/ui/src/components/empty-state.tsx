@@ -159,7 +159,7 @@ export function EmptyState(props: EmptyStateProps) {
                           </button>
                           <Show when={props.onToggleFavorite && item.favoriteData}>
                             <button
-                              aria-label={fav() ? `Unpin ${item.name}` : `Pin ${item.name}`}
+                              aria-label={(useLocale(), fav() ? m.empty_recent_unpin({ name: item.name }) : m.empty_recent_pin({ name: item.name }))}
                               class={["recent-item-star", { "recent-item-star-active": fav() }]}
                               
                               type="button"
@@ -169,7 +169,7 @@ export function EmptyState(props: EmptyStateProps) {
                             </button>
                           </Show>
                           <button
-                            aria-label={`Remove ${item.name}`}
+                            aria-label={(useLocale(), m.empty_recent_remove({ name: item.name }))}
                             class="recent-item-remove"
                             type="button"
                             onClick={item.onRemove}
