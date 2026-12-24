@@ -35,11 +35,13 @@ mock.module("./fs.ts", () => ({
 }));
 
 import {
+  anyPaneHoldsDraft,
   capturedPaneStillHoldsTab,
   closeableSnapshotTabIds,
   formatUnsavedTabList,
   runPaneTabsCloseGesture,
   runUnsavedCloseGesture,
+  scratchHasContent,
   type PaneTabsCloseOptions,
   type UnsavedCloseGesture,
   type UnsavedTab,
@@ -1339,5 +1341,122 @@ describe("MRK-134 — capturedPaneStillHoldsTab (the scratch post-prompt guard)"
     expect(capturedPaneStillHoldsTab([alphaPane], alphaPane, "t", "alpha.md")).toBe(true);
     // And a pane outside the live list never passes, tab and path matching.
     expect(capturedPaneStillHoldsTab([], alphaPane, "t", "alpha.md")).toBe(false);
+  });
+});
+
+describe("MRK-150 — quitting asks about a draft in any pane", () => {
+  const draftEntry = (name: string): FSEntry => ({ kind: "file", name, path: `scratch://${name}` });
+
+  /** Opens a draft as the pane's active tab, as app.tsx handleNewScratch
+   *  does: the text lives in the pane's live buffer, the record stays empty. */
+  function openDraft(pane: PaneStore, name: string, liveText: string) {
+    const entry = draftEntry(name);
+    pane.tabs.snapshotActiveTab();
+    const id = pane.tabs.openTab(entry, SCRATCH_ROOT_ID);
+    pane.setSelectedFile(entry);
+    pane.setSelectedRootId(SCRATCH_ROOT_ID);
+    pane.setEditorContent(liveText);
+    pane.setSavedContent("");
+    return id;
+  }
+
+  /** Opens a saved file as the pane's active tab, leaving the previous tab's
+   *  text in its record. */
+  function openSaved(pane: PaneStore, entry: FSEntry) {
+    pane.tabs.snapshotActiveTab();
+    const id = pane.tabs.openTab(entry, "/notes");
+    pane.setSelectedFile(entry);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent(`on disk ${entry.name}`);
+    pane.setSavedContent(`on disk ${entry.name}`);
+    return id;
+  }
+
+  /** What the close request asks. `drawn` holds the paths of the Excalidraw
+   *  drafts with a drawing. */
+  const quitAsks = (
+    paneManager: ReturnType<typeof createPaneManager>,
+    drawn: ReadonlySet<string> = new Set(),
+  ) =>
+    anyPaneHoldsDraft(paneManager.panes(), (pane, tab) =>
+      scratchHasContent(pane, tab, (scene) => drawn.has(scene.filePath)),
+    );
+
+  it("asks for a draft in the inactive pane while a saved file is active in the other", () => {
+    const paneManager = setupPaneManager(2);
+    const [left, right] = paneManager.panes();
+    openSaved(left!, alpha);
+    openDraft(right!, "Untitled-1.md", "only in pane 2");
+    expect(paneManager.activePaneIndex()).toBe(0);
+
+    expect(quitAsks(paneManager)).toBe(true);
+    // Asking reads only: the draft is intact.
+    expect(right!.editorContent()).toBe("only in pane 2");
+  });
+
+  it("asks for a draft in the active pane, in either position", () => {
+    for (const index of [0, 1]) {
+      localStorage.clear();
+      const paneManager = setupPaneManager(2);
+      openSaved(paneManager.panes()[1 - index]!, alpha);
+      openDraft(paneManager.panes()[index]!, "Untitled-1.md", "a draft");
+      paneManager.setActivePane(index);
+
+      expect(quitAsks(paneManager)).toBe(true);
+    }
+  });
+
+  it("asks for a draft behind another tab of the inactive pane (its text is in the record)", () => {
+    const paneManager = setupPaneManager(2);
+    const [left, right] = paneManager.panes();
+    openSaved(left!, alpha);
+    const draft = openDraft(right!, "Untitled-1.md", "left behind");
+    openSaved(right!, beta);
+    expect(right!.tabs.activeTabId()).not.toBe(draft);
+    expect(right!.tabs.getTab(draft)!.editorContent).toBe("left behind");
+
+    expect(quitAsks(paneManager)).toBe(true);
+  });
+
+  it("two panes hold a draft with the same tab id: each content is read in its own pane", () => {
+    const paneManager = setupPaneManager(2);
+    const [left, right] = paneManager.panes();
+    const leftId = openDraft(left!, "Untitled-1.md", "");
+    const rightId = openDraft(right!, "Untitled-1.md", "only in pane 2");
+    expect(rightId).toBe(leftId);
+    expect(paneManager.activePaneIndex()).toBe(0);
+
+    expect(quitAsks(paneManager)).toBe(true);
+    // The reader tells the twins apart, whichever pane is active.
+    const reads = () =>
+      [left!, right!].map((pane) => scratchHasContent(pane, pane.tabs.getTab(leftId)!, () => false));
+    expect(reads()).toEqual([false, true]);
+    paneManager.setActivePane(1);
+    expect(reads()).toEqual([false, true]);
+  });
+
+  it("asks for an Excalidraw draft with a drawing in the inactive pane", () => {
+    const paneManager = setupPaneManager(2);
+    const [left, right] = paneManager.panes();
+    openSaved(left!, alpha);
+    openDraft(right!, "Untitled-1.excalidraw", "");
+
+    expect(quitAsks(paneManager, new Set(["scratch://Untitled-1.excalidraw"]))).toBe(true);
+    // Another draft's drawing is not this one's: an empty scene does not ask.
+    expect(quitAsks(paneManager, new Set(["scratch://Untitled-2.excalidraw"]))).toBe(false);
+  });
+
+  it("does not ask for empty drafts, drafts with only spaces, or saved files", () => {
+    const paneManager = setupPaneManager(2);
+    const [left, right] = paneManager.panes();
+    expect(quitAsks(paneManager)).toBe(false); // no tab at all
+    openSaved(left!, alpha);
+    openSaved(right!, beta);
+    expect(quitAsks(paneManager)).toBe(false);
+    openDraft(left!, "Untitled-1.md", "");
+    openDraft(right!, "Untitled-2.md", " \n\t ");
+    expect(quitAsks(paneManager)).toBe(false);
+    openSaved(right!, beta); // the spaces are now in the record
+    expect(quitAsks(paneManager)).toBe(false);
   });
 });

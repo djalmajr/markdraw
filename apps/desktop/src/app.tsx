@@ -161,9 +161,11 @@ import { createFileLoader } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
+  anyPaneHoldsDraft,
   capturedPaneStillHoldsTab,
   formatUnsavedTabList,
   runPaneTabsCloseGesture,
+  scratchHasContent,
   type UnsavedTab,
 } from "./lib/close-unsaved-tabs.ts";
 import { createFileAutosave } from "./lib/file-autosave.ts";
@@ -2012,8 +2014,9 @@ export function App() {
         return;
       }
       if (action === "exit") {
-        // Guard unsaved in-memory scratch docs: quitting would drop them.
-        if (hasUnsavedScratch()) {
+        // Guard unsaved in-memory scratch docs of every pane: quitting would
+        // drop them.
+        if (anyPaneHoldsDraft(state.paneManager.panes(), paneScratchHasContent)) {
           const goAhead = await confirm({
             title: "Rascunhos não salvos",
             description: "Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?",
@@ -3313,15 +3316,6 @@ export function App() {
   // ephemeral mode. Disk is touched only on an explicit save-as (close/quit).
   const scratchScenes = new Map<string, ExcalidrawSceneData>();
 
-  /** Does a scratch tab hold real content worth offering to save? */
-  function scratchTabHasContent(tab: TabState): boolean {
-    if (fileKind(tab.fileName) === "excalidraw") {
-      return (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0;
-    }
-    const content = tab.id === tabStore().activeTabId() ? state.editorContent() : tab.editorContent;
-    return content.trim() !== "";
-  }
-
   function handleNewScratch(kind: ScratchKind): void {
     const entry = makeScratchEntry(kind);
     // Mirror handleNewTab: snapshot the active tab, open the new one, then drive
@@ -3386,13 +3380,6 @@ export function App() {
       return;
     }
     void folder.handleEditorSave();
-  }
-
-  /** Any in-memory scratch with real content? Used to guard app-quit. */
-  function hasUnsavedScratch(): boolean {
-    return tabStore()
-      .tabs()
-      .some((t) => t.rootId === SCRATCH_ROOT_ID && scratchTabHasContent(t));
   }
 
   /** "+" button: create an empty tab (shows empty state). */
@@ -3490,14 +3477,9 @@ export function App() {
   // (close-unsaved-tabs.ts, extracted from folder.ts), not a copy.
 
   /** A scratch tab of `pane` holding content worth keeping (buffer or
-   *  scene): scratchTabHasContent reads the ACTIVE pane, and the gesture's
-   *  own pane is not always the active one. */
+   *  scene), read in that pane: it is not always the active one. */
   function paneScratchHasContent(pane: PaneStore, tab: TabState): boolean {
-    if (fileKind(tab.fileName) === "excalidraw") {
-      return (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0;
-    }
-    const content = tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;
-    return content.trim() !== "";
+    return scratchHasContent(pane, tab, scratchSceneHasContent);
   }
 
   /** MRK-131 F2: an Excalidraw scratch whose DRAWN scene is content — the
