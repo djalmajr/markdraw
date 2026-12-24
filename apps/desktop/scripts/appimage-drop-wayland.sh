@@ -16,9 +16,11 @@
 #
 # Why a spare copy: not every system has one. On Ubuntu 24.04 the Mesa driver no
 # longer brings libwayland-server, and a lean Xfce, LXQt or i3 has nothing else
-# that does: the app ended with exit code 127. The other three can be missing on
-# i3. The spares go to usr/markdraw-fallback, and appimage-fallback-libs.sh uses
-# each one only where the system lacks it.
+# that does: the app ended with exit code 127. libwayland-cursor and -egl can be
+# missing on i3. libwayland-client is not in the package and needs no spare:
+# Mesa's EGL, which the app needs, depends on it. The spares go to
+# usr/markdraw-fallback, and appimage-fallback-libs.sh uses each one only where
+# the system lacks it.
 #
 # The same systems lack libGLESv2, which WebKit opens while running: the window
 # stayed empty. A copy of this machine's does not work there. It finds each
@@ -63,15 +65,14 @@ fail() {
   exit 1
 }
 
-# Everything the steps below need, checked before the first change.
-wayland=(libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libwayland-server.so.0)
+# Everything the steps below need, checked before the first change. These three
+# are the ones in every release log.
+wayland=(libwayland-cursor.so.0 libwayland-egl.so.1 libwayland-server.so.0)
 gles=libGLESv2.so.2
 hook=appimage-fallback-libs.sh
 for lib in "${wayland[@]}"; do
   [[ -f "$appdir/usr/lib/$lib" ]] || fail "$(basename "$appdir") has no usr/lib/$lib to keep as a spare"
 done
-webkit="$(find "$appdir/usr/lib" -name WebKitWebProcess -printf '%h\n')"
-[[ -d "$webkit" ]] || fail "expected exactly one WebKitWebProcess in $(basename "$appdir")/usr/lib"
 start_line='exec "$this_dir"/AppRun.wrapped "$@"'
 [[ "$(grep -cxF "$start_line" "$appdir/AppRun")" == 1 ]] || fail "AppRun does not start the app as expected: $start_line"
 if [[ -f "$sig" && -z "${TAURI_SIGNING_PRIVATE_KEY:-}${TAURI_SIGNING_PRIVATE_KEY_PATH:-}" ]]; then
@@ -85,11 +86,9 @@ for lib in "${wayland[@]}"; do
   mkdir -p "$spares/$lib"
   mv "$appdir/usr/lib/$lib" "$spares/$lib/"
 done
+rm -f "$appdir"/usr/lib/libwayland-*.so* # any other one, such as the client
 mkdir -p "$spares/$gles"
 cc -shared -nostdlib -Wl,-soname,"$gles" -Wl,--no-as-needed -o "$spares/$gles/$gles" -x c /dev/null -l:libGL.so.1
-# The hook names the folder from where each program is: the app in usr/bin, and
-# WebKit's processes in a folder of their own.
-ln -s "$(realpath --relative-to="$(dirname "$webkit")" "$spares")" "$(dirname "$webkit")/markdraw-fallback"
 install -m 644 "$here/$hook" "$appdir/apprun-hooks/$hook"
 sed -i "s|^exec |source \"\$this_dir\"/apprun-hooks/\"$hook\"\n\n&|" "$appdir/AppRun"
 
@@ -123,9 +122,7 @@ if [[ -n "$(find "$packed/usr/lib" \( -name 'libwayland-*' -o -name 'libGLESv2*'
   fail "repacked AppImage still has libwayland or libGLESv2 in front of the system's"
 fi
 for lib in "${wayland[@]}" "$gles"; do
-  for folder in "$packed/usr" "$packed/${webkit#"$appdir/"}/.."; do
-    [[ -s "$folder/markdraw-fallback/$lib/$lib" ]] || fail "repacked AppImage has no spare $lib"
-  done
+  [[ -s "$packed/usr/markdraw-fallback/$lib/$lib" ]] || fail "repacked AppImage has no spare $lib"
 done
 cmp -s "$here/$hook" "$packed/apprun-hooks/$hook" && grep -qF "$hook" "$packed/AppRun" \
   || fail "repacked AppImage does not run $hook"

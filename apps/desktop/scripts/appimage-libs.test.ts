@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -9,7 +10,9 @@ import { basename, dirname, join } from "node:path";
 // the system's real loader is what decides and what tells where a library is.
 const SCRIPT = join(import.meta.dir, "appimage-drop-wayland.sh");
 const HOOK = join(import.meta.dir, "appimage-fallback-libs.sh");
-const WAYLAND = ["libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1", "libwayland-server.so.0"];
+// What the log of every release from v0.26.1-9 to -12 says is in the package:
+// "[appimage] dropping bundled: libwayland-cursor.so.0 libwayland-egl.so.1 libwayland-server.so.0"
+const WAYLAND = ["libwayland-cursor.so.0", "libwayland-egl.so.1", "libwayland-server.so.0"];
 const SPARES = [...WAYLAND, "libGLESv2.so.2"];
 // As linuxdeploy writes it.
 const APPRUN = `#! /usr/bin/env bash
@@ -112,10 +115,15 @@ printf '%s' "$all" > "$2"
       expect(existsSync(join(packed, "usr/lib", lib))).toBe(false);
       expect(readFileSync(join(packed, "usr/markdraw-fallback", lib, lib), "utf8")).toBe(`ours: ${lib}`);
     }
-    // From the folder of WebKit's processes, by the same relative path.
-    for (const lib of SPARES) {
-      expect(existsSync(join(packed, "usr/lib/x86_64-linux-gnu/markdraw-fallback", lib, lib))).toBe(true);
-    }
+    expect(readdirSync(join(packed, "usr/markdraw-fallback")).sort()).toEqual([...SPARES].sort());
+  });
+
+  test("a libwayland-client that a future build brings leaves the package", () => {
+    const { appdir, packed, start } = prepare();
+    write(join(appdir, "usr/lib/libwayland-client.so.0"), "ours: client");
+    expect(start()).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(existsSync(join(packed, "usr/lib/libwayland-client.so.0"))).toBe(false);
+    expect(readdirSync(join(packed, "usr/markdraw-fallback")).sort()).toEqual([...SPARES].sort());
   });
 
   test("the spare libGLESv2 is an empty library that depends on the system's libGL", () => {
@@ -167,8 +175,6 @@ printf '%s' "$all" > "$2"
     ...WAYLAND.map((lib): [string, (appdir: string) => void, string] => [
       lib, (appdir) => rmSync(join(appdir, "usr/lib", lib)), `has no usr/lib/${lib} to keep as a spare`,
     ]),
-    ["WebKitWebProcess", (appdir) => rmSync(join(appdir, "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess")),
-      "expected exactly one WebKitWebProcess"],
     ["the line that starts the app", (appdir) => write(join(appdir, "AppRun"), "#!/bin/sh\nexec something else\n", 0o755),
       "AppRun does not start the app as expected"],
   ];
@@ -193,7 +199,6 @@ printf '%s' "$all" > "$2"
     ["a libwayland in front", "touch usr/lib/libwayland-egl.so.1", "in front of the system's"],
     ["a libGLESv2 in front", "touch usr/lib/libGLESv2.so.2", "in front of the system's"],
     ["a spare missing", "rm -r usr/markdraw-fallback/libGLESv2.so.2", "has no spare libGLESv2.so.2"],
-    ["no way to the spares from WebKit's processes", "rm usr/lib/x86_64-linux-gnu/markdraw-fallback", "has no spare"],
     ["an AppRun without the hook", "sed -i /fallback/d AppRun", "does not run appimage-fallback-libs.sh"],
   ];
   test.each(badPackages)("a packed file with %s is not signed", (_name, repack, message) => {
@@ -229,23 +234,33 @@ describe.skipIf(!linux)("the start hook", () => {
     for (const name of ["bash", "dirname", "readlink"]) symlinkSync(Bun.which(name)!, join(commands, name));
   }
 
+  /** The folders of LD_LIBRARY_PATH that a program searches, as the loader itself tells. */
+  function searched(program: string, libraryPath: string) {
+    const { stderr } = run([program, "-c", ":"], { LD_DEBUG: "libs", LD_LIBRARY_PATH: libraryPath });
+    const paths = [...stderr.matchAll(/search path=(.*?)\t+\(LD_LIBRARY_PATH\)/g)].flatMap(([, path]) => path!.split(":"));
+    expect(paths.length).toBeGreaterThan(0);
+    return [...new Set(paths)];
+  }
+
   /** A prepared package with these spares, each one a real library. */
-  function prepared(spares: readonly string[]) {
-    const appdir = join(folder(), "app");
+  function prepared(spares: readonly string[], name = "app") {
+    const appdir = join(folder(), name);
     makeAppDir(appdir);
     const [real] = find(BASH, [PRESENT]);
     for (const lib of spares) {
       mkdirSync(join(appdir, "usr/markdraw-fallback", lib), { recursive: true });
       copyFileSync(real!, join(appdir, "usr/markdraw-fallback", lib, lib));
     }
-    symlinkSync("../../markdraw-fallback", join(appdir, "usr/lib/x86_64-linux-gnu/markdraw-fallback"));
     copyFileSync(HOOK, join(appdir, "apprun-hooks", basename(HOOK)));
     write(join(appdir, "AppRun"), APPRUN.replace("exec ", `source "$this_dir"/apprun-hooks/"${basename(HOOK)}"\n\nexec `), 0o755);
     return {
+      appdir,
+      lib: join(appdir, "usr/lib"),
       app: join(appdir, "usr/bin/markdraw"),
       webkit: join(appdir, "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess"),
       wrapped: join(appdir, "AppRun.wrapped"),
       spare: (lib: string) => join(appdir, "usr/markdraw-fallback", lib, lib),
+      spareFolder: (lib: string) => join(appdir, "usr/markdraw-fallback", lib),
       /** Starts it. What the app gets as LD_LIBRARY_PATH, `undefined` for unset. */
       start(libraryPath?: string) {
         const result = run([join(appdir, "AppRun"), "-c", 'echo "started ${LD_LIBRARY_PATH-unset}"'], {
@@ -267,11 +282,51 @@ describe.skipIf(!linux)("the start hook", () => {
     return path;
   }
 
-  test("a system with every library gets no change", () => {
+  test("a system with every library gets no spare", () => {
     const system = systemWith(ABSENT);
-    const { start } = prepared([PRESENT, ...ABSENT]);
-    expect(start(system)).toBe(system);
-    expect(prepared([PRESENT]).start()).toBeUndefined();
+    expect(prepared([PRESENT, ...ABSENT]).start(system)).toBe(system);
+  });
+
+  // An empty value must not reach AppRun.wrapped: it would add an empty entry,
+  // which is the current folder. The first folder that it adds stands in.
+  test.each([
+    ["was not set", undefined, ""],
+    ["was empty", "", ""],
+    ["had a value", "/a/b:/c d", "/a/b:/c d"],
+  ])("the exact value when LD_LIBRARY_PATH %s", (_name, before, kept) => {
+    const every = prepared([PRESENT]);
+    expect(every.start(before)).toBe(kept || every.lib);
+    const lacking = prepared(ABSENT);
+    expect(lacking.start(before)).toBe(
+      `${kept || lacking.lib}:${lacking.spareFolder(ABSENT[0])}:${lacking.spareFolder(ABSENT[1])}`,
+    );
+  });
+
+  test("no program that inherits the value searches a folder outside the package", () => {
+    const { appdir, app, webkit, wrapped, start } = prepared(ABSENT);
+    const outside = join(folder(), "tool");
+    copyProgram(outside);
+    const libraryPath = start()!;
+    for (const program of [wrapped, app, webkit, outside]) {
+      const folders = searched(program, libraryPath);
+      expect(folders.filter((path) => !path.startsWith(`${appdir}/`) || path.includes("/.."))).toEqual([]);
+      expect(folders).toContain(join(appdir, "usr/markdraw-fallback", ABSENT[0]));
+    }
+  });
+
+  test("the spares of the package that started this one are not handed on", () => {
+    const old = prepared(ABSENT);
+    const { lib, spareFolder, start } = prepared(ABSENT);
+    const spares = ABSENT.map(spareFolder).join(":");
+    expect(start(old.start())).toBe(`${old.lib}:${spares}`);
+    expect(start(ABSENT.map(old.spareFolder).join(":"))).toBe(`${lib}:${spares}`);
+    expect(start(`/a:${old.spareFolder(ABSENT[0])}:/b`)).toBe(`/a:/b:${spares}`);
+  });
+
+  test.each(["a:b", "a;b", "a$ORIGIN"])("a package in a folder that would split the value (%s) gets no change", (name) => {
+    const { start } = prepared(ABSENT, name);
+    expect(start()).toBeUndefined();
+    expect(start("/a/b")).toBe("/a/b");
   });
 
   test("a missing library comes from its spare, in the app and in WebKit's processes", () => {
@@ -285,17 +340,10 @@ describe.skipIf(!linux)("the start hook", () => {
 
   test.each([[0, 1], [1, 0]] as const)("each library is decided alone (%i missing, %i present)", (gone, there) => {
     const system = systemWith([ABSENT[there]]);
-    const { app, spare, start } = prepared(ABSENT);
+    const { app, spare, spareFolder, start } = prepared(ABSENT);
     const libraryPath = start(system);
-    expect(libraryPath).toBe(`${system}:$ORIGIN/../markdraw-fallback/${ABSENT[gone]}`);
+    expect(libraryPath).toBe(`${system}:${spareFolder(ABSENT[gone])}`);
     expect(find(app, [ABSENT[there], ABSENT[gone]], libraryPath)).toEqual([join(system, ABSENT[there]), spare(ABSENT[gone])]);
-  });
-
-  test("a program that the app starts does not find our copies", () => {
-    const { start } = prepared(ABSENT);
-    const libraryPath = start();
-    expect(libraryPath).toContain("markdraw-fallback");
-    expect(find(BASH, ABSENT, libraryPath)).toEqual(["", ""]);
   });
 
   // Without a first line that names a program, bash itself runs the file, so
@@ -304,10 +352,10 @@ describe.skipIf(!linux)("the start hook", () => {
     ["fails half way", "echo 'libc.so.6 => /lib/libc.so.6'; exit 1"],
     ["says nothing", "exit 0"],
     ["says something else", "echo 'not a dynamic executable'; exit 0"],
-  ])("when the check %s the app starts as before", (_name, answer) => {
-    const { wrapped, start } = prepared(ABSENT);
+  ])("when the check %s the app starts without a spare", (_name, answer) => {
+    const { lib, wrapped, start } = prepared(ABSENT);
     write(wrapped, `[ -n "$LD_TRACE_LOADED_OBJECTS" ] && { ${answer}; }\necho "started \${LD_LIBRARY_PATH-unset}"\n`, 0o755);
-    expect(start()).toBeUndefined();
+    expect(start()).toBe(lib);
     expect(start("/a/b")).toBe("/a/b");
   });
 });
