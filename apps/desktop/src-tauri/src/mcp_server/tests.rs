@@ -1,3 +1,4 @@
+use super::testkit::{endpoint_turn, start_endpoint};
 use super::*;
 use tokio::io::{AsyncWriteExt, BufReader};
 
@@ -79,15 +80,19 @@ fn local_ipc_origin() -> tauri::Url {
     }
 }
 
-#[cfg(unix)]
 fn fixture() -> tempfile::TempDir {
     // Honors TMPDIR when set, else the system temp dir (CI).
-    use std::os::unix::fs::PermissionsExt;
     let fixture = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
-    std::fs::set_permissions(fixture.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(fixture.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     fixture
 }
 
+// Unix only: it checks modes and a socket. The same promises on Windows, where
+// they are an ACL and a pipe, are in `windows_acl_live_owner_and_cleanup`.
 #[cfg(unix)]
 #[tokio::test]
 async fn permissions_symlinks_live_owner_and_orphan_cleanup() {
@@ -177,12 +182,48 @@ async fn permissions_symlinks_live_owner_and_orphan_cleanup() {
     assert!(platform::Endpoint::start(&directory, registry).is_err());
 }
 
-#[cfg(unix)]
+#[cfg(windows)]
 #[tokio::test]
-async fn authentication_invalid_json_repeated_ids_and_limits() {
+async fn windows_acl_live_owner_and_cleanup() {
+    let _turn = endpoint_turn().await;
     let fixture = fixture();
     let directory = fixture.path().join("endpoint");
-    let _endpoint = platform::Endpoint::start(&directory, Arc::new(Registry::default())).unwrap();
+    let token = directory.join("token");
+    let registry = Arc::new(Registry::default());
+    let endpoint = start_endpoint(&directory, registry.clone()).await.unwrap();
+    let original = std::fs::read(&token).unwrap();
+    // A second owner is refused while the first lives, and changes nothing.
+    assert!(platform::Endpoint::start(&directory, registry.clone()).is_err());
+    assert_eq!(std::fs::read(&token).unwrap(), original);
+    assert!(platform::connect(&directory).await.is_ok());
+    drop(endpoint);
+    assert!(!token.exists());
+    // A token with the default ACL, which lets in more than the user.
+    std::fs::write(&token, "a".repeat(64)).unwrap();
+    assert!(platform::connect(&directory).await.is_err());
+    assert!(start_endpoint(&directory, registry.clone()).await.is_err());
+    assert_eq!(std::fs::read(&token).unwrap(), "a".repeat(64).as_bytes());
+    std::fs::remove_file(&token).unwrap();
+    // A folder with the ACL it inherits, and a link to a good folder.
+    let shared = fixture.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    assert!(start_endpoint(&shared, registry.clone()).await.is_err());
+    let link = fixture.path().join("link");
+    crate::test_links::link_dir(&directory, &link);
+    assert!(start_endpoint(&link, registry.clone()).await.is_err());
+    // Control: the good folder is still accepted, with a token of its own.
+    let _next = start_endpoint(&directory, registry).await.unwrap();
+    assert_ne!(std::fs::read(&token).unwrap(), original);
+}
+
+#[tokio::test]
+async fn authentication_invalid_json_repeated_ids_and_limits() {
+    let _turn = endpoint_turn().await;
+    let fixture = fixture();
+    let directory = fixture.path().join("endpoint");
+    let _endpoint = start_endpoint(&directory, Arc::new(Registry::default()))
+        .await
+        .unwrap();
     for auth in [
         serde_json::json!({"id":0}),
         serde_json::json!({"id":0,"token":"wrong"}),
@@ -225,9 +266,9 @@ async fn authentication_invalid_json_repeated_ids_and_limits() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn real_rmcp_client_lists_calls_observes_close_and_eof() {
+    let _turn = endpoint_turn().await;
     use rmcp::model::CallToolRequestParams;
     let fixture = fixture();
     let directory = fixture.path().join("endpoint");
@@ -238,7 +279,7 @@ async fn real_rmcp_client_lists_calls_observes_close_and_eof() {
             path: fixture.path().to_path_buf(),
         }])
         .unwrap();
-    let endpoint = platform::Endpoint::start(&directory, registry.clone()).unwrap();
+    let endpoint = start_endpoint(&directory, registry.clone()).await.unwrap();
     let (client_transport, server_transport) = tokio::io::duplex(8192);
     let proxy = Proxy::new(directory.clone());
     let server = tokio::spawn(async move {
@@ -310,14 +351,14 @@ fn mrtr_null_fields_decode_exactly_like_absent_ones() {
     assert!(present.request_state.is_some());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn mrtr_retry_fields_are_rejected_as_invalid_params() {
+    let _turn = endpoint_turn().await;
     use rmcp::model::CallToolRequestParams;
     let fixture = fixture();
     let directory = fixture.path().join("endpoint");
     let registry = Arc::new(Registry::default());
-    let endpoint = platform::Endpoint::start(&directory, registry).unwrap();
+    let endpoint = start_endpoint(&directory, registry).await.unwrap();
     let (client_transport, server_transport) = tokio::io::duplex(8192);
     let proxy = Proxy::new(directory.clone());
     let server = tokio::spawn(async move {
@@ -353,12 +394,43 @@ async fn mrtr_retry_fields_are_rejected_as_invalid_params() {
         .unwrap();
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn simultaneous_peers_are_bounded_without_blocking_authenticated_reads() {
+async fn peers_that_leave_at_once_do_not_end_the_endpoint() {
+    let _turn = endpoint_turn().await;
     let fixture = fixture();
     let directory = fixture.path().join("endpoint");
-    let _endpoint = platform::Endpoint::start(&directory, Arc::new(Registry::default())).unwrap();
+    let _endpoint = start_endpoint(&directory, Arc::new(Registry::default()))
+        .await
+        .unwrap();
+    for _ in 0..MAX_CONNECTIONS * 3 {
+        drop(platform::connect(&directory).await.unwrap());
+    }
+    // The places of the peers that left come back a little later.
+    let served = async {
+        loop {
+            let (stream, token) = platform::connect(&directory).await.unwrap();
+            let mut stream = BufReader::new(stream);
+            if send(&mut stream, &Auth { id: 0, token }).await.is_err() {
+                continue;
+            }
+            if receive::<_, Response>(&mut stream).await.is_ok() {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), served)
+        .await
+        .expect("the endpoint still serves");
+}
+
+#[tokio::test]
+async fn simultaneous_peers_are_bounded_without_blocking_authenticated_reads() {
+    let _turn = endpoint_turn().await;
+    let fixture = fixture();
+    let directory = fixture.path().join("endpoint");
+    let _endpoint = start_endpoint(&directory, Arc::new(Registry::default()))
+        .await
+        .unwrap();
     let mut peers = Vec::new();
     for _ in 0..MAX_CONNECTIONS {
         let (stream, token) = platform::connect(&directory).await.unwrap();
@@ -374,6 +446,15 @@ async fn simultaneous_peers_are_bounded_without_blocking_authenticated_reads() {
     )
     .await
     .expect("excess peer must be rejected before its authentication deadline")
+    .is_err());
+    // The refused peer leaves the others, and the listener, as they were.
+    let (stream, _) = platform::connect(&directory).await.unwrap();
+    assert!(tokio::time::timeout(
+        Duration::from_millis(250),
+        receive::<_, Response>(&mut BufReader::new(stream)),
+    )
+    .await
+    .expect("a second excess peer is rejected too")
     .is_err());
     send(
         &mut peers[0],
@@ -425,9 +506,9 @@ fn duplicate_root_labels_keep_distinct_opaque_ids() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn sec_review_accepted_registry_must_fit_ipc_response() {
+    let _turn = endpoint_turn().await;
     let fixture = fixture();
     let registry = Arc::new(Registry::default());
     let roots = (0..256)
@@ -447,7 +528,7 @@ async fn sec_review_accepted_registry_must_fit_ipc_response() {
         MAX_FRAME
     );
     let directory = fixture.path().join("endpoint");
-    let _endpoint = platform::Endpoint::start(&directory, registry).unwrap();
+    let _endpoint = start_endpoint(&directory, registry).await.unwrap();
     let result = Proxy::new(directory).call().await;
     println!(
         "proxy_error_kind={:?}",
@@ -456,16 +537,16 @@ async fn sec_review_accepted_registry_must_fit_ipc_response() {
     assert!(result.is_ok(), "accepted registry must remain listable");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn sec_review_stale_session_deep_json_and_recovery() {
+    let _turn = endpoint_turn().await;
     let fixture = fixture();
     let directory = fixture.path().join("endpoint");
     let registry = Arc::new(Registry::default());
-    let old = platform::Endpoint::start(&directory, registry.clone()).unwrap();
+    let old = start_endpoint(&directory, registry.clone()).await.unwrap();
     let (_, stale) = platform::connect(&directory).await.unwrap();
     drop(old);
-    let _endpoint = platform::Endpoint::start(&directory, registry).unwrap();
+    let _endpoint = start_endpoint(&directory, registry).await.unwrap();
     let (stream, _) = platform::connect(&directory).await.unwrap();
     let mut stream = BufReader::new(stream);
     send(
@@ -491,23 +572,28 @@ async fn sec_review_stale_session_deep_json_and_recovery() {
     println!("stale_session=rejected deep_json=rejected subsequent_read=ok");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn sec_review_bounds_and_planted_files() {
-    use std::os::unix::fs::PermissionsExt;
+    let _turn = endpoint_turn().await;
     let fixture = fixture();
     let registry = Arc::new(Registry::default());
-    for name in ["endpoint", "ipc.sock", "token"] {
+    // The endpoint of Windows has no socket in the folder.
+    let names: &[&str] = if cfg!(windows) {
+        &["endpoint", "token"]
+    } else {
+        &["endpoint", "ipc.sock", "token"]
+    };
+    for name in names {
         let directory = fixture.path().join(format!("case-{name}"));
-        let planted = if name == "endpoint" {
+        let planted = if *name == "endpoint" {
             directory.clone()
         } else {
-            std::fs::create_dir(&directory).unwrap();
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+            // The endpoint makes the folder, so only what is planted is wrong.
+            drop(start_endpoint(&directory, registry.clone()).await.unwrap());
             directory.join(name)
         };
         std::fs::write(&planted, b"do not remove").unwrap();
-        assert!(platform::Endpoint::start(&directory, registry.clone()).is_err());
+        assert!(start_endpoint(&directory, registry.clone()).await.is_err());
         assert_eq!(std::fs::read(&planted).unwrap(), b"do not remove");
     }
     let base = fixture.path();
@@ -610,12 +696,14 @@ fn sec_review_tauri_command_respects_window_capability() {
     assert_eq!(registry.list().unwrap(), snapshot);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn sec_review_unauthenticated_slow_peers_expire() {
+    let _turn = endpoint_turn().await;
     let fixture = fixture();
     let directory = fixture.path().join("endpoint");
-    let _endpoint = platform::Endpoint::start(&directory, Arc::new(Registry::default())).unwrap();
+    let _endpoint = start_endpoint(&directory, Arc::new(Registry::default()))
+        .await
+        .unwrap();
     let mut peers = Vec::new();
     for _ in 0..MAX_CONNECTIONS {
         let (mut stream, _) = platform::connect(&directory).await.unwrap();
@@ -654,9 +742,9 @@ fn token_format_and_constant_time_result_are_required() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn maximum_escaped_roots_remain_listable_and_rejections_preserve_snapshot() {
+    let _turn = endpoint_turn().await;
     let fixture = fixture();
     let registry = Arc::new(Registry::default());
     registry
@@ -670,8 +758,9 @@ async fn maximum_escaped_roots_remain_listable_and_rejections_preserve_snapshot(
         )
         .unwrap();
     let snapshot = registry.list().unwrap();
-    let _endpoint =
-        platform::Endpoint::start(&fixture.path().join("endpoint"), registry.clone()).unwrap();
+    let _endpoint = start_endpoint(&fixture.path().join("endpoint"), registry.clone())
+        .await
+        .unwrap();
     assert_eq!(
         Proxy::new(fixture.path().join("endpoint"))
             .call()
@@ -824,6 +913,9 @@ fn round2_manifest_keeps_existing_read_dir_callable() {
     println!("existing_read_dir_main=allowed empty_fixture_result=[]");
 }
 
+// Linux only: 90 bytes fit its socket paths and leave room for the temporary
+// folder, which on macOS is longer. `maximum_direct_bind_path_...` in `unix.rs`
+// finds the limit of either system.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn round2_valid_unix_socket_path_survives_private_publication() {
@@ -852,9 +944,9 @@ async fn round2_valid_unix_socket_path_survives_private_publication() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn disk_tools_are_advertised_before_dispatch() {
+    let _turn = endpoint_turn().await;
     let fixture = fixture();
     let registry = Arc::new(Registry::default());
     registry
@@ -869,13 +961,7 @@ async fn disk_tools_are_advertised_before_dispatch() {
         .to_owned();
     std::fs::write(fixture.path().join("a.md"), "hello sk-aaaaaaaaaaaaaaaaaaaa").unwrap();
     let directory = fixture.path().join("endpoint");
-    std::fs::create_dir(&directory).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let _endpoint = platform::Endpoint::start(&directory, registry.clone()).unwrap();
+    let _endpoint = start_endpoint(&directory, registry.clone()).await.unwrap();
     let (client_io, server_io) = tokio::io::duplex(MAX_RESPONSE);
     let server = tokio::spawn(async move {
         Proxy::new(directory)
@@ -1078,7 +1164,6 @@ fn security_fix_root_command_during_36_mib_disk_read() {
     assert_eq!(registry.list().unwrap(), json!({"roots":[]}));
 }
 
-#[cfg(unix)]
 fn one_root(path: &Path) -> Registry {
     let registry = Registry::default();
     registry
@@ -1090,7 +1175,6 @@ fn one_root(path: &Path) -> Registry {
     registry
 }
 
-#[cfg(unix)]
 #[test]
 fn with_root_resolves_without_the_lock_and_rechecks_after_it() {
     let dir = fixture();
@@ -1130,7 +1214,6 @@ fn with_root_resolves_without_the_lock_and_rechecks_after_it() {
     assert_eq!(seen, std::fs::canonicalize(dir.path()).unwrap());
 }
 
-#[cfg(unix)]
 #[test]
 fn a_root_closed_and_reopened_with_the_same_spelling_during_resolution_is_refused() {
     let dir = fixture();
@@ -1179,7 +1262,6 @@ fn a_root_closed_and_reopened_with_the_same_spelling_during_resolution_is_refuse
     assert_eq!(out, Some(true));
 }
 
-#[cfg(unix)]
 #[test]
 fn with_root_matches_the_exact_registration_before_any_filesystem_access() {
     let dir = fixture();

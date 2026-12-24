@@ -56,19 +56,29 @@ fn masking_is_on_by_default_and_on_any_trouble() {
     assert!(!load(&path).mask_secrets);
 }
 
-#[cfg(unix)]
 #[test]
 fn an_unreadable_file_means_masking() {
-    use std::os::unix::fs::PermissionsExt;
     let d = dir();
     let path = file(&d);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, br#"{"maskSecrets":false}"#).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::File::open(&path).is_ok() {
-        println!("skipped: running with permission to read mode 000 files");
-        return;
+    assert!(!load(&path).mask_secrets, "control: readable");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
     }
+    // Another program has the file open and shares nothing.
+    #[cfg(windows)]
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = fs::OpenOptions::new();
+        options.read(true).share_mode(0).open(&path).unwrap()
+    };
+    assert!(
+        fs::File::open(&path).is_err(),
+        "the file is still readable (root reads any file: run as a normal user)"
+    );
     assert!(load(&path).mask_secrets);
 }
 
@@ -135,6 +145,8 @@ fn a_failed_write_changes_nothing() {
     assert!(broken.mask());
 }
 
+// Unix only: on Windows the read-only mark of a folder does not stop writes in
+// it. `windows_a_file_held_open_...` below is the refusal that happens there.
 #[cfg(unix)]
 #[test]
 fn a_directory_that_refuses_writes_keeps_the_old_file_and_leaves_no_temp_file() {
@@ -151,16 +163,44 @@ fn a_directory_that_refuses_writes_keeps_the_old_file_and_leaves_no_temp_file() 
     let folder = path.parent().unwrap();
     fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
     let restore = || fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
-    if fs::File::create(folder.join("probe")).is_ok() {
-        restore();
-        println!("skipped: running with permission to write read-only directories");
-        return;
-    }
+    let writable = fs::File::create(folder.join("probe")).is_ok();
     let result = save(&path, Settings { mask_secrets: true });
     restore();
+    assert!(
+        !writable,
+        "the folder still takes writes (root writes anywhere: run as a normal user)"
+    );
     assert!(result.is_err());
     assert!(!load(&path).mask_secrets, "the old file is untouched");
     assert_eq!(leftovers(&path), Vec::<String>::new());
+}
+
+/// Another program (an antivirus, a backup) has the file open without sharing
+/// its deletion, so the rename over it is refused.
+#[cfg(windows)]
+#[test]
+fn windows_a_file_held_open_keeps_its_content_and_leaves_no_temp_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let d = dir();
+    let path = file(&d);
+    let off = Settings {
+        mask_secrets: false,
+    };
+    save(&path, off).unwrap();
+    let mut options = fs::OpenOptions::new();
+    let held = options
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+    assert!(save(&path, Settings { mask_secrets: true }).is_err());
+    assert!(!load(&path).mask_secrets, "the old file is untouched");
+    assert_eq!(leftovers(&path), Vec::<String>::new());
+    // Control: once it is let go, the same save works.
+    drop(held);
+    save(&path, Settings { mask_secrets: true }).unwrap();
+    assert!(load(&path).mask_secrets);
 }
 
 #[test]

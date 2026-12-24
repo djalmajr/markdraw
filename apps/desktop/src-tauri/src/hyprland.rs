@@ -789,6 +789,7 @@ mod tests {
         assert!(needs_fallback("error: unsupported"));
         assert!(needs_fallback("unknown dispatcher"));
     }
+    // Linux only: `request` talks to the socket of Hyprland, a Linux compositor.
     #[cfg(target_os = "linux")]
     #[test]
     fn request_gives_up_when_the_socket_stops_accepting() {

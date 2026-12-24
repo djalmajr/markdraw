@@ -536,24 +536,17 @@ mod tests {
             "through it"
         );
 
-        // Symlinks need a privilege (or Developer Mode); without it there is
-        // nothing to test, and the run says so.
-        let link = inside.join("symlink");
-        match std::os::windows::fs::symlink_dir(outside.path(), &link) {
-            Ok(()) => {
-                assert!(child(&dir, "symlink").is_err(), "the symlink itself");
-                assert!(
-                    open(&dir, &["symlink", "secret.txt"]).is_err(),
-                    "through it"
-                );
-            }
-            Err(error) => println!("skipped symlink half: {error}"),
-        }
-        let file_link = inside.join("file-symlink.txt");
-        if std::os::windows::fs::symlink_file(outside.path().join("secret.txt"), &file_link).is_ok()
-        {
-            assert!(open(&dir, &["file-symlink.txt"]).is_err());
-        }
+        crate::test_links::link_dir(outside.path(), inside.join("symlink"));
+        assert!(child(&dir, "symlink").is_err(), "the symlink itself");
+        assert!(
+            open(&dir, &["symlink", "secret.txt"]).is_err(),
+            "through it"
+        );
+        crate::test_links::link_file(
+            outside.path().join("secret.txt"),
+            inside.join("file-symlink.txt"),
+        );
+        assert!(open(&dir, &["file-symlink.txt"]).is_err());
         // Listing the directory still names them, but never opens them.
         let names = entries(&dir)
             .unwrap()

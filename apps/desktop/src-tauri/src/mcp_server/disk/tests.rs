@@ -259,26 +259,23 @@ fn secrets_names_search_filters_and_fixed_errors() {
         .unwrap();
     assert!(!r.to_string().contains("abcdefghijklmnop"));
 }
-#[cfg(unix)]
 #[test]
 fn symlinks_special_files_and_directory_swap_are_confined() {
-    use std::ffi::CString;
-    use std::os::unix::fs::symlink;
+    use crate::test_links::{link_dir, link_file};
     let f = Fixture::new();
     let outside = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
     fs::write(outside.path().join("secret"), "OUTSIDE").unwrap();
-    symlink(outside.path(), f.dir.path().join("link")).unwrap();
-    symlink(f.dir.path(), f.dir.path().join("inside")).unwrap();
-    symlink("/dev/zero", f.dir.path().join("zero")).unwrap();
-    symlink(
+    link_dir(outside.path(), f.dir.path().join("link"));
+    link_dir(f.dir.path(), f.dir.path().join("inside"));
+    link_file(outside.path().join("secret"), f.dir.path().join("file"));
+    link_file(
         outside.path().join("missing"),
         f.dir.path().join("dangling"),
-    )
-    .unwrap();
+    );
     for path in [
         "link/secret",
         "inside/secret",
-        "zero",
+        "file",
         "dangling",
         "dangling/child.md",
     ] {
@@ -288,13 +285,23 @@ fn symlinks_special_files_and_directory_swap_are_confined() {
             "{path:?}"
         );
     }
-    let fifo = CString::new(f.dir.path().join("fifo").as_os_str().as_encoded_bytes()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    let started = Instant::now();
-    assert!(f.call("read_file", json!({"path":"fifo"})).is_err());
-    assert!(started.elapsed() < Duration::from_secs(1));
-    let _socket = std::os::unix::net::UnixListener::bind(f.dir.path().join("socket")).unwrap();
-    assert!(f.call("read_file", json!({"path":"socket"})).is_err());
+    // A Windows folder cannot hold a device, a FIFO or a Unix socket.
+    #[cfg(unix)]
+    {
+        link_file("/dev/zero", f.dir.path().join("zero"));
+        assert_eq!(
+            f.call("read_file", json!({"path":"zero"})).unwrap_err(),
+            "not allowed"
+        );
+        let fifo = f.dir.path().join("fifo");
+        let fifo = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let started = Instant::now();
+        assert!(f.call("read_file", json!({"path":"fifo"})).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let _socket = std::os::unix::net::UnixListener::bind(f.dir.path().join("socket")).unwrap();
+        assert!(f.call("read_file", json!({"path":"socket"})).is_err());
+    }
     fs::create_dir(f.dir.path().join("dir")).unwrap();
     f.write("dir/secret", "INSIDE");
     let root = confined::root(&f.dir.path().canonicalize().unwrap()).unwrap();
@@ -302,7 +309,7 @@ fn symlinks_special_files_and_directory_swap_are_confined() {
     // Interleave replacement exactly after opening the intermediate handle,
     // before opening the final component relative to it.
     fs::rename(f.dir.path().join("dir"), f.dir.path().join("old")).unwrap();
-    symlink(outside.path(), f.dir.path().join("dir")).unwrap();
+    link_dir(outside.path(), f.dir.path().join("dir"));
     use std::io::Read;
     let mut text = String::new();
     confined::child(&pinned, "secret")
