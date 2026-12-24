@@ -23,14 +23,13 @@
 // add-to-chat-png.e2e.ts (OM12). Expected failure until the menu
 // click no longer opens the file (MRK-46 fix) or the panel dedupes
 // the active chip against an explicit mention of the same path.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -71,6 +70,8 @@ const test = base.extend<{ wsRoot: string }>({
 
 const CHIP_LABELS_JS = `JSON.stringify(Array.prototype.slice.call(document.querySelectorAll('.ai-context-chip-label')).map(function (n) { return (n.textContent || '').trim(); }))`;
 
+const DOCUMENT_TITLES_JS = `JSON.stringify(Array.from(document.querySelectorAll('.preview-panel h1'), (n) => (n.textContent || '').trim()))`;
+
 // The row "..." button is hover-reveal only (resting opacity 0,
 // .tree-item-more in index.css) and the reader excludes resting
 // opacity-0 subtrees, so no locator can tap it (synthetic hover
@@ -101,21 +102,26 @@ describe("bugbash AI-4/CP-17/CP-18 Add to chat side effects", () => {
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
 
       await screen.getByRole("textbox", /filtrar|filter/i).fill("readme");
-            await openRowMenu(tauri, "README.md");
+      await openRowMenu(tauri, "README.md");
       await expect(screen.getByRole("menuitem", /add to chat/i)).toBeVisible();
       await screen.getByRole("menuitem", /add to chat/i).tap();
 
-      // Control: the mention landed.
-      const chips = JSON.parse(String(await tauri.evalJs(CHIP_LABELS_JS))) as string[];
-      expect(chips).toContain("README.md");
-
-      // Correct behaviour: exactly one README.md chip, and the
-      // document being read (guide.adoc) is still the open one.
-      expect(chips.filter((label) => label === "README.md")).toHaveLength(1);
-      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
-      await expect(
-        screen.getByRole("heading", "Sample workspace"),
-      ).toBeHidden();
+      // Correct behaviour: exactly one README.md chip, and the document
+      // being read (guide.adoc) is still the open one. The second chip and
+      // the other document arrive one after the other, so wait for the
+      // screen to stop changing.
+      const end = await settled(async () => ({
+        readmeChips: (
+          JSON.parse(String(await tauri.evalJs(CHIP_LABELS_JS))) as string[]
+        ).filter((label) => label === "README.md").length,
+        documentTitles: JSON.parse(
+          String(await tauri.evalJs(DOCUMENT_TITLES_JS)),
+        ) as string[],
+      }));
+      expect(end).toEqual({
+        readmeChips: 1,
+        documentTitles: ["Sample guide"],
+      });
     },
   );
 });

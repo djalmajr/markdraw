@@ -3,21 +3,20 @@
 // counter reset to empty/"0/0" after switching Edit & Preview →
 // Preview → Edit & Preview. PV-12 — both find bars lost their query
 // after opening and closing a New Tab (reproduced twice in the run).
-// Verdict: app defect (one cause). The query/options signals live in
-// SearchOverlay (packages/ui/src/components/search-overlay.tsx,
-// `query`/`options` createSignal) and, for the editor, again in
-// Editor (packages/ui/src/components/editor.tsx, searchQuery) —
-// while only the bar's visibility (`searchOpen`) is lifted to
-// app-state. Preview mode unmounts the editor (pane-view.tsx, the
-// editor Show excludes editorMode "preview") and an empty New Tab
-// unmounts both panels (selectedFile null gates both Shows), so on
-// remount the bars reopen (visibility survived) with a fresh empty
-// query. Switching between two loaded file tabs keeps the panels
-// mounted, which is why the run saw the query survive those.
-// Expected failure until the query/options live above the unmount
-// boundary (or are restored per pane).
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Verdict: app defect (one cause) in the run. The query/options
+// signals live in SearchOverlay (packages/ui/src/components/
+// search-overlay.tsx, `query`/`options` createSignal) and, for the
+// editor, again in Editor (packages/ui/src/components/editor.tsx,
+// searchQuery) — while only the bar's visibility (`searchOpen`) is
+// lifted to app-state.
+// PV-5 is fixed: Preview now hides the editor instead of unmounting
+// it (packages/ui/src/components/pane-view.tsx, the "editor-panel"
+// div), so its test is a regression.
+// PV-12 is open: an empty New Tab still unmounts both panels
+// (selectedFile null gates both Shows), so on return the bars reopen
+// (visibility survived) with a fresh empty query. Expected failure
+// until the query/options live above the unmount boundary (or are
+// restored per pane).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,7 +67,6 @@ describe("bugbash PV-5/PV-12 find query across unmounts", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "PV-5 app defect: Preview unmounts the editor/SearchOverlay, so the find query and counter reset to empty/0/0 on return",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -119,7 +117,9 @@ describe("bugbash PV-5/PV-12 find query across unmounts", () => {
             ),
           ),
         ) as string[];
-      expect((await readCounters()).sort()).toEqual(["1/2", "1/2"]);
+      await expect
+        .poll(async () => (await readCounters()).sort())
+        .toEqual(["1/2", "1/2"]);
 
       await screen.getByRole("button", "New Tab").tap();
       await expect(screen.getByText("Select a file")).toBeVisible();
@@ -137,7 +137,9 @@ describe("bugbash PV-5/PV-12 find query across unmounts", () => {
       await expect(screen.getByPlaceholder("Find in page...")).toHaveValue(
         "section",
       );
-      expect((await readCounters()).sort()).toEqual(["1/2", "1/2"]);
+      await expect
+        .poll(async () => (await readCounters()).sort())
+        .toEqual(["1/2", "1/2"]);
     },
   );
 });

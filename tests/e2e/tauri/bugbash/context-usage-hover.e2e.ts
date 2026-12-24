@@ -6,21 +6,13 @@
 // engine artifact, app side correct with one caveat. The button
 // is a ui-sdk HoverCard trigger (packages/ui/src/components/
 // ai-elements/context.tsx): by design only hover and focus open
-// it — a tap never does — and its core binds `pointerenter`
+// it — a click alone never does — and its core binds `pointerenter`
 // (packages/ui/node_modules/@ui-sdk/core/dist/foundation/popups/
 // popup-slots.js, bindTrigger hover branch) or `focusin`. The
-// engine's `hover` action (e2e-tauri src/
-// perform.ts) dispatches pointerover/mouseover/pointermove/
-// mousemove but never pointerenter/mouseenter, so a synthetic
-// hover cannot open any hover card; the unit test that opens
-// this card fires pointerEnter + mouseEnter + focusIn together
-// (ai-panel.vtest.tsx, "opens the context-usage card …").
-// Needed engine change, for the engine batch: `hover` also
-// dispatches pointerenter/mouseenter (and the leave pair on the
-// next hover elsewhere / after the action). Fail-marked until
-// then; focusing the trigger is the working path today.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// engine of the time sent no pointerenter, so its hover opened no
+// hover card. e2e-tauri 0.4.0 sends pointerenter and mouseenter to
+// what the pointer enters, and the leave pair to what it leaves,
+// before a tap too: this test is a plain regression.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

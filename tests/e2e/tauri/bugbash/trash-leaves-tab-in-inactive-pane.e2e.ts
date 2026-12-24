@@ -9,12 +9,13 @@
 // survives. This repro therefore includes the split precondition
 // the explore run actually had. Expected failure until fixed;
 // tagged `bugbash`.
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { openWorkspaceMenu } from "../support/workspace-menu.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -68,17 +69,6 @@ async function openRowMenu(
   );
 }
 
-// The workspace-actions button sits in a hover-reveal wrapper
-// (resting opacity 0, .workspace-root-actions in index.css); see
-// openRowMenu above for why a locator cannot tap it.
-async function openWorkspaceMenu(
-  tauri: TauriFixtures["tauri"],
-): Promise<void> {
-  await tauri.evalJs(
-    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
-  );
-}
-
 describe("bugbash F5 trash with split editor", () => {
   test(
     "trashing a file closes its tab in the inactive pane too",
@@ -88,14 +78,23 @@ describe("bugbash F5 trash with split editor", () => {
       fail: "F5 app defect: onDelete closes only the active pane's tabs; the inactive pane keeps a tab pointing at the trashed file",
     },
     async ({ screen, tauri, wsRoot }) => {
-      void wsRoot;
       // Create tab-b.md; it opens in pane 1.
-      await openWorkspaceMenu(tauri);
+      await openWorkspaceMenu(screen, tauri);
       await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
       await screen.getByRole("menuitem", /new file/i).tap();
       const input = screen.getByPlaceholder("name.md");
       await input.fill("tab-b.md");
       await input.press("Enter");
+
+      const readTabNames = async () =>
+        JSON.parse(
+          String(
+            await tauri.evalJs(
+              `JSON.stringify(Array.from(document.querySelectorAll('.tab-bar-item-name'), (n) => (n.textContent || '').trim()))`,
+            ),
+          ),
+        ) as string[];
+      await expect.poll(readTabNames).toEqual(["tab-b.md"]);
 
       // Split: a second, empty pane becomes active; tab-b.md's tab
       // stays behind in pane 1.
@@ -114,16 +113,12 @@ describe("bugbash F5 trash with split editor", () => {
         .getByRole("button", /move to trash/i)
         .tap();
 
-      await screen.getByRole("textbox", /filtrar|filter/i).fill("");
-      const tabNames = JSON.parse(
-        String(
-          await tauri.evalJs(
-            `JSON.stringify(Array.prototype.slice.call(document.querySelectorAll('.tab-bar-item-name')).map(function (n) { return (n.textContent || '').trim(); }))`,
-          ),
-        ),
-      ) as string[];
+      await expect
+        .poll(() => existsSync(join(wsRoot, "tab-b.md")))
+        .toBe(false);
+
       // Correct behaviour: no tab anywhere points at the trashed file.
-      expect(tabNames).not.toContain("tab-b.md");
+      await expect.poll(readTabNames).not.toContain("tab-b.md");
     },
   );
 });

@@ -18,14 +18,14 @@
 // opens (bubble preview-open vs pinned open) is for phase 2 to
 // confirm on the app; this draft asserts the correct end state.
 // Expected failure until the bubble (or the compound open) is fixed.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { fileTabs } from "../support/locators.ts";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -95,29 +95,38 @@ describe("bugbash PV-10 Open in New Tab", () => {
       // and README.md (pinned) both open. Tap guide, pin README via
       // double-click (recycles guide away), then re-open guide as a
       // fresh preview tab beside the pinned README.
-      await nav.getByText("guide.adoc").tap();
-      await nav.getByText("README.md").doubleTap();
+      // Each document is on screen before the next one is opened: three
+      // opens in a row sometimes ended with no guide in the preview.
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
-      await expect(screen.getByRole("button", "README.md")).toBeVisible();
+      await nav.getByText("README.md").doubleTap();
+      await expect(
+        screen.getByRole("heading", "Sample workspace"),
+      ).toBeVisible();
+      await nav.getByText("guide.adoc").tap();
+      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+      await expect(fileTabs(screen, "README.md")).toHaveCount(1);
+      await expect(fileTabs(screen, "guide.adoc")).toHaveCount(1);
 
       await screen
         .getByRole("textbox", /filtrar|filter/i)
         .fill("notes");
-            await openRowMenu(tauri, "notes.md");
+      await openRowMenu(tauri, "notes.md");
       await expect(
         screen.getByRole("menuitem", /open in new tab/i),
       ).toBeVisible();
       await screen.getByRole("menuitem", /open in new tab/i).tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
-      const tabNames = JSON.parse(
-        String(
-          await tauri.evalJs(
-            `JSON.stringify(Array.prototype.slice.call(document.querySelectorAll('.tab-bar-item-name')).map(function (n) { return (n.textContent || '').trim(); }))`,
+      const readTabNames = async () =>
+        JSON.parse(
+          String(
+            await tauri.evalJs(
+              `JSON.stringify(Array.from(document.querySelectorAll('.tab-bar-item-name'), (n) => (n.textContent || '').trim()))`,
+            ),
           ),
-        ),
-      ) as string[];
+        ) as string[];
+      const tabNames = await settled(readTabNames);
       // Correct behaviour: a third tab for notes.md, each file once.
       expect([...tabNames].sort()).toEqual([
         "README.md",

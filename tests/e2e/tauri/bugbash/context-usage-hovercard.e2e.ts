@@ -11,15 +11,12 @@
 // Move the pointer away or press Escape to close it";
 // packages/ui/node_modules/@ui-sdk/solid/docs/components/hover-card.md:42).
 // Enter on the trigger is therefore not a toggle — the card is
-// already open from focus. The engine `tap` dispatches no
-// hover/pointerenter (fireClick in
-// e2e-tauri src/perform.ts), so a click-only
-// probe sees nothing; `hover` and Tab are the engine's real
-// routes. This draft pins the focus path (AI-10 proved the
-// popover text appears there). Phase 2: also try locator hover;
-// adjust the tool-count text if the base load differs.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// already open from focus. The engine of the time tapped without
+// moving the pointer onto the button first, so a tap opened
+// nothing. e2e-tauri 0.4.0 moves it, as a mouse does, and the card
+// opens on a tap too. This test keeps the keyboard path (AI-10
+// proved the popover text appears there);
+// context-usage-hover.e2e.ts keeps the pointer one.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

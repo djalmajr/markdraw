@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
+import { openWorkspaceMenu } from "../support/workspace-menu.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -52,17 +54,6 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
-// The workspace-actions button sits in a hover-reveal wrapper
-// (resting opacity 0, .workspace-root-actions in index.css); see
-// openRowMenu above for why a locator cannot tap it.
-async function openWorkspaceMenu(
-  tauri: TauriFixtures["tauri"],
-): Promise<void> {
-  await tauri.evalJs(
-    `(() => { const b = document.querySelector('.workspace-root-btn'); if (!(b instanceof HTMLElement)) throw new Error('workspace actions button not found'); b.focus(); const seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']; for (const t of seq) { const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent; b.dispatchEvent(new Ctor(t, { bubbles: true, cancelable: true })); } return 'opened'; })()`,
-  );
-}
-
 describe("bugbash F8 duplicate create name", () => {
   test(
     "New File with an existing name is refused visibly, not silently",
@@ -73,7 +64,7 @@ describe("bugbash F8 duplicate create name", () => {
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await openWorkspaceMenu(tauri);
+      await openWorkspaceMenu(screen, tauri);
       await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
       await screen.getByRole("menuitem", /new file/i).tap();
 
@@ -84,7 +75,9 @@ describe("bugbash F8 duplicate create name", () => {
 
       // Correct behaviour: the refusal is visible — the field stays
       // open (with an error) instead of vanishing silently.
-      await expect(screen.getByPlaceholder("name.md")).toBeVisible();
+      expect(
+        await settled(() => screen.getByPlaceholder("name.md").count()),
+      ).toBe(1);
     },
   );
 });

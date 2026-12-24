@@ -5,25 +5,17 @@
 // The composer's onKeyDown (packages/ui/src/components/ai-panel.tsx,
 // mention branch) preventDefaults Enter and calls selectMention —
 // the same path pinned by the unit test "Enter on index 0 inserts
-// the pinned root mention" (ai-panel.vtest.tsx). The engine's
-// execPress Enter branch (e2e-tauri src/perform.ts)
-// then emulates the textarea newline unconditionally, ignoring
-// keydownPrevented (it honors it for Tab and for arrow-key
-// scrolling, but not for Enter/Space activation) — so the native
-// default fires on top of the app's handled keydown. Needed
-// engine change, for the engine batch: skip the emulated Enter
-// default (textarea newline, button click, form submit) when the
-// dispatched keydown was defaultPrevented. This draft is
-// fail-marked until the engine honors it (a pass after the fix
-// signals the mark can be dropped).
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// the pinned root mention" (ai-panel.vtest.tsx). The engine of the
+// time typed the newline of the textarea even though the app had
+// prevented the key; e2e-tauri 0.4.0 does not, so this test is a
+// plain regression.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { mentionEntry } from "../support/locators.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -73,7 +65,7 @@ describe("bugbash AT0 mention Enter acceptance", () => {
       void wsRoot;
       const composer = screen.getByPlaceholder(/ask about|ask anything/i);
       await composer.fill("@gu");
-      await expect(screen.getByRole("button", /guide\.adoc/)).toBeVisible();
+      await expect(mentionEntry(screen, "guide.adoc")).toBeVisible();
       await composer.press("ArrowDown");
       await composer.press("Enter");
 
