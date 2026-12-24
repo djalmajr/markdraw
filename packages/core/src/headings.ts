@@ -115,10 +115,10 @@ export function extractMarkdownHeadings(content: string): Heading[] {
     }
 
     // Setext: the CURRENT non-empty line is the title; the NEXT line is
-    // the underline. Skip if the title is empty or starts with `>`/list
+    // the underline. Skip if the title is empty, is an ATX mark, or starts with `>`/list
     // marker (those preempt setext per CommonMark).
     const next = lines[i + 1] ?? "";
-    if (line.trim().length > 0 && !line.match(/^ {0,3}[>*+\-]/) && next.length > 0) {
+    if (line.trim().length > 0 && !line.match(/^ {0,3}([>*+\-]|#{1,6}(\s|$))/) && next.length > 0) {
       if (next.match(SETEXT_UNDERLINE_H1)) {
         out.push({ level: 1, text: line.trim(), line: firstLine + i });
       } else if (next.match(SETEXT_UNDERLINE_H2)) {

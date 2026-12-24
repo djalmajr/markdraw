@@ -178,6 +178,13 @@ describe("front matter gives no heading", () => {
     expect(extractAsciidocHeadings(["== ", "= Real"].join(end))).toEqual(REAL(1));
   });
 
+  it("a heading without text is not the title of the underline below it", () => {
+    for (const mark of ["##", "## ", "##  "]) for (const under of ["---", "==="]) {
+      expect(extractMarkdownHeadings(`${mark}\n${under}\n\n# Real`)).toEqual(REAL(3));
+    }
+    expect(extractMarkdownHeadings("#tag\n---")).toEqual([{ level: 2, text: "#tag", line: 0 }]);
+  });
+
   it("a lone carriage return is not a line end, and not the text of a heading", () => {
     expect(extractMarkdownHeadings("# Old Mac\rtext\r## B\rend")).toEqual([]);
     expect(extractAsciidocHeadings("= Old Mac\rtext")).toEqual([]);
