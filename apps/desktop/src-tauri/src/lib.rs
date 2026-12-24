@@ -46,6 +46,9 @@ use skill_discovery::skills_discover;
 mod ai_http;
 use ai_http::{ai_http_stream, ai_http_stream_cancel, HttpStreamManager};
 
+// The environment of the programs the app starts, cleaned in the AppImage.
+mod child_env;
+
 // Claude Code / Codex subscription via local CLI binaries (JSONL over Channel).
 mod cli_agent;
 use cli_agent::{
@@ -86,6 +89,10 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod media_guard;
 mod media_read;
+mod safe_write;
+// One operation at a time on a file, in the order the frontend asked.
+mod file_queue;
+use file_queue::Place;
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
 mod window_caps;
@@ -179,6 +186,11 @@ pub fn read_dir_recursive(
     for entry in read {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
+
+        // A save in progress is not a file of the person, hidden or not.
+        if safe_write::is_temporary(&entry.file_name()) {
+            continue;
+        }
 
         // Hidden files (dotfiles) — skipped unless the user wants to see them.
         if name.starts_with('.') && !include_hidden_entries {
@@ -376,68 +388,100 @@ async fn read_files_relative(
 }
 
 #[tauri::command]
-async fn write_file(path: String, content: String) -> Result<(), String> {
-    // Create parent dirs first so callers can write into not-yet-existing
-    // folders (e.g. `.markdraw/plans/`) without a separate mkdir round-trip.
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, &content).map_err(|e| e.to_string())
+async fn write_file(place: Place, path: String, content: String) -> Result<(), String> {
+    place
+        .run(move |turn| {
+            // The text belongs to a document that has another name now, or none.
+            if turn.gone {
+                return Err(file_queue::GONE.into());
+            }
+            // Create parent dirs first so callers can write into not-yet-existing
+            // folders (e.g. `.markdraw/plans/`) without a separate mkdir round-trip.
+            if let Some(parent) = std::path::Path::new(&path).parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            safe_write::write_beside_copies(Path::new(&path), content.as_bytes(), || {
+                turn.wait_for_copies()
+            })
+            .map_err(|e| e.to_string())
+        })
+        .await
 }
 
 #[tauri::command]
 async fn rename_file(
+    place: Place,
     root: String,
     old_relative: String,
     new_relative: String,
 ) -> Result<(), String> {
-    rename_file_impl(&PathBuf::from(&root), &old_relative, &new_relative)
+    place
+        .run(move |_| rename_file_impl(&PathBuf::from(&root), &old_relative, &new_relative))
+        .await
 }
 
 #[tauri::command]
-async fn trash_path(root: String, relative: String) -> Result<(), String> {
-    let target_canon = resolve_within_root(&PathBuf::from(&root), &relative)?;
-    trash::delete(&target_canon).map_err(|e| e.to_string())
+async fn trash_path(place: Place, root: String, relative: String) -> Result<(), String> {
+    place
+        .run(move |_| {
+            let target_canon = resolve_within_root(&PathBuf::from(&root), &relative)?;
+            trash::delete(&target_canon).map_err(|e| e.to_string())
+        })
+        .await
 }
 
 #[tauri::command]
-async fn create_file(root: String, relative: String) -> Result<(), String> {
-    create_file_impl(&PathBuf::from(&root), &relative)
+async fn create_file(place: Place, root: String, relative: String) -> Result<(), String> {
+    place
+        .run(move |_| create_file_impl(&PathBuf::from(&root), &relative))
+        .await
 }
 
 #[tauri::command]
-async fn create_dir(root: String, relative: String) -> Result<(), String> {
-    create_dir_impl(&PathBuf::from(&root), &relative)
+async fn create_dir(place: Place, root: String, relative: String) -> Result<(), String> {
+    place
+        .run(move |_| create_dir_impl(&PathBuf::from(&root), &relative))
+        .await
 }
 
 #[tauri::command]
 async fn copy_path(
+    place: Place,
     src_root: String,
     from_relative: String,
     dst_root: String,
     to_relative: String,
 ) -> Result<(), String> {
-    copy_path_impl(
-        &PathBuf::from(&src_root),
-        &from_relative,
-        &PathBuf::from(&dst_root),
-        &to_relative,
-    )
+    place
+        .run(move |_| {
+            copy_path_impl(
+                &PathBuf::from(&src_root),
+                &from_relative,
+                &PathBuf::from(&dst_root),
+                &to_relative,
+            )
+        })
+        .await
 }
 
 #[tauri::command]
 async fn move_path(
+    place: Place,
     src_root: String,
     src_relative: String,
     dst_root: String,
     dst_relative: String,
 ) -> Result<(), String> {
-    move_path_impl(
-        &PathBuf::from(&src_root),
-        &src_relative,
-        &PathBuf::from(&dst_root),
-        &dst_relative,
-    )
+    place
+        .run(move |_| {
+            move_path_impl(
+                &PathBuf::from(&src_root),
+                &src_relative,
+                &PathBuf::from(&dst_root),
+                &dst_relative,
+            )
+        })
+        .await
 }
 
 /// Read a file by joining `relative` to `root`. Public for testing.
@@ -523,6 +567,9 @@ pub fn find_in_files_impl(
                 break;
             }
             let name = entry.file_name().to_string_lossy().to_string();
+            if safe_write::is_temporary(&entry.file_name()) {
+                continue;
+            }
             if name.starts_with('.') && !include_hidden_entries {
                 continue;
             }
@@ -737,11 +784,52 @@ pub fn copy_path_impl(
     }
 
     if from_canon.is_dir() {
-        copy_dir_recursive(&from_canon, &to)
+        copy_dir_beside_saves(&from_canon, &to)
     } else {
         std::fs::copy(&from_canon, &to)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Copy a folder while files in it are saved: the saves do not wait for a copy,
+/// which can take long. A save replaces its file in one step, so each file is
+/// copied whole, with the old text or the new one.
+fn copy_dir_beside_saves(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    let mut entries = std::collections::BTreeMap::new();
+    for listed in safe_write::undisturbed(|| {
+        std::fs::read_dir(from)?
+            .map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?))))
+            .collect::<std::io::Result<Vec<_>>>()
+    }) {
+        entries.extend(listed.map_err(|e| e.to_string())?);
+    }
+    for (name, file_type) in entries {
+        // Gone before it could be copied, or the leftover of a crash.
+        if safe_write::is_temporary(&name) {
+            continue;
+        }
+        let (source, dest) = (from.join(&name), to.join(&name));
+        if file_type.is_dir() {
+            copy_dir_beside_saves(&source, &dest)?;
+        } else {
+            copy_saved_file(&source, &dest).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// On Windows the name of a file is free, or refused, for a moment while a save
+/// replaces it.
+fn copy_saved_file(from: &Path, to: &Path) -> std::io::Result<u64> {
+    let mut attempts = if cfg!(windows) { 20 } else { 1 };
+    loop {
+        attempts -= 1;
+        match std::fs::copy(from, to) {
+            Err(_) if attempts > 0 => std::thread::sleep(Duration::from_millis(5)),
+            copied => return copied,
+        }
     }
 }
 
@@ -885,35 +973,158 @@ fn is_content_change(kind: &notify::EventKind) -> bool {
     CONTENT_EVENTS.matches(kind)
 }
 
-/// `RecommendedWatcher` that drops non-content events before the debouncer
-/// sees them.
-pub struct ContentWatcher(notify::RecommendedWatcher);
+/// What a `ContentWatcher` looks at besides the paths it was asked for.
+#[derive(Default)]
+struct Watched {
+    /// Paths the caller asked for.
+    asked: std::collections::HashSet<PathBuf>,
+    /// Folders watched only to follow some files in them, and those files: the
+    /// real path of each, and the path the caller knows it by.
+    #[cfg(target_os = "linux")]
+    folders: std::collections::HashSet<PathBuf>,
+    #[cfg(target_os = "linux")]
+    files: std::collections::HashMap<PathBuf, PathBuf>,
+}
+
+impl Watched {
+    /// The path the caller must see for an event on `path`; `None` when the
+    /// event is not about something it asked for.
+    fn seen_as(&self, path: PathBuf) -> Option<PathBuf> {
+        if path.file_name().is_some_and(safe_write::is_temporary) {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(asked) = self.files.get(&path) {
+                return Some(asked.clone());
+            }
+            let helper = |p: &Path| self.folders.contains(p) && !self.asked.contains(p);
+            if !self.asked.contains(&path) && (helper(&path) || path.parent().is_some_and(helper)) {
+                return None;
+            }
+        }
+        Some(path)
+    }
+
+    /// `None` when nothing in the event is left for the caller.
+    fn filter(&self, mut event: notify::Event) -> Option<notify::Event> {
+        // The system lost events, and says neither which nor where: anything the
+        // caller asked for may have changed.
+        if event.need_rescan() && event.paths.is_empty() {
+            event.paths = self.asked.iter().cloned().collect();
+            return Some(event);
+        }
+        if !is_content_change(&event.kind) {
+            return None;
+        }
+        // Windows also reports a folder as modified when an entry in it comes
+        // or goes, as in every save. The entry has its own event; the one of the
+        // folder would tell the frontend that every file in it changed.
+        #[cfg(windows)]
+        if matches!(
+            event.kind,
+            notify::EventKind::Modify(notify::event::ModifyKind::Any)
+        ) && event.paths.iter().all(|p| p.is_dir())
+        {
+            return None;
+        }
+        if event.paths.is_empty() {
+            return Some(event);
+        }
+        event.paths = std::mem::take(&mut event.paths)
+            .into_iter()
+            .filter_map(|path| self.seen_as(path))
+            .collect();
+        (!event.paths.is_empty()).then_some(event)
+    }
+}
+
+/// `RecommendedWatcher` that drops, before the debouncer sees them, the events
+/// that change no content and the ones of a save in progress, and that keeps
+/// following a file after a save replaced it.
+pub struct ContentWatcher {
+    inner: notify::RecommendedWatcher,
+    watched: std::sync::Arc<Mutex<Watched>>,
+}
+
+impl ContentWatcher {
+    fn watched(&self) -> std::sync::MutexGuard<'_, Watched> {
+        self.watched.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// inotify watches the file itself, not its name: the watch dies with the
+    /// file a save replaces. The folder tells about the file that took the name.
+    /// The watch on the file stays, for a change through another hard link.
+    #[cfg(target_os = "linux")]
+    fn follow_replacements(&mut self, path: &Path) -> notify::Result<()> {
+        let Ok(real) = std::fs::canonicalize(path) else {
+            return Ok(());
+        };
+        let Some(folder) = real.parent().filter(|_| real.is_file()) else {
+            return Ok(());
+        };
+        let folder = folder.to_path_buf();
+        {
+            let mut watched = self.watched();
+            watched.files.insert(real, path.to_path_buf());
+            if !watched.folders.insert(folder.clone()) || watched.asked.contains(&folder) {
+                return Ok(());
+            }
+        }
+        notify::Watcher::watch(
+            &mut self.inner,
+            &folder,
+            notify::RecursiveMode::NonRecursive,
+        )
+    }
+}
 
 impl notify::Watcher for ContentWatcher {
     fn new<F: notify::EventHandler>(
         mut handler: F,
         config: notify::Config,
     ) -> notify::Result<Self> {
-        notify::RecommendedWatcher::new(
-            move |res: notify::Result<notify::Event>| match res {
-                Ok(event) if !is_content_change(&event.kind) => {}
-                res => handler.handle_event(res),
+        let watched = std::sync::Arc::<Mutex<Watched>>::default();
+        let filter = watched.clone();
+        let inner = notify::RecommendedWatcher::new(
+            move |res: notify::Result<notify::Event>| {
+                let res = match res {
+                    Ok(event) => {
+                        let watched = filter.lock().unwrap_or_else(|e| e.into_inner());
+                        match watched.filter(event) {
+                            Some(event) => Ok(event),
+                            None => return,
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                handler.handle_event(res);
             },
             config,
-        )
-        .map(Self)
+        )?;
+        Ok(Self { inner, watched })
     }
 
     fn watch(&mut self, path: &Path, mode: notify::RecursiveMode) -> notify::Result<()> {
-        self.0.watch(path, mode)
+        self.watched().asked.insert(path.to_path_buf());
+        self.inner.watch(path, mode)?;
+        #[cfg(target_os = "linux")]
+        self.follow_replacements(path)?;
+        Ok(())
     }
 
     fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
-        self.0.unwatch(path)
+        {
+            let mut watched = self.watched();
+            watched.asked.remove(path);
+            #[cfg(target_os = "linux")]
+            watched.files.retain(|_, asked| asked != path);
+        }
+        self.inner.unwatch(path)
     }
 
     fn configure(&mut self, option: notify::Config) -> notify::Result<bool> {
-        self.0.configure(option)
+        self.inner.configure(option)
     }
 
     fn kind() -> notify::WatcherKind {
@@ -1492,6 +1703,106 @@ pub(crate) fn tauri_context<R: tauri::Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
 }
 
+/// The opener plugin. In the AppImage, links go through `child_env`, so that
+/// the browser does not get the variables of the package: the plugin starts it
+/// with the whole environment of the app and has no option for that. Folders
+/// need nothing: the app asks the file manager over D-Bus and does not start it.
+fn link_opener<R: Runtime>() -> Box<dyn tauri::plugin::Plugin<R>> {
+    let plugin = tauri_plugin_opener::init();
+    #[cfg(target_os = "linux")]
+    if child_env::in_appimage() {
+        return Box::new(link_opener::clean_links(plugin));
+    }
+    Box::new(plugin)
+}
+
+#[cfg(target_os = "linux")]
+mod link_opener {
+    use std::sync::{Arc, Mutex};
+    use tauri::ipc::{CommandScope, Invoke, InvokeBody, ScopeValue};
+    use tauri::plugin::{Builder, Plugin, TauriPlugin};
+    use tauri::{Manager, Runtime, State};
+
+    /// Takes `open_url` and leaves everything else to `opener`, the real plugin.
+    pub fn clean_links<R: Runtime>(
+        opener: impl Plugin<R> + 'static,
+    ) -> TauriPlugin<R, serde_json::Value> {
+        let script = opener.initialization_script_2().map(|script| script.script);
+        let opener = Arc::new(Mutex::new(opener));
+        let to_start = opener.clone();
+        let mut builder = Builder::<R, serde_json::Value>::new("opener")
+            .setup(move |app, api| {
+                // Read here: the `GlobalScope` of a command of this crate is
+                // that of the app, not that of the plugin.
+                app.manage(api.scope::<ScopeEntry>()?);
+                let mut opener = to_start.lock().map_err(|e| e.to_string())?;
+                opener.initialize(app, api.config().clone())
+            })
+            .invoke_handler(move |invoke| {
+                if is_plain_link(&invoke) {
+                    let open: fn(Invoke<R>) -> bool = tauri::generate_handler![open_url];
+                    return open(invoke);
+                }
+                opener
+                    .lock()
+                    .is_ok_and(|mut opener| opener.extend_api(invoke))
+            });
+        if let Some(script) = script {
+            builder = builder.js_init_script(script);
+        }
+        builder.build()
+    }
+
+    /// A link for the default program, not for one that the page names.
+    fn is_plain_link<R: Runtime>(invoke: &Invoke<R>) -> bool {
+        let names_a_program = matches!(
+            invoke.message.payload(),
+            InvokeBody::Json(body) if body.get("with").is_some_and(|with| !with.is_null())
+        );
+        invoke.message.command() == "open_url" && !names_a_program
+    }
+
+    /// An entry of the plugin's scope in the capabilities. The plugin keeps its
+    /// own type private.
+    #[derive(Debug, serde::Deserialize)]
+    pub struct ScopeEntry {
+        url: Option<String>,
+        app: Option<serde_json::Value>,
+    }
+
+    /// Whether the scope lets `url` open with the default program. It reads the
+    /// form the capabilities use, `<start>*`. Any other pattern allows nothing,
+    /// and any refusal refuses all, so a scope it cannot read never opens more.
+    pub fn allowed(url: &str, allow: &[Arc<ScopeEntry>], deny: &[Arc<ScopeEntry>]) -> bool {
+        deny.is_empty()
+            && allow
+                .iter()
+                .filter(|entry| entry.app.is_none())
+                .filter_map(|entry| entry.url.as_deref()?.strip_suffix('*'))
+                .any(|start| !start.contains(['*', '?', '[']) && url.starts_with(start))
+    }
+
+    #[tauri::command]
+    async fn open_url(
+        command_scope: CommandScope<ScopeEntry>,
+        plugin_scope: State<'_, ScopeValue<ScopeEntry>>,
+        url: String,
+    ) -> Result<(), tauri_plugin_opener::Error> {
+        let all = |command: &[Arc<ScopeEntry>], plugin: &[Arc<ScopeEntry>]| {
+            command.iter().chain(plugin).cloned().collect::<Vec<_>>()
+        };
+        let allow = all(command_scope.allows(), plugin_scope.allows());
+        let deny = all(command_scope.denies(), plugin_scope.denies());
+        if !allowed(&url, &allow, &deny) {
+            return Err(tauri_plugin_opener::Error::ForbiddenUrl { url, with: None });
+        }
+        // Always there: only the AppImage has this command.
+        crate::child_env::open_link(&url)
+            .ok_or(tauri_plugin_opener::Error::UnsupportedPlatform)??;
+        Ok(())
+    }
+}
+
 /// Disable WebKitGTK's DMA-BUF renderer when an NVIDIA driver is loaded,
 /// unless the user already chose a value for the variable.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -1706,7 +2017,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin_boxed(link_opener())
         .plugin(tauri_plugin_http::init())
         // Serve `markdraw-preview://<token>/<path>` from a registered HTML
         // file's directory (isolated origin; path-traversal guarded). See
@@ -1724,7 +2035,7 @@ pub fn run() {
         .manage(CliStreamManager::default())
         .manage(IndexManager::default())
         .manage(html_preview::HtmlPreviewState::default())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(file_queue::in_order(tauri::generate_handler![
             mcp_set_roots,
             mcp_state_respond,
             mcp_approval_respond,
@@ -1793,7 +2104,7 @@ pub fn run() {
             html_preview_register,
             html_preview_set_overlay,
             html_preview_clear_overlay,
-        ])
+        ]))
         .build({
             let mut context = tauri_context();
             #[cfg(target_os = "linux")]
@@ -3116,6 +3427,204 @@ mod tests {
         );
     }
 
+    // ── A save and the watchers ──────────────────────────────────────────
+
+    /// The payloads of one event of the app, with the text `doc` had when each
+    /// arrived: what the frontend compares to know its own save.
+    fn collect_payloads(
+        app: &tauri::App<MockRuntime>,
+        event: &str,
+        doc: &Path,
+    ) -> std::sync::mpsc::Receiver<(Vec<String>, String)> {
+        let (sender, payloads) = std::sync::mpsc::channel();
+        let sender = StdMutex::new(sender);
+        let doc = doc.to_path_buf();
+        app.listen(event, move |event| {
+            let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+            let paths = payload["paths"].as_array().unwrap().iter();
+            let paths = paths.map(|p| p.as_str().unwrap().to_string()).collect();
+            let text = fs::read_to_string(&doc).unwrap_or_default();
+            let _ = sender.lock().unwrap().send((paths, text));
+        });
+        payloads
+    }
+
+    /// Every path the app reports until it stays quiet, and the last text read.
+    /// The quiet time is longer than the delay of both watchers (500 and 800 ms).
+    fn reported(
+        payloads: &std::sync::mpsc::Receiver<(Vec<String>, String)>,
+    ) -> (usize, Vec<String>, String) {
+        let mut batches = 0;
+        let mut all = std::collections::BTreeSet::new();
+        let mut last = String::new();
+        let mut wait = Duration::from_secs(10);
+        while let Ok((paths, text)) = payloads.recv_timeout(wait) {
+            batches += 1;
+            all.extend(paths);
+            last = text;
+            wait = Duration::from_millis(1200);
+        }
+        (batches, all.into_iter().collect(), last)
+    }
+
+    fn shown(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    /// macOS reports the real path, and its temporary folder is behind a link.
+    fn real_folder(dir: &tempfile::TempDir) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            fs::canonicalize(dir.path()).unwrap()
+        } else {
+            dir.path().to_path_buf()
+        }
+    }
+
+    /// Saves twice through `through`, as autosave does, and then changes the
+    /// file as another program: each time the app reports `doc` and nothing else.
+    fn reports_only(
+        payloads: &std::sync::mpsc::Receiver<(Vec<String>, String)>,
+        doc: &Path,
+        through: &Path,
+    ) {
+        let only = vec![shown(doc)];
+        for text in ["first save", "second save"] {
+            tauri::async_runtime::block_on(async {
+                let place = Place::last(&[through]);
+                let save = super::write_file(place, shown(through), text.into());
+                tokio::time::timeout(Duration::from_secs(60), save).await
+            })
+            .expect("the save ends")
+            .unwrap();
+            let (batches, paths, seen) = reported(payloads);
+            assert_eq!((&paths, seen.as_str()), (&only, text));
+            // The debouncer sometimes delivers one change twice, when its events
+            // are some microseconds apart. Never more than that.
+            assert!((1..=2).contains(&batches), "{text}: {batches}");
+        }
+        fs::write(through, "from another program").unwrap();
+        let (_, paths, seen) = reported(payloads);
+        assert_eq!((paths, seen.as_str()), (only, "from another program"));
+    }
+
+    fn start_watching(app: &tauri::App<MockRuntime>, dirs: bool, path: &Path) {
+        let (handle, paths) = (app.handle().clone(), vec![shown(path)]);
+        tauri::async_runtime::block_on(async {
+            if dirs {
+                watch_dirs(handle, paths).await.unwrap();
+            } else {
+                watch_paths(handle, paths).await.unwrap();
+            }
+        });
+        // macOS takes a moment to start the stream.
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    #[test]
+    fn a_save_reports_only_the_watched_file_and_keeps_following_it() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let doc = real_folder(&dir).join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        // A neighbour in the same folder is not reported.
+        fs::write(real_folder(&dir).join("other.md"), "old").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let payloads = collect_payloads(&app, "fs-change", &doc);
+        start_watching(&app, false, &doc);
+        fs::write(real_folder(&dir).join("other.md"), "new").unwrap();
+        reports_only(&payloads, &doc, &doc);
+    }
+
+    #[test]
+    fn a_save_reports_only_the_file_in_a_watched_folder() {
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let root = real_folder(&dir);
+        // In a subfolder: Windows reports a change of the subfolder too.
+        let doc = root.join("sub").join("doc.md");
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(&doc, "old").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let payloads = collect_payloads(&app, "fs-tree-change", &doc);
+        start_watching(&app, true, &root);
+        reports_only(&payloads, &doc, &doc);
+    }
+
+    /// The system drops events when too many come at once: thousands of files in
+    /// the folder of the document. It says so, and the document is reported.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_document_is_reported_when_the_system_loses_events() {
+        use notify::{event::Flag, Event, EventKind};
+        // What `notify` sends for it (`Q_OVERFLOW`).
+        let lost = || Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        let mut watched = Watched::default();
+        watched.asked.insert(PathBuf::from("/folder/doc.md"));
+        watched.asked.insert(PathBuf::from("/folder/chapter.md"));
+        watched.folders.insert(PathBuf::from("/folder"));
+        let mut seen = watched.filter(lost()).unwrap().paths;
+        seen.sort();
+        assert_eq!(
+            seen,
+            ["/folder/chapter.md", "/folder/doc.md"].map(PathBuf::from)
+        );
+
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let payloads = collect_payloads(&app, "fs-change", &doc);
+        start_watching(&app, false, &doc);
+        // More events than the queue of the system holds (16384 by default),
+        // and the change of the document after it is full.
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let (dir, doc) = (dir.path(), &doc);
+                scope.spawn(move || {
+                    for i in 0..10_000 {
+                        fs::write(dir.join(format!("{writer}-{i}")), "x").unwrap();
+                        if (writer, i) == (0, 9_000) {
+                            fs::write(doc, "in the burst").unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let (_, paths, seen) = reported(&payloads);
+        assert_eq!((paths, seen.as_str()), (vec![shown(&doc)], "in the burst"));
+    }
+
+    // Linux only: macOS names the target of the link, and Windows watches the
+    // folder of the link, where nothing happens. Both as before.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_through_a_watched_link_reports_the_link() {
+        let app = build_test_app();
+        let (dir, elsewhere) = (tempdir().unwrap(), tempdir().unwrap());
+        let doc = elsewhere.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let link = dir.path().join("link.md");
+        crate::test_links::link_file(&doc, &link);
+        let payloads = collect_payloads(&app, "fs-change", &link);
+        start_watching(&app, false, &link);
+        reports_only(&payloads, &link, &link);
+    }
+
+    /// The watch on the file itself, which the one on its folder does not replace.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_change_through_another_hard_link_reports_the_watched_name() {
+        let app = build_test_app();
+        let (dir, elsewhere) = (tempdir().unwrap(), tempdir().unwrap());
+        let doc = dir.path().join("doc.md");
+        fs::write(&doc, "old").unwrap();
+        let other = elsewhere.path().join("other.md");
+        fs::hard_link(&doc, &other).unwrap();
+        let payloads = collect_payloads(&app, "fs-change", &doc);
+        start_watching(&app, false, &doc);
+        reports_only(&payloads, &doc, &other);
+    }
+
     /// Deep recursion must not stack-overflow. Use 100 levels with very short
     /// names to stay under macOS PATH_MAX (~1 KiB) while still proving the
     /// recursion isn't unbounded.
@@ -3620,9 +4129,13 @@ mod tests {
         let file_path = root.join("out.txt");
         let payload = "markdraw-write-guard\n";
 
-        super::write_file(file_path.to_string_lossy().to_string(), payload.to_string())
-            .await
-            .unwrap();
+        super::write_file(
+            Place::last(&[&file_path]),
+            file_path.to_string_lossy().to_string(),
+            payload.to_string(),
+        )
+        .await
+        .unwrap();
         let read_back = fs::read_to_string(&file_path).unwrap();
         assert_eq!(read_back, payload, "Ok(()) mutation would skip the write");
     }
@@ -3634,6 +4147,7 @@ mod tests {
         write_file(&root.join("old.md"), "x");
 
         super::rename_file(
+            Place::last(&[&root.join("old.md"), &root.join("new.md")]),
             root.to_string_lossy().to_string(),
             "old.md".to_string(),
             "new.md".to_string(),
@@ -3656,6 +4170,7 @@ mod tests {
         write_file(&root.join("inside.md"), "x");
 
         let escape = super::trash_path(
+            Place::last(&[&root.join("../escape.md")]),
             root.to_string_lossy().to_string(),
             "../escape.md".to_string(),
         )
@@ -3713,5 +4228,171 @@ mod tests {
             "file at exactly FIND_IN_FILES_FILE_SIZE_LIMIT must be processed; \
              mutation > -> >= would skip it"
         );
+    }
+
+    /// Invoke a command of the opener plugin as the page does, through the
+    /// capabilities of the app.
+    #[cfg(target_os = "linux")]
+    fn invoke_opener(
+        window: &str,
+        command: &str,
+        body: serde_json::Value,
+    ) -> Result<(), serde_json::Value> {
+        let app = tauri::test::mock_builder()
+            .plugin_boxed(link_opener())
+            .build(tauri_context())
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, window, Default::default())
+            .build()
+            .unwrap();
+        tauri::test::get_ipc_response(
+            &window,
+            tauri::webview::InvokeRequest {
+                cmd: format!("plugin:opener|{command}"),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(body),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+        .map(drop)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "runs as the app of the tests below"]
+    fn open_a_link_of_the_page() {
+        let link = serde_json::json!({ "url": "https://example.com/?a=1&b=c d" });
+        invoke_opener("main", "open_url", link).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_browser_gets_the_environment_of_the_person() {
+        use child_env::testkit::FakeApp;
+        for app in [FakeApp::packaged(), FakeApp::installed()] {
+            let app = app.finding_programs();
+            let session = "echo $$ $(cut -d' ' -f6 /proc/$$/stat) > \"$0.session.part\"\n\
+                           mv \"$0.session.part\" \"$0.session\"";
+            let browser = app.program("xdg-open", session);
+            app.run("tests::open_a_link_of_the_page", &browser);
+            let (args, _) = app.report(&browser);
+            assert_eq!(args, ["https://example.com/?a=1&b=c d"]);
+            // In a session of its own, so it outlives the app and its terminal.
+            let session = browser.with_extension("session");
+            let session = std::iter::repeat_with(|| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::fs::read_to_string(&session).ok()
+            });
+            let session = session.take(2000).flatten().next().expect("the session");
+            let (process, leader) = session.trim().split_once(' ').unwrap();
+            assert_eq!(process, leader);
+            if app.is_packaged() {
+                app.assert_person_environment(&browser);
+            } else {
+                app.assert_same_environment(&browser);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_system_without_xdg_open_uses_the_next_program() {
+        let app = child_env::testkit::FakeApp::packaged().finding_only_programs();
+        let gio = app.program("gio", "");
+        app.run("tests::open_a_link_of_the_page", &gio);
+        let (args, _) = app.report(&gio);
+        assert_eq!(args, ["open", "https://example.com/?a=1&b=c d"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "runs as the app of the test below"]
+    fn ask_the_opener_for_what_it_refuses() {
+        use serde_json::json;
+        for body in [
+            json!({ "url": "file:///etc/passwd" }),
+            json!({ "url": "/usr/bin/true" }),
+            json!({ "url": "javascript:alert(1)" }),
+            json!({ "url": "https:evil" }),
+            json!({ "url": "https://example.com", "with": "sh" }),
+        ] {
+            let error = invoke_opener("main", "open_url", body.clone()).unwrap_err();
+            let error = error.as_str().unwrap();
+            assert!(
+                error.starts_with("Not allowed to open url"),
+                "{body}: {error}"
+            );
+        }
+        // The capabilities name the window.
+        let link = json!({ "url": "https://example.com" });
+        let error = invoke_opener("other", "open_url", link).unwrap_err();
+        assert!(error.as_str().unwrap().contains("not allowed"), "{error}");
+        // The rest of the plugin is there: it looks for the file.
+        let nowhere = json!({ "paths": ["/markdraw/no/such/file"] });
+        let error = invoke_opener("main", "reveal_item_in_dir", nowhere).unwrap_err();
+        assert!(error.as_str().unwrap().contains("No such file"), "{error}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_appimage_opens_no_more_than_the_plugin() {
+        use child_env::testkit::FakeApp;
+        for app in [FakeApp::packaged(), FakeApp::installed()] {
+            let app = app.finding_programs();
+            let browser = app.program("xdg-open", "");
+            app.run("tests::ask_the_opener_for_what_it_refuses", &browser);
+            assert!(!browser.with_extension("report").exists());
+        }
+    }
+
+    /// The script that makes a click on a link of the page call the plugin.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_links_of_the_page_still_reach_the_plugin() {
+        use tauri::plugin::Plugin;
+        type Runtime = tauri::test::MockRuntime;
+        let script = |plugin: &dyn Plugin<Runtime>| {
+            let script = plugin.initialization_script_2().expect("a script");
+            (script.script, script.for_main_frame_only)
+        };
+        let ours = link_opener::clean_links::<Runtime>(tauri_plugin_opener::init());
+        assert_eq!(ours.name(), "opener");
+        let theirs = tauri_plugin_opener::init::<Runtime>();
+        assert_eq!(script(&ours), script(&theirs));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scope_that_is_not_understood_opens_nothing() {
+        use std::sync::Arc;
+        let scope = |entries: serde_json::Value| {
+            let entries: Vec<link_opener::ScopeEntry> = serde_json::from_value(entries).unwrap();
+            entries.into_iter().map(Arc::new).collect::<Vec<_>>()
+        };
+        let opens =
+            |allow, deny| link_opener::allowed("https://example.com/", &scope(allow), &scope(deny));
+        use serde_json::json;
+        assert!(opens(json!([{ "url": "https://*" }]), json!([])));
+        assert!(!opens(json!([]), json!([])));
+        assert!(!opens(json!([{ "url": "http://*" }]), json!([])));
+        assert!(!opens(
+            json!([{ "url": "https://example.com/" }]),
+            json!([])
+        ));
+        assert!(!opens(json!([{ "url": "https://*.com/*" }]), json!([])));
+        assert!(!opens(
+            json!([{ "url": "https://*", "app": "x" }]),
+            json!([])
+        ));
+        assert!(!opens(json!([{ "path": "/*" }]), json!([])));
+        // To the plugin `[::1]` is one character of the set, not this address.
+        let set = scope(json!([{ "url": "https://[::1]/*" }]));
+        assert!(!link_opener::allowed("https://[::1]/", &set, &[]));
+        // The plugin would match it; here any refusal refuses all.
+        let deny = json!([{ "url": "https://other.com/*" }]);
+        assert!(!opens(json!([{ "url": "https://*" }]), deny));
     }
 }

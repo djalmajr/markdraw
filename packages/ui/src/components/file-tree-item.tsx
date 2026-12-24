@@ -1,4 +1,4 @@
-import { createMemo, Show, For, onSettled, createEffect, untrack } from "solid-js";
+import { createMemo, Show, For, onCleanup, onSettled, createEffect, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
@@ -22,6 +22,7 @@ import IconExternalLink from "~icons/lucide/external-link";
 import IconSparkles from "~icons/lucide/sparkles";
 import IconFilePlus from "~icons/lucide/file-plus";
 import IconFolderPlus from "~icons/lucide/folder-plus";
+import { PointerSensor } from "@dnd-kit/dom";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import { CreateRow } from "./create-row.tsx";
 import { type ItemDndData, siblingDropParent, toItemDndId } from "./tree-dnd.ts";
@@ -212,6 +213,15 @@ export function FileTreeItem(props: FileTreeItemProps) {
       setExpanded(ea.action === "expand");
     }
     lastExpandVersion = ea.version;
+  });
+
+  // A row that leaves the page (its folder closes, a refresh, a delete) with the
+  // focus on it hands the focus to the tree: it would fall to `body`, where the
+  // tree gets no key. Focus anywhere else stays there. A name being edited is
+  // left out: its blur commits the rename.
+  onCleanup(() => {
+    const active = document.activeElement;
+    if (active && active !== nameRef && itemRef?.contains(active)) focusNav();
   });
 
   // Listen for custom expand/collapse/rename/copy-path events from keyboard handler
@@ -444,6 +454,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
     get disabled() {
       return dragDisabled();
     },
+    // No keyboard sensor: a click leaves the focus on this row, and the sensor
+    // would take Enter and Space there to pick the row up. They belong to the
+    // tree (`handleKeyDown` in file-tree.tsx), which acts on the marked row.
+    sensors: [PointerSensor],
   });
   // Both folders and files are drop targets: dropping onto a folder moves the
   // entry inside it; dropping onto a file moves it next to that file (into the

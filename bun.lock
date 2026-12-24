@@ -17,7 +17,7 @@
     },
     "apps/desktop": {
       "name": "@markdraw/desktop",
-      "version": "0.26.1-12",
+      "version": "0.26.1-13",
       "dependencies": {
         "@markdraw/ai": "workspace:*",
         "@markdraw/core": "workspace:*",

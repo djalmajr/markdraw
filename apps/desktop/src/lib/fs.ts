@@ -48,10 +48,35 @@ export async function readFilesRelative(
   return new Map(Object.entries(result));
 }
 
+/** Renames, moves and deletes the caller has no answer to yet, by the absolute
+ *  path they take away. `done` tells whether they did. */
+const removals = new Set<{ path: string; done: Promise<boolean> }>();
+
+async function removing(path: string, operation: Promise<void>): Promise<void> {
+  const removal = { path, done: operation.then(() => true, () => false) };
+  removals.add(removal);
+  try {
+    await operation;
+  } finally {
+    removals.delete(removal);
+  }
+}
+
+/** Writes the text of a file. Rejects when a rename, move or delete that was
+ *  still going on when this was called took the file away: its old name must not
+ *  come back, and the text stays unsaved in its tab, which gets the new name.
+ *
+ *  The backend refuses such a write too, but only while the removal runs there.
+ *  Between its end and the moment the page knows about it, only the page can
+ *  tell that the write came from before. */
 export async function writeFile(
   filePath: string,
   content: string,
 ): Promise<void> {
+  const before = [...removals].filter(({ path }) => filePath === path || filePath.startsWith(`${path}/`));
+  for (const { done } of before) {
+    if (await done) throw new Error("The file was renamed, moved or deleted before it was saved");
+  }
   await invoke("write_file", { path: filePath, content });
 }
 
@@ -60,18 +85,18 @@ export async function renameFile(
   oldRelative: string,
   newRelative: string,
 ): Promise<void> {
-  await invoke("rename_file", {
+  await removing(`${rootPath}/${oldRelative}`, invoke("rename_file", {
     root: rootPath,
     oldRelative,
     newRelative,
-  });
+  }));
 }
 
 export async function trashPath(
   rootPath: string,
   relative: string,
 ): Promise<void> {
-  await invoke("trash_path", { root: rootPath, relative });
+  await removing(`${rootPath}/${relative}`, invoke("trash_path", { root: rootPath, relative }));
 }
 
 export async function createFile(
@@ -103,7 +128,7 @@ export async function movePath(
   dstRoot: string,
   dstRelative: string,
 ): Promise<void> {
-  await invoke("move_path", { srcRoot, srcRelative, dstRoot, dstRelative });
+  await removing(`${srcRoot}/${srcRelative}`, invoke("move_path", { srcRoot, srcRelative, dstRoot, dstRelative }));
 }
 
 export interface FileMatch {

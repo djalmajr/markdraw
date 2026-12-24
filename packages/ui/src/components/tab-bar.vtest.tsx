@@ -91,12 +91,16 @@ describe("TabBar — activation and drag", () => {
     const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0 };
     try {
       const tab = getByRole("button", { name: "a.md" });
+      // `dnd-kit` adds the status text one frame after the tabs.
+      await vi.waitFor(() => expect(document.querySelector("[role=status]")).not.toBeNull());
       fireEvent.pointerDown(tab, { ...pointer, buttons: 1, clientX: 10, clientY: 10 });
       fireEvent.pointerMove(tab, { ...pointer, buttons: 1, clientX: 17, clientY: 10 });
       expect(beforeDrag.mock.calls.length).toBe(0);
       fireEvent.pointerMove(tab, { ...pointer, buttons: 1, clientX: 20, clientY: 10 });
       await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
       await vi.waitFor(() => expect(tab.classList.contains("tab-bar-item-dragging")).toBe(true));
+      // The status says the tab's name: not its id, which has the folder and the path.
+      await vi.waitFor(() => expect(document.querySelector("[role=status]")?.textContent).toBe("a.md picked up."));
 
       fireEvent.pointerUp(tab, { ...pointer, buttons: 0, clientX: 20, clientY: 10 });
       await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());

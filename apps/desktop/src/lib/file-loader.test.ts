@@ -17,6 +17,7 @@ import { createRoot } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
+import { setMediaFailed } from "@markdraw/ui/lib/failed-media.ts";
 
 installLocalStorageMock();
 
@@ -478,6 +479,47 @@ describe("createFileLoader / loadFileContent — image & PDF skip the text pipel
       expect(stopCalled).toBe(true);
     },
   );
+});
+
+describe("createFileLoader / loadFileContent — the same image or PDF clicked again", () => {
+  async function open(name: string) {
+    const { createFileLoader } = await import("./file-loader.ts");
+    const paneManager = createPaneManager();
+    const pane = paneManager.panes()[0]!;
+    const state = {
+      paneManager,
+      pushNavHistory: () => {},
+      autoRefresh: () => false,
+      registerReader: () => {},
+      notePreviewed: () => {},
+      notePreviewFailed: () => {},
+    } as unknown as AppState;
+    const watcher = { setTarget: () => {}, start: () => {}, stop: () => {}, destroy: () => {} } as unknown as Parameters<
+      typeof createFileLoader
+    >[0]["watcher"];
+    const loader = createFileLoader({ rootPaths: () => new Map([["root-0", "/tmp/ws"]]), state, watcher });
+    const click = () => loader.loadFileContent({ kind: "file", name, path: name }, false, false, "root-0");
+    await click();
+    return { pane, click };
+  }
+
+  it.each(["photo.png", "scan.pdf"])("hands %s over again only when its viewer failed", async (name) => {
+    const { pane, click } = await open(name);
+    const first = pane.selectedFile()!;
+    await click();
+    expect(pane.selectedFile()).toBe(first);
+
+    setMediaFailed(pane, true);
+    await click();
+    const second = pane.selectedFile()!;
+    expect(second).not.toBe(first);
+    expect(second).toEqual({ kind: "file", name, path: name });
+
+    // The viewer left the file that failed, and the new try is fine.
+    setMediaFailed(pane, false);
+    await click();
+    expect(pane.selectedFile()).toBe(second);
+  });
 });
 
 describe("createFileLoader / loadFileContent — binary non-text marks the pane unsupported", () => {

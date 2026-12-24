@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, createEffect, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { PointerSensor } from "@dnd-kit/dom";
 import { useDragOperation, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import IconPin from "~icons/lucide/pin";
 import IconPlus from "~icons/lucide/plus";
@@ -245,12 +246,20 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
     const dndId = toRpTabDndId(id);
     const draggable = useDraggable({
       id: dndId,
+      get data() {
+        return { name: labelOf(tab()) };
+      },
       get disabled() {
         return !canDragTabs();
       },
+      // No keyboard sensor: Enter and Space on a focused tab show it.
+      sensors: [PointerSensor],
     });
     const droppable = useDroppable({
       id: dndId,
+      get data() {
+        return { name: labelOf(tab()) };
+      },
       get disabled() {
         return !canDragTabs();
       },
@@ -283,6 +292,13 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
           }}
           onClick={() => {
             if (editingId() !== tab().id) props.onSelect(encode(tab()));
+          }}
+          onKeyDown={(e: KeyboardEvent) => {
+            // The close button inside keeps its own keys.
+            if (e.target !== e.currentTarget) return;
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            props.onSelect(encode(tab()));
           }}
           onDblClick={() => startRename(tab())}
           onMouseDown={(e: MouseEvent) => {

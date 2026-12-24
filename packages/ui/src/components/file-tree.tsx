@@ -1,4 +1,4 @@
-import { createSignal, createMemo, For, Show, createEffect, untrack } from "solid-js";
+import { createSignal, createUniqueId, createMemo, For, Show, createEffect, untrack } from "solid-js";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -240,6 +240,7 @@ export function FileTree(props: FileTreeProps) {
     },
   );
 
+  const reorderHintId = createUniqueId();
   let suppressRootClickUntil = 0;
   let navRef: HTMLDivElement | undefined;
 
@@ -426,8 +427,14 @@ export function FileTree(props: FileTreeProps) {
     function dropDisabled(): boolean {
       return !canReorderRoots() && !props.onMove;
     }
+    const dndData = () => ({ name: propsRoot.root().name });
+    // Keeps the default sensors: the keyboard drag starts only on the handle,
+    // whose one purpose is to reorder.
     const draggable = useDraggable({
       id: dndId,
+      get data() {
+        return dndData();
+      },
       get disabled() {
         return dragDisabled();
       },
@@ -436,6 +443,9 @@ export function FileTree(props: FileTreeProps) {
     // dragged onto the workspace header (move to that root's top level).
     const droppable = useDroppable({
       id: dndId,
+      get data() {
+        return dndData();
+      },
       get disabled() {
         return dropDisabled();
       },
@@ -520,7 +530,13 @@ export function FileTree(props: FileTreeProps) {
                 class="workspace-root-drag-handle"
                 aria-label="Reorder root"
                 title="Drag to reorder"
+                aria-describedby={reorderHintId}
                 ref={draggable.handleRef}
+                onKeyDown={(e: KeyboardEvent) => {
+                  // The keyboard drag already used this key (an arrow, the key
+                  // that drops): the tree must not act on it too.
+                  if (e.defaultPrevented) e.stopPropagation();
+                }}
                 onClick={(e: MouseEvent) => e.stopPropagation()}
               />
             </Show>
@@ -847,6 +863,10 @@ export function FileTree(props: FileTreeProps) {
         // of activating the item.
         if (e.metaKey && e.key === "Enter") {
           items[idx].dispatchEvent(new Event("tree-rename"));
+        } else if (items[idx].dataset.kind === "directory") {
+          // As the click on its arrow does.
+          const open = items[idx].dataset.expanded === "true";
+          items[idx].dispatchEvent(new Event(open ? "tree-collapse" : "tree-expand"));
         } else {
           items[idx].click();
         }
@@ -1062,6 +1082,9 @@ export function FileTree(props: FileTreeProps) {
       </div>
       <div class="file-tree-list" ref={navRef} onContextMenu={handleListContextMenu}>
         <Show when={hasAnyEntries()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
+          <Show when={canReorderRoots()}>
+            <span id={reorderHintId} hidden>{(useLocale(), m.tree_reorder_root_hint())}</span>
+          </Show>
           <DragDropProvider
             onDragStart={handleProviderDragStart}
             onDragOver={handleProviderDragOver}
