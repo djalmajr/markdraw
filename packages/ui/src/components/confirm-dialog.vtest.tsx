@@ -33,6 +33,19 @@ function mountAndOpen() {
 }
 
 describe("confirm-dialog gate (MRK-131 slice 2)", () => {
+  it("a dialog that takes the place of another answers it with cancel, and waits for its own answer", async () => {
+    const first = mountAndOpen();
+    const second = confirmThree({ title: "Could not save", confirmLabel: "OK", denyLabel: "Later" });
+    flush();
+    expect(await first).toBe("cancel");
+    expect(isConfirmOpen()).toBe(true);
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(await second).toBe("confirm");
+    flush();
+    expect(isConfirmOpen()).toBe(false);
+  });
+
   it("the gate is false at rest and true while a confirm is pending", async () => {
     render(() => <ConfirmDialog />);
     flush();

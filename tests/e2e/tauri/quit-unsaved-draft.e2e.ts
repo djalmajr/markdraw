@@ -1,4 +1,7 @@
 // MRK-150 — quitting asks before it drops a draft of the INACTIVE pane.
+// MRK-160 — a second close keeps the one question, and an update asks before it
+// downloads. The tray and the native menu are drawn by the system, out of reach
+// of the webview: `desktop-tab-actions.vtest.ts` calls their handlers.
 //
 // The close request used to look for drafts in the active pane only, so with
 // a split screen a draft in the other pane was lost without a question. The
@@ -10,7 +13,7 @@
 // close request. This test NEVER confirms the exit: that would kill the app
 // the suite shares. Without the fix the app quits at the close request and
 // every step after it fails.
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -84,6 +87,59 @@ const readPanes = async (
 /** Unique to this test: never present in the fixture documents. */
 const DRAFT_TEXT = "mrk150 draft of pane two";
 
+type Screen = TauriTestFixtures["screen"];
+
+/** The sample file in preview (its editor is hidden) and, in a second tab, a
+ *  draft with `text`. Returns what the pane holds then. */
+const openDraft = async (
+  screen: Screen,
+  tauri: TauriFixtures["tauri"],
+  text: string,
+): Promise<PaneState[]> => {
+  const nav = screen.getByRole("navigation");
+  await nav.getByText("notes.md").doubleTap();
+  await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
+  await nav.press("Control+Shift+p");
+  const palette = screen.getByPlaceholder("Type a command…");
+  await expect(palette).toBeVisible();
+  await palette.fill("New Scratch: Markdown");
+  await screen.getByRole("option", { name: /New Scratch: Markdown/ }).tap();
+  await expect(palette).toBeHidden();
+  await expect
+    .poll(async () => (await readPanes(tauri))[0]?.editor, { timeout: 10_000 })
+    .toBe("");
+  // The first textbox is the sidebar filter.
+  await screen.getByRole("textbox").nth(1).pressSequentially(text);
+  await expect
+    .poll(async () => (await readPanes(tauri))[0]?.editor, { timeout: 10_000 })
+    .toBe(text);
+  const panes = await readPanes(tauri);
+  expect(panes).toHaveLength(1);
+  expect(panes[0]!.tabs).toHaveLength(2);
+  return panes;
+};
+
+const askToClose = (tauri: TauriFixtures["tauri"]) =>
+  tauri.evalJs(
+    `(() => { void window.__TAURI__.window.getCurrentWindow().close(); return 'asked'; })()`,
+  );
+
+/** The titles of the dialogs on screen, in order. */
+const openDialogs = async (
+  tauri: TauriFixtures["tauri"],
+): Promise<string[]> =>
+  JSON.parse(
+    String(
+      await tauri.evalJs(
+        `(() => JSON.stringify(Array.from(document.querySelectorAll('[role="alertdialog"]')).map((dialog) => dialog.querySelector('h1,h2,h3')?.textContent?.trim() ?? '')))()`,
+      ),
+    ),
+  ) as string[];
+
+const QUESTION = "Rascunhos não salvos";
+const FILES_QUESTION = "Alterações não salvas";
+const OFFER = "Update available";
+
 describe("quit with an unsaved draft (MRK-150)", () => {
   test(
     "split-panes: closing the window asks about a draft in the inactive pane, and Cancel keeps the app open with the draft",
@@ -154,6 +210,104 @@ describe("quit with an unsaved draft (MRK-150)", () => {
       expect(
         await tauri.invoke("plugin:window|is_visible", { label: "main" }),
       ).toBe(true);
+    },
+  );
+
+  test(
+    "toolbar-menu-and-native-menu: closing the window again while the question is open keeps the one question and the app",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const before = await openDraft(screen, tauri, "mrk160 draft, two closes");
+
+      await askToClose(tauri);
+      await expect(
+        screen.getByRole("alertdialog").getByRole("heading", QUESTION),
+      ).toBeVisible();
+      await askToClose(tauri);
+      expect(await settled(() => openDialogs(tauri))).toEqual([QUESTION]);
+
+      await screen.getByRole("alertdialog").getByRole("button", "Cancelar").tap();
+      expect(await settled(() => openDialogs(tauri))).toEqual([]);
+      expect(await readPanes(tauri)).toEqual(before);
+    },
+  );
+
+  test(
+    "toolbar-menu-and-native-menu: closing with text typed over a file that changed on the disk names the file, and Cancel keeps both texts",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      const file = join(wsRoot, "notes.md");
+      const newer = "# Newer\n\nwritten by another program\n";
+      const typed = "mrk160 typed over ";
+      const before = readFileSync(file, "utf8");
+      const nav = screen.getByRole("navigation");
+      await nav.getByText("notes.md").doubleTap();
+      await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
+      await screen.getByRole("tab", "Edit & Preview").tap();
+      await expect
+        .poll(async () => (await readPanes(tauri))[0]?.editor ?? "", { timeout: 10_000 })
+        .toContain("Sample notes");
+
+      // In one script: the autosave writes a second after the last key, and does
+      // not work in Preview, so the text stays in memory only.
+      await tauri.evalJs(
+        `const content = document.querySelector('[data-pane-index="0"] .cm-content');
+        const preview = Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => (tab.getAttribute('aria-label') ?? tab.textContent).trim() === 'Preview');
+        if (!content || !preview) throw new Error('editor or Preview tab not found');
+        content.focus();
+        document.execCommand('insertText', false, ${JSON.stringify(typed)});
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        preview.click();
+        'typed'`,
+      );
+      await expect
+        .poll(async () => (await readPanes(tauri))[0]?.editor, { timeout: 10_000 })
+        .toBe(null);
+      expect(readFileSync(file, "utf8")).toBe(before);
+      writeFileSync(file, newer);
+
+      await askToClose(tauri);
+      const dialog = screen.getByRole("alertdialog");
+      await expect(dialog.getByRole("heading", FILES_QUESTION)).toBeVisible();
+      await expect(dialog.getByText(/serão perdidas ao sair: notes\.md\. Sair mesmo assim\?/)).toBeVisible();
+      await dialog.getByRole("button", "Cancelar").tap();
+      expect(await settled(() => openDialogs(tauri))).toEqual([]);
+
+      await screen.getByRole("tab", "Edit & Preview").tap();
+      await expect
+        .poll(async () => (await readPanes(tauri))[0]?.editor ?? "", { timeout: 10_000 })
+        .toContain(typed.trim());
+      expect(await settled(async () => readFileSync(file, "utf8"))).toBe(newer);
+    },
+  );
+
+  // `simulatePendingUpdate` shows the real offer; its install only logs, so
+  // nothing is downloaded whatever the answer is.
+  test(
+    "about-and-updates: installing an update asks about the draft first, and Cancel keeps the offer and the draft",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const before = await openDraft(screen, tauri, "mrk160 draft, update");
+
+      await tauri.evalJs(
+        `(() => { window.__DEV__.simulatePendingUpdate('9.9.9', '1.0.0', 'Notes'); return 'offered'; })()`,
+      );
+      await expect(screen.getByRole("heading", OFFER)).toBeVisible();
+      await screen
+        .getByRole("alertdialog")
+        .getByRole("button", "Install and restart")
+        .tap();
+
+      // The question lies over the offer: the tap below only works on top.
+      await expect(screen.getByRole("heading", QUESTION)).toBeVisible();
+      await screen.getByRole("button", "Cancelar").tap();
+      expect(await settled(() => openDialogs(tauri))).toEqual([OFFER]);
+
+      await screen.getByRole("alertdialog").getByRole("button", "Later").tap();
+      expect(await settled(() => openDialogs(tauri))).toEqual([]);
+      expect(await readPanes(tauri)).toEqual(before);
     },
   );
 });

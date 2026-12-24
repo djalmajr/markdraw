@@ -1,0 +1,296 @@
+// Every way out of the app goes through here (MRK-160): the window's close
+// button, "Quit" in the tray and in the native menu, and the restart of an
+// update. Each one writes what is safe to write, asks once about what would be
+// lost, and only then ends the app.
+
+import type { TabState } from "@markdraw/core/tabs.ts";
+import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { quitAfterSavingDrawings } from "../components/drawing-files.ts";
+import { fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
+import { readFileContent, writeFile } from "./fs.ts";
+import { SCRATCH_ROOT_ID } from "./scratch.ts";
+
+/** Same limit as the drawings, which are written at the same time. */
+const TEXT_LIMIT_MS = 2_000;
+
+/** What leaving now would lose. */
+export interface Losses {
+  /** A draft with content. */
+  drafts: boolean;
+  /** Files with text that could not be written. */
+  files: UnsavedTab[];
+}
+
+export interface QuitDeps {
+  panes: () => readonly PaneStore[];
+  activePane: () => PaneStore;
+  /** Whether a scratch tab of `pane` holds content worth keeping. */
+  scratchHasContent: (pane: PaneStore, tab: TabState) => boolean;
+  rootPathOf: (rootId: string) => string | undefined;
+  rootNameOf: (rootId: string) => string;
+  /** The question about the losses; true when the person accepts them. */
+  ask: (losses: Losses) => Promise<boolean>;
+  /** Another dialog is open: a new one would replace it unanswered. */
+  isDialogOpen: () => boolean;
+  showWindow: () => Promise<void>;
+  /** The update is being installed: the app restarts by itself. */
+  isInstalling: () => boolean;
+  exit: (code: number) => Promise<void>;
+}
+
+/** One tab that holds the text of a file, or a draft. */
+interface Copy {
+  pane: PaneStore;
+  tab: TabState;
+  text: string;
+  /** The text of the last load or save of this tab. */
+  saved: string;
+  active: boolean;
+  /** The pane shows another file than its tab: the text may be of that one. */
+  inTransition: boolean;
+}
+
+interface OpenFile {
+  key: string;
+  path: string | undefined;
+  /** The copies with unsaved text. */
+  dirty: Copy[];
+}
+
+const isDirty = (copy: Copy) => copy.text !== copy.saved;
+/** Names one text of one file or draft. */
+const textId = ({ tab, text }: Copy) => JSON.stringify([tab.rootId, tab.filePath, text]);
+
+/** The text to write to a file, or undefined when it is not known which one is
+ *  right. `bases` are the texts the disk may hold for the write to be safe: a
+ *  clean copy with other text needs no rule, since the disk decides. */
+function chooseText({ dirty }: OpenFile): { text: string; from: Copy[]; bases: string[] } | undefined {
+  const active = dirty.find((copy) => copy.active && !copy.inTransition);
+  if (active) {
+    // Another copy with the same text is saved by the same write.
+    const from = dirty.filter((copy) => copy.text === active.text && !copy.inTransition);
+    return { text: active.text, from, bases: [active.saved] };
+  }
+  if (dirty.some((copy) => copy.inTransition)) return undefined;
+  if (dirty.some((copy) => copy.text !== dirty[0]!.text)) return undefined;
+  return { text: dirty[0]!.text, from: dirty, bases: dirty.map((copy) => copy.saved) };
+}
+
+export function createQuit(deps: QuitDeps) {
+  /** From the first write to the exit, or to the answer that keeps the app. */
+  let busy = false;
+  let asking = false;
+  /** Writes that did not end yet, by file, also of an earlier Quit: a second
+   *  one beside it could land first and be replaced by the older text. */
+  const writing = new Map<string, Promise<unknown>>();
+  /** Passes of `save` that are running. */
+  let saving = 0;
+  /** The texts of the last question: not written until they change. */
+  let held = new Set<string>();
+
+  function openCopies(): Copy[] {
+    const activePane = deps.activePane();
+    return deps.panes().flatMap((pane) => {
+      const activeId = pane.tabs.activeTabId();
+      // A tab that still needs its load holds no text.
+      return pane.tabs.tabs().filter((tab) => tab.filePath && !tab.needsLoad).map((tab) => {
+        const shown = tab.id === activeId;
+        return {
+          pane,
+          tab,
+          text: shown ? pane.editorContent() : tab.editorContent,
+          saved: shown ? pane.savedContent() : tab.savedContent,
+          active: shown && pane === activePane,
+          inTransition: shown && pane.selectedFile()?.path !== tab.filePath,
+        };
+      });
+    });
+  }
+
+  function unsavedFiles(): OpenFile[] {
+    const files = new Map<string, OpenFile>();
+    for (const copy of openCopies().filter(isDirty)) {
+      const { rootId, filePath } = copy.tab;
+      if (rootId === SCRATCH_ROOT_ID) continue;
+      const root = deps.rootPathOf(rootId);
+      const path = root && `${root}/${filePath}`;
+      // By its place on the disk: with a folder and its parent both open, two
+      // tabs can hold one file.
+      const key = path ?? fileKey(rootId, filePath);
+      let file = files.get(key);
+      if (!file) {
+        file = { key, path, dirty: [] };
+        files.set(key, file);
+      }
+      file.dirty.push(copy);
+    }
+    return [...files.values()];
+  }
+
+  const drafts = () => openCopies().filter(({ pane, tab }) =>
+    tab.rootId === SCRATCH_ROOT_ID && deps.scratchHasContent(pane, tab));
+
+  function markSaved({ pane, tab }: Copy, text: string): void {
+    const live = pane.tabs.getTab(tab.id);
+    if (live?.rootId !== tab.rootId || live.filePath !== tab.filePath) return;
+    if (pane.tabs.activeTabId() === tab.id) pane.setSavedContent(text);
+    else pane.tabs.updateTabContent(tab.id, { savedContent: text });
+  }
+
+  /** Writes one file, only when the disk still holds the text this text was
+   *  typed over. The texts it judged go into `judged`. */
+  async function writeOne({ key, path }: OpenFile, pass: { over: boolean }, judged: Set<string>): Promise<void> {
+    const running = writing.get(key);
+    if (running) {
+      await running;
+      return;
+    }
+    let disk: string | undefined;
+    try {
+      if (path) disk = await readFileContent(path);
+    } catch (error) {
+      console.error(`Failed to read ${path} before leaving:`, error);
+    }
+    // The person may have typed, or answered, during the read.
+    if (pass.over || writing.has(key)) return;
+    const file = unsavedFiles().find((other) => other.key === key);
+    if (!file) return;
+    for (const copy of file.dirty) judged.add(textId(copy));
+    const choice = chooseText(file);
+    if (!path || disk === undefined || !choice) return;
+    const { text, from, bases } = choice;
+    if (disk !== text) {
+      if (!bases.includes(disk)) return;
+      const write = writeFile(path, text);
+      writing.set(key, write.catch(() => {}));
+      try {
+        await write;
+      } catch (error) {
+        console.error(`Failed to save ${path} before leaving:`, error);
+        return;
+      } finally {
+        writing.delete(key);
+      }
+    }
+    for (const copy of from) markSaved(copy, text);
+  }
+
+  async function writeText(pass: { over: boolean }, accepted: Set<string>): Promise<void> {
+    const judged = new Set<string>();
+    // Again while there is new text: the person can type during the writes.
+    while (!pass.over) {
+      const files = unsavedFiles().filter(({ dirty }) =>
+        dirty.some((copy) => !accepted.has(textId(copy)) && !judged.has(textId(copy))));
+      if (files.length === 0) return;
+      await Promise.all(files.map((file) => writeOne(file, pass, judged)));
+    }
+  }
+
+  /** Writes what is safe, for two seconds at most, and returns the texts that
+   *  are still only in memory and that nobody accepted to lose. */
+  async function save(accepted: Set<string>): Promise<Copy[]> {
+    const pass = { over: false };
+    saving += 1;
+    const limit = new Promise<void>((resolve) => setTimeout(resolve, TEXT_LIMIT_MS));
+    const write = () => Promise.race([
+      writeText(pass, accepted).catch((error: unknown) => console.error("Failed to save before leaving:", error)),
+      limit,
+    ]);
+    const text = write();
+    await quitAfterSavingDrawings(async () => {
+      await text;
+      // What the person typed while the drawings were written.
+      await write();
+    });
+    pass.over = true;
+    saving -= 1;
+    return [...drafts(), ...unsavedFiles().flatMap(({ dirty }) => dirty)]
+      .filter((copy) => !accepted.has(textId(copy)));
+  }
+
+  /** The window is shown first: the question must be seen. */
+  async function show(): Promise<void> {
+    await deps.showWindow().catch((error: unknown) => console.warn("Failed to show the window:", error));
+  }
+
+  async function mayLose(lost: Copy[]): Promise<boolean> {
+    asking = true;
+    try {
+      await show();
+      if (deps.isDialogOpen()) return false;
+      held = new Set(lost.map(textId));
+      return await deps.ask({
+        drafts: lost.some(({ tab }) => tab.rootId === SCRATCH_ROOT_ID),
+        files: lost.filter(({ tab }) => tab.rootId !== SCRATCH_ROOT_ID).map(({ tab, text }) => ({
+          rootId: tab.rootId,
+          rootName: deps.rootNameOf(tab.rootId),
+          filePath: tab.filePath,
+          fileName: tab.fileName,
+          path: `${deps.rootPathOf(tab.rootId) ?? ""}/${tab.filePath}`,
+          content: text,
+        })),
+      });
+    } finally {
+      asking = false;
+    }
+  }
+
+  /** True when everything is on disk, or the person accepts to lose the rest.
+   *  Text that changed while the question was open is written, or asked about:
+   *  the answer was not about it. */
+  async function settle(accepted: Set<string>): Promise<boolean> {
+    for (;;) {
+      const lost = await save(accepted);
+      // The install may have started meanwhile: it does its own writes.
+      if (deps.isInstalling()) return false;
+      if (lost.length === 0) return true;
+      if (!(await mayLose(lost)) || deps.isInstalling()) return false;
+      for (const copy of lost) accepted.add(textId(copy));
+    }
+  }
+
+  async function quit(): Promise<void> {
+    if (deps.isInstalling()) return;
+    if (busy) {
+      if (asking) await show();
+      return;
+    }
+    busy = true;
+    try {
+      if (await settle(new Set())) await deps.exit(0);
+    } catch (error) {
+      console.error("Failed to quit:", error);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** Starts an update, which ends in a restart: the question comes before the
+   *  download. `install` gets what to run between the download and the install;
+   *  a false there stops the update with nothing installed. */
+  async function update(install: (beforeInstall: () => Promise<boolean>) => Promise<void>): Promise<void> {
+    if (busy) return;
+    const accepted = new Set<string>();
+    busy = true;
+    try {
+      if (!(await settle(accepted))) return;
+    } finally {
+      busy = false;
+    }
+    // Text or a draft made during the download was in no question.
+    await install(async () => (await save(accepted)).length === 0);
+  }
+
+  /** The autosave compares nothing with the disk. It stays out while the exit
+   *  does its own writes, and leaves alone a text the question named. */
+  function mayAutosave(): boolean {
+    const copies = openCopies();
+    // A text that changed is no longer the one of the question, even if the
+    // person types it again.
+    const present = new Set(copies.map(textId));
+    for (const id of held) if (!present.has(id)) held.delete(id);
+    return saving === 0 && !copies.some((copy) => copy.active && held.has(textId(copy)));
+  }
+
+  return { quit, update, mayAutosave };
+}

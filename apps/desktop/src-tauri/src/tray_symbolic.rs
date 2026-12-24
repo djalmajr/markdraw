@@ -85,6 +85,8 @@ pub fn show(app: &tauri::AppHandle, id: &str) -> bool {
     )
 }
 
+// These tests run on Linux only, like the whole module: the Omarchy bar, which
+// reads the icon by its path, exists nowhere else.
 #[cfg(test)]
 mod tests {
     use super::*;

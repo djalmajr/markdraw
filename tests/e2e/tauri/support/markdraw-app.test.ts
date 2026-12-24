@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { ConfigurationError, EngineError } from "e2e/engine";
 import { resolveTauriOptions, tauri } from "e2e-tauri";
-import { markdrawApp, openWorkspace } from "./markdraw-app.ts";
+import { markdrawApp, openWorkspace, starterFor } from "./markdraw-app.ts";
 
 /**
  * The real engine against a fake bridge. The bridge runs every script it
@@ -288,6 +288,26 @@ describe("markdrawApp", () => {
     expect(isReady("about:blank", { __DEV__: {} })).toBe(false);
     expect(isReady(loaded, {})).toBe(false);
     expect(isReady(loaded, { __DEV__: null })).toBe(false);
+  });
+
+  test("on Linux and macOS run-e2e.sh starts the app, on Windows the launcher without a shell", () => {
+    const script = { command: "bash", args: ["scripts/run-e2e.sh"] };
+    expect(starterFor("linux")).toEqual(script);
+    expect(starterFor("darwin")).toEqual(script);
+    expect(starterFor("win32")).toEqual({
+      command: "bun",
+      args: ["scripts/run-e2e-windows.ts"],
+    });
+  });
+
+  test.skipIf(process.platform === "win32")("the launch options", () => {
+    expect(markdrawApp.launch).toEqual({
+      command: "bash",
+      args: ["scripts/run-e2e.sh"],
+      env: { E2E_HOLD: "1", MARKDRAW_KEYRING_STORE: "memory" },
+      readyMarker: "E2E_HOLD=1:",
+      ports: [2446],
+    });
   });
 
   test("is accepted in spawn and in attach mode", () => {

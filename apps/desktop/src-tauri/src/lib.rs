@@ -75,6 +75,8 @@ use html_preview::{html_preview_clear_overlay, html_preview_register, html_previ
 
 #[cfg(test)]
 mod http_body_reads;
+#[cfg(test)]
+mod test_links;
 
 // Window actions the compositor performs (Linux: xdg wm_capabilities), so the
 // custom caption buttons only offer what works.
@@ -1208,10 +1210,14 @@ async fn show_window(app: AppHandle) -> Result<(), String> {
             })
             .await;
         }
-        Ok(())
     }
     #[cfg(not(target_os = "linux"))]
-    window.show().map_err(|e| e.to_string())
+    window.show().map_err(|e| e.to_string())?;
+    // Showing and focusing leave a minimized window minimized.
+    if window.is_minimized().unwrap_or(false) {
+        window.unminimize().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1904,6 +1910,7 @@ mod tests {
     /// any future window must keep the native behaviour it was configured
     /// with. The window labels come from `WindowConfig::label`, whose default
     /// is "main" (tauri-utils config).
+    // Linux only: so is the switch (`disable_main_window_native_drag_drop`).
     #[cfg(target_os = "linux")]
     #[test]
     fn native_drag_drop_goes_off_only_for_the_main_window() {
@@ -3139,6 +3146,7 @@ mod tests {
         assert_eq!(names(&entries), vec!["apple.md", "Banana.md", "Cherry.md"]);
     }
 
+    // `macos_maximize` exists only on macOS.
     #[cfg(target_os = "macos")]
     #[test]
     fn ease_out_cubic_clamped_to_endpoints() {
@@ -3232,15 +3240,9 @@ mod tests {
         let outside = parent.join("outside.md");
         fs::write(&outside, "secret").unwrap();
 
-        // Best-effort: symlink may fail on filesystems that don't allow it
-        // (e.g., FAT). Skip the assertion in that case.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            symlink(&outside, root.join("link.md")).unwrap();
-            let result = resolve_within_root(&root, "link.md");
-            assert!(matches!(result, Err(ref msg) if msg.contains("escapes workspace root")));
-        }
+        crate::test_links::link_file(&outside, root.join("link.md"));
+        let result = resolve_within_root(&root, "link.md");
+        assert!(matches!(result, Err(ref msg) if msg.contains("escapes workspace root")));
     }
 
     #[test]
@@ -3301,6 +3303,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    // `macos_maximize` exists only on macOS.
     #[cfg(target_os = "macos")]
     #[test]
     fn interpolate_frame_endpoints() {

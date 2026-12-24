@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import type { InvokeArgs } from "./chaos-invoke.ts";
-import { createTrayPreferenceSync, setupTrayWithRuntime } from "./tray.ts";
+import { createTrayPreferenceSync, setupTrayWithRuntime, showWindow } from "./tray.ts";
 import type { TrayTheme } from "./tray-icon.ts";
 
 interface Call {
@@ -45,6 +45,7 @@ function fixture(platform = "Linux x86_64") {
   let minimized = false;
   let failNextTray = false;
   let showHideAction: (() => void) | undefined;
+  let quitAction: (() => void) | undefined;
   let setupPause: ReturnType<typeof pause> | undefined;
   let hidePause: ReturnType<typeof pause> | undefined;
   let visibilityPause: ReturnType<typeof pause> | undefined;
@@ -93,7 +94,7 @@ function fixture(platform = "Linux x86_64") {
         return result;
       },
       async isMinimized() { return minimized; },
-      async setFocus() {},
+      async setFocus() { calls.push({ command: "plugin:window|set_focus" }); },
       async minimize() {
         calls.push({ command: "plugin:window|minimize" });
         minimized = true;
@@ -110,6 +111,7 @@ function fixture(platform = "Linux x86_64") {
       if (options.id === "tray-show-hide") {
         showHideAction = () => options.action?.("tray-show-hide");
       }
+      if (options.id === "tray-quit") quitAction = () => options.action?.("tray-quit");
       return resource(menus);
     },
     async createSeparator() { return resource(menus); },
@@ -152,7 +154,6 @@ function fixture(platform = "Linux x86_64") {
         listeners.delete(listener);
       };
     },
-    async exit() {},
   };
 
   const sync = createTrayPreferenceSync({
@@ -161,6 +162,7 @@ function fixture(platform = "Linux x86_64") {
     setup: () => setupTrayWithRuntime({
       onOpenFolder() {},
       hideWindow: () => sync.hideWindow(),
+      async onQuit() { calls.push({ command: "quit" }); },
     }, runtime),
     onAvailabilityChange(value) { available = value; },
     onError(error) { errors.push(error); },
@@ -197,6 +199,10 @@ function fixture(platform = "Linux x86_64") {
     async triggerShowHide() {
       expect(showHideAction).toBeDefined();
       await showHideAction!();
+    },
+    async triggerQuit() {
+      expect(quitAction).toBeDefined();
+      await quitAction!();
     },
     async themeChange(theme: TrayTheme = "dark") {
       for (const listener of listeners) listener(theme);
@@ -344,6 +350,33 @@ describe("ciclo de vida do tray", () => {
 
     expect(setup).not.toHaveBeenCalled();
     expect(t.commands).not.toContain("plugin:tray|remove_by_id");
+  });
+});
+
+describe("sair pelo tray", () => {
+  it("entrega o Quit ao aplicativo uma vez, sem mexer na janela escondida", async () => {
+    const tray = fixture();
+    await tray.sync.sync(true);
+    await tray.triggerShowHide();
+    expect(tray.visible).toBe(false);
+    const before = tray.commands.length;
+
+    await tray.triggerQuit();
+
+    expect(tray.commands.slice(before)).toEqual(["quit"]);
+    expect(tray.visible).toBe(false);
+  });
+
+  it("mostra a janela escondida e dá o foco a ela, nesta ordem", async () => {
+    const tray = fixture();
+    await tray.sync.sync(true);
+    await tray.triggerShowHide();
+    const before = tray.commands.length;
+
+    await showWindow(tray.runtime);
+
+    expect(tray.commands.slice(before)).toEqual(["set_dock_visible", "show_main_window", "plugin:window|set_focus"]);
+    expect(tray.visible).toBe(true);
   });
 });
 

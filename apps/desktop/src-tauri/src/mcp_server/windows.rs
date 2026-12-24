@@ -206,11 +206,16 @@ impl Security {
             ServerOptions::new()
                 .first_pipe_instance(first)
                 .reject_remote_clients(true)
-                .max_instances(MAX_CONNECTIONS + 1)
+                .max_instances(MAX_INSTANCES)
                 .create_with_security_attributes_raw(name, ptr::addr_of_mut!(attrs).cast())
         }
     }
 }
+/// Every accepted peer, the one that is about to be refused, and the listener.
+const MAX_INSTANCES: usize = MAX_CONNECTIONS + 2;
+/// Pause before trying again to listen.
+const RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+
 fn pipe_name(sid: &str) -> String {
     format!(r"\\.\pipe\markdraw-{sid}-{}", identity())
 }
@@ -287,13 +292,34 @@ impl Endpoint {
             loop {
                 tokio::select! {
                     connected = pipe.connect() => {
-                        if connected.is_err() { break; }
-                        let next = match Security::new().and_then(|security| security.pipe(&name, false)) { Ok(next) => next, Err(_) => break };
+                        // Ending the loop would drop every peer, so a failure to
+                        // listen only waits: an instance closes a little after its peer.
+                        let next = loop {
+                            let made = Security::new().and_then(|security| security.pipe(&name, false));
+                            if let Ok(next) = made { break next; }
+                            tokio::time::sleep(RETRY).await;
+                        };
                         let stream = std::mem::replace(&mut pipe, next);
-                        let permit = match limit.clone().try_acquire_owned() { Ok(permit) => permit, Err(_) => continue };
+                        // The pipe itself failed: a peer that left is not an error here.
+                        if connected.is_err() {
+                            tokio::time::sleep(RETRY).await;
+                            continue;
+                        }
+                        // An instance lives while the peer keeps its end open, so a
+                        // peer that is refused is also disconnected.
+                        let Ok(permit) = limit.clone().try_acquire_owned() else {
+                            let _ = stream.disconnect();
+                            continue;
+                        };
                         let registry = registry.clone();
                         let token = token.clone();
-                        tasks.spawn(async move { let _permit = permit; let _ = handle_connection(stream, registry, &token).await; });
+                        tasks.spawn(async move {
+                            let _permit = permit;
+                            let mut stream = stream;
+                            if handle_connection(&mut stream, registry, &token).await.is_err() {
+                                let _ = stream.disconnect();
+                            }
+                        });
                     },
                     _ = tasks.join_next(), if !tasks.is_empty() => (),
                 }

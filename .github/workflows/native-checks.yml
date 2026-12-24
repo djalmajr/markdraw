@@ -57,28 +57,15 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: cargo check --locked --all-targets
 
-      - name: MCP server unit tests
+      # Paths, permissions, processes and windows have code of their own on each
+      # system, which only these runners exercise. The symlink test of the media
+      # read fails, not skips, when the runner cannot create symlinks.
+      - name: Unit tests
         shell: bash
         working-directory: apps/desktop/src-tauri
-        run: cargo test --locked --lib mcp_server
+        run: cargo test --locked --lib --no-fail-fast
 
       - name: MCP server stdio tests
         shell: bash
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked --test mcp_stdio
-
-      # Process groups and Job Objects, waitid and no-follow opens have
-      # per-platform code paths that only these runners exercise.
-      - name: Model listing unit tests
-        shell: bash
-        working-directory: apps/desktop/src-tauri
-        run: cargo test --locked --lib model_list
-
-      # The confined media read: reparse points and junctions (Windows), the
-      # handle chain and the admission budget. The symlink test fails, not
-      # skips, on CI when the runner cannot create symlinks.
-      - name: Media read unit tests
-        if: runner.os == 'Windows'
-        shell: bash
-        working-directory: apps/desktop/src-tauri
-        run: cargo test --locked --lib media_read
