@@ -10,26 +10,32 @@
 // Tauri ships in `frontendDist` (prod). The iframe then loads it same-origin
 // from `/excalidraw/index.html`.
 //
-// Idempotent: skips when the output already exists (fast `tauri dev` restarts).
-// Force a refresh with `--force` or `FORCE_EXCALIDRAW_GUEST=1`.
+// The guest is one exact commit of that repo (`REPO_COMMIT`), so the same version
+// of the app always has the same guest. To take a newer one, change the constant.
+//
+// Idempotent: skips when the output is already of that commit (fast `tauri dev`
+// restarts); the commit is kept in `frame-commit.txt` next to the output. Force a
+// refresh with `--force` or `FORCE_EXCALIDRAW_GUEST=1`.
 //
 // Local guest development: point `FRAME_LOCAL_DIR` at a checkout of the frame
-// repo to build THAT instead of cloning `main` from GitHub. This is how a guest
+// repo to build THAT instead of the pinned commit from GitHub. This is how a guest
 // change (e.g. a new SDK RPC) is tested end-to-end in the app BEFORE it's pushed
-// — implies `--force`, since the local tree is the whole point of using it.
+// — implies `--force`, since the local tree is the whole point of using it. The next
+// run without it builds the pinned commit again.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_URL = "https://github.com/djalmajr/frame.git";
-const REPO_REF = "main";
+const REPO_COMMIT = "bf3023ca23dbb8bedf9354c6c33610d9ea46cc1f";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(here, "..");
 const cacheRoot = join(desktopRoot, ".cache", "frame");
 const outDir = join(desktopRoot, "public", "excalidraw");
+const stampFile = join(outDir, "frame-commit.txt");
 
 const localDir = process.env.FRAME_LOCAL_DIR ? resolve(process.env.FRAME_LOCAL_DIR) : null;
 // A local checkout is the source of truth when set — always rebuild from it.
@@ -43,8 +49,9 @@ function log(msg) {
   console.log(`[excalidraw-guest] ${msg}`);
 }
 
-if (existsSync(join(outDir, "index.html")) && !force) {
-  log("guest already present in public/excalidraw — skipping (use --force to refresh)");
+const presentCommit = existsSync(stampFile) ? readFileSync(stampFile, "utf8").trim() : null;
+if (existsSync(join(outDir, "index.html")) && presentCommit === REPO_COMMIT && !force) {
+  log(`guest ${REPO_COMMIT.slice(0, 8)} already present in public/excalidraw — skipping (use --force to refresh)`);
   process.exit(0);
 }
 
@@ -60,18 +67,27 @@ if (localDir) {
   repoRoot = localDir;
 } else {
   repoRoot = cacheRoot;
-  log(force ? "refreshing guest bundle…" : "guest bundle missing — building it…");
-  // 1) Clone (or update) the sibling frame repo into a git-ignored cache.
-  if (existsSync(join(cacheRoot, ".git"))) {
-    log(`updating ${REPO_URL} (${REPO_REF})`);
-    run("git", ["fetch", "--depth", "1", "origin", REPO_REF], cacheRoot);
-    run("git", ["reset", "--hard", `origin/${REPO_REF}`], cacheRoot);
-  } else {
-    log(`cloning ${REPO_URL} (${REPO_REF})`);
+  log(`building guest ${REPO_COMMIT.slice(0, 8)}…`);
+  // 1) Bring the git-ignored cache of the sibling frame repo to the commit.
+  if (!existsSync(join(cacheRoot, ".git"))) {
     rmSync(cacheRoot, { recursive: true, force: true });
-    mkdirSync(dirname(cacheRoot), { recursive: true });
-    run("git", ["clone", "--depth", "1", "--branch", REPO_REF, REPO_URL, cacheRoot]);
+    mkdirSync(cacheRoot, { recursive: true });
+    run("git", ["init", "--quiet"], cacheRoot);
   }
+  const has = (commit) => {
+    try {
+      execFileSync("git", ["cat-file", "-e", `${commit}^{commit}`], { cwd: cacheRoot, stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!has(REPO_COMMIT)) {
+    log(`fetching ${REPO_URL} (${REPO_COMMIT})`);
+    run("git", ["fetch", "--depth", "1", REPO_URL, REPO_COMMIT], cacheRoot);
+  }
+  // Also undoes what `bun install` wrote into the lockfile.
+  run("git", ["reset", "--hard", REPO_COMMIT], cacheRoot);
 }
 
 const guestDir = join(repoRoot, "apps", "app-excalidraw");
@@ -109,5 +125,7 @@ if (!existsSync(join(builtDist, "index.html"))) {
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(dirname(outDir), { recursive: true });
 cpSync(builtDist, outDir, { recursive: true });
+// Last: an output that was copied only in part has no commit, and is built again.
+writeFileSync(stampFile, `${localDir ? "local" : REPO_COMMIT}\n`);
 
 log(`done → ${outDir}`);
