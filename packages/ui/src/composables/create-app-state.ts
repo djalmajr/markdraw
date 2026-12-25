@@ -1334,6 +1334,13 @@ export function createAppState(config: AppStateConfig) {
     aiSessions.archiveSession(id);
     reconcileActiveTab();
   }
+  /** Whether deleting a chat loses something: a message, or a draft that waits.
+   *  The text in the field on the screen is not here: only the panel has it. */
+  function chatHasContent(id: string): boolean {
+    if (aiSessions.hasMessages(id)) return true;
+    const draftId = aiSessions.draftIdOf(id);
+    return draftId !== undefined && aiDrafts.has(draftId);
+  }
   /** Permanently delete a chat and reconcile the active tab. */
   function deleteChat(id: string): void {
     aiSessions.deleteSession(id);
@@ -2369,6 +2376,7 @@ export function createAppState(config: AppStateConfig) {
     openChatFromHistory,
     closeChat,
     archiveChat,
+    chatHasContent,
     deleteChat,
     renameChat,
     forkChat,

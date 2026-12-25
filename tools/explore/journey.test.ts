@@ -139,7 +139,9 @@ describe("the policy", () => {
   test("names what is known after the rules, and keeps the defects with a card out of it", () => {
     const [rules, known, ...rest] = policyOf(read("")).split(" Known, do not report: ");
     expect(rest).toEqual([]);
-    expect(rules).toEndWith("If a step needs any of these, stop and report it as blocked instead of doing it.");
+    const [limits, writing] = rules!.split(" To write in the text editor, ");
+    expect(limits).toEndWith("If a step needs any of these, stop and report it as blocked instead of doing it.");
+    expect(writing).toStartWith("tap the line and then type with no target");
     expect(known).toContain("in a dropdown menu and in the theme list your arrow keys may do nothing");
     // MRK-201: the arrow keys of a person fail there too, so the run must report it.
     expect(known).not.toMatch(/\btabs?\b|radio|chat mode/i);

@@ -1,29 +1,15 @@
-// Bugbash HI2/AT11 (ai-history-threads + ai-attachments-and-
-// context explore triage, 2026-12-16, phase 1 static): (1) typing
-// a chat's displayed title ("New chat") into "Search chats…"
-// removed every row; (2) a no-match query showed "No chats yet"
-// although chats exist. Verdict: app defect, one cause each.
-// (1) Rows display `s.title || defaultTitle` (ChatHistoryMenu
-// label, packages/ui/src/components/chat-history-menu.tsx), but
-// searchChatSessions (packages/core/src/ai-chat-sessions.ts)
-// matches only the stored title — untitled chats store "" and
-// render the localized default, so their visible name is
-// unsearchable. (2) The popover's isEmpty() is true for any
-// empty grouping — zero chats and zero matches render the same
-// ai_history_empty text ("No chats yet",
-// chat-history-menu.tsx), conflating the two states. Expected
-// failures until search matches the displayed label and the
-// no-match state reads differently from the no-chats state
-// (exact wording is the fixer's choice; case 2 pins only that
-// "No chats yet" does not appear when chats exist).
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Bugbash HI2/AT11 (ai-history-threads + ai-attachments-and-context explore
+// triage, 2026-12-16), fixed in MRK-58 and MRK-59: "Search chats…" compared the
+// stored title, which an untitled chat does not have, so its name on the screen
+// ("New chat") was never found; and a search without a match said "No chats
+// yet" although there were chats.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -74,14 +60,13 @@ describe("bugbash HI2 chat history search", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "HI2 app defect: searchChatSessions matches the stored title only, so the displayed default title of an untitled chat is unsearchable",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", /chat history/i).tap();
       expect(String(await tauri.evalJs(HISTORY_TEXT_JS))).toContain("New chat");
       await screen.getByPlaceholder("Search chats…").fill("New chat");
-      expect(String(await tauri.evalJs(HISTORY_TEXT_JS))).toContain("New chat");
+      expect(await settled(async () => String(await tauri.evalJs(HISTORY_TEXT_JS)))).toContain("New chat");
     },
   );
 
@@ -90,14 +75,15 @@ describe("bugbash HI2 chat history search", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AT11 app defect: the filtered-empty state reuses the no-chats-yet text, conflating no matches with no chats at all",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", /chat history/i).tap();
       expect(String(await tauri.evalJs(HISTORY_TEXT_JS))).toContain("New chat");
       await screen.getByPlaceholder("Search chats…").fill("zzqx");
-      await expect(screen.getByText("No chats yet")).toHaveCount(0);
+      await expect
+        .poll(async () => String(await tauri.evalJs(HISTORY_TEXT_JS)))
+        .toBe("No chat matches your search.");
     },
   );
 });

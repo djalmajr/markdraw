@@ -1,35 +1,11 @@
-// Bugbash HI3/HI7/HI8 (ai-history-threads explore triage,
-// 2026-12-16, phase 1 static): "Archive" on a history row left
-// no Archived group and no Restore item (HI3); the same click on
-// a chat with no open tab opened it instead (HI8); duplicating
-// an archived chat dropped the Archived group (HI7). Verdict:
-// app defect, one cause — the MRK-46 bubbling class on a new
-// surface. Each history row is a div whose onClick activates the
-// chat (packages/ui/src/components/chat-history-menu.tsx, Row);
-// the row's DropdownMenu is a DOM descendant, the trigger stops
-// propagation but the menu items do not, so an item click also
-// activates the row: archiveSession then openFromHistory (which
-// patches isArchived back to false,
-// packages/ui/src/composables/create-ai-chat-sessions.ts)
-// cancels the archive (HI3/HI8), and fork-then-activate
-// un-archives the source row (HI7). The Archived group, Restore
-// item and grouping logic all exist and are unit-tested
-// (chat-history-menu.vtest.tsx); only the click path is broken.
-// Expected failures until row-menu items stop propagation (or
-// the row activates on the title only). Case 2 archives through
-// the tab context menu (which does not bubble) to set up the
-// HI7 duplicate. "Archived" stays on screen for about 200 ms after
-// the item is clicked, until the click that reached the row closes
-// the popover, so each case reads the history after opening it again.
-// Fix round 1 (review F3): the history row's "More options"
-// trigger is opened by a DOM click scoped to the history
-// popover (`.rp-history .rp-history-row-menu`, the trigger in
-// chat-history-menu.tsx) — an unscoped accessible-name tap is
-// ambiguous: the right-panel strip overflow carries the same
-// name (right-panel-tabs.tsx, ai_more_options) as do tree-row
-// buttons, and the engine's strict single-match tap would
-// never flip green even after the bubbling fix. (Emptying the
-// tree filter is no longer needed for scoping.)
+// Bugbash HI3/HI7/HI8 (ai-history-threads explore triage, 2026-12-16), fixed
+// in MRK-57: "Archive" in the menu of a history row left no Archived group and
+// no Restore item (HI3), opened a chat that had no tab (HI8), and "Duplicate
+// chat" on an archived one took the original out of Archived (HI7). The menu
+// was inside the row (packages/ui/src/components/chat-history-menu.tsx), so
+// the click on an item also opened the chat of the row. Each case reads the
+// history after opening it again: only a new one shows what the app ended with.
+// The menu of a row is opened by a DOM click scoped to the history popover.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,11 +74,7 @@ async function openHistoryRowMenu(
   );
 }
 
-/**
- * Closes the history and opens it again. A menu item leaves the popover as it
- * was for about 200 ms, "Archived" included, before the click that reached the
- * row closes it: only a new one shows what the app ended with.
- */
+/** Closes the history and opens it again, to read what the app ended with. */
 async function reopenHistory(
   screen: Screen,
   tauri: TauriFixtures["tauri"],
@@ -122,7 +94,6 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "HI3/HI8 app defect: the row-menu item click bubbles to the row's activate handler, which un-archives/reopens the chat just archived",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -145,7 +116,6 @@ describe("bugbash HI3/HI7/HI8 history row menu", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "HI7 app defect: same bubbling — Duplicate's click also activates the archived row, un-archiving the original",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
