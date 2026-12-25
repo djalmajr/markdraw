@@ -212,7 +212,7 @@ describe.each(USES)("the name field of a $what", (use) => {
     ["exists since the check", "File exists (os error 17)", "“x.md” already exists here. Type another name."],
     ["no permission", "Permission denied (os error 13)", "The system did not allow “x.md” here. Check the permissions of the folder."],
     ["too long", "File name too long (os error 36)", "“x.md” is too long. Type a shorter name."],
-    ["refused by the system", "Nome inválido. (os error 123)", null],
+    ["refused by the system", "Argumento inválido (os error 22)", "The system does not accept the name “x.md”. Type another name."],
     ["another failure", "No space left on device (os error 28)", "“x.md” could not be saved. Check the disk and try again."],
   ])("disk, %s: stays open with the text, the focus and the reason", async (_what, message, expected) => {
     shell.host.answer = errors(message);
@@ -221,7 +221,7 @@ describe.each(USES)("the name field of a $what", (use) => {
     expect(shell.asked).toEqual([use.asked("x.md")]);
     expect(text()).toBe("x.md");
     expect(document.activeElement).toBe(field());
-    expect(reason()).toBe(expected ?? use.invalid("x.md"));
+    expect(reason()).toBe(expected);
     expect(notices()).toEqual([]);
   });
 
@@ -255,6 +255,17 @@ describe.each(USES)("the name field of a $what", (use) => {
     await press("Enter");
     expect(shell.asked).toEqual([use.asked("taken.md"), use.asked(VALID)]);
     expect(field()).toBeNull();
+  });
+
+  it("a corrected name is asked for by leaving the field", async () => {
+    await refuseExisting();
+    shell.host.answer = () => {};
+    type(VALID);
+    field()!.blur();
+    await settle();
+    expect(shell.asked).toEqual([use.asked("taken.md"), use.asked(VALID)]);
+    expect(field()).toBeNull();
+    expect(notices()).toEqual([]);
   });
 
   it("Enter on the refused name asks the disk again: it can have changed", async () => {
@@ -325,6 +336,46 @@ describe.each(USES)("the name field of a $what", (use) => {
     await settle();
     expect(shell.asked).toEqual([use.asked(VALID)]);
     expect(field()).toBeNull();
+  });
+
+  const readOnly = () => {
+    const el = field()!;
+    return el instanceof HTMLInputElement ? el.readOnly : el.getAttribute("aria-readonly") === "true";
+  };
+
+  it("the name does not change while the disk works, and a late refusal is about the name on the screen", async () => {
+    const disk = slowDisk();
+    expect(readOnly()).toBe(false);
+    type("taken.md");
+    await press("Enter");
+    expect(readOnly()).toBe(true);
+    type("fresh.md");
+    expect(text()).toBe("taken.md");
+    disk.reject(new Error(use.exists));
+    await settle();
+    expect([text(), reason()]).toEqual(["taken.md", "“taken.md” already exists here. Type another name."]);
+    expect(document.activeElement).toBe(field());
+    // The field takes text again, and leaving it asks for the newer name.
+    expect(readOnly()).toBe(false);
+    shell.host.answer = () => {};
+    type("fresh.md");
+    expect([text(), reason()]).toEqual(["fresh.md", null]);
+    field()!.blur();
+    await settle();
+    expect(shell.asked).toEqual([use.asked("taken.md"), use.asked("fresh.md")]);
+  });
+
+  it("the name does not change while the disk works, so a late success loses no text", async () => {
+    const disk = slowDisk();
+    type("one.md");
+    await press("Enter");
+    type("two.md");
+    expect(text()).toBe("one.md");
+    disk.resolve();
+    await settle();
+    expect(shell.asked).toEqual([use.asked("one.md")]);
+    expect(field()).toBeNull();
+    expect(notices()).toEqual([]);
   });
 
   it("Escape while the disk works closes the field, and a late refusal says nothing", async () => {
@@ -472,8 +523,9 @@ describe.each(USES.slice(0, 2))("a path in the name field of a $what", (use) => 
 
   it.each([
     [use.exists, "“page.md/x.md” already exists here. Type another name."],
-    ["File exists (os error 17)", "“page.md/x.md” needs a folder where there is a file. Type another path."],
-    ["Not a directory (os error 20)", "“page.md/x.md” needs a folder where there is a file. Type another path."],
+    ["File exists (os error 17)", "A name in “page.md/x.md” already belongs to a file. Type another path."],
+    ["Not a directory (os error 20)", "A name in “page.md/x.md” already belongs to a file. Type another path."],
+    ["destination escapes workspace root", "“page.md/x.md” leads to a folder outside this workspace. Type another path."],
     ["Permission denied (os error 13)", "The system did not allow “page.md/x.md” here. Check the permissions of the folder."],
   ])("refused by the disk with %s: the whole path stays, with the focus", async (message, reason) => {
     const shell = mountShell();
@@ -499,8 +551,88 @@ describe.each(USES.slice(0, 2))("a path in the name field of a $what", (use) => 
     expect(said("es")).toBe("“a//b” no es una ruta válida. Entre cada / usa un nombre distinto de “..” y sin \\ : * ? \" < > |");
     shell.host.answer = () => Promise.reject(new Error("Not a directory (os error 20)"));
     await enter(shell, "a/b");
-    expect(said("pt-BR")).toBe("“a/b” precisa de uma pasta onde existe um arquivo. Digite outro caminho.");
-    expect(said("es")).toBe("“a/b” necesita una carpeta donde hay un archivo. Escribe otra ruta.");
+    expect(said("pt-BR")).toBe("Um nome em “a/b” já pertence a um arquivo. Digite outro caminho.");
+    expect(said("es")).toBe("Un nombre en “a/b” ya pertenece a un archivo. Escribe otra ruta.");
+  });
+});
+
+describe("a second request while the first is on the disk", () => {
+  it.each(["file", "folder"] as const)("the first new %s, once created, leaves the second field open", async (kind) => {
+    const shell = mountShell();
+    const disk = Promise.withResolvers<void>();
+    shell.host.answer = () => disk.promise;
+    const field = () => shell.container.querySelector<HTMLInputElement>(".tree-create-input");
+    shell.state.setCreatingAt({ parentPath: "docs", rootId: "/one", kind });
+    await settle();
+    fireEvent.input(field()!, { target: { value: "first" } });
+    fireEvent.keyDown(field()!, { key: "Enter" });
+    await settle();
+    shell.state.setCreatingAt({ parentPath: "", rootId: "/one", kind });
+    await settle();
+    fireEvent.input(field()!, { target: { value: "second" } });
+    disk.resolve();
+    await settle();
+    expect(field()?.value).toBe("second");
+    expect(document.activeElement).toBe(field());
+    expect(shell.asked).toEqual([`${kind} /one/docs/first`]);
+  });
+});
+
+describe("a rename in the shell", () => {
+  const rename = USES[2]!;
+  const field = (shell: Shell) => shell.container.querySelector<HTMLElement>(rename.selector);
+
+  async function renameTo(shell: Shell, name: string) {
+    rename.open(shell);
+    await settle();
+    field(shell)!.textContent = name;
+    fireEvent.input(field(shell)!);
+    fireEvent.keyDown(field(shell)!, { key: "Enter" });
+    await settle();
+  }
+
+  it("F2 again on the refused row keeps the text and the reason, and takes the focus back", async () => {
+    const shell = mountShell();
+    shell.host.answer = () => Promise.reject(new Error("destination already exists"));
+    await renameTo(shell, "taken.md");
+    const nav = shell.container.querySelector<HTMLElement>("nav.file-tree")!;
+    nav.focus();
+    await settle();
+    const press = (key: string) => {
+      fireEvent.keyDown(nav, { key });
+      flush();
+    };
+    const marked = () => nav.querySelector<HTMLElement>(".tree-item.focused")?.dataset.path;
+    press("Home");
+    for (let i = 0; i < 6 && marked() !== "docs/page.md"; i += 1) press("ArrowDown");
+    expect(marked()).toBe("docs/page.md");
+    press("F2");
+    await settle();
+    expect(field(shell)?.textContent).toBe("taken.md");
+    expect(document.activeElement).toBe(field(shell));
+    expect(shell.container.querySelector(".tree-name-refusal")!.textContent).toContain("“taken.md” already exists");
+    expect(document.querySelectorAll('[data-slot="toast-title"]')).toHaveLength(0);
+  });
+
+  it("text that would change the name is stopped only while the disk works", async () => {
+    const shell = mountShell();
+    const disk = Promise.withResolvers<void>();
+    shell.host.answer = () => disk.promise;
+    const typing = () => {
+      const event = new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: "x" });
+      field(shell)!.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    rename.open(shell);
+    await settle();
+    expect(typing()).toBe(false);
+    field(shell)!.textContent = "taken.md";
+    fireEvent.keyDown(field(shell)!, { key: "Enter" });
+    await settle();
+    expect(typing()).toBe(true);
+    disk.reject(new Error("destination already exists"));
+    await settle();
+    expect(typing()).toBe(false);
   });
 });
 

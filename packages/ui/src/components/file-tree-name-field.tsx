@@ -22,6 +22,8 @@ function refusalText(refusal: NameRefusal, path: boolean): string {
     case "exists": return m.tree_name_exists({ name });
     case "file-in-path": return m.tree_name_file_in_path({ name });
     case "invalid": return path ? m.tree_path_invalid({ name }) : m.tree_name_invalid({ name });
+    case "not-accepted": return m.tree_name_not_accepted({ name });
+    case "outside": return m.tree_name_outside({ name });
     case "too-long": return m.tree_name_too_long({ name });
     case "denied": return m.tree_name_denied({ name });
     case "failed": return m.tree_name_failed({ name });
@@ -61,10 +63,14 @@ export function createNameField(original?: string) {
     /** The refused name is still in the field, as it was refused. */
     isRefused: () => refused,
 
-    typed(text: string): void {
+    /** Takes a change of the text. False while the disk works on the name: its
+     *  answer is about that name, so the field keeps it until then. */
+    typed(text: string): boolean {
+      if (running) return false;
       this.draft = text;
       refused = false;
       setRefusal(null);
+      return true;
     },
 
     /** Asks for the name. True when the entry has it. */

@@ -17,6 +17,8 @@ import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.t
 import { createEntryHandler } from "../../../../apps/desktop/src/lib/create-entry.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { FileTree } from "./file-tree.tsx";
+import { Toaster } from "./ui/toast.tsx";
+import { toast } from "@ui-sdk/solid/toast";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
 
 // Minimal AppState stub — only the fields FileTreeItem actually reads.
@@ -1477,6 +1479,31 @@ describe("FileTree inline rename with the same name in two folders", () => {
     expect(tree.editing()).toEqual([]);
   });
 
+  it.each([
+    { left: true, where: "stays where the person went" },
+    { left: false, where: "goes to the tree when it was in the name" },
+  ])("a rename that ends late: the focus $where", async ({ left }) => {
+    const tree = mountTwoFolders();
+    const disk = Promise.withResolvers<void>();
+    // The answer comes before the tree is read again, so the row is still there.
+    tree.onRename.mockImplementation(() => disk.promise);
+    startRename.F2(tree, tree.row("inner", "README.md"));
+    await settle();
+    fireEvent.keyDown(typeName("late.md"), { key: "Enter" });
+    const editor = document.createElement("textarea");
+    document.body.append(editor);
+    try {
+      if (left) editor.focus();
+      await settle();
+      disk.resolve();
+      await settle();
+      expect(tree.editing()).toEqual([]);
+      expect(document.activeElement).toBe(left ? editor : tree.nav);
+    } finally {
+      editor.remove();
+    }
+  });
+
   it("ArrowLeft goes to the parent folder of the same open folder", () => {
     const tree = mountTwoFolders();
     fireEvent.click(tree.row("inner", "docs").querySelector(".tree-chevron")!);
@@ -1723,6 +1750,94 @@ describe("FileTree inline rename while a document is open", () => {
     await settle();
     expect(app.names()).toContain("other.md");
     expect(app.editing()).toEqual([]);
+  });
+
+  /** A place outside the tree with the focus, as the editor has it. */
+  async function elsewhere(run: (editor: HTMLElement) => Promise<void>) {
+    const editor = document.createElement("textarea");
+    document.body.append(editor);
+    try {
+      editor.focus();
+      await settle();
+      expect(document.activeElement).toBe(editor);
+      await run(editor);
+    } finally {
+      editor.remove();
+    }
+  }
+  const told = () => [...document.querySelectorAll('[data-slot="toast-title"]')].map((el) => el.textContent);
+
+  describe("a rename and another document", () => {
+    beforeEach(() => {
+      // The tests before this one can leave a notice in the store of the toasts.
+      toast.dismiss();
+      flush();
+      render(() => <Toaster />);
+      expect(told()).toEqual([]);
+    });
+    afterEach(() => {
+      toast.dismiss();
+      flush();
+    });
+    const DROPPED = "“a:b.md” was not saved: the name field closed.";
+
+    async function refusedRename() {
+      const app = await mountApp("/a");
+      await app.open("/a/docs/page.md");
+      await app.open("/a/notes.md");
+      await app.chooseRename("/a/other.md");
+      fireEvent.input(typeName("a:b.md"));
+      fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+      await settle();
+      expect(app.editing()).toEqual(["/a/other.md"]);
+      return app;
+    }
+
+    it("ends a refused rename, tells the name, and leaves the focus where the person writes", async () => {
+      const app = await refusedRename();
+      await elsewhere(async (editor) => {
+        await app.showTab("/a/docs/page.md");
+        expect(app.editing()).toEqual([]);
+        expect(told()).toEqual([DROPPED]);
+        expect(document.activeElement).toBe(editor);
+      });
+    });
+
+    it("ends a refused rename that has the focus, and the tree takes it", async () => {
+      const app = await refusedRename();
+      expect(document.activeElement).toBe(app.name("/a/other.md"));
+      await app.showTab("/a/docs/page.md");
+      expect(app.editing()).toEqual([]);
+      expect(told()).toEqual([DROPPED]);
+      expect(document.activeElement).toBe(app.row("/a/other.md").closest("nav"));
+    });
+
+    it("does not end a rename that is at work on the disk", async () => {
+      const app = await mountApp("/a");
+      await app.open("/a/docs/page.md");
+      await app.open("/a/notes.md");
+      await app.chooseRename("/a/other.md");
+      const release = hold("rename_file /a/other.md");
+      fireEvent.keyDown(typeName("moved.md"), { key: "Enter" });
+      await settle();
+      await app.showTab("/a/docs/page.md");
+      expect(app.editing()).toEqual(["/a/other.md"]);
+      expect(app.name("/a/other.md").textContent).toBe("moved.md");
+      release();
+      await settle();
+      expect(app.editing()).toEqual([]);
+      expect(app.names()).toContain("moved.md");
+      expect(told()).toEqual([]);
+    });
+  });
+
+  it("leaving a name that did not change ends the edit and leaves the focus where the person went", async () => {
+    const app = await mountApp("/a");
+    await app.chooseRename("/a/other.md");
+    await elsewhere(async (editor) => {
+      expect(app.editing()).toEqual([]);
+      expect(document.activeElement).toBe(editor);
+    });
   });
 
   it("a rename the disk refuses keeps the edit with the typed name, and Escape puts the old one back", async () => {

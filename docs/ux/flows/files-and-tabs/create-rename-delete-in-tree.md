@@ -7,8 +7,8 @@ preconditions:
   - Cópia descartável de `apps/desktop/e2e/fixtures/sample-workspace` aberta como workspace
 walkable: yes
 coverage:
-  - `packages/ui/src/components/file-tree.vtest.tsx:230`
-  - `packages/ui/src/components/file-tree.vtest.tsx:258`
+  - `packages/ui/src/components/file-tree.vtest.tsx:233`
+  - `packages/ui/src/components/file-tree.vtest.tsx:261`
   - `tests/e2e/tauri/golden-path.e2e.ts:103`
   - `tests/e2e/tauri/rename-same-name-in-two-folders.e2e.ts:106`
   - `tests/e2e/tauri/create-with-hidden-sidebar.e2e.ts:95`

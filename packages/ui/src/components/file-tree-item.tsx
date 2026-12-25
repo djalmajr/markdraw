@@ -325,6 +325,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
     const request = editRequest();
     return request && nameFieldOf(request).refusal();
   };
+  const editBusy = () => {
+    const request = editRequest();
+    return !!request && nameFieldOf(request).busy();
+  };
   type EditRequest = NonNullable<ReturnType<typeof editRequest>>;
 
   /** The new entry asked for right inside this folder. */
@@ -407,7 +411,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
       if (!request || nameFieldOf(request).busy()) return;
       keepDraft(request);
       nameFieldOf(request).leave();
-      closeRename();
+      closeRename(request);
     },
   );
 
@@ -689,9 +693,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
     nav?.focus();
   }
 
-  function closeRename() {
+  /** The tree takes the focus only from the name: the person can be elsewhere
+   *  by the time a refused or slow rename ends. */
+  function closeRename(request: EditRequest) {
+    const inName = nameFieldOf(request).focused && document.activeElement === nameRef;
     app.setEditingPath(null);
-    focusNav();
+    if (inName) focusNav();
   }
 
   function commitRename() {
@@ -708,14 +715,15 @@ export function FileTreeItem(props: FileTreeItemProps) {
     void field.submit(next, () => onRename(entry, rootId, next)).then((renamed) => {
       // By the time a slow rename ends, another row can be in edit mode: that
       // edit is not this one's to close.
-      if (renamed && app.editingPath() === request) closeRename();
+      if (renamed && app.editingPath() === request) closeRename(request);
     });
   }
 
   function cancelRename() {
     const request = editRequest();
-    if (request) nameFieldOf(request).cancel();
-    closeRename();
+    if (!request) return;
+    nameFieldOf(request).cancel();
+    closeRename(request);
   }
 
   function handleNameKeyDown(e: KeyboardEvent) {
@@ -794,12 +802,19 @@ export function FileTreeItem(props: FileTreeItemProps) {
             
             contenteditable={isEditing()}
             role={isEditing() ? "textbox" : undefined}
+            aria-readonly={editBusy() ? "true" : undefined}
             aria-invalid={editRefusal() ? "true" : undefined}
             aria-describedby={editRefusal() ? refusalId : undefined}
             spellcheck={false}
+            onBeforeInput={(e) => {
+              if (editBusy()) e.preventDefault();
+            }}
             onInput={(e) => {
               const request = editRequest();
-              if (request) nameFieldOf(request).typed(e.currentTarget.textContent ?? "");
+              if (!request) return;
+              const field = nameFieldOf(request);
+              // Text composed by an input method cannot be prevented above.
+              if (!field.typed(e.currentTarget.textContent ?? "")) e.currentTarget.textContent = field.draft;
             }}
             onFocus={() => {
               const request = editRequest();

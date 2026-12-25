@@ -155,11 +155,12 @@ export function CreateRow(props: CreateRowProps) {
           spellcheck={false}
           autocomplete="off"
           placeholder={(useLocale(), props.kind === "file" ? m.tree_create_file_placeholder() : m.tree_create_folder_placeholder())}
+          readonly={field.busy()}
           aria-invalid={field.refusal() ? "true" : undefined}
           aria-describedby={field.refusal() ? noteId : undefined}
           onInput={(e) => {
             interacted = true;
-            field.typed(e.currentTarget.value);
+            if (!field.typed(e.currentTarget.value)) e.currentTarget.value = field.draft ?? "";
           }}
           onKeyDown={onKeyDown}
           onFocus={() => { field.focused = true; }}

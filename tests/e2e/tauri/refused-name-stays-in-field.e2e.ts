@@ -108,7 +108,7 @@ describe("create-rename-delete-in-tree: a refused name", () => {
       await expect(input).toBeVisible();
       await input.fill("beta.md/today.md");
       await input.press("Enter");
-      const reason = "“beta.md/today.md” needs a folder where there is a file. Type another path.";
+      const reason = "A name in “beta.md/today.md” already belongs to a file. Type another path.";
       await expect.poll(() => field(tauri), { timeout: 10_000 }).toEqual(refused("beta.md/today.md", reason));
       expectUntouched(folder);
 
