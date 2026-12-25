@@ -128,6 +128,24 @@ async function openFromTree(screen: Screen, tauri: Tauri, file: string): Promise
   await expect.poll(async () => (await seen(tauri)).chips).toEqual([file]);
 }
 
+/** Renames a file with F2 on its row of the tree. */
+const renameInTree = (tauri: Tauri, from: string, to: string) =>
+  tauri.evalJs(`(async () => {
+    const row = Array.from(document.querySelectorAll('.tree-item')).find((el) => el.querySelector('.tree-name')?.textContent.trim() === ${JSON.stringify(from)});
+    if (!row) throw new Error('tree row not found');
+    const press = (target, key) => target.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
+    press(row, 'F2');
+    let name = null;
+    for (let i = 0; i < 100 && !name; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (document.activeElement?.matches('.tree-item [contenteditable]')) name = document.activeElement;
+    }
+    if (!name) throw new Error('F2 opened no name');
+    name.textContent = ${JSON.stringify(to)};
+    press(name, 'Enter');
+    return 'renamed';
+  })()`);
+
 /** The files on the row of each waiting message. */
 async function waitingFiles(tauri: Tauri): Promise<string[][]> {
   return JSON.parse(
@@ -271,6 +289,36 @@ describe("MRK-254 the attached files of a message", () => {
       expect(again!.text).not.toContain("A short AsciiDoc file used by the desktop E2E harness.");
       // The field is still about the open document.
       expect((await seen(tauri)).chips).toEqual(["guide.adoc"]);
+    },
+  );
+
+  // MRK-257: after a rename, the same file went twice, once with its old text.
+  test(
+    "a file renamed after its message goes once in the edit, with its new name and its text of now",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      await record(tauri);
+      await openFromTree(screen, tauri, "notes.md");
+      await addFromTree(screen, tauri, "notes.md");
+      await send(screen, "about the file");
+      await expect.poll(() => filesOf(tauri, "about the file")).toEqual(["notes.md"]);
+      await expect(screen.getByRole("button", "Regenerate")).toBeVisible();
+
+      await renameInTree(tauri, "notes.md", "renamed.md");
+      await expect.poll(async () => (await seen(tauri)).chips).toEqual(["renamed.md"]);
+      writeFileSync(join(wsRoot, "renamed.md"), "# Notes\n\nThe text of now.\n");
+      await expect.poll(async () => tauri.evalJs(`document.body.textContent.includes('The text of now.')`), { timeout: 15_000 }).toBe(true);
+
+      await tauri.evalJs(
+        `(() => { const edit = document.querySelector('.ai-panel [aria-label="Edit and resend"]'); if (!(edit instanceof HTMLElement)) throw new Error('edit button not found'); edit.click(); return 'editing'; })()`,
+      );
+      await expect(composer(screen)).toHaveValue("about the file");
+      expect((await seen(tauri)).chips).toEqual(["renamed.md"]);
+      await send(screen, "about the renamed file");
+      await expect.poll(() => filesOf(tauri, "about the renamed file")).toEqual(["renamed.md"]);
+      const request = (await received(tauri)).find(({ words }) => words === "about the renamed file")!;
+      expect(request.text).toContain("The text of now.");
+      expect(request.text).not.toContain("A short markdown file used by the desktop E2E harness.");
     },
   );
 

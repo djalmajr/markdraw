@@ -19,6 +19,7 @@ import {
   hasStoredChatMessages,
   isQuotaError,
   searchChatSessions,
+  rewriteChatMessages,
   setChatMessages,
   setChatSessionsIndex,
   toPersistedTool,
@@ -285,6 +286,48 @@ describe("messages round-trip", () => {
   it("returns [] on malformed JSON", () => {
     localStorage.setItem(msgsKey("s1"), "nope");
     expect(getChatMessages("s1")).toEqual([]);
+  });
+});
+
+describe("rewriteChatMessages", () => {
+  const renamed: PersistedChatMessage = { role: "user", content: "a", context: [{ kind: "file", label: "a-longer-name.md", path: "a-longer-name.md" }] };
+  const old: PersistedChatMessage = { ...renamed, context: [{ kind: "file", label: "a.md", path: "a.md" }] };
+  /** Every write to the messages of `s1` fails. */
+  function refuse(error: Error): () => void {
+    const write = localStorage.setItem;
+    localStorage.setItem = (key, value) => {
+      if (key === msgsKey("s1")) throw error;
+      write.call(localStorage, key, value);
+    };
+    return () => (localStorage.setItem = write);
+  }
+
+  it("stores the new names", () => {
+    setChatMessages("s1", [old]);
+    expect(rewriteChatMessages("s1", [renamed])).toBe(true);
+    expect(getChatMessages("s1")).toEqual([renamed]);
+  });
+
+  it.each(["QuotaExceededError", "SecurityError"])("%s: nothing is evicted, nothing changes, and it does not throw", (name) => {
+    setChatSessionsIndex({ sessions: [meta(), meta({ id: "s2", isArchived: true })], activeId: "s1" });
+    setChatMessages("s1", [old]);
+    setChatMessages("s2", [renamed]);
+    const restore = refuse(Object.assign(new Error("full"), { name }));
+    try {
+      expect(rewriteChatMessages("s1", [renamed])).toBe(false);
+    } finally {
+      restore();
+    }
+    expect(getChatMessages("s1")).toEqual([old]);
+    expect(getChatMessages("s2")).toEqual([renamed]);
+    expect(getChatSessionsIndex()!.sessions).toHaveLength(2);
+  });
+
+  it("a stored message that cannot be read is not dropped", () => {
+    const raw = JSON.stringify([old, { role: "from a newer version" }]);
+    localStorage.setItem(msgsKey("s1"), raw);
+    expect(rewriteChatMessages("s1", [renamed])).toBe(false);
+    expect(localStorage.getItem(msgsKey("s1"))).toBe(raw);
   });
 });
 

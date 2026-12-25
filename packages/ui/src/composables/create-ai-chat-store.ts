@@ -293,9 +293,8 @@ export interface AiChatStore {
    *  Absent when the host tells no document. */
   documentPlace?: (document: AiOpenDocument) => DocumentPlace;
   /** A file or a folder was renamed or moved: what the messages were sent with,
-   *  and what waits, follow it. True when a message of the conversation shows
-   *  it. */
-  followMove(follow: AiFollow): boolean;
+   *  and what waits, follow it. */
+  followMove(follow: AiFollow): void;
   /** Resolve the tools that go with a request — for the context-usage display.
    *  None when the provider takes none. Swallows errors (returns []), like the send path. */
   listTools(): Promise<AITool[]>;
@@ -1202,10 +1201,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     waitingChanged(message);
   }
 
-  function followMove(follow: AiFollow): boolean {
-    let shows = false;
+  function followMove(follow: AiFollow): void {
     // `turns` has also what the signal does not show yet.
     setMessages((turns) => {
+      let shows = false;
       const next = turns.map((turn) => {
         const sent = sentWith.get(turn);
         const context = turn.context?.map(follow);
@@ -1242,7 +1241,6 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         return drainQueue();
       });
     }
-    return shows;
   }
 
   function clear(): void {

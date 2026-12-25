@@ -825,11 +825,22 @@ export function createAppState(config: AppStateConfig) {
     const rootId = documentRootId(paneManager.activePane());
     return { label: f.name, path: f.path, ...(rootId !== null ? { rootId } : {}) };
   });
+  // Re-show the active-file chip on a file switch. A new name or place of the
+  // same document is no switch: taken out, it stays out.
+  let documentOfChip: AiOpenDocument | null = null;
   createEffect(
-    () => selectedFile()?.path, // re-show the active-file chip on a file switch
-    () => {
-      setActiveFileContextDismissed(false);
-    },
+    () => selectedFile()?.path,
+    (path) =>
+      untrack(() => {
+        const before = documentOfChip;
+        const rootId = documentRootId(paneManager.activePane());
+        documentOfChip =
+          path === undefined
+            ? null
+            : { label: "", path, ...(rootId !== null ? { rootId } : {}), moves: documentMoves.length };
+        const isSame = before && documentOfChip && wholePath(placesNow(before).now) === wholePath(documentOfChip);
+        if (!isSame) setActiveFileContextDismissed(false);
+      }),
   );
 
   // The renames, moves and first saves of documents, in order: a message

@@ -24,6 +24,7 @@ import {
   enforceSessionCap,
   getChatMessages,
   hasStoredChatMessages,
+  rewriteChatMessages,
   setChatMessages,
   setChatSessionsIndex,
   toPersistedTool,
@@ -212,53 +213,78 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     return wireId;
   }
 
-  // The messages of a closed chat as they are stored, and what each was sent
-  // with. In memory only.
-  const closedSentWith = new Map<string, { stored: PersistedChatMessage; sent: SentWith | undefined }[]>();
+  // The messages of a closed chat as they are stored, as they are now (a rename
+  // that had no room in the store is only here), and what each was sent with.
+  // In memory only.
+  type ClosedMessage = { stored: PersistedChatMessage; now: PersistedChatMessage; sent: SentWith | undefined };
+  const closedSentWith = new Map<string, ClosedMessage[]>();
   function keepSentWith(id: string, store: AiChatStore): void {
     const turns = durableTurns(store);
-    const stored = capMessages(mapTurns(turns));
+    const last = capMessages(mapTurns(turns));
     // Only the last messages of a long chat are stored.
-    const cut = turns.length - stored.length;
+    const cut = turns.length - last.length;
+    const stored = oldNamesStored.has(id) ? getChatMessages(id) : last;
     closedSentWith.set(
       id,
-      stored.map((message, i) => ({ stored: message, sent: store.recordedSentWith(cut + i) })),
+      last.map((now, i) => ({ stored: stored[i] ?? now, now, sent: store.recordedSentWith(cut + i) })),
     );
   }
   const isSameMessage = (a: PersistedChatMessage, b: PersistedChatMessage | undefined): boolean =>
     a.role === b?.role &&
     a.content === b.content &&
     (a.context ?? []).map(({ id }) => id).join("\n") === (b.context ?? []).map(({ id }) => id).join("\n");
-  /** The stored messages of a closed chat, and what each was sent with. When
-   *  they are not the ones it had (the storage was full, and older ones stayed),
+  /** The messages of a closed chat, and what each was sent with. When the stored
+   *  ones are not the ones it had (the storage was full, and older ones stayed),
    *  nothing is known: a message must not get the files of another. */
   function closedTurns(id: string): { turns: ChatTurn[]; sent: (SentWith | undefined)[] } {
+    const messages = closedMessages(id);
+    return { turns: hydrateTurns(messages.map(({ now }) => now)), sent: messages.map(({ sent }) => sent) };
+  }
+  function closedMessages(id: string): ClosedMessage[] {
     const messages = getChatMessages(id);
     const kept = closedSentWith.get(id) ?? [];
     const same =
       kept.length === messages.length && kept.every(({ stored }, i) => isSameMessage(stored, messages[i]));
-    return { turns: hydrateTurns(messages), sent: same ? kept.map(({ sent }) => sent) : [] };
+    return same ? kept : messages.map((stored) => ({ stored, now: stored, sent: undefined }));
   }
 
-  /** The chats whose messages changed only by a rename. */
-  const renamedIn = new Set<string>();
+  /** The open chats whose last rename is not in the store. */
+  const oldNamesStored = new Set<string>();
+  /** Store the messages of an open chat after a rename, which says nothing new:
+   *  it takes no room from another chat. */
+  function saveNames(id: string, turns: ChatTurn[]): void {
+    // A message that waits to be saved takes the names with it.
+    if (msgTimers.has(id)) persistMessages(id, turns);
+    else if (rewriteChatMessages(id, mapTurns(turns))) oldNamesStored.delete(id);
+    else oldNamesStored.add(id);
+  }
+
   function followMove(follow: AiFollow): void {
-    const followed = (message: PersistedChatMessage): PersistedChatMessage =>
-      message.context ? { ...message, context: message.context.map(follow) } : message;
-    for (const [id, { store }] of records) if (store.followMove(follow)) renamedIn.add(id);
-    for (const [id, kept] of closedSentWith) {
-      closedSentWith.set(
-        id,
-        kept.map(({ stored, sent }) => ({ stored: followed(stored), sent: sent && followDraft(sent, follow) })),
-      );
-    }
-    if (!hasStorage()) return;
+    for (const { store } of records.values()) store.followMove(follow);
     for (const { id } of untrack(metas)) {
       if (records.has(id)) continue;
-      const stored = getChatMessages(id);
-      const isIn = stored.some(({ context }) => context?.some((item) => follow(item) !== item));
-      if (isIn) setChatMessages(id, stored.map(followed));
+      try {
+        followClosed(id, follow);
+      } catch {
+        // The store cannot be read: the rename goes on without this chat.
+      }
     }
+  }
+  function followClosed(id: string, follow: AiFollow): void {
+    if (!hasStorage()) return;
+    const before = closedMessages(id);
+    const after = before.map(({ now, sent, stored }): ClosedMessage => {
+      const isIn = now.context?.some((item) => follow(item) !== item);
+      return {
+        stored,
+        now: isIn ? { ...now, context: now.context!.map(follow) } : now,
+        sent: sent && followDraft(sent, follow),
+      };
+    });
+    if (after.every(({ now }, i) => now === before[i]!.now)) return;
+    const isStored = rewriteChatMessages(id, after.map(({ now }) => now));
+    // With no room the chat has its new names until the app ends.
+    closedSentWith.set(id, isStored ? after.map((message) => ({ ...message, stored: message.now })) : after);
   }
 
   function flushIndex(): void {
@@ -306,6 +332,27 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
         if (hasStorage()) setChatMessages(id, mapTurns(turns));
       }, 500),
     );
+  }
+
+  /** Whether a rename is all that made `after` out of `before`: it changes the
+   *  context of a turn and nothing else. */
+  function isRename(before: readonly ChatTurn[], after: readonly ChatTurn[]): boolean {
+    const isSameTurn = (a: ChatTurn, b: ChatTurn): boolean =>
+      [...new Set([...Object.keys(a), ...Object.keys(b)])].every(
+        (key) => key === "context" || a[key as keyof ChatTurn] === b[key as keyof ChatTurn],
+      );
+    return (
+      before.length === after.length &&
+      before.some((turn, i) => turn !== after[i]) &&
+      before.every((turn, i) => turn === after[i] || isSameTurn(turn, after[i]!))
+    );
+  }
+  /** Whether `stored` has the messages of `turns`, whatever their files are
+   *  called. */
+  function hasSameWords(stored: PersistedChatMessage[], turns: PersistedChatMessage[]): boolean {
+    const words = (messages: PersistedChatMessage[]): string =>
+      JSON.stringify(messages.map(({ content, role }) => [role, content]));
+    return words(stored) === words(capMessages(turns));
   }
 
   /** Write a session's messages immediately (used before disposing a store so a
@@ -375,6 +422,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           ...(initialSentWith ? { initialSentWith } : {}),
         });
 
+        let saved: readonly ChatTurn[] = initial;
         // Persist + auto-title when this session's turns change. Tracks ONLY the
         // store signals in the compute half; the metas read is untracked to avoid
         // a write→read loop (the apply half calls patchMeta, which writes metas).
@@ -396,10 +444,17 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           },
           (change) => {
             if (!change) return;
+            const before = saved;
+            saved = change.msgs;
             // A rename is no activity of the chat: it keeps its place in the
             // history.
-            const { lastActiveAt, ...patch } = change.patch;
-            patchMeta(id, renamedIn.delete(id) ? patch : { ...patch, lastActiveAt: lastActiveAt! });
+            if (isRename(before, change.msgs)) {
+              saveNames(id, change.msgs);
+              bump();
+              return;
+            }
+            oldNamesStored.delete(id);
+            patchMeta(id, change.patch);
             persistMessages(id, change.msgs);
             schedulePersistIndex();
             bump();
@@ -467,8 +522,16 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     const rec = records.get(id);
     if (rec) {
       if (persistPartial) {
-        flushMessages(id, durableTurns(rec.store));
+        const turns = durableTurns(rec.store);
+        // Nothing is new since a rename that had no room: to close the chat
+        // takes no room from another one either.
+        const isSaved = oldNamesStored.has(id) && hasSameWords(getChatMessages(id), mapTurns(turns));
+        if (!isSaved) {
+          oldNamesStored.delete(id);
+          flushMessages(id, turns);
+        }
         keepSentWith(id, rec.store);
+        oldNamesStored.delete(id);
       }
       rec.store.cancel();
       rec.dispose();
