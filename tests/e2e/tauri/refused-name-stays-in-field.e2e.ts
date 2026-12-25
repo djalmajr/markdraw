@@ -157,7 +157,8 @@ describe("create-rename-delete-in-tree: a refused name", () => {
       const tree = screen.getByRole("navigation");
       await tree.getByText("alpha.md", { exact: true }).tap();
       await expect(screen.getByRole("heading", "Text of alpha.md")).toBeVisible();
-      await tree.getByText("alpha.md", { exact: true }).press("F2");
+      // The click left the focus in the tree: a name in it takes no key.
+      await tree.press("F2");
       let shown = "alpha.md";
       for (const [name, reason] of [["beta.md", EXISTS], ["../beta.md", INVALID_NAME]] as const) {
         // The filter of the tree is a textbox too: the row is the one with the name.

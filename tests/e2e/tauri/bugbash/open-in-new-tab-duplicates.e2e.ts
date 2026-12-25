@@ -18,6 +18,7 @@
 // opens (bubble preview-open vs pinned open) is for phase 2 to
 // confirm on the app; this draft asserts the correct end state.
 // Expected failure until the bubble (or the compound open) is fixed.
+// Fixed by MRK-46: the mark is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -85,7 +86,6 @@ describe("bugbash PV-10 Open in New Tab", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "PV-10 app defect: the row-menu click bubbles into a preview open that recycles the guide tab, and notes.md ends up duplicated",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

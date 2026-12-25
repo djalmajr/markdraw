@@ -11,10 +11,7 @@
 // recording an already-used combination refuses or warns
 // (this draft pins the warning: some visible conflict text;
 // exact wording is the fixer's choice).
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably
-// the row's shortcut button, identified here by the name of the
-// row and its current keys).
+// Fixed by MRK-201/90/91/94: the mark is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,7 +62,6 @@ describe("bugbash ST3 duplicate keybinding", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "ST3 app defect: the keybinding recorder stores overrides with no conflict check, leaving a silently dead duplicate binding",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -82,9 +78,13 @@ describe("bugbash ST3 duplicate keybinding", () => {
         .getByRole("button", { name: /press a key/i })
         .press("Control+l");
 
-      await expect(
-        screen.getByText(/already|conflict|duplicate|in use/i),
-      ).toBeVisible();
+      const dialog = screen.getByRole("alertdialog");
+      await expect(dialog.getByText(/already|conflict|duplicate|in use/i)).toBeVisible();
+      await expect(dialog.getByRole("button", "Open AI chat Ctrl+L")).toBeVisible();
+
+      await dialog.getByRole("button", "Use here Show keyboard shortcuts").tap();
+      await expect(dialog.getByRole("button", "Show keyboard shortcuts Ctrl+L")).toBeVisible();
+      await expect(dialog.getByRole("button", "Open AI chat —")).toBeVisible();
     },
   );
 });

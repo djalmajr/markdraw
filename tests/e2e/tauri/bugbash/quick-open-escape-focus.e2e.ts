@@ -14,8 +14,7 @@
 // Palette has no such machinery. The assertion names the
 // opener (the sidebar filter, focused before Ctrl+P) read via
 // activeElement in the DOM; any restore-to-opener fix passes.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Fixed by MRK-201/90/91/94: the mark is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,15 +68,9 @@ describe("bugbash QO6 Quick Open Escape focus restore", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "QO6 app defect: Palette focuses its input on open (palette.tsx) with no recorded return target and no restore on close, so Escape unmounts the input and focus falls to <body>",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      // The pre-Ctrl+P focus target is the tree navigation itself:
-      // the filter input stopPropagation()s every keydown
-      // (file-tree.tsx search input), so in the real app Ctrl+P
-      // pressed there never reaches the window shortcut handler —
-      // the engine's refusal to claim it on the input is faithful.
       const nav = screen.getByRole("navigation");
       await nav.tap();
       await expect
@@ -98,6 +91,22 @@ describe("bugbash QO6 Quick Open Escape focus restore", () => {
           timeout: 10_000,
         })
         .toBe("nav");
+    },
+  );
+
+  test(
+    "Ctrl+P pressed in the filter opens Quick Open, and Escape goes back to the filter",
+    { platforms: ["tauri"], tags: ["bugbash"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await screen.getByPlaceholder("Filter files…").press("Control+p");
+      const input = screen.getByRole("combobox");
+      await expect(input).toBeVisible();
+      await input.press("Escape");
+      await expect(input).toBeHidden();
+      await expect
+        .poll(async () => String(await tauri.evalJs(READ_ACTIVE_ELEMENT)), { timeout: 10_000 })
+        .toBe("filter");
     },
   );
 });

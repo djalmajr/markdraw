@@ -3,11 +3,14 @@ import type { JSX } from "@solidjs/web";
 import IconSparkles from "~icons/lucide/sparkles";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { detectPlatform } from "@markdraw/core/keyboard-shortcuts.ts";
+import { keysInForce } from "./palette-keys.tsx";
 
-// Platform-correct hint for the ⌘I/Ctrl+I binding (same detection style as
-// editor-diff's MOD_LABEL — a hardcoded ⌘ read wrong on Windows).
-const AI_HINT_KBD =
-  typeof navigator !== "undefined" && navigator.platform.startsWith("Mac") ? "⌘I" : "Ctrl+I";
+/** The keys of "Add selection to chat", in the platform's own signs. */
+function hintKeys(): string {
+  const platform = detectPlatform(typeof navigator === "undefined" ? "" : navigator.platform);
+  return keysInForce("ai.inlineAction", platform).join(platform === "mac" ? "" : "+");
+}
 
 export interface SelectionPopoverProps {
   /** Screen coords of the selection end, or null when hidden. */
@@ -17,7 +20,7 @@ export interface SelectionPopoverProps {
 
 /**
  * A small floating menu anchored under the editor selection — "Add to chat"
- * attaches the selection to the chat as a context chip (also bound to ⌘I).
+ * attaches the selection to the chat as a context chip (also bound to a shortcut).
  * `onMouseDown` is prevented so clicking the button doesn't blur the editor
  * before the action reads the stored selection.
  */
@@ -36,7 +39,9 @@ export function SelectionPopover(props: SelectionPopoverProps): JSX.Element {
           <button type="button" class="selection-popover-btn" onClick={() => props.onAddToChat()}>
             <IconSparkles width={13} height={13} />
             <span>{(useLocale(), m.ai_add_to_chat())}</span>
-            <kbd class="selection-popover-kbd">{AI_HINT_KBD}</kbd>
+            <Show when={hintKeys()}>
+              <kbd class="selection-popover-kbd">{hintKeys()}</kbd>
+            </Show>
           </button>
         </div>
       )}
