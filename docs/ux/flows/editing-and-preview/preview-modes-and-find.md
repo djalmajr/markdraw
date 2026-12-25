@@ -13,6 +13,7 @@ coverage:
   - `packages/ui/src/components/editor.vtest.tsx:299`
   - `packages/ui/src/components/preview.vtest.tsx:142`
   - `packages/ui/src/components/preview.vtest.tsx:154`
+  - `tests/e2e/tauri/document-stays-in-the-preview.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - packages/ui/src/components/editor.tsx
