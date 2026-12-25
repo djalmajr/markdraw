@@ -2675,7 +2675,8 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(editorTextIn(1)).toBe("only in memory");
       }
 
-      it("a type the app does not show", async () => {
+      it("a type the app does not show, with \"Show All Files\" off", async () => {
+        localStorage.setItem("markdraw-file-tree-show-all-files", "false");
         await expectDraftStays(saveTo(`${workspace}/draft.txt`));
         expect(onDisk.get(`${workspace}/draft.txt`)).toBe("only in memory");
       }, APP_TIMEOUT);

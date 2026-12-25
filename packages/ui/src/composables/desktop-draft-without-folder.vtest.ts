@@ -64,7 +64,7 @@ beforeEach(() => {
     }
   });
   vi.stubGlobal("__TAURI_INTERNALS__", {
-    invoke, transformCallback: (callback: (event: unknown) => void) => callbacks.push(callback),
+    invoke, convertFileSrc: (path: string) => `asset://${path}`, transformCallback: (callback: (event: unknown) => void) => callbacks.push(callback),
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
   });
   vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", { unregisterListener: vi.fn() });
@@ -1045,7 +1045,16 @@ describe("a draft saved where the app does not show it (MRK-273)", () => {
   /** The notices about `path`. Each one is on the page twice, also for the screen
    *  reader, and outlives its test. */
   const told = (path: string) => [...new Set(Array.from(document.body.textContent!.matchAll(/Saved to .*?(?:tree|of file)\./g), ([text]) => text))]
-    .filter((text) => text.includes(`${path}.`));
+    .filter((text) => text.includes(`${path}. `));
+
+  /** Turns off "Show All Files", which a new installation has on. */
+  async function hideOtherTypes() {
+    await click(document.querySelector<HTMLElement>('[aria-label="Tree options"]')!);
+    const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')).find((el) => el.textContent?.trim() === "Show All Files");
+    expect(item?.getAttribute("aria-checked"), "on until now").toBe("true");
+    await click(item!);
+    await key({ key: "Escape" });
+  }
 
   it.each([
     { path: `${ONE}/note.txt`, reason: TYPE },
@@ -1055,6 +1064,7 @@ describe("a draft saved where the app does not show it (MRK-273)", () => {
   ])("$path: says where the text is, and asks again only after the next key", async ({ path, reason }) => {
     hideDotFiles();
     await mountWithDraft(0);
+    if (reason === TYPE) await hideOtherTypes();
     saveDialog = path;
     await ctrl("s");
     await wait(300);
@@ -1077,8 +1087,151 @@ describe("a draft saved where the app does not show it (MRK-273)", () => {
     expect(screen()[0]!.tabs).toEqual(["[alpha.md]"]);
   }, TIMEOUT);
 
+  describe("a type that the tree lists only with \"Show All Files\"", () => {
+    /** What pane 0 shows of its document, whatever the viewer. */
+    const view = () => ({
+      shows: screen()[0]!.shows,
+      image: paneAt(0)!.querySelector("img")?.getAttribute("src") ?? null,
+    });
+    const NAMES_OF_TYPES = ["note.txt", "note", "note.png", "note.zip"];
+
+    it.each(NAMES_OF_TYPES)("on, %s: opens as the click in the tree does, in the place of the draft", async (name) => {
+      await mount({ tabs: [["alpha.md"]] });
+      await newDraft(0, "typed");
+      // Its own path: the notices of other tests are still on the page.
+      saveDialog = `${ONE}/on/${name}`;
+      await ctrl("s");
+      await wait(300);
+      expect(told(`${ONE}/on/${name}`)).toEqual([]);
+      expect(screen()[0]!.tabs).toEqual(["alpha.md", `[on/${name}]`]);
+      const opened = view();
+      if (name === "note.png") expect(opened.image).toContain(`${ONE}/on/note.png`);
+      else expect(opened.shows).toBe("text: typed");
+
+      await ctrl("w");
+      expect(dialog(), "nothing to ask about").toBeNull();
+      await openFile(0, `on/${name}`);
+      expect(screen()[0]!.tabs).toContain(`[on/${name}]`);
+      expect(view(), "the click shows the same").toEqual(opened);
+    }, TIMEOUT);
+
+    it.each(NAMES_OF_TYPES)("off, %s: the notice, and the draft stays", async (name) => {
+      await mountWithDraft(0);
+      await hideOtherTypes();
+      saveDialog = `${ONE}/off/${name}`;
+      await ctrl("s");
+      await wait(300);
+      expect(told(`${ONE}/off/${name}`)).toEqual([`Saved to ${ONE}/off/${name}. ${TYPE}`]);
+      expect(screen()[0]).toMatchObject({ tabs: ["alpha.md", "[Draft.md]"], shows: "text: typed" });
+    }, TIMEOUT);
+
+    it("on, a binary file of that type that cannot be read as text is not taken for the draft", async () => {
+      await mount({ tabs: [["alpha.md"]] });
+      await newDraft(0, "typed");
+      const path = `${ONE}/refused.zip`;
+      const system = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "read_file" && args.path === path) throw "stream did not contain valid UTF-8";
+        return system(command, args);
+      });
+      saveDialog = path;
+      await ctrl("s");
+      await wait(300);
+      expect(told(path)).toEqual([]);
+      expect(screen()[0]!.tabs).toEqual(["alpha.md", "[Draft.md]"]);
+    }, TIMEOUT);
+
+    it("on, a hidden file of that type is told as hidden", async () => {
+      hideDotFiles();
+      await mount({ tabs: [["alpha.md"]] });
+      await newDraft(0, "typed");
+      saveDialog = `${ONE}/.note.txt`;
+      await ctrl("s");
+      await wait(300);
+      expect(told(`${ONE}/.note.txt`)).toEqual([`Saved to ${ONE}/.note.txt. ${HIDDEN}`]);
+    }, TIMEOUT);
+  });
+
+  it.each([
+    { name: "the tree of the open folder cannot be read", folder: ONE, file: "seen.md", refuse: "read_dir" },
+    { name: "the file is gone before the tree is read", folder: ONE, file: "gone.md", refuse: "file" },
+    { name: "the file is gone, in a folder opened for it", folder: TWO, file: "gone.md", refuse: "file" },
+  ])("$name: it does not say that the file is hidden, and the draft still asks", async ({ folder, file, refuse }) => {
+    await mountWithDraft(0);
+    const path = `${folder}/${file}`;
+    const system = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "read_dir" && disk.has(path)) {
+        if (refuse === "read_dir") throw "Input/output error (os error 5)";
+        disk.delete(path);
+      }
+      return system(command, args);
+    });
+    saveDialog = path;
+    await ctrl("s");
+    await wait(300);
+    expect(calls("write_file")).toEqual([{ path, content: "typed" }]);
+    expect(told(path)).toEqual([]);
+    expect(screen()[0]).toMatchObject({ tabs: ["alpha.md", "[Draft.md]"], shows: "text: typed" });
+    await ctrl("w");
+    expect(dialog()?.textContent).toContain("Save draft?");
+  }, TIMEOUT);
+
+  it("the folder closes while its tree is read: it does not say that the file is hidden", async () => {
+    await mountWithDraft(0);
+    const path = `${ONE}/late.md`;
+    const read = Promise.withResolvers<void>();
+    const system = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      const found = await system(command, args);
+      if (command === "read_dir" && disk.has(path)) await read.promise;
+      return found;
+    });
+    saveDialog = path;
+    await ctrl("s");
+    await wait(50);
+    expect(disk.get(path)).toBe("typed");
+    await closeWorkspace();
+    read.resolve();
+    await wait(300);
+    expect(told(path)).toEqual([]);
+    expect(screen()[0]).toMatchObject({ tabs: ["[Draft.md]"], shows: "text: typed" });
+  }, TIMEOUT);
+
+  const scene = { viewBackgroundColor: "#ffffff", gridSize: null, gridModeEnabled: false, scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
+  it.each([
+    { what: "the background", change: { viewBackgroundColor: "#ffc9c9" }, asks: true },
+    { what: "the grid", change: { gridSize: 20 }, asks: true },
+    { what: "the grid switch", change: { gridModeEnabled: true }, asks: true },
+    { what: "a property the app does not know", change: { newInTheCanvas: 1 }, asks: true },
+    { what: "a scroll", change: { scrollX: 120, scrollY: -40 }, asks: false },
+    { what: "a zoom", change: { zoom: { value: 2 } }, asks: false },
+    { what: "a selection", change: { selectedElementIds: { box: true } }, asks: false },
+  ])("a drawing already in a hidden file, and then $what: asks before it is lost: $asks", async ({ change, asks }) => {
+    hideDotFiles();
+    await mountWithDraft(0, "Excalidraw", "box");
+    const draw = (appState: object) => (guestOf(0)!.save as (scene: object) => Promise<unknown>)({ elements: [{ id: "box" }], appState });
+    await draw(scene);
+    saveDialog = `${ONE}/.canvas.excalidraw`;
+    await ctrl("s");
+    await wait(300);
+    expect(JSON.parse(disk.get(`${ONE}/.canvas.excalidraw`)!).appState).toEqual(scene);
+    await draw({ ...scene, ...change });
+    await wait(50);
+    await quit();
+    expect(dialog() !== null).toBe(asks);
+    expect(calls("plugin:process|exit")).toHaveLength(asks ? 0 : 1);
+    if (asks) await answer("Cancel");
+    // Back to what the file has, with its properties in another order.
+    await draw(Object.fromEntries(Object.entries(scene).reverse()));
+    await wait(50);
+    await ctrl("w");
+    expect(dialog()).toBeNull();
+  }, TIMEOUT);
+
   it("text typed while the file was written is not in it: the draft still asks", async () => {
     await mountWithDraft(0);
+    await hideOtherTypes();
     const write = Promise.withResolvers<void>();
     const system = invoke.getMockImplementation()!;
     invoke.mockImplementation(async (command, args) => {
@@ -1097,6 +1250,7 @@ describe("a draft saved where the app does not show it (MRK-273)", () => {
 
   it("the split closed during the save dialog: the draft in the pane that is left does not ask", async () => {
     await mountWithDraft(1);
+    await hideOtherTypes();
     const picked = Promise.withResolvers<string | null>();
     saveDialog = picked.promise;
     await ctrl("s");

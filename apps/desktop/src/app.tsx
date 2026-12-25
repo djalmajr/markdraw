@@ -2142,8 +2142,9 @@ export function App() {
     if (lastSlash < 0) return false;
     const dirPath = normalized.slice(0, lastSlash);
     const fileName = normalized.slice(lastSlash + 1);
-    // A draft can also be a drawing.
-    if (!(draft ? isTreeVisibleFileType(fileName) : isSupportedFile(fileName))) return "type";
+    // A draft can be of any type that the tree lists, which is every one with "Show
+    // All Files": it opens as a click there does.
+    if (!(draft ? state.showAllFiles() || isTreeVisibleFileType(fileName) : isSupportedFile(fileName))) return "type";
 
     const found = await findInWorkspaces(normalized, dirPath);
     if (typeof found === "string") return found === "hidden" ? "hidden" : false;
@@ -2181,9 +2182,12 @@ export function App() {
   }
 
   /** The entry of a file, in the open workspace it is in (the innermost one), or
-   *  in its own folder, opened as a workspace. "hidden": the folder is open, and
-   *  its tree does not have the file. */
+   *  in its own folder, opened as a workspace. "hidden": the folder was read now,
+   *  and its tree does not have the file, which is there. "unopened": the folder or
+   *  the file could not be read, so nothing is known about the tree. */
   async function findInWorkspaces(path: string, dirPath: string) {
+    // Another program may have taken it away.
+    const notListed = async () => "text" in await folder.documentDisk.read(path) ? "hidden" : "unopened";
     const prefix = (root: string) => (root.endsWith("/") ? root : `${root}/`);
     const rootId = Array.from(rootPaths().keys())
       .filter((root) => path.startsWith(prefix(root)))
@@ -2193,16 +2197,17 @@ export function App() {
       let entry = state.findEntryByPath(inside, rootId);
       if (!entry) {
         // Newer than the tree, which the watcher may still be about to read.
-        await folder.refreshRoot(rootId);
+        const wasRead = await folder.refreshRoot(rootId);
         entry = state.findEntryByPath(inside, rootId);
+        if (!entry && !wasRead && rootId === dirPath) return "unopened";
       }
       if (entry) return { entry, rootId };
       // Hidden or ignored there: only a workspace of its own can show it.
-      if (rootId === dirPath) return "hidden";
+      if (rootId === dirPath) return await notListed();
     }
     if (!(await folder.openFolderPath(dirPath))) return "unopened";
     const entry = state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
-    return entry ? { entry, rootId: dirPath } : "hidden";
+    return entry ? { entry, rootId: dirPath } : await notListed();
   }
 
   // Cold start (also a webview reload, e.g. Vite HMR in dev): reopen the saved
@@ -3445,10 +3450,18 @@ export function App() {
 
   /** What was drawn in each drawing when a file the app does not show got it. */
   const keptDrawings = new Map<string, string>();
-  /** What a drawing holds, without the view, which changes when its tab is left. */
+  /** What the canvas tells about where the person looks and what is selected. */
+  const DRAWING_VIEW = new Set([
+    "scrollX", "scrollY", "zoom", "width", "height", "offsetTop", "offsetLeft",
+    "selectedElementIds", "previousSelectedElementIds", "hoveredElementIds", "selectedGroupIds",
+    "editingGroupId", "selectedLinearElement", "selectionElement", "cursorButton",
+  ]);
+  /** What a drawing holds, as its file gets it: the background and the grid too.
+   *  Not the view, which changes when its tab is left. */
   const drawingOf = (tab: TabState) => {
     const scene = fileKind(tab.fileName) === "excalidraw" ? scratchScenes.get(tab.filePath) : undefined;
-    return scene && JSON.stringify([scene.elements ?? [], Object.keys(scene.files ?? {})]);
+    const canvas = Object.entries(scene?.appState ?? {}).filter(([name]) => !DRAWING_VIEW.has(name)).sort(([a], [b]) => (a < b ? -1 : 1));
+    return scene && JSON.stringify([scene.elements ?? [], Object.keys(scene.files ?? {}), canvas]);
   };
 
   function handleNewScratch(kind: ScratchKind): void {

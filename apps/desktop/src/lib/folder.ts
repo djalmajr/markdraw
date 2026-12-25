@@ -503,9 +503,11 @@ export function createFolder(deps: FolderDeps) {
     }
   }
 
-  async function refreshRoot(rootId: string) {
+  /** Reads the tree of an open folder again. False when what the app has is not
+   *  what this read found: the folder was not read, or changed meanwhile. */
+  async function refreshRoot(rootId: string): Promise<boolean> {
     const rootPath = rootPaths().get(rootId);
-    if (!rootPath) return;
+    if (!rootPath) return false;
     // Pin the per-doc target BEFORE the await so the cleanup below
     // writes to the same pane that observed the stale selectedFile.
     // The AppState proxy resolves `paneManager.activePane()` on each
@@ -523,7 +525,7 @@ export function createFolder(deps: FolderDeps) {
       // Superseded by a rename or move that finished while this read was in
       // flight (or by closing the root): publish nothing, clear nothing. The
       // operation's own refresh publishes the tree that follows it.
-      if (generation !== treeGeneration(rootId)) return;
+      if (generation !== treeGeneration(rootId)) return false;
       const currentPath = targetPane.selectedFile()?.path;
       state.updateRootEntries(rootId, entries);
 
@@ -532,8 +534,10 @@ export function createFolder(deps: FolderDeps) {
         targetPane.setSelectedFile(null);
         targetPane.setHtml("");
       }
+      return true;
     } catch (e) {
       console.error("Failed to refresh root:", e);
+      return false;
     }
   }
 
