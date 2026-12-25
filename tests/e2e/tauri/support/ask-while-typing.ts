@@ -10,11 +10,14 @@ import { settled } from "./settled.ts";
 
 type Tauri = TauriFixtures["tauri"];
 
+/** Page code: the pane in use. Only a split marks it. */
+const PANE = `(document.querySelector('.pane-view-active') ?? document)`;
+
 /** Waits until the autosave of a file that is still locked gave up, also the try it
  *  makes when the person comes back to the editor. Call it before the unlock. */
 export async function autosaveGaveUp(tauri: Tauri): Promise<void> {
   const notice = await settled(
-    () => tauri.evalJs(`(() => document.querySelector('.pane-view-active [data-slot="pane-notice"] .pane-notice-text')?.textContent ?? null)()`),
+    () => tauri.evalJs(`(() => ${PANE}.querySelector('[data-slot="pane-notice"] .pane-notice-text')?.textContent ?? null)()`),
     { quietMs: 1_500 },
   );
   expect(notice).toMatch(/could not be saved/);
@@ -39,7 +42,7 @@ export async function typeAndAsk(tauri: Tauri, ask: string): Promise<void> {
       }
     };
     const type = async (text = '') => {
-      const editor = await until('the editor', () => [...document.querySelectorAll('.pane-view-active .cm-content')]
+      const editor = await until('the editor', () => [...${PANE}.querySelectorAll('.cm-content')]
         .find((el) => el.getClientRects().length > 0 && el.textContent.includes(text)));
       editor.focus();
       if (!document.execCommand('insertText', false, 'y')) throw new Error('nothing was typed');
