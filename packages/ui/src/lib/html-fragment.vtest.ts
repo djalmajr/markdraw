@@ -181,3 +181,21 @@ describe("the outline without a preview", () => {
     expect(isLeftToTheBrowser(other!, click())).toBe(false);
   });
 });
+
+describe("a browser that the library does not support", () => {
+  it("shows nothing, and never the text as it came", async () => {
+    vi.resetModules();
+    const create = document.implementation.createDocument;
+    Object.defineProperty(document.implementation, "createDocument", { configurable: true, value: undefined });
+    try {
+      const fresh = await import("./html-fragment.ts");
+      for (const clean of [fresh.sanitizeHtml, fresh.sanitizeDrawing]) {
+        const nodes = clean("<p>one</p>");
+        expect(nodes).toBeInstanceOf(DocumentFragment);
+        expect(nodes.childNodes).toHaveLength(0);
+      }
+    } finally {
+      Object.defineProperty(document.implementation, "createDocument", { configurable: true, value: create });
+    }
+  });
+});

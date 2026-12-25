@@ -44,6 +44,8 @@ export interface UpdateAvailableDialogProps {
    *  and the dismissal paths are hidden so the user can't dismiss the
    *  dialog mid-install. */
   downloadProgress?: DownloadProgressView | null;
+  /** Opens a web address of the notes in the browser of the system. */
+  onOpenExternal?: (url: string) => void;
   /** Triggered when the user accepts the install. */
   onInstall: () => void;
   /** Triggered when the user defers (Esc, Later, click outside). */
@@ -65,6 +67,15 @@ export function UpdateAvailableDialog(props: UpdateAvailableDialogProps) {
     const notes = props.notes?.trim();
     return notes ? md.render(notes) : "";
   });
+
+  /** The page itself would leave the app. The middle button sends `auxclick`. */
+  function openLink(event: MouseEvent): void {
+    const link = event.target instanceof Element && event.target.closest("a[href]");
+    if (!link || event.button === 2) return;
+    event.preventDefault();
+    const href = link.getAttribute("href")!;
+    if (/^https?:\/\//i.test(href)) props.onOpenExternal?.(href);
+  }
 
   return (
     <AlertDialog
@@ -107,6 +118,8 @@ export function UpdateAvailableDialog(props: UpdateAvailableDialogProps) {
             <div
               class="release-notes-body text-sm leading-relaxed text-foreground"
               innerHTML={renderedNotes()}
+              onClick={openLink}
+              onAuxClick={openLink}
             />
           </Show>
         </div>

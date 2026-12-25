@@ -44,15 +44,22 @@ function getPurifier(): ReturnType<typeof DOMPurify> {
   return purifier;
 }
 
+function clean(text: string, config: typeof CONFIG): DocumentFragment {
+  const purifier = getPurifier();
+  // In a browser that it does not support, the library gives the text as it came.
+  const nodes = purifier.isSupported ? purifier.sanitize(text, config) : null;
+  return nodes ?? document.createDocumentFragment();
+}
+
 /** The clean nodes of converter output, in a document that is not on the
  *  screen: nothing in them loads yet. There is no text form of them on purpose. */
 export function sanitizeHtml(input: string): DocumentFragment {
-  return getPurifier().sanitize(input, CONFIG) ?? document.createDocumentFragment();
+  return clean(input, CONFIG);
 }
 
 /** The same for the drawing of a diagram, which keeps its style. */
 export function sanitizeDrawing(svg: string): DocumentFragment {
-  return getPurifier().sanitize(svg, DRAWING_CONFIG) ?? document.createDocumentFragment();
+  return clean(svg, DRAWING_CONFIG);
 }
 
 /** Shows converter output in `container`: the same nodes that were cleaned. */
