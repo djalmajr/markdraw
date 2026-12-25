@@ -184,7 +184,7 @@ describe("AiPanel", () => {
     expect(textarea.value).toBe("second chat draft");
   });
 
-  it("cancels an in-progress edit on chat switch and does not park the loaded turn text as a draft", () => {
+  it("an in-progress edit stays with its chat: the other chat has none, and it is back on return (MRK-238)", () => {
     const [store, setStore] = createSignal(
       createAiChatStore({
         getProvider: () => createMockProvider({ reply: () => "x", chunkDelayMs: 0 }),
@@ -202,14 +202,17 @@ describe("AiPanel", () => {
     expect(ta.value).toBe("q1");
     setStore(readyStore());
     flush();
-    // The edit dies with the switch (its index belongs to the first chat)...
+    // The edit belongs to the first chat: the second one shows nothing of it.
     expect(baseElement.querySelector(".ai-editing-bar")).toBeNull();
     const fresh = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
     expect(fresh.value).toBe("");
-    // ...and the loaded turn text is NOT parked as a draft of the first chat.
     setStore(first);
     flush();
     const back = baseElement.querySelector(".ai-composer-input") as HTMLTextAreaElement;
+    expect(back.value).toBe("q1");
+    expect(baseElement.querySelector(".ai-editing-bar")).not.toBeNull();
+    // It is an edit, not a draft: its × leaves nothing behind.
+    fire.click(baseElement.querySelector(".ai-editing-bar button")!);
     expect(back.value).toBe("");
   });
   it("shows the empty state with no messages and no provider", () => {
@@ -1374,8 +1377,9 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
       listTools: async () => [],
       messages: () => [],
       providerReady: () => true,
-      queued: () => null,
+      queued: () => [],
       reasoningStartedAt: () => null,
+      requestSize: () => ({ context: 0, conversation: 0 }),
       restoreCheckpoint: () => {},
       retryLast: async () => {},
       sendMessage: async () => {},
@@ -1542,7 +1546,9 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     fire.keyDown(ta, { key: "Enter" });
     // Sent text carries the tokens verbatim; the reorder (item IDS in
     // textual order) happened BEFORE the send so the preamble matches.
-    expect(sendMessage).toHaveBeenCalledWith("@beta.md  @alpha.md ");
+    expect(sendMessage).toHaveBeenCalledWith("@beta.md  @alpha.md ", {
+      draft: expect.objectContaining({ text: "@beta.md  @alpha.md " }),
+    });
     expect(onReorderContext).toHaveBeenCalledWith(["mention:r:b/beta.md", "mention:r:a/alpha.md"]);
     expect(onReorderContext.mock.invocationCallOrder[0]!).toBeLessThan(
       sendMessage.mock.invocationCallOrder[0]!,
@@ -1653,7 +1659,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     typeText(baseElement, "@be");
     pickMention(baseElement);
     fire.keyDown(ta, { key: "Enter" });
-    expect(store.queued()).toBe("@beta.md");
+    expect(store.queued().map((q) => q.text)).toEqual(["@beta.md"]);
     // The mention's item must STAY attached while the message sits queued.
     await Promise.resolve();
     await Promise.resolve();
@@ -1797,8 +1803,9 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
       listTools: async () => [],
       messages: () => [],
       providerReady: () => true,
-      queued: () => null,
+      queued: () => [],
       reasoningStartedAt: () => null,
+      requestSize: () => ({ context: 0, conversation: 0 }),
       restoreCheckpoint: () => {},
       retryLast: async () => {},
       sendMessage: async () => {},
@@ -2026,7 +2033,9 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
     const ta = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
     expect(ta.value).toBe("@alpha.md @doc.md:3-7 ");
     fire.keyDown(ta, { key: "Enter" });
-    expect(sendMessage).toHaveBeenCalledWith("@alpha.md @doc.md:3-7 ");
+    expect(sendMessage).toHaveBeenCalledWith("@alpha.md @doc.md:3-7 ", {
+      draft: expect.objectContaining({ text: "@alpha.md @doc.md:3-7 " }),
+    });
     expect(onReorderContext).toHaveBeenCalledWith([
       "mention:r:a/alpha.md",
       "selection:doc.md:10-20",
@@ -2144,7 +2153,9 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
     expect(baseElement.querySelectorAll(".ai-mention-item")).toHaveLength(0);
     fire.keyDown(ta, { key: "Enter" });
     expect(onMention).not.toHaveBeenCalled();
-    expect(sendMessage).toHaveBeenCalledWith("@al @doc.md:3-7 ");
+    expect(sendMessage).toHaveBeenCalledWith("@al @doc.md:3-7 ", {
+      draft: expect.objectContaining({ text: "@al @doc.md:3-7 " }),
+    });
   });
 
   it("closes an open slash list when the trigger fires, so Enter submits instead of selecting", () => {
@@ -2175,7 +2186,9 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
     expect(baseElement.querySelectorAll(".ai-slash-item")).toHaveLength(0);
     fire.keyDown(ta, { key: "Enter" });
     // "/su" matches no command, so the text passes through with the token intact.
-    expect(sendMessage).toHaveBeenCalledWith("/su @doc.md:3-7 ");
+    expect(sendMessage).toHaveBeenCalledWith("/su @doc.md:3-7 ", {
+      draft: expect.objectContaining({ text: "/su @doc.md:3-7 " }),
+    });
   });
 
   it("the same token text for two DIFFERENT items dedupes the second with '-2'", () => {
@@ -2494,6 +2507,9 @@ describe("AiPanel — slash commands (omp#1)", () => {
     fire.click(baseElement.querySelector('[aria-label="Edit and resend"]')!);
     expect(baseElement.querySelectorAll(".ai-slash-item")).toHaveLength(0);
     expect(ta.value).toBe("q1");
+    // Later than a double press, which would not send it.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 501);
+    onTestFinished(() => clock.mockRestore());
     fire.keyDown(ta, { key: "Enter" });
     await waitFor(() => {
       expect(store.messages()).toEqual([
@@ -2501,7 +2517,8 @@ describe("AiPanel — slash commands (omp#1)", () => {
         { role: "assistant", content: "edited reply" },
       ]);
     });
-    expect(ta.value).toBe("");
+    // The draft that the edit took the place of is back (MRK-238).
+    expect(ta.value).toBe("/su");
   });
 
   it("Shift+Enter with the slash list open falls through to newline (no selection)", () => {
@@ -3127,7 +3144,7 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
     expect(items()).toEqual([ALPHA_ITEM]);
   });
 
-  it("F3: leaving a chat while editing a sent turn clears the stale parked draft — it never rides back", () => {
+  it("F3: a draft erased before an edit never rides back, also after leaving the chat during the edit", () => {
     const [store, setStore] = createSignal(
       createAiChatStore({
         getProvider: () => createMockProvider({ reply: () => "x", chunkDelayMs: 0 }),
@@ -3152,12 +3169,14 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
     typeText(baseElement, "");
     fire.click(baseElement.querySelector('[aria-label="Edit and resend"]')!);
     expect(baseElement.querySelector(".ai-editing-bar")).not.toBeNull();
-    // ...and the chat left WHILE EDITING: the stale entry must be dropped,
-    // not survive to resurface (the review probe, inverted).
+    // ...and the chat left WHILE EDITING: the edit is back (MRK-238), and
+    // behind it there is no draft, so the erased one does not resurface.
     setStore(readyStore());
     flush();
     setStore(first);
     flush();
+    expect(composer().value).toBe("q1");
+    fire.click(baseElement.querySelector(".ai-editing-bar button")!);
     expect(composer().value).toBe("");
   });
 

@@ -10,14 +10,14 @@
 // the full event `stream` as `{type:"error"}`. We iterate that stream so auth /
 // network / rate-limit errors reach the UI instead of a silent empty reply.
 
-import type { EmbeddingModel, LanguageModel } from "ai";
+import type { EmbeddingModel, LanguageModel, ModelMessage } from "ai";
 import { withApproval } from "../approval-policy.ts";
 import { NUDGE_INSTRUCTION, classifyCompletion } from "../completion.ts";
 import {
   TOOL_LIMIT_INSTRUCTION,
   activeToolsAfterLimits,
 } from "../tool-limits.ts";
-import { compactMessages } from "../compaction.ts";
+import { MAX_CONTEXT_MESSAGES, compactMessages } from "../compaction.ts";
 import type { AIEngine, AIEngineOptions, CredentialResolver } from "../engine.ts";
 import type { ResolvedModel } from "../resolve-model.ts";
 import type {
@@ -31,20 +31,16 @@ import type {
 } from "../types.ts";
 import { NotSupportedError } from "../types.ts";
 
-/**
- * Context compaction threshold, in MESSAGES. Before each provider call the
- * history keeps at most this many messages verbatim (and at most
- * `MAX_CONTEXT_CHARS` characters), cut at the start of a user turn; leading
- * system messages are always kept, and the dropped turns are replaced by one
- * extractive digest message (see compaction.ts).
- *
- * Why counts and characters, not tokens: the engine receives plain
- * `AIMessage[]` turns, so both are cheap, deterministic and model-agnostic — a
- * real token budget would need a per-model tokenizer this package
- * deliberately avoids. The SDK's `pruneMessages` prunes message CONTENT by
- * kind (reasoning / tool parts), not the oldest turns, so it does not fit.
- */
-export const MAX_CONTEXT_MESSAGES = 200;
+/** False for an assistant message with neither text nor a call: a step that
+ *  ended with only a thought. Some providers refuse it, and the extra request
+ *  that asks for the answer would fail. */
+function saysSomething(message: ModelMessage): boolean {
+  if (message.role !== "assistant") return true;
+  if (typeof message.content === "string") return message.content.trim() !== "";
+  return message.content.some((part) =>
+    part.type === "text" ? part.text.trim() !== "" : !part.type.startsWith("reasoning"),
+  );
+}
 
 /** Steps in one tool-calling run when the caller sets no `maxSteps`. Eight
  *  was too few: a search across a workspace spent all of them on tool calls. */
@@ -973,7 +969,7 @@ function createProvider(
             const nudgeInstructions = [instructions, NUDGE_INSTRUCTION].filter(Boolean).join("\n\n");
             const nudgeResult = ai.streamText({
               model,
-              messages: [...modelMessages, ...responseMessages],
+              messages: [...modelMessages, ...responseMessages.filter(saysSomething)],
               ...(nudgeInstructions ? { instructions: nudgeInstructions } : {}),
               ...(goHeaders ? { headers: goHeaders } : {}),
               ...(tools ? { tools, toolChoice: "none" as const } : {}),
@@ -1071,7 +1067,7 @@ function createProvider(
           // `result.response.messages` is the last step only and would
           // drop the tool context. Spread, never push: `modelMessages`
           // belongs to the main call.
-          messages: [...modelMessages, ...result.responseMessages],
+          messages: [...modelMessages, ...result.responseMessages.filter(saysSomething)],
           tools,
           toolChoice: "none" as const,
           ...(nudgeInstructions ? { instructions: nudgeInstructions } : {}),

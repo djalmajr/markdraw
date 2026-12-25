@@ -12,11 +12,17 @@ import IconTextSelect from "~icons/lucide/text-select";
 import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
 import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
-import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
+import type { AITool } from "@markdraw/ai/types.ts";
+import type { AiChatStore, SendOutcome } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
-import { getAiDraftRegistry } from "../composables/create-ai-drafts.ts";
+import {
+  getAiDraftRegistry,
+  joinDrafts,
+  type AiParkedDraft,
+} from "../composables/create-ai-drafts.ts";
 import {
   getSentContextItems,
+  isSameFile,
   type AiInlineReferenceHost,
 } from "../composables/create-app-state.ts";
 import { Button } from "./ui/button.tsx";
@@ -238,7 +244,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   createEffect(() => props.focusTrigger, () => textarea?.focus());
 
   // ── Edit-and-resend (a past user turn loaded into the composer) ─────────
-  const [editing, setEditing] = createSignal<{ index: number } | null>(null);
+  // The draft it takes the place of waits in the draft registry.
+  const [editing, setEditing] = createSignal<{ index: number; original: string } | null>(null);
+
+  /** Whether the message of an edit is still in the conversation of `store`. */
+  const isStillThere = (store: AiChatStore, edit: { index: number; original: string }): boolean => {
+    const turn = store.messages()[edit.index];
+    return turn?.role === "user" && turn.content === edit.original;
+  };
 
   /** How many messages after the edited one the resend replaces. */
   const replacedCount = (): number => {
@@ -246,23 +259,23 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     return edit ? Math.max(0, props.store.messages().length - edit.index - 1) : 0;
   };
 
-  // The panel is a single instance fed the ACTIVE session's store — a pending
-  // edit must die on chat switch or its index would truncate the wrong chat.
-  // MRK-104: the TYPED DRAFT must survive ANY way of leaving the chat and
-  // coming back while the app runs — switching chats, switching the right
-  // panel to Outline/References (which unmounts this pane) or closing it — so
-  // the draft does NOT live here: it lives in the app-state draft registry
-  // (create-ai-drafts.ts), keyed by the store's SESSION id — stable per
-  // conversation, so a chat closed and reopened from history (a NEW store
-  // object) gets its draft back, and the registry holds no reference to any
-  // disposed store. An in-progress edit is still cancelled on switch, and the
-  // turn text it loaded is NOT parked as a draft — only plain typed drafts
-  // survive. In-memory only: drafts do not survive an app restart.
+  // The panel is a single instance fed the ACTIVE session's store, and what
+  // the person wrote belongs to its conversation (MRK-104, MRK-238): the draft,
+  // and an edit in progress with the message it is for and the draft behind
+  // it, survive ANY way of leaving the chat and coming back while the app runs
+  // — switching chats, switching the right panel to Outline/References (which
+  // unmounts this pane) or closing it. So they do NOT live here: they live in
+  // the app-state draft registry (create-ai-drafts.ts), keyed by the store's
+  // SESSION id — stable per conversation, so a chat closed and reopened from
+  // history (a NEW store object) gets them back, and the registry holds no
+  // reference to any disposed store. In-memory only: they do not survive an
+  // app restart.
   const draftRegistry = getAiDraftRegistry();
   // The store at setup — a switch that beats the effect's first run still
   // parks the setup-time session's composer state.
   let outgoingStore: AiChatStore = props.store;
   let firstRun = true;
+  let detachComposer = (): void => {};
   // NOT deferred: a deferred effect never runs until its source changes
   // (probe: reports/decchatfix-impl-20261216T143606.probe-defer.txt), and
   // the MOUNT restore below needs the initial run. The initial run happens
@@ -275,6 +288,12 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           outgoingStore = store;
           const first = firstRun;
           firstRun = false;
+          if (first || from !== store) {
+            detachComposer();
+            detachComposer = draftRegistry.attach(store.sessionId, receiveDraft);
+            // The wait after a double press is for the text that was here.
+            filledAt = -Infinity;
+          }
           if (first) {
             if (from === store) {
               // Mount with no switch before the first run: restore any draft
@@ -295,7 +314,6 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           // behind them — F1: those items LEAVE the global context with the
           // draft), then restore the incoming chat's own draft (or none).
           parkDraft(from);
-          setEditing(null);
           restoreDraft(store);
           // The autocomplete popovers close on every switch: they belong to
           // the outgoing caret state, not to the draft text.
@@ -307,21 +325,30 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // The pane unmounts when the right panel leaves the chat tab (or closes):
   // park the live composer state on the way out, keyed by the session id —
-  // it comes back when the pane mounts again (restoreDraft below).
-  onCleanup(() => parkDraft(props.store));
+  // it comes back when the pane mounts again (restoreDraft below). The store
+  // is the one that the composer shows: the prop can be another one already.
+  onCleanup(() => {
+    detachComposer();
+    parkDraft(outgoingStore);
+  });
 
   function startEditing(index: number, content: string): void {
-    setEditing({ index });
+    // A second "Edit" leaves the first one, like its ×: the draft behind both
+    // is the same.
+    if (editing()) clearTrackedTokens();
+    else parkDraft(props.store);
+    setEditing({ index, original: content });
     setInput(content);
+    joinedCommands = [];
     // Loading the turn bypasses the textarea's input event (where syncSlash /
     // syncSkill run) — open popovers from the abandoned draft would otherwise
     // capture the edit's Enter.
-    setSlashQuery(null);
-    setSkillQuery(null);
-    // The pending draft's inline tokens die with the draft. The loaded text
-    // may contain literal "@..." strings from the original message — those
-    // references were consumed at the original send and are NOT re-tracked.
-    clearTrackedTokens();
+    closeLists();
+    // The loaded text may contain literal "@..." strings from the original
+    // message — those references were consumed at the original send and are
+    // NOT re-tracked.
+    setInlineRefs(new Map());
+    filledAt = performance.now();
     textarea?.focus();
   }
 
@@ -354,16 +381,41 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     });
   }
 
-  function cancelEditing(): void {
-    setEditing(null);
-    setInput("");
-    // The autocomplete popovers belong to the abandoned draft — left open they
-    // would keep capturing arrows/Enter over the next chat's empty composer.
+  /** The autocomplete popovers belong to the text that leaves the field: left
+   *  open they would keep capturing arrows/Enter over the next one. */
+  function closeLists(): void {
     setMentionQuery(null);
     setSlashQuery(null);
     setSkillQuery(null);
-    // The draft's inline tokens die with it — their context items too.
+  }
+
+  function cancelEditing(): void {
+    // The mentions made during the edit die with it — their items too.
     clearTrackedTokens();
+    endEditing();
+  }
+
+  /** The edit is over: the draft it took the place of has the field again. */
+  function endEditing(): void {
+    setEditing(null);
+    closeLists();
+    placeCaret(restoreDraft(props.store));
+    filledAt = performance.now();
+  }
+
+  // The Enter of a double press must not send what the first one just put in
+  // the field: a draft that came back, or a message to edit. The time is the one of a double click; writing anything ends it.
+  const DOUBLE_PRESS_MS = 500;
+  let filledAt = -Infinity;
+
+  /** Focus the field with this selection, once its value landed. */
+  function placeCaret(caret: AiParkedDraft["caret"]): void {
+    queueMicrotask(() => {
+      if (!textarea) return;
+      textarea.focus();
+      const end = textarea.value.length;
+      textarea.setSelectionRange(caret?.[0] ?? end, caret?.[1] ?? end);
+    });
   }
 
   function submit(): void {
@@ -374,34 +426,52 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       // editAndResend is a no-op while streaming — keep the editing state and
       // the typed text instead of silently discarding the edit.
       if (props.store.streaming()) return;
+      if (!isStillThere(props.store, edit)) {
+        // Nothing to replace: the edited text stays, as a draft.
+        parkDraft(props.store);
+        endEditing();
+        return;
+      }
+      if (!props.store.providerReady()) {
+        // Only tells the reason: nothing is sent, and the edit stays open.
+        void props.store.editAndResend(edit.index, text);
+        return;
+      }
       // Editing replaces the turn at `edit.index` (later turns drop) instead
       // of appending a new one. Deliberately NO slash expansion here: an
       // edited turn was already expanded at its original send. Mentions added
       // DURING the edit ride the same consumption as a normal send — the
       // re-run turn reads the context preamble too.
-      setEditing(null);
-      setInput("");
-      setMentionQuery(null);
-      setSlashQuery(null);
-      setSkillQuery(null);
+      const draft = currentDraft();
       const editTracked = beginTokenConsumption(text);
       scrollerController.scrollToEnd();
-      settleTokenConsumption(editTracked, props.store.editAndResend(edit.index, text));
+      settleTokenConsumption(
+        editTracked,
+        props.store.editAndResend(edit.index, text, { draft }),
+      );
+      // After the send read the context: the items of the draft that comes
+      // back now are not for it.
+      endEditing();
       return;
     }
     // While a turn streams, the store queues the message (steering) — the
     // composer clears either way so the user keeps typing. A send-button click
     // bypasses the textarea's input event, so the autocomplete popovers must
     // close explicitly or they'd float over the streaming reply.
+    const draft = currentDraft();
     setInput("");
-    setMentionQuery(null);
-    setSlashQuery(null);
-    setSkillQuery(null);
+    joinedCommands = [];
+    closeLists();
     // The sent text keeps the inline tokens VERBATIM — the reorder + consume
     // pair runs before the send so the preamble matches the tokens' order.
     const tracked = beginTokenConsumption(text);
+    // A send that fails at once writes the text in the field again.
+    flush();
     scrollerController.scrollToEnd();
-    settleTokenConsumption(tracked, props.store.sendMessage(expandIfSlashCommand(text)));
+    settleTokenConsumption(
+      tracked,
+      props.store.sendMessage(expandCommands(text, draft.commands ?? []), { draft }),
+    );
   }
 
   // ── "/" slash commands ─────────────────────────────────────────────────
@@ -418,6 +488,39 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     const command = props.slashCommands?.find((c) => c.name === name);
     if (!command) return text;
     return expandSlashCommand(command.template, match[2] ?? "");
+  }
+
+  // The commands inside a text made of several (joinDrafts). They read as they
+  // were typed, and each is expanded in its place when the text is sent.
+  let joinedCommands: string[] = [];
+
+  /** `text` as it is sent. A joined command is a command still, also after the
+   *  person changed its words: it begins a paragraph with the same name. What
+   *  begins the text is a command by its place, and a new one there takes the
+   *  words up to the next joined command. */
+  function expandCommands(text: string, joined: string[]): string {
+    if (joined.length === 0) return expandIfSlashCommand(text);
+    const nameOf = (command: string): string => /^\S*/.exec(command)![0];
+    const names = new Set(joined.map(nameOf));
+    // The longest first: one command can begin like another.
+    const whole = [...joined].sort((a, b) => b.length - a.length);
+    const out: string[] = [];
+    let rest = text;
+    while (rest) {
+      const as = whole.find(
+        (command) => rest.startsWith(command) && /^\s*(\n\n|$)/.test(rest.slice(command.length)),
+      );
+      const isFirst = out.length === 0;
+      let end = rest.indexOf("\n\n", as?.length ?? 0);
+      if (isFirst && !as && !names.has(nameOf(rest))) {
+        while (end >= 0 && !names.has(nameOf(rest.slice(end + 2)))) end = rest.indexOf("\n\n", end + 1);
+      }
+      const part = end < 0 ? rest : rest.slice(0, end);
+      out.push(isFirst || as || names.has(nameOf(part)) ? expandIfSlashCommand(part) : part);
+      if (end < 0) break;
+      rest = rest.slice(end + 2);
+    }
+    return out.join("\n\n");
   }
 
   // ── "/" command autocomplete ───────────────────────────────────────────
@@ -680,6 +783,16 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     else setPendingRemovals((prev) => new Set(prev).add(mentionIdentity(entry)));
   }
 
+  /** The mention is wanted again: an earlier removal that still waits for its
+   *  item must not take it. */
+  function forgetPendingRemoval(entry: AiMentionEntry): void {
+    setPendingRemovals((prev) => {
+      const next = new Set(prev);
+      next.delete(mentionIdentity(entry));
+      return next;
+    });
+  }
+
   // Reads of the host not ended yet, by mention identity.
   const readsInFlight = new Map<string, number>();
 
@@ -737,51 +850,57 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     return items;
   }
 
+  /** What the field holds now: text, tokens, the items behind them, caret. */
+  function currentDraft(): AiParkedDraft {
+    const refs = inlineRefs();
+    return {
+      text: input(),
+      tokens: [...refs].map(([token, ref]): { token: string; ref: TrackedRef } => ({ token, ref })),
+      items: itemsBehindTokens(refs.values()),
+      ...(joinedCommands.length ? { commands: joinedCommands } : {}),
+      ...(textarea ? { caret: [textarea.selectionStart, textarea.selectionEnd] as const } : {}),
+    };
+  }
+
   /** Park the composer's current state under `store`'s session id: text +
    *  tracked tokens + the items behind those tokens. F1: the items LEAVE the
    *  global context with the draft (the host drops them via the tracked-ref
    *  removal — an unresolved mention queues its identity, so the late arrival
    *  is swept instead of leaking into whatever chat is open) and are kept
-   *  with the draft to be re-attached verbatim on restore. F3: leaving a chat
-   *  WHILE EDITING a sent turn clears any stale entry instead — the loaded
-   *  turn text is not a draft, and a parked one must never resurface behind
-   *  the edit. An empty composer with no tokens drops the entry too (a
+   *  with the draft to be re-attached verbatim on restore. An edit in progress
+   *  is parked as an edit, next to the draft behind it, which is there since
+   *  the edit began. An empty composer with no tokens drops the entry (a
    *  cleared draft must not ride back). */
   function parkDraft(store: AiChatStore): void {
     const sessionId = store.sessionId;
-    if (editing()) {
+    const edit = editing();
+    const draft = currentDraft();
+    if (!edit && !draft.text && draft.tokens.length === 0) {
       draftRegistry.drop(sessionId);
       return;
     }
-    const text = input();
-    const refs = inlineRefs();
-    if (!text && refs.size === 0) {
-      draftRegistry.drop(sessionId);
-      return;
-    }
-    const items = itemsBehindTokens(refs.values());
     // Detach the tokens' items from the global context with the draft.
-    for (const ref of refs.values()) removeTrackedRef(ref);
-    draftRegistry.set(sessionId, {
-      text,
-      tokens: [...refs].map(([token, ref]): { token: string; ref: TrackedRef } => ({ token, ref })),
-      items,
-    });
+    for (const { ref } of draft.tokens) removeTrackedRef(ref);
+    if (edit) draftRegistry.setEdit(sessionId, { ...draft, ...edit });
+    else draftRegistry.set(sessionId, draft);
   }
 
-  /** Restore the draft parked under `store`'s session id (if any): the text
-   *  and tokens take the composer, and the registry has re-attached the items
-   *  parked WITH the draft to the global context — the same item objects, with
-   *  their tokens (F1). A mention whose item was NOT captured at park time
-   *  (the host's async resolution had not landed; its late arrival was swept)
-   *  is re-resolved through the host's onMention so the token has its content
-   *  again. */
-  function restoreDraft(store: AiChatStore): void {
-    const draft = draftRegistry.take(store.sessionId);
+  /** Restore what is parked under `store`'s session id, the edit in progress
+   *  first, else the draft: the text and tokens take the composer, and the
+   *  registry has re-attached the items parked WITH them to the global context
+   *  — the same item objects, with their tokens (F1). A mention whose item was
+   *  NOT captured at park time (the host's async resolution had not landed;
+   *  its late arrival was swept) is re-resolved through the host's onMention
+   *  so the token has its content again. Returns the caret of the draft. */
+  function restoreDraft(store: AiChatStore): AiParkedDraft["caret"] {
+    const edit = draftRegistry.takeEdit(store.sessionId, (parked) => isStillThere(store, parked));
+    setEditing(edit ? { index: edit.index, original: edit.original } : null);
+    const draft = edit ?? draftRegistry.take(store.sessionId);
+    joinedCommands = draft?.commands ?? [];
     if (!draft) {
       setInput("");
       setInlineRefs(new Map());
-      return;
+      return undefined;
     }
     setInput(draft.text);
     setInlineRefs(
@@ -789,6 +908,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     );
     for (const { ref } of draft.tokens) {
       if (ref.kind !== "mention") continue;
+      // Wanted again: a removal still waiting must not take it.
+      forgetPendingRemoval(ref.entry);
       const captured = draft.items.some(
         (item) =>
           itemIdentity(item) === mentionIdentity(ref.entry) ||
@@ -798,6 +919,30 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       );
       if (!captured) readMention(ref.entry);
     }
+    return draft.caret;
+  }
+
+  /** What was written and not sent (Stop with messages in the queue, a send
+   *  that failed) goes before what the field has now. With an edit in the
+   *  field it is for the draft behind it: false, and the registry keeps it. */
+  function receiveDraft(draft: AiParkedDraft): boolean {
+    if (!textarea?.isConnected || untrack(editing)) return false;
+    // A mention that was taken out meanwhile comes back as plain words.
+    const tokens = draft.tokens.filter(
+      ({ ref }) => !untrack(consumedRefs).get(refIdentity(ref))?.removed,
+    );
+    const joined = joinDrafts({ ...draft, tokens }, untrack(currentDraft));
+    setInput(joined.text);
+    setInlineRefs(
+      new Map(joined.tokens.map(({ token, ref }): [string, TrackedRef] => [token, ref])),
+    );
+    joinedCommands = joined.commands ?? [];
+    closeLists();
+    filledAt = performance.now();
+    queueMicrotask(() => {
+      if (joined.caret) textarea?.setSelectionRange(joined.caret[0], joined.caret[1]);
+    });
+    return true;
   }
 
   // (The mount restore lives in the switch effect's deferred first run above:
@@ -952,15 +1097,16 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
    *  (or the queued slot dies), and the context preamble is read when the
    *  turn runs, so removing earlier would lose the content. Each ref
    *  releases one consumption count; its item is removed only when no other
-   *  in-flight send or live composer token still references the identity. */
-  function settleTokenConsumption(tracked: Map<string, TrackedRef>, sent: Promise<void>): void {
+   *  in-flight send or live composer token still references the identity. A
+   *  message that came back to the composer unsent keeps its items. */
+  function settleTokenConsumption(tracked: Map<string, TrackedRef>, sent: Promise<SendOutcome>): void {
     if (tracked.size === 0) {
       void sent;
       return;
     }
     // Settle on BOTH outcomes — a rejected send must still release the
     // consumption counts or the items stay hidden for the panel's lifetime.
-    const release = (): void => {
+    const release = (outcome?: SendOutcome): void => {
       const released: TrackedRef[] = [];
       const next = new Map(consumedRefs());
       for (const ref of tracked.values()) {
@@ -972,7 +1118,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           next.delete(identity);
           // Removed meanwhile: a second removal would wait for an item that
           // never comes, and take the next mention of the same file.
-          if (!consumed?.removed) released.push(ref);
+          if (!consumed?.removed && outcome !== "returned") released.push(ref);
         }
       }
       setConsumedRefs(next);
@@ -981,21 +1127,18 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         if (!live.has(refIdentity(ref))) removeTrackedRef(ref);
       }
     };
-    void sent.then(release, release);
+    void sent.then(release, () => release());
   }
 
-  /** True when `file` is the document of the active-file chip. The folder
-   *  counts when both sides know theirs: two folders can hold the same path. */
+  /** True when `file` is the document of the active-file chip. */
   function isActiveFile(file: { kind?: string; path?: string; rootId?: string }): boolean {
     const active = props.activeFileContext;
     return (
       !!active &&
-      active.path !== undefined &&
-      file.path === active.path &&
       file.kind !== "folder" &&
       file.kind !== "dir" &&
       file.kind !== "selection" &&
-      (file.rootId === undefined || active.rootId === undefined || file.rootId === active.rootId)
+      isSameFile(file, active)
     );
   }
 
@@ -1241,12 +1384,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     setInput(next);
     setInlineRefs((prev) => new Map(prev).set(token, { entry: file, kind: "mention" }));
     setMentionQuery(null);
-    // Wanted again: an earlier removal still waiting must not take it.
-    setPendingRemovals((prev) => {
-      const next = new Set(prev);
-      next.delete(mentionIdentity(file));
-      return next;
-    });
+    forgetPendingRemoval(file);
     readMention(file);
     queueMicrotask(() => {
       ta.focus();
@@ -1255,6 +1393,11 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent): void {
+    // Enter kept down is one Enter: it neither chooses twice nor sends.
+    if (e.key === "Enter" && !e.shiftKey && e.repeat) {
+      e.preventDefault();
+      return;
+    }
     // While the slash-command list is open, the arrows/Enter/Escape drive it
     // (same contract as the @-mention list below — the two never coexist:
     // mentions need an "@" token, slash needs a leading "/").
@@ -1334,6 +1477,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      if (performance.now() - filledAt < DOUBLE_PRESS_MS) return;
       submit();
     } else if (e.key === "Escape") {
       // A search without a result has no list to close, but it is still what
@@ -1523,23 +1667,27 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             </button>
           </div>
         </Show>
-        <Show when={props.store.queued()}>
-          {(queuedText) => (
-            <div class="ai-queued-bar">
-              <span class="ai-queued-label">{(useLocale(), m.ai_queued())}</span>
-              <span class="ai-queued-text" title={queuedText()}>
-                {queuedText()}
-              </span>
-              <button
-                type="button"
-                class="ai-context-chip-x"
-                aria-label={(useLocale(), m.ai_queued_cancel())}
-                onClick={() => props.store.cancelQueued()}
-              >
-                <IconX width={11} height={11} />
-              </button>
-            </div>
-          )}
+        <Show when={props.store.queued().length > 0}>
+          <div class="flex flex-col gap-1">
+            <For each={props.store.queued()}>
+              {(message) => (
+                <div class="ai-queued-bar">
+                  <span class="ai-queued-label">{(useLocale(), m.ai_queued())}</span>
+                  <span class="ai-queued-text" title={message.text}>
+                    {message.text}
+                  </span>
+                  <button
+                    type="button"
+                    class="ai-context-chip-x"
+                    aria-label={(useLocale(), m.ai_queued_cancel())}
+                    onClick={() => props.store.cancelQueued(message.id)}
+                  >
+                    <IconX width={11} height={11} />
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
         </Show>
         <Show when={hasContext()}>
           <div class="ai-context-bar">
@@ -1708,6 +1856,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               placeholder={composerPlaceholder()}
               value={input()}
               onInput={(e) => {
+                filledAt = -Infinity;
+                if (!e.currentTarget.value.trim()) joinedCommands = [];
                 setInput(e.currentTarget.value);
                 reconcileTokens(e.currentTarget.value);
                 syncMention(e.currentTarget);
@@ -1722,7 +1872,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             />
           </div>
           <InputGroupAddon align="block-end" class="justify-end">
-            <ContextUsage store={props.store} contextLimit={props.contextLimit} />
+            <ContextUsage store={props.store} contextLimit={props.contextLimit} text={input()} />
             <Show
               when={props.store.streaming()}
               fallback={
@@ -1839,41 +1989,71 @@ const estTokens = (chars: number): number => Math.ceil(chars / 4);
 /** Fallback context window when the model config declares no `limit`. */
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 
-function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX.Element {
-  // System prompt + tool definitions are loaded async (and refreshed whenever
-  // the card opens, by pointer or keyboard focus, since MCP servers can
-  // connect mid-session); the conversation estimate is
-  // reactive so usage fills live as messages stream in.
-  const [base, setBase] = createSignal({ system: 0, tools: 0, toolCount: 0 });
+/** Characters of a tool that go to the model with every request. */
+const toolChars = (tool: AITool): number =>
+  safeLen({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema });
 
-  async function loadBase(): Promise<void> {
-    const sys = props.store.systemPrompt() ?? "";
-    const tools = await props.store.listTools();
-    setBase({
-      system: estTokens(sys.length),
-      tools: estTokens(tools.reduce((n, t) => n + safeLen(t), 0)),
-      toolCount: tools.length,
-    });
-  }
-  onSettled(() => void loadBase());
+/** The size of the next request, by what it carries. `text` is what the field
+ *  has: a skill named there adds its instructions. */
+function ContextUsage(props: {
+  store: AiChatStore;
+  contextLimit?: number;
+  text: string;
+}): JSX.Element {
+  const [system, setSystem] = createSignal(0);
+  const [tools, setTools] = createSignal({ tokens: 0, count: 0 });
+  const [opened, setOpened] = createSignal(0);
 
-  const conversation = createMemo(() => {
-    const chars = props.store.messages().reduce((n, msg) => {
-      const toolBytes = msg.tools?.reduce((x, t) => x + safeLen(t.args) + safeLen(t.result), 0) ?? 0;
-      return n + msg.content.length + toolBytes;
-    }, 0);
-    return estTokens(chars + props.store.streamingText().length);
+  // The prompt and the tools follow the conversation, its mode and what the
+  // host reads to build them (the connected servers): the store reads those
+  // signals in this compute. The list of tools arrives later, so a late answer
+  // of an earlier state is not used. An opening of the card asks again.
+  let latest = 0;
+  createEffect(
+    () => {
+      opened();
+      return { list: props.store.listTools(), prompt: props.store.systemPrompt() ?? "" };
+    },
+    ({ list, prompt }) => {
+      const run = ++latest;
+      setSystem(estTokens(prompt.length));
+      void list.then((found) => {
+        if (run !== latest) return;
+        setTools({
+          tokens: estTokens(found.reduce((n, tool) => n + toolChars(tool), 0)),
+          count: found.length,
+        });
+      });
+    },
+  );
+  onCleanup(() => {
+    latest += 1;
   });
 
-  const total = (): number => base().system + base().tools + conversation();
+  const size = createMemo(() => props.store.requestSize(props.text));
+  const attached = (): number => estTokens(size().context);
+  // The reply in course goes back to the model at each step, with what its
+  // calls answered.
+  const conversation = createMemo(() =>
+    estTokens(
+      size().conversation +
+        props.store.streamingText().length +
+        props.store
+          .toolActivity()
+          .reduce((n, call) => n + safeLen(call.args) + safeLen(call.result), 0),
+    ),
+  );
+
+  const total = (): number => system() + tools().tokens + attached() + conversation();
   const windowSize = (): number =>
     props.contextLimit && props.contextLimit > 0 ? props.contextLimit : DEFAULT_CONTEXT_WINDOW;
 
   const rows = createMemo(() => {
     useLocale();
     return [
-      { label: m.ai_context_system(), tokens: base().system },
-      { label: `${m.ai_context_tools()} (${base().toolCount})`, tokens: base().tools },
+      { label: m.ai_context_system(), tokens: system() },
+      { label: `${m.ai_context_tools()} (${tools().count})`, tokens: tools().tokens },
+      { label: m.ai_context_attached(), tokens: attached() },
       { label: m.ai_context_conversation(), tokens: conversation() },
       { label: m.ai_context_total(), tokens: total() },
     ];
@@ -1885,7 +2065,7 @@ function ContextUsage(props: { store: AiChatStore; contextLimit?: number }): JSX
       maxTokens={windowSize()}
       rows={rows()}
       onOpenChange={(open) => {
-        if (open) void loadBase();
+        if (open) setOpened((n) => n + 1);
       }}
       labels={{
         title: (useLocale(), m.ai_context_usage()),

@@ -5268,7 +5268,7 @@ button.settings-models-group-name:hover {
   color: hsl(var(--foreground));
 }
 
-/* ── Steering queue bar (one pending message while a turn streams) ───────── */
+/* ── Steering queue bar (one for each message that waits for the reply) ───────── */
 .ai-queued-bar {
   display: flex;
   align-items: center;

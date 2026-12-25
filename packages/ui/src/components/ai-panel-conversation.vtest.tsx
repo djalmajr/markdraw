@@ -630,7 +630,7 @@ describe("the × of each bar is named by what it does", () => {
     ]);
     act(() => fireEvent.click(screen.getByRole("button", { name: "Cancelar mensaje en cola" })));
     expect(document.querySelector(".ai-queued-bar")).toBeNull();
-    expect(store.queued()).toBeNull();
+    expect(store.queued()).toEqual([]);
     finish();
     await sending;
     flush();
