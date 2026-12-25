@@ -17,7 +17,7 @@ interface Waiting extends AutosaveTarget {
   saved: string;
   /** The tab is the one being edited, and how. */
   edited: string | null;
-  /** The place of its last edit, or of the last return to it, among all of them. */
+  /** The place of its last edit among all of them. Going back to it is no edit. */
   order: number;
   /** Something keeps the text from being saved. */
   waits: boolean;
@@ -27,9 +27,11 @@ interface Waiting extends AutosaveTarget {
 /** Saves the unsaved text of every tab one second after its last change, wherever
  *  the person is by then: another pane, another tab, or Preview (MRK-250).
  *
- *  Two tabs can hold different unsaved texts of one file. Then only the one
- *  edited last is saved; the other waits until that one has nothing unsaved, or
- *  is gone. A text that waited gets its second again. */
+ *  Two tabs can hold different unsaved texts of one file. Then only the one with
+ *  the last keystroke is saved, whatever the person looks at (MRK-256); the other
+ *  waits until that one has nothing unsaved, or is gone. A text that waited gets
+ *  its second again, and `save` asks when it would replace what another tab
+ *  saved. */
 export function createFileAutosave(
   state: Pick<AppState, "paneManager">,
   save: (target: AutosaveTarget) => Promise<void>,
@@ -48,6 +50,8 @@ export function createFileAutosave(
   /** The tabs with a text that is not saved. `save` leaves a draft alone. */
   const unsaved = () => openCopiesWhere(state.paneManager.panes(), () => true)
     .filter((copy) => copy.unsaved && !copy.inTransition);
+  /** The tabs whose pane still shows another file. */
+  const inTransition = () => openCopiesWhere(state.paneManager.panes(), () => true).filter((copy) => copy.inTransition);
   const isOf = ({ pane, tabId }: AutosaveTarget) => (copy: OpenCopy) => copy.pane === pane && copy.tab.id === tabId;
 
   const placeOf = ({ tab }: OpenCopy) => `${echo?.rootPath(tab.rootId) ?? tab.rootId}/${tab.filePath}`;
@@ -88,9 +92,9 @@ export function createFileAutosave(
         kept: isKept({ pane: copy.pane, tabId: copy.tab.id }),
         edited: copy.pane === active && copy.tab.id === active.tabs.activeTabId() && mode !== "preview" ? mode : null,
       }));
-      return copies;
+      return { copies, between: inTransition() };
     },
-    (copies) => {
+    ({ copies, between }) => {
       const isNew = copies.filter(({ copy }) => ![...waiting].some((entry) => isOf(entry)(copy)));
       for (const entry of waiting) {
         if (copies.some(({ copy }) => isOf(entry)(copy))) continue;
@@ -104,6 +108,12 @@ export function createFileAutosave(
           continue;
         }
         clearTimeout(entry.timer);
+        if (between.some(isOf(entry))) {
+          // The person goes back to its tab. It keeps its place among the edits.
+          entry.timer = undefined;
+          entry.waits = true;
+          continue;
+        }
         waiting.delete(entry);
       }
       for (const { copy, edited, kept } of copies) {
@@ -118,7 +128,7 @@ export function createFileAutosave(
         // when the person comes back to it.
         const again = !entry.timer && (entry.saved !== saved || returned);
         Object.assign(entry, { text, saved, edited });
-        if (typed || returned) entry.order = edits += 1;
+        if (typed) entry.order = edits += 1;
         if (typed || again) start(entry);
       }
       for (const { copy, kept } of copies) {
