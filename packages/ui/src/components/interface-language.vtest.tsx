@@ -347,8 +347,6 @@ describe("file tree", () => {
   it("the open menu of a workspace", async () => {
     const state = mountTree();
     state.setMoveClipboard({ mode: "copy", rootId: "other", entry: { kind: "file", name: "a.md", path: "a.md" } } as never);
-    // The button is made again when its menu is ready, one turn after the page.
-    await Promise.resolve();
     flush();
     fireEvent.click(screen.getAllByRole("button", { name: "Workspace actions" })[0]!);
     await waitFor(() => expect(said()).toContain("Close Workspace"));

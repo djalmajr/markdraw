@@ -267,9 +267,6 @@ describe("the name field of a new entry where the tree hides its place", () => {
       fireEvent.click(el);
       flush();
     };
-    // The button is made again when its menu is ready, one turn after the page.
-    await Promise.resolve();
-    flush();
     press(shell.container.querySelector<HTMLElement>(".workspace-root-btn")!);
     press(screen.getByRole("menuitem", { name: "New File" }));
     expect(placeOf(await openField(shell))).toBe("one:");

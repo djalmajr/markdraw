@@ -88,13 +88,6 @@ function keepPopupsInPlace(): () => void {
   };
 }
 
-/** The button of a menu is made again when its menu is ready, one turn after the
- *  tree is on the page: ask for it only then. */
-async function menusReady(): Promise<void> {
-  await Promise.resolve();
-  flush();
-}
-
 describe("FileTree", () => {
   it("reveals a selected descendant without untracked-read warnings and names row menus", () => {
     const warn = vi.spyOn(console, "warn");
@@ -493,7 +486,6 @@ describe("FileTree", () => {
           />
         </AppProvider>
       ));
-      await menusReady();
       const trigger = container.querySelector<HTMLElement>(".workspace-root-btn");
       expect(trigger).not.toBeNull();
       fireEvent.pointerDown(trigger!, { button: 0, pointerType: "mouse" });
@@ -2406,7 +2398,6 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
     return told;
   };
   async function openMenu(find: () => HTMLElement): Promise<void> {
-    await menusReady();
     const button = find();
     button.focus();
     fireEvent.click(button, { detail: 0 });
@@ -2569,7 +2560,6 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
   async function openFrom(which: "button" | "right click", tree: ReturnType<typeof mount>, path: string) {
     if (which === "button") await openMenu(() => tree.more(path));
     else {
-      await menusReady();
       fireEvent.contextMenu(tree.row(path), { button: 2 });
       flush();
     }
@@ -2702,7 +2692,6 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     };
   }
   async function openMenu() {
-    await menusReady();
     const button = screen.getAllByRole("button", { name: "Workspace actions" })[1]!;
     button.focus();
     fireEvent.click(button, { detail: 0 });
