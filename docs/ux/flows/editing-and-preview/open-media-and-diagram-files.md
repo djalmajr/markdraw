@@ -13,6 +13,7 @@ coverage:
   - `tests/e2e/tauri/document-with-media.e2e.ts`
   - `tests/e2e/tauri/save-leaves-media.e2e.ts`
   - `tests/e2e/tauri/unreadable-drawing.e2e.ts`
+  - `tests/e2e/tauri/drawing-first-stroke-and-undo.e2e.ts`
   - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
   - `packages/ui/src/components/drawing-notice.vtest.tsx`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts`
@@ -47,11 +48,14 @@ Conferir os recursos que moram ao lado das notas.
 9. Variação: **desenhar e, logo em seguida, renomear ou mover o arquivo pela árvore, ou fechar a janela com a opção de sair do app ao fechar** → fica um só arquivo, com o último traço. Um desenho apagado pela árvore não volta.
 10. Variação: **desenhar depois que outro programa mudou o arquivo do desenho aberto** → o traço não é gravado por cima. Uma faixa sobre o desenho oferece "Keep mine", "Use the one on disk" e "Save a copy…". "Keep mine" grava o desenho da tela, com os traços feitos depois da faixa. "Use the one on disk" sempre pergunta antes, porque os traços não voltam; se o arquivo não abre como desenho, o app diz o motivo e mantém o da tela. A faixa some sozinha quando o arquivo volta a ter o desenho anterior.
    - Com a faixa na tela, fechar a aba, fechar a pasta ou sair do app pergunta antes.
+   - Depois de "Use the one on disk", `Ctrl+Z` não traz de volta nada do desenho de antes: os passos de desfazer recomeçam no arquivo do disco.
    - Conhecido: um desenho aberto e sem traços novos não mostra sozinho a mudança feita por fora; ela aparece ao abrir o arquivo de novo.
 11. Variação: **dar zoom em uma imagem e arrastá-la, ou dar zoom em um PDF e rolar até uma página, ir para outra aba e voltar** → o zoom e a posição são os mesmos. Eles são da aba: a mesma imagem em dois painéis tem dois zooms. Uma imagem ou um PDF ajustado ("Fit to window", "Fit width") continua ajustado quando a janela ou o painel muda de tamanho.
 12. Variação: **clicar em "Zoom in" em um PDF ajustado à largura** → a página passa da largura do painel, e o painel rola para os lados até as duas bordas dela. O ponto que estava no meio da vista continua no meio. "Fit width" volta à largura do painel, sem rolagem para os lados; uma página mais larga que a primeira também cabe nela.
 13. Variação: **abrir um PDF em uma tela com escala (125%, 150%, 200%), ou levar a janela para outra tela** → o texto é nítido em todas. Em um zoom muito alto de uma página grande, ele fica menos nítido, mas a página nunca fica em branco.
 14. Variação: **rolar depressa um PDF longo** → só as páginas perto da vista ficam desenhadas. Uma página que ainda não foi desenhada aparece vazia, no tamanho certo, e se desenha em seguida; a posição não pula.
+15. Variação: **desenhar no instante em que o desenho abre** → o traço é salvo, sem precisar de outra mudança. Vale também logo depois de o assistente alterar o desenho aberto e de "Use the one on disk".
+16. Variação: **abrir um desenho, mover a vista, clicar nele e fechar, sem desenhar** → o arquivo continua no disco exatamente como estava, também quando é de uma versão antiga do Excalidraw.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.
