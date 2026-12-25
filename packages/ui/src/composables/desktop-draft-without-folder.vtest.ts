@@ -410,6 +410,16 @@ describe("a draft when the last folder closes (MRK-276)", () => {
     expect(screen()[pane]).toEqual({ pane, tabs: ["[Draft.md]"], shows: "text: typed" });
   }, TIMEOUT);
 
+  it("takes the place of a New Tab in the pane that is not in use, which Ctrl+Shift+T does not bring back", async () => {
+    await mountWithDraft(1);
+    await ctrl("t");
+    await focusPane(0);
+    await closeWorkspace();
+    expect(screen()).toEqual([{ pane: 0, ...START }, { pane: 1, tabs: ["[Draft.md]"], shows: "text: typed" }]);
+    await ctrl("t", true);
+    expect(screen().flatMap(({ tabs }) => tabs).filter((name) => name.includes("New Tab"))).toEqual([]);
+  }, TIMEOUT);
+
   it("takes the place of the New Tab also when a file was opened while the folder was closing", async () => {
     await mountWithDraft(0);
     const registry = holdRegistry();
@@ -507,6 +517,16 @@ describe("two panes with no folder (MRK-276)", () => {
     await ctrl("t");
     await ctrl("\\");
     expect(screen()).toEqual([{ pane: 0, tabs: ["[Draft.md]"], shows: "text: typed" }]);
+  }, TIMEOUT);
+
+  it("closing the split over an empty tab of pane 1 shows the draft", async () => {
+    await mountWithDraft(1);
+    await closeWorkspace();
+    await focusPane(0);
+    await ctrl("t");
+    expect(screen()[0]).toEqual({ pane: 0, tabs: ["[New Tab]"], shows: "start screen" });
+    await ctrl("\\");
+    expect(screen()).toEqual([{ pane: 0, tabs: expect.arrayContaining(["[Draft.md]"]), shows: "text: typed" }]);
   }, TIMEOUT);
 
   it("a New Tab alone in pane 2 is no document: one start screen", async () => {

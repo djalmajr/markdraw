@@ -3799,10 +3799,11 @@ export function App() {
             if (!right || !holdsDocument(right)) return;
             ev.preventDefault();
             const shown = [right.tabs.getActiveTab(), ...right.tabs.tabs()].find((tab) => tab?.filePath);
+            const leftIsEmpty = !holdsDocument(state.paneManager.panes()[0]!);
             state.paneManager.collapseRightPane();
             flush();
             const moved = shown && tabStore().findTabByFile(shown.filePath, shown.rootId);
-            if (moved && !tabStore().activeTabId()) void handleActivateTab(moved.id);
+            if (moved && leftIsEmpty) void handleActivateTab(moved.id);
             return;
           }
           ev.preventDefault();
