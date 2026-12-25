@@ -23,6 +23,10 @@ import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-
 import { writeFile } from "./fs.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
+/** Why a text is not written although the disk accepts it: it would replace what
+ *  somebody else wrote. The tab is held until the disk has its text. */
+export const CHANGED_ELSEWHERE = "The file was changed by someone else after the last save";
+
 /** A tab the gesture would take with it that holds edits not written to disk
  *  yet — the app's existing dirty notion (editor buffer vs. the last content
  *  written to it, as the Close Tab prompt and autosave read it). `content` is
@@ -194,6 +198,10 @@ export async function writeUnsavedTabs(
         error: new Error(`Open tabs for ${unsaved.path} have different buffers`),
         tab: unsaved,
       });
+      continue;
+    }
+    if (liveTabs.some(({ pane, tab }) => pane.tabs.getTab(tab.id)?.held)) {
+      failures.push({ error: new Error(CHANGED_ELSEWHERE), tab: unsaved });
       continue;
     }
     const content = buffers[0]!;

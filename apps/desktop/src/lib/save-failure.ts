@@ -10,9 +10,9 @@ import { fileKind } from "@markdraw/core/utils.ts";
 import * as m from "@markdraw/i18n";
 import type { DocumentNotice } from "@markdraw/ui/components/pane-notice.tsx";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
-import { fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
+import { CHANGED_ELSEWHERE, fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
 
-type SaveFailureReason = "no-space" | "no-permission" | "missing" | "other";
+type SaveFailureReason = "no-space" | "no-permission" | "missing" | "changed" | "other";
 
 // The codes of the systems, as Rust writes them: "… (os error 28)". The text
 // before the code is in the language of the system, and one number means
@@ -48,7 +48,11 @@ const WINDOWS_CODES: Record<number, SaveFailureReason> = {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** The save was not tried: the disk has the text of somebody else. */
+const isHeldBack = (error: unknown) => messageOf(error) === CHANGED_ELSEWHERE;
+
 function saveFailureReason(error: unknown, platform: string): SaveFailureReason {
+  if (isHeldBack(error)) return "changed";
   const code = /\(os error (\d+)\)/.exec(messageOf(error))?.[1];
   const codes = platform.startsWith("Win") ? WINDOWS_CODES : UNIX_CODES;
   return (code && codes[Number(code)]) || "other";
@@ -60,6 +64,7 @@ export function saveFailureText(fileName: string, error: unknown, platform: stri
     "no-space": m.save_failed_no_space,
     "no-permission": m.save_failed_no_permission,
     missing: m.save_failed_missing,
+    changed: m.save_failed_changed,
     other: () => m.save_failed_other({ message: messageOf(error).replace(/[.\s]+$/, "") }),
   };
   return [
@@ -93,14 +98,17 @@ export interface TabRef {
 export const refOf = ({ pane, tab }: { pane: PaneStore; tab: TabState }): TabRef =>
   ({ pane, tabId: tab.id, rootId: tab.rootId, path: tab.filePath });
 
-const isTab = (ref: TabRef, pane: PaneStore, tabId: string) => ref.pane === pane && ref.tabId === tabId;
+export const isTab = (ref: TabRef, pane: PaneStore, tabId: string) => ref.pane === pane && ref.tabId === tabId;
 
 /** A tab with the text it holds now. */
-interface OpenCopy {
+export interface OpenCopy {
   pane: PaneStore;
   tab: TabState;
   text: string;
+  saved: string;
   unsaved: boolean;
+  /** Nothing writes this tab (create-tab-store.ts). */
+  held: boolean;
   /** The pane shows another file than its tab: the text may be of that one. */
   inTransition: boolean;
 }
@@ -114,11 +122,14 @@ function openCopies(panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, 
       .map((tab) => {
         const shown = tab.id === activeId;
         const text = shown ? pane.editorContent() : tab.editorContent;
+        const saved = shown ? pane.savedContent() : tab.savedContent;
         return {
           pane,
           tab,
           text,
-          unsaved: text !== (shown ? pane.savedContent() : tab.savedContent),
+          saved,
+          unsaved: text !== saved,
+          held: tab.held ?? false,
           inTransition: shown && pane.selectedFile()?.path !== path,
         };
       });
@@ -142,6 +153,9 @@ export function moveRefs(
   for (const ref of refs) if (isTab(ref, pane, tabId)) Object.assign(ref, to);
 }
 
+/** A save without an answer after this time is told to the person. */
+const SLOW_MS = 5_000;
+
 /** What a write of a document answered. */
 export type SaveResult = "saved" | { error: unknown };
 
@@ -163,13 +177,17 @@ export interface SaveFailuresDeps {
  *  one file: each is on the disk or not by itself. */
 interface CopyState {
   ref: TabRef;
-  /** The attempts without an answer. */
-  pending: Set<number>;
+  /** The attempts without an answer, each with the timer that finds it slow. */
+  pending: Map<number, ReturnType<typeof setTimeout>>;
+  /** An attempt without an answer takes longer than `SLOW_MS`. */
+  slow: boolean;
   /** The newest attempt with an answer, and whether it saved. */
   answered: number;
   saved: boolean;
-  /** The refusal the notice tells, with the text the disk does not have. */
-  failure: { id: number; error: unknown; text: string } | null;
+  /** The refusal the notice tells, with the text the disk does not have. `again`:
+   *  that text was the last saved one, written once more because the disk was in
+   *  doubt, so the tab does not count as unsaved. */
+  failure: { id: number; error: unknown; text: string; again: boolean } | null;
   /** One object for the life of the state, so the buttons stay in place. */
   notice: DocumentNotice;
 }
@@ -198,17 +216,21 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     const known = stateAt(tab.pane, tab.tabId);
     if (known) return known;
     const ref = { ...tab };
+    const retry = { label: () => m.save_failed_retry(), run: () => { void deps.saveTab(ref); } };
+    const copy = { label: () => m.save_failed_copy(), run: () => { void saveCopy({ ...ref }); } };
     const state: CopyState = {
-      ref, pending: new Set(), answered: 0, saved: false, failure: null,
+      ref, pending: new Map(), slow: false, answered: 0, saved: false, failure: null,
       notice: {
         text: () => {
           version();
-          return state.failure ? saveFailureText(baseName(ref.path), state.failure.error, deps.saveAs.platform) : "";
+          if (state.failure) return saveFailureText(baseName(ref.path), state.failure.error, deps.saveAs.platform);
+          return state.slow ? m.save_slow({ name: baseName(ref.path) }) : "";
         },
-        actions: [
-          { label: () => m.save_failed_retry(), run: () => { void deps.saveTab(ref); } },
-          { label: () => m.save_failed_copy(), run: () => { void saveCopy({ ...ref }); } },
-        ],
+        // A save that still runs has nothing to try again.
+        get actions() {
+          version();
+          return state.failure ? [retry, copy] : [copy];
+        },
       },
     };
     states.add(state);
@@ -261,13 +283,19 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     const state = stateOf(tab);
     attempts += 1;
     const id = attempts;
-    state.pending.add(id);
+    const again = copyOf(deps.panes(), tab)?.saved === text;
+    state.pending.set(id, setTimeout(() => {
+      state.slow = true;
+      publish();
+    }, SLOW_MS));
     const answer = (result: { error: unknown } | null | "refused") => {
+      clearTimeout(state.pending.get(id));
       state.pending.delete(id);
+      if (state.pending.size === 0) state.slow = false;
       if (result !== "refused" && id > state.answered) {
         state.answered = id;
         state.saved = result === null;
-        if (result) state.failure = { id, error: result.error, text };
+        if (result) state.failure = { id, error: result.error, text, again };
       }
       if (result === null) {
         // Another copy that still holds this very text: the disk has it now.
@@ -277,7 +305,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
             && copyOf(deps.panes(), other.ref, text)?.text === text) other.failure = null;
         }
       }
-      const newerPending = [...state.pending].some((other) => other > state.answered);
+      const newerPending = [...state.pending.keys()].some((other) => other > state.answered);
       if (state.saved && !newerPending) state.failure = null;
       tidy();
       publish();
@@ -306,7 +334,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     version();
     const tabId = pane.tabs.activeTabId();
     const state = tabId === null ? undefined : stateAt(pane, tabId);
-    return state?.failure && pane.selectedFile()?.path === state.ref.path ? state.notice : null;
+    return (state?.failure || state?.slow) && pane.selectedFile()?.path === state.ref.path ? state.notice : null;
   }
 
   const isShown = ({ pane, tabId }: TabRef) =>
@@ -328,7 +356,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
    *  whatever was typed since, or one that has its text. */
   const holderOf = ({ ref, failure }: CopyState) => {
     const copy = copyOf(deps.panes(), ref, failure?.text);
-    return copy?.unsaved ? copy : undefined;
+    return copy?.unsaved || copy?.held || (failure?.again && copy?.text === failure.text) ? copy : undefined;
   };
 
   /** The failures whose tab is not the one they know. */
@@ -353,6 +381,29 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     tidy();
     publish();
   }
+
+  /** The held tabs that need a look at the disk: one with no unsaved text may be
+   *  over, and one with no notice came here without it (from the other pane, or
+   *  because the same text was saved in another tab). */
+  const unsettled = () => deps.panes().flatMap((pane) => pane.tabs.tabs()
+    .filter((tab) => tab.held && tab.filePath)
+    .flatMap((tab) => {
+      const ref = refOf({ pane, tab });
+      const copy = copyOf([pane], ref);
+      return copy && !copy.inTransition && (!copy.unsaved || !stateAt(pane, tab.id)?.failure) ? [{ ref, text: copy.text }] : [];
+    }));
+
+  let looked = "";
+  createEffect(
+    () => (version(), JSON.stringify(unsettled().map(({ ref, text }) => [ref.pane.paneId, ref.tabId, text]))),
+    (tabs) => {
+      // One look for each text. The effect runs again for the same tabs, also
+      // because of the answer: with reads that fail it would never end.
+      if (tabs === looked) return;
+      looked = tabs;
+      queueMicrotask(() => { for (const { ref } of unsettled()) void deps.saveTab(ref); });
+    },
+  );
 
   createEffect(
     () => (version(), adrift().length > 0),

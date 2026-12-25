@@ -1,8 +1,9 @@
 import { createSignal } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
-import type { TabId, TabState } from "@markdraw/core/tabs.ts";
+import type { TabId } from "@markdraw/core/tabs.ts";
 import { createPaneStore, type EditorMode, type OnPaneTabSelected, type PaneStore } from "./create-pane-store.ts";
+import type { TabState } from "./create-tab-store.ts";
 
 /**
  * Single pane = single column. Two panes = vertical split with the
@@ -269,6 +270,8 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
     const sameBuffer = !survivor.needsLoad
       && buffer.editorContent === survivor.editorContent
       && buffer.savedContent === survivor.savedContent;
+    // The tab that stays has the text that must not replace the one of the disk.
+    if (sameBuffer && tab.held) target.tabs.updateTabContent(survivor.id, { held: true });
     if (closingClean || sameBuffer) continue;
 
     if (survivor.needsLoad || survivor.editorContent === survivor.savedContent) {
@@ -281,6 +284,7 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
         ...buffer,
         includePaths: tab.includePaths,
         needsLoad: false,
+        ...(tab.held ? { held: true } : {}),
         ...(survivor.needsLoad ? { diskChange: tab.diskChange } : {}),
       });
       // A clean survivor may be the pane's preview tab (single-click open):
@@ -325,6 +329,7 @@ function openMergedTab(target: PaneStore, tab: TabState, buffer: MergedBuffer): 
     includePaths: tab.includePaths,
     needsLoad: tab.needsLoad,
     diskChange: tab.diskChange,
+    held: tab.held,
   });
   return id;
 }

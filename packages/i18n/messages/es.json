@@ -942,5 +942,7 @@
   "guide_shot_diagram_viewer_caption": "Visor de diagramas con zoom y desplazamiento",
   "guide_shot_image_viewer_caption": "Visor de imágenes con zoom y desplazamiento",
   "guide_shot_excalidraw_caption": "Edición nativa en Excalidraw",
-  "ai_plan_done_count": "{done} de {total} completados"
+  "ai_plan_done_count": "{done} de {total} completados",
+  "save_slow": "“{name}” todavía se está guardando. El disco está tardando más de lo normal.",
+  "save_failed_changed": "El archivo se modificó en otro lugar después del último guardado."
 }

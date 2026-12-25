@@ -2,7 +2,7 @@ import { flush, type Accessor, type Setter } from "solid-js";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { FSEntry } from "@markdraw/core/types.ts";
-import { hasTextBuffer } from "@markdraw/core/utils.ts";
+import { fileKind, hasTextBuffer } from "@markdraw/core/utils.ts";
 import {
   getPendingTabRoots,
   loadOpenRoots,
@@ -16,6 +16,7 @@ import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-
 import { copyPath, createDir, createFile, movePath, openDirectory, readFileContent, readTree, renameFile, trashPath, writeFile } from "./fs.ts";
 import { joinRelative, nextAvailableName, withDefaultExtension } from "./fs-paths.ts";
 import {
+  CHANGED_ELSEWHERE,
   fileKey,
   formatUnsavedTabList,
   runUnsavedCloseGesture as runSharedUnsavedCloseGesture,
@@ -23,9 +24,12 @@ import {
   type UnsavedCloseScanDeps,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
-import { copyOf, moveRefs, refOf, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
+import { copyOf, isTab, moveRefs, refOf, type OpenCopy, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
+
+/** Longer than the 80 ms the drawing page waits before it reports a change. */
+const DRAWING_REPORT_MS = 120;
 
 interface FolderDeps {
   rootPaths: Accessor<Map<string, string>>;
@@ -765,13 +769,85 @@ export function createFolder(deps: FolderDeps) {
     await saveShownDocument(state.paneManager.activePane());
   }
 
-  /** "Try again" of the notice of a tab, shown or not. Null when it holds no text
-   *  to save. */
+  /** Saves the text a tab holds now, shown or not: the Save command, the autosave
+   *  and "Try again" of its notice. Null when there was nothing to save.
+   *
+   *  An edit is written. A text that a write of ours was to replace is compared
+   *  with the disk first, because somebody else may have written the file since:
+   *  it is written only over what we left there (MRK-186). A held tab is never
+   *  written: the disk is only asked whether it has the text of the tab now. */
   async function saveTab(ref: TabRef): Promise<SaveResult | null> {
-    const copy = copyOf(state.paneManager.panes(), ref);
-    const rootPath = rootPaths().get(ref.rootId);
-    if (!copy?.unsaved || copy.inTransition || !rootPath) return null;
-    return writeTab(ref, rootPath, copy.text);
+    // A rename, or a move to the other pane, can change the tab meanwhile.
+    const live = { ...ref };
+    waiting.add(live);
+    try {
+      let known: string | undefined;
+      for (;;) {
+        const copy = copyOf(state.paneManager.panes(), live, known);
+        const rootPath = copy && rootPaths().get(copy.tab.rootId);
+        if (!copy || copy.inTransition || !rootPath) return null;
+        Object.assign(live, refOf(copy));
+        const { text } = copy;
+        known = text;
+        if (!copy.unsaved) {
+          // Its answer decides: the last saved text is about to change.
+          const own = running((other) => isTab(other, live.pane, live.tabId));
+          if (own.length > 0) {
+            await Promise.all(own);
+            continue;
+          }
+        }
+        const doubt = doubtOf(copy);
+        const inDoubt = doubt?.texts.includes(text) ?? false;
+        if (!copy.unsaved && !inDoubt && !copy.held) return null;
+        if (!inDoubt && !copy.held) return await writeTab({ ...live }, rootPath, text);
+
+        // A write that did not end, also the one of the other pane, may still
+        // change what the disk has.
+        const others = running((other) => isSameFile(other, live));
+        if (others.length > 0) {
+          await Promise.all(others);
+          continue;
+        }
+        const found = await readFileContent(`${rootPath}/${live.path}`)
+          .then((disk) => ({ disk }), (error: unknown) => ({ error }));
+        // The person typed, or the tab was renamed, during the read.
+        const now = copyOf(state.paneManager.panes(), live, text);
+        if (now?.held && now.saved === copy.saved && "disk" in found && found.disk === text) {
+          release(now, text);
+          return "saved";
+        }
+        if (now?.held !== copy.held || now?.text !== text || now.saved !== copy.saved || now.pane !== copy.pane || now.tab.id !== copy.tab.id) continue;
+        if (!now.held && "disk" in found && isOurs(found.disk, live, doubt)) return await writeTab({ ...live }, rootPath, text);
+        return keepBoth(now, found);
+      }
+    } finally {
+      waiting.delete(live);
+    }
+  }
+
+  /** The disk has a text that is not ours, or gives none: nothing is written, and
+   *  the text of the tab stays there, unsaved, with the notice. */
+  function keepBoth(copy: OpenCopy, found: { disk: string } | { error: unknown }): SaveResult {
+    const error = "disk" in found ? new Error(CHANGED_ELSEWHERE) : found.error;
+    console.warn(`Did not save ${copy.tab.filePath}:`, error);
+    // A read that failed says nothing about the disk: only the notice changes.
+    if ("disk" in found) {
+      markSaved(copy, found.disk);
+      if (!copy.held) copy.pane.tabs.updateTabContent(copy.tab.id, { held: true });
+      // What we left there is not there any more.
+      forgetDoubts(copy);
+    }
+    saveFailures?.begin(refOf(copy), copy.text).failed(error);
+    return { error };
+  }
+
+  /** The disk has `text`, which a held tab has, or had when the read began: what
+   *  the tab has now is that text, or an ordinary edit of it. */
+  function release(copy: OpenCopy, text: string): void {
+    markSaved(copy, text);
+    copy.pane.tabs.updateTabContent(copy.tab.id, { held: undefined });
+    saveFailures?.begin(refOf(copy), text).saved();
   }
 
   async function saveShownDocument(targetPane: PaneStore) {
@@ -793,11 +869,6 @@ export function createFolder(deps: FolderDeps) {
       return;
     }
     if (tab.needsLoad) return;
-    // Only an edit is written, the rule the autosave already follows. With no
-    // edit there is nothing to save, and the buffer may not be the file: it is
-    // empty for a viewer or a drawing, and old when the file changed on disk or
-    // could not be read again.
-    if (targetPane.editorContent() === targetPane.savedContent()) return;
     // The destination is the active document's own identity (root and path of
     // its tab), never the root the sidebar happens to have selected: opening a
     // folder moves the selection while the open tab stays where it was. When
@@ -807,43 +878,113 @@ export function createFolder(deps: FolderDeps) {
       console.warn("Skipped saving: the open file and its tab disagree");
       return;
     }
-    const rootId = documentRootId(targetPane);
-    const rootPath = rootId ? rootPaths().get(rootId) : null;
-    if (!rootId || !rootPath) return;
-    await writeTab(refOf({ pane: targetPane, tab }), rootPath, targetPane.editorContent());
+    // With no edit there is nothing to save (`saveTab`), and the buffer may not be
+    // the file: it is empty for a viewer or a drawing, and old when the file
+    // changed on disk or could not be read again.
+    await saveTab(refOf({ pane: targetPane, tab }));
   }
 
-  /** The tabs with a write on its way, which a rename can change meanwhile. */
-  const writing = new Set<TabRef>();
+  /** The tabs with a write on its way, which a rename can change meanwhile, and
+   *  the end of each write. */
+  const writing = new Map<TabRef, Promise<void>>();
+  const running = (which: (ref: TabRef) => boolean) =>
+    [...writing].filter(([ref]) => which(ref)).map(([, end]) => end);
+  /** The tabs with a save that did not start its write yet. */
+  const waiting = new Set<TabRef>();
+
+  /** What the disk may hold after our writes of a tab, when that is not only its
+   *  last saved text. It is over when the tab gets another saved text (the file
+   *  was read or written) and when any tab saves the file. */
+  interface Doubt extends TabRef {
+    saved: string;
+    /** The whole texts we may have left there. The tab can hold one of them again,
+     *  after an undo, and saving it must not replace the text of somebody else. */
+    texts: string[];
+    /** The texts whose write failed: one made in place can leave the first part. */
+    cuts: string[];
+  }
+  const doubts = new Set<Doubt>();
+
+  /** By its place on the disk: with a folder and its parent both open, two tabs
+   *  can hold one file. */
+  const isSameFile = (a: TabRef, b: TabRef) =>
+    `${rootPaths().get(a.rootId)}/${a.path}` === `${rootPaths().get(b.rootId)}/${b.path}`;
+
+  const isGone = ({ pane, tabId }: TabRef) => !state.paneManager.panes().includes(pane) || !pane.tabs.getTab(tabId);
+
+  /** The one of the tab, or the one of the tab it was in the other pane. */
+  function doubtOf(copy: OpenCopy): Doubt | undefined {
+    const own = [...doubts].filter((doubt) => doubt.saved === copy.saved);
+    return own.find((doubt) => isTab(doubt, copy.pane, copy.tab.id))
+      ?? own.find((doubt) => isGone(doubt) && isSameFile(doubt, refOf(copy)));
+  }
+
+  /** The ones of a tab, and of the tabs that are gone. */
+  function forgetDoubts({ pane, tab }: OpenCopy): void {
+    for (const doubt of doubts) if (isTab(doubt, pane, tab.id) || (isGone(doubt) && isSameFile(doubt, refOf({ pane, tab })))) doubts.delete(doubt);
+  }
+
+  const isOurs = (disk: string, ref: TabRef, doubt?: Doubt) =>
+    doubt?.texts.includes(disk)
+    || [...doubts].some((other) => isSameFile(other, ref) && other.cuts.some((text) => text.startsWith(disk)));
+
+  /** A write of `content` failed: the disk may hold its first part. */
+  function addFailedWrite(copy: OpenCopy, content: string): void {
+    const before = doubtOf(copy);
+    forgetDoubts(copy);
+    // A text that `content` starts with adds nothing: its parts are parts of it.
+    const older = before?.cuts.filter((text) => !content.startsWith(text)) ?? [];
+    doubts.add({
+      ...refOf(copy),
+      saved: copy.saved,
+      texts: before?.texts ?? [copy.saved],
+      cuts: [content, ...older].slice(0, 20),
+    });
+  }
+
+  function markSaved({ pane, tab, inTransition }: OpenCopy, content: string): void {
+    if (pane.tabs.activeTabId() === tab.id && !inTransition) {
+      pane.setSavedContent(content);
+    } else {
+      // MRK-108 F4: the tab this save wrote is no longer the pane's
+      // current document — a tab switch during the write flushed the
+      // buffer into the record (create-tab-store.ts activateTab →
+      // snapshotActiveTab). Update the record of the tab that was actually
+      // saved, active or not: the dirty readers (the workspace-close scan,
+      // the Close Tab prompt, the tab bar) must not keep seeing a stale
+      // savedContent for a tab whose content is now on disk.
+      pane.tabs.updateTabContent(tab.id, { savedContent: content });
+    }
+  }
 
   async function writeTab(ref: TabRef, rootPath: string, content: string): Promise<SaveResult> {
     const attempt = saveFailures?.begin(ref, content);
     const written = { ...ref };
-    writing.add(written);
+    let end = () => {};
+    writing.set(written, new Promise((resolve) => { end = resolve; }));
     try {
       await writeFile(`${rootPath}/${ref.path}`, content);
+      for (const doubt of doubts) if (isSameFile(doubt, written)) doubts.delete(doubt);
       // Undefined when the tab closed: there is nothing to mark.
       const live = copyOf(state.paneManager.panes(), written, content);
-      if (live && live.pane.tabs.activeTabId() === live.tab.id && !live.inTransition) {
-        live.pane.setSavedContent(content);
-      } else if (live) {
-        // MRK-108 F4: the tab this save wrote is no longer the pane's
-        // current document — a tab switch during the write flushed the
-        // buffer into the record (create-tab-store.ts activateTab →
-        // snapshotActiveTab). Update the record of the tab that was actually
-        // saved, active or not: the dirty readers (the workspace-close scan,
-        // the Close Tab prompt, the tab bar) must not keep seeing a stale
-        // savedContent for a tab whose content is now on disk.
-        live.pane.tabs.updateTabContent(live.tab.id, { savedContent: content });
+      if (live) {
+        markSaved(live, content);
+        // Undone during the write: the tab holds the text from before it.
+        if (live.text !== content && !live.unsaved) {
+          doubts.add({ ...refOf(live), saved: content, texts: [live.text, content], cuts: [] });
+        }
       }
       attempt?.saved();
       return "saved";
     } catch (e) {
       console.error("Failed to save file:", e);
+      const live = copyOf(state.paneManager.panes(), written, content);
+      if (live) addFailedWrite(live, content);
       attempt?.failed(e);
       return { error: e };
     } finally {
       writing.delete(written);
+      end();
     }
   }
 
@@ -876,17 +1017,48 @@ export function createFolder(deps: FolderDeps) {
     }
   }
 
-  // Publish every open document's new identity before the tree read can wait.
-  function repointTabs(rootId: string, oldPath: string, newPath: string, newRootId = rootId) {
+  /** The tabs of `rootId` under `from` (all of them when it is empty) are now in
+   *  `newRootId`, under `to`. */
+  interface Relocation { rootId: string; from: string; newRootId: string; to: string }
+
+  /** Publishes the new identity of every open document at `from`, an absolute
+   *  path, before the tree read can wait.
+   *
+   *  Two open folders can hold one file, when one is inside the other. The tabs
+   *  opened through the other folder follow it too: with the old name, their next
+   *  save would create the file again. */
+  function repointTabs(from: string, to: string, moved: Relocation): void {
+    const relocations = [moved];
+    for (const [rootId, rootPath] of rootPaths()) {
+      if (rootId === moved.rootId) continue;
+      if (rootPath === from || rootPath.startsWith(`${from}/`)) {
+        // That folder itself went away with the name: its documents stay open
+        // through the folder that knows the new one.
+        relocations.push({ rootId, from: "", newRootId: moved.newRootId, to: moved.to + rootPath.slice(from.length) });
+      } else if (from.startsWith(`${rootPath}/`)) {
+        supersedeTreeReads(rootId);
+        const old = from.slice(rootPath.length + 1);
+        relocations.push(to.startsWith(`${rootPath}/`)
+          ? { rootId, from: old, newRootId: rootId, to: to.slice(rootPath.length + 1) }
+          : { rootId, from: old, newRootId: moved.newRootId, to: moved.to });
+      }
+    }
     for (const pane of state.paneManager.panes()) {
       const tabs = pane.tabs.tabs();
       const activeId = pane.tabs.activeTabId();
       const active = tabs.find((tab) => tab.id === activeId);
+      // The active tab first, whatever folder each one is of: two tabs of one
+      // document can get one identity here. Then the store keeps the text of the
+      // one in the background, while the active one would take its place.
       const ordered = active ? [active, ...tabs.filter((tab) => tab.id !== activeId)] : tabs;
       for (const tab of ordered) {
-        if (tab.rootId !== rootId) continue;
-        if (tab.filePath !== oldPath && !tab.filePath.startsWith(oldPath + "/")) continue;
-        const path = newPath + tab.filePath.slice(oldPath.length);
+        const relocation = tab.filePath && relocations.find((each) => each.rootId === tab.rootId
+          && (!each.from || tab.filePath === each.from || tab.filePath.startsWith(`${each.from}/`)));
+        if (!relocation) continue;
+        const { newRootId } = relocation;
+        const path = relocation.from
+          ? relocation.to + tab.filePath.slice(relocation.from.length)
+          : `${relocation.to}/${tab.filePath}`;
         // MRK-170: a drawing or image that takes a text name has no text yet.
         // Its empty buffer would pass for the file and the first character
         // typed would replace it, so the tab reads the file as if just opened.
@@ -900,16 +1072,34 @@ export function createFolder(deps: FolderDeps) {
             flush();
           }
         }
-        onFileRenamed?.(pane, rootId, tab.filePath, {
+        onFileRenamed?.(pane, tab.rootId, tab.filePath, {
           kind: "file", path, name: path.slice(path.lastIndexOf("/") + 1),
         }, newRootId, tab.id);
         if (!onFileRenamed) continue;
         const to = { tabId: pane.tabs.resolveTabId(tab.id), rootId: newRootId, path };
-        moveRefs(writing, pane, tab.id, to);
+        moveRefs(writing.keys(), pane, tab.id, to);
+        moveRefs(waiting, pane, tab.id, to);
+        moveRefs(doubts, pane, tab.id, to);
         saveFailures?.moved(pane, tab.id, to);
       }
     }
   }
+
+  /** Is a drawing on the screen, this file or one in this folder? */
+  function isDrawingShown(rootPath: string, path: string): boolean {
+    const from = `${rootPath}/${path}`;
+    return state.paneManager.panes().some((pane) => {
+      const shown = pane.selectedFile();
+      if (!shown || fileKind(shown.path) !== "excalidraw") return false;
+      const file = `${rootPaths().get(documentRootId(pane) ?? "")}/${shown.path}`;
+      return file === from || file.startsWith(`${from}/`);
+    });
+  }
+
+  /** The page of a drawing reports a stroke a moment after it, and is gone once
+   *  the file has another name. What it reports during this wait goes to the new
+   *  name: `relocate` (drawing-files.ts) runs around the rename. */
+  const lastStrokes = () => new Promise<void>((resolve) => setTimeout(resolve, DRAWING_REPORT_MS));
 
   async function handleRename(entry: FSEntry, rootId: string, newName: string): Promise<void> {
     const rootPath = rootPaths().get(rootId);
@@ -921,6 +1111,7 @@ export function createFolder(deps: FolderDeps) {
     const newRelative = parentRel + newName;
     if (newRelative === entry.path) return;
 
+    if (isDrawingShown(rootPath, entry.path)) await lastStrokes();
     // Pin the per-doc target BEFORE the rename round-trip so a
     // mid-await pane flip can't redirect the path rewrite to the
     // wrong pane. See Round 4 Lesson 6.
@@ -945,7 +1136,9 @@ export function createFolder(deps: FolderDeps) {
     // Every open tab takes the new identity right now, before the tree is read
     // again: the pane already points at the new path, and an autosave that fires
     // while the refresh is pending must find the tab and the pane in agreement.
-    repointTabs(rootId, entry.path, newRelative);
+    repointTabs(`${rootPath}/${entry.path}`, `${rootPath}/${newRelative}`, {
+      rootId, from: entry.path, newRootId: rootId, to: newRelative,
+    });
     await refreshRoot(rootId);
   }
 
@@ -1028,6 +1221,7 @@ export function createFolder(deps: FolderDeps) {
       throw new Error("Cannot move a folder into itself");
     }
 
+    if (isDrawingShown(rootPath, entry.path)) await lastStrokes();
     const targetPane = state.paneManager.activePane();
     if (sameRoot) {
       await renameFile(rootPath, entry.path, newRelative);
@@ -1058,7 +1252,9 @@ export function createFolder(deps: FolderDeps) {
     // OS watcher) at the new location before any tree is read again. With the
     // same relative path in two workspaces, a tab still filed under the old
     // root would let an autosave in that window write to the origin.
-    repointTabs(rootId, entry.path, newRelative, targetRootId);
+    repointTabs(`${rootPath}/${entry.path}`, `${targetRootPath}/${newRelative}`, {
+      rootId, from: entry.path, newRootId: targetRootId, to: newRelative,
+    });
     await refreshRoot(rootId);
     if (!sameRoot) await refreshRoot(targetRootId);
   }

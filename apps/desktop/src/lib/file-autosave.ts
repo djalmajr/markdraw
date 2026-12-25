@@ -20,6 +20,9 @@ export function createFileAutosave(
       return {
         pane,
         content: pane.editorContent(),
+        // Also when a save ends: an undo during it found the buffer equal to the
+        // save before, and now the disk has the text that was undone.
+        saved: pane.savedContent(),
         // The mode the editor shows: plain text without a preview edits even
         // while the pane's stored mode is still "preview".
         mode: effectivePaneEditorMode(pane),
