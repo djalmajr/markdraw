@@ -30,7 +30,7 @@ steps:
   - 3 packages/ui/src/components/chat-history-menu.tsx#props.onDelete(p.s.id)
   - 4 packages/ui/src/composables/create-ai-chat-sessions.ts#setPinned
   - 4 packages/ui/src/composables/create-ai-chat-sessions.ts#renameSession
-  - 5 packages/ui/src/components/ai-panel.tsx#draftRegistry.set(sessionId, {
+  - 5 packages/ui/src/components/ai-panel.tsx#draftRegistry.set(sessionId, draft)
 skip:
   - 4 "Export…" opens a dialog of the system
 ---

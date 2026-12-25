@@ -9,8 +9,7 @@
 // core/src/keyboard-shortcuts.ts) never render there, while
 // KeybindingsSection groups by the full catalog. Expected
 // failure until the help lists every group in the catalog.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Fixed by MRK-201/90/91/94: the mark is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,7 +60,6 @@ describe("bugbash ST1 shortcuts help AI group", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "ST1 app defect: ShortcutsHelp GROUP_ORDER omits 'AI', so the AI catalog rows never render in the help dialog",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

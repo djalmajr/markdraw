@@ -49,6 +49,23 @@ export interface ExpandAction {
   version: number;
 }
 
+const TEXT_EDITING_KEYS = new Set([
+  "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp", "Backspace", "Delete", "End", "Home", "Insert",
+]);
+const TEXT_EDITING_LETTERS = new Set(["a", "c", "v", "x", "y", "z"]);
+const TEXT_EDITING_SHIFT_LETTERS = new Set(["v", "z"]);
+
+/** A key a text field uses itself: what is typed, and the keys that move in,
+ *  select, copy or undo text. Every other combination is the app's. */
+function isTextFieldKey(e: KeyboardEvent): boolean {
+  if (TEXT_EDITING_KEYS.has(e.key)) return true;
+  if (e.metaKey || e.ctrlKey) {
+    const letters = e.shiftKey ? TEXT_EDITING_SHIFT_LETTERS : TEXT_EDITING_LETTERS;
+    return !e.altKey && letters.has(e.key.toLowerCase());
+  }
+  return !e.altKey && !/^F\d+$/.test(e.key);
+}
+
 interface FileTreeProps {
   roots: WorkspaceRoot[];
   selectedPath: string | null;
@@ -191,6 +208,7 @@ export function FileTree(props: FileTreeProps) {
   const app = useApp();
   const [filterText, setFilterText] = createSignal("");
   const isFiltering = () => filterText().length > 0;
+  let filterRef: HTMLInputElement | undefined;
   // The single "active" tree node — a file OR a folder. Drives the `.selected`
   // highlight and keyboard target alike, so a folder selects exactly like a
   // file (and can be selected with no file open). Synced from the open file
@@ -404,10 +422,6 @@ export function FileTree(props: FileTreeProps) {
 
   const canReorderRoots = createMemo(() => !!props.onReorderRoots && props.roots.length > 1);
 
-  function keepFocusOnCreateRow(event: Event): void {
-    if (app.creatingAt()) event.preventDefault();
-  }
-
   // ── Root drag-and-drop reordering ──────────────────────────────────────
 
   function handleProviderDragStart(event: any) {
@@ -599,6 +613,17 @@ export function FileTree(props: FileTreeProps) {
       });
     }
 
+    /** As in the menu of a row: the tree goes on from this workspace, unless
+     *  the command opens a name field or closes the workspace. */
+    let opensField = false;
+    let closes = false;
+    function focusAfterMenu(): HTMLElement | "none" {
+      const nav = navRef?.closest<HTMLElement>("nav.file-tree");
+      if (opensField || !nav) return "none";
+      if (!closes) selectNode("", rootId);
+      return nav;
+    }
+
     /** The new entry asked for at the top of this workspace. */
     const createRequest = () => {
       const target = app.creatingAt();
@@ -623,61 +648,61 @@ export function FileTree(props: FileTreeProps) {
         }]}
         
       >
-        <div
-          class={["workspace-root-header", {
-            "workspace-root-active": activeRootId() === rootId && focusedPath() === "",
-            "draggable-root": canReorderRoots(),
-          }]}
+        <DropdownMenu onOpenChange={(open: boolean) => { if (open) opensField = closes = false; }}>
+          <div
+            class={["workspace-root-header", {
+              "workspace-root-active": activeRootId() === rootId && focusedPath() === "",
+              "draggable-root": canReorderRoots(),
+            }]}
           
-          ref={(el: HTMLDivElement) => {
-            draggable.ref(el);
-            droppable.ref(el);
-          }}
-          onClick={() => {
-            if (Date.now() < suppressRootClickUntil) return;
-            // Match child folders: a row click selects the root (so ⌘V targets
-            // its top level); expand/collapse is the chevron's (or dbl-click's)
-            // job.
-            selectNode("", rootId);
-          }}
-          onDblClick={() => toggleRoot()}
-        >
-          <div class="workspace-root-main">
-            <Show when={canReorderRoots()}>
+            ref={(el: HTMLDivElement) => {
+              draggable.ref(el);
+              droppable.ref(el);
+            }}
+            onClick={() => {
+              if (Date.now() < suppressRootClickUntil) return;
+              // Match child folders: a row click selects the root (so ⌘V targets
+              // its top level); expand/collapse is the chevron's (or dbl-click's)
+              // job.
+              selectNode("", rootId);
+            }}
+            onDblClick={() => toggleRoot()}
+          >
+            <div class="workspace-root-main">
+              <Show when={canReorderRoots()}>
+                <span
+                  class="workspace-root-drag-handle"
+                  aria-label={(useLocale(), m.tree_reorder_root())}
+                  title={(useLocale(), m.tree_drag_to_reorder())}
+                  aria-describedby={reorderHintId}
+                  ref={draggable.handleRef}
+                  onKeyDown={(e: KeyboardEvent) => {
+                    // The keyboard drag already used this key (an arrow, the key
+                    // that drops): the tree must not act on it too.
+                    if (e.defaultPrevented) e.stopPropagation();
+                  }}
+                  onClick={(e: MouseEvent) => e.stopPropagation()}
+                />
+              </Show>
               <span
-                class="workspace-root-drag-handle"
-                aria-label={(useLocale(), m.tree_reorder_root())}
-                title={(useLocale(), m.tree_drag_to_reorder())}
-                aria-describedby={reorderHintId}
-                ref={draggable.handleRef}
-                onKeyDown={(e: KeyboardEvent) => {
-                  // The keyboard drag already used this key (an arrow, the key
-                  // that drops): the tree must not act on it too.
-                  if (e.defaultPrevented) e.stopPropagation();
+                class="tree-icon tree-chevron"
+                onClick={(e: MouseEvent) => {
+                  e.stopPropagation();
+                  toggleRoot();
                 }}
-                onClick={(e: MouseEvent) => e.stopPropagation()}
-              />
-            </Show>
-            <span
-              class="tree-icon tree-chevron"
-              onClick={(e: MouseEvent) => {
-                e.stopPropagation();
-                toggleRoot();
-              }}
-            >
-              <IconChevronRight
-                width={14}
-                height={14}
-                class={!propsRoot.root().collapsed ? "chevron-expanded" : "chevron-collapsed"}
-              />
-            </span>
-            <span class="tree-icon workspace-root-icon">
-              <IconFolderOpen width={14} height={14} />
-            </span>
-            <span class="workspace-root-name">{propsRoot.root().name}</span>
-          </div>
-          <div class="workspace-root-actions">
-            <DropdownMenu>
+              >
+                <IconChevronRight
+                  width={14}
+                  height={14}
+                  class={!propsRoot.root().collapsed ? "chevron-expanded" : "chevron-collapsed"}
+                />
+              </span>
+              <span class="tree-icon workspace-root-icon">
+                <IconFolderOpen width={14} height={14} />
+              </span>
+              <span class="workspace-root-name">{propsRoot.root().name}</span>
+            </div>
+            <div class="workspace-root-actions has-[[aria-expanded=true]]:!pointer-events-auto has-[[aria-expanded=true]]:!opacity-100">
               <DropdownMenuTrigger
                 as="button"
                 class="workspace-root-btn"
@@ -687,112 +712,118 @@ export function FileTree(props: FileTreeProps) {
               >
                 <IconEllipsisVertical width={14} height={14} />
               </DropdownMenuTrigger>
-              <DropdownMenuContent class="min-w-48" onCloseAutoFocus={keepFocusOnCreateRow}>
-                <Show when={props.onCreate}>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => {
-                      if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
-                      app.setCreatingAt({ parentPath: "", rootId, kind: "file" });
-                    }}
-                  >
-                    <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {(useLocale(), m.tree_new_file())}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => {
-                      if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
-                      app.setCreatingAt({ parentPath: "", rootId, kind: "folder" });
-                    }}
-                  >
-                    <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {(useLocale(), m.tree_new_folder())}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                </Show>
-                <Show when={(() => {
-                  const c = app.moveClipboard();
-                  if (!c) return false;
-                  if (c.mode === "copy") return !!props.onCopy;
-                  // Cut to this root's top makes sense unless it is already a
-                  // top-level entry of THIS same root (a no-op).
-                  return props.onMove && (c.rootId !== rootId || c.entry.path.includes("/"));
-                })()}>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => {
-                      const c = app.moveClipboard();
-                      if (!c) return;
-                      app.setMoveClipboard(null);
-                      const handler = c.mode === "cut" ? props.onMove : props.onCopy;
-                      void Promise.resolve(handler?.(c.entry, "", c.rootId, rootId)).catch(() => {});
-                    }}
-                  >
-                    <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {(useLocale(), m.tree_paste())}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                </Show>
-                <Show when={props.onAddToChat}>
-                  {/* The whole workspace as a chat context chip — the host
-                      builds a subtree listing for the pseudo-entry (path ""). */}
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() =>
-                      props.onAddToChat?.(
-                        { kind: "directory", name: propsRoot.root().name, path: "" },
-                        rootId,
-                      )
-                    }
-                  >
-                    <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {(useLocale(), m.ai_add_to_chat())}</span>
-                  </DropdownMenuItem>
-                </Show>
-                <DropdownMenuItem
-                  class="gap-2"
-                  onSelect={() => {
-                    if (nextRootBulkAction() === "expand") {
-                      if (isRootCollapsed()) props.onToggleRootCollapsed?.(rootId);
-                      triggerRootExpandAll();
-                    } else {
-                      triggerRootCollapseAll();
-                    }
-                  }}
-                >
-                  <span class="flex items-center gap-2">
-                    <Show when={nextRootBulkAction() === "expand"} fallback={<CollapseIcon width={14} height={14} />}>
-                      <ExpandIcon width={14} height={14} />
-                    </Show>
-                    {(useLocale(), nextRootBulkAction() === "expand" ? m.tree_expand_all() : m.tree_collapse_all())}
-                  </span>
-                </DropdownMenuItem>
-                <Show when={props.onRevealInFileManager}>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => props.onRevealInFileManager!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
-                  >
-                    <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {(useLocale(), m.tree_reveal_file_manager())}</span>
-                  </DropdownMenuItem>
-                </Show>
-                <Show when={props.onCopyPath}>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => props.onCopyPath!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
-                  >
-                    <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {(useLocale(), m.tree_copy_path())}</span>
-                  </DropdownMenuItem>
-                </Show>
-                <Show when={props.onCloseRoot}>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => props.onCloseRoot!(rootId)}
-                  >
-                    <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_workspace())}</span>
-                  </DropdownMenuItem>
-                </Show>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            </div>
           </div>
-        </div>
+          {/* Outside the header, as the menu of a row is outside the row (MRK-46). */}
+          <DropdownMenuContent class="min-w-48" finalFocus={focusAfterMenu}>
+            <Show when={props.onCreate}>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => {
+                  opensField = true;
+                  if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
+                  app.setCreatingAt({ parentPath: "", rootId, kind: "file" });
+                }}
+              >
+                <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {(useLocale(), m.tree_new_file())}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => {
+                  opensField = true;
+                  if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
+                  app.setCreatingAt({ parentPath: "", rootId, kind: "folder" });
+                }}
+              >
+                <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {(useLocale(), m.tree_new_folder())}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </Show>
+            <Show when={(() => {
+              const c = app.moveClipboard();
+              if (!c) return false;
+              if (c.mode === "copy") return !!props.onCopy;
+              // Cut to this root's top makes sense unless it is already a
+              // top-level entry of THIS same root (a no-op).
+              return props.onMove && (c.rootId !== rootId || c.entry.path.includes("/"));
+            })()}>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => {
+                  const c = app.moveClipboard();
+                  if (!c) return;
+                  app.setMoveClipboard(null);
+                  const handler = c.mode === "cut" ? props.onMove : props.onCopy;
+                  void Promise.resolve(handler?.(c.entry, "", c.rootId, rootId)).catch(() => {});
+                }}
+              >
+                <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {(useLocale(), m.tree_paste())}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </Show>
+            <Show when={props.onAddToChat}>
+              {/* The whole workspace as a chat context chip — the host
+                  builds a subtree listing for the pseudo-entry (path ""). */}
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() =>
+                  props.onAddToChat?.(
+                    { kind: "directory", name: propsRoot.root().name, path: "" },
+                    rootId,
+                  )
+                }
+              >
+                <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {(useLocale(), m.ai_add_to_chat())}</span>
+              </DropdownMenuItem>
+            </Show>
+            <DropdownMenuItem
+              class="gap-2"
+              onSelect={() => {
+                if (nextRootBulkAction() === "expand") {
+                  if (isRootCollapsed()) props.onToggleRootCollapsed?.(rootId);
+                  triggerRootExpandAll();
+                } else {
+                  triggerRootCollapseAll();
+                }
+              }}
+            >
+              <span class="flex items-center gap-2">
+                <Show when={nextRootBulkAction() === "expand"} fallback={<CollapseIcon width={14} height={14} />}>
+                  <ExpandIcon width={14} height={14} />
+                </Show>
+                {(useLocale(), nextRootBulkAction() === "expand" ? m.tree_expand_all() : m.tree_collapse_all())}
+              </span>
+            </DropdownMenuItem>
+            <Show when={props.onRevealInFileManager}>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => props.onRevealInFileManager!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
+              >
+                <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {(useLocale(), m.tree_reveal_file_manager())}</span>
+              </DropdownMenuItem>
+            </Show>
+            <Show when={props.onCopyPath}>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => props.onCopyPath!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
+              >
+                <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {(useLocale(), m.tree_copy_path())}</span>
+              </DropdownMenuItem>
+            </Show>
+            <Show when={props.onCloseRoot}>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => {
+                  closes = true;
+                  props.onCloseRoot!(rootId);
+                }}
+              >
+                <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_workspace())}</span>
+              </DropdownMenuItem>
+            </Show>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Show when={!propsRoot.root().collapsed}>
           <Show when={createRequest()} keyed>
             {(request) => <NewEntryRow request={request} indent={24} onCreate={props.onCreate} />}
@@ -843,6 +874,22 @@ export function FileTree(props: FileTreeProps) {
 
   const rootIds = createMemo(() => props.roots.map((r) => r.id));
 
+  // The current row leaves with its workspace: go on from the open file.
+  createEffect(
+    () => {
+      const current = activeRootId();
+      return current !== null && !rootIds().includes(current);
+    },
+    (gone) => {
+      if (!gone) return;
+      untrack(() => {
+        const open = props.selectedRootId;
+        if (open !== null && rootIds().includes(open)) selectNode(props.selectedPath, open);
+        else selectNode(null, null);
+      });
+    },
+  );
+
   // MRK-116 (review F1): pruning a closed root's expansion entry belongs to
   // the store's owner (AppShell), not this component — closing the LAST
   // workspace unmounts the sidebar (and this tree) before a tree-owned
@@ -886,7 +933,16 @@ export function FileTree(props: FileTreeProps) {
     }
   }
 
+  /** The keys of the tree belong to the tree and its rows. A control inside it
+   *  (the filter, a button, an open menu) answers to its own keys. */
+  function isTreeKey(e: KeyboardEvent): boolean {
+    const target = e.target as HTMLElement;
+    return target === e.currentTarget || target.matches(".tree-item, .workspace-root-header");
+  }
+
   function handleKeyDown(e: KeyboardEvent) {
+    if (!isTreeKey(e)) return;
+
     // Escape clears a pending Cut (move clipboard) — mirrors the file
     // manager convention where Esc abandons a queued cut/copy.
     if (e.key === "Escape" && app.moveClipboard()) {
@@ -1087,21 +1143,25 @@ export function FileTree(props: FileTreeProps) {
             placeholder={(useLocale(), m.tree_filter_files())}
             type="text"
             value={filterText()}
+            ref={filterRef}
             onInput={(e) => setFilterText(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 setFilterText("");
                 e.currentTarget.blur();
               }
-              e.stopPropagation();
+              if (isTextFieldKey(e)) e.stopPropagation();
             }}
           />
           <Show when={filterText()}>
             <button
               class="file-tree-search-clear"
               aria-label={(useLocale(), m.tree_filter_clear())}
-              tabindex={-1}
-              onClick={() => setFilterText("")}
+              onClick={() => {
+                setFilterText("");
+                // The button leaves the page with the text.
+                filterRef?.focus();
+              }}
             >
               <IconX width={12} height={12} />
             </button>
@@ -1113,7 +1173,6 @@ export function FileTree(props: FileTreeProps) {
             class="file-tree-levels"
             aria-label={(useLocale(), m.tree_options())}
             title={(useLocale(), m.tree_options())}
-            tabindex={-1}
           >
             <IconSlidersHorizontal width={16} height={16} />
           </DropdownMenuTrigger>

@@ -426,7 +426,8 @@ describe("MRK-126 per-tab undo history in the real app", () => {
 
       // Rename through the production tree path: F2, type, defocus.
       const nav = screen.getByRole("navigation");
-      await nav.getByText("notes.md").press("F2");
+      // The click left the focus in the tree: a name in it takes no key.
+      await nav.press("F2");
       await nav.getByText("notes.md").fill("notes-renamed.md");
       await screen.getByRole("article").tap();
       await expect(screen.getByRole("textbox", /notes-renamed/)).toBeHidden();

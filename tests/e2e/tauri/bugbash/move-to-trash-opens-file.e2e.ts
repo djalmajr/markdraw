@@ -5,6 +5,7 @@
 // the row and the menu item's click bubbles to the row's onClick
 // (probe run 2: the chat-context chip appears behind the dialog).
 // Expected failure until the app stops the bubble; tagged `bugbash`.
+// Fixed by MRK-46: the mark is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,7 +71,6 @@ describe("bugbash F7 Move to Trash menu item", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F7 app defect: Move to Trash menu-item click bubbles to the row onClick and opens the file behind the dialog",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

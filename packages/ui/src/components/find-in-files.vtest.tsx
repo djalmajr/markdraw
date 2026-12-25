@@ -1,6 +1,7 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { switchLocale } from "@markdraw/i18n/solid";
 import { FindInFiles, type FileMatch } from "./find-in-files.tsx";
 
 afterEach(cleanup);
@@ -256,6 +257,27 @@ describe("FindInFiles", () => {
 
     expect(input.value).toBe("");
     expect(screen.queryAllByRole("option")).toHaveLength(0);
+  });
+
+  it.each([
+    ["en", "1 match in 1 file", "2 matches in 1 file", "3 matches in 2 files"],
+    ["pt-BR", "1 ocorrência em 1 arquivo", "2 ocorrências em 1 arquivo", "3 ocorrências em 2 arquivos"],
+    ["es", "1 coincidencia en 1 archivo", "2 coincidencias en 1 archivo", "3 coincidencias en 2 archivos"],
+  ] as const)("counts in singular and plural: %s", async (locale, ...summaries) => {
+    switchLocale(locale);
+    try {
+      for (const [i, summary] of summaries.entries()) {
+        render(() => (
+          <FindInFiles open rootId="r1" search={makeSearch(SAMPLE_MATCHES.slice(0, i + 1))} onSelect={() => {}} onClose={() => {}} />
+        ));
+        fireEvent.input(screen.getByRole("textbox"), { target: { value: "needle" } });
+        flush();
+        await waitFor(() => expect(document.querySelector(".find-in-files-status")?.textContent).toBe(summary));
+        cleanup();
+      }
+    } finally {
+      switchLocale("en");
+    }
   });
 
   it("the X button is hidden when the query is empty", () => {

@@ -66,7 +66,8 @@ describe("bugbash F6 rename defocus", () => {
       await nav.getByText("notes.md").tap();
       await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
 
-      await nav.getByText("notes.md").press("F2");
+      // The click left the focus in the tree: a name in it takes no key.
+      await nav.press("F2");
       await nav.getByText("notes.md").fill("notes-renamed.md");
 
       // The inline box has no accessible name: find it by its text. Seen here

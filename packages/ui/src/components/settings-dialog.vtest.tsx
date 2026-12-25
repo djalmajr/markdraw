@@ -1,11 +1,13 @@
-import { flush } from "solid-js";
+import { createSignal, flush, merge } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, getAllByRole, getByRole, queryAllByRole, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { ByRoleMatcher } from "@testing-library/dom";
-import { setStoredKeybinding } from "@markdraw/core/keybindings.ts";
+import { effectiveKeys, setStoredKeybinding } from "@markdraw/core/keybindings.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
-import { SettingsDialog, parseStoredSettingsSection } from "./settings-dialog.tsx";
+import { MCP_ID_TAKEN, SettingsDialog, parseStoredSettingsSection } from "./settings-dialog.tsx";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { Toaster } from "./ui/toast.tsx";
+import { toast } from "@ui-sdk/solid/toast";
 
 afterEach(cleanup);
 
@@ -465,6 +467,7 @@ describe("SettingsDialog", () => {
       expect(onSaveMcpServer).toHaveBeenCalledWith({
         id: "search",
         enabled: true,
+        isNew: true,
         transport: "http",
         url: "https://mcp.example.com",
       });
@@ -1282,7 +1285,7 @@ describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
       ["textbox", "Arguments (space-separated)", "Argumentos (separados por espaço)", "Argumentos (separados por espacios)"],
     ]],
     ["keybindings", () => {}, [
-      ["button", "Open Settings Ctrl+,", "Abrir Configurações Ctrl+,", "Abrir Ajustes Ctrl+,"],
+      ["button", "Settings Ctrl+,", "Configurações Ctrl+,", "Ajustes Ctrl+,"],
     ]],
   ] as [Section, (dialog: HTMLElement) => void, Named[]][])("names in the three languages: %s (%#)", (section, go, rows) => {
     const dialog = open(section);
@@ -1379,5 +1382,425 @@ describe("SettingsDialog names and language (MRK-230, MRK-232)", () => {
     await waitFor(() => expect(alert()).toBe("Could not change secret masking."));
     speak("pt-BR");
     expect(alert()).toBe("Não foi possível alterar a máscara de segredos.");
+  });
+});
+
+const press = (key: string, init: KeyboardEventInit = {}) => {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+  document.activeElement!.dispatchEvent(event);
+  flush();
+  return event;
+};
+const tap = (element: HTMLElement) => {
+  element.focus();
+  fireEvent.click(element);
+  flush();
+};
+
+describe("SettingsDialog groups by keyboard (MRK-201)", () => {
+  const stops = (role: "tab" | "radio") =>
+    screen.getAllByRole(role).filter((el) => el.tabIndex === 0).map((el) => el.textContent);
+
+  it("the tabs move with the arrows, Home and End, as one stop of Tab", () => {
+    setup();
+    const list = screen.getByRole("tablist", { name: "Settings" });
+    expect(list.getAttribute("aria-orientation")).toBe("vertical");
+    screen.getByRole("tab", { name: "AI assistant" }).focus();
+    for (const [key, name] of [
+      ["ArrowDown", "MCP servers"], ["End", "About"], ["ArrowUp", "Keybindings"], ["Home", "AI assistant"],
+    ] as const) {
+      press(key);
+      const tab = screen.getByRole("tab", { name, selected: true });
+      expect(document.activeElement, key).toBe(tab);
+      expect(screen.getAllByRole("tab", { selected: true })).toHaveLength(1);
+      expect(stops("tab")).toEqual([name]);
+      const panel = screen.getByRole("tabpanel", { name });
+      expect(tab.getAttribute("aria-controls")).toBe(panel.id);
+    }
+    expect(localStorage.getItem("markdraw-settings-last-section")).toBe("ai");
+  });
+
+  it("the options of Indexing move with the arrows, as one stop of Tab", () => {
+    const [tier, setTier] = createSignal("lite");
+    const onTierChange = vi.fn((value: string) => void setTier(value));
+    setup({ initialSection: "indexing", get indexingTier() { return tier(); }, onTierChange });
+    screen.getByRole("radio", { name: "Fast" }).focus();
+    for (const [key, name] of [
+      ["ArrowDown", "Complete"], ["ArrowDown", "Off"], ["ArrowUp", "Complete"], ["ArrowUp", "Fast"],
+    ] as const) {
+      press(key);
+      expect(document.activeElement, key).toBe(screen.getByRole("radio", { name, checked: true }));
+      expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(1);
+      expect(stops("radio")).toHaveLength(1);
+    }
+    expect(onTierChange.mock.calls.map(([value]) => value)).toEqual(["full", "off", "full", "lite"]);
+    press("Home");
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Off", checked: true }));
+    press("End");
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Complete", checked: true }));
+  });
+
+  it("the arrows skip Complete when it is not available", () => {
+    const onTierChange = vi.fn();
+    setup({ initialSection: "indexing", embeddingCapable: false, onTierChange });
+    screen.getByRole("radio", { name: "Fast" }).focus();
+    press("ArrowDown");
+    expect(onTierChange.mock.calls).toEqual([["off"]]);
+  });
+});
+
+describe("SettingsDialog keybinding conflicts (MRK-91)", () => {
+  beforeEach(() => localStorage.removeItem("markdraw-keybindings"));
+  afterEach(() => localStorage.removeItem("markdraw-keybindings"));
+
+  const start = () => setup({ initialSection: "keybindings", platform: "other" });
+  const row = (command: string) => screen.getByRole("button", { name: new RegExp(`^${command} `) });
+  const record = (command: string, key: string, code: string, init: KeyboardEventInit = { ctrlKey: true }) => {
+    tap(row(command));
+    return press(key, { code, ...init });
+  };
+  const keys = (id: string) => effectiveKeys(id, "other").join("+");
+
+  it("says which command has the combination and changes nothing", () => {
+    start();
+    record("Show keyboard shortcuts", "l", "KeyL");
+    expect(screen.getByRole("alert").textContent).toBe("Already used by “Open AI chat”.");
+    expect(keys("help.shortcuts")).toBe("Ctrl+/");
+    expect(keys("ai.openChat")).toBe("Ctrl+L");
+  });
+
+  it("Use here takes it, and the row of the other command shows that it has none", () => {
+    start();
+    record("Show keyboard shortcuts", "l", "KeyL");
+    tap(screen.getByRole("button", { name: "Use here Show keyboard shortcuts" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(row("Show keyboard shortcuts").textContent).toBe("Ctrl+L");
+    expect(row("Open AI chat").textContent).toBe("—");
+    expect(keys("help.shortcuts")).toBe("Ctrl+L");
+    expect(keys("ai.openChat")).toBe("");
+    expect(effectiveKeys("ai.openChat", "mac")).toEqual(["⌘", "L"]);
+  });
+
+  it("Cancel leaves both as they were", () => {
+    start();
+    record("Show keyboard shortcuts", "l", "KeyL");
+    tap(screen.getByRole("button", { name: "Cancel Show keyboard shortcuts" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(row("Show keyboard shortcuts").textContent).toBe("Ctrl+/");
+    expect(row("Open AI chat").textContent).toBe("Ctrl+L");
+    expect(localStorage.getItem("markdraw-keybindings")).toBeNull();
+  });
+
+  it("Use here, Cancel and Reset leave the focus on the row", () => {
+    start();
+    for (const answer of ["Cancel", "Use here"]) {
+      record("Show keyboard shortcuts", "l", "KeyL");
+      tap(screen.getByRole("button", { name: `${answer} Show keyboard shortcuts` }));
+      expect(document.activeElement, answer).toBe(row("Show keyboard shortcuts"));
+    }
+    tap(screen.getByRole("button", { name: "Reset to default Show keyboard shortcuts" }));
+    expect(document.activeElement).toBe(row("Show keyboard shortcuts"));
+  });
+
+  it("a free combination, and its own one, are taken without a question", () => {
+    start();
+    record("Show keyboard shortcuts", "j", "KeyJ");
+    expect(keys("help.shortcuts")).toBe("Ctrl+J");
+    record("Show keyboard shortcuts", "j", "KeyJ");
+    expect(keys("help.shortcuts")).toBe("Ctrl+J");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Reset to default says the same when another command has the default", () => {
+    setStoredKeybinding("ai.openChat", { mac: ["⌘", "J"], other: ["Ctrl", "J"] });
+    setStoredKeybinding("help.shortcuts", { mac: ["⌘", "L"], other: ["Ctrl", "L"] });
+    start();
+    tap(screen.getByRole("button", { name: "Reset to default Open AI chat" }));
+    expect(screen.getByRole("alert").textContent).toBe("Already used by “Show keyboard shortcuts”.");
+    expect(keys("ai.openChat")).toBe("Ctrl+J");
+    tap(screen.getByRole("button", { name: "Use here Open AI chat" }));
+    expect(keys("ai.openChat")).toBe("Ctrl+L");
+    expect(keys("help.shortcuts")).toBe("");
+    expect(row("Show keyboard shortcuts").textContent).toBe("—");
+  });
+
+  it.each([
+    ["Save (auto-save runs 1s after the last edit)", "s", "KeyS", { ctrlKey: true }],
+    ["Open Folder", "o", "KeyO", { ctrlKey: true }],
+    ["New File", "n", "KeyN", { ctrlKey: true }],
+    ["Toggle Reader / Zen mode (hide chrome, center preview)", "F11", "F11", {}],
+    ["Close tab", "w", "KeyW", { ctrlKey: true }],
+    ["Find in preview", "f", "KeyF", { ctrlKey: true }],
+    ["New Folder", "N", "KeyN", { ctrlKey: true, shiftKey: true }],
+  ] as const)("a combination that cannot change hands is refused: %s", (command, key, code, init) => {
+    start();
+    record("Show keyboard shortcuts", key, code, init);
+    expect(screen.getByRole("alert").textContent?.toLowerCase()).toBe(`already used by “${command.toLowerCase()}”, which cannot change.`);
+    expect(screen.queryByRole("button", { name: /^Use here/ })).toBeNull();
+    expect(keys("help.shortcuts")).toBe("Ctrl+/");
+  });
+
+  it("a duplicate stored by an older version is said on the command that does nothing", () => {
+    setStoredKeybinding("help.shortcuts", { mac: ["⌘", "L"], other: ["Ctrl", "L"] });
+    start();
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual(["Already used by “Open AI chat”."]);
+    tap(screen.getByRole("button", { name: "Use here Show keyboard shortcuts" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(keys("ai.openChat")).toBe("");
+    expect(keys("help.shortcuts")).toBe("Ctrl+L");
+  });
+
+  it.each([["Ctrl+N", ["Ctrl", "N"], "New File"], ["F11", ["F11"], "Toggle Reader / Zen mode (hide chrome, center preview)"]] as const)(
+    "a fixed combination stored by an older version is said on its row: %s",
+    (_name, stored, command) => {
+      setStoredKeybinding("ai.openChat", { mac: [...stored], other: [...stored] });
+      start();
+      expect(screen.getAllByRole("alert").map((a) => a.textContent?.toLowerCase())).toEqual([
+        `already used by “${command.toLowerCase()}”, which cannot change.`,
+      ]);
+      tap(screen.getByRole("button", { name: "Reset to default Open AI chat" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(row("Open AI chat").textContent).toBe("Ctrl+L");
+    },
+  );
+
+  it("the recorder moves to another row, and only that one records", () => {
+    start();
+    tap(row("Open AI chat"));
+    tap(row("Show keyboard shortcuts"));
+    expect(screen.getAllByText("Press a key…")).toHaveLength(1);
+    press("j", { code: "KeyJ", ctrlKey: true });
+    expect(keys("help.shortcuts")).toBe("Ctrl+J");
+    expect(keys("ai.openChat")).toBe("Ctrl+L");
+    expect(press("k", { code: "KeyK", ctrlKey: true }).defaultPrevented).toBe(false);
+  });
+
+  it("the recorder ends with the screen", () => {
+    start();
+    tap(row("Open AI chat"));
+    cleanup();
+    expect(press("j", { code: "KeyJ", ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(keys("ai.openChat")).toBe("Ctrl+L");
+  });
+
+  it("the key that pressed the button is not recorded while it is down", () => {
+    start();
+    tap(row("Open AI chat"));
+    press("Enter", { code: "Enter", repeat: true });
+    expect(screen.getAllByText("Press a key…")).toHaveLength(1);
+    expect(keys("ai.openChat")).toBe("Ctrl+L");
+  });
+});
+
+describe("SettingsDialog id of an MCP server (MRK-247)", () => {
+  const FILES = { id: "files", name: "Files", transport: "stdio", command: "node", connected: true, enabled: true, toolCount: 0 };
+
+  function openForm(overrides: Record<string, unknown> = {}) {
+    const [servers, setServers] = createSignal<unknown[]>([FILES]);
+    const onSaveMcpServer = vi.fn(async () => {});
+    setup(merge({ initialSection: "mcp", get mcpServers() { return servers(); }, onSaveMcpServer }, overrides));
+    return { onSaveMcpServer, setServers };
+  }
+  const add = () => tap(screen.getByRole("button", { name: /New MCP Server/ }));
+  const type = (name: string, value: string) => {
+    fireEvent.input(screen.getByRole("textbox", { name }), { target: { value } });
+    flush();
+  };
+  const id = () => screen.getByRole("textbox", { name: "ID" });
+  const submit = () => screen.getByRole("button", { name: "Add server" }) as HTMLButtonElement;
+  const TAKEN = "A server with this ID already exists. Choose another ID.";
+
+  it("refuses at the field an id that exists, and writes nothing", () => {
+    const { onSaveMcpServer } = openForm();
+    add();
+    type("Command", "run");
+    type("ID", " files ");
+    expect(screen.getByRole("alert").textContent).toBe(TAKEN);
+    expect(id().getAttribute("aria-invalid")).toBe("true");
+    expect(id().getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    expect(submit().disabled).toBe(true);
+    fireEvent.click(submit());
+    flush();
+    expect(onSaveMcpServer).not.toHaveBeenCalled();
+  });
+
+  it("compares the ids as the app keeps them: another case is another server", async () => {
+    const { onSaveMcpServer } = openForm();
+    add();
+    type("Command", "run");
+    type("ID", "Files");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(id().getAttribute("aria-invalid")).toBeNull();
+    tap(submit());
+    expect(onSaveMcpServer.mock.calls).toEqual([
+      [{ id: "Files", enabled: true, isNew: true, transport: "stdio", command: "run" }],
+    ]);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+  });
+
+  it("accepts the id once its server was removed meanwhile", () => {
+    const { setServers } = openForm();
+    add();
+    type("Command", "run");
+    type("ID", "files");
+    expect(submit().disabled).toBe(true);
+    setServers([]);
+    flush();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(submit().disabled).toBe(false);
+  });
+
+  it("the host finds the id in the file: the form stays, with the reason", async () => {
+    const onSaveMcpServer = vi.fn(() => Promise.reject(MCP_ID_TAKEN));
+    openForm({ onSaveMcpServer });
+    add();
+    type("Command", "run");
+    type("ID", "by-hand");
+    tap(submit());
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(TAKEN));
+    expect(id()).toHaveProperty("value", "by-hand");
+    expect(screen.getByRole("textbox", { name: "Command" })).toHaveProperty("value", "run");
+    type("ID", "other");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(submit().disabled).toBe(false);
+  });
+
+  /** A host whose writes end when the test says. */
+  function slowHost(overrides: Record<string, unknown> = {}) {
+    const ends: { ok: () => void; taken: () => void }[] = [];
+    const onSaveMcpServer = vi.fn((_server: unknown) => new Promise<void>((resolve, reject) => {
+      ends.push({ ok: resolve, taken: () => reject(MCP_ID_TAKEN) });
+    }));
+    const view = openForm(merge({ onSaveMcpServer }, overrides));
+    return { ...view, onSaveMcpServer, ends };
+  }
+  const settle = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    flush();
+  };
+  const fill = (server: string) => {
+    add();
+    type("Command", "run");
+    type("ID", server);
+  };
+
+  it("a second press while the write runs saves nothing more", async () => {
+    const { ends, onSaveMcpServer } = slowHost();
+    fill("one");
+    const button = submit();
+    tap(button);
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    flush();
+    expect(onSaveMcpServer).toHaveBeenCalledTimes(1);
+    ends[0]!.ok();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+  });
+
+  it("the end of a slow save leaves alone a form opened after it, and that one saves too", async () => {
+    const { ends, onSaveMcpServer } = slowHost();
+    fill("one");
+    tap(submit());
+    tap(screen.getByRole("button", { name: "Back" }));
+    fill("two");
+    ends[0]!.ok();
+    await settle();
+    expect(id()).toHaveProperty("value", "two");
+    expect(screen.getByRole("textbox", { name: "Command" })).toHaveProperty("value", "run");
+    tap(submit());
+    expect(onSaveMcpServer.mock.calls.map(([server]) => (server as { id: string }).id)).toEqual(["one", "two"]);
+    ends[1]!.ok();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+  });
+
+  it("the first end does not free or close a second form that is saving", async () => {
+    const { ends } = slowHost();
+    fill("one");
+    tap(submit());
+    tap(screen.getByRole("button", { name: "Back" }));
+    fill("two");
+    tap(submit());
+    ends[0]!.ok();
+    await settle();
+    expect(id()).toHaveProperty("value", "two");
+    expect(submit().disabled).toBe(true);
+    ends[1]!.ok();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+  });
+
+  it("editing keeps the id, and says nothing about it", () => {
+    const { onSaveMcpServer } = openForm();
+    tap(screen.getByRole("button", { name: "Edit" }));
+    expect(id()).toHaveProperty("readOnly", true);
+    expect(screen.queryByRole("alert")).toBeNull();
+    type("Command", "other");
+    tap(screen.getByRole("button", { name: "Save" }));
+    expect(onSaveMcpServer.mock.calls).toEqual([
+      [{ id: "files", name: "Files", enabled: true, transport: "stdio", command: "other" }],
+    ]);
+  });
+
+  it("shows the id of the servers of one name, and only of them", () => {
+    openForm({ mcpServers: [FILES, { ...FILES, id: "files-2" }, { ...FILES, id: "alone", name: "Alone" }] });
+    expect(screen.getAllByText(/^ID: /).map((el) => el.textContent)).toEqual(["ID: files", "ID: files-2"]);
+  });
+
+  it("the button works again after a write that fails for another reason", async () => {
+    // Nobody takes the error of a click: the page reports it, as in the app.
+    const reported: unknown[] = [];
+    const others = process.listeners("unhandledRejection");
+    process.removeAllListeners("unhandledRejection");
+    process.on("unhandledRejection", (error) => void reported.push(error));
+    try {
+      const onSaveMcpServer = vi.fn(async () => {}).mockRejectedValueOnce(new Error("disk full"));
+      openForm({ onSaveMcpServer });
+      fill("one");
+      tap(submit());
+      await settle();
+      expect(reported.map(String)).toEqual(["Error: disk full"]);
+      expect(id()).toHaveProperty("value", "one");
+      expect(submit().disabled).toBe(false);
+      tap(submit());
+      expect(onSaveMcpServer).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+    } finally {
+      process.removeAllListeners("unhandledRejection");
+      for (const listener of others) process.on("unhandledRejection", listener);
+    }
+  });
+
+  // Last: the announcer of the toasts, an empty alert, stays on the page.
+  it("a refusal that comes after its form was left is said outside the form", async () => {
+    render(() => <Toaster />);
+    const { ends } = slowHost();
+    fill("one");
+    tap(submit());
+    tap(screen.getByRole("button", { name: "Back" }));
+    fill("two");
+    ends[0]!.taken();
+    await waitFor(() => expect(screen.getByText(`one: ${TAKEN}`)).toBeTruthy());
+    expect(id()).toHaveProperty("value", "two");
+    expect(id().getAttribute("aria-invalid")).toBeNull();
+    // The list of toasts outlives this screen.
+    toast.dismiss();
+    flush();
+  });
+
+  it.each(["another tab", "Settings closed"])("a refusal that comes after the form was left is said: %s", async (how) => {
+    render(() => <Toaster />);
+    const [open, setOpen] = createSignal(true);
+    const { ends } = slowHost({ get open() { return open(); } });
+    fill("one");
+    tap(submit());
+    if (how === "another tab") tap(screen.getByRole("tab", { name: "Skills" }));
+    else {
+      setOpen(false);
+      flush();
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    }
+    ends[0]!.taken();
+    await waitFor(() => expect(screen.getByText(`one: ${TAKEN}`)).toBeTruthy());
+    toast.dismiss();
+    flush();
   });
 });

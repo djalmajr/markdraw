@@ -32,6 +32,21 @@
 import type { ModelMessage } from "ai";
 import type { AIMessage } from "./types.ts";
 
+/**
+ * Context compaction threshold, in MESSAGES. Before each provider call the
+ * history keeps at most this many messages verbatim (and at most
+ * `MAX_CONTEXT_CHARS` characters), cut at the start of a user turn; leading
+ * system messages are always kept, and the dropped turns are replaced by one
+ * extractive digest message (see {@link compactMessages}).
+ *
+ * Why counts and characters, not tokens: the engine receives plain
+ * `AIMessage[]` turns, so both are cheap, deterministic and model-agnostic — a
+ * real token budget would need a per-model tokenizer this package
+ * deliberately avoids. The SDK's `pruneMessages` prunes message CONTENT by
+ * kind (reasoning / tool parts), not the oldest turns, so it does not fit.
+ */
+export const MAX_CONTEXT_MESSAGES = 200;
+
 /** Char budget for the verbatim window kept by {@link compactMessages}: the
  *  sum of `content.length` over the window's non-system messages.
  *  Characters, not tokens — an approximation deliberate enough to stay

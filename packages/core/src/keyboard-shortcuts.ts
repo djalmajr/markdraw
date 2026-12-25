@@ -153,7 +153,8 @@ export const SHORTCUTS: readonly ShortcutDescriptor[] = [
   {
     id: "app.settings",
     group: "Help",
-    descriptionKey: "shortcut_app_settings",
+    // The same name as the menu and the palette: one command, one name.
+    descriptionKey: "command_settings",
     keys: { mac: ["⌘", ","], other: ["Ctrl", ","] },
   },
   {

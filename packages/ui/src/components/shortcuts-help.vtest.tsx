@@ -12,13 +12,15 @@ describe("ShortcutsHelp", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("renders the dialog with all four canonical groups when open", () => {
+  it("renders the dialog with all the groups of the catalog when open", () => {
     render(() => <ShortcutsHelp open onClose={() => {}} platform="mac" />);
     expect(screen.getByRole("dialog")).not.toBeNull();
     // Headings come from the group bar rendered above each list.
-    for (const group of ["File", "Tabs", "Navigation", "Help"]) {
+    for (const group of ["File", "Tabs", "Navigation", "AI", "Help"]) {
       expect(screen.getByText(group)).not.toBeNull();
     }
+    expect(screen.getByText("Open AI chat")).not.toBeNull();
+    expect(screen.getByText("Settings")).not.toBeNull();
   });
 
   it("renders ⌘ on macOS and Ctrl on other platforms — same shortcut id swaps the modifier", () => {

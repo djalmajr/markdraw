@@ -9,6 +9,7 @@
 // bubbles identically — not an engine artifact. Expected failure
 // until the app stops the bubble (or guards handleClick); tagged
 // `bugbash` per node_modules/e2e/docs/explore.mdx.
+// Fixed by MRK-46: the mark is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,7 +75,6 @@ describe("bugbash F3 Cut menu item", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F3 app defect: Cut menu-item click bubbles to the row onClick and opens the file (tab + chat-context chip)",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

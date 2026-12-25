@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { createProvider } from "../adapter.ts";
 import type { CliStreamEvent } from "./cli-bridge.ts";
 import {
   antigravityCliEngine,
@@ -21,6 +22,30 @@ const resolved: ResolvedModel = {
 };
 
 describe("cli-bridge", () => {
+  it("says what its request has not: no tools, and no cut of a long history (MRK-246)", async () => {
+    for (const id of ["claude-cli", "codex-cli", "grok-cli", "antigravity-cli"] as const) {
+      const requests: { messages: unknown[] }[] = [];
+      const provider = createProvider(id, resolved, async () => undefined, {
+        cliHost: {
+          streamChat: async (request, onEvent) => {
+            requests.push(request);
+            onEvent({ type: "done" });
+          },
+        },
+      });
+      const messages = Array.from({ length: 301 }, () => ({ role: "user" as const, content: "x" }));
+      const tools = [{ name: "a_tool", inputSchema: {}, execute: async () => null }];
+      for await (const _ of provider.chat(messages, { tools })) { /* to its end */ }
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.messages).toHaveLength(301);
+      expect(JSON.stringify(requests[0])).not.toContain("a_tool");
+      expect(provider).toMatchObject({ ignoresTools: true, keepsWholeHistory: true });
+    }
+    const withKey = createProvider("ai-sdk", resolved, async () => undefined);
+    expect(withKey.ignoresTools).toBeUndefined();
+    expect(withKey.keepsWholeHistory).toBeUndefined();
+  });
+
   it("parses Claude assistant JSONL into text deltas", async () => {
     const lines = [
       JSON.stringify({

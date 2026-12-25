@@ -1,85 +1,105 @@
 /**
- * chat-steering-queue: the one-slot steering queue of the REAL AI chat store
- * (create-ai-chat-store.ts) over a controllable test double whose stream
- * chunks, completion and failure are actions of the search.
+ * chat-steering-queue: the queue of the REAL AI chat, over two conversations
+ * of the REAL sessions manager (create-ai-chat-sessions.ts), their REAL stores
+ * (create-ai-chat-store.ts) and the REAL draft registry
+ * (create-ai-drafts.ts). The tools, the chunks, the end and the failure of a
+ * reply are actions of the search.
  *
- * The rules under test (from the store's own comments): a send that lands
- * while a turn streams QUEUES into a single slot and auto-sends when the
- * turn settles; the sender's promise settles when its turn runs or the slot
- * dies (Stop, the queued bar's ×, replacement, clear), never at queue time;
- * "Stop means stop" — a queued steering message must not fire right after a
- * cancel; one slot, so a newer steering send displaces (and settles) the
- * pending one.
+ * The rule under test: a message sent while a reply is in course waits, and
+ * every message that waits ends in exactly ONE of three ways: it is sent once,
+ * in order; or its text is given back to the person (Stop, the conversation
+ * closed or archived, the provider gone, its context unreadable); or the
+ * person removes it with its ×.
+ * Never two of these, never none. Its sender settles once, when that happens.
  *
- * The project's mock provider (createMockProvider) is timer-driven (chunk
- * delays), so chunk/completion cannot be actions here; this test uses a
- * test double instead — ControlledProvider, named as such: its turns wait
- * for the search to push parts, finish them, fail them or abort them.
+ * Doubles, named as such: ControlledProvider (the project's mock provider is
+ * timer-driven, so its chunks and its end cannot be actions), the list of
+ * tools (it answers when the search says), and the composer on the screen, a
+ * receiver attached to the registry as AiPanel attaches its own
+ * (ai-panel.tsx, the effect on `props.store`). What goes to a conversation
+ * that is not on the screen is parked by the registry, and the model takes it
+ * after each step, as the panel does when the person goes there. The page
+ * itself, an open edit and the mentions are not here: they are in
+ * packages/ui/src/components/ai-panel-writing.vtest.tsx.
  *
- * Invariants, asserted in check after every settled step (all named):
- *   - delivered-once: a message reaches the provider at most once (queued-once;
- *     drainQueue running twice delivers the slot's message twice);
- *   - stop-means-stop: a message killed by Stop/clear/× never reaches the
- *     provider;
- *   - displaced-never-delivered: a message displaced by a newer steering send
- *     never runs (one-slot);
- *   - settled-unique / slot-alive-unsettled / slot-dies-settles /
- *     settle-needs-a-reason: every sender's promise settles exactly once —
- *     when its turn ran and ended, or when its slot died; never at queue time,
- *     never while its slot is alive, never without a reason. settled-unique
- *     counts settlements per sender through the settlement wrapper, and
- *     resolver double-calls through the Promise wrapper below: a native
- *     promise swallows a second resolve, so the promise itself can never
- *     reveal one;
- *   - pending-send-alive (liveness): a queued record that is not killed, not
- *     displaced and not settled must be backed by a live turn — once no turn
- *     streams, no such record may remain: its message was delivered (the
- *     auto-send ran) or its sender settled. Without it, a store that drops
- *     the drain or the settle leaves a sender pending forever, invisible to
- *     checks that only constrain records already in a terminal state;
- *   - reach-*: the search reached the cases under test (a send landing while
- *     streaming, a Stop with a full slot, a replacement, a queued message
- *     delivered after its turn completed) at least once, so no run passes
- *     vacuously. The first steps are guided (offer only the action that closes
- *     the next reachability gap) until each counter is hit; the rest of the
- *     run explores all actions freely.
+ * Invariants, asserted in check after every step (all named):
+ *   - one-fate: sent + given back + removed is at most 1;
+ *   - never-lost: a message with none of the three waits, or it is the one
+ *     whose reply waits for its tools;
+ *   - in-order: a conversation sends its messages in the order they were
+ *     written, and the ones that wait and the ones given back keep it;
+ *   - own-conversation: a message is sent by, and given back to, the
+ *     conversation it was written in;
+ *   - stop-gives-back: Stop, clear, close and archive empty the queue, and give
+ *     back exactly what waited, in order;
+ *   - others-unmoved: an act on one conversation changes no queue of the other;
+ *   - waits-behind-a-reply (liveness): messages wait only behind a reply in
+ *     course; without it a store that forgets to send leaves them for good;
+ *   - settled-once / settled-early / settled-late: a sender settles exactly
+ *     once, not before its message has its end and not after;
+ *   - returned-is-on-screen: the sender hears "returned" when, and only when,
+ *     the composer on the screen took the text (the panel keeps the files of
+ *     its mentions then, and removes them otherwise);
+ *   - sender-promise-found: see the resolver counter below;
+ *   - reach-*: the cases under test happened, so no run passes vacuously. Each
+ *     run begins with a fixed list of acts (GUIDE) that goes through them; the
+ *     rest of the run is free.
  *
  * Task boundaries: ONE action per step. The app runtime delivers each user
- * action as its own DOM event handler — one task (Enter / send-button click
- * → submit() → sendMessage, ai-panel.tsx:1020-1023 and :310; Stop button →
- * cancel(), :1415; the queued bar's × → cancelQueued(), :1205) — and the
- * browser never runs two event handlers in one task: the microtask queue
- * drains between tasks, and that drain is where Solid 2's browser build
- * commits its staged signal writes (a write is not visible to a read until
- * the flush microtask runs) and where the store's promise chains advance.
- * The host's settle() below drains those microtasks after every act, so
- * every act and the checks after it see the state the app's next handler
- * would see. A same-tick round (tear's concurrency >= 2) delivers two acts
- * with no microtask between them — an interleaving the app cannot produce —
- * and under the browser build the second act reads the first act's not-yet
- * flushed writes as absent, so the model would judge the store by reads the
- * app's store never makes.
+ * action as its own DOM event handler — one task — and the browser never runs
+ * two event handlers in one task: the microtask queue drains between tasks,
+ * and that drain is where Solid 2's browser build commits its staged signal
+ * writes and where the store's promise chains advance. settle() below drains
+ * those microtasks after every act, so every act and the checks after it see
+ * the state the app's next handler would see. So the end of a reply and the
+ * start of the next one are one task, and a Stop, an × or a new send lands
+ * before or after it, never inside. It can land between the start of a turn
+ * and its request: `runTurn` awaits the list of tools there
+ * (create-ai-chat-store.ts, `await config.getTools(mode)`), which the desktop
+ * asks the backend for. That is the `tools` action.
  */
 import { assert, choice, host, test, type Choice, type World } from "@anomaly/tear/mbt";
+import { createRoot, flush } from "solid-js";
 import {
-  createAiChatStore,
-  type AiChatStore,
-} from "@markdraw/ui/composables/create-ai-chat-store.ts";
+  createAiChatSessions,
+  type AiChatSessions,
+} from "@markdraw/ui/composables/create-ai-chat-sessions.ts";
+import {
+  installAiDraftRegistry,
+  type AiDraftRegistry,
+  type AiParkedDraft,
+} from "@markdraw/ui/composables/create-ai-drafts.ts";
 import {
   NotSupportedError,
   type AIMessage,
   type AIProvider,
   type AIStreamPart,
+  type AITool,
   type ChatOptions,
   type CompleteOptions,
 } from "@markdraw/ai/types.ts";
 
+// A closed conversation is read back from localStorage when it opens again.
+const kept = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: {
+    clear: () => kept.clear(),
+    getItem: (key: string) => kept.get(key) ?? null,
+    key: (index: number) => [...kept.keys()][index] ?? null,
+    get length() {
+      return kept.size;
+    },
+    removeItem: (key: string) => void kept.delete(key),
+    setItem: (key: string, value: string) => void kept.set(key, value),
+  } satisfies Storage,
+});
+
 /**
  * Resolver-call counter. The store hands a queued sender a promise whose
- * resolver it keeps (`settleQueued`); a native promise swallows a second
- * `resolve` call, so a double settle is invisible through the promise itself
- * (the old settled-unique — a Set compared against the settlement array —
- * could never fire: a native promise fires one reaction). Wrapping the global
+ * resolver it keeps with the waiting message (`settle`); a native promise
+ * swallows a second `resolve` call, so a double settle is invisible through
+ * the promise itself. Wrapping the global
  * Promise constructor counts every call of every resolver per promise
  * instance; the test looks the sender's promise up in `resolverCallCount`.
  * The wrapper is transparent: instances keep the native prototype (species,
@@ -90,9 +110,11 @@ import {
  * Attribution: sendMessage is an async function, so the promise the test
  * holds is the async machinery's own (untracked) promise — the tracked
  * `new Promise` instance the store keeps the resolver for is only reachable
- * by construction order: a send that queues constructs exactly one tracked
- * promise (the deferred sender promise), a send that runs idle constructs
- * none. The send act records the instance by index.
+ * by construction order: a send that waits constructs exactly one tracked
+ * promise during its call. The send act counts them, and the check
+ * `sender-promise-found` asserts that there was one and that its resolver ran
+ * once when the sender settled, so a store that builds another promise there
+ * fails by that name instead of being judged by the wrong promise.
  */
 const NativePromiseCtor = globalThis.Promise;
 const resolverCallCounts = new WeakMap<Promise<unknown>, { calls: number }>();
@@ -136,79 +158,6 @@ function resolverCallCount(promise: Promise<unknown> | undefined): number {
   return resolverCallCounts.get(promise)?.calls ?? 0;
 }
 
-type Act =
-  | { kind: "send" }
-  | { kind: "chunk" }
-  | { kind: "finish" }
-  | { kind: "fail" }
-  | { kind: "stop" }
-  | { kind: "clear" }
-  | { kind: "removeQueued" };
-
-interface TurnSnap {
-  text: string;
-  ended: boolean;
-}
-interface SendSnap {
-  id: number;
-  text: string;
-  /** The send landed while a turn was streaming (it queued). */
-  queued: boolean;
-  /** The slot holding this message died by Stop, clear or the × (killed). */
-  killed: boolean;
-  /** This send displaced the message that held the slot. */
-  displaced: boolean;
-  /** The message reached the provider (a turn opened for it). */
-  delivered: boolean;
-}
-interface Counters {
-  sendsWhileStreaming: number;
-  stopsWithFullSlot: number;
-  replacements: number;
-  removals: number;
-  clearsWithFullSlot: number;
-  /** Queued messages delivered after their turn completed (the auto-send
-   *  ran). Derived in observe — a queued record's message only reaches the
-   *  provider through drainQueue, which delivers when the in-flight turn has
-   *  settled. */
-  queuedDelivered: number;
-}
-interface Snap {
-  streaming: boolean;
-  queued: string | null;
-  messageCount: number;
-  turns: TurnSnap[];
-  sends: SendSnap[];
-  /** Resolver-call count per send (parallel to `sends`), through the Promise
-   *  wrapper — a settle resolver called more than once is a double settle. */
-  resolverCalls: number[];
-  settledIds: number[];
-  counters: Counters;
-}
-
-interface SendRecord {
-  id: number;
-  text: string;
-  queued: boolean;
-  killed: boolean;
-  displaced: boolean;
-}
-
-interface SteeringApp {
-  store: AiChatStore;
-  provider: ControlledProvider;
-  nextId: number;
-  chunkSeq: number;
-  records: SendRecord[];
-  /** The deferred sender promise per send (parallel to `records`): the
-   *  tracked `new Promise` instance a queued send constructs, so the
-   *  resolver wrapper can count settle calls per sender; undefined for an
-   *  idle send (no settle resolver). */
-  sendPromises: (Promise<unknown> | undefined)[];
-  settled: number[];
-  counters: Counters;
-}
-
 /**
  * Test double (NOT the project's mock provider): an AIProvider whose turns
  * wait for the search. `chat` opens a turn that yields nothing until the
@@ -217,6 +166,8 @@ interface SteeringApp {
  */
 class ControlledProvider implements AIProvider {
   readonly turns: {
+    /** The wire id of the conversation that asked. */
+    session: string | undefined;
     userText: string;
     parts: AIStreamPart[];
     waiters: (() => void)[];
@@ -226,6 +177,7 @@ class ControlledProvider implements AIProvider {
   chat(messages: AIMessage[], opts?: ChatOptions): AsyncIterable<AIStreamPart> {
     const userText = messages[messages.length - 1]?.content ?? "";
     const turn = {
+      session: opts?.sessionId,
       userText,
       parts: [] as AIStreamPart[],
       waiters: [] as (() => void)[],
@@ -269,22 +221,16 @@ class ControlledProvider implements AIProvider {
     return Promise.reject(new NotSupportedError("embed"));
   }
 
-  openTurn():
-    | { userText: string; parts: AIStreamPart[]; waiters: (() => void)[]; ended: boolean }
-    | undefined {
-    for (let i = this.turns.length - 1; i >= 0; i--) {
-      if (!this.turns[i].ended) return this.turns[i];
-    }
-    return undefined;
+  openTurn(session: string): (typeof this.turns)[number] | undefined {
+    return this.turns.find((turn) => turn.session === session && !turn.ended);
   }
 
-  push(part: AIStreamPart, end: boolean): boolean {
-    const turn = this.openTurn();
-    if (turn === undefined) return false;
+  push(session: string, part: AIStreamPart, end: boolean): void {
+    const turn = this.openTurn(session);
+    if (turn === undefined) return;
     turn.parts.push(part);
     if (end) turn.ended = true;
     this.wake(turn);
-    return true;
   }
 
   closeAll(): void {
@@ -297,206 +243,488 @@ class ControlledProvider implements AIProvider {
   }
 }
 
-function mark(app: SteeringApp, id: number): () => void {
-  return () => {
-    app.settled.push(id);
-  };
+/** The two conversations. */
+type Chat = 0 | 1;
+const CHATS: readonly Chat[] = [0, 1];
+
+type Act =
+  | { kind: "send" | "stop" | "clear"; chat: Chat }
+  | { kind: "remove"; chat: Chat; index: number }
+  | { kind: "tools" | "chunk" | "finish" | "fail"; chat: Chat }
+  | { kind: "show" | "close" | "archive" | "open"; chat: Chat }
+  | { kind: "provider" | "context"; on: boolean };
+
+/** How the sender of a message settled. */
+type Outcome = "returned" | "ended" | "rejected";
+
+interface MessageSnap {
+  id: number;
+  chat: Chat;
+  /** It was sent while a reply was in course, so it waited. */
+  waited: boolean;
+  waiting: boolean;
+  removed: boolean;
+  /** The conversations whose request carried it (-1: an unknown one). */
+  sentBy: number[];
+  replyEnded: boolean;
+  /** Each time its text came back: where, and by which way. */
+  given: { chat: Chat; onScreen: boolean }[];
+  outcomes: Outcome[];
+  /** For one that waited: promises built during its send, and calls of the
+   *  resolver of the first. */
+  promises: number;
+  resolverCalls: number;
+}
+interface ChatSnap {
+  open: boolean;
+  waiting: number[];
+  /** Turns that wait for the list of tools. */
+  starting: number;
+  replying: boolean;
+  streaming: boolean;
+}
+interface Reached {
+  sentAfterAnother: number;
+  sentAfterFailure: number;
+  removedBetweenOthers: number;
+  stoppedWithTwo: number;
+  providerGoneWithTwo: number;
+  unreadableWithTwo: number;
+  closedWithOne: number;
+  archivedWithOne: number;
+  sentOffScreen: number;
+  givenOffScreen: number;
+}
+interface Snap {
+  acts: number;
+  connected: boolean;
+  readable: boolean;
+  shown: Chat | null;
+  chats: ChatSnap[];
+  messages: MessageSnap[];
+  /** The ids of the requests, in the order the provider got them. */
+  requests: number[];
+  /** The ids that the last act gave back, by conversation, as they read. */
+  back: number[][];
+  /** What waited in the conversation that the last act stopped. */
+  stopped: { chat: Chat; ids: number[] } | null;
+  /** What waited in the conversations that the last act was not for. */
+  unmoved: { chat: Chat; ids: number[] }[];
+  reached: Reached;
 }
 
-const chat = host<SteeringApp, Act, null, Snap>({
+interface MessageRecord {
+  id: number;
+  chat: Chat;
+  waited: boolean;
+  removed: boolean;
+  given: { chat: Chat; onScreen: boolean }[];
+  outcomes: Outcome[];
+  promises: number;
+  promise: Promise<unknown> | undefined;
+}
+
+interface ChatApp {
+  sessions: AiChatSessions;
+  drafts: AiDraftRegistry;
+  dispose: () => void;
+  provider: ControlledProvider;
+  /** Local ids and wire ids of the two conversations. */
+  ids: string[];
+  wires: string[];
+  connected: boolean;
+  /** Whether the context of a message can be read. */
+  readable: boolean;
+  /** The conversation of the act that runs: a turn that starts is its. */
+  acting: Chat;
+  starting: { chat: Chat; answer: (tools: AITool[]) => void }[];
+  detach: () => void;
+  shown: Chat | null;
+  acts: number;
+  chunks: number;
+  messages: MessageRecord[];
+  back: number[][];
+  stopped: Snap["stopped"];
+  unmoved: Snap["unmoved"];
+  reached: Reached;
+}
+
+const textOf = (id: number): string => `message ${id}`;
+/** The messages of a text that came back: a blank line parts them. */
+const idsIn = (text: string): number[] =>
+  text.split("\n\n").map((part) => Number(/^message (\d+)$/.exec(part)?.[1] ?? NaN));
+
+function waitingIn(app: ChatApp, chat: Chat): number[] {
+  const store = app.sessions.storeFor(app.ids[chat]!);
+  return (store?.queued() ?? []).flatMap((message) => idsIn(message.text));
+}
+
+function giveBack(app: ChatApp, chat: Chat, draft: AiParkedDraft, onScreen: boolean): void {
+  const ids = idsIn(draft.text);
+  // What comes back goes before what the field has, so a second one of the
+  // same act reads first.
+  app.back[chat]!.unshift(...ids);
+  for (const id of ids) {
+    app.messages.find((message) => message.id === id)?.given.push({ chat, onScreen });
+    if (!onScreen) app.reached.givenOffScreen += 1;
+  }
+}
+
+/** The panel follows the active conversation. */
+function followActive(app: ChatApp): void {
+  const index = app.ids.indexOf(app.sessions.activeId() ?? "");
+  const shown = index < 0 ? null : (index as Chat);
+  if (shown === app.shown) return;
+  app.detach();
+  app.shown = shown;
+  app.detach =
+    shown === null
+      ? () => {}
+      : app.drafts.attach(app.wires[shown]!, (draft) => {
+          giveBack(app, shown, draft, true);
+          return true;
+        });
+}
+
+async function drain(): Promise<void> {
+  for (let i = 0; i < 96; i++) await Promise.resolve();
+}
+
+const chat = host<ChatApp, Act, null, Snap>({
   open: () => {
+    localStorage.clear();
     const provider = new ControlledProvider();
-    const store = createAiChatStore({ getProvider: () => provider });
-    // Fresh construction log per run: the send act indexes tracked promises
-    // by the length seen before its sendMessage call.
-    trackedPromises.length = 0;
-    return {
-      store,
+    const drafts = installAiDraftRegistry();
+    let app: ChatApp;
+    const { sessions, dispose } = createRoot((dispose) => ({
+      dispose,
+      sessions: createAiChatSessions({
+        getProvider: () => (app.connected ? provider : null),
+        getContext: () => {
+          if (!app.readable) throw new Error("controlled failure");
+          return undefined;
+        },
+        getTools: () =>
+          new Promise<AITool[]>((answer) => {
+            app.starting.push({ chat: app.acting, answer });
+          }),
+      }),
+    }));
+    const ids = [sessions.createSession(), sessions.createSession({ activate: false })];
+    flush();
+    app = {
+      sessions,
+      drafts,
+      dispose,
       provider,
-      nextId: 1,
-      chunkSeq: 1,
-      records: [],
-      sendPromises: [],
-      settled: [],
-      counters: {
-        sendsWhileStreaming: 0,
-        stopsWithFullSlot: 0,
-        replacements: 0,
-        removals: 0,
-        clearsWithFullSlot: 0,
-        queuedDelivered: 0,
+      ids,
+      wires: ids.map((id) => sessions.storeFor(id)!.sessionId),
+      connected: true,
+      readable: true,
+      acting: 0,
+      starting: [],
+      detach: () => {},
+      shown: null,
+      acts: 0,
+      chunks: 0,
+      messages: [],
+      back: [[], []],
+      stopped: null,
+      unmoved: [],
+      reached: {
+        sentAfterAnother: 0,
+        sentAfterFailure: 0,
+        removedBetweenOthers: 0,
+        stoppedWithTwo: 0,
+        providerGoneWithTwo: 0,
+        unreadableWithTwo: 0,
+        closedWithOne: 0,
+        archivedWithOne: 0,
+        sentOffScreen: 0,
+        givenOffScreen: 0,
       },
-    } satisfies SteeringApp;
+    };
+    followActive(app);
+    // Per run: the send act finds its promise by the length before its call.
+    trackedPromises.length = 0;
+    return app;
   },
-  act: (app: SteeringApp, a: Act): null => {
+  act: (app: ChatApp, a: Act): null => {
+    app.acts += 1;
+    app.back = [[], []];
+    app.stopped = null;
+    app.unmoved = [];
+    if (a.kind === "provider") {
+      app.connected = a.on;
+      return null;
+    }
+    if (a.kind === "context") {
+      app.readable = a.on;
+      return null;
+    }
+    app.acting = a.chat;
+    app.unmoved = CHATS.filter((other) => other !== a.chat).map((other) => ({
+      chat: other,
+      ids: waitingIn(app, other),
+    }));
+    const id = app.ids[a.chat]!;
+    const store = app.sessions.storeFor(id);
+    const waiting = waitingIn(app, a.chat);
+    const stop = (): void => {
+      app.stopped = { chat: a.chat, ids: waiting };
+    };
     switch (a.kind) {
       case "send": {
-        const id = app.nextId++;
-        const text = `steer-${id}`;
-        const wasStreaming = app.store.streaming();
-        const slotBefore = app.store.queued();
-        if (wasStreaming) {
-          app.counters.sendsWhileStreaming += 1;
-          if (slotBefore !== null) {
-            app.counters.replacements += 1;
-            const displaced = app.records.find((r) => r.text === slotBefore);
-            if (displaced !== undefined) displaced.displaced = true;
-          }
-        }
-        app.records.push({ id, text, queued: wasStreaming, killed: false, displaced: false });
-        // A queued send constructs exactly one tracked promise (the store's
-        // deferred sender promise, whose resolver is settleQueued); an idle
-        // send constructs none. Capture the instance by construction order —
-        // the returned async promise is not the tracked one.
-        const constructsBefore = trackedPromises.length;
-        const promise = app.store.sendMessage(text);
-        app.sendPromises.push(wasStreaming ? trackedPromises[constructsBefore] : undefined);
-        void promise.then(mark(app, id), mark(app, id));
-        return null;
-      }
-      case "chunk": {
-        app.provider.push({ type: "text-delta", text: `chunk-${app.chunkSeq++}` }, false);
-        return null;
-      }
-      case "finish": {
-        app.provider.push({ type: "done" }, true);
-        return null;
-      }
-      case "fail": {
-        app.provider.push({ type: "error", code: "network", message: "controlled failure" }, true);
+        if (!store) return null;
+        const record: MessageRecord = {
+          id: app.messages.length + 1,
+          chat: a.chat,
+          waited: store.streaming(),
+          removed: false,
+          given: [],
+          outcomes: [],
+          promises: 0,
+          promise: undefined,
+        };
+        app.messages.push(record);
+        const text = textOf(record.id);
+        const before = trackedPromises.length;
+        const sent = store.sendMessage(text, { draft: { text, tokens: [], items: [] } });
+        record.promises = trackedPromises.length - before;
+        if (record.waited) record.promise = trackedPromises[before];
+        void sent.then(
+          (outcome) => record.outcomes.push(outcome ?? "ended"),
+          () => record.outcomes.push("rejected"),
+        );
         return null;
       }
       case "stop": {
-        const slot = app.store.queued();
-        if (slot !== null) {
-          app.counters.stopsWithFullSlot += 1;
-          const killed = app.records.find((r) => r.text === slot);
-          if (killed !== undefined) killed.killed = true;
-        }
-        app.store.cancel();
+        if (waiting.length >= 2) app.reached.stoppedWithTwo += 1;
+        stop();
+        store?.cancel();
         return null;
       }
       case "clear": {
-        const slot = app.store.queued();
-        if (slot !== null) {
-          app.counters.clearsWithFullSlot += 1;
-          const killed = app.records.find((r) => r.text === slot);
-          if (killed !== undefined) killed.killed = true;
-        }
-        app.store.clear();
+        stop();
+        store?.clear();
         return null;
       }
-      case "removeQueued": {
-        const slot = app.store.queued();
-        if (slot !== null) {
-          app.counters.removals += 1;
-          const killed = app.records.find((r) => r.text === slot);
-          if (killed !== undefined) killed.killed = true;
+      case "remove": {
+        const row = store?.queued()[a.index];
+        if (!store || !row) return null;
+        if (a.index > 0 && a.index < waiting.length - 1) app.reached.removedBetweenOthers += 1;
+        const [removed] = idsIn(row.text);
+        app.messages.find((message) => message.id === removed)!.removed = true;
+        store.cancelQueued(row.id);
+        return null;
+      }
+      case "tools": {
+        const index = app.starting.findIndex((turn) => turn.chat === a.chat);
+        if (index >= 0) app.starting.splice(index, 1)[0]!.answer([]);
+        return null;
+      }
+      case "chunk": {
+        const text = `chunk-${(app.chunks += 1)}`;
+        app.provider.push(app.wires[a.chat]!, { type: "text-delta", text }, false);
+        return null;
+      }
+      case "finish":
+      case "fail": {
+        if (!app.connected && waiting.length >= 2) app.reached.providerGoneWithTwo += 1;
+        if (app.connected && !app.readable && waiting.length >= 2) app.reached.unreadableWithTwo += 1;
+        if (app.connected && app.readable && waiting.length > 0) {
+          app.reached.sentAfterAnother += 1;
+          if (a.kind === "fail") app.reached.sentAfterFailure += 1;
+          if (app.shown !== a.chat) app.reached.sentOffScreen += 1;
         }
-        app.store.cancelQueued();
+        const part: AIStreamPart =
+          a.kind === "finish"
+            ? { type: "done" }
+            : { type: "error", code: "network", message: "controlled failure" };
+        app.provider.push(app.wires[a.chat]!, part, true);
+        return null;
+      }
+      case "show": {
+        app.sessions.activateSession(id);
+        return null;
+      }
+      case "close": {
+        if (waiting.length > 0) app.reached.closedWithOne += 1;
+        stop();
+        app.sessions.closeSession(id);
+        return null;
+      }
+      case "archive": {
+        if (waiting.length > 0) app.reached.archivedWithOne += 1;
+        stop();
+        app.sessions.archiveSession(id);
+        return null;
+      }
+      case "open": {
+        app.sessions.openFromHistory(id);
         return null;
       }
     }
   },
-  observe: (app: SteeringApp): Snap => {
-    const delivered = new Set(app.provider.turns.map((t) => t.userText));
+  observe: (app: ChatApp): Snap => {
+    const waiting = CHATS.map((c) => waitingIn(app, c));
     return {
-      streaming: app.store.streaming(),
-      queued: app.store.queued(),
-      messageCount: app.store.messages().length,
-      turns: app.provider.turns.map((t) => ({ text: t.userText, ended: t.ended })),
-      sends: app.records.map((r) => ({
-        id: r.id,
-        text: r.text,
-        queued: r.queued,
-        killed: r.killed,
-        displaced: r.displaced,
-        delivered: delivered.has(r.text),
-      })),
-      resolverCalls: app.records.map((_, i) => resolverCallCount(app.sendPromises[i])),
-      settledIds: [...app.settled],
-      counters: {
-        ...app.counters,
-        queuedDelivered: app.records.filter((r) => r.queued && delivered.has(r.text)).length,
-      },
+      acts: app.acts,
+      connected: app.connected,
+      readable: app.readable,
+      shown: app.shown,
+      chats: CHATS.map((c) => {
+        const store = app.sessions.storeFor(app.ids[c]!);
+        return {
+          open: store !== undefined,
+          waiting: waiting[c]!,
+          starting: app.starting.filter((turn) => turn.chat === c).length,
+          replying: app.provider.openTurn(app.wires[c]!) !== undefined,
+          streaming: store?.streaming() ?? false,
+        };
+      }),
+      messages: app.messages.map((message) => {
+        const turns = app.provider.turns.filter((turn) => turn.userText === textOf(message.id));
+        return {
+          id: message.id,
+          chat: message.chat,
+          waited: message.waited,
+          waiting: waiting.some((ids) => ids.includes(message.id)),
+          removed: message.removed,
+          sentBy: turns.map((turn) => app.wires.indexOf(turn.session ?? "")),
+          replyEnded: turns.length > 0 && turns.every((turn) => turn.ended),
+          given: message.given.map((given) => ({ ...given })),
+          outcomes: [...message.outcomes],
+          promises: message.promises,
+          resolverCalls: resolverCallCount(message.promise),
+        };
+      }),
+      requests: app.provider.turns.flatMap((turn) => idsIn(turn.userText)),
+      back: app.back.map((ids) => [...ids]),
+      stopped: app.stopped,
+      unmoved: app.unmoved,
+      reached: { ...app.reached },
     };
   },
-  /** One act's work after its handler returns is pure microtask land (no
-   *  timers in this double): Solid's flush of the staged signal writes under
-   *  the browser build, and the store's queue/drain chains. Drain them so
-   *  the snapshot and the checks see the settled store — the browser drains
-   *  the microtask queue between event-handler tasks, so by the time the
-   *  app's next handler runs, every microtask that was pending has run. */
-  settle: async (): Promise<void> => {
-    for (let i = 0; i < 64; i++) await Promise.resolve();
+  /** What follows an act is only microtasks: Solid's flush and the promise
+   *  chains of the store. The browser drains them before its next task. */
+  settle: async (app: ChatApp): Promise<void> => {
+    await drain();
+    followActive(app);
+    for (const c of CHATS) {
+      const parked = app.drafts.take(app.wires[c]!);
+      if (parked) giveBack(app, c, parked, false);
+    }
   },
-  close: async (app: SteeringApp): Promise<void> => {
-    // A trial may legitimately end mid-turn; end whatever is open so no
-    // generator is left waiting, then flush. No assertions here.
-    app.store.clear();
+  close: async (app: ChatApp): Promise<void> => {
+    // A run may end in the middle of a turn: end what is open, so that no
+    // generator is left waiting and no timer of the manager stays.
+    for (const id of app.ids) app.sessions.storeFor(id)?.cancel();
+    for (const turn of app.starting.splice(0)) turn.answer([]);
+    await drain();
     app.provider.closeAll();
-    for (let i = 0; i < 64; i++) await Promise.resolve();
+    await drain();
+    app.detach();
+    app.dispose();
   },
 });
 
-const MAX_STEPS = 16;
-/** The guided phase closes the reachability gaps in 7 single-act rounds:
- *  two sends close sendsWhileStreaming, one closes replacements, one closes
- *  stopsWithFullSlot, and queuedDelivered needs three (open a turn, queue
- *  into it, finish). The engine's step numbering reaches 6 by then; assert
- *  from one past that so an early step does not fail them. */
-const REACHABLE_FROM_STEP = 8;
+/** The first acts of every run: they go through each case under test. */
+const GUIDE: readonly Act[] = [
+  // Three wait; one leaves from the middle; a failure does not stop the rest.
+  { kind: "send", chat: 0 },
+  { kind: "tools", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "remove", chat: 0, index: 1 },
+  { kind: "fail", chat: 0 },
+  { kind: "tools", chat: 0 },
+  { kind: "finish", chat: 0 },
+  { kind: "tools", chat: 0 },
+  // Stop with two that wait.
+  { kind: "send", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "stop", chat: 0 },
+  // The provider goes away with two that wait.
+  { kind: "send", chat: 0 },
+  { kind: "tools", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "provider", on: false },
+  { kind: "finish", chat: 0 },
+  { kind: "provider", on: true },
+  // The context cannot be read, with two that wait.
+  { kind: "send", chat: 0 },
+  { kind: "tools", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "context", on: false },
+  { kind: "finish", chat: 0 },
+  { kind: "context", on: true },
+  // One is sent while the other conversation is on the screen.
+  { kind: "send", chat: 0 },
+  { kind: "tools", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "show", chat: 1 },
+  { kind: "finish", chat: 0 },
+  { kind: "tools", chat: 0 },
+  // Closed off the screen, then archived on it, each with one that waits.
+  { kind: "send", chat: 1 },
+  { kind: "tools", chat: 1 },
+  { kind: "send", chat: 1 },
+  { kind: "show", chat: 0 },
+  { kind: "close", chat: 1 },
+  { kind: "open", chat: 1 },
+  { kind: "send", chat: 1 },
+  { kind: "send", chat: 1 },
+  { kind: "archive", chat: 1 },
+  { kind: "tools", chat: 1 },
+];
+const MAX_STEPS = GUIDE.length + 40;
+
+const inOrder = (ids: readonly number[]): boolean =>
+  ids.every((id, i) => i === 0 || ids[i - 1]! < id);
 
 export default test<Act>({
-  id: "chat-steering-queue: queued sends run at most once, die with Stop/clear, settle exactly once",
+  id: "chat-steering-queue: a message that waits is sent once in order, or given back, or removed",
   description:
-    "steering sends vs streaming chunks vs finish/fail vs Stop/clear/×; the one-slot queue delivers each message at most once, never after its slot dies, every sender settles exactly once, and a pending sender stays backed by a live turn",
+    "two conversations of the real chat: sends, tools, chunks, ends and failures of the replies, Stop, clear, ×, the provider gone, close, archive, open and a change of conversation; every message has exactly one end and its sender settles once",
   maxSteps: MAX_STEPS,
   hosts: { chat },
   choices(w: World<undefined, { chat: typeof chat }>): Choice<Act>[] {
     const s = w.snapshots.chat;
-    const c = s.counters;
-    const openTurn = s.turns.some((t) => !t.ended);
+    if (s.acts < GUIDE.length) return [choice<Act>(GUIDE[s.acts]!, 1)];
 
-    // Guided phase: until each reachability gap is closed, offer ONLY the
-    // action that closes it (sendsWhileStreaming → replacements →
-    // stopsWithFullSlot → queuedDelivered). One action per step, so each
-    // gap closes in its own round(s) and the counters never decrease, so
-    // guidance ends early. The last gap needs three rounds: open a turn (a
-    // send while idle), queue into it (a second send), then finish so the
-    // queued message is delivered — otherwise a run could pass without ever
-    // exercising the auto-send.
-    if (c.sendsWhileStreaming === 0) {
-      return [choice<Act>({ kind: "send" }, 1)];
-    }
-    if (c.replacements === 0 && s.streaming && s.queued !== null && openTurn) {
-      return [choice<Act>({ kind: "send" }, 1)];
-    }
-    if (c.stopsWithFullSlot === 0 && s.queued !== null) {
-      return [choice<Act>({ kind: "stop" }, 1)];
-    }
-    if (c.queuedDelivered === 0) {
-      if (s.streaming && openTurn) {
-        return [choice<Act>({ kind: s.queued === null ? "send" : "finish" }, 1)];
+    const out: Choice<Act>[] = [
+      choice<Act>({ kind: "provider", on: !s.connected }, s.connected ? 1 : 4),
+      choice<Act>({ kind: "context", on: !s.readable }, s.readable ? 1 : 4),
+    ];
+    for (const c of CHATS) {
+      const { open, waiting, starting, replying } = s.chats[c]!;
+      // A reply goes on in any conversation, also after it was closed.
+      if (starting > 0) out.push(choice<Act>({ kind: "tools", chat: c }, 5));
+      if (replying) {
+        out.push(choice<Act>({ kind: "chunk", chat: c }, 1));
+        out.push(choice<Act>({ kind: "finish", chat: c }, 4));
+        out.push(choice<Act>({ kind: "fail", chat: c }, 2));
       }
-      if (!s.streaming) {
-        return [choice<Act>({ kind: "send" }, 1)];
+      if (!open) {
+        out.push(choice<Act>({ kind: "open", chat: c }, 4));
+        continue;
       }
-      // streaming && !openTurn: transient between a finish action and the
-      // store's flush; free exploration below handles it.
+      out.push(choice<Act>({ kind: "close", chat: c }, 1));
+      out.push(choice<Act>({ kind: "archive", chat: c }, 1));
+      // The person acts on the conversation that is on the screen.
+      if (s.shown !== c) {
+        out.push(choice<Act>({ kind: "show", chat: c }, 3));
+        continue;
+      }
+      out.push(choice<Act>({ kind: "send", chat: c }, 10));
+      out.push(choice<Act>({ kind: "stop", chat: c }, 2));
+      out.push(choice<Act>({ kind: "clear", chat: c }, 1));
+      waiting.forEach((_, index) => out.push(choice<Act>({ kind: "remove", chat: c, index }, 1)));
     }
-
-    // Free exploration.
-    const out: Choice<Act>[] = [];
-    out.push(choice<Act>({ kind: "send" }, 4));
-    if (s.streaming && openTurn) {
-      out.push(choice<Act>({ kind: "chunk" }, 3));
-      out.push(choice<Act>({ kind: "finish" }, 2));
-      out.push(choice<Act>({ kind: "fail" }, 1));
-    }
-    out.push(choice<Act>({ kind: "stop" }, 2));
-    out.push(choice<Act>({ kind: "clear" }, 1));
-    if (s.queued !== null) out.push(choice<Act>({ kind: "removeQueued" }, 2));
     return out;
   },
   act(w: World<undefined, { chat: typeof chat }>, a: Act): void {
@@ -504,132 +732,119 @@ export default test<Act>({
   },
   check(w: World<undefined, { chat: typeof chat }>): void {
     const s = w.snapshots.chat;
-    const settled = new Set(s.settledIds);
 
-    // Delivery multiplicity per send text (texts are unique per send).
-    const deliveredCount = new Map<string, number>();
-    for (const t of s.turns) {
-      deliveredCount.set(t.text, (deliveredCount.get(t.text) ?? 0) + 1);
+    for (const message of s.messages) {
+      const name = textOf(message.id);
+      const fates = message.sentBy.length + message.given.length + (message.removed ? 1 : 0);
+      assert(
+        fates <= 1,
+        "one-fate",
+        `${name}: sent ${message.sentBy.length} times, given back ${message.given.length} times, removed: ${message.removed}`,
+      );
+      assert(
+        !(message.waiting && fates > 0),
+        "one-fate",
+        `${name} still waits, and it was already sent, given back or removed`,
+      );
+      assert(
+        [...message.sentBy, ...message.given.map((given) => given.chat)].every((c) => c === message.chat),
+        "own-conversation",
+        `${name} was written in ${message.chat}, sent by [${message.sentBy}] and given back to [${message.given.map((given) => given.chat)}]`,
+      );
+
     }
 
-    // queued-once: a message is sent at most once — drainQueue running twice
-    // delivers the slot's message a second time.
-    for (const rec of s.sends) {
-      const n = deliveredCount.get(`steer-${rec.id}`) ?? 0;
+    for (const c of CHATS) {
+      const { waiting, starting, replying, streaming } = s.chats[c]!;
+      const mine = s.messages.filter((message) => message.chat === c);
+      const nowhere = mine.filter(
+        (message) =>
+          !message.waiting &&
+          !message.removed &&
+          message.given.length === 0 &&
+          message.sentBy.length === 0,
+      );
       assert(
-        n <= 1,
-        "delivered-once",
-        `steering message steer-${rec.id} reached the provider ${n} times`,
+        nowhere.length <= starting,
+        "never-lost",
+        `${nowhere.map((message) => textOf(message.id))}: not sent, not given back, not removed, and only ${starting} wait for the tools`,
+      );
+      assert(
+        waiting.length === 0 || (streaming && (replying || starting > 0)),
+        "waits-behind-a-reply",
+        `${waiting.map(textOf)} wait in ${c}, and no reply is in course`,
+      );
+      assert(
+        inOrder(waiting) && inOrder(s.back[c]!),
+        "in-order",
+        `conversation ${c}: waiting [${waiting}], given back [${s.back[c]}]`,
+      );
+    }
+    for (const c of CHATS) {
+      const requests = s.messages.filter((message) => message.sentBy.includes(c));
+      const order = s.requests.filter((id) => requests.some((message) => message.id === id));
+      assert(inOrder(order), "in-order", `conversation ${c} sent [${order}]`);
+    }
+    if (s.stopped) {
+      const { chat: c, ids } = s.stopped;
+      assert(
+        s.chats[c]!.waiting.length === 0 && `${s.back[c]}` === `${ids}`,
+        "stop-gives-back",
+        `[${ids}] waited in ${c}; given back [${s.back[c]}], still waiting [${s.chats[c]!.waiting}]`,
+      );
+    }
+    for (const { chat: c, ids } of s.unmoved) {
+      assert(
+        `${s.chats[c]!.waiting}` === `${ids}` && s.back[c]!.length === 0,
+        "others-unmoved",
+        `the act was for the other conversation; ${c} had [${ids}], has [${s.chats[c]!.waiting}], got back [${s.back[c]}]`,
       );
     }
 
-    // stop-means-stop and one-slot: a killed or displaced message never runs.
-    for (const rec of s.sends) {
-      if (rec.killed) {
+    // The senders, once the messages themselves are right.
+    for (const message of s.messages) {
+      const name = textOf(message.id);
+      const chatOf = s.chats[message.chat]!;
+      const ended = message.removed || message.given.length > 0 || message.replyEnded;
+      assert(
+        message.outcomes.length <= 1 && message.resolverCalls <= 1,
+        "settled-once",
+        `the sender of ${name} settled ${message.outcomes.length} times, its resolver ran ${message.resolverCalls} times`,
+      );
+      assert(
+        ended || message.outcomes.length === 0,
+        "settled-early",
+        `the sender of ${name} settled, and the message has no end yet`,
+      );
+      // A message that did not wait settles after the ones that wait behind it.
+      const quiet = !chatOf.replying && chatOf.starting === 0;
+      assert(
+        !ended || message.outcomes.length === 1 || (!message.waited && !quiet),
+        "settled-late",
+        `${name} has its end, and its sender still waits`,
+      );
+      if (message.outcomes.length === 1) {
+        const tookIt = message.given.some((given) => given.onScreen);
         assert(
-          !deliveredCount.has(rec.text) && deliveredCount.get(rec.text) === undefined,
-          "stop-means-stop",
-          `${rec.text} was queued then killed (Stop/clear/×), but it reached the provider`,
+          (message.outcomes[0] === "returned") === tookIt && message.outcomes[0] !== "rejected",
+          "returned-is-on-screen",
+          `the sender of ${name} heard "${message.outcomes[0]}"; the composer on the screen took it: ${tookIt}`,
         );
       }
-      if (rec.displaced) {
+      if (message.waited) {
         assert(
-          !deliveredCount.has(rec.text),
-          "displaced-never-delivered",
-          `${rec.text} was displaced by a newer steering send, but it reached the provider`,
+          message.promises === 1 && message.resolverCalls === message.outcomes.length,
+          "sender-promise-found",
+          `the send of ${name} built ${message.promises} promises; settled ${message.outcomes.length}, resolver calls ${message.resolverCalls}`,
         );
       }
-    }
-
-    // settle-exactly-once. Count settlements per sender through the
-    // settlement wrapper: a Set would silently dedup the same id (and a
-    // native promise fires one reaction, so the old Set-vs-length comparison
-    // could never fire).
-    for (const rec of s.sends) {
-      let events = 0;
-      for (const id of s.settledIds) {
-        if (id === rec.id) events += 1;
-      }
-      assert(
-        events <= 1,
-        "settled-unique",
-        `sender ${rec.text} settled ${events} times`,
-      );
-    }
-    // The resolver double-call itself is invisible through the promise (a
-    // second resolve is swallowed), so the Promise wrapper counts calls of
-    // the store's settle resolver per sender promise.
-    for (const [i, rec] of s.sends.entries()) {
-      const calls = s.resolverCalls[i] ?? 0;
-      assert(
-        calls <= 1,
-        "settled-unique",
-        `the settle resolver of ${rec.text} was called ${calls} times`,
-      );
-    }
-    if (s.queued !== null) {
-      const holder = s.sends.find((r) => `steer-${r.id}` === s.queued);
-      assert(
-        holder !== undefined && !settled.has(holder.id),
-        "slot-alive-unsettled",
-        `the slot holds ${s.queued}, whose sender already settled (queue time is not a settle)`,
-      );
-    }
-    for (const rec of s.sends) {
-      if (rec.killed || rec.displaced) {
-        assert(
-          settled.has(rec.id),
-          "slot-dies-settles",
-          `${rec.text} lost its slot (Stop/clear/×/replacement), but its sender is still pending`,
-        );
-      }
-      if (!settled.has(rec.id)) continue;
-      if (rec.killed || rec.displaced) continue;
-      const own = s.turns.filter((t) => t.text === rec.text);
-      assert(
-        own.length > 0 && own.every((t) => t.ended),
-        "settle-needs-a-reason",
-        `${rec.text} settled without its own completed turn`,
-      );
-    }
-
-    // Liveness: a queued sender that is not killed, not displaced and not
-    // settled must still be backed by a live turn. Once no turn streams, no
-    // such record may remain: its message was delivered (the auto-send ran)
-    // or its sender settled — a store that drops the drain or the settle
-    // leaves it pending forever, and the terminal-state checks above never
-    // see it.
-    for (const rec of s.sends) {
-      if (!rec.queued || rec.killed || rec.displaced || settled.has(rec.id)) continue;
-      assert(
-        s.streaming && s.turns.some((t) => !t.ended),
-        "pending-send-alive",
-        `${rec.text} queued and still pending, but no turn is streaming: the auto-send never ran or the sender never settled`,
-      );
     }
 
     // Reachability: no run passes vacuously.
-    if (w.step >= REACHABLE_FROM_STEP) {
-      assert(
-        s.counters.sendsWhileStreaming >= 1,
-        "reach-send-while-streaming",
-        "no send ever landed while a turn was streaming",
-      );
-      assert(
-        s.counters.stopsWithFullSlot >= 1,
-        "reach-stop-with-full-slot",
-        "Stop never happened with a full slot",
-      );
-      assert(
-        s.counters.replacements >= 1,
-        "reach-replacement",
-        "no steering send ever replaced a queued message",
-      );
-      assert(
-        s.counters.queuedDelivered >= 1,
-        "reach-queued-delivered",
-        "no queued message was ever delivered after its turn completed",
-      );
+    if (s.acts >= GUIDE.length) {
+      for (const [what, times] of Object.entries(s.reached)) {
+        assert(times > 0, `reach-${what}`, `the first acts never reached: ${what}`);
+      }
     }
   },
 });

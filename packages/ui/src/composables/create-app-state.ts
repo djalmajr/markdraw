@@ -281,14 +281,30 @@ export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "pr
   return mode;
 }
 
-/** Remove explicit files that duplicate the active path. This small pure
- *  helper is used by `getSentContextItems`; null/undefined drops nothing. */
+/** Where a file is: its folder and the path inside it. */
+interface FilePlace {
+  path?: string;
+  rootId?: string;
+}
+
+/** True when both are the same file. Two open folders can hold the same path,
+ *  so the folder counts, when both sides know theirs. */
+export function isSameFile(a: FilePlace, b: FilePlace): boolean {
+  return (
+    a.path !== undefined &&
+    a.path === b.path &&
+    (a.rootId === undefined || b.rootId === undefined || a.rootId === b.rootId)
+  );
+}
+
+/** Remove the explicit files that are the active one, which is sent already.
+ *  Without an active file that is sent, nothing is a duplicate. */
 export function dedupeActivePath(
   items: readonly AiContextItem[],
-  activePath: string | null | undefined,
+  sentActive: FilePlace | undefined,
 ): AiContextItem[] {
-  if (activePath === null || activePath === undefined) return [...items];
-  return items.filter((item) => !(item.kind === "file" && item.path === activePath));
+  if (!sentActive) return [...items];
+  return items.filter((item) => !(item.kind === "file" && isSameFile(item, sentActive)));
 }
 
 export interface SentActiveContext {
@@ -301,8 +317,9 @@ export interface SentActiveContext {
 
 /** Build the context exactly as the chat sends it. The active item is present
  *  only for a non-empty text document; Excalidraw and empty documents stay
- *  label-only. Explicit items retain their order and pathless entries, while
- *  only explicit files duplicating the active path are removed. */
+ *  label-only, and then the same file attached by the person is sent. Explicit
+ *  items retain their order and pathless entries, while only the explicit
+ *  files that are the active one, when it is sent, are removed. */
 export function getSentContextItems(
   active: SentActiveContext | null | undefined,
   explicitItems: readonly AiContextItem[],
@@ -318,7 +335,7 @@ export function getSentContextItems(
       content: active.content,
     });
   }
-  items.push(...dedupeActivePath(explicitItems, active?.path));
+  items.push(...dedupeActivePath(explicitItems, items[0]));
   return items;
 }
 
