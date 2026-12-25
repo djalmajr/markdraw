@@ -13,6 +13,7 @@ coverage:
   - `tests/e2e/tauri/document-with-media.e2e.ts`
   - `tests/e2e/tauri/save-leaves-media.e2e.ts`
   - `tests/e2e/tauri/unreadable-drawing.e2e.ts`
+  - `tests/e2e/tauri/ai-secrets-stay-home.e2e.ts`
   - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
   - `packages/ui/src/components/drawing-notice.vtest.tsx`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts`
@@ -52,6 +53,7 @@ Conferir os recursos que moram ao lado das notas.
 12. Variação: **clicar em "Zoom in" em um PDF ajustado à largura** → a página passa da largura do painel, e o painel rola para os lados até as duas bordas dela. O ponto que estava no meio da vista continua no meio. "Fit width" volta à largura do painel, sem rolagem para os lados; uma página mais larga que a primeira também cabe nela.
 13. Variação: **abrir um PDF em uma tela com escala (125%, 150%, 200%), ou levar a janela para outra tela** → o texto é nítido em todas. Em um zoom muito alto de uma página grande, ele fica menos nítido, mas a página nunca fica em branco.
 14. Variação: **rolar depressa um PDF longo** → só as páginas perto da vista ficam desenhadas. Uma página que ainda não foi desenhada aparece vazia, no tamanho certo, e se desenha em seguida; a posição não pula.
+15. Variação: **abrir um desenho com uma imagem que está num endereço, e não no próprio arquivo, ou com um quadro de HTML gerado** → o desenho abre sem essa parte, e uma faixa diz "Part of this drawing is not shown, because it would load from an address. It stays in the file.". Nada é gravado ao abrir. **Editar o desenho** → a parte que não aparece continua no arquivo, igual.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.
