@@ -167,7 +167,7 @@ import {
   scratchHasContent,
   type UnsavedTab,
 } from "./lib/close-unsaved-tabs.ts";
-import { createFileAutosave } from "./lib/file-autosave.ts";
+import { createFileAutosave, type AutosaveTarget } from "./lib/file-autosave.ts";
 import { createOwnWrites } from "./lib/external-reload.ts";
 import { createTabActions } from "./lib/tab-actions.ts";
 import {
@@ -1712,6 +1712,7 @@ export function App() {
   // Create modules: loader -> navigation -> folder -> dnd
   const loader = createFileLoader({
     rootPaths, state, watcher, ownWrites, lookAtDisk: (path) => { void folder.lookAtDisk(path); },
+    reading: (path) => folder.reading(path),
   });
 
   const navigation = createNavigation({
@@ -1958,8 +1959,8 @@ export function App() {
     };
   });
 
-  const autosave = async () => { if (leaving.mayAutosave()) await folder.handleEditorSave(); };
-  createFileAutosave(state, autosave, reindexActiveFile, {
+  const autosave = async (target: AutosaveTarget) => { if (leaving.mayAutosave(target)) await folder.handleEditorSave(target); };
+  createFileAutosave(state, autosave, reindexTab, {
     writes: ownWrites,
     rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
   });
@@ -2737,6 +2738,14 @@ export function App() {
     if (indexingTier() === "off") return;
     const target = savedFileIndexTarget(state.paneManager.activePane(), rootPaths());
     if (target) void workspaceIndexer.reindexFile(target.root, target.path);
+  }
+
+  /** After an autosave, whose tab may be in the background. */
+  function reindexTab({ pane, tabId }: AutosaveTarget): void {
+    if (indexingTier() === "off") return;
+    const tab = pane.tabs.getTab(tabId);
+    const root = tab && rootPaths().get(tab.rootId);
+    if (root && isSupportedFile(tab.filePath)) void workspaceIndexer.reindexFile(root, tab.filePath);
   }
 
   // ── Tab session restore ──────────────────────────────────────────────────
@@ -3537,10 +3546,9 @@ export function App() {
 
   // ── MRK-131: unsaved tabs on the tab bar's bulk close ─────────────────
   // Close Others / Close to the Right / Close All used to call the tab store
-  // directly and drop dirty tabs without asking — easy to hit, because
-  // autosave writes only the ACTIVE tab ~1s after typing and cancels the
-  // pending write on a tab switch (file-autosave.ts), so a tab edited and
-  // left within that second stays dirty. They now go through
+  // directly and drop dirty tabs without asking: a tab is dirty for a second
+  // after the last key, and for as long as the disk refuses its text or has the
+  // one of somebody else. They now go through
   // runUnsavedTabsClose: the gesture snapshots the tab ids the action closes
   // in that pane at the gesture start and — when any of them is unsaved —
   // asks with the MRK-108 dialog. The save rules are the SHARED ones

@@ -11,10 +11,12 @@ coverage:
   - `packages/ui/src/components/editor.vtest.tsx:59`
   - `packages/ui/src/components/editor.vtest.tsx:66`
   - `packages/ui/src/components/editor.vtest.tsx:101`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:296`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:2513`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:310`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:2536`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:3444`
   - `tests/e2e/tauri/save-failure-notice.e2e.ts:76`
-  - `tests/e2e/tauri/changed-on-disk.e2e.ts:79`
+  - `tests/e2e/tauri/changed-on-disk.e2e.ts:82`
+  - `tests/e2e/tauri/autosave-wherever-the-person-goes.e2e.ts`
 files:
   - packages/ui/src/components/editor.tsx
   - packages/ui/src/components/editor-toolbar.tsx
@@ -27,6 +29,7 @@ files:
   - apps/desktop/src/lib/file-on-disk.ts
   - apps/desktop/src/lib/folder.ts
   - apps/desktop/src/lib/fs.ts
+  - apps/desktop/src/lib/last-writes.ts
   - apps/desktop/src/lib/save-failure.ts
 ---
 
@@ -51,6 +54,9 @@ Corrigir um trecho de uma nota e manter a correção.
    - **Por fora, devolver o último texto salvo, ou gravar o mesmo texto da aba** → a faixa some sozinha.
    - Os desenhos (`.excalidraw`) seguem a mesma regra: veja `open-media-and-diagram-files`. Um arquivo excluído por fora é criado de novo pelo próximo salvamento, se a aba ainda o mostra.
 8. Variação: um arquivo com fins de linha do Windows (`\r\n`). **Mudar uma letra e salvar** → só aquela linha muda no disco. Desfazer tudo tira o ponto de não salvo.
+9. Variação: **digitar e, antes de um segundo, clicar no outro painel, trocar de aba, abrir outro arquivo ou ir para "Preview"** → o texto é salvo no tempo normal, no arquivo dele, e o ponto de não salvo some da aba dele. O painel em segundo plano segue a mesma regra do item 7: não grava por cima de uma mudança feita por fora, e a faixa espera ali.
+   - Com o mesmo arquivo nos dois painéis e um texto diferente em cada um, só o que está em uso é salvo sozinho. O outro fica como não salvo e é salvo quando a pessoa volta a ele; ao sair, o app pergunta.
+   - Um arquivo movido para a lixeira não volta por causa de um texto que ainda esperava em uma aba.
 
 ## Resultado esperado
 A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.

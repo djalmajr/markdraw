@@ -29,6 +29,8 @@ let failWrite = false;
 let onDisk: (path: string) => string;
 let heldBack: string[] = [];
 const disk = {
+  // Imported late: it must get the fs of this file.
+  read: async (path: string) => (await import("./file-on-disk.ts")).readFileOnDisk(path),
   isOurs: () => false,
   wrote: () => {},
   holdBack: (path: string) => { heldBack.push(path); },

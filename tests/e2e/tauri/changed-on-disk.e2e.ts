@@ -13,6 +13,7 @@ import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
 import { drawRectangle, elementIds, WITH_FRAME } from "./support/drawing.ts";
+import { settled } from "./support/settled.ts";
 
 type Tauri = TauriFixtures["tauri"];
 const base = baseTest as unknown as TestAPI<TestFixtures & TauriFixtures, WorkerFixtures>;
@@ -134,6 +135,25 @@ describe("edit-save-document: the file changed on the disk (MRK-198, MRK-239)", 
       writeFileSync(doc, START);
       await expect.poll(() => notice(tauri), { timeout: 10_000 }).toBeNull();
       await expect.poll(() => readFileSync(doc, "utf8"), { timeout: 10_000 }).toBe(`${mine}\r\ntwo\r\n`);
+    },
+  );
+
+  test(
+    "edit-save-document: our own last text, taken away and put back by another program, is not replaced",
+    { platforms: ["tauri"] },
+    async ({ tauri, doc }) => {
+      await type(tauri, "V");
+      await expect.poll(() => readFileSync(doc, "utf8") === START, { timeout: 10_000 }).toBe(false);
+      const ours = readFileSync(doc, "utf8");
+      // `git stash`: the clean tab shows the older text.
+      writeFileSync(doc, START);
+      await expect.poll(() => lines(tauri), { timeout: 10_000 }).toEqual(["one", "two", ""]);
+      await type(tauri, "X");
+      // `git stash pop`, before the autosave.
+      writeFileSync(doc, ours);
+      await expect.poll(() => notice(tauri), { timeout: 10_000 }).toBe(CHANGED);
+      expect(await settled(async () => readFileSync(doc, "utf8"), { quietMs: 2_000 })).toBe(ours);
+      expect(await firstLine(tauri)).toContain("X");
     },
   );
 

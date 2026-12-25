@@ -4,6 +4,7 @@
 // tab actions, folder save, autosave, "Save and close" and exit, over a fake
 // disk whose answers the test controls. happy-dom has no layout, so the narrow
 // pane is only seen in the real app.
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal, flush, For } from "solid-js";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -18,6 +19,7 @@ import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.t
 import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { writeFile } from "../../../../apps/desktop/src/lib/fs.ts";
 import { createQuit } from "../../../../apps/desktop/src/lib/quit.ts";
+import { SCRATCH_ROOT_ID } from "../../../../apps/desktop/src/lib/scratch.ts";
 import { createSaveFailures, type SaveFailures } from "../../../../apps/desktop/src/lib/save-failure.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
@@ -36,9 +38,6 @@ vi.mock("../lib/dnd/index.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/dnd/index.ts")>(),
   useDroppable: () => ({ ref: () => {}, isDropTarget: () => false }),
 }));
-
-/** Taken before the tests replace the clock. */
-const realImmediate = setImmediate;
 
 const ROOT = "/workspace";
 const file = (name: string): FSEntry => ({ kind: "file", name, path: name });
@@ -64,6 +63,9 @@ const disposers: (() => Promise<void>)[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers();
+  // The real hash is made outside of the clock of the test, and a busy computer delays it.
+  vi.spyOn(crypto.subtle, "digest").mockImplementation(async (_algorithm, data) =>
+    new Uint8Array(createHash("sha256").update(data as Uint8Array).digest()).buffer);
   localStorage.clear();
   switchLocale("en");
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -149,7 +151,7 @@ async function mountApp(platform = "Linux x86_64") {
     });
     const [rootPaths, setRootPaths] = createSignal(new Map<string, string>());
     const ownWrites = createOwnWrites();
-    const loader = createFileLoader({ state, rootPaths, watcher, ownWrites, lookAtDisk: (path) => { void folder.lookAtDisk(path); } });
+    const loader = createFileLoader({ state, rootPaths, watcher, ownWrites, lookAtDisk: (path) => { void folder.lookAtDisk(path); }, reading: (path) => folder.reading(path) });
     const actions: ReturnType<typeof createTabActions> = createTabActions({ state, rootPaths, ...loader });
     const failures: SaveFailures = createSaveFailures({
       panes: () => manager.panes(),
@@ -186,7 +188,7 @@ async function mountApp(platform = "Linux x86_64") {
       isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false,
       exit: async (code) => { exits.push(code); },
     });
-    createFileAutosave(state, async () => { if (leaving.mayAutosave()) await folder.handleEditorSave(); }, () => {}, {
+    createFileAutosave(state, async (target) => { if (leaving.mayAutosave(target)) await folder.handleEditorSave(target); }, () => {}, {
       writes: ownWrites, rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
     });
     const closeTab = (pane: PaneStore, id: string) => runPaneTabsCloseGesture({
@@ -260,6 +262,16 @@ const focusPane = async (app: App, index: number) => { app.manager.setActivePane
 const isUnsaved = (app: App, index: number) => {
   const pane = app.manager.panes()[index]!;
   return pane.editorContent() !== pane.savedContent();
+};
+/** The event of the watcher for a file, until its work ends. */
+const changed = async (app: App, path = `${ROOT}/notes.md`) => {
+  let over = false;
+  const work = app.loader.handleWatcherChange([path], "recursive").finally(() => { over = true; });
+  // The echo of our write waits for the preview.
+  for (let i = 0; i < 40 && !over; i += 1) await settle(5);
+  if (!over) throw new Error(`The event of ${path} did not end`);
+  await work;
+  await settle();
 };
 const showTab = async (app: App, pane: PaneStore, id: string) => {
   await done(Promise.resolve(app.actions.activateTab(pane, id)));
@@ -584,8 +596,16 @@ describe("a rename and a save", () => {
     const app = await mountApp();
     await open(app, notes);
     await type("!");
+    const answer = Promise.withResolvers<void>();
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "rename_file") await answer.promise;
+      return real(command, args);
+    });
     const renaming = app.folder.handleRename(notes, ROOT, "renamed.md");
     const saving = app.folder.handleEditorSave();
+    await settle();
+    answer.resolve();
     await Promise.all([renaming, saving]);
     await settle();
     expect(invoke.mock.calls.filter(([command]) => command === "write_file")).toEqual([]);
@@ -628,6 +648,7 @@ describe("a rename and a save", () => {
     const gate = Promise.withResolvers<string | null>();
     refuse = () => gate.promise;
     void app.folder.handleEditorSave();
+    await settle();
     await app.folder.handleRename(notes, ROOT, "renamed.md");
     gate.resolve(FULL);
     await settle();
@@ -2513,19 +2534,6 @@ describe("a save that takes long (MRK-186)", () => {
 describe("the file changed on the disk while its tab has unsaved text (MRK-198)", () => {
   const NOTES = `${ROOT}/notes.md`;
   const CHANGED = (name = "notes.md") => `“${name}” could not be saved. The file was changed somewhere else after the last save. Your text is still here.`;
-  /** The watcher tells the app about a change, as both watchers do. */
-  const changed = async (app: App, path = NOTES) => {
-    let over = false;
-    const work = app.loader.handleWatcherChange([path], "recursive").finally(() => { over = true; });
-    // The echo of our write waits for the preview, and for a hash made outside of
-    // the clock of the test.
-    for (let i = 0; i < 40 && !over; i += 1) {
-      await settle(5);
-      await new Promise<void>((resolve) => { realImmediate(resolve); });
-    }
-    await work;
-    await settle();
-  };
   const state = (app: App, index = 0) => {
     const pane = app.manager.panes()[index]!;
     return { disk: disk.get(NOTES), screen: pane.editorContent(), unsaved: isUnsaved(app, index), notice: noticeText(index) };
@@ -2720,7 +2728,7 @@ describe("the file changed on the disk while its tab has unsaved text (MRK-198)"
     it("when the disk has the last saved text again, and the edit is saved as any other", async () => {
       const app = await noticed();
       disk.set(NOTES, "notes");
-      await done(app.loader.handleWatcherChange([NOTES], "recursive"));
+      await changed(app);
       expect(state(app)).toEqual({ disk: "notes", screen: "notes mine", unsaved: true, notice: null });
       await autosave();
       expect(state(app)).toEqual({ disk: "notes mine", screen: "notes mine", unsaved: false, notice: null });
@@ -2856,6 +2864,178 @@ describe("the file changed on the disk while its tab has unsaved text (MRK-198)"
       disk.set(NOTES, "notes!");
       await autosave();
       expect(state(app)).toEqual({ disk: "notes!", screen: "third?", unsaved: true, notice: CHANGED() });
+    });
+  });
+
+  describe("our own text, put back by somebody else, is not ours any more", () => {
+    /** We save v2; `git stash` puts v1 back and the clean tab shows it; the person
+     *  types; `git stash pop` brings v2 back. */
+    async function popped() {
+      const app = await mountApp();
+      await open(app, notes);
+      await type(" v2");
+      await autosave();
+      await changed(app);
+      disk.set(NOTES, "notes");
+      await changed(app);
+      expect(state(app)).toEqual({ disk: "notes", screen: "notes", unsaved: false, notice: null });
+      await type(" typed");
+      return app;
+    }
+    const pop = () => { disk.set(NOTES, "notes v2"); };
+    const heldBack = { disk: "notes v2", screen: "notes typed", unsaved: true, notice: CHANGED() };
+
+    it("the autosave holds", async () => {
+      const app = await popped();
+      pop();
+      await autosave();
+      expect(state(app)).toEqual(heldBack);
+    });
+
+    it("the event gives the notice at once, and the autosave holds", async () => {
+      const app = await popped();
+      pop();
+      await changed(app);
+      expect(state(app)).toEqual(heldBack);
+      await autosave();
+      expect(state(app)).toEqual(heldBack);
+    });
+
+    it("Save and close holds, and the tab stays open", async () => {
+      const app = await popped();
+      pop();
+      app.answers.push("confirm");
+      const pane = app.manager.activePane();
+      await done(app.closeTab(pane, pane.tabs.activeTabId()!));
+      expect(state(app)).toEqual(heldBack);
+    });
+
+    it("in Preview the event gives the notice, and Edit saves nothing", async () => {
+      const app = await popped();
+      app.manager.activePane().setEditorMode("preview");
+      await settle();
+      pop();
+      await changed(app);
+      expect(state(app)).toEqual(heldBack);
+      app.manager.activePane().setEditorMode("edit");
+      await autosave();
+      expect(state(app)).toEqual(heldBack);
+    });
+
+    it("the exit asks, and the notice is there after Cancel", async () => {
+      const app = await popped();
+      pop();
+      await done(app.leaving.quit());
+      expect([app.asked, app.exits]).toEqual([[["notes.md"]], []]);
+      expect(state(app)).toEqual(heldBack);
+    });
+
+    it("a clean tab just shows it", async () => {
+      const app = await popped();
+      await undo();
+      pop();
+      await changed(app);
+      expect(state(app)).toEqual({ disk: "notes v2", screen: "notes v2", unsaved: false, notice: null });
+    });
+
+    it("the other pane, with its text typed over v1, holds too", async () => {
+      const app = await mountApp();
+      await open(app, notes);
+      await bothPanes(app);
+      await type(" two", 1);
+      await focusPane(app, 0);
+      await type(" v2", 0);
+      await autosave();
+      await changed(app);
+      // Our own write so far: no notice in the other pane.
+      expect([disk.get(NOTES), noticeText(1)]).toEqual(["notes v2", null]);
+      disk.set(NOTES, "notes");
+      await changed(app);
+      pop();
+      await changed(app);
+      expect([noticeText(1), app.manager.panes()[1]!.editorContent()]).toEqual([CHANGED(), "notes two"]);
+    });
+
+    it("a text whose write failed and left nothing, written by somebody else later", async () => {
+      const app = await mountApp();
+      await open(app, notes);
+      const view = editor();
+      view.dispatch({ changes: { from: 0, insert: "v2 " }, userEvent: "input.type" });
+      refuse = () => FULL;
+      await autosave();
+      // The disk still has the old text, and the app sees it.
+      await changed(app);
+      refuse = () => null;
+      disk.set(NOTES, "v2 notes");
+      await type(" more");
+      await autosave();
+      expect(state(app)).toEqual({ disk: "v2 notes", screen: "v2 notes more", unsaved: true, notice: CHANGED() });
+    });
+  });
+
+  describe("the writes of the exit and of Save and close are ours", () => {
+    it("two panes with different texts, Quit writes one, Cancel: the other pane goes on alone", async () => {
+      const app = await mountApp();
+      await open(app, notes);
+      await bothPanes(app);
+      await type(" one", 0);
+      await type(" two", 1);
+      await focusPane(app, 1);
+      await done(app.leaving.quit());
+      expect([app.exits, disk.get(NOTES)]).toEqual([[], "notes two"]);
+      await changed(app);
+      expect([noticeText(0), noticeText(1)]).toEqual([null, null]);
+      await focusPane(app, 0);
+      await type("?", 0);
+      await autosave();
+      expect([disk.get(NOTES), noticeText(0)]).toEqual(["notes one?", null]);
+    });
+
+    it("what is typed in the other pane during Save and close goes on alone", async () => {
+      const app = await mountApp();
+      await open(app, notes);
+      await bothPanes(app);
+      await type(" same", 0);
+      await type(" same", 1);
+      const answers = slowDisk();
+      app.answers.push("confirm");
+      const [first] = app.manager.panes();
+      const closing = app.closeTab(first!, first!.tabs.activeTabId()!);
+      await settle();
+      await type(" more", 1);
+      answers[0]!(null);
+      await done(closing);
+      refuse = () => null;
+      expect(disk.get(NOTES)).toBe("notes same");
+      await changed(app);
+      expect(noticeText(1)).toBeNull();
+      await autosave();
+      expect([disk.get(NOTES), noticeText(1)]).toEqual(["notes same more", null]);
+    });
+
+    it("the watcher holds the tab while Save and close reads the file: nothing is written", async () => {
+      const app = await mountApp();
+      await open(app, notes);
+      await type(" mine");
+      const answer = Promise.withResolvers<void>();
+      const real = invoke.getMockImplementation()!;
+      let slow = true;
+      invoke.mockImplementation(async (command, args) => {
+        if (command !== "read_file" || !slow) return real(command, args);
+        slow = false;
+        await answer.promise;
+        return "notes";
+      });
+      app.answers.push("confirm");
+      const pane = app.manager.activePane();
+      const closing = app.closeTab(pane, pane.tabs.activeTabId()!);
+      await settle();
+      disk.set(NOTES, "outside");
+      await changed(app);
+      expect(noticeText()).toBe(CHANGED());
+      answer.resolve();
+      await done(closing);
+      expect(state(app)).toEqual({ disk: "outside", screen: "notes mine", unsaved: true, notice: CHANGED() });
     });
   });
 
@@ -3256,5 +3436,323 @@ describe("the file changed on the disk while its tab has unsaved text (MRK-198)"
     switchLocale("es");
     flush();
     expect(buttons()).toEqual(["Conservar mi texto", "Usar el del disco", "Guardar una copia…"]);
+  });
+});
+
+describe("a text is saved a second after the last key, wherever the person goes (MRK-250)", () => {
+  const NOTES = `${ROOT}/notes.md`;
+  const DOC = `${ROOT}/doc.md`;
+  const after = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flush(); await vi.advanceTimersByTimeAsync(0); flush(); };
+  const tabOf = (app: App, name: string) => {
+    for (const pane of app.manager.panes()) {
+      const tab = pane.tabs.tabs().find((each) => each.filePath === name);
+      if (!tab) continue;
+      const shown = pane.tabs.activeTabId() === tab.id;
+      const [text, saved] = shown ? [pane.editorContent(), pane.savedContent()] : [tab.editorContent, tab.savedContent];
+      return { text, unsaved: text !== saved };
+    }
+    return null;
+  };
+
+  /** notes.md in pane 1 and doc.md in pane 2; the person is in pane 1. */
+  async function twoFiles() {
+    const app = await mountApp();
+    await open(app, notes);
+    app.manager.splitFromActive();
+    flush();
+    await open(app, doc);
+    await focusPane(app, 0);
+    return app;
+  }
+
+  const exits: Record<string, (app: App) => Promise<void> | void> = {
+    "the other pane": (app) => { app.manager.setActivePane(1); },
+    "another tab": async (app) => { void app.actions.openFile(file("third.md"), ROOT, true); },
+    "a file that takes the place of a preview": async (app) => { void app.actions.openFile(file("third.md"), ROOT, false); },
+    "Preview": (app) => { app.manager.activePane().setEditorMode("preview"); },
+    "Split": (app) => { app.manager.activePane().setEditorMode("split"); },
+    "nowhere": () => {},
+  };
+  for (const [where, go] of Object.entries(exits)) {
+    it(`then goes to: ${where}`, async () => {
+      disk.set(`${ROOT}/third.md`, "third");
+      const app = await twoFiles();
+      await type(" typed", 0);
+      await after(500);
+      await go(app);
+      await after(400);
+      expect(disk.get(NOTES)).toBe("notes");
+      expect(tabOf(app, "notes.md")).toEqual({ text: "notes typed", unsaved: true });
+      await after(200);
+      expect(disk.get(NOTES)).toBe("notes typed");
+      expect(tabOf(app, "notes.md")).toEqual({ text: "notes typed", unsaved: false });
+      await after(5_000);
+      expect(written()).toEqual([[NOTES, "notes typed"]]);
+      expect(disk.get(DOC)).toBe("doc");
+    });
+  }
+
+  it("each file keeps its own time and its own mark: typing in the other pane delays and clears nothing", async () => {
+    const app = await twoFiles();
+    await type(" a", 0);
+    await focusPane(app, 1);
+    for (let i = 0; i < 8; i += 1) { await type("b", 1); await after(200); }
+    expect([disk.get(NOTES), disk.get(DOC)]).toEqual(["notes a", "doc"]);
+    expect([tabOf(app, "notes.md")!.unsaved, tabOf(app, "doc.md")!.unsaved]).toEqual([false, true]);
+    await after(1_000);
+    expect([disk.get(DOC), tabOf(app, "doc.md")!.unsaved]).toEqual(["docbbbbbbbb", false]);
+  });
+
+  it("a write in progress of one pane while the other becomes active: each text goes to its file", async () => {
+    const app = await twoFiles();
+    const answers = slowDisk();
+    await type(" a", 0);
+    await after(1_050);
+    await focusPane(app, 1);
+    await type(" b", 1);
+    await after(1_050);
+    for (const answer of answers) answer(null);
+    await after(100);
+    expect([disk.get(NOTES), disk.get(DOC)]).toEqual(["notes a", "doc b"]);
+    expect([tabOf(app, "notes.md")!.unsaved, tabOf(app, "doc.md")!.unsaved]).toEqual([false, false]);
+  });
+
+  describe("the pane in the background never writes over an outside change", () => {
+    for (const how of ["with no event", "with the event"] as const) {
+      it(`it holds, and the notice waits there, ${how}`, async () => {
+        const app = await twoFiles();
+        await type(" mine", 0);
+        app.manager.setActivePane(1);
+        flush();
+        disk.set(NOTES, "outside");
+        if (how === "with the event") await changed(app);
+        await after(5_000);
+        expect([disk.get(NOTES), written()]).toEqual(["outside", []]);
+        expect(noticeText(0)).toContain("changed somewhere else");
+        expect([noticeText(1), app.manager.activePaneIndex()]).toEqual([null, 1]);
+        button("Keep my text", 0).click();
+        await settle();
+        expect([disk.get(NOTES), noticeText(0)]).toEqual(["notes mine", null]);
+      });
+    }
+
+    it("a tab in the background: the notice is there when the person comes back", async () => {
+      const app = await twoFiles();
+      const [first] = app.manager.panes();
+      const id = first!.tabs.activeTabId()!;
+      await type(" mine", 0);
+      await open(app, doc, first);
+      disk.set(NOTES, "outside");
+      await after(2_000);
+      expect([disk.get(NOTES), noticeText(0)]).toEqual(["outside", null]);
+      await showTab(app, first!, id);
+      expect(noticeText(0)).toContain("changed somewhere else");
+    });
+  });
+
+  describe("the same file in two panes, with one text each", () => {
+    async function twoTexts() {
+      const app = await mountApp();
+      await open(app, notes);
+      await bothPanes(app);
+      await type(" one", 0);
+      await type(" two", 1);
+      return app;
+    }
+
+    it("the one being edited is saved once; the other stays unsaved, and nothing alternates", async () => {
+      const app = await twoTexts();
+      for (let i = 0; i < 5; i += 1) {
+        await after(1_100);
+        await changed(app);
+      }
+      expect(written()).toEqual([[NOTES, "notes two"]]);
+      expect([isUnsaved(app, 0), isUnsaved(app, 1), noticeText(0), noticeText(1)]).toEqual([true, false, null, null]);
+      await done(app.leaving.quit());
+      expect([app.asked, app.exits]).toEqual([[["notes.md"]], []]);
+    });
+
+    it("the other is saved when the person goes back to it", async () => {
+      const app = await twoTexts();
+      await after(1_100);
+      await focusPane(app, 0);
+      await after(1_100);
+      expect(written()).toEqual([[NOTES, "notes two"], [NOTES, "notes one"]]);
+    });
+
+    it("a pane with no text of its own does not stop the one in the background", async () => {
+      const app = await mountApp();
+      await open(app, notes);
+      await bothPanes(app);
+      await type(" one", 0);
+      app.manager.setActivePane(1);
+      await after(1_100);
+      expect(written()).toEqual([[NOTES, "notes one"]]);
+    });
+  });
+
+  describe("the time is not over yet, and", () => {
+    const pending = async () => {
+      const app = await twoFiles();
+      await type(" typed", 0);
+      await after(500);
+      app.manager.setActivePane(1);
+      flush();
+      return app;
+    };
+
+    it("the tab closes with Discard: nothing is written", async () => {
+      const app = await pending();
+      app.answers.push("deny");
+      const [first] = app.manager.panes();
+      await done(app.closeTab(first!, first!.tabs.activeTabId()!));
+      await after(3_000);
+      expect(written()).toEqual([]);
+    });
+
+    it("the folder closes with Discard: nothing is written", async () => {
+      const app = await pending();
+      app.answers.push("deny");
+      await done(app.folder.requestCloseRoot(ROOT));
+      await after(3_000);
+      expect(written()).toEqual([]);
+    });
+
+    it("the file is renamed: only the new name is written, in the same time", async () => {
+      const app = await pending();
+      await app.folder.handleRename(notes, ROOT, "renamed.md");
+      await after(600);
+      expect(written()).toEqual([[`${ROOT}/renamed.md`, "notes typed"]]);
+      expect(disk.has(NOTES)).toBe(false);
+    });
+
+    it("the file goes to the Trash: the text in the other pane does not bring it back", async () => {
+      const app = await pending();
+      await app.folder.handleDelete(notes, ROOT);
+      await after(3_000);
+      expect([disk.has(NOTES), written()]).toEqual([false, []]);
+    });
+
+    it("its folder goes to the Trash", async () => {
+      disk.set(`${ROOT}/docs/deep.md`, "deep");
+      const app = await mountApp();
+      await open(app, { kind: "file", name: "deep.md", path: "docs/deep.md" });
+      await type(" typed");
+      await open(app, doc);
+      const real = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "trash_path") { disk.delete(`${ROOT}/docs/deep.md`); return; }
+        return real(command, args);
+      });
+      await app.folder.handleDelete({ kind: "directory", name: "docs", path: "docs", children: [] }, ROOT);
+      await after(3_000);
+      expect([disk.has(`${ROOT}/docs/deep.md`), written()]).toEqual([false, []]);
+    });
+
+    for (const works of [true, false]) {
+      it(`the Trash is slow, and ${works ? "takes the file" : "refuses it: the text is saved"}`, async () => {
+        const app = await pending();
+        const answer = Promise.withResolvers<void>();
+        const real = invoke.getMockImplementation()!;
+        invoke.mockImplementation(async (command, args) => {
+          if (command !== "trash_path") return real(command, args);
+          await answer.promise;
+          if (!works) throw "refused";
+          return real(command, args);
+        });
+        const deleting = app.folder.handleDelete(notes, ROOT).catch(() => {});
+        await after(1_000);
+        expect(written()).toEqual([]);
+        answer.resolve();
+        await done(deleting);
+        await after(1_000);
+        expect(written()).toEqual(works ? [] : [[NOTES, "notes typed"]]);
+      });
+    }
+
+    it("a file put back after the Trash is saved as any other", async () => {
+      const app = await pending();
+      await app.folder.handleDelete(notes, ROOT);
+      const [first] = app.manager.panes();
+      app.answers.push("deny");
+      await done(app.closeTab(first!, first!.tabs.activeTabId()!));
+      disk.set(NOTES, "back");
+      await app.folder.refreshRoot(ROOT);
+      app.manager.setActivePane(0);
+      flush();
+      await open(app, notes);
+      await type(" again", 0);
+      app.manager.setActivePane(app.manager.panes().length - 1);
+      await after(1_100);
+      expect(disk.get(NOTES)).toBe("back again");
+    });
+
+    it("the app quits: written once, by the exit", async () => {
+      const app = await pending();
+      await done(app.leaving.quit());
+      await after(3_000);
+      expect([written(), app.exits]).toEqual([[[NOTES, "notes typed"]], [0]]);
+    });
+  });
+
+  it("a draft has no file, and is never written", async () => {
+    const app = await twoFiles();
+    const pane = app.manager.activePane();
+    const path = "scratch://draft.md";
+    pane.tabs.openTab({ kind: "file", name: "draft.md", path }, SCRATCH_ROOT_ID);
+    pane.setSelectedFile({ kind: "file", name: "draft.md", path });
+    pane.setSelectedRootId(SCRATCH_ROOT_ID);
+    pane.setEditorContent("a draft");
+    pane.setSavedContent("");
+    pane.setEditorMode("edit");
+    flush();
+    await after(500);
+    app.manager.setActivePane(1);
+    await after(3_000);
+    expect([written(), tabOf(app, path)]).toEqual([[], { text: "a draft", unsaved: true }]);
+  });
+
+  it("a tab closed and opened again starts its own time", async () => {
+    const app = await mountApp();
+    await open(app, doc);
+    await open(app, notes);
+    await type(" dropped");
+    await after(300);
+    app.answers.push("deny");
+    const pane = app.manager.activePane();
+    await done(app.closeTab(pane, pane.tabs.activeTabId()!));
+    await open(app, notes);
+    await after(300);
+    await type(" new");
+    await after(700);
+    expect(written()).toEqual([]);
+    await after(400);
+    expect(written()).toEqual([[NOTES, "notes new"]]);
+  });
+
+  it("a text the question of the exit named stays out, also in the background, until it changes", async () => {
+    const app = await twoFiles();
+    await type(" mine", 0);
+    app.manager.setActivePane(1);
+    flush();
+    refuse = () => DENIED;
+    await done(app.leaving.quit());
+    expect(app.asked).toEqual([["notes.md"]]);
+    refuse = () => null;
+    await after(3_000);
+    expect(disk.get(NOTES)).toBe("notes");
+    await type("!", 0);
+    await after(1_100);
+    expect(disk.get(NOTES)).toBe("notes mine!");
+  });
+
+  it("the disk refuses the save of a background pane: its notice, one try, and no loop", async () => {
+    const app = await twoFiles();
+    refuse = () => DENIED;
+    await type(" typed", 0);
+    app.manager.setActivePane(1);
+    await after(10_000);
+    expect(noticeText(0)).toBe(deniedText("notes.md"));
+    expect(invoke.mock.calls.filter(([command]) => command === "write_file")).toHaveLength(1);
   });
 });

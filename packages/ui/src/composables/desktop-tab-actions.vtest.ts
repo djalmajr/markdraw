@@ -278,9 +278,10 @@ describe("watcher recovery and rename regressions", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(calls("write_file").map((args) => args.content)).not.toContain("Stale unsaved");
     expect(calls("write_file").every((args) => args.path === `${other}/sub/alpha.md`)).toBe(true);
-    // The tab of the moved file still shows what the move put on disk.
+    // The tab of the moved file saved its own text, although the draft is shown (MRK-250).
+    expect(calls("write_file").map((args) => args.content)).toEqual(["Source unsaved"]);
     const file = pane.tabs.findTabByFile(moved.path, other)!;
-    expect(file).toMatchObject({ savedContent: "Source saved", needsLoad: false });
+    expect(file).toMatchObject({ savedContent: "Source unsaved", needsLoad: false });
   });
 
   it("drops a clean displaced destination tab instead of keeping an obsolete buffer", async () => {
@@ -1285,9 +1286,13 @@ describe("reopening a closed tab whose id a live tab now holds", () => {
     await actions.activateTab(pane, sibling);
     flush();
     expect(disk.get(target)).toBe("Source edited");
-    expect(calls("write_file")).toMatchObject([{ path: target, content: "Source edited" }]);
+    // The sibling was left with unsaved text, which is saved too (MRK-250).
+    expect(calls("write_file")).toMatchObject([
+      { path: `${workspace}/beta.md`, content: "Sibling unsaved" },
+      { path: target, content: "Source edited" },
+    ]);
     expect(pane.editorContent()).toBe("Sibling unsaved");
-    expect(pane.savedContent()).toBe("Sibling saved");
+    expect(pane.savedContent()).toBe("Sibling unsaved");
   });
 
   it("does not even ask the resolver about a closed tab without unsaved edits", async () => {
@@ -3288,8 +3293,8 @@ describe("the mounted app restores the saved session at startup", () => {
       }, APP_TIMEOUT);
     });
 
-    // A pane or tab left less than a second after the last key keeps its text in
-    // memory only, for as long as the app runs. The disk may move on meanwhile.
+    // The text is saved a second after the last key, wherever the person is then
+    // (MRK-250). The disk may move on before that.
     describe("with text typed over an older version of the file", () => {
       const NEWER = "newer, from another program";
       const leaves: Record<string, () => Promise<void>> = {
@@ -3313,7 +3318,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await mount();
         type(0, "old ");
         await leaves[left]!();
-        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.advanceTimersByTimeAsync(100);
         expect(disk.get(NOTES)).toBe("alpha");
         await changes[change]!();
         const before = disk.get(NOTES);

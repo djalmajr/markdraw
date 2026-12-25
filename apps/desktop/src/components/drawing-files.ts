@@ -167,6 +167,10 @@ export function createDrawingFiles(disk: {
   async function readDisk(change: Change): Promise<FileOnDisk> {
     const found = await readFileOnDisk(change.path, disk.read);
     if ("error" in found && !found.missing && !found.notText) throw found.error;
+    // Only what is there now can still be ours: the same text may come back later
+    // from somebody else.
+    const raw = "raw" in found ? found.raw : null;
+    change.tried = raw !== null && change.tried.some((text) => text.startsWith(raw)) ? [raw] : [];
     return found;
   }
 

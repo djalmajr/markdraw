@@ -35,9 +35,10 @@ export async function readFileOnDisk(path: string, read = readFileContent): Prom
 /** What the app knows about its own writes, and who tells the person about the
  *  writes of others (folder.ts). Paths are absolute. */
 export interface DocumentDisk {
-  /** `disk` is what the app itself left in the file since a tab with the last
-   *  saved text `saved` read or wrote it. */
-  isOurs: (path: string, disk: string, saved: string) => boolean;
+  /** Reads the file, and learns from it whether our last text is still there. */
+  read: (path: string) => Promise<FileOnDisk>;
+  /** `disk` is what the app itself left in the file. */
+  isOurs: (path: string, disk: string) => boolean;
   /** The app wrote `text`. */
   wrote: (path: string, text: string) => void;
   /** Holds every tab of the file with a text that would replace what `found`

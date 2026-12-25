@@ -193,7 +193,8 @@ over an in-memory file API — the module loads without a Tauri runtime,
 so the production guard logic (1 s timer, fire-time identity/dirty
 guards) is what runs; the panes behind it are the **real** pane manager,
 tab store, merge and history store, and the save target mirrors
-`folder.ts handleEditorSave` (read buffer synchronously, write, update `savedContent` under the post-await
+`folder.ts handleEditorSave` (the tab the autosave names, which may be in the
+background since MRK-250; read its text synchronously, write, update `savedContent` under the post-await
 identity guards). Competing actions, one per step: **type** (real
 keystrokes at the document end), **swap** (the tab-switch content
 change), **undo** (the toolbar `undoTrigger` path — offered only while
@@ -529,7 +530,8 @@ run the plant with
 Model test for the external-reload rule under watcher-event delay
 (`external-reload.tear.ts`, test id `external-reload: echo never reconverts,
 a conflict is held, early refresh waits`). It drives the **real** `OwnWrites`
-and `decideExternalReload` from `apps/desktop/src/lib/external-reload.ts`
+and `decideExternalReload` from `apps/desktop/src/lib/external-reload.ts`, and the
+real `LastWrites` from `apps/desktop/src/lib/last-writes.ts` ("this text is ours"),
 through a simulated file: an autosave that reads the disk before it writes, a
 watcher that delivers its events after a delay (the `flush` action ends it),
 external writers, and the two choices of the notice (MRK-198).
@@ -549,14 +551,16 @@ the mark is pending); **saveRead** / **saveWrite** (one save in its two steps,
 so anything can happen between the read of the disk and the write);
 **keepMine**, **useDisk** and **undo**; **includeChange** (an event that names
 only an included file); **external** (also with the text of the tab, and with
-the last text the app knows); **flush**. Actions the app cannot run are not
+the last text the app knows); **externalOurLast** (somebody else puts the last
+text the app wrote back, as `git stash pop` does); **flush**. Actions the app cannot run are not
 offered: a save with nothing unsaved, a choice without the notice or during a
 write.
 
 The test follows `known`, the last text the app wrote or took from the disk,
 by itself: no expected value comes from the rule. Invariants:
 
-- `no-silent-overwrite`: a save only replaces the known text. The one exception
+- `no-silent-overwrite`: a save only replaces the known text. A text the app
+  wrote before and somebody else put back is not known. The one exception
   is a write of somebody else between the read and the write of that save.
 - `notice-when-changed` / `no-notice-without-a-change`: after the events are
   delivered, the notice is there exactly when the disk has a text that is
@@ -575,7 +579,7 @@ by itself: no expected value comes from the rule. Invariants:
 - `reach-*`: at the last step each scenario must have happened, so a run cannot
   pass because nothing did.
 
-Steps 1-22 are a scripted chain through every scenario; from step 23 the search
+Steps 1-36 are a scripted chain through every scenario; from step 37 the search
 is free.
 
 ## Run the fast gate
@@ -592,8 +596,8 @@ gate after `gate.sh` and stops on its failure.
 Each in a throwaway copy, never in the working tree (`soho mutation-copy
 --print-path --source <worktree>`, then `soho mutation-guard <copy> --source
 <worktree>`, then `cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install
---ignore-scripts`; release it with `soho copies release <copy>`). All of them
-are edits of `apps/desktop/src/lib/external-reload.ts`:
+--ignore-scripts`; release it with `soho copies release <copy>`). 1 to 6 are
+edits of `apps/desktop/src/lib/external-reload.ts`, 7 of `last-writes.ts`:
 
 1. **A save writes over the change**: the last line of the rule ends in
    `"rerender"` instead of `"hold"`. Fails `notice-when-changed`.
@@ -603,13 +607,20 @@ are edits of `apps/desktop/src/lib/external-reload.ts`:
    when the disk has the last saved text. Fails
    `no-notice-without-a-change`.
 4. **The text of the tab on the disk is not taken**: drop `disk === current`
-   from the rule. Fails `no-silent-overwrite` and `saves-again`.
+   from the rule. Fails `no-notice-without-a-change`.
 5. **A clean buffer does not reload**: `current === saved` gives `"rerender"`.
    Fails `notice-when-changed`.
 6. **The wait**: `OwnWrites.matches` returns false without waiting for the mark.
    Fails `racing-refresh-waits-for-digest`.
 
-The property test fails on 1 to 5 too.
+7. **Our older text is ours for ever**: `reading` never forgets it (drop the
+   `last.delete(path)` after `last.get(path) !== found`). Fails
+   `no-silent-overwrite`: a save replaces the text that `git stash pop` brought
+   back.
+
+The property test fails on 1 to 5 too. The other half of "ours", the text that
+another pane of the app wrote, needs two panes: it is in
+`packages/ui/src/components/pane-notice.vtest.tsx`.
 
 ## Long search (outside the fast gate)
 

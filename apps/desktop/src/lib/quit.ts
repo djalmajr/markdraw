@@ -8,7 +8,7 @@ import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { drawingFiles, quitAfterSavingDrawings } from "../components/drawing-files.ts";
 import { fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
 import { textForDisk } from "./file-line-ends.ts";
-import { readFileOnDisk, type DocumentDisk } from "./file-on-disk.ts";
+import type { DocumentDisk } from "./file-on-disk.ts";
 import { writeFile } from "./fs.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
@@ -161,7 +161,7 @@ export function createQuit(deps: QuitDeps) {
       await running;
       return;
     }
-    const found = path ? await readFileOnDisk(path) : undefined;
+    const found = path ? await deps.disk.read(path) : undefined;
     if (found && "error" in found) console.error(`Failed to read ${path} before leaving:`, found.error);
     // The person may have typed, or answered, during the read.
     if (pass.over || writing.has(key)) return;
@@ -310,13 +310,13 @@ export function createQuit(deps: QuitDeps) {
 
   /** The autosave stays out while the exit does its own writes, and leaves alone a
    *  text the question named. */
-  function mayAutosave(): boolean {
+  function mayAutosave({ pane, tabId }: { pane: PaneStore; tabId: string }): boolean {
     const copies = openCopies();
     // A text that changed is no longer the one of the question, even if the
     // person types it again.
     const present = new Set(copies.map(textId));
     for (const id of held) if (!present.has(id)) held.delete(id);
-    return saving === 0 && !copies.some((copy) => copy.active && held.has(textId(copy)));
+    return saving === 0 && !copies.some((copy) => copy.pane === pane && copy.tab.id === tabId && held.has(textId(copy)));
   }
 
   return { quit, update, mayAutosave };

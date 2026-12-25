@@ -22,7 +22,7 @@ import { fileKind } from "@markdraw/core/utils.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { drawingFiles } from "../components/drawing-files.ts";
 import { rememberLineEnds, textForDisk } from "./file-line-ends.ts";
-import { CHANGED_ELSEWHERE, readFileOnDisk, type DocumentDisk } from "./file-on-disk.ts";
+import { CHANGED_ELSEWHERE, type DocumentDisk } from "./file-on-disk.ts";
 import { writeFile } from "./fs.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
@@ -218,10 +218,10 @@ export async function writeUnsavedTabs(
     const content = buffers[0]!;
     // The text on the disk may be of somebody else (MRK-198): it is read just
     // before the write, and only the text this one was typed over is replaced.
-    const found = await readFileOnDisk(unsaved.path);
+    const found = await gesture.disk.read(unsaved.path);
     const bases = liveTabs.map(({ saved }) => saved);
     const mayWrite = "text" in found
-      ? found.text === content || bases.some((saved) => saved === found.text || gesture.disk.isOurs(unsaved.path, found.text, saved))
+      ? found.text === content || bases.includes(found.text) || gesture.disk.isOurs(unsaved.path, found.text)
       : found.missing;
     if (!mayWrite) {
       gesture.disk.holdBack(unsaved.path, found);
@@ -545,6 +545,13 @@ export async function runUnsavedCloseGesture(
   gesture: UnsavedCloseGesture,
   writtenContents: Map<string, string> = new Map(),
 ): Promise<"proceed" | "abort"> {
+  // A stroke that waits for its write is saved, or held, before the scan: its
+  // file may have changed (MRK-198).
+  const drawn = gesture.scanPanes().flatMap((pane) => pane.tabs.tabs())
+    .filter(gesture.inSnapshot)
+    .map((tab) => `${gesture.rootPathOf(tab)}/${tab.filePath}`)
+    .filter((path) => drawingFiles.unsaved(path) !== undefined);
+  if (drawn.length > 0) await Promise.all(drawn.map(drawingFiles.saveFile));
   let tabs = scanUnsavedTabs(gesture);
   if (tabs.length === 0) {
     // Nothing to save: this scan IS the final one and nothing was awaited

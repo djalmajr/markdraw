@@ -659,6 +659,32 @@ describe("the notice is there, then", () => {
     });
   }
 
+  for (const gesture of ["tab", "folder"] as const) {
+    const close = async (app: App) => {
+      const pane = app.manager.activePane();
+      void (gesture === "tab" ? app.closeTab(pane, pane.tabs.activeTabId()!) : app.folder.requestCloseRoot(ROOT));
+      await settle();
+      return app.manager.activePane().tabs.tabs().some((tab) => tab.filePath === one.path);
+    };
+
+    it(`the ${gesture} closes before the stroke was written over a changed file: it asks too`, async () => {
+      const app = await mountApp();
+      await open(app);
+      await draw(0, "one", "mine");
+      disk.set(ONE, text("outside"));
+      expect(await close(app)).toBe(true);
+      expect([app.asked, noticeText(), shapes()]).toEqual([["close one.excalidraw"], NOTICE, ["outside"]]);
+    });
+
+    it(`the ${gesture} closes before the stroke was written over our own file: saved, with no question`, async () => {
+      const app = await mountApp();
+      await open(app);
+      await draw(0, "one", "mine");
+      expect(await close(app)).toBe(false);
+      expect([app.asked, shapes()]).toEqual([[], ["one", "mine"]]);
+    });
+  }
+
   it("the exit asks: Cancel keeps the strokes, Yes leaves, and nothing is written", async () => {
     const app = await held();
     void app.leaving.quit();
@@ -761,6 +787,26 @@ describe("the queue of the changes, with a disk that answers late", () => {
     second.change("newer");
     await q.drawings.saveFile("/f");
     expect([q.files.get("/f"), q.drawings.isHeld("/f")]).toEqual(["newer", false]);
+  });
+
+  it("a drawing whose write failed and left nothing, written by somebody else later, is not ours", async () => {
+    const files = new Map([["/f", "old"]]);
+    let refused = true;
+    const drawings = createDrawingFiles({
+      read: async (path) => files.get(path)!,
+      write: async (path, content) => { if (refused) throw "full"; files.set(path, content); },
+    });
+    const file = drawings.open("/f", () => {});
+    await file.read();
+    file.change("mine");
+    await written();
+    drawings.changedOnDisk(() => true);
+    await settle();
+    files.set("/f", "mine");
+    refused = false;
+    file.change("mine, and more");
+    await written();
+    expect([files.get("/f"), drawings.isHeld("/f")]).toEqual(["mine", true]);
   });
 
   it("a change that the host dropped during the read is not written", async () => {

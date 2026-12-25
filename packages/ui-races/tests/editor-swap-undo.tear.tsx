@@ -66,7 +66,7 @@ import { render } from "@solidjs/web";
 import { Editor } from "@markdraw/ui/components/editor.tsx";
 import { createAppState, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
-import { createFileAutosave } from "../../../apps/desktop/src/lib/file-autosave.ts";
+import { createFileAutosave, type AutosaveTarget } from "../../../apps/desktop/src/lib/file-autosave.ts";
 import "@markdraw/ui/styles/index.css";
 
 type FileKey = "a" | "b";
@@ -418,13 +418,16 @@ function HarnessApp() {
     activeFile() === key ? pane.savedContent() : pane.tabs.getTab(tabId[key])!.savedContent;
 
   // The save target over the in-memory file API. Mirrors
-  // apps/desktop/src/lib/folder.ts handleEditorSave: read the buffer
-  // synchronously, write, then update the saved text of the tab it wrote.
-  const save = async () => {
-    const entry = pane.selectedFile();
-    const tab = pane.tabs.getActiveTab();
-    if (!entry || !tab || tab.needsLoad || entry.path !== tab.filePath) return;
-    const text = pane.editorContent();
+  // apps/desktop/src/lib/folder.ts handleEditorSave: read the text of the tab
+  // the autosave names, shown or not, synchronously, write, then update the
+  // saved text of the tab it wrote.
+  const save = async (target: AutosaveTarget) => {
+    const tab = target.pane.tabs.getTab(target.tabId);
+    if (!tab || tab.needsLoad) return;
+    const shown = pane.tabs.activeTabId() === tab.id;
+    if (shown && pane.selectedFile()?.path !== tab.filePath) return;
+    const entry = { path: tab.filePath };
+    const text = shown ? pane.editorContent() : tab.editorContent;
     await Promise.resolve(); // the await boundary a disk write has
     disk.set(entry.path, text);
     writeLog.push({ file: entry.path, content: text });

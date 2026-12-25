@@ -1,6 +1,7 @@
 // Model test for the external-reload rule under watcher-event delay, written
 // with Tear (`@anomaly/tear/mbt`, run with `tear test`). It drives the REAL
-// OwnWrites and decideExternalReload (apps/desktop/src/lib/external-reload.ts)
+// OwnWrites and decideExternalReload (apps/desktop/src/lib/external-reload.ts) and
+// the real LastWrites (apps/desktop/src/lib/last-writes.ts), which says "ours",
 // through a simulated file: an autosave that reads the disk before it writes, a
 // watcher that delivers events after a delay (the flush action ends the delay),
 // external writers, and the two choices of the notice. The property-test sibling
@@ -21,6 +22,7 @@
 // 2. dirty-event-keeps-buffer / dirty-event-no-reconvert: an event that names the
 //    document while it has unsaved text changes neither the text nor the preview.
 // 3. no-silent-overwrite (MRK-198): a save only replaces the text the app knows.
+//    A text the app wrote before, put back by somebody else, is not known.
 //    The exception is a write of somebody else between the read and the write of
 //    one save, which the model reaches with saveRead / saveWrite.
 // 4. notice-when-changed / no-notice-without-a-change: once the events are
@@ -42,6 +44,8 @@ import {
   hashContent,
   type OwnWrites,
 } from "../../../apps/desktop/src/lib/external-reload.ts";
+
+import { createLastWrites, type LastWrites } from "../../../apps/desktop/src/lib/last-writes.ts";
 
 const FILE = "/ws/doc.adoc";
 /** An include file of the document: an event that names only it renders the
@@ -73,10 +77,13 @@ interface Editor {
   held: { before: string } | null;
   /** The text a save read the disk for, and will write. */
   pendingWrite: string | null;
+  /** The last text the app wrote, whatever happened since. */
+  lastWritten: string;
   /** The text "Use the one on disk" replaced: what Undo brings back. */
   undo: string | null;
   conversions: number;
   ownWrites: OwnWrites;
+  lastWrites: LastWrites;
   watcherQueue: { source: Source; paths: string[] }[];
   counts: { echoes: number; holds: number; releases: number; reloads: number; early: number; looks: number };
 }
@@ -108,6 +115,10 @@ type Act =
   | { op: "undo" }
   | { op: "includeChange" }
   | { op: "external"; text: string }
+  /** Somebody else writes the last text the app wrote. */
+  | { op: "externalOurLast" }
+  /** Somebody else writes the very text of the tab. */
+  | { op: "externalMine" }
   | { op: "flush" };
 
 interface Reply {
@@ -128,10 +139,12 @@ const snapshot = (app: Editor): Snapshot => ({
 /** folder.ts `holdBack`: what the disk has, for a tab with text of its own.
  *  Returns whether a save may write. */
 function look(app: Editor): boolean {
+  app.lastWrites.reading(FILE)(app.disk);
   const verdict = decideExternalReload({ disk: app.disk, saved: app.saved, current: app.current, held: app.held ?? undefined });
   app.counts.looks += 1;
   if (verdict === "rerender") return true;
   if (verdict === "hold") {
+    if (!app.held && app.lastWrites.isOurs(FILE, app.disk)) return true;
     app.held ??= { before: app.saved };
     app.counts.holds += 1;
   } else {
@@ -146,6 +159,8 @@ function write(app: Editor, text: string): Reply["wrote"] {
   const over = app.disk;
   app.disk = text;
   app.saved = text;
+  app.lastWritten = text;
+  app.lastWrites.wrote(FILE, text);
   // Whoever found a change meanwhile: the disk has our text now.
   app.held = null;
   app.watcherQueue.push({ source: "save", paths: [FILE] });
@@ -163,6 +178,7 @@ async function refresh(app: Editor, event: { source: Source; paths: string[] }, 
     look(app);
     return end("look");
   }
+  app.lastWrites.reading(FILE)(app.disk);
   const decision = decideExternalReload({ disk: app.disk, saved: app.saved, current: app.current });
   if (decision === "hold") {
     look(app);
@@ -185,8 +201,8 @@ async function refresh(app: Editor, event: { source: Source; paths: string[] }, 
 
 const editorHost = host<Editor, Act, Reply, Snapshot>({
   open: () => ({
-    disk: "", saved: "", current: "", held: null, pendingWrite: null, undo: null, conversions: 0,
-    ownWrites: createOwnWrites(), watcherQueue: [],
+    disk: "", saved: "", current: "", held: null, pendingWrite: null, lastWritten: "", undo: null, conversions: 0,
+    ownWrites: createOwnWrites(), lastWrites: createLastWrites(() => false), watcherQueue: [],
     counts: { echoes: 0, holds: 0, releases: 0, reloads: 0, early: 0, looks: 0 },
   }),
   async act(app, action) {
@@ -236,7 +252,9 @@ const editorHost = host<Editor, Act, Reply, Snapshot>({
         app.watcherQueue.push({ source: "include", paths: [INCLUDE] });
         break;
       case "external":
-        app.disk = action.text;
+      case "externalOurLast":
+      case "externalMine":
+        app.disk = action.op === "external" ? action.text : action.op === "externalMine" ? app.current : app.lastWritten;
         app.watcherQueue.push({ source: "external", paths: [FILE] });
         break;
       case "flush":
@@ -248,7 +266,7 @@ const editorHost = host<Editor, Act, Reply, Snapshot>({
   observe: snapshot,
 });
 
-const MAX_STEPS = 32;
+const MAX_STEPS = 51;
 
 /** One pass through every scenario the reachability assertions need: the racing
  *  echo, a conflict found by the watcher that ends by itself both ways, one found
@@ -276,6 +294,21 @@ const PREFIX_STEPS: Act[] = [
   { op: "flush" }, // held
   { op: "useDisk" },
   { op: "undo" },
+  { op: "save" }, // our text again
+  { op: "flush" },
+  // `git stash`, a new text, `git stash pop`: our last text comes back.
+  { op: "external", text: "EXT1" },
+  { op: "flush" }, // a clean buffer: reload
+  { op: "type", text: "t1" },
+  { op: "externalOurLast" },
+  { op: "save" }, // held, nothing written
+  { op: "externalMine" },
+  { op: "flush" }, // the text of the tab: the notice ends, nothing is unsaved
+  { op: "type", text: "t2" },
+  { op: "externalMine" },
+  { op: "flush" }, // the same with no notice before: none comes
+  { op: "type", text: "t1" },
+  { op: "save" }, // written
 ];
 
 interface State {
@@ -305,8 +338,9 @@ export default test<Act, State, { editor: typeof editorHost }>({
       choice<Act>({ op: "external", text: "EXT2" }, 1),
       choice<Act>({ op: "external", text: "t1" }, 1),
       // Texts of our own, written by somebody else.
-      choice<Act>({ op: "external", text: snap.current }, 2),
+      choice<Act>({ op: "externalMine" }, 2),
       choice<Act>({ op: "external", text: w.state.known }, 2),
+      choice<Act>({ op: "externalOurLast" }, 3),
     ];
     if (snap.pendingWrite !== null) {
       acts.push(choice<Act>({ op: "saveWrite" }, 5));
@@ -326,7 +360,7 @@ export default test<Act, State, { editor: typeof editorHost }>({
     const show = (value: unknown) => JSON.stringify(value);
 
     if (marked !== null) w.state.lastMarked = marked;
-    if (op === "external" && before.pendingWrite !== null) w.state.inWindow = true;
+    if ((op === "external" || op === "externalOurLast" || op === "externalMine") && before.pendingWrite !== null) w.state.inWindow = true;
 
     if (wrote && op !== "keepMine") {
       assert(

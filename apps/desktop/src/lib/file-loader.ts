@@ -27,6 +27,9 @@ interface FileLoaderDeps {
   /** The file at this absolute path changed, and a tab has unsaved text of it:
    *  the save compares them, and tells the person (folder.ts). */
   lookAtDisk?: (path: string) => void;
+  /** Tells that a read of a document starts; the function it returns takes the
+   *  text that was read (folder.ts). */
+  reading?: (path: string) => (text: string) => void;
 }
 
 interface LoadOptions {
@@ -73,7 +76,7 @@ export function pathMatcher(paths: readonly string[]) {
 }
 
 export function createFileLoader(deps: FileLoaderDeps) {
-  const { rootPaths, state, watcher, ownWrites, lookAtDisk } = deps;
+  const { rootPaths, state, watcher, ownWrites, lookAtDisk, reading } = deps;
   // Watcher refreshes can overlap (a slow conversion outlives the next
   // watcher event); only the newest refresh of a pane may apply its result,
   // or an older disk version would win. Per pane: a refresh of another pane's
@@ -508,7 +511,9 @@ export function createFileLoader(deps: FileLoaderDeps) {
       for (let attempt = 0; attempt < 3 && !settled; attempt++) {
         const before = writeState();
         try {
+          const found = reading?.(absolutePath);
           content = documentText(absolutePath, await readFileContent(absolutePath));
+          found?.(content);
         } catch (readErr) {
           if (failureStale() || keepLocalText()) return;
           // The buffer may have become dirty while the watcher read was in flight.

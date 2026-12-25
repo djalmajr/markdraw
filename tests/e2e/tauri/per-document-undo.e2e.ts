@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { lockFile } from "./support/lock-file.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -469,43 +470,48 @@ describe("MRK-126 per-tab undo history in the real app", () => {
       const originalLines = readFileSync(join(wsRoot, "notes.md"), "utf8").split("\n");
       await openNotesInEdit(screen, tauri);
 
-      // Edit, then switch to Preview: the mode switch cancels the pending
-      // autosave, so the close below meets a genuinely unsaved buffer.
-      await clickEditorLine(tauri, "# Sample notes", "end");
-      await expect
-        .poll(() => caretStatus(tauri, "# Sample notes"), { timeout: 10_000 })
-        .toBe("caret:# Sample notes");
-      await screen
-        .getByRole("textbox")
-        .filter({ hasText: "Sample notes" })
-        .pressSequentially("discardme");
-      await expect
-        .poll(() => editorText(tauri), { timeout: 10_000 })
-        .toContain("discardme");
-      await screen.getByRole("tab", "Preview").tap();
-      await expect
-        .poll(() => modeVisibility(tauri), { timeout: 10_000 })
-        .toBe("preview-only");
+      // The file is read-only, so the close below meets a genuinely unsaved
+      // buffer.
+      const unlock = lockFile(join(wsRoot, "notes.md"));
+      try {
+        await clickEditorLine(tauri, "# Sample notes", "end");
+        await expect
+          .poll(() => caretStatus(tauri, "# Sample notes"), { timeout: 10_000 })
+          .toBe("caret:# Sample notes");
+        await screen
+          .getByRole("textbox")
+          .filter({ hasText: "Sample notes" })
+          .pressSequentially("discardme");
+        await expect
+          .poll(() => editorText(tauri), { timeout: 10_000 })
+          .toContain("discardme");
+        await screen.getByRole("tab", "Preview").tap();
+        await expect
+          .poll(() => modeVisibility(tauri), { timeout: 10_000 })
+          .toBe("preview-only");
 
-      // Close the active tab; the dirty buffer opens the unsaved dialog
-      // (MRK-108) or closes at once — Discard when the dialog appears.
-      // The edited tab shows its unsaved dot in place of the close button
-      // until hovered (MRK-136), so click the active tab's own close button
-      // in the DOM — its production onClick (tapping the tab would only
-      // select it).
-      await tauri.evalJs(
-        `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click(); 'clicked'`,
-      );
-      const tabClosed = `document.querySelector('.tab-bar-item[aria-label="notes.md"]') === null`;
-      await waitForDom(
-        tauri,
-        `document.querySelector('[role="alertdialog"]') !== null || ${tabClosed}`,
-        "the unsaved dialog or the closed tab",
-      );
-      if ((await tauri.evalJs(`document.querySelector('[role="alertdialog"]') !== null`)) === true) {
-        await screen.getByRole("alertdialog").getByRole("button", /discard/i).tap();
+        // Close the active tab; the dirty buffer opens the unsaved dialog
+        // (MRK-108) or closes at once — Discard when the dialog appears.
+        // The edited tab shows its unsaved dot in place of the close button
+        // until hovered (MRK-136), so click the active tab's own close button
+        // in the DOM — its production onClick (tapping the tab would only
+        // select it).
+        await tauri.evalJs(
+          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click(); 'clicked'`,
+        );
+        const tabClosed = `document.querySelector('.tab-bar-item[aria-label="notes.md"]') === null`;
+        await waitForDom(
+          tauri,
+          `document.querySelector('[role="alertdialog"]') !== null || ${tabClosed}`,
+          "the unsaved dialog or the closed tab",
+        );
+        if ((await tauri.evalJs(`document.querySelector('[role="alertdialog"]') !== null`)) === true) {
+          await screen.getByRole("alertdialog").getByRole("button", /discard/i).tap();
+        }
+        await waitForDom(tauri, tabClosed, "the notes.md tab closed");
+      } finally {
+        unlock();
       }
-      await waitForDom(tauri, tabClosed, "the notes.md tab closed");
 
       // Reopen notes.md: fresh document, and Undo is disabled — the closed
       // tab's history is gone (stage 1's prune; the reopen re-adds the id

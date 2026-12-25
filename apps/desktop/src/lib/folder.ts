@@ -26,6 +26,8 @@ import {
 } from "./close-unsaved-tabs.ts";
 import { decideExternalReload } from "./external-reload.ts";
 import { moveLineEnds, rememberLineEnds, textForDisk } from "./file-line-ends.ts";
+import type { AutosaveTarget } from "./file-autosave.ts";
+import { createLastWrites } from "./last-writes.ts";
 import { CHANGED_ELSEWHERE, readFileOnDisk, type DocumentDisk, type FileOnDisk } from "./file-on-disk.ts";
 import {
   copyOf, isTab, moveRefs, openCopiesWhere, refOf,
@@ -775,10 +777,37 @@ export function createFolder(deps: FolderDeps) {
     await handleCloseAllRoots(rootIds, true, inventorySnapshot, writtenContents);
   }
 
-  /** Saves the document of the active pane (autosave and the Save command). */
-  async function handleEditorSave() {
-    await saveShownDocument(state.paneManager.activePane());
+  /** Saves the document of the active pane (the Save command), or the one of
+   *  `target` (the autosave), which may be in the background. */
+  async function handleEditorSave(target?: AutosaveTarget) {
+    if (!target) return await saveShownDocument(state.paneManager.activePane());
+    const tab = target.pane.tabs.getTab(target.tabId);
+    if (!tab?.filePath) return;
+    const ref = refOf({ pane: target.pane, tab });
+    if (isBehind(ref)) return;
+    // The file is in the Trash, or on its way there: a text that still waits in
+    // a tab must not bring it back.
+    const gone = trashed.get(absolutePath(ref));
+    if (gone && await gone) return;
+    await saveTab(ref);
   }
+
+  /** A tab in the background, while another tab of the file has other text of its
+   *  own, or saved one since. Between two texts of the person only the one being
+   *  edited is saved alone: the other stays unsaved, with its mark, and is saved
+   *  when the person goes back to it. Leaving the app asks about it. */
+  function isBehind(ref: TabRef): boolean {
+    const active = state.paneManager.activePane();
+    if (isTab(ref, active, active.tabs.activeTabId() ?? "")) return false;
+    const copies = copiesAt(absolutePath(ref));
+    const own = copies.find((copy) => isTab(ref, copy.pane, copy.tab.id));
+    return own !== undefined && copies.some((copy) =>
+      copy.unsaved && copy.text !== own.text || copy.saved !== own.saved);
+  }
+
+  /** The open documents the person moved to the Trash, and whether that worked.
+   *  A read that finds the file again ends it. */
+  const trashed = new Map<string, Promise<boolean>>();
 
   const absolutePath = ({ rootId, path }: Pick<TabRef, "rootId" | "path">) => `${rootPaths().get(rootId)}/${path}`;
 
@@ -827,7 +856,7 @@ export function createFolder(deps: FolderDeps) {
           await Promise.all(others);
           continue;
         }
-        const found = await readFileOnDisk(`${rootPath}/${live.path}`);
+        const found = await documentDisk.read(`${rootPath}/${live.path}`);
         // The person typed, or the tab was renamed, during the read.
         const now = copyOf(state.paneManager.panes(), live, text);
         if (now?.held && now.saved === copy.saved && "text" in found && found.text === text) {
@@ -861,7 +890,7 @@ export function createFolder(deps: FolderDeps) {
     const path = absolutePath(live);
     // Before the read: a disk that takes long to answer is told too.
     const attempt = saveFailures?.begin({ ...live }, text);
-    const found = await readFileOnDisk(path);
+    const found = await documentDisk.read(path);
     const now = copyOf(state.paneManager.panes(), live, text);
     const newer = [...writing].filter(([other, write]) => isTab(other, live.pane, live.tabId) && write.order > order);
     if (!now || now.inTransition || !now.unsaved && now.text !== text) {
@@ -882,7 +911,7 @@ export function createFolder(deps: FolderDeps) {
         attempt?.saved();
         return "saved";
       }
-      const over = verdict !== "hold" || documentDisk.isOurs(path, found.text, now.saved);
+      const over = verdict !== "hold" || documentDisk.isOurs(path, found.text);
       if (!over && !isLeftover(found.text, live, doubt)) {
         // Every other tab with text of its own is in the same place.
         const result = keepBoth(now, found, attempt);
@@ -953,22 +982,42 @@ export function createFolder(deps: FolderDeps) {
   const copiesAt = (path: string) => openCopiesWhere(state.paneManager.panes(), (tab) => absolutePath({ rootId: tab.rootId, path: tab.filePath }) === path)
     .filter((copy) => !copy.inTransition);
 
-  /** The last text the app wrote to a file, and the texts its tabs had as saved
-   *  then. A tab that has another one read the file after somebody else wrote it:
-   *  finding our text again is news to it. */
-  const lastWrites = new Map<string, { text: string; over: ReadonlySet<string> }>();
+  const lastWrites = createLastWrites((path) => running((ref) => absolutePath(ref) === path).length > 0);
+
+  /** Called when a read of a document starts; the function it returns takes the
+   *  text that was read, or null. */
+  function reading(path: string): (text: string | null) => void {
+    const news = lastWrites.reading(path);
+    return (text) => {
+      if (!news(text)) return;
+      // What a write that failed left there: only what is there now.
+      for (const doubt of doubts) {
+        if (absolutePath(doubt) !== path) continue;
+        doubt.cuts = text !== null && doubt.cuts.some((cut) => cut.startsWith(text)) ? [text] : [];
+      }
+      if (text !== null) trashed.delete(path);
+    };
+  }
 
   const documentDisk: DocumentDisk = {
-    isOurs(path, disk, saved) {
-      const last = lastWrites.get(path);
-      if (last?.text === disk && last.over.has(saved)) return true;
+    read(path) {
+      const learn = reading(path);
+      return readFileOnDisk(path).then((found) => {
+        // A read that was refused says nothing about the file.
+        if ("text" in found) learn(found.text);
+        else if (found.missing || found.notText) learn(null);
+        return found;
+      });
+    },
+    isOurs(path, disk) {
+      if (lastWrites.isOurs(path, disk)) return true;
       // A write on its way: all of it is there, or its first part.
       return [...writing].some(([ref, write]) => absolutePath(ref) === path && write.text.startsWith(disk));
     },
     wrote(path, text) {
-      lastWrites.set(path, { text, over: new Set([text, ...copiesAt(path).map((copy) => copy.saved)]) });
+      lastWrites.wrote(path, text);
       // A document with no tab left keeps no text in memory.
-      for (const other of lastWrites.keys()) if (other !== path && copiesAt(other).length === 0) lastWrites.delete(other);
+      lastWrites.retain((other) => other === path || copiesAt(other).length > 0);
     },
     holdBack,
   };
@@ -990,7 +1039,7 @@ export function createFolder(deps: FolderDeps) {
       else if (verdict === "release") letGo(copy, found.text);
       else if (verdict === "hold") {
         const ours = !copy.held
-          && (documentDisk.isOurs(path, found.text, copy.saved) || isLeftover(found.text, refOf(copy), doubtOf(copy)));
+          && (documentDisk.isOurs(path, found.text) || isLeftover(found.text, refOf(copy), doubtOf(copy)));
         if (!ours) keepBoth(copy, found);
       }
     }
@@ -1019,7 +1068,7 @@ export function createFolder(deps: FolderDeps) {
         }
         if (!copiesAt(path).some((copy) => copy.unsaved || copy.held)) return;
         const before = saves;
-        const found = await readFileOnDisk(path);
+        const found = await documentDisk.read(path);
         // A save that started meanwhile looks at the disk by itself, and its
         // write makes this answer an old one.
         if (saves !== before || running((ref) => absolutePath(ref) === path).length > 0) look.again = true;
@@ -1082,7 +1131,7 @@ export function createFolder(deps: FolderDeps) {
         await Promise.all(own);
       }
       const path = absolutePath(live);
-      const found = await readFileOnDisk(path);
+      const found = await documentDisk.read(path);
       const copy = mine();
       if (!copy || copy.inTransition || !rootPaths().has(copy.tab.rootId)) return null;
       Object.assign(live, refOf(copy));
@@ -1111,7 +1160,7 @@ export function createFolder(deps: FolderDeps) {
         if (!(await mayDrop(copies, accepted))) return;
         await Promise.all(running((other) => isSameFile(other, live)));
         const path = absolutePath(live);
-        const found = await readFileOnDisk(path);
+        const found = await documentDisk.read(path);
         // Renamed, saved, or another text without an editor, during the read.
         if (absolutePath(live) !== path || running((other) => isSameFile(other, live)).length > 0) continue;
         if (copies().some((copy) => copy.unsaved && !editorOf(copy) && !accepted.has(copy.text))) continue;
@@ -1255,6 +1304,7 @@ export function createFolder(deps: FolderDeps) {
       const bytes = textForDisk(path, content, raw);
       await writeFile(path, bytes);
       rememberLineEnds(absolutePath(written), bytes);
+      trashed.delete(absolutePath(written));
       for (const doubt of doubts) if (isSameFile(doubt, written)) doubts.delete(doubt);
       documentDisk.wrote(absolutePath(written), content);
       // Undefined when the tab closed: there is nothing to mark.
@@ -1341,11 +1391,7 @@ export function createFolder(deps: FolderDeps) {
       }
     }
     moveLineEnds(from, to);
-    for (const [path, last] of [...lastWrites]) {
-      if (path !== from && !path.startsWith(`${from}/`)) continue;
-      lastWrites.delete(path);
-      lastWrites.set(to + path.slice(from.length), last);
-    }
+    lastWrites.moved(from, to);
     for (const pane of state.paneManager.panes()) {
       const tabs = pane.tabs.tabs();
       const activeId = pane.tabs.activeTabId();
@@ -1454,7 +1500,19 @@ export function createFolder(deps: FolderDeps) {
     // pane whose preview we'll need to clear if the open file lived
     // inside the deleted entry.
     const targetPane = state.paneManager.activePane();
-    await trashPath(rootPath, entry.path);
+    const from = `${rootPath}/${entry.path}`;
+    const paths = openCopiesWhere(state.paneManager.panes(), () => true)
+      .map(({ tab }) => absolutePath({ rootId: tab.rootId, path: tab.filePath }))
+      .filter((path) => path === from || path.startsWith(`${from}/`));
+    const trashing = trashPath(rootPath, entry.path);
+    const gone = trashing.then(() => true, () => false);
+    for (const path of paths) trashed.set(path, gone);
+    try {
+      await trashing;
+    } catch (error) {
+      for (const path of paths) trashed.delete(path);
+      throw error;
+    }
 
     // If the deleted entry is (or contains) the open file, clear selection
     const sel = targetPane.selectedFile();
@@ -1615,6 +1673,7 @@ export function createFolder(deps: FolderDeps) {
     useDiskText,
     lookAtDisk,
     documentDisk,
+    reading,
     handleOpenFolder,
     handleRename,
     openFolderPath,
