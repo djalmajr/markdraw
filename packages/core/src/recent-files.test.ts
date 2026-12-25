@@ -3,7 +3,9 @@ import {
   addRecentFile,
   clearRecentFiles,
   getRecentFiles,
+  moveRecentFiles,
   removeRecentFile,
+  removeRecentFilesAt,
 } from "./recent-files.ts";
 
 function createLocalStorageMock() {
@@ -102,6 +104,59 @@ describe("recent-files", () => {
     const updated = removeRecentFile("guide.adoc", "/tmp/repo-a");
     expect(updated.length).toBe(1);
     expect(updated[0]?.rootPath).toBe("/tmp/repo-b");
+  });
+
+  describe("a file that changes place", () => {
+    const add = (rootPath: string, ...paths: string[]) => {
+      for (const path of paths) {
+        addRecentFile({ name: path.split("/").pop()!, path, rootName: rootPath.split("/").pop()!, rootPath });
+      }
+    };
+    const list = () => getRecentFiles().map((file) => [file.name, file.path, file.rootName, file.rootPath].join(" "));
+    const notes = { rootName: "notes", rootPath: "/w/notes" };
+
+    it("is there once when two open folders hold it", () => {
+      add("/w", "notes/a.md", "b.md");
+      add("/w/notes", "a.md");
+      expect(list()).toEqual(["a.md a.md notes /w/notes", "b.md b.md w /w"]);
+    });
+
+    it("keeps its place with the new name, and a file with a longer name is another one", () => {
+      add("/w/notes", "c.md", "a.md", "a.md.bak", "b.md");
+      expect(moveRecentFiles("/w/notes/a.md", "/w/notes/sub/new.md", notes)).toEqual(getRecentFiles());
+      expect(list()).toEqual([
+        "b.md b.md notes /w/notes", "a.md.bak a.md.bak notes /w/notes",
+        "new.md sub/new.md notes /w/notes", "c.md c.md notes /w/notes",
+      ]);
+    });
+
+    it("follows its folder, to another workspace too", () => {
+      add("/w/old", "dir/a.md", "directory.md");
+      moveRecentFiles("/w/old/dir", "/w/notes/dir", notes);
+      expect(list()).toEqual(["directory.md directory.md old /w/old", "a.md dir/a.md notes /w/notes"]);
+    });
+
+    it("opened from a folder that was renamed inside another one, is opened from the new folder", () => {
+      add("/w/old", "sub/a.md");
+      add("/w/old/sub", "b.md");
+      moveRecentFiles("/w/old", "/w/new", { rootName: "w", rootPath: "/w" });
+      expect(list()).toEqual(["b.md b.md sub /w/new/sub", "a.md sub/a.md new /w/new"]);
+    });
+
+    it("takes the place of an older entry of the new name", () => {
+      add("/w/notes", "a.md", "b.md");
+      moveRecentFiles("/w/notes/a.md", "/w/notes/b.md", notes);
+      expect(list()).toEqual(["b.md b.md notes /w/notes"]);
+    });
+
+    it("leaves the list with its folder, and only it", () => {
+      add("/w/notes", "dir/a.md", "dir.md", "dir/sub/b.md");
+      add("/w/notes/dir", "c.md");
+      expect(removeRecentFilesAt("/w/notes/dir")).toEqual(getRecentFiles());
+      expect(list()).toEqual(["dir.md dir.md notes /w/notes"]);
+      removeRecentFilesAt("/w/notes/dir.md");
+      expect(list()).toEqual([]);
+    });
   });
 
   it("should clear all recent files", () => {

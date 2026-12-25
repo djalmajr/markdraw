@@ -812,6 +812,8 @@ export function AppShell(props: AppShellProps) {
         open={!!props.quickOpenOpen}
         files={quickOpenFiles()}
         recents={props.quickOpenRecents}
+        noFolder={!props.hasRoot}
+        onOpenFolder={props.onOpenFolder}
         onSelect={(file) => props.onQuickOpenSelect?.(file)}
         onClose={() => props.onQuickOpenClose?.()}
       />
@@ -902,6 +904,13 @@ export function AppShell(props: AppShellProps) {
       <SymbolPalette
         open={!!props.symbolPaletteOpen}
         headings={symbolHeadings()}
+        noDocument={!s.selectedFile()}
+        // The folder brings no document to the screen, so this panel would have
+        // nothing to show: it closes. The searches stay, with the new files.
+        onOpenFolder={props.hasRoot || !props.onOpenFolder ? undefined : () => {
+          props.onSymbolPaletteClose?.();
+          props.onOpenFolder?.();
+        }}
         onSelect={(heading) => {
           // Route to the active pane's scrollToLine setter (attached
           // by its <PaneView> instance). Mutating the pane signal
@@ -918,6 +927,8 @@ export function AppShell(props: AppShellProps) {
       <WorkspaceSymbolPalette
         open={!!props.workspaceSymbolPaletteOpen}
         symbols={props.workspaceSymbols ?? []}
+        noFolder={!props.hasRoot}
+        onOpenFolder={props.onOpenFolder}
         onSelect={(symbol) => {
           // Open the file in the active pane (load-in-active-tab
           // semantics — single-click style).
@@ -943,7 +954,9 @@ export function AppShell(props: AppShellProps) {
       />
       <FindInFiles
         open={!!props.findInFilesOpen}
-        rootId={s.selectedRootId()}
+        rootId={props.hasRoot ? s.selectedRootId() : null}
+        noFolder={!props.hasRoot}
+        onOpenFolder={props.onOpenFolder}
         search={props.findInFilesSearch ?? (() => Promise.resolve([]))}
         onSelect={handleFindInFilesSelect}
         onClose={() => props.onFindInFilesClose?.()}

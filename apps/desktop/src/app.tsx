@@ -3,7 +3,7 @@ import { createConverter } from "@markdraw/core/converter.ts";
 import ConvertWorker from "@markdraw/core/convert-worker.ts?worker";
 import type { IndexedFile } from "@markdraw/core/file-index.ts";
 import type { Command } from "@markdraw/core/command-palette.ts";
-import { getRecentFiles, type RecentFile } from "@markdraw/core/recent-files.ts";
+import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { makeTabId, type TabState } from "@markdraw/core/tabs.ts";
 import { getVersion } from "@tauri-apps/api/app";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -1677,7 +1677,6 @@ export function App() {
   // Quick Open (Cmd/Ctrl+P) overlay visibility — owned here so the keyboard
   // handler can toggle it without round-tripping through AppShell.
   const [quickOpenVisible, setQuickOpenVisible] = createSignal(false);
-  const [recentFilesVersion, setRecentFilesVersion] = createSignal(0);
   // Shortcuts help (Cmd/Ctrl+/ + toolbar menu item) — same pattern.
   const [shortcutsHelpVisible, setShortcutsHelpVisible] = createSignal(false);
   const [aboutOpen, setAboutOpen] = createSignal(false);
@@ -1851,7 +1850,7 @@ export function App() {
 
   setupTauriDnd({
     addRoot: folder.openFolderPath,
-    openFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
+    openFile: tabActions.openAndRead,
     state,
   });
 
@@ -2675,12 +2674,13 @@ export function App() {
       return;
     }
 
+    // The tab stays temporary, so the list is told here.
+    if (!(await tabActions.openAndRead(entry, recentFile.rootPath))) return;
     state.pushRecentFile({
       entry,
       rootName: state.rootName(),
       rootPath: recentFile.rootPath,
     });
-    await handleLoadFileWithTab(entry, recentFile.rootPath);
   }
 
   // ── Workspace indices (backlinks + symbols) ───────────────────────
@@ -3099,23 +3099,22 @@ export function App() {
   // the fuzzy ranker can boost recently-opened files. In desktop the rootId
   // equals the absolute root path (set by `folder.openFolderPath`), so the
   // keys map 1:1 with `RecentFile.{rootPath, path}`.
-  const quickOpenRecents = createMemo<ReadonlySet<string>>(() => {
-    recentFilesVersion(); // bump key forces re-read after a Quick Open pick
-    return new Set(getRecentFiles().map((f) => `${f.rootPath}::${f.path}`));
-  });
+  const quickOpenRecents = createMemo<ReadonlySet<string>>(
+    () => new Set(state.recentFiles().map((f) => `${f.rootPath}::${f.path}`)),
+  );
 
   async function handleQuickOpenSelect(file: IndexedFile) {
     setQuickOpenVisible(false);
     const entry = state.findEntryByPath(file.path, file.rootId);
     if (!entry || entry.kind !== "file") return;
 
+    // Here too, because the tab may be a fixed one already.
+    if (!(await tabActions.openAndRead(entry, file.rootId, true))) return;
     state.pushRecentFile({
       entry,
       rootName: file.rootName,
       rootPath: file.rootId,
     });
-    setRecentFilesVersion((v) => v + 1);
-    await handleOpenInNewTab(entry, file.rootId);
   }
 
   // Command palette catalog. Built reactively so `when()` predicates can
@@ -3399,7 +3398,6 @@ export function App() {
         title: m.command_workspace_symbols(),
         shortcut: commandKeys("nav.workspaceSymbols"),
         run: () => {
-          if (rootPaths().size === 0) return;
           setWorkspaceSymbolPaletteVisible(true);
         },
       },
@@ -3811,7 +3809,6 @@ export function App() {
           // preventDefault even on an empty workspace so the webview's native
           // print dialog (Ctrl+P) never leaks through.
           ev.preventDefault();
-          if (rootPaths().size === 0) return;
           openOnly("quick");
         },
         "nav.commandPalette": (ev) => {
@@ -3820,17 +3817,14 @@ export function App() {
         },
         "nav.goToSymbol": (ev) => {
           ev.preventDefault();
-          if (!state.selectedFile()) return;
           openOnly("symbol");
         },
         "nav.workspaceSymbols": (ev) => {
           ev.preventDefault();
-          if (rootPaths().size === 0) return;
           openOnly("wsymbol");
         },
         "nav.findInFiles": (ev) => {
           ev.preventDefault();
-          if (rootPaths().size === 0) return;
           openOnly("find");
         },
         "help.shortcuts": (ev) => {

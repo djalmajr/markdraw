@@ -57,7 +57,9 @@ import {
   addRecentFile,
   clearRecentFiles,
   getRecentFiles,
+  moveRecentFiles,
   removeRecentFile,
+  removeRecentFilesAt,
 } from "@markdraw/core/recent-files.ts";
 import {
   type RecentFolder,
@@ -1479,6 +1481,16 @@ export function createAppState(config: AppStateConfig) {
     setRecentFiles(updated);
   }
 
+  /** The file or folder at `from` is now at `to`, in the open folder at `rootPath`. */
+  function handleRecentFilesMoved(from: string, to: string, rootPath: string) {
+    setRecentFiles(moveRecentFiles(from, to, { rootName: getRootFolderName(rootPath), rootPath }));
+  }
+
+  /** The file or folder at this absolute path went to the Trash. */
+  function handleRecentFilesTrashed(path: string) {
+    setRecentFiles(removeRecentFilesAt(path));
+  }
+
   function handleRemoveRecentFolder(path: string) {
     const updated = removeRecentFolder(path);
     setRecentFolders(updated);
@@ -1614,6 +1626,26 @@ export function createAppState(config: AppStateConfig) {
     });
     setRecentFiles(updated);
   }
+
+  // Every way to make a tab a fixed one marks it in its store, so this is the
+  // only place that records it. A file that is still being read waits, and one
+  // that cannot be read never enters. A draft has no folder: it never enters.
+  createEffect(
+    () => paneManager.panes().flatMap((pane) => pane.tabs.tabs().flatMap((tab) => {
+      const root = tab.toRecord && tab.filePath && !tab.needsLoad ? roots().get(tab.rootId) : undefined;
+      return root ? [{ pane, tab, rootName: root.name }] : [];
+    })),
+    (fixed) => {
+      for (const { pane, tab, rootName } of fixed) {
+        pane.tabs.updateTabContent(tab.id, { toRecord: undefined });
+        pushRecentFile({
+          entry: { kind: "file", name: tab.fileName, path: tab.filePath },
+          rootName,
+          rootPath: tab.rootId,
+        });
+      }
+    },
+  );
 
   // ── Workspace root management ───────────────────────────────────────────
 
@@ -2095,6 +2127,8 @@ export function createAppState(config: AppStateConfig) {
       { pane: source, tabId: tab.id, rootId: tab.rootId, filePath: tab.filePath },
       { pane: target, tabId: targetId, rootId: tab.rootId, filePath: tab.filePath },
     );
+    // The collapse fixes tabs, not the person: only what was already waiting stays.
+    target.tabs.updateTabContent(targetId, { toRecord: tab.toRecord });
   });
 
   let knownHistoryPanes: readonly PaneStore[] = [];
@@ -2573,6 +2607,8 @@ export function createAppState(config: AppStateConfig) {
     handleIndentModeChange,
     handleIndentSizeChange,
     handleLineNumbersChange,
+    handleRecentFilesMoved,
+    handleRecentFilesTrashed,
     handleRemoveRecentFile,
     handleRemoveRecentFolder,
     handleShowInvisiblesChange,

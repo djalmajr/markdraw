@@ -1,4 +1,4 @@
-import { createEffect, untrack } from "solid-js";
+import { createEffect, flush, untrack } from "solid-js";
 import { makeTabId, type TabState } from "@markdraw/core/tabs.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
@@ -214,6 +214,15 @@ export function createTabActions({
     await showLoadedTab(pane, existing, entry, rootId, pushHistory);
   }
 
+  /** Opens a file and tells whether it could be read: only then it is a recent
+   *  file. False too when another file took its place before the read ended. */
+  async function openAndRead(entry: FSEntry, rootId: string, pinned = false, pushHistory = true): Promise<boolean> {
+    const pane = manager.activePane();
+    await openFile(entry, rootId, pinned, pushHistory, pane);
+    flush();
+    return pane.tabs.findTabByFile(entry.path, rootId)?.needsLoad === false;
+  }
+
   function closeTabs(pane: PaneStore, tabIds: readonly string[]) {
     pane.tabs.closeTabs(tabIds);
   }
@@ -378,6 +387,8 @@ export function createTabActions({
       needsLoad: tab.needsLoad,
       diskChange: tab.diskChange,
       held: tab.held,
+      // To move a fixed tab opens nothing; to move a temporary one fixes it.
+      toRecord: tab.toRecord || !tab.isPinned,
       ...source.tabs.placeOf(tabId),
     };
 
@@ -406,7 +417,7 @@ export function createTabActions({
   }
 
   return {
-    selectTab, activateTab, openFile, updateLoadedTabCache,
+    selectTab, activateTab, openFile, openAndRead, updateLoadedTabCache,
     closeTabs, closeRootTabs, renameOpenTab, moveTab,
   };
 }

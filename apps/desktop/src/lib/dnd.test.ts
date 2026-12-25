@@ -84,7 +84,7 @@ function fakeState() {
 
 function openerDeps(overrides: {
   addRoot?: (path: string) => Promise<boolean>;
-  openFile?: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<void>;
+  openFile?: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<boolean | void>;
 }) {
   const addRootCalls: string[] = [];
   const openFileCalls: Array<{ entry: FSEntry; rootId: string; pinned?: boolean; pushHistory?: boolean }> = [];
@@ -604,9 +604,9 @@ describe("createDroppedPathOpener", () => {
     expect(loadedFiles).toEqual([]);
   });
 
-  // Mutation captured: moving `pushRecentFile` after `openFile` — the open
-  // would then see no recent entry yet, and a rejected open would leave none.
-  it("records the dropped file as recent before opening it, also when the open fails", async () => {
+  // MRK-234: a file that cannot be read is not a recent file. Mutation captured:
+  // recording before the open, or without looking at its answer.
+  it("records the dropped file as recent once it was read, and never one that fails", async () => {
     readTreeImpl = async () => {
       throw new Error("not a directory");
     };
@@ -615,13 +615,18 @@ describe("createDroppedPathOpener", () => {
       openFile: async (entry) => {
         events.push(`open:${entry.path}:recent=${state.recentFiles.length}`);
         if (entry.path === "broken.md") throw new Error("open failed");
+        return entry.path !== "locked.md";
       },
     });
     const open = createDroppedPathOpener(deps);
     await open("/home/u/notes/guide.adoc");
     await open("/home/u/notes/broken.md");
-    expect(events).toEqual(["open:guide.adoc:recent=1", "open:broken.md:recent=2"]);
-    expect(state.recentFiles.map((r) => r.entry.path)).toEqual(["guide.adoc", "broken.md"]);
+    await open("/home/u/notes/locked.md");
+    await open("/home/u/notes/last.md");
+    expect(events).toEqual([
+      "open:guide.adoc:recent=0", "open:broken.md:recent=1", "open:locked.md:recent=1", "open:last.md:recent=1",
+    ]);
+    expect(state.recentFiles.map((r) => r.entry.path)).toEqual(["guide.adoc", "last.md"]);
     expect(toastCalls).toHaveLength(1);
   });
 

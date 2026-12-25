@@ -7,6 +7,10 @@ import { Palette } from "./palette.tsx";
 export interface SymbolPaletteProps {
   open: boolean;
   headings: readonly Heading[];
+  /** No document is open, so there is no heading to look for. */
+  noDocument?: boolean;
+  /** Given when no folder is open either. */
+  onOpenFolder?: () => void;
   onSelect: (heading: Heading) => void;
   onClose: () => void;
 }
@@ -21,6 +25,9 @@ export function SymbolPalette(props: SymbolPaletteProps) {
       placeholder={(useLocale(), m.find_heading_placeholder())}
       ariaLabel={(useLocale(), m.find_heading_placeholder())}
       emptyItemsMessage={(useLocale(), m.symbol_palette_empty())}
+      notice={props.noDocument
+        ? { text: (useLocale(), m.symbols_need_document()), onOpenFolder: props.onOpenFolder }
+        : undefined}
       emptyResultsMessage={(useLocale(), m.symbol_palette_no_results())}
       renderRow={(heading) => <Row heading={heading} />}
       onSelect={props.onSelect}

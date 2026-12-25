@@ -4,6 +4,27 @@ import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { createPaletteFocus } from "./palette-focus.tsx";
+import { Button } from "./ui/button.tsx";
+
+export interface PaletteNoticeProps {
+  text: string;
+  /** Shows the button that opens a folder. */
+  onOpenFolder?: () => void;
+}
+
+/** What a search says when there is nothing it could look in. */
+export function PaletteNotice(props: PaletteNoticeProps) {
+  return (
+    <div class="quick-open-empty flex flex-col items-center gap-3">
+      <span>{props.text}</span>
+      <Show when={props.onOpenFolder}>
+        <Button size="sm" variant="outline" onClick={() => props.onOpenFolder?.()}>
+          {(useLocale(), m.menu_open_folder())}
+        </Button>
+      </Show>
+    </div>
+  );
+}
 
 export interface PaletteProps<T> {
   open: boolean;
@@ -24,6 +45,8 @@ export interface PaletteProps<T> {
   emptyItemsMessage?: string;
   /** Shown when `filter` returns nothing for a non-empty query. */
   emptyResultsMessage?: string;
+  /** In the place of the list, whatever the query is. */
+  notice?: PaletteNoticeProps;
   ariaLabel?: string;
   onSelect: (item: T) => void;
   onClose: () => void;
@@ -68,8 +91,9 @@ export function Palette<T>(props: PaletteProps<T>) {
   // their previous filter — matches VS Code's Cmd+P behavior. The
   // initial focus is paired with `select()` so the first keystroke
   // either replaces the previous query (just type) or refines it
-  // (press End / arrow keys to deselect first).
-  createEffect(() => props.open, (open) => {
+  // (press End / arrow keys to deselect first). The same when the notice gives
+  // its place to the list: its button had the focus.
+  createEffect(() => ({ open: props.open, notice: !!props.notice }), ({ open }) => {
     if (!open) return;
     queueMicrotask(() => {
       inputRef?.focus();
@@ -178,9 +202,9 @@ export function Palette<T>(props: PaletteProps<T>) {
                 placeholder={props.placeholder ?? (useLocale(), m.palette_filter_placeholder())}
                 value={query()}
                 role="combobox"
-                aria-expanded="true"
-                aria-controls="palette-list"
-                aria-activedescendant={`palette-row-${activeIndex()}`}
+                aria-expanded={props.notice ? "false" : "true"}
+                aria-controls={props.notice ? undefined : "palette-list"}
+                aria-activedescendant={props.notice ? undefined : `palette-row-${activeIndex()}`}
                 onInput={(event) => setQuery(event.currentTarget.value)}
                 onKeyDown={handleKeyDown}
               />
@@ -205,46 +229,51 @@ export function Palette<T>(props: PaletteProps<T>) {
                 </button>
               </Show>
             </div>
-            <ul
-              ref={listRef}
-              id="palette-list"
-              class="quick-open-list"
-              role="listbox"
-            >
-              <Show
-                when={filtered().length > 0}
-                fallback={
-                  <li class="quick-open-empty">
-                    {props.items.length === 0
-                      ? (props.emptyItemsMessage ?? (useLocale(), m.palette_empty()))
-                      : (props.emptyResultsMessage ?? (useLocale(), m.find_in_files_no_results()))}
-                  </li>
-                }
+            <Show when={props.notice}>
+              {(notice) => <PaletteNotice text={notice().text} onOpenFolder={notice().onOpenFolder} />}
+            </Show>
+            <Show when={!props.notice}>
+              <ul
+                ref={listRef}
+                id="palette-list"
+                class="quick-open-list"
+                role="listbox"
               >
-                <For each={filtered() as T[]}>
-                  {(item, index) => (
-                    <li
-                      id={`palette-row-${index()}`}
-                      data-palette-index={index()}
-                      data-palette-key={props.getKey(item)}
-                      role="option"
-                      aria-selected={index() === activeIndex() ? "true" : "false"}
-                      class={["quick-open-row", { "quick-open-row-active": index() === activeIndex() }]}
-                      
-                      onMouseDown={(event) => {
-                        // Mousedown so we pick before the input loses focus
-                        // and any blur handlers fire.
-                        event.preventDefault();
-                        choose(item);
-                      }}
-                      onMouseEnter={() => setActiveIndex(index())}
-                    >
-                      {props.renderRow(item, query(), index() === activeIndex())}
+                <Show
+                  when={filtered().length > 0}
+                  fallback={
+                    <li class="quick-open-empty">
+                      {props.items.length === 0
+                        ? (props.emptyItemsMessage ?? (useLocale(), m.palette_empty()))
+                        : (props.emptyResultsMessage ?? (useLocale(), m.find_in_files_no_results()))}
                     </li>
-                  )}
-                </For>
-              </Show>
-            </ul>
+                  }
+                >
+                  <For each={filtered() as T[]}>
+                    {(item, index) => (
+                      <li
+                        id={`palette-row-${index()}`}
+                        data-palette-index={index()}
+                        data-palette-key={props.getKey(item)}
+                        role="option"
+                        aria-selected={index() === activeIndex() ? "true" : "false"}
+                        class={["quick-open-row", { "quick-open-row-active": index() === activeIndex() }]}
+
+                        onMouseDown={(event) => {
+                          // Mousedown so we pick before the input loses focus
+                          // and any blur handlers fire.
+                          event.preventDefault();
+                          choose(item);
+                        }}
+                        onMouseEnter={() => setActiveIndex(index())}
+                      >
+                        {props.renderRow(item, query(), index() === activeIndex())}
+                      </li>
+                    )}
+                  </For>
+                </Show>
+              </ul>
+            </Show>
           </div>
         </div>
       </Portal>

@@ -12,8 +12,9 @@ interface TauriDndDeps {
   /** Opens a dropped file the way a tree click does — through the tab
    * actions' `openFile`, so the file gets its own tab (the pane's preview
    * slot when unpinned) instead of loading into the active tab's buffer
-   * (MRK-113). Same signature as `tabActions.openFile`. */
-  openFile: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<void>;
+   * (MRK-113). Same arguments as `tabActions.openFile`; `false` says that the
+   * file could not be read, so it is not a recent file. */
+  openFile: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<boolean | void>;
   state: AppState;
   /** Test seams (optional; the default is this module's own function).
    * `packages/ui-races/tests/dropped-path-opener.tear.ts` injects controllable
@@ -278,18 +279,19 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
         return;
       }
       const entry: FSEntry = { name: fileName, kind: "file", path: fileName };
-      state.pushRecentFile({
-        entry,
-        rootName: state.rootName(),
-        rootPath: parentDir,
-      });
       // Open the file the way a tree click does: its own tab — the preview
       // slot while unpinned. A drop is a single "open this" gesture like a
       // single click, not the explicit "keep it around" gesture that pins
       // (double-click / middle-click / new tab), and pushHistory matches the
       // click. MRK-113: loading into the active tab's buffer instead left
       // the tab and the status bar naming the previously open file.
-      await openFile(entry, parentDir, false, true);
+      const read = await openFile(entry, parentDir, false, true);
+      if (read === false) return;
+      state.pushRecentFile({
+        entry,
+        rootName: state.rootName(),
+        rootPath: parentDir,
+      });
     } catch {
       toastFailed(droppedPath);
     }

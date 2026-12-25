@@ -13,6 +13,7 @@ coverage:
   - `packages/ui/src/components/empty-state.vtest.tsx:122`
   - `packages/ui/src/components/empty-state.vtest.tsx:145`
   - `packages/ui/src/components/empty-state.vtest.tsx:164`
+  - `tests/e2e/tauri/recent-files-follow-the-person.e2e.ts`
 files:
   - packages/ui/src/components/empty-state.tsx
   - apps/desktop/src/lib/folder.ts
@@ -37,6 +38,7 @@ Voltar a uma pasta usada antes, sem passar pelo seletor de pastas.
 4. **Clicar no × da pasta** ("Remove <name>") → a entrada sai da lista, e o arquivo continua nela.
 5. **Clicar em "Clear"** → a lista de recentes esvazia.
 6. Variação: com os recentes vazios, o bloco não é exibido.
+7. Variação: um arquivo aberto na árvore com **duplo clique** também aparece em "Recent"; um que só foi visto com um clique, não. Renomeado ou movido no app, ele continua no mesmo lugar da lista com o nome novo; movido para a lixeira, sai dela.
 
 ## Resultado esperado
 A pasta reabre a partir dos recentes; pin, remoção e limpeza refletem na lista.
