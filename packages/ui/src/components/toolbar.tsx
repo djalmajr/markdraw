@@ -95,6 +95,8 @@ interface ToolbarProps {
    *  state on the toolbar split button. */
   isSplit?: boolean;
   onExportPdf?: () => void;
+  /** `onExportPdf` saves a copy of the open file, and says so. */
+  exportSavesCopy?: boolean;
   onGoBack?: () => void;
   onGoForward?: () => void;
   onOpenFolder?: () => void;
@@ -364,7 +366,7 @@ export function Toolbar(props: ToolbarProps) {
         <Show when={props.hasFile && props.onExportPdf}>
           <DropdownMenuItem onSelect={props.onExportPdf}>
             <IconFileDown width={14} height={14} />
-            {(useLocale(), m.menu_export_pdf())}
+            {(useLocale(), props.exportSavesCopy ? m.save_failed_copy() : m.menu_export_pdf())}
           </DropdownMenuItem>
         </Show>
         {/* Updates — lower-traffic, kept in its own block. */}

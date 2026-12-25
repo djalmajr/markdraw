@@ -20,7 +20,7 @@ import { createMcpApprovalQueue, type McpApprovalRequest } from "@markdraw/ui/co
 import { AiToolApproval } from "@markdraw/ui/components/ai-tool-approval.tsx";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { createAppState, holdsDocument, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
+import { createAppState, holdsDocument, type FileToCopy, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import { createSessionRestore, documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { exportChatArtifact, savePlanArtifact } from "./lib/ai-artifacts.ts";
@@ -231,7 +231,7 @@ import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
 import { selectedCreatePlace } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
-import { createSaveFailures, openCopiesWhere, saveDraft, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
+import { createSaveFailures, openCopiesWhere, saveDraft, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -441,6 +441,7 @@ export function App() {
     convertMarkdown,
     getStoredTheme,
     printPage: () => invoke("print_webview"),
+    saveFileCopy,
     // Real engine driven by ai-prefs + keychain, with a mock fallback (DJA-11F).
     createAIProvider: () => buildAIProvider(),
     // Tools for the chat tool-calling loop: in-process app tools + MCP servers.
@@ -1231,6 +1232,27 @@ export function App() {
       if (path) console.info(`[export] chat saved ${path}`);
     } catch (e) {
       console.error("[export] failed to save chat:", e);
+    }
+  }
+
+  /** Asks for a place, beside the file at first, and copies it there as it is on
+   *  the disk by then. */
+  async function saveFileCopy({ rootId, path, name }: FileToCopy): Promise<void> {
+    const root = rootPaths().get(rootId);
+    if (!root) return;
+    const defaultDir = `${root}/${path}`.slice(0, -name.length - 1);
+    const target = await invoke<string | null>("save_file_dialog", { defaultDir, defaultName: name });
+    if (!target) return;
+    try {
+      await invoke("save_file_copy", { root, relativePath: path, target });
+    } catch (error) {
+      console.error("Failed to save a copy:", error);
+      const { step, message } = error as { step?: "read" | "write"; message?: string };
+      const title = step === "read"
+        ? m.dnd_open_failed({ name })
+        // A copy leaves no text behind to speak of.
+        : saveFailureText(folder.getPathName(target), message ?? error, navigator.platform).replace(m.save_failed_text_kept(), "").trimEnd();
+      showToast({ title, variant: "error", duration: 8000 });
     }
   }
 
@@ -2029,6 +2051,18 @@ export function App() {
     void traySync.sync(showTrayIcon);
   });
 
+  // The words of the export in the native menu, which are set once it is there.
+  const [exportMenuItem, setExportMenuItem] = createSignal<Awaited<ReturnType<typeof setupAppMenu>> | null>(null);
+  createEffect(
+    () => ({
+      item: exportMenuItem(),
+      text: (useLocale(), state.exportSavesCopy() ? m.save_failed_copy() : m.menu_export_pdf()),
+    }),
+    ({ item, text }) => {
+      item?.setText(text).catch((e) => console.error("Failed to change the app menu:", e));
+    },
+  );
+
   // Native app menu (macOS menu bar, Windows/Linux window menu) and tray icon.
   // Both are fire-and-forget; errors are logged but don't break the app.
   onSettled(() => {
@@ -2086,7 +2120,10 @@ export function App() {
       // Not gated: `quit` itself never opens a question over another dialog.
       onQuit: () => { void leaving.quit(); },
     })
-      .then(() => (hidesNativeMenuBar(navigator.platform) ? invoke("hide_window_menu") : undefined))
+      .then((exportItem) => {
+        setExportMenuItem(exportItem);
+        return hidesNativeMenuBar(navigator.platform) ? invoke("hide_window_menu") : undefined;
+      })
       .catch((e) => console.error("Failed to set up app menu:", e));
 
     // Close-to-tray: clicking the window X hides instead of quitting
@@ -3179,7 +3216,7 @@ export function App() {
       {
         id: "file.exportPdf",
         group: "File",
-        title: m.command_export_pdf(),
+        title: state.exportSavesCopy() ? m.save_failed_copy() : m.command_export_pdf(),
         when: () => hasFile,
         run: () => state.handleExportPdf(),
       },

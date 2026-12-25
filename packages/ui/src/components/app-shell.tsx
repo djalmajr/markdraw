@@ -1032,6 +1032,7 @@ export function AppShell(props: AppShellProps) {
             tocVisible={s.tocVisible()}
             onEditorModeChange={(m) => s.setEditorMode(m)}
             onExportPdf={props.showPdfExport !== false ? s.handleExportPdf : undefined}
+            exportSavesCopy={s.exportSavesCopy()}
             onGoBack={props.onGoBack}
             onGoForward={props.onGoForward}
             onOpenFolder={props.onOpenFolder}

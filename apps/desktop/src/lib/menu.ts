@@ -5,6 +5,7 @@ import {
   Submenu,
 } from "@tauri-apps/api/menu";
 import { getVersion } from "@tauri-apps/api/app";
+import * as m from "@markdraw/i18n";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 
 interface MenuDeps {
@@ -35,8 +36,10 @@ function quitItem(platform: string): { text: string; accelerator?: string } {
  * two interfaces are always in sync. PredefinedMenuItems (Undo, Redo, Cut,
  * Copy, Paste, etc.) are handled natively by the OS — they automatically
  * route to whichever text field is focused.
+ *
+ * Returns the item of the export, whose words follow the document in use.
  */
-export async function setupAppMenu(deps: MenuDeps): Promise<void> {
+export async function setupAppMenu(deps: MenuDeps): Promise<MenuItem> {
   // On macOS the first Submenu becomes the "app menu" (shown as the app name
   // in the menu bar). "About" is not a valid PredefinedMenuItem type in the JS
   // API, so we use a regular MenuItem.
@@ -62,6 +65,12 @@ export async function setupAppMenu(deps: MenuDeps): Promise<void> {
     ],
   });
 
+  const exportItem = await MenuItem.new({
+    id: "export-pdf",
+    text: m.menu_export_pdf(),
+    action: deps.exportPdfState.handleExportPdf,
+  });
+
   const fileSubmenu = await Submenu.new({
     text: "File",
     items: [
@@ -72,11 +81,7 @@ export async function setupAppMenu(deps: MenuDeps): Promise<void> {
         action: deps.onOpenFolder,
       }),
       await PredefinedMenuItem.new({ item: "Separator" }),
-      await MenuItem.new({
-        id: "export-pdf",
-        text: "Export PDF",
-        action: deps.exportPdfState.handleExportPdf,
-      }),
+      exportItem,
       await PredefinedMenuItem.new({ item: "Separator" }),
       ...(deps.onCloseTab
         ? [
@@ -189,4 +194,5 @@ export async function setupAppMenu(deps: MenuDeps): Promise<void> {
   });
 
   await menu.setAsAppMenu();
+  return exportItem;
 }
