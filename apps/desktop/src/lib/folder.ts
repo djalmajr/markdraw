@@ -1521,6 +1521,7 @@ export function createFolder(deps: FolderDeps) {
     }
     moveLineEnds(from, to);
     lastWrites.moved(from, to);
+    state.handleRecentFilesMoved(from, to, rootPaths().get(moved.newRootId) ?? moved.newRootId);
     for (const [path, how] of [...trashed]) {
       if (path !== from && !path.startsWith(`${from}/`)) continue;
       setTrashed([path], null);
@@ -1648,6 +1649,7 @@ export function createFolder(deps: FolderDeps) {
       throw error;
     }
     setTrashed([...paths, ...copies().map(pathOf)], "gone");
+    state.handleRecentFilesTrashed(from);
     // Why the last save failed does not matter any more.
     for (const copy of copies()) if (!copy.held) saveFailures?.clear(refOf(copy));
 

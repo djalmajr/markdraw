@@ -94,6 +94,10 @@ export function createFileLoader(deps: FileLoaderDeps) {
   // preview and then finds one more was published meanwhile did not confirm it.
   const errorsPublished = new WeakMap<object, number>();
   const latestLoad = new WeakMap<PaneStore, object>();
+  // The newest read that opens each file. Only its failure says that the file
+  // cannot be opened: an older one may fail after a newer one worked. It counts
+  // also when the pane went on to another file, which is not a failure.
+  const latestRead = new Map<string, object>();
 
   /** How a document of the workspace at `root` reads its includes: one cache,
    *  one IPC per layer of nested includes, and the hook that keeps the tab and
@@ -511,11 +515,18 @@ export function createFileLoader(deps: FileLoaderDeps) {
       for (let attempt = 0; attempt < 3 && !settled; attempt++) {
         const before = writeState();
         try {
+          if (!external) latestRead.set(absolutePath, request);
           const found = reading?.(absolutePath);
           content = documentText(absolutePath, await readFileContent(absolutePath));
           found?.(content);
         } catch (readErr) {
-          if (failureStale() || keepLocalText()) return;
+          const gone = failureStale();
+          const kept = !gone && keepLocalText();
+          // Tests give the loader a partial state, hence the optional call.
+          if (external ? !gone : !kept && latestRead.get(absolutePath) === request) {
+            state.handleRecentFileFailed?.(targetRootId!, entry.path);
+          }
+          if (gone || kept) return;
           // The buffer may have become dirty while the watcher read was in flight.
           if (external && targetPane.editorContent() !== targetPane.savedContent()) return;
           // read_file (read_to_string) throws on non-UTF8 input. A binary
@@ -533,6 +544,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
           return;
         }
         if (superseded() || keepLocalText()) return;
+        state.handleRecentFileShown?.(targetRootId!, entry.path);
         const after = writeState();
         settled = !external || (after.saved === before.saved && after.writes === before.writes);
       }

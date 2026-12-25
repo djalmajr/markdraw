@@ -68,7 +68,11 @@ function dragEvent(types: string[], uriList = "", files?: Array<{ name: string }
 }
 
 function fakeState() {
-  const recentFiles: Array<{ entry: FSEntry; rootPath: string }> = [];
+  const recentFiles: Array<{ entry: FSEntry; rootName: string; rootPath: string }> = [];
+  const remove = (path: string, rootPath: string) => {
+    const at = recentFiles.findIndex((file) => file.entry.path === path && file.rootPath === rootPath);
+    if (at >= 0) recentFiles.splice(at, 1);
+  };
   const overFlags: boolean[] = [];
   return {
     recentFiles,
@@ -76,8 +80,10 @@ function fakeState() {
     showHiddenEntries: () => false,
     rootName: () => "root",
     pushRecentFile: (args: { entry: FSEntry; rootName: string; rootPath: string }) => {
-      recentFiles.push({ entry: args.entry, rootPath: args.rootPath });
+      recentFiles.push(args);
     },
+    handleRemoveRecentFile: remove,
+    handleRecentFileFailed: (rootPath: string, path: string) => remove(path, rootPath),
     setDragOver: (over: boolean) => overFlags.push(over),
   };
 }
@@ -576,7 +582,7 @@ describe("createDroppedPathOpener", () => {
       { entry: { name: "readme.md", kind: "file", path: "readme.md" }, rootId: "/home/u/My Docs", pinned: false, pushHistory: true },
     ]);
     expect(state.recentFiles).toEqual([
-      { entry: { name: "readme.md", kind: "file", path: "readme.md" }, rootPath: "/home/u/My Docs" },
+      { entry: { name: "readme.md", kind: "file", path: "readme.md" }, rootName: "My Docs", rootPath: "/home/u/My Docs" },
     ]);
     expect(toastCalls).toEqual([]);
   });
@@ -604,9 +610,9 @@ describe("createDroppedPathOpener", () => {
     expect(loadedFiles).toEqual([]);
   });
 
-  // Mutation captured: moving `pushRecentFile` after `openFile` — the open
-  // would then see no recent entry yet, and a rejected open would leave none.
-  it("records the dropped file as recent before opening it, also when the open fails", async () => {
+  // MRK-234: the place in the list is the one of the drop, whatever has to wait.
+  // Mutation captured: recording after the open; keeping a file that did not open.
+  it("records the dropped file as recent at the drop, and takes out one that does not open", async () => {
     readTreeImpl = async () => {
       throw new Error("not a directory");
     };
@@ -617,12 +623,24 @@ describe("createDroppedPathOpener", () => {
         if (entry.path === "broken.md") throw new Error("open failed");
       },
     });
+    const addRoot = deps.addRoot;
+    deps.addRoot = async (path) => path !== "/home/u/gone" && addRoot(path);
     const open = createDroppedPathOpener(deps);
-    await open("/home/u/notes/guide.adoc");
-    await open("/home/u/notes/broken.md");
-    expect(events).toEqual(["open:guide.adoc:recent=1", "open:broken.md:recent=2"]);
-    expect(state.recentFiles.map((r) => r.entry.path)).toEqual(["guide.adoc", "broken.md"]);
-    expect(toastCalls).toHaveLength(1);
+    const drops = ["/home/u/notes/guide.adoc", "/home/u/notes/broken.md", "/home/u/gone/lost.md", "/home/u/photo.png", "/home/u/notes/last.md"].map(open);
+    // Nothing was waited for yet.
+    expect(state.recentFiles.map((r) => r.entry.path)).toEqual(["guide.adoc", "broken.md", "lost.md", "last.md"]);
+    await Promise.all(drops);
+    expect(events).toEqual(["open:guide.adoc:recent=4", "open:broken.md:recent=4", "open:last.md:recent=2"]);
+    expect(state.recentFiles.map((r) => r.entry.path)).toEqual(["guide.adoc", "last.md"]);
+    expect(toastCalls).toHaveLength(3);
+  });
+
+  it("a folder with the name of a document is not a recent file", async () => {
+    readTreeImpl = async () => [];
+    const { addRootCalls, state, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/notes.md");
+    expect(addRootCalls).toEqual(["/home/u/notes.md"]);
+    expect(state.recentFiles).toEqual([]);
   });
 
   it("toasts an unsupported file without opening anything", async () => {

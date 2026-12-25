@@ -2,6 +2,7 @@ import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from
 import type { JSX } from "@solidjs/web";
 import { EditorView } from "@codemirror/view";
 import { useDroppable } from "../lib/dnd/index.ts";
+import type { TabState } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import { setStoredTableWrap } from "@markdraw/core/editor-prefs.ts";
@@ -13,7 +14,7 @@ import type { FavoriteFile } from "@markdraw/core/favorites.ts";
 import { effectivePaneEditorMode, type AppState, type FragmentSource } from "../composables/create-app-state.ts";
 import type { EditorHistory } from "../composables/create-editor-history-store.ts";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
-import type { TabScrollPositions } from "../composables/create-tab-store.ts";
+import type { TabScrollPositions, TabStore } from "../composables/create-tab-store.ts";
 import { setMediaFailed } from "../lib/failed-media.ts";
 import { ContentToolbar } from "./content-toolbar.tsx";
 import { Editor, type EditorApi } from "./editor.tsx";
@@ -56,6 +57,16 @@ export function capturePreviewScroll(article: HTMLElement, content: HTMLElement)
   };
 }
 
+/** What the canvas of a drawing tells the pane that shows it. */
+export interface DrawingEvents {
+  /** The person changed the drawing. */
+  onEdit: () => void;
+  /** The file was opened as a drawing. */
+  onOpened: () => void;
+  /** The file could not be opened as a drawing. */
+  onOpenFailed: () => void;
+}
+
 export interface PaneViewProps {
   /** The pane this view is bound to. All per-document signals
    *  (editorMode, selectedFile, html, editorContent, …) are read
@@ -96,7 +107,7 @@ export interface PaneViewProps {
   resolveFileBlob?: (rootId: string, relativePath: string) => (() => Promise<Blob>) | null;
   /** Desktop-only: render the embedded Excalidraw editor for a `.excalidraw`
    *  file. The extension leaves this undefined, so it never shows the editor. */
-  renderExcalidraw?: (file: FSEntry, rootId: string) => JSX.Element;
+  renderExcalidraw?: (file: FSEntry, rootId: string, events: DrawingEvents) => JSX.Element;
   /** Desktop-only: serve an HTML file's directory (SPA) or its workspace folder
    *  (relative document) as an isolated origin — see HtmlPreviewFolderRoot.
    *  Undefined (web/extension) → the srcdoc fallback (relative paths only). */
@@ -605,6 +616,47 @@ export function PaneView(props: PaneViewProps) {
     );
   }
 
+  /** The person made this tab a fixed one, or asked for it again. */
+  function keepTab(tab: TabState) {
+    pane().tabs.pinTab(tab.id);
+    s.handleFileKept(tab.rootId, tab.filePath);
+  }
+
+  // What the tab bar fixes, the person fixed.
+  const tabBarStore = createMemo<TabStore>(() => {
+    const tabs = pane().tabs;
+    return {
+      ...tabs,
+      pinTab: (tabId) => {
+        const tab = tabs.getTab(tabId);
+        if (tab) keepTab(tab);
+      },
+    };
+  });
+
+  // A change that the person makes in a drawing fixes its tab, as typed text does.
+  function renderDrawing(file: FSEntry, rootId: string) {
+    return props.renderExcalidraw?.(file, rootId, {
+      onEdit: () => {
+        const tab = pane().tabs.findTabByFile(file.path, rootId);
+        if (tab) keepTab(tab);
+      },
+      onOpened: () => s.handleRecentFileShown(rootId, file.path),
+      onOpenFailed: () => s.handleRecentFileFailed(rootId, file.path),
+    });
+  }
+
+  function handleMediaFailed(failed: boolean) {
+    setMediaFailed(untrack(pane), failed);
+    const tab = failed ? untrack(mediaTab) : undefined;
+    if (tab) s.handleRecentFileFailed(tab.rootId, tab.filePath);
+  }
+
+  function handleMediaShown() {
+    const tab = untrack(mediaTab);
+    if (tab) s.handleRecentFileShown(tab.rootId, tab.filePath);
+  }
+
   return (
     <div
       ref={paneDroppable.ref}
@@ -623,7 +675,7 @@ export function PaneView(props: PaneViewProps) {
           old behaviour: an empty strip would be a bare artifact. */}
       <Show when={props.showEditorTabs && (pane().tabs.tabs().length > 0 || !!props.onNewTab)}>
         <TabBar
-          tabStore={pane().tabs}
+          tabStore={tabBarStore()}
           paneIndex={props.paneIndex}
           activeTabDirty={
             (() => {
@@ -653,7 +705,7 @@ export function PaneView(props: PaneViewProps) {
       <div class="content-panels" ref={contentPanelsRef}>
         <Show when={isExcalidraw()}>
           <div class="preview-panel">
-            {props.renderExcalidraw?.(pane().selectedFile()!, docRootId()!)}
+            {renderDrawing(pane().selectedFile()!, docRootId()!)}
           </div>
         </Show>
         <Show when={isMedia()}>
@@ -667,7 +719,8 @@ export function PaneView(props: PaneViewProps) {
               view={mediaTab()?.mediaView}
               onViewReader={(read) => { readMediaView = read; }}
               onPagesForPaper={s.registerPagesForPaper}
-              onFailedChange={(failed) => setMediaFailed(untrack(pane), failed)}
+              onFailedChange={handleMediaFailed}
+              onLoaded={handleMediaShown}
             />
           </div>
         </Show>
@@ -767,9 +820,7 @@ export function PaneView(props: PaneViewProps) {
                 // longer eligible for replacement on the next
                 // file-tree click. `pinTab` is a no-op once pinned.
                 const active = pane().tabs.getActiveTab();
-                if (active && !active.isPinned) {
-                  pane().tabs.pinTab(active.id);
-                }
+                if (active) keepTab(active);
                 if (entry) {
                   s.debouncedConvert(content, entry.path, s._readFile ?? (() => Promise.resolve(null)), pane());
                 }
