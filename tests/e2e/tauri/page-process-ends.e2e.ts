@@ -134,7 +134,7 @@ const openTabs = async (tauri: Tauri): Promise<number> =>
   Number(await tauri.evalJs("(() => document.querySelectorAll('.tab-bar-item').length)()"));
 
 describe("the page process ends (MRK-166)", () => {
-  test("the tabs come back twice, and the third time the page opens without them", async ({ screen, tauri, wsRoot }) => {
+  test("the tabs come back twice, and the third time the page opens without them", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
     void wsRoot;
     const tree = screen.getByRole("navigation");
     for (const name of FILES) {
