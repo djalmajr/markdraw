@@ -951,11 +951,12 @@ describe("AppState — AI multi-chat tab routing", () => {
       },
     };
     await withState(async (state) => {
+      const id = state.newChat();
+      flush();
       state.addFileMention({ content: "ALPHA", label: "a.md", path: "a.md", rootId: "r" });
       state.addFileMention({ content: "BETA", label: "b.md", path: "b.md", rootId: "r" });
       // Removing b.md's chip (its ×) drops it from the next send.
       state.removeAiContext("mention:r:b.md");
-      const id = state.newChat();
       await state.aiSessions.storeFor(id)!.sendMessage("hi");
       expect(sent?.at(-1)?.content).toContain("ALPHA");
       expect(sent?.at(-1)?.content).not.toContain("BETA");
@@ -978,11 +979,12 @@ describe("AppState — AI multi-chat tab routing", () => {
       },
     };
     await withState(async (state) => {
+      const id = state.newChat();
+      flush();
       // Folder mentions ride the exact same registration path as files — only
       // the kind/id mapping differs.
       state.addFileMention({ content: "- src/a.md", kind: "folder", label: "src/", path: "src", rootId: "r" });
       expect(state.aiContextItems()[0]!.id).toBe("folder:r:src");
-      const id = state.newChat();
       await state.aiSessions.storeFor(id)!.sendMessage("hi");
       expect(sent?.at(-1)?.content).toContain('<context kind="folder" source="src/" path="src">');
       expect(sent?.at(-1)?.content).toContain("- src/a.md");
@@ -1063,10 +1065,10 @@ describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)",
     pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
     pane.setSelectedRootId("r");
     pane.setEditorContent("# doc content");
+    const id = state.newChat();
     flush();
     state.addFileMention({ content: "doc", label: "doc.md", path: "doc.md", rootId: "r" });
     flush();
-    const id = state.newChat();
     const store = state.aiSessions.storeFor(id)!;
     await store.sendMessage("hi");
     return store;
@@ -1095,10 +1097,10 @@ describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)",
       pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
       pane.setSelectedRootId("r");
       pane.setEditorContent("# doc content");
+      const id = state.newChat();
       flush();
       state.addFileMention({ content: "other", label: "other.md", path: "other.md", rootId: "r" });
       flush();
-      const id = state.newChat();
       const store = state.aiSessions.storeFor(id)!;
       await store.sendMessage("hi");
       const userTurn = store.messages().find((t) => t.role === "user")!;
@@ -1118,11 +1120,11 @@ describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)",
       pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
       pane.setSelectedRootId("r");
       pane.setEditorContent("# doc content");
+      const id = state.newChat();
       flush();
       state.addFileMention({ content: "first", label: "first.md", path: "first.md", rootId: "r" });
       state.addFileMention({ content: "second", label: "second.md", path: "second.md", rootId: "r" });
       flush();
-      const id = state.newChat();
       const store = state.aiSessions.storeFor(id)!;
       await store.sendMessage("hi");
       const userTurn = store.messages().find((t) => t.role === "user")!;
@@ -1146,10 +1148,10 @@ describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)",
       pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
       pane.setSelectedRootId("r");
       pane.setEditorContent("# doc content");
+      const id = state.newChat();
       flush();
       state.addFileMention({ content: "pathless content", label: "pathless", rootId: "r" });
       flush();
-      const id = state.newChat();
       const store = state.aiSessions.storeFor(id)!;
       await store.sendMessage("hi");
       const userTurn = store.messages().find((t) => t.role === "user")!;
@@ -1166,11 +1168,11 @@ describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)",
       pane.setSelectedFile({ name: "doc.md", path: "doc.md", kind: "file" });
       pane.setSelectedRootId("r");
       pane.setEditorContent("# doc content");
+      const id = state.newChat();
       flush();
       state.addSelectionToContext({ from: 0, to: 3, text: "# d" });
       state.addSelectionToContext({ from: 4, to: 8, text: "doc c" });
       flush();
-      const id = state.newChat();
       const store = state.aiSessions.storeFor(id)!;
       await store.sendMessage("hi");
       const userTurn = store.messages().find((t) => t.role === "user")!;
