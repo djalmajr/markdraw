@@ -31,6 +31,10 @@ export type FileTreeEntry = {
   status?: FileTreeFileStatus
   /** A folder that the turn created: shown with its status, nothing to open. */
   folder?: boolean
+  /** A file with nothing to open: shown as text, not as a button. */
+  inert?: boolean
+  /** Called when this row is chosen, besides `FileTreeProps.onSelect`. */
+  onSelect?: () => void
 }
 
 export type FileTreeLabels = {
@@ -67,6 +71,8 @@ type FileNode =
       path: string
       status?: FileTreeFileStatus
       folder?: boolean
+      inert?: boolean
+      onSelect?: () => void
     }
   | { type: "folder"; name: string; path: string; children: FileNode[] }
 
@@ -88,7 +94,7 @@ export function buildFileTree(
     const normalized =
       typeof entry === "string" ? entry : entry.path
     const status = typeof entry === "string" ? undefined : entry.status
-    const isFolder = typeof entry !== "string" && entry.folder === true
+    const extra = typeof entry === "string" ? undefined : entry
     const parts = normalized
       .replace(/\\/g, "/")
       .split("/")
@@ -114,7 +120,9 @@ export function buildFileTree(
       name: parts[parts.length - 1]!,
       path: parts.join("/"),
       status,
-      ...(isFolder ? { folder: true } : {}),
+      ...(extra?.folder ? { folder: true } : {}),
+      ...(extra?.inert ? { inert: true } : {}),
+      ...(extra?.onSelect ? { onSelect: extra.onSelect } : {}),
     }
     folderFor(parts, parts.length - 1).push(file)
   }
@@ -207,12 +215,12 @@ function FileTreeNode(props: {
               </div>
             </CollapsibleContent>
           </Collapsible>
-        ) : current.folder ? (
+        ) : current.folder || current.inert ? (
           <div
             data-status={current.status}
             class="flex h-6 w-full items-center justify-start gap-1 px-2 text-xs [&_svg]:size-3"
           >
-            <IconFolder />
+            {current.folder ? <IconFolder /> : <IconFile />}
             <StatusMark status={current.status} labels={props.labels} />
             {current.name}
           </div>
@@ -232,7 +240,10 @@ function FileTreeNode(props: {
             aria-current={
               props.selectedPath() === current.path ? "true" : undefined
             }
-            onClick={() => props.onSelect(current.path)}
+            onClick={() => {
+              props.onSelect(current.path)
+              current.onSelect?.()
+            }}
           >
             <span aria-hidden="true" class="flex">
               <IconFile />

@@ -3,7 +3,7 @@ import { createAiChatFiles } from "./create-ai-chat-files.ts";
 import type { ChatFileLocation } from "./create-ai-chat-store.ts";
 
 /** A disk (absolute paths) and the open folders. `log` is what the person sees. */
-function host(disk: string[], open: string[]) {
+function host(disk: string[], open: string[], slow: Record<string, Promise<void>> = {}) {
   const roots = new Map(open.map((path) => [`id:${path}`, path]));
   const log: string[] = [];
   const files = createAiChatFiles({
@@ -17,59 +17,101 @@ function host(disk: string[], open: string[]) {
       const rootPath = list.find((root) => root.endsWith(`/${name}`));
       return rootPath ? { rootPath, path: path.slice(name.length + 1) } : null;
     },
-    isGone: async ({ rootPath, path }) => !disk.includes(`${rootPath}/${path}`),
-    openFolder: async (path) => {
-      log.push(`folder ${path}`);
-      roots.set(`id:${path}`, path);
-      return true;
+    isGone: async ({ rootPath, path }) => {
+      log.push(`read ${rootPath}/${path}`);
+      await slow[path];
+      return !disk.includes(`${rootPath}/${path}`);
     },
     openFile: (path, rootId) => void log.push(`open ${rootId} ${path}`),
     onGone: (path) => void log.push(`gone ${path}`),
+    onFolderClosed: (path) => void log.push(`closed ${path}`),
   });
-  return { files, log, roots };
+  /** What the click showed, without the reads. */
+  const shown = () => log.filter((line) => !line.startsWith("read "));
+  return { files, log, shown, roots };
 }
 
-describe("createAiChatFiles", () => {
+describe("where a tool path is", () => {
+  it("is the folder that the app's tool used, in one spelling", () => {
+    const h = host([], ["/w/one", "/w/two"]);
+    expect(h.files.locate("two/./docs//notes.md", "app")).toEqual({ rootPath: "/w/two", path: "docs/notes.md" });
+    expect(h.files.locate("two\\docs\\notes.md", "app")).toEqual({ rootPath: "/w/two", path: "docs/notes.md" });
+  });
+
+  it("is the innermost open folder for an absolute path of any server", () => {
+    const h = host([], ["/w", "/w/one"]);
+    expect(h.files.locate("/w/one/docs/a.md", "disk")).toEqual({ rootPath: "/w/one", path: "docs/a.md" });
+  });
+
+  it.each([
+    ["an absolute path outside the open folders", "/home/u/.bashrc", "disk"],
+    ["a folder whose name only starts like an open one", "/ws2/a.md", "disk"],
+    ["an open folder itself", "/ws/", "disk"],
+    ["a relative path of another server", "notes.md", "disk"],
+    ["a path without a server", "notes.md", undefined],
+    ["an absolute path that goes out with ..", "/ws/../etc/x.md", "disk"],
+    ["a path that goes out with .. in the middle", "docs/../../secret.md", "app"],
+    ["a path that starts with ..", "../secret.md", "app"],
+    ["a Windows path that goes out", "docs\\..\\..\\secret.md", "app"],
+  ])("is not known for %s", (_, path, source) => {
+    expect(host([], ["/ws"]).files.locate(path, source)).toBeNull();
+  });
+
+  it("a name with two dots in it is a name", () => {
+    expect(host([], ["/ws"]).files.locate("a..b/..notes.md", "app")).toEqual({ rootPath: "/ws", path: "a..b/..notes.md" });
+  });
+});
+
+describe("a click on the row of a file", () => {
   it("opens the file of its own folder when two folders have the same name", async () => {
     const h = host(["/w/one/notes.md", "/w/two/notes.md"], ["/w/one", "/w/two"]);
-    const file = h.files.locate("two/notes.md", "app")!;
-    await h.files.open("two/notes.md", file);
-    expect(h.log).toEqual(["open id:/w/two notes.md"]);
+    await h.files.open(h.files.locate("two/notes.md", "app")!);
+    expect(h.shown()).toEqual(["open id:/w/two notes.md"]);
   });
 
   it("says that the file is gone, and never opens the one of the same name elsewhere", async () => {
     const h = host(["/w/one/notes.md"], ["/w/one", "/w/two"]);
-    await h.files.open("two/notes.md", { rootPath: "/w/two", path: "notes.md" });
-    expect(h.log).toEqual(["gone notes.md"]);
+    await h.files.open({ rootPath: "/w/two", path: "notes.md" });
+    expect(h.shown()).toEqual(["gone notes.md"]);
   });
 
-  it("opens the folder again when it was closed after the reply", async () => {
+  it("says that the folder is closed, reads nothing and opens no folder", async () => {
     const h = host(["/w/one/notes.md", "/w/two/notes.md"], ["/w/one"]);
-    await h.files.open("notes.md", { rootPath: "/w/two", path: "notes.md" });
-    expect(h.log).toEqual(["folder /w/two", "open id:/w/two notes.md"]);
+    await h.files.open({ rootPath: "/w/two", path: "notes.md" });
+    expect(h.log).toEqual(["closed notes.md"]);
+    expect([...h.roots.values()]).toEqual(["/w/one"]);
   });
 
-  it("a chat without the place: the only candidate opens, two are no answer", async () => {
-    const one = host(["/w/two/a.md"], ["/w/one", "/w/two"]);
-    await one.files.open("a.md");
-    expect(one.log).toEqual(["open id:/w/two a.md"]);
-    const both = host(["/w/one/a.md", "/w/two/a.md"], ["/w/one", "/w/two"]);
-    await both.files.open("a.md");
-    expect(both.log).toEqual(["gone a.md"]);
+  it("says that the folder is closed when it closes while the disk answers", async () => {
+    let answer = () => {};
+    const h = host(["/w/one/a.md"], ["/w/one"], { "a.md": new Promise<void>((resolve) => (answer = resolve)) });
+    const opening = h.files.open({ rootPath: "/w/one", path: "a.md" });
+    h.roots.clear();
+    answer();
+    await opening;
+    expect(h.shown()).toEqual(["closed a.md"]);
   });
 
-  it("reads an absolute path of another server in the innermost open folder", () => {
-    const h = host([], ["/w", "/w/one"]);
-    expect(h.files.locate("/w/one/docs/a.md", "disk")).toEqual({ rootPath: "/w/one", path: "docs/a.md" });
-    expect(h.files.locate("/other/a.md", "disk")).toEqual({ rootPath: "/other", path: "a.md" });
-    // Nobody knows what a relative path of another server counts from.
-    expect(h.files.locate("a.md", "disk")).toBeNull();
+  it("does not trust the kept place: nothing outside an open folder is read or opened", async () => {
+    const h = host(["/etc/passwd", "/ws/../etc/passwd"], ["/ws"]);
+    await h.files.open({ rootPath: "/etc", path: "passwd" });
+    expect(h.log).toEqual(["closed passwd"]);
+    await h.files.open({ rootPath: "/ws", path: "../etc/passwd" });
+    await h.files.open({ rootPath: "/ws/..", path: "etc/passwd" });
+    expect(h.log).toEqual(["closed passwd", "closed etc/passwd"]);
   });
 
-  it("two quick clicks open only the last one", async () => {
-    const h = host(["/w/one/a.md", "/w/one/b.md"], ["/w/one"]);
+  it("two quick clicks: only the last one shows something, also when the first file is gone", async () => {
+    let answer = () => {};
+    const slow = { "a.md": new Promise<void>((resolve) => (answer = resolve)) };
     const place = (path: string): ChatFileLocation => ({ rootPath: "/w/one", path });
-    await Promise.all([h.files.open("a.md", place("a.md")), h.files.open("b.md", place("b.md"))]);
-    expect(h.log).toEqual(["open id:/w/one b.md"]);
+    for (const disk of [["/w/one/a.md", "/w/one/b.md"], ["/w/one/b.md"]]) {
+      const h = host(disk, ["/w/one"], slow);
+      const first = h.files.open(place("a.md"));
+      await h.files.open(place("b.md"));
+      answer();
+      await first;
+      expect(h.shown()).toEqual(["open id:/w/one b.md"]);
+    }
   });
 });

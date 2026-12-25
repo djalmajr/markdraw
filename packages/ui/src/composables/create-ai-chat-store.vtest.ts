@@ -1116,6 +1116,18 @@ describe("createAiChatStore — a failure stays with its reply (MRK-236)", () =>
     ]);
   });
 
+  it("a failed reply with only a thought is still sent, as before", async () => {
+    const { provider, sent } = scripted([[{ type: "reasoning-delta", text: "hm" }, offline], ok]);
+    const store = createAiChatStore({ getProvider: () => provider });
+    await store.sendMessage("one");
+    await store.sendMessage("two");
+    expect(sent[1]).toEqual([
+      { role: "user", content: "one" },
+      { role: "assistant", content: "" },
+      { role: "user", content: "two" },
+    ]);
+  });
+
   it("a provider that throws leaves its reason on the reply", async () => {
     const store = createAiChatStore({
       getProvider: () => ({
@@ -1171,5 +1183,20 @@ describe("createAiChatStore — a failure stays with its reply (MRK-236)", () =>
       { rootPath: "/app", path: "two/notes.md" },
       undefined,
     ]);
+  });
+
+  it("records the file that the app's tool really edited; another server is not believed", async () => {
+    const edit = (id: string, source: string): AIStreamPart[] => [
+      { type: "tool-call", toolCallId: id, toolName: `${source}__edit_file`, source, args: { path: "ws/doc.md" } },
+      { type: "tool-result", toolCallId: id, toolName: `${source}__edit_file`, result: { status: "edited", editedPath: "doc.md" } },
+    ];
+    const { provider } = scripted([[...edit("a", "app"), ...edit("b", "disk"), { type: "done" }]]);
+    const store = createAiChatStore({
+      getProvider: () => provider,
+      locateFile: (path) => ({ rootPath: "/ws", path }),
+    });
+    await store.sendMessage("go");
+    flush();
+    expect(store.messages().at(-1)!.tools!.map((t) => t.file?.path)).toEqual(["doc.md", "ws/doc.md"]);
   });
 });

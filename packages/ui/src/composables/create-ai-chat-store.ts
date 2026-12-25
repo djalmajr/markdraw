@@ -157,10 +157,9 @@ export interface AiChatStore {
   restoreCheckpoint(index: number): void;
   /** Clear history, error and any in-flight turn. */
   clear(): void;
-  /** Open a file that a reply created or changed. `path` is the one the tool
-   *  call carried; `file` is where it was when the call ended (absent on chats
-   *  kept before it was recorded). Absent when the host cannot open files. */
-  openFile?: (path: string, file?: ChatFileLocation) => void;
+  /** Open a file that a reply created or changed, by the place recorded when
+   *  the call ended. Absent when the host cannot open files. */
+  openFile?: (file: ChatFileLocation) => void;
   /** The default system prompt applied to turns, if the host configured one
    *  (used by the context-usage display). */
   systemPrompt(): string | undefined;
@@ -204,7 +203,7 @@ export interface AiChatStoreConfig {
    *  host cannot tell. */
   locateFile?: (path: string, source?: string) => ChatFileLocation | null;
   /** Host side of `AiChatStore.openFile`. */
-  openFile?: (path: string, file?: ChatFileLocation) => void;
+  openFile?: (file: ChatFileLocation) => void;
   /** Engine-level Accept/Reject gate for prompt-tier tools, forwarded into
    *  ChatOptions. When set, pass UNWRAPPED tools (the engine enforces). */
   onApprovalRequest?: (req: {
@@ -387,10 +386,14 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     await drainQueue();
   }
 
-  /** The `file` of a finished call that names one, or nothing to add. */
-  function locatedFile(activity: ToolActivity): { file?: ChatFileLocation } {
-    const args = activity.args;
-    const path = typeof args === "object" && args !== null ? (args as { path?: unknown }).path : null;
+  /** The `file` of a finished call that names one, or nothing to add. The app's
+   *  edit tool answers with `editedPath` when it edited another path than the
+   *  one it was asked for. */
+  function locatedFile(activity: ToolActivity, result: unknown): { file?: ChatFileLocation } {
+    const field = (value: unknown, name: string): unknown =>
+      typeof value === "object" && value !== null ? (value as Record<string, unknown>)[name] : undefined;
+    const edited = activity.source === "app" ? field(result, "editedPath") : undefined;
+    const path = edited ?? field(activity.args, "path");
     if (typeof path !== "string" || !path.trim()) return {};
     const file = config.locateFile?.(path.trim(), activity.source);
     return file ? { file } : {};
@@ -504,7 +507,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
                     ...a,
                     status: isError ? "error" : "done",
                     result: part.result,
-                    ...(isError ? {} : locatedFile(a)),
+                    ...(isError ? {} : locatedFile(a, part.result)),
                   }
                 : a,
             ),

@@ -466,7 +466,7 @@ export function App() {
     onPlanComplete: handlePlanComplete,
     // The rows of the files that a reply created or changed.
     locateChatFile: (path, source) => chatFiles.locate(path, source),
-    openChatFile: (path, file) => { void chatFiles.open(path, file); },
+    openChatFile: (file) => { void chatFiles.open(file); },
     // Chat tab "Export" → native Save As, defaulting to .markdraw/chats.
     onExportChat: handleExportChat,
   });
@@ -475,9 +475,7 @@ export function App() {
     roots: () => rootPaths(),
     resolveToolPath: (path) => {
       const resolved = resolveWorkspacePath(Array.from(rootPaths().values()), path);
-      return "error" in resolved
-        ? null
-        : { rootPath: resolved.root.path, path: resolved.rel.replace(/^(?:\.?\/)+/, "").replace(/\/(?:\.?\/)+/g, "/") };
+      return "error" in resolved ? null : { rootPath: resolved.root.path, path: resolved.rel };
     },
     // Any other read error (a binary file, a permission) is told by the loader.
     isGone: async ({ rootPath, path }) => {
@@ -488,7 +486,6 @@ export function App() {
         return /os error (?:2|3|20)\b/i.test(String(e));
       }
     },
-    openFolder: (rootPath) => folder.openFolderPath(rootPath),
     openFile: (path, rootId) =>
       tabActions.openFile(
         { kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path },
@@ -496,6 +493,8 @@ export function App() {
       ),
     onGone: (path) =>
       showToast({ title: m.ai_message_file_gone(), description: path, duration: 4000 }),
+    onFolderClosed: (path) =>
+      showToast({ title: m.ai_message_file_folder_closed(), description: path, duration: 4000 }),
   });
 
   // Load the AI config (ai.json merged with builtins) once at startup, then

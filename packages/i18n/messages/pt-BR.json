@@ -421,6 +421,7 @@
   "ai_message_file_tree_deleted": "Excluído",
   "ai_message_file_open": "Abrir {path} ({status})",
   "ai_message_file_gone": "Este arquivo não está mais lá.",
+  "ai_message_file_folder_closed": "A pasta deste arquivo está fechada.",
   "ai_message_stack_failed": "Falha:",
   "ai_message_stack_framework_frames": "frames do framework",
   "ai_message_stack_empty": "Sem pilha de chamadas",

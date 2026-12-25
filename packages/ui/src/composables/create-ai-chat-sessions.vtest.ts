@@ -753,7 +753,7 @@ describe("createAiChatSessions — what a reopened chat still says (MRK-236)", (
       sessions: createAiChatSessions({
         getProvider: () => provider,
         locateFile: (path) => ({ rootPath: "/w", path }),
-        openFile: (path, file) => opened.push([path, file]),
+        openFile: (file) => opened.push(file),
       }),
     }));
     try {
@@ -772,8 +772,8 @@ describe("createAiChatSessions — what a reopened chat still says (MRK-236)", (
       expect(reply!.error).toEqual({ code: "network", message: "offline" });
       expect(reply!.tools![0]!.file).toEqual({ rootPath: "/w", path: "a.md" });
       expect(store.error()).toBeNull();
-      store.openFile!("a.md", reply!.tools![0]!.file);
-      expect(opened).toEqual([["a.md", { rootPath: "/w", path: "a.md" }]]);
+      store.openFile!(reply!.tools![0]!.file!);
+      expect(opened).toEqual([{ rootPath: "/w", path: "a.md" }]);
     } finally {
       dispose();
     }

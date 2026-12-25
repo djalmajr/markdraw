@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "./support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 type Tauri = TauriFixtures["tauri"];
@@ -111,6 +112,28 @@ describe("MRK-236 the conversation", () => {
       // visible one is the first.
       await expect(screen.getByText("This file is no longer there.").first()).toBeVisible();
       expect(await titles()).toEqual(["Plan one"]);
+    },
+  );
+
+  test(
+    "the row of a file whose folder was closed says so, and opens no folder",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const create = `#mock-tool app__create_file ${JSON.stringify({ path: "plan.md", content: "# Plan\n" })}`;
+      await send(screen, tauri, create);
+      // The menu of the folder, as a person closes it.
+      await tauri.evalJs(
+        `(() => { const b = document.querySelector('.workspace-root-actions button'); if (!(b instanceof HTMLElement)) throw new Error('folder menu button not found'); b.click(); return 'opened'; })()`,
+      );
+      await screen.getByRole("menuitem", "Close Workspace").tap();
+      const folders = async () =>
+        Number(await tauri.evalJs("document.querySelectorAll('.workspace-root-name').length"));
+      await expect.poll(folders).toBe(0);
+
+      await screen.getByRole("button", "Open plan.md (Added)").tap();
+      await expect(screen.getByText("The folder of this file is closed.").first()).toBeVisible();
+      expect(await settled(folders)).toBe(0);
     },
   );
 

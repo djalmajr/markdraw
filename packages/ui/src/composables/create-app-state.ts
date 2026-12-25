@@ -232,7 +232,7 @@ interface AppStateConfig {
   /** Where the path of a finished chat tool call is on the disk. */
   locateChatFile?: (path: string, source?: string) => ChatFileLocation | null;
   /** Open a file that a chat reply created or changed. */
-  openChatFile?: (path: string, file?: ChatFileLocation) => void;
+  openChatFile?: (file: ChatFileLocation) => void;
   /** Export a chat transcript (the host shows a Save dialog + writes the file). */
   onExportChat?: (payload: { title: string; markdown: string }) => void;
   /** Host Accept/Reject gate for prompt-tier tool calls, enforced by the

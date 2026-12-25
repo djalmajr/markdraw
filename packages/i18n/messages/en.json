@@ -421,6 +421,7 @@
   "ai_message_file_tree_deleted": "Deleted",
   "ai_message_file_open": "Open {path} ({status})",
   "ai_message_file_gone": "This file is no longer there.",
+  "ai_message_file_folder_closed": "The folder of this file is closed.",
   "ai_message_stack_failed": "Failed:",
   "ai_message_stack_framework_frames": "framework frames",
   "ai_message_stack_empty": "No stack trace",

@@ -79,6 +79,9 @@ export interface AiSkillEntry {
  *  registry (type-only), which parks and restores the composer's tracked
  *  tokens as-is. */
 export type TrackedRef = { entry: AiMentionEntry; kind: "mention" } | { itemId: string; kind: "item" };
+/** A reference of a message that was sent or queued and did not settle yet:
+ *  how many messages hold it, and whether the person took it out meanwhile. */
+type ConsumedRef = { count: number; ref: TrackedRef; removed?: boolean };
 type SlashMatch =
   | { command: SlashCommandDef; description?: string; kind: "command"; name: string }
   | { description?: string; kind: "skill"; name: string; skill: AiSkillEntry };
@@ -571,6 +574,20 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     if (skillQuery() !== null && skillMatches().length === 0) setSkillQuery(null);
   }
 
+  // The skills arrive with no key pressed: moving the caret sends no input
+  // event, so what is before it is read again. Off the "$" word, the list stays
+  // closed and Enter sends the message.
+  createEffect(
+      () => props.skills,
+      () =>
+        untrack(() => {
+          if (skillQuery() === null || !textarea) return;
+          const upToCaret = textarea.value.slice(0, textarea.selectionStart ?? textarea.value.length);
+          const match = SKILL_RE.exec(upToCaret);
+          if ((match?.[2] ?? null) !== skillQuery()) setSkillQuery(match?.[2] ?? null);
+        }),
+    );
+
   createEffect(
       () => skillQuery() !== null,
       (open, wasOpen) => {
@@ -609,7 +626,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   // actually fires — counted, because the SAME ref can ride two in-flight
   // sends (a steering send while a turn streams).
   const [inlineRefs, setInlineRefs] = createSignal<Map<string, TrackedRef>>(new Map());
-  const [consumedRefs, setConsumedRefs] = createSignal<Map<string, number>>(new Map());
+  const [consumedRefs, setConsumedRefs] = createSignal<Map<string, ConsumedRef>>(new Map());
   // Mention identities whose context item didn't exist yet at removal time
   // (the host resolves file content ASYNC, so a token can die before its
   // item lands). Item refs never queue here — their item exists synchronously
@@ -890,7 +907,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       const next = new Map(prev);
       for (const ref of tracked.values()) {
         const identity = refIdentity(ref);
-        next.set(identity, (next.get(identity) ?? 0) + 1);
+        // Referenced again: this send needs the item, whatever was removed before.
+        next.set(identity, { count: (next.get(identity)?.count ?? 0) + 1, ref });
       }
       return next;
     });
@@ -916,12 +934,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       const next = new Map(consumedRefs());
       for (const ref of tracked.values()) {
         const identity = refIdentity(ref);
-        const count = next.get(identity) ?? 0;
-        if (count <= 1) {
-          next.delete(identity);
-          released.push(ref);
+        const consumed = next.get(identity);
+        if (consumed && consumed.count > 1) {
+          next.set(identity, { ...consumed, count: consumed.count - 1 });
         } else {
-          next.set(identity, count - 1);
+          next.delete(identity);
+          // Removed meanwhile: a second removal would wait for an item that
+          // never comes, and take the next mention of the same file.
+          if (!consumed?.removed) released.push(ref);
         }
       }
       setConsumedRefs(next);
@@ -961,6 +981,15 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       if (!findMentionItem(ref.entry)) removeTrackedRef(ref);
     }
     if (kept.size !== inlineRefs().size) setInlineRefs(kept);
+    // A message already sent or queued reads the context when it runs, so its
+    // mention goes too, also when the file is still being read.
+    const consumed = new Map(consumedRefs());
+    for (const [identity, sent] of consumed) {
+      if (sent.removed || sent.ref.kind !== "mention" || !isActiveFile(sent.ref.entry)) continue;
+      consumed.set(identity, { ...sent, removed: true });
+      if (!findMentionItem(sent.ref.entry)) removeTrackedRef(sent.ref);
+    }
+    setConsumedRefs(consumed);
     for (const item of props.contextItems ?? []) {
       if (isActiveFile(item)) props.onRemoveContext?.(item.id);
     }
@@ -1181,6 +1210,12 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     setInput(next);
     setInlineRefs((prev) => new Map(prev).set(token, { entry: file, kind: "mention" }));
     setMentionQuery(null);
+    // Wanted again: an earlier removal still waiting must not take it.
+    setPendingRemovals((prev) => {
+      const next = new Set(prev);
+      next.delete(mentionIdentity(file));
+      return next;
+    });
     props.onMention?.(file);
     queueMicrotask(() => {
       ta.focus();

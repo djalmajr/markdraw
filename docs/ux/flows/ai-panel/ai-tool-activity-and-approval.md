@@ -48,7 +48,7 @@ Deixar o assistente ler o workspace mantendo o controle sobre as ações.
 2. Para uma ferramenta que exige confirmação, **conferir o cartão inline** "Allow this tool to run?" com "Details" → **"Accept" executa** a ferramenta; **"Reject" nega**. Fazer as duas coisas, uma em cada chamada.
 3. No seletor de modo, **alternar para "Build"** → nenhum cartão de aprovação aparece.
 4. Alternar para "Plan" → o turno roda sem ferramentas: nenhuma linha de ferramenta nem cartão de aprovação aparece.
-5. **Clicar na linha de um arquivo criado ou alterado** (com o mock: `#mock-tool app__create_file {"path": "a.md"}`), ou pressionar Enter nela → o arquivo abre. Se ele não existe mais, o aviso "This file is no longer there." aparece.
+5. **Clicar na linha de um arquivo criado ou alterado** (com o mock: `#mock-tool app__create_file {"path": "a.md"}`), ou pressionar Enter nela → o arquivo abre. Se ele não existe mais, o aviso "This file is no longer there." aparece; se a pasta dele foi fechada, aparece "The folder of this file is closed.", e nenhuma pasta é aberta. Um arquivo que o aplicativo não sabe qual é, ou que está fora das pastas abertas, é só texto.
 6. Variações: cartões simultâneos de ferramentas internas e de MCP aparecem lado a lado, cada um decidindo uma vez; argumentos hostis são renderizados escapados; desmontar ou parar não conta como recusa.
 
 ## Resultado esperado

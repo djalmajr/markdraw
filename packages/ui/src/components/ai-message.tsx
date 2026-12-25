@@ -31,6 +31,7 @@ import type {
   ToolActivity,
   TurnUsage,
 } from "../composables/create-ai-chat-store.ts";
+import { isInsideItsFolder } from "../composables/create-ai-chat-files.ts";
 import {
   renderChatMarkdown,
   renderStreamingChatMarkdown,
@@ -108,7 +109,7 @@ export interface AiMessageProps {
    *  again from the history is only shown. */
   errorIsNew?: boolean;
   /** Open a file that this reply created or changed. */
-  onOpenFile?: (path: string, file?: ChatFileLocation) => void;
+  onOpenFile?: (file: ChatFileLocation) => void;
   /** Restore the conversation up to this (user) turn. The action renders
    *  only when this is provided. */
   onRestoreCheckpoint?: () => void;
@@ -450,16 +451,16 @@ function answeredError(tool: ToolActivity): boolean {
   );
 }
 
-/** A row of the FileTree and the call behind it. */
-type ChangedFile = FileTreeEntry & { tool: ToolActivity };
-
 /** Files created/edited in the turn, deduped by normalized path (first
  *  wins). Only `done` calls count: a running, failed or rejected
  *  create/edit never touched the file, so it must not show up as
  *  added/modified. */
-function changedFiles(tools: ToolActivity[]): ChangedFile[] {
+function changedFiles(
+  tools: ToolActivity[],
+  openFile: ((file: ChatFileLocation) => void) | undefined,
+): FileTreeEntry[] {
   const seen = new Set<string>();
-  const files: ChangedFile[] = [];
+  const files: FileTreeEntry[] = [];
   for (const tool of tools) {
     if (tool.status !== "done" || isRejectedTool(tool) || answeredError(tool)) continue;
     const name = toolDisplayName(tool.toolName).toLowerCase();
@@ -471,9 +472,25 @@ function changedFiles(tools: ToolActivity[]): ChangedFile[] {
           : undefined;
     if (!status) continue;
     const path = normalizeFileTreePath(toolTargetPath(tool));
-    if (!path || seen.has(path)) continue;
-    seen.add(path);
-    files.push({ path, status, tool, ...(name === "create_folder" ? { folder: true } : {}) });
+    if (!path) continue;
+    // One row for one file. The recorded place says which file it is; without
+    // one, the same words of two servers can be two files.
+    const file = tool.file && isInsideItsFolder(tool.file) ? tool.file : undefined;
+    const identity = file
+      ? `${file.rootPath}\n${file.path}`
+      : `${tool.source ?? ""}\n${toolTargetPath(tool).startsWith("/") ? "/" : ""}${path}`;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    files.push({
+      path,
+      status,
+      ...(name === "create_folder"
+        ? { folder: true }
+        : file && openFile
+          ? { onSelect: () => openFile(file) }
+          : // The app does not know which file it is, or it is out of reach.
+            { inert: true }),
+    });
   }
   return files;
 }
@@ -593,11 +610,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
   };
 
   const segments = createMemo(() => partitionTools(props.tools ?? []));
-  const files = createMemo(() => changedFiles(props.tools ?? []));
-  function openChangedFile(path: string): void {
-    const tool = files().find((file) => file.path === path)?.tool;
-    if (tool) props.onOpenFile?.(toolTargetPath(tool), tool.file);
-  }
+  const files = createMemo(() => changedFiles(props.tools ?? [], props.onOpenFile));
   const reasoningDurationSeconds = (): number | undefined => {
     if (props.streaming) {
       const startedAt = props.reasoningStartedAt;
@@ -828,12 +841,9 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
                 files={files()}
                 // A row opens its file; it is never the selected one of a list.
                 selectedPath=""
-                onSelect={openChangedFile}
                 labels={{
-                  file: props.onOpenFile
-                    ? (path, status) =>
-                        (useLocale(), m.ai_message_file_open({ path, status: status ?? "" }))
-                    : undefined,
+                  file: (path, status) =>
+                    (useLocale(), m.ai_message_file_open({ path, status: status ?? "" })),
                   empty: (useLocale(), m.ai_message_file_tree_empty()),
                   added: (useLocale(), m.ai_message_file_tree_added()),
                   modified: (useLocale(), m.ai_message_file_tree_modified()),

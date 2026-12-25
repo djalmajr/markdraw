@@ -93,7 +93,7 @@ export interface AiChatSessionsConfig {
   onAssistantTurn?: (content: string) => void;
   /** See `AiChatStoreConfig` (forwarded to every session store). */
   locateFile?: (path: string, source?: string) => ChatFileLocation | null;
-  openFile?: (path: string, file?: ChatFileLocation) => void;
+  openFile?: (file: ChatFileLocation) => void;
   /** Title generation from the first user message; injected for purity/testing. */
   deriveTitle?: (firstUserMessage: string) => string;
   /** Engine-level Accept/Reject gate, forwarded to every session store. */

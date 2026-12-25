@@ -51,7 +51,7 @@ const HISTORY: ChatTurn[] = [
   { role: "assistant", content: "a2" },
 ];
 
-function quietStore(initialMessages: ChatTurn[] = [], openFile?: (path: string, file?: unknown) => void) {
+function quietStore(initialMessages: ChatTurn[] = [], openFile?: (file: unknown) => void) {
   return createAiChatStore({
     getProvider: () =>
       provider(async function* () {
@@ -164,11 +164,43 @@ describe("the row of a file of the assistant", () => {
     expect(second.tagName).toBe("BUTTON");
     expect(second.tabIndex).toBe(0);
     act(() => fireEvent.click(second));
-    expect(openFile.mock.calls).toEqual([["two/notes.md", { rootPath: "/w/two", path: "notes.md" }]]);
+    expect(openFile.mock.calls).toEqual([[{ rootPath: "/w/two", path: "notes.md" }]]);
     act(() => fireEvent.click(first));
-    expect(openFile.mock.calls[1]).toEqual(["one/notes.md", { rootPath: "/w/one", path: "notes.md" }]);
+    expect(openFile.mock.calls[1]).toEqual([{ rootPath: "/w/one", path: "notes.md" }]);
     act(() => switchLocale("es"));
     expect(screen.getByRole("button", { name: "Abrir two/notes.md (Modificado)" })).toBeTruthy();
+  });
+
+  it.each([
+    ["a file that the app does not place", { file: undefined, source: "disk" }],
+    ["a chat kept before the place was recorded", { file: undefined }],
+    ["a kept place that leads out of its folder", { file: { rootPath: "/w/one", path: "../secret.md" } }],
+  ])("%s is text, not a button", (_, more) => {
+    const openFile = vi.fn();
+    const reply: ChatTurn = { role: "assistant", content: "", tools: [call("1", "edit_file", "one/notes.md", more)] };
+    render(() => <AiPanel store={quietStore([{ role: "user", content: "q" }, reply], openFile)} />);
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    const row = document.querySelector('[data-status="modified"]')!;
+    expect(row.textContent).toBe("Modifiednotes.md");
+    act(() => fireEvent.click(row));
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("the same path of two servers is two rows, and only the known one opens", () => {
+    const openFile = vi.fn();
+    const reply: ChatTurn = {
+      role: "assistant",
+      content: "",
+      tools: [
+        call("1", "edit_file", "one/notes.md", { file: undefined, source: "disk", toolName: "disk__edit_file" }),
+        call("2", "edit_file", "one/notes.md"),
+        call("3", "edit_file", "./one//notes.md", { file: { rootPath: "/w/one", path: "notes.md" } }),
+      ],
+    };
+    render(() => <AiPanel store={quietStore([{ role: "user", content: "q" }, reply], openFile)} />);
+    expect(document.querySelectorAll('[data-status="modified"]')).toHaveLength(2);
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Open one/notes.md (Modified)" })));
+    expect(openFile.mock.calls).toEqual([[{ rootPath: "/w/one", path: "notes.md" }]]);
   });
 
   it("a created folder and a creation that did not happen offer nothing to open", () => {
@@ -292,6 +324,18 @@ describe('"$" typed before the skills are loaded', () => {
     expect(items()).toHaveLength(0);
   });
 
+  it("does not open it after the caret left the $ word, and Enter sends the message", async () => {
+    const [skills, setSkills] = createSignal<AiSkillEntry[]>([]);
+    const store = quietStore();
+    render(() => <AiPanel store={store} skills={skills()} />);
+    const field = type("hello $ag");
+    field.setSelectionRange(2, 2);
+    act(() => setSkills([SKILL]));
+    expect(items()).toHaveLength(0);
+    act(() => fireEvent.keyDown(field, { key: "Enter" }));
+    await waitFor(() => expect(store.messages()[0]?.content).toBe("hello $ag"));
+  });
+
   it("does not open it after the person left the field", () => {
     const { arrive } = late();
     const field = type("$ag");
@@ -303,8 +347,9 @@ describe('"$" typed before the skills are loaded', () => {
 });
 
 describe("one chip for one file", () => {
-  /** The real app state with notes.md open in folder "r", and what is sent. */
-  function app() {
+  /** The real app state with notes.md open in folder "r", and what is sent.
+   *  The first reply waits for `hold`. */
+  function app(hold?: Promise<void>) {
     const sent: AIMessage[][] = [];
     const { state, dispose } = createRoot((dispose) => ({
       dispose,
@@ -316,6 +361,7 @@ describe("one chip for one file", () => {
         createAIProvider: () =>
           provider(async function* (messages) {
             sent.push([...messages]);
+            if (sent.length === 1) await hold;
             yield { type: "text-delta", text: "ok" };
             yield { type: "done" };
           }),
@@ -350,7 +396,7 @@ describe("one chip for one file", () => {
       await waitFor(() => expect(sent).toHaveLength(1));
       return sent[0]!.at(-1)!.content;
     };
-    return { state, mention, mount, send };
+    return { state, mention, mount, send, sent };
   }
   const chips = () => [...document.querySelectorAll(".ai-context-chip-label")].map((chip) => chip.textContent);
   const remove = () => act(() => fireEvent.click(screen.getAllByRole("button", { name: "Remove from context" })[0]!));
@@ -393,6 +439,71 @@ describe("one chip for one file", () => {
     act(() => arrive());
     expect(state.aiContextItems()).toEqual([]);
     expect(await send("hi")).toBe("hi");
+  });
+
+  const enter = () => act(() => fireEvent.keyDown(composer(), { key: "Enter" }));
+  const pick = () => {
+    type("@notes");
+    act(() => fireEvent.mouseDown(document.querySelector(".ai-mention-item")!));
+  };
+
+  it.each(["before", "after"])("a queued mention that lands %s the removal is not sent, and a new mention is", async (order) => {
+    let finish = () => {};
+    const { state, mention, mount, sent } = app(new Promise<void>((resolve) => (finish = resolve)));
+    let arrive = () => {};
+    mount((file) => void (arrive = () => mention(file)));
+    type("one");
+    enter();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    pick();
+    enter();
+    if (order === "before") act(() => arrive());
+    remove();
+    if (order === "after") act(() => arrive());
+    expect(state.aiContextItems()).toEqual([]);
+    finish();
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]!.at(-1)!.content).toBe("@notes.md");
+    await waitFor(() => expect(state.aiSessions.activeStore().streaming()).toBe(false));
+    // The queued send settles just after its reply, and releases its mention.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+
+    // Nothing is left waiting to take the file out again, from the tree or "@".
+    act(() => mention(FILE));
+    expect(state.aiContextItems()).toHaveLength(1);
+    act(() => state.removeAiContext(state.aiContextItems()[0]!.id));
+    pick();
+    act(() => arrive());
+    expect(state.aiContextItems().map((item) => item.path)).toEqual(["notes.md"]);
+    enter();
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]!.at(-1)!.content).toContain("r-TEXT");
+  });
+
+  it("a mention whose reading never ended does not take the next one", () => {
+    const { state, mention, mount } = app();
+    let reads = 0;
+    mount((file) => void (++reads === 2 && mention(file)));
+    pick();
+    type("");
+    pick();
+    flush();
+    expect(state.aiContextItems().map((item) => item.path)).toEqual(["notes.md"]);
+  });
+
+  it("the file goes, a selection of it stays", async () => {
+    const { state, mount, send } = app();
+    act(() =>
+      state.addAiContext({ id: "sel", kind: "selection", label: "notes.md:1-1", path: "notes.md", content: "SELECTED" }),
+    );
+    mount();
+    expect(chips()).toEqual(["notes.md", "notes.md:1-1"]);
+    remove();
+    expect(chips()).toEqual(["notes.md:1-1"]);
+    const content = await send("hi");
+    expect(content).toContain("SELECTED");
+    expect(content).not.toContain("NOTES-TEXT");
   });
 
   it("the same path in another folder is another file: it keeps its own chip", () => {
