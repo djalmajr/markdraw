@@ -1,5 +1,6 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { EditorView } from "@codemirror/view";
 import { useDroppable } from "../lib/dnd/index.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
@@ -18,7 +19,7 @@ import { ContentToolbar } from "./content-toolbar.tsx";
 import { Editor, type EditorApi } from "./editor.tsx";
 import { EditorToolbar } from "./editor-toolbar.tsx";
 import { EmptyState } from "./empty-state.tsx";
-import { MediaViewer } from "./media-viewer.tsx";
+import { MediaViewer, type MediaViewReader } from "./media-viewer.tsx";
 import { PaneNotice } from "./pane-notice.tsx";
 import { Preview } from "./preview.tsx";
 import { HtmlPreview } from "./html-preview.tsx";
@@ -273,6 +274,14 @@ export function PaneView(props: PaneViewProps) {
     return props.resolveFileSrc(rootId, f.path);
   };
 
+  // The tab the image or PDF on the screen belongs to.
+  const mediaTab = () => {
+    const f = pane().selectedFile();
+    const tab = pane().tabs.getActiveTab?.();
+    return f && tab?.filePath === f.path && tab.rootId === docRootId() ? tab : undefined;
+  };
+  let readMediaView: MediaViewReader | undefined;
+
   // A `.excalidraw` file opens in the embedded Excalidraw editor instead of the
   // editor/preview pipeline. Desktop-only: the host must provide
   // `renderExcalidraw` (the extension doesn't, so it never enters this branch).
@@ -370,9 +379,40 @@ export function PaneView(props: PaneViewProps) {
     },
   );
 
-  pane().tabs.setScrollCapture?.((tabId) => {
+  /** The editor on the screen, when it holds the text of that tab. */
+  function visibleEditor(tabId: string): EditorView | null {
+    const api = (pane() as PaneStore & { editorApi?: EditorApi }).editorApi;
+    if (!editorPanelRef?.isConnected || editorPanelRef.hidden || !api?.holdsDocument(tabId)) return null;
+    return EditorView.findFromDOM(editorPanelRef);
+  }
+
+  // True from the moment a tab is shown until its text is where it was left.
+  // The place is given once: after that the person is the one who scrolls.
+  let editorPlacePending = false;
+  function placeEditor() {
+    const tab = untrack(() => pane().tabs.getActiveTab?.());
+    const view = editorPlacePending && tab ? visibleEditor(tab.id) : null;
+    if (!view) return;
+    editorPlacePending = false;
+    if (!tab?.editorPlace) return;
+    view.dispatch({ effects: tab.editorPlace });
+    // Reads the layout, which scrolls now: a tab left before the next frame
+    // would be kept at the top.
+    view.lineBlockAtHeight(0);
+  }
+  createEffect(
+    () => pane().tabs.activationVersion?.(),
+    () => {
+      placeBeforeMode = null;
+      editorPlacePending = true;
+      // After the editor took the text of this tab, in this same update.
+      queueMicrotask(placeEditor);
+    },
+  );
+  function capturePreviewPlace(tabId: string): TabScrollPositions {
     const content = previewPanelRef?.querySelector<HTMLElement>(".content");
-    if (!content) return {};
+    // In Edit the panel is gone, and what is left of it measures nothing.
+    if (!content?.isConnected) return {};
     const article = content.querySelector<HTMLElement>(".doc-body");
     // While a file loads the old article remains hidden in the DOM. Only a
     // drawn article tagged with this very tab may update its saved position.
@@ -380,16 +420,52 @@ export function PaneView(props: PaneViewProps) {
       return {};
     }
     return capturePreviewScroll(article, content);
-  });
+  }
+
+  // What the panels showed when the mode last changed: Edit and Preview each
+  // take the other off the screen, and its place with it.
+  let placeBeforeMode: { tabId: string; place: TabScrollPositions } | null = null;
+
+  /** The place of the tab: from the panels on the screen, and for one that the
+   *  mode took away, the last it showed. */
+  function capturePlace(tabId: string): TabScrollPositions {
+    const editor = editorPlacePending ? null : visibleEditor(tabId);
+    return {
+      ...(placeBeforeMode?.tabId === tabId ? placeBeforeMode.place : undefined),
+      ...capturePreviewPlace(tabId),
+      ...(editor ? { editorPlace: editor.scrollSnapshot() } : undefined),
+    };
+  }
+
+  createEffect(
+    () => {
+      const mode = editorMode();
+      // Read here and not in the effect: the panels still show the mode before.
+      untrack(() => {
+        const tabId = pane().tabs.activeTabId?.();
+        if (tabId) placeBeforeMode = { tabId, place: capturePlace(tabId) };
+      });
+      return mode;
+    },
+    // A tab shown in Preview gets the place of its editor when that appears.
+    () => queueMicrotask(placeEditor),
+  );
+
+  pane().tabs.setScrollCapture?.((tabId) => ({
+    ...capturePlace(tabId),
+    mediaView: readMediaView?.(tabId),
+  }));
 
   const getTabScrollRestore = () => {
     const tab = pane().tabs.getActiveTab?.();
     if (!tab) return null;
+    // Back from Edit in the same visit: newer than what the tab kept.
+    const seen = placeBeforeMode?.tabId === tab.id ? placeBeforeMode.place : undefined;
     return {
       tabId: tab.id,
       path: tab.filePath,
-      scrollTop: tab.previewScrollTop,
-      anchor: tab.previewScrollAnchor,
+      scrollTop: seen?.previewScrollTop ?? tab.previewScrollTop,
+      anchor: seen?.previewScrollAnchor ?? tab.previewScrollAnchor,
     };
   };
 
@@ -420,6 +496,8 @@ export function PaneView(props: PaneViewProps) {
   // The pane carries them as ad-hoc fields so the host can find them
   // via `paneManager.activePane()`.
   (pane() as PaneStore & { setScrollToLine?: (line: number) => void }).setScrollToLine = (line) => {
+    // A jump asked for while the editor is hidden wins over the place it had.
+    editorPlacePending = false;
     setEditorScrollToLine(line);
     setEditorScrollToLineVersion((v) => v + 1);
   };
@@ -585,6 +663,9 @@ export function PaneView(props: PaneViewProps) {
               src={mediaSrc()}
               loadBlob={mediaBlob()}
               fileName={pane().selectedFile()!.name}
+              tabId={mediaTab()?.id ?? null}
+              view={mediaTab()?.mediaView}
+              onViewReader={(read) => { readMediaView = read; }}
               onFailedChange={(failed) => setMediaFailed(untrack(pane), failed)}
             />
           </div>
@@ -657,6 +738,7 @@ export function PaneView(props: PaneViewProps) {
                 // Ad-hoc handle on the pane so the host (⌘I / inline overlay)
                 // can read the selection and apply AI edits to THIS pane.
                 (pane() as PaneStore & { editorApi?: EditorApi }).editorApi = api;
+                queueMicrotask(placeEditor);
               }}
               onSelectionPopover={onSelectionPopover}
               redoTrigger={editorRedoTrigger()}

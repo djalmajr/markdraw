@@ -260,7 +260,7 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
     if (!survivor) {
       // File the survivor does not hold: append in the background with
       // the live buffer.
-      const id = openMergedTab(target, tab, buffer);
+      const id = openMergedTab(source, target, tab, buffer);
       onMerged({ source, target, tab, targetId: id });
       placed.set(key, { id, editorContent: buffer.editorContent, savedContent: buffer.savedContent, needsLoad: tab.needsLoad, active: false });
       continue;
@@ -317,15 +317,16 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
     // Both dirty and different: append the closing tab as a separate tab
     // (`openTab` gives it a `#n` id) so both versions stay visible. The
     // local record keeps pointing at the first version.
-    onMerged({ source, target, tab, targetId: openMergedTab(target, tab, buffer) });
+    onMerged({ source, target, tab, targetId: openMergedTab(source, target, tab, buffer) });
   }
 }
 
-function openMergedTab(target: PaneStore, tab: TabState, buffer: MergedBuffer): TabId {
+function openMergedTab(source: PaneStore, target: PaneStore, tab: TabState, buffer: MergedBuffer): TabId {
   const entry: FSEntry = { name: tab.fileName, path: tab.filePath, kind: "file" };
   const id = target.tabs.openTab(entry, tab.rootId, { background: true, append: true });
   target.tabs.updateTabContent(id, {
     ...buffer,
+    ...source.tabs.placeOf(tab.id),
     includePaths: tab.includePaths,
     needsLoad: tab.needsLoad,
     diskChange: tab.diskChange,

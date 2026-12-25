@@ -13,6 +13,10 @@ coverage:
   - `packages/ui/src/components/tab-bar.vtest.tsx:244`
   - `packages/core/src/tabs.test.ts`
   - `tests/e2e/tauri/bugbash/middle-click-closes-own-pane.e2e.ts`
+  - `tests/e2e/tauri/reopened-tab-keeps-its-place.e2e.ts`
+  - `tests/e2e/tauri/save-draft-of-the-other-pane.e2e.ts`
+  - `packages/ui/src/composables/create-tab-store.test.ts`
+  - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
 files:
   - packages/ui/src/components/tab-bar.tsx
   - packages/ui/src/components/confirm-dialog.tsx
@@ -28,10 +32,11 @@ Desafogar as abas sem perder o lugar.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. **Clicar no × da aba** ("Close Tab"), **clicar com o botão do meio na aba** ou pressionar `Ctrl+W` → a aba fecha; com alterações não salvas, o aplicativo pergunta antes.
-2. **Pressionar `Ctrl+Shift+T`** → a aba fechada é restaurada.
+2. **Pressionar `Ctrl+Shift+T`** → a aba fechada é restaurada, como aba fixa e no mesmo lugar do texto em que estava, em "Edit" e em "Preview". Se o arquivo ficou mais curto no disco, ela abre no lugar mais próximo que ainda existe.
 3. No menu de contexto da aba, **clicar em "Close Others"**, **"Close to the Right"** ou **"Close All"** → as abas correspondentes fecham.
 4. **Clicar no +** ("New Tab") → abre uma aba rascunho (scratch).
-5. Variação: fechar a última aba devolve o painel para "Select a file".
+5. Variação: **com a tela dividida e o outro painel ativo, levar o foco ao × de um rascunho, pressionar Enter, escolher "Save" e dar um nome** → o arquivo salvo abre no painel onde o rascunho estava, que passa a ser o ativo. O rascunho salvo, por aqui ou com `Ctrl+S`, vira uma aba fixa: o próximo clique na árvore não toma o lugar dela. Salvo em uma subpasta de uma pasta já aberta, ele abre dentro dela. Se o arquivo salvo não puder ser aberto (por exemplo, um `.txt`), o rascunho continua na tela. O × de uma aba com texto não salvo aparece com o ponteiro na aba ou com o foco do teclado nele.
+6. Variação: fechar a última aba devolve o painel para "Select a file".
 
 ## Resultado esperado
-A faixa de abas corresponde a cada ação; reabrir restaura a aba fechada.
+A faixa de abas corresponde a cada ação; reabrir restaura a aba fechada no lugar em que ela estava.
