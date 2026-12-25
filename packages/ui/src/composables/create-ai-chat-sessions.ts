@@ -22,6 +22,7 @@ import {
   deleteChatMessages,
   enforceSessionCap,
   getChatMessages,
+  hasStoredChatMessages,
   setChatMessages,
   setChatSessionsIndex,
   toPersistedTool,
@@ -50,6 +51,12 @@ export interface AiChatSessions {
   activeStore: () => AiChatStore;
   /** Live store for an OPEN session, else undefined (closed/archived). */
   storeFor: (id: string) => AiChatStore | undefined;
+  /** Whether a conversation, also a closed one, has a message, sent or
+   *  waiting. Stored ones that cannot be read count. */
+  hasMessages: (id: string) => boolean;
+  /** The id that its draft is parked under. Undefined when nobody opened it
+   *  since the app started: then it has no draft. */
+  draftIdOf: (id: string) => string | undefined;
   /** Bumped on any structural/message change — a reactivity hook for callers. */
   version: () => number;
 
@@ -561,6 +568,16 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     return records.get(id)?.store;
   }
 
+  function hasMessages(id: string): boolean {
+    const store = records.get(id)?.store;
+    if (store && (store.messages().length > 0 || store.queued().length > 0 || store.streaming())) return true;
+    return hasStoredChatMessages(id);
+  }
+
+  function draftIdOf(id: string): string | undefined {
+    return wireIds.get(id);
+  }
+
   function sessions(): AiChatSessionMeta[] {
     return metas().filter((m) => m.isOpen && !m.isArchived);
   }
@@ -609,6 +626,8 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     activeId,
     activeStore,
     storeFor,
+    hasMessages,
+    draftIdOf,
     version,
     createSession,
     forkSession,

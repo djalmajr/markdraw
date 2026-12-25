@@ -134,6 +134,8 @@ export interface AiDraftRegistry {
   /** Take the draft back: remove the entry, re-attach its items (when the
    *  host wired addContextItem) and return it; undefined when none is parked. */
   take(sessionId: string): AiParkedDraft | undefined;
+  /** Whether something written is parked: text, or a token. Changes nothing. */
+  has(sessionId: string): boolean;
   /** Drop the draft and the edit without restoring — the session was deleted. */
   drop(sessionId: string): void;
   /** Park an edit in progress. The draft behind it is the entry of `set`. */
@@ -171,6 +173,11 @@ export function createAiDraftRegistry(deps: AiDraftRegistryDeps = {}): AiDraftRe
       entries.delete(sessionId);
       attachItems(draft);
       return draft;
+    },
+    has(sessionId) {
+      return [entries.get(sessionId), edits.get(sessionId)].some(
+        (draft) => draft !== undefined && (draft.text.trim() !== "" || draft.tokens.length > 0),
+      );
     },
     drop(sessionId) {
       entries.delete(sessionId);
