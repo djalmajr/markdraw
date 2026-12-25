@@ -42,6 +42,8 @@ export interface MediaViewerProps {
   /** True when the file on the screen could not be read or displayed, and
    *  false once the viewer leaves a file that had failed. */
   onFailedChange?: (failed: boolean) => void;
+  /** The file is on the screen. */
+  onLoaded?: () => void;
 }
 
 export type MediaViewReader = (tabId: string) => MediaView | undefined;
@@ -111,6 +113,7 @@ export function MediaViewer(props: MediaViewerProps) {
           onShown={(read) => { shown = { tabId: current.tabId, read }; }}
           fileName={props.fileName}
           onFailedChange={props.onFailedChange}
+          onLoaded={props.onLoaded}
         />
       )}
     </Show>
@@ -123,6 +126,7 @@ function MediaFile(props: {
   onShown: (read: () => MediaView | undefined) => void;
   fileName: string;
   onFailedChange?: (failed: boolean) => void;
+  onLoaded?: () => void;
 }) {
   // Constant for this instance: another source is another `MediaFile`.
   const { kind, src, loadBlob } = untrack(() => props.source);
@@ -398,6 +402,7 @@ function MediaFile(props: {
       if (fit()) setScale(computeFitScale());
       // Mounting the canvases (via pageCount) drives the render effect.
       setPageCount(doc.numPages);
+      props.onLoaded?.();
     } catch (e) {
       // Leaving the file already released the worker, and its failure says
       // nothing about the file on the screen.
@@ -650,6 +655,9 @@ function MediaFile(props: {
                 src={effectiveSrc()!}
                 alt={props.fileName}
                 style={imageStyle()}
+                onLoad={() => {
+                  if (!left) props.onLoaded?.();
+                }}
                 onError={() => {
                   if (left) return;
                   setImageError(true);

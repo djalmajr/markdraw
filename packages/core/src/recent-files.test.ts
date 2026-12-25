@@ -159,6 +159,19 @@ describe("recent-files", () => {
     });
   });
 
+  it("puts a file before the first one that is older, and keeps ten", () => {
+    const file = (name: string) => ({ name, path: name, rootName: "w", rootPath: "/w" });
+    const names = () => getRecentFiles().map(({ name }) => name);
+    for (const name of ["a", "b", "c"]) addRecentFile(file(name));
+    addRecentFile(file("x"), ({ name }) => name <= "b");
+    expect(names()).toEqual(["c", "x", "b", "a"]);
+    addRecentFile(file("last"), () => false);
+    expect(names()).toEqual(["c", "x", "b", "a", "last"]);
+    for (const name of ["1", "2", "3", "4", "5"]) addRecentFile(file(name));
+    addRecentFile(file("late"), () => false);
+    expect(names()).toEqual(["5", "4", "3", "2", "1", "c", "x", "b", "a", "last"]);
+  });
+
   it("should clear all recent files", () => {
     addRecentFile({
       name: "Doc",

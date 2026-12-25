@@ -1249,7 +1249,7 @@ export function App() {
     if (!api) {
       return Promise.resolve("No active editor is available to apply the edit.");
     }
-    return Promise.resolve(api.proposeDiff(edit.find, edit.replace).message);
+    return Promise.resolve(state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)).message);
   }
 
   async function refreshMcpStatuses(): Promise<void> {
@@ -2669,14 +2669,14 @@ export function App() {
     });
     const opened = await folder.openFolderPath(recentFile.rootPath);
     if (!opened) {
-      state.handleRemoveRecentFile(recentFile.path, recentFile.rootPath);
+      state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       state.handleRemoveRecentFolder(recentFile.rootPath);
       return;
     }
 
     const entry = state.findEntryByPath(recentFile.path, recentFile.rootPath);
     if (!entry || entry.kind !== "file") {
-      state.handleRemoveRecentFile(recentFile.path, recentFile.rootPath);
+      state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       return;
     }
 
@@ -3108,12 +3108,6 @@ export function App() {
     const entry = state.findEntryByPath(file.path, file.rootId);
     if (!entry || entry.kind !== "file") return;
 
-    // Here too, because the tab may be a fixed one already.
-    state.pushRecentFile({
-      entry,
-      rootName: file.rootName,
-      rootPath: file.rootId,
-    });
     await handleOpenInNewTab(entry, file.rootId);
   }
 
@@ -3795,7 +3789,8 @@ export function App() {
         },
         "tab.reopen": (ev) => {
           ev.preventDefault();
-          tabStore().reopenClosedTab();
+          const reopened = tabStore().reopenClosedTab();
+          if (reopened?.isPinned) state.handleFileKept(reopened.rootId, reopened.filePath);
         },
         "tab.next": (ev) => {
           ev.preventDefault();
@@ -4171,6 +4166,7 @@ export function App() {
                 onFrameApi={registerExcalidrawFrame}
                 onSaveError={handleExcalidrawSaveError}
                 onEdit={events.onEdit}
+                onOpened={events.onOpened}
                 onOpenFailed={events.onOpenFailed}
               />
             )}

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, flush, onSettled, runWithOwner, type Setter } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, onSettled, runWithOwner, untrack, type Setter } from "solid-js";
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
@@ -57,7 +57,10 @@ import {
   addRecentFile,
   clearRecentFiles,
   getRecentFiles,
+  isPathWithin,
   moveRecentFiles,
+  movedRecentFile,
+  recentFilePath,
   removeRecentFile,
   removeRecentFilesAt,
 } from "@markdraw/core/recent-files.ts";
@@ -1470,6 +1473,7 @@ export function createAppState(config: AppStateConfig) {
 
   function handleClearRecentFiles() {
     clearRecentFiles();
+    gestures.clear();
     setRecentFiles([]);
   }
 
@@ -1484,18 +1488,30 @@ export function createAppState(config: AppStateConfig) {
   }
 
   function handleRemoveRecentFile(path: string, rootPath: string) {
+    gestures.delete(`${rootPath}/${path}`);
     const updated = removeRecentFile(path, rootPath);
     setRecentFiles(updated);
   }
 
   /** The file or folder at `from` is now at `to`, in the open folder at `rootPath`. */
   function handleRecentFilesMoved(from: string, to: string, rootPath: string) {
-    setRecentFiles(moveRecentFiles(from, to, { rootName: getRootFolderName(rootPath), rootPath }));
+    const root = { rootName: getRootFolderName(rootPath), rootPath };
+    const moved = [...gestures].filter(([path]) => isPathWithin(path, from));
+    // What was at the new name is no longer there.
+    for (const path of [...gestures.keys()]) if (isPathWithin(path, from) || isPathWithin(path, to)) gestures.delete(path);
+    for (const [, { file, at }] of moved) {
+      const now = movedRecentFile(file, from, to, root);
+      gestures.set(recentFilePath(now), { file: now, at });
+    }
+    const gone = [...notShown].filter((path) => isPathWithin(path, from));
+    for (const path of [...notShown]) if (isPathWithin(path, from) || isPathWithin(path, to) || isPathWithin(to, path)) notShown.delete(path);
+    for (const path of gone) notShown.add(to + path.slice(from.length));
+    setRecentFiles(moveRecentFiles(from, to, root));
   }
 
   /** The file or folder at this absolute path went to the Trash. */
   function handleRecentFilesTrashed(path: string) {
-    setRecentFiles(removeRecentFilesAt(path));
+    handleFileNotShown(path);
   }
 
   function handleRemoveRecentFolder(path: string) {
@@ -1620,54 +1636,84 @@ export function createAppState(config: AppStateConfig) {
     // here anyway: the loader short-circuits on the same file.
   }
 
-  function pushRecentFile({
-    entry,
-    rootName,
-    rootPath,
-  }: PushRecentFileParams) {
-    const updated = addRecentFile({
-      name: entry.name,
-      path: entry.path,
-      rootName,
-      rootPath,
-    });
-    setRecentFiles(updated);
-  }
-
-  /** A file of `pane` could not be read or shown: it leaves the list. A fixed tab
-   *  brings it back when it opens at last. */
-  function handleRecentFileFailed(pane: PaneStore, rootId: string, path: string) {
-    const before = recentFiles().length;
-    const left = removeRecentFilesAt(`${rootId}/${path}`);
-    setRecentFiles(left);
-    const tab = pane.tabs.findTabByFile(path, rootId);
-    if (!tab) return;
-    pane.tabs.updateTabContent(tab.id, {
-      openFailed: true,
-      toRecord: tab.toRecord || (tab.isPinned && left.length < before),
-    });
-  }
-
-  // Every way to make a tab a fixed one marks it in its store, so this is the
-  // only place that records it: at the gesture, so the order of the list is the
-  // one of the gestures, whatever read ends first. `handleRecentFileFailed` takes
-  // out the file that cannot be read. A draft has no folder: it never enters.
-  createEffect(
-    () => paneManager.panes().flatMap((pane) => pane.tabs.tabs().flatMap((tab) => {
-      const root = tab.toRecord && tab.filePath && !tab.openFailed ? roots().get(tab.rootId) : undefined;
-      return root ? [{ pane, tab, rootName: root.name }] : [];
-    })),
-    (fixed) => {
-      for (const { pane, tab, rootName } of fixed) {
-        pane.tabs.updateTabContent(tab.id, { toRecord: undefined });
-        pushRecentFile({
-          entry: { kind: "file", name: tab.fileName, path: tab.filePath },
-          rootName,
-          rootPath: tab.rootId,
-        });
-      }
-    },
+  // The recent files follow one rule: a file is in the list when the person asked
+  // to keep it, and the last try to show it did not fail. Its place is the one of
+  // the last time the person asked. To ask is to fix its tab, to edit it, to drop
+  // it or to pick it in the list; the assistant asks for nothing. Both facts are
+  // about the file, not about a tab: a tab may close, move or be merged.
+  let gestureCount = 0;
+  const gestures = new Map<string, { file: RecentFile; at: number }>(
+    untrack(recentFiles).map((file, index) => [recentFilePath(file), { file, at: -1 - index }]),
   );
+  // Files and folders that could not be shown, or that are gone.
+  const notShown = new Set<string>();
+  let assistantEdits = false;
+
+  function listRecentFile(path: string) {
+    const gesture = gestures.get(path);
+    if (!gesture || [...notShown].some((gone) => isPathWithin(path, gone))) return;
+    setRecentFiles(addRecentFile(gesture.file, (other) => (gestures.get(recentFilePath(other))?.at ?? 0) < gesture.at));
+  }
+
+  /** What was said of this file does not count any more. */
+  function forgetFailure(path: string) {
+    for (const gone of notShown) if (isPathWithin(path, gone)) notShown.delete(gone);
+  }
+
+  /** The person asked for this file, and it opens now. */
+  function pushRecentFile(params: PushRecentFileParams) {
+    forgetFailure(`${params.rootPath}/${params.entry.path}`);
+    keepRecentFile(params);
+  }
+
+  function keepRecentFile({ entry, rootName, rootPath }: PushRecentFileParams) {
+    const file = { name: entry.name, path: entry.path, rootName, rootPath };
+    const path = recentFilePath(file);
+    gestures.set(path, { file, at: ++gestureCount });
+    // Each key typed in a file asks for it again.
+    const first = untrack(recentFiles)[0];
+    if (!first || recentFilePath(first) !== path) listRecentFile(path);
+  }
+
+  /** The person fixed or edited a tab of this file; `opens` when that opens the
+   *  file too. A draft has no file. */
+  function handleFileKept(rootId: string, path: string, opens = false) {
+    if (!path || path.startsWith("scratch://") || assistantEdits) return;
+    (opens ? pushRecentFile : keepRecentFile)({
+      entry: { kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path },
+      rootName: untrack(roots).get(rootId)?.name ?? getRootFolderName(rootId),
+      rootPath: rootId,
+    });
+  }
+
+  /** Runs an edit of the assistant in the text editor: it is not one of the person. */
+  function editForAssistant<T>(edit: () => T): T {
+    assistantEdits = true;
+    try {
+      return edit();
+    } finally {
+      assistantEdits = false;
+    }
+  }
+
+  function handleFileNotShown(path: string) {
+    notShown.add(path);
+    if (untrack(recentFiles).some((file) => isPathWithin(recentFilePath(file), path))) {
+      setRecentFiles(removeRecentFilesAt(path));
+    }
+  }
+
+  /** The file could not be read or shown, or it is gone. */
+  function handleRecentFileFailed(rootId: string, path: string) {
+    handleFileNotShown(`${rootId}/${path}`);
+  }
+
+  /** The file is on the screen: it goes back to its place, if it had left it. */
+  function handleRecentFileShown(rootId: string, path: string) {
+    const shown = `${rootId}/${path}`;
+    forgetFailure(shown);
+    if (!untrack(recentFiles).some((file) => recentFilePath(file) === shown)) listRecentFile(shown);
+  }
 
   // ── Workspace root management ───────────────────────────────────────────
 
@@ -2161,8 +2207,6 @@ export function createAppState(config: AppStateConfig) {
       { pane: source, tabId: tab.id, rootId: tab.rootId, filePath: tab.filePath },
       { pane: target, tabId: targetId, rootId: tab.rootId, filePath: tab.filePath },
     );
-    // The collapse fixes tabs, not the person: only what was already waiting stays.
-    target.tabs.updateTabContent(targetId, { toRecord: tab.toRecord, openFailed: tab.openFailed });
   });
 
   let knownHistoryPanes: readonly PaneStore[] = [];
@@ -2641,7 +2685,10 @@ export function createAppState(config: AppStateConfig) {
     handleIndentModeChange,
     handleIndentSizeChange,
     handleLineNumbersChange,
+    editForAssistant,
+    handleFileKept,
     handleRecentFileFailed,
+    handleRecentFileShown,
     handleRecentFilesMoved,
     handleRecentFilesTrashed,
     handleRemoveRecentFile,

@@ -81,6 +81,8 @@ interface ExcalidrawFrameProps {
   /** The person changed the drawing of the file. Not called for a load, nor for
    *  what the assistant or another program wrote. */
   onEdit?: () => void;
+  /** The file was opened as a drawing. */
+  onOpened?: () => void;
   /** The file could not be opened as a drawing. */
   onOpenFailed?: () => void;
 }
@@ -259,6 +261,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
           shapes = content.scene.elements ?? [];
           setScene(content.scene);
           setProblem(null);
+          host.onOpened?.();
         });
       return () => { replaced = true; };
     },

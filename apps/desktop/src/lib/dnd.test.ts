@@ -68,7 +68,11 @@ function dragEvent(types: string[], uriList = "", files?: Array<{ name: string }
 }
 
 function fakeState() {
-  const recentFiles: Array<{ entry: FSEntry; rootPath: string }> = [];
+  const recentFiles: Array<{ entry: FSEntry; rootName: string; rootPath: string }> = [];
+  const remove = (path: string, rootPath: string) => {
+    const at = recentFiles.findIndex((file) => file.entry.path === path && file.rootPath === rootPath);
+    if (at >= 0) recentFiles.splice(at, 1);
+  };
   const overFlags: boolean[] = [];
   return {
     recentFiles,
@@ -76,12 +80,10 @@ function fakeState() {
     showHiddenEntries: () => false,
     rootName: () => "root",
     pushRecentFile: (args: { entry: FSEntry; rootName: string; rootPath: string }) => {
-      recentFiles.push({ entry: args.entry, rootPath: args.rootPath });
+      recentFiles.push(args);
     },
-    handleRemoveRecentFile: (path: string, rootPath: string) => {
-      const at = recentFiles.findIndex((file) => file.entry.path === path && file.rootPath === rootPath);
-      if (at >= 0) recentFiles.splice(at, 1);
-    },
+    handleRemoveRecentFile: remove,
+    handleRecentFileFailed: (rootPath: string, path: string) => remove(path, rootPath),
     setDragOver: (over: boolean) => overFlags.push(over),
   };
 }
@@ -580,7 +582,7 @@ describe("createDroppedPathOpener", () => {
       { entry: { name: "readme.md", kind: "file", path: "readme.md" }, rootId: "/home/u/My Docs", pinned: false, pushHistory: true },
     ]);
     expect(state.recentFiles).toEqual([
-      { entry: { name: "readme.md", kind: "file", path: "readme.md" }, rootPath: "/home/u/My Docs" },
+      { entry: { name: "readme.md", kind: "file", path: "readme.md" }, rootName: "My Docs", rootPath: "/home/u/My Docs" },
     ]);
     expect(toastCalls).toEqual([]);
   });

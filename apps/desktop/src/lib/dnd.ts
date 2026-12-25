@@ -256,8 +256,8 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
   let queue: Promise<void> = Promise.resolve();
 
   // Tests give the opener a partial state, hence the optional call.
-  const forget = ({ entry, parentDir }: ReturnType<typeof droppedFile>) =>
-    state.handleRemoveRecentFile?.(entry.path, parentDir);
+  const failed = ({ entry, parentDir }: ReturnType<typeof droppedFile>) =>
+    state.handleRecentFileFailed?.(parentDir, entry.path);
 
   const open = async (droppedPath: string): Promise<void> => {
     const file = droppedFile(droppedPath);
@@ -274,7 +274,7 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
         // Not a directory; fall through to the file branch.
       }
       if (isDirectory) {
-        forget(file);
+        state.handleRemoveRecentFile?.(entry.path, parentDir);
         const opened = await addRoot(droppedPath);
         if (!opened) toastFailed(droppedPath);
         return;
@@ -287,7 +287,7 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
       }
       const opened = await addRoot(parentDir);
       if (!opened) {
-        forget(file);
+        failed(file);
         toastFailed(droppedPath);
         return;
       }
@@ -299,7 +299,7 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
       // the tab and the status bar naming the previously open file.
       await openFile(entry, parentDir, false, true);
     } catch {
-      forget(file);
+      failed(file);
       toastFailed(droppedPath);
     }
   };

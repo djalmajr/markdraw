@@ -350,11 +350,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
       // An image or PDF whose viewer shows an error is tried again: a new entry
       // makes the viewer start over. One that is fine keeps its page and zoom.
       const shown = targetPane.selectedFile();
-      if (shown && hasMediaFailed(targetPane)) {
-        const shownTab = targetPane.tabs.getActiveTab();
-        if (shownTab) targetPane.tabs.updateTabContent(shownTab.id, { openFailed: undefined });
-        targetPane.setSelectedFile({ ...shown });
-      }
+      if (shown && hasMediaFailed(targetPane)) targetPane.setSelectedFile({ ...shown });
       return;
     }
     if (external && targetPane.tabs.getActiveTab()?.needsLoad) return;
@@ -410,7 +406,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
     const isFocused = () => targetPane === state.paneManager.activePane();
     const markTabLoaded = (content: string, html: string, frontmatter: ReturnType<PaneStore["frontmatter"]>, includePaths: string[]) => {
       if (tab) {
-        targetPane.tabs.updateTabContent(tab.id, { editorContent: content, savedContent: content, html, frontmatter, includePaths, needsLoad: false, openFailed: undefined });
+        targetPane.tabs.updateTabContent(tab.id, { editorContent: content, savedContent: content, html, frontmatter, includePaths, needsLoad: false });
       } else {
         const activeTab = targetPane.tabs.getActiveTab();
         if (activeTab?.filePath === entry.path && activeTab.rootId === targetRootId) {
@@ -527,8 +523,8 @@ export function createFileLoader(deps: FileLoaderDeps) {
           const gone = failureStale();
           const kept = !gone && keepLocalText();
           // Tests give the loader a partial state, hence the optional call.
-          if (!external && !kept && latestRead.get(absolutePath) === request) {
-            state.handleRecentFileFailed?.(targetPane, targetRootId!, entry.path);
+          if (external ? !gone : !kept && latestRead.get(absolutePath) === request) {
+            state.handleRecentFileFailed?.(targetRootId!, entry.path);
           }
           if (gone || kept) return;
           // The buffer may have become dirty while the watcher read was in flight.
@@ -548,6 +544,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
           return;
         }
         if (superseded() || keepLocalText()) return;
+        state.handleRecentFileShown?.(targetRootId!, entry.path);
         const after = writeState();
         settled = !external || (after.saved === before.saved && after.writes === before.writes);
       }

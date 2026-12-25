@@ -21,13 +21,6 @@ export interface TabState extends BaseTabState {
    *  a fact of the tab, so every copy of the tab keeps it; it ends when the disk
    *  has the text of the tab (folder.ts), or with the tab. */
   held?: boolean;
-  /** The person just made this tab a fixed one. Its file enters the recent files
-   *  at once, and the mark ends there (create-app-state.ts). A tab that is
-   *  restored, or merged from the other pane, does not have it. */
-  toRecord?: boolean;
-  /** The last try to read or show the file failed: it is not a recent file, and
-   *  a `toRecord` of this tab waits until the file opens. */
-  openFailed?: boolean;
   /** Where the text is scrolled to in Edit: a CodeMirror scroll snapshot. In a
    *  text that became shorter it lands on the nearest line there is. */
   editorPlace?: StateEffect<unknown>;
@@ -111,7 +104,7 @@ export interface TabStore {
   placeOf(tabId: TabId): TabScrollPositions;
   restoreActiveTab(): void;
   updateActiveTabContent(content: TabContent): void;
-  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held" | "toRecord" | "openFailed" | keyof TabScrollPositions>>): void;
+  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held" | keyof TabScrollPositions>>): void;
   clearTabDiskChange(tabId: TabId, change: symbol): void;
   /** `resolveCollision` lets the tab take an identity another tab already has.
    *  The tab it displaces is passed to the callback, which returns what the
@@ -340,7 +333,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     // place so the file lands where the user expected.
     if (emptyActive) {
       snapshotActiveTab();
-      const newTab = { ...createTabState(entry, rootId), isPinned: true, toRecord: true };
+      const newTab = { ...createTabState(entry, rootId), isPinned: true };
       setTabList((prev) => prev.map((t) => (t.id === emptyActive.id ? newTab : t)));
       selectActiveTab(tabId);
       persistSession();
@@ -409,13 +402,13 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       if (sameFile && !sameFile.isPinned && !background) {
         tabId = sameFile.id;
         if (preview) return prev;
-        return prev.map((tab) => (tab.id === tabId ? { ...tab, isPinned: true, toRecord: true } : tab));
+        return prev.map((tab) => (tab.id === tabId ? { ...tab, isPinned: true } : tab));
       }
       // The updater includes tabs already opened in this turn (session restore).
       while (prev.some((tab) => tab.id === tabId)) {
         tabId = `${baseId}#${++tabCounter}`;
       }
-      const newTab = { ...createTabState(entry, rootId), id: tabId, isPinned: !preview, toRecord: !preview && !background };
+      const newTab = { ...createTabState(entry, rootId), id: tabId, isPinned: !preview };
       // A preview open recycles the dormant preview slot when one is
       // already queued in this turn (the caller judged with reads
       // that predate it), keeping at most one preview per pane.
@@ -573,7 +566,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
 
     // Fixed: the person asked for it back, and the pane may already have its
     // one temporary tab.
-    tab = { ...tab, isPinned: true, toRecord: true };
+    tab = { ...tab, isPinned: true };
     // Re-add the tab (at the end)
     setTabList((prev) => [...prev, tab]);
     selectActiveTab(tab.id);
@@ -683,7 +676,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     const tab = getTab(tabId);
     if (!tab || tab.isPinned) return;
     setTabList((prev) =>
-      prev.map((t) => (t.id === tabId ? { ...t, isPinned: true, toRecord: true } : t)),
+      prev.map((t) => (t.id === tabId ? { ...t, isPinned: true } : t)),
     );
     persistSession();
   }

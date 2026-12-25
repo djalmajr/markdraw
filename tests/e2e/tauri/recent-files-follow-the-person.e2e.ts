@@ -6,7 +6,7 @@
 // nothing. The button "Open Folder" opens the window of the system, which this
 // test cannot answer: the folder opens through `__DEV__.openFolder`, the same
 // function that the button calls once the folder is chosen.
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -111,6 +111,34 @@ describe("reopen-recent-folder: the recent files (MRK-234)", () => {
       await expect.poll(async () => (await quickOpenNames(tauri)).slice(0, 2), { timeout: 10_000 }).toEqual(["guide.adoc", "notes.md"]);
       await input.press("Escape");
       await expect(input).toBeHidden();
+    },
+  );
+});
+
+describe("quick-open-file: a file that is gone (MRK-234)", () => {
+  test(
+    "a closed tab that comes back without its file is not a recent file, and returns to its place with the file",
+    { platforms: ["tauri"] },
+    async ({ folder, screen, tauri }) => {
+      await openFolder(tauri, folder);
+      await inTree(screen, "guide.adoc").doubleTap();
+      await expect.poll(() => recentPaths(tauri), { timeout: 15_000 }).toEqual(["guide.adoc"]);
+      await inTree(screen, "notes.md").doubleTap();
+      await expect.poll(() => recentPaths(tauri), { timeout: 15_000 }).toEqual(["notes.md", "guide.adoc"]);
+      await expect(screen.getByRole("heading", "Sample guide")).toBeHidden();
+      await pressKeys(tauri, { key: "w" });
+      const text = readFileSync(join(folder, "notes.md"));
+      rmSync(join(folder, "notes.md"));
+      await expect(inTree(screen, "notes.md")).toBeHidden();
+      await pressKeys(tauri, { key: "T", shiftKey: true });
+      await expect.poll(() => recentPaths(tauri), { timeout: 15_000 }).toEqual(["guide.adoc"]);
+
+      writeFileSync(join(folder, "notes.md"), text);
+      await expect(inTree(screen, "notes.md")).toBeVisible();
+      await inTree(screen, "guide.adoc").tap();
+      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+      await inTree(screen, "notes.md").tap();
+      await expect.poll(() => recentPaths(tauri), { timeout: 15_000 }).toEqual(["notes.md", "guide.adoc"]);
     },
   );
 });
