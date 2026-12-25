@@ -5,7 +5,8 @@
 // its tabs; the third end in a minute opens it without them, and says which files
 // were open.
 //
-// One test, because the count belongs to the app and lasts a minute. It ends only
+// One test, because the count belongs to the app and lasts a minute: to repeat
+// it, run the file again, and not with `--repeat-each`. It ends only
 // the page process of the app that holds the bridge port of the suite: the app is
 // found by that port, and the process among its own children.
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
@@ -145,7 +146,7 @@ describe("the page process ends (MRK-166)", () => {
 
     await endPage(tauri);
     await expect(notice).toBeVisible();
-    await expect(screen.getByText(/one of these files may be the cause: .*notes\.md/)).toBeVisible();
+    await expect(screen.getByText(/^Your tabs were not opened, .* the cause: .*notes\.md/)).toBeVisible();
     await expect(tree.getByText("notes.md")).toBeVisible();
     expect(await settled(() => openTabs(tauri))).toBe(0);
     // They are only closed: the next start has them.
