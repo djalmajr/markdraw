@@ -81,7 +81,8 @@ function heldAttributes(el: Element, base: string): { name: string; value: strin
  *  program does with it. A diagram has too many ways to write an address to look
  *  for one: with a known secret, or a text with the mark of a key, it waits. A
  *  script waits with a known secret, but a value that reads as code and what only
- *  looks like a key need an address beside them. So does anything in a style.
+ *  looks like a key need an address beside them. So does anything in a style, where
+ *  any escape counts as an address.
  *  `base`: the page gives a style the address of another place. */
 function heldProgram(text: string, language: "script" | "style" | "diagram", base = false): Finding | null {
   if (allowed.has(text) || text.length < 8) return null;
@@ -96,7 +97,8 @@ function heldProgram(text: string, language: "script" | "style" | "diagram", bas
   const diagram = language === "diagram";
   // A YAML block takes the spaces at the start of a line away.
   const hasAddress = base || WEB_ADDRESS.test(plain.replace(diagram ? /[\t\r\n]+ */g : /[\t\r\n]/g, ""));
-  if (language === "style" && !hasAddress) return null;
+  // Any escape can hide an address in a style: `https\:`, `ht\tps:`, a line that goes on.
+  if (language === "style" && !hasAddress && !text.includes("\\")) return null;
   const search = language === "style" ? undefined : { diagram, hasAddress };
   const found = around(plain, search) ?? around(text, search);
   if (!found) return null;
@@ -227,7 +229,13 @@ export function heldInPage(html: string): Finding | null {
     found.values.push(...program.values);
     found.addresses.push(...program.addresses);
   }
-  return found.values.length > 0 ? found : null;
+  // A frame reads a `<noscript>` as text, and the parser here reads elements in it:
+  // what is a comment here can be an image there. So the whole text counts.
+  const whole = /<noscript/i.test(html) ? heldProgram(html, "diagram") : null;
+  if (found.values.length === 0) return whole;
+  // One click lets both load.
+  if (whole) found.values.push(...whole.values);
+  return found;
 }
 
 /** The notice of a page, for `container`. */

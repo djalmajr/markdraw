@@ -464,8 +464,8 @@ const GLUED_PATTERNS = SECRET_PATTERNS.map(
 
 /** Without the one of a name with a value, which has no mark of a key. */
 const MARKED_PATTERNS = GLUED_PATTERNS.filter(({ source }) => !source.includes("password")).map(
-  // `Task---Step` is a line between two boxes, and no key goes on with a dash.
-  ({ source, flags }) => new RegExp(source.replace(/^sk-/, "sk-(?!-)"), flags),
+  // `Task---Step` is a line between two boxes, and no key goes on with two dashes.
+  ({ source, flags }) => new RegExp(source.replace(/^sk-/, "sk-(?!--)"), flags),
 );
 
 /** The ones that are a key by themselves. `Bearer` is an ordinary word, and what
