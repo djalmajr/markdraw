@@ -895,6 +895,12 @@ describe("AiPanel", () => {
     const notCancelled = fire.click(links[0]!);
     expect(notCancelled).toBe(false);
     expect(onOpenExternal).toHaveBeenCalledWith("https://example.com");
+    // The middle button sends no `click`. The right one only opens a menu.
+    const auxclick = (button: number) => new MouseEvent("auxclick", { bubbles: true, cancelable: true, button });
+    expect(links[0]!.dispatchEvent(auxclick(1))).toBe(false);
+    expect(onOpenExternal).toHaveBeenCalledTimes(2);
+    links[0]!.dispatchEvent(auxclick(2));
+    expect(onOpenExternal).toHaveBeenCalledTimes(2);
   });
 
   it("routes document links from chat replies through workspace navigation", () => {

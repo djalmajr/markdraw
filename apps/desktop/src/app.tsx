@@ -4310,6 +4310,7 @@ export function App() {
       onReorderRoots={(newOrder) => state.reorderRoots(newOrder)}
     />
     <UpdateAvailableDialog
+      onOpenExternal={(url) => openUrl(url)}
       open={!!useUpdate()}
       version={useUpdate()?.version ?? ""}
       currentVersion={useUpdate()?.currentVersion ?? ""}
