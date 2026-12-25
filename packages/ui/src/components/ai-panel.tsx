@@ -13,12 +13,16 @@ import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
 import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
-import type { AiChatStore, SendOutcome } from "../composables/create-ai-chat-store.ts";
+import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
 import {
   getAiDraftRegistry,
+  itemKey,
   joinDrafts,
+  mentionKey,
+  refKey,
   type AiParkedDraft,
+  type AiParkedEdit,
 } from "../composables/create-ai-drafts.ts";
 import {
   getSentContextItems,
@@ -85,9 +89,6 @@ export interface AiSkillEntry {
  *  registry (type-only), which parks and restores the composer's tracked
  *  tokens as-is. */
 export type TrackedRef = { entry: AiMentionEntry; kind: "mention" } | { itemId: string; kind: "item" };
-/** A reference of a message that was sent or queued and did not settle yet:
- *  how many messages hold it, and whether the person took it out meanwhile. */
-type ConsumedRef = { count: number; ref: TrackedRef; removed?: boolean };
 type SlashMatch =
   | { command: SlashCommandDef; description?: string; kind: "command"; name: string }
   | { description?: string; kind: "skill"; name: string; skill: AiSkillEntry };
@@ -245,7 +246,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // ── Edit-and-resend (a past user turn loaded into the composer) ─────────
   // The draft it takes the place of waits in the draft registry.
-  const [editing, setEditing] = createSignal<{ index: number; original: string } | null>(null);
+  const [editing, setEditing] = createSignal<Pick<AiParkedEdit, "brought" | "index" | "original"> | null>(null);
 
   /** Whether the message of an edit is still in the conversation of `store`. */
   const isStillThere = (store: AiChatStore, edit: { index: number; original: string }): boolean => {
@@ -335,19 +336,36 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   function startEditing(index: number, content: string): void {
     // A second "Edit" leaves the first one, like its ×: the draft behind both
     // is the same.
-    if (editing()) clearTrackedTokens();
-    else parkDraft(props.store);
-    setEditing({ index, original: content });
+    if (editing()) {
+      clearTrackedTokens();
+      dropBrought();
+    } else parkDraft(props.store);
     setInput(content);
     joinedCommands = [];
     // Loading the turn bypasses the textarea's input event (where syncSlash /
     // syncSkill run) — open popovers from the abandoned draft would otherwise
     // capture the edit's Enter.
     closeLists();
-    // The loaded text may contain literal "@..." strings from the original
-    // message — those references were consumed at the original send and are
-    // NOT re-tracked.
-    setInlineRefs(new Map());
+    // The mentions of the message come with its text, and their items with
+    // them. One attached to the conversation has its chip, which stays. In a
+    // duplicated chat nothing is attached, so the other items come as chips.
+    const sent = props.store.sentWith(index);
+    const attached = draftRegistry.items(props.store.sessionId);
+    const refs = new Map<string, TrackedRef>();
+    const items: AiContextItem[] = [];
+    for (const { ref, token } of sent?.tokens ?? []) {
+      const item = findItem(ref, sent!.items);
+      if (!item || !hasTokenWithBoundary(content, token)) continue;
+      if (attached.some(({ id }) => id === item.id)) continue;
+      refs.set(token, ref);
+      items.push(item);
+    }
+    const brought = (sent?.copied ? sent.items : []).filter(
+      (item) => !items.includes(item) && !attached.some(({ id }) => id === item.id),
+    );
+    draftRegistry.attachItems(props.store.sessionId, [...brought, ...items]);
+    setEditing({ index, original: content, brought });
+    setInlineRefs(refs);
     filledAt = performance.now();
     textarea?.focus();
   }
@@ -392,7 +410,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   function cancelEditing(): void {
     // The mentions made during the edit die with it — their items too.
     clearTrackedTokens();
+    dropBrought();
     endEditing();
+  }
+
+  /** The attached items that came with the edited message leave with the edit. */
+  function dropBrought(): void {
+    for (const item of broughtIn(props.contextItems ?? [])) props.onRemoveContext?.(item.id);
   }
 
   /** The edit is over: the draft it took the place of has the field again. */
@@ -439,18 +463,16 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       }
       // Editing replaces the turn at `edit.index` (later turns drop) instead
       // of appending a new one. Deliberately NO slash expansion here: an
-      // edited turn was already expanded at its original send. Mentions added
-      // DURING the edit ride the same consumption as a normal send — the
-      // re-run turn reads the context preamble too.
+      // edited turn was already expanded at its original send. Its mentions go
+      // with it like in a normal send.
       const draft = currentDraft();
-      const editTracked = beginTokenConsumption(text);
+      const tracked = takeTokens(text);
       scrollerController.scrollToEnd();
-      settleTokenConsumption(
-        editTracked,
-        props.store.editAndResend(edit.index, text, { draft }),
-      );
-      // After the send read the context: the items of the draft that comes
-      // back now are not for it.
+      void props.store.editAndResend(edit.index, text, { draft });
+      releaseSentItems(tracked);
+      dropBrought();
+      // After the send took its items: the ones of the draft that comes back
+      // now are not for it.
       endEditing();
       return;
     }
@@ -462,16 +484,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     setInput("");
     joinedCommands = [];
     closeLists();
-    // The sent text keeps the inline tokens VERBATIM — the reorder + consume
-    // pair runs before the send so the preamble matches the tokens' order.
-    const tracked = beginTokenConsumption(text);
+    // The sent text keeps the inline tokens VERBATIM — the reorder runs before
+    // the send so the preamble matches the tokens' order.
+    const tracked = takeTokens(text);
     // A send that fails at once writes the text in the field again.
     flush();
     scrollerController.scrollToEnd();
-    settleTokenConsumption(
-      tracked,
-      props.store.sendMessage(expandCommands(text, draft.commands ?? []), { draft }),
-    );
+    void props.store.sendMessage(expandCommands(text, draft.commands ?? []), { draft });
+    releaseSentItems(tracked);
   }
 
   // ── "/" slash commands ─────────────────────────────────────────────────
@@ -724,177 +744,112 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   // A selected mention — or a host-requested selection reference — stays in
   // the message TEXT as a literal "@label" token; this map (token string →
   // tracked ref) is the panel's record of which substrings are live
-  // references. Consumed tokens (sent, awaiting settlement) park in a counted
-  // identity map so the chips bar keeps hiding their items until removal
-  // actually fires — counted, because the SAME ref can ride two in-flight
-  // sends (a steering send while a turn streams).
+  // references. A sent message takes its tokens and their items with it.
   const [inlineRefs, setInlineRefs] = createSignal<Map<string, TrackedRef>>(new Map());
-  const [consumedRefs, setConsumedRefs] = createSignal<Map<string, ConsumedRef>>(new Map());
-  // Mention identities whose context item didn't exist yet at removal time
-  // (the host resolves file content ASYNC, so a token can die before its
-  // item lands). Item refs never queue here — their item exists synchronously
-  // when the token is born.
-  const [pendingRemovals, setPendingRemovals] = createSignal<Set<string>>(new Set());
-
   const mentionItemKind = (entry: AiMentionEntry): "file" | "folder" =>
     entry.kind === "dir" ? "folder" : "file";
 
   const isSameMentionEntry = (a: AiMentionEntry, b: AiMentionEntry): boolean =>
     a.path === b.path && a.rootId === b.rootId && mentionItemKind(a) === mentionItemKind(b);
 
-  /** Identity of a mention target — kind + rootId + path. Labels collide
-   *  across roots (twin "notes.md" files in two workspaces), so removal and
-   *  chip-hiding must key on this, never on the label. */
-  const mentionIdentity = (entry: AiMentionEntry): string =>
-    `${mentionItemKind(entry)}\n${entry.rootId}\n${entry.path}`;
-
-  /** Identity of any tracked ref. Item refs use "item\n<id>" — a format the
-   *  mention identity (kind\nrootId\npath) can never produce, since "item" is
-   *  not a mention kind. */
-  const refIdentity = (ref: TrackedRef): string =>
-    ref.kind === "mention" ? mentionIdentity(ref.entry) : `item\n${ref.itemId}`;
-
-  /** The same identity for a host context item, or null when the host
-   *  attached it without path/rootId (then only the label can match). */
-  const itemIdentity = (item: AiContextItem): string | null =>
-    item.kind !== "selection" && item.path !== undefined && item.rootId !== undefined
-      ? `${item.kind}\n${item.rootId}\n${item.path}`
-      : null;
-
   /** The resolved context item behind a mention entry — matched by identity
    *  (label+kind only for items the host attached without path/rootId) — or
    *  undefined while the host's async resolution has not landed it. */
-  function findMentionItem(entry: AiMentionEntry): AiContextItem | undefined {
-    const identity = mentionIdentity(entry);
-    return props.contextItems?.find((i) =>
-      itemIdentity(i) === null
+  const findMentionItem = (
+    entry: AiMentionEntry,
+    items: readonly AiContextItem[] = props.contextItems ?? [],
+  ): AiContextItem | undefined =>
+    items.find((i) =>
+      itemKey(i) === null
         ? i.kind === mentionItemKind(entry) && i.label === entry.label
-        : itemIdentity(i) === identity,
+        : itemKey(i) === mentionKey(entry),
     );
-  }
 
-  /** Remove the resolved context item behind `entry` — matched by identity
-   *  (label+kind only for items without path/rootId) — or, when the host
-   *  hasn't landed it yet, queue the identity so the contextItems effect
-   *  below removes it on arrival. */
-  function removeMentionItem(entry: AiMentionEntry): void {
-    const item = findMentionItem(entry);
-    if (item) props.onRemoveContext?.(item.id);
-    else setPendingRemovals((prev) => new Set(prev).add(mentionIdentity(entry)));
-  }
+  /** The item behind a token, among `items`. */
+  const findItem = (ref: TrackedRef, items: readonly AiContextItem[]): AiContextItem | undefined =>
+    ref.kind === "item" ? items.find((i) => i.id === ref.itemId) : findMentionItem(ref.entry, items);
 
-  /** The mention is wanted again: an earlier removal that still waits for its
-   *  item must not take it. */
-  function forgetPendingRemoval(entry: AiMentionEntry): void {
-    setPendingRemovals((prev) => {
-      const next = new Set(prev);
-      next.delete(mentionIdentity(entry));
-      return next;
-    });
-  }
-
-  // Reads of the host not ended yet, by mention identity.
-  const readsInFlight = new Map<string, number>();
-
-  /** Ask the host to attach a mention. A read that ended without an item (the
-   *  file cannot be read) lands nothing, so a removal must stop waiting for
-   *  it: it would take the file out when the person adds it again. */
+  /** Ask the host to attach a mention. */
   function readMention(entry: AiMentionEntry): void {
     const reading = props.onMention?.(entry);
-    // A host that does not say when it ended: the removal waits for the item.
-    if (!(reading instanceof Promise)) return;
-    const identity = mentionIdentity(entry);
-    readsInFlight.set(identity, (readsInFlight.get(identity) ?? 0) + 1);
-    const ended = (): void => {
-      const left = (readsInFlight.get(identity) ?? 1) - 1;
-      if (left > 0) {
-        readsInFlight.set(identity, left);
-        return;
-      }
-      readsInFlight.delete(identity);
-      // An item that did land is taken out first, by the sweep below.
-      flush();
-      setPendingRemovals((prev) => {
-        if (!prev.has(identity)) return prev;
-        const next = new Set(prev);
-        next.delete(identity);
-        return next;
-      });
-    };
-    void reading.then(ended, ended);
+    if (reading instanceof Promise) draftRegistry.mentionRead(props.store.sessionId, entry, reading);
   }
 
-  /** Remove the context item behind a tracked ref. Item refs remove by id
-   *  directly — their item existed when the token was born, so no
-   *  pendingRemovals path applies. */
+  /** Remove the context item behind a tracked ref. What is still being read for
+   *  a mention is refused, so that it is not attached on arrival. */
   function removeTrackedRef(ref: TrackedRef): void {
-    if (ref.kind === "mention") removeMentionItem(ref.entry);
-    else props.onRemoveContext?.(ref.itemId);
+    if (ref.kind === "item") {
+      props.onRemoveContext?.(ref.itemId);
+      return;
+    }
+    const item = findMentionItem(ref.entry);
+    if (item) props.onRemoveContext?.(item.id);
+    draftRegistry.refuseMention(props.store.sessionId, ref.entry, !item);
   }
 
   // ── Draft parking (MRK-104 + review F1/F3) ───────────────────────────────
-  /** The resolved context items behind `refs` — the exact objects the parked
-   *  draft keeps, so they come back verbatim (selection text included) when
-   *  the draft is restored. A mention whose item has not landed yet (the host
-   *  resolves it ASYNC) has nothing to capture here; parkDraft queues its
-   *  identity into the pending-removal sweep instead. */
-  function itemsBehindTokens(refs: Iterable<TrackedRef>): AiContextItem[] {
-    const items: AiContextItem[] = [];
-    for (const ref of refs) {
-      const item =
-        ref.kind === "item"
-          ? props.contextItems?.find((i) => i.id === ref.itemId)
-          : findMentionItem(ref.entry);
-      if (item) items.push(item);
-    }
-    return items;
-  }
+  /** The attached items of the conversation of `store`. The host's list is the
+   *  one of the store on the screen; a chat that is being left has another. */
+  const itemsOf = (store: AiChatStore): readonly AiContextItem[] =>
+    store === props.store ? (props.contextItems ?? []) : draftRegistry.items(store.sessionId);
 
-  /** What the field holds now: text, tokens, the items behind them, caret. */
-  function currentDraft(): AiParkedDraft {
-    const refs = inlineRefs();
+  /** The items of `attached` that came with the message being edited. */
+  const broughtIn = (attached: readonly AiContextItem[]): AiContextItem[] =>
+    attached.filter((item) => editing()?.brought.includes(item));
+
+  /** What the field holds now: text, tokens, the items behind them — the exact
+   *  objects, so a parked draft gets them back verbatim — and the caret. */
+  function currentDraft(store: AiChatStore = props.store): AiParkedDraft {
+    const refs = [...inlineRefs()];
+    const attached = itemsOf(store);
     return {
       text: input(),
-      tokens: [...refs].map(([token, ref]): { token: string; ref: TrackedRef } => ({ token, ref })),
-      items: itemsBehindTokens(refs.values()),
+      tokens: refs.map(([token, ref]): { token: string; ref: TrackedRef } => ({ token, ref })),
+      items: refs.flatMap(([, ref]) => findItem(ref, attached) ?? []),
       ...(joinedCommands.length ? { commands: joinedCommands } : {}),
       ...(textarea ? { caret: [textarea.selectionStart, textarea.selectionEnd] as const } : {}),
     };
   }
 
   /** Park the composer's current state under `store`'s session id: text +
-   *  tracked tokens + the items behind those tokens. F1: the items LEAVE the
-   *  global context with the draft (the host drops them via the tracked-ref
-   *  removal — an unresolved mention queues its identity, so the late arrival
-   *  is swept instead of leaking into whatever chat is open) and are kept
-   *  with the draft to be re-attached verbatim on restore. An edit in progress
-   *  is parked as an edit, next to the draft behind it, which is there since
-   *  the edit began. An empty composer with no tokens drops the entry (a
+   *  tracked tokens + the items behind those tokens, which LEAVE the list of
+   *  the conversation with the draft and come back verbatim on restore. A
+   *  mention still being read is refused, and read again on restore. An edit in
+   *  progress is parked as an edit, next to the draft behind it, which is there
+   *  since the edit began. An empty composer with no tokens drops the entry (a
    *  cleared draft must not ride back). */
   function parkDraft(store: AiChatStore): void {
     const sessionId = store.sessionId;
     const edit = editing();
-    const draft = currentDraft();
+    const draft = currentDraft(store);
     if (!edit && !draft.text && draft.tokens.length === 0) {
-      draftRegistry.drop(sessionId);
+      draftRegistry.dropDraft(sessionId);
       return;
     }
-    // Detach the tokens' items from the global context with the draft.
-    for (const { ref } of draft.tokens) removeTrackedRef(ref);
-    if (edit) draftRegistry.setEdit(sessionId, { ...draft, ...edit });
+    for (const { ref } of draft.tokens) {
+      const item = findItem(ref, draft.items);
+      if (item && store === props.store) props.onRemoveContext?.(item.id);
+      else if (item) draftRegistry.removeItem(sessionId, item.id);
+      if (ref.kind === "mention") draftRegistry.refuseMention(sessionId, ref.entry, !item);
+    }
+    if (edit) {
+      const brought = broughtIn(itemsOf(store));
+      for (const { id } of brought) draftRegistry.removeItem(sessionId, id);
+      draftRegistry.setEdit(sessionId, { ...draft, ...edit, items: [...brought, ...draft.items] });
+    }
     else draftRegistry.set(sessionId, draft);
   }
 
   /** Restore what is parked under `store`'s session id, the edit in progress
    *  first, else the draft: the text and tokens take the composer, and the
-   *  registry has re-attached the items parked WITH them to the global context
-   *  — the same item objects, with their tokens (F1). A mention whose item was
-   *  NOT captured at park time (the host's async resolution had not landed;
-   *  its late arrival was swept) is re-resolved through the host's onMention
-   *  so the token has its content again. Returns the caret of the draft. */
+   *  registry has attached the items parked WITH them again — the same item
+   *  objects, with their tokens (F1). A mention whose item was NOT captured at
+   *  park time (it was still being read, and was refused) is read again
+   *  through the host's onMention, so the token has its content. Returns the
+   *  caret of the draft. */
   function restoreDraft(store: AiChatStore): AiParkedDraft["caret"] {
     const edit = draftRegistry.takeEdit(store.sessionId, (parked) => isStillThere(store, parked));
-    setEditing(edit ? { index: edit.index, original: edit.original } : null);
+    setEditing(edit ? { index: edit.index, original: edit.original, brought: edit.brought } : null);
     const draft = edit ?? draftRegistry.take(store.sessionId);
     joinedCommands = draft?.commands ?? [];
     if (!draft) {
@@ -908,16 +863,9 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     );
     for (const { ref } of draft.tokens) {
       if (ref.kind !== "mention") continue;
-      // Wanted again: a removal still waiting must not take it.
-      forgetPendingRemoval(ref.entry);
-      const captured = draft.items.some(
-        (item) =>
-          itemIdentity(item) === mentionIdentity(ref.entry) ||
-          (itemIdentity(item) === null &&
-            item.kind === mentionItemKind(ref.entry) &&
-            item.label === ref.entry.label),
-      );
-      if (!captured) readMention(ref.entry);
+      // Wanted again: a refusal still waiting must not take it.
+      draftRegistry.wantMention(store.sessionId, ref.entry);
+      if (!findItem(ref, draft.items)) readMention(ref.entry);
     }
     return draft.caret;
   }
@@ -927,11 +875,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
    *  field it is for the draft behind it: false, and the registry keeps it. */
   function receiveDraft(draft: AiParkedDraft): boolean {
     if (!textarea?.isConnected || untrack(editing)) return false;
-    // A mention that was taken out meanwhile comes back as plain words.
-    const tokens = draft.tokens.filter(
-      ({ ref }) => !untrack(consumedRefs).get(refIdentity(ref))?.removed,
-    );
-    const joined = joinDrafts({ ...draft, tokens }, untrack(currentDraft));
+    const joined = joinDrafts(draft, untrack(currentDraft));
     setInput(joined.text);
     setInlineRefs(
       new Map(joined.tokens.map(({ token, ref }): [string, TrackedRef] => [token, ref])),
@@ -949,31 +893,6 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   // a write during the component body is rejected by Solid 2 strict mode —
   // REACTIVE_WRITE_IN_OWNED_SCOPE — and the effect callback is where the
   // composer state is allowed to move.)
-
-  // Async-orphan sweep: a token died before its item resolved — drop the item
-  // the moment the host lands it. Matched by identity, so a twin (same label,
-  // other root) landing in the same batch survives. Only the matched
-  // identities clear; the rest of the set keeps waiting.
-  createEffect(
-    () => {
-      const items = props.contextItems ?? [];
-      const pending = pendingRemovals();
-      if (pending.size === 0) return [];
-      return items.filter((i) => {
-        const identity = itemIdentity(i);
-        return identity !== null && pending.has(identity);
-      });
-    },
-    (matched) => {
-      if (matched.length === 0) return;
-      for (const item of matched) props.onRemoveContext?.(item.id);
-      setPendingRemovals((prev) => {
-        const next = new Set(prev);
-        for (const item of matched) next.delete(itemIdentity(item)!);
-        return next;
-      });
-    },
-  );
 
   /** Untrack every token whose literal string no longer occurs in `text` and
    *  remove its resolved item. Called ONLY from the textarea's input event —
@@ -1008,19 +927,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }
   }
 
-  /** Draft death: the tracked (non-consumed) tokens die with the draft —
-   *  remove their items (pending-removal set covers unresolved mentions) and
-   *  clear the map. Consumed tokens are in-flight sends and settle on their
-   *  own promise. */
+  /** Draft death: the tracked tokens die with the draft — remove their items
+   *  and clear the map. */
   function clearTrackedTokens(): void {
     for (const ref of inlineRefs().values()) removeTrackedRef(ref);
     setInlineRefs(new Map());
   }
 
-  /** Per-message consumption, step 1 (BEFORE sendMessage): emit the tokens'
-   *  context-item IDS in textual order so the host reorders the context to
-   *  match, then park the tokens as consumed (one count per ref identity).
-   *  Returns the snapshot for {@link settleTokenConsumption}. */
   /** Tracked tokens in TEXTUAL order, matched like the highlight backdrop
    *  (earliest occurrence wins, longer token first on ties) — a naive
    *  indexOf rank would let a token that prefixes another ("@x:sel" inside
@@ -1048,86 +961,37 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     return seen;
   }
 
-  function beginTokenConsumption(text: string): Map<string, TrackedRef> {
+  /** BEFORE a send: the host puts the items of the tokens in their textual
+   *  order, and the tokens leave the field with the text. */
+  function takeTokens(text: string): Map<string, TrackedRef> {
     const tracked = inlineRefs();
     if (tracked.size === 0) return tracked;
-    const byPosition: [string, TrackedRef][] = [];
-    for (const token of tokensInTextualOrder(text, tracked)) {
-      const ref = tracked.get(token);
-      if (ref) byPosition.push([token, ref]);
-    }
-    const ids: string[] = [];
-    for (const [, ref] of byPosition) {
-      if (ref.kind === "item") {
-        ids.push(ref.itemId);
-        continue;
-      }
-      // A mention whose item hasn't landed yet (the host resolves content
-      // ASYNC) has no id to rank by — it is skipped from the reorder list and
-      // keeps its arrival position in the context array.
-      const identity = mentionIdentity(ref.entry);
-      const kind = mentionItemKind(ref.entry);
-      const item = props.contextItems?.find((i) =>
-        itemIdentity(i) === null
-          ? i.kind === kind && i.label === ref.entry.label
-          : itemIdentity(i) === identity,
-      );
-      if (item) ids.push(item.id);
-    }
+    const attached = props.contextItems ?? [];
+    // A mention still being read has no item to rank: it goes last, when it
+    // arrives.
+    const ids = tokensInTextualOrder(text, tracked).flatMap(
+      (token) => findItem(tracked.get(token)!, attached)?.id ?? [],
+    );
     props.onReorderContext?.(ids);
-    // Solid 2 commits signal writes on flush. The host reorders context by
-    // writing a signal; commit it before sendMessage/editAndResend resolves
-    // getContext so the provider sees the tokens' textual order in this send.
+    // Solid 2 commits signal writes on flush: commit the order of the host
+    // before sendMessage/editAndResend reads the items.
     flush();
-    setConsumedRefs((prev) => {
-      const next = new Map(prev);
-      for (const ref of tracked.values()) {
-        const identity = refIdentity(ref);
-        // Referenced again: this send needs the item, whatever was removed before.
-        next.set(identity, { count: (next.get(identity)?.count ?? 0) + 1, ref });
-      }
-      return next;
-    });
     setInlineRefs(new Map());
     return tracked;
   }
 
-  /** Per-message consumption, step 2: act only when the send SETTLES — the
-   *  store resolves a steering send when its queued turn actually completes
-   *  (or the queued slot dies), and the context preamble is read when the
-   *  turn runs, so removing earlier would lose the content. Each ref
-   *  releases one consumption count; its item is removed only when no other
-   *  in-flight send or live composer token still references the identity. A
-   *  message that came back to the composer unsent keeps its items. */
-  function settleTokenConsumption(tracked: Map<string, TrackedRef>, sent: Promise<SendOutcome>): void {
-    if (tracked.size === 0) {
-      void sent;
-      return;
+  /** AFTER a send: the message has its own copy of the items, so the ones of
+   *  its mentions leave the conversation, and the next message goes without
+   *  them. A message that could not be sent is in the field again, with them. */
+  function releaseSentItems(tracked: Map<string, TrackedRef>): void {
+    if (tracked.size === 0) return;
+    flush();
+    const live = new Set([...inlineRefs().values()].map(refKey));
+    const attached = props.contextItems ?? [];
+    for (const ref of tracked.values()) {
+      const item = live.has(refKey(ref)) ? undefined : findItem(ref, attached);
+      if (item) props.onRemoveContext?.(item.id);
     }
-    // Settle on BOTH outcomes — a rejected send must still release the
-    // consumption counts or the items stay hidden for the panel's lifetime.
-    const release = (outcome?: SendOutcome): void => {
-      const released: TrackedRef[] = [];
-      const next = new Map(consumedRefs());
-      for (const ref of tracked.values()) {
-        const identity = refIdentity(ref);
-        const consumed = next.get(identity);
-        if (consumed && consumed.count > 1) {
-          next.set(identity, { ...consumed, count: consumed.count - 1 });
-        } else {
-          next.delete(identity);
-          // Removed meanwhile: a second removal would wait for an item that
-          // never comes, and take the next mention of the same file.
-          if (!consumed?.removed && outcome !== "returned") released.push(ref);
-        }
-      }
-      setConsumedRefs(next);
-      const live = new Set([...inlineRefs().values()].map(refIdentity));
-      for (const ref of released) {
-        if (!live.has(refIdentity(ref))) removeTrackedRef(ref);
-      }
-    };
-    void sent.then(release, () => release());
   }
 
   /** True when `file` is the document of the active-file chip. */
@@ -1155,30 +1019,21 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       if (!findMentionItem(ref.entry)) removeTrackedRef(ref);
     }
     if (kept.size !== inlineRefs().size) setInlineRefs(kept);
-    // A message already sent or queued reads the context when it runs, so its
-    // mention goes too, also when the file is still being read.
-    const consumed = new Map(consumedRefs());
-    for (const [identity, sent] of consumed) {
-      if (sent.removed || sent.ref.kind !== "mention" || !isActiveFile(sent.ref.entry)) continue;
-      consumed.set(identity, { ...sent, removed: true });
-      if (!findMentionItem(sent.ref.entry)) removeTrackedRef(sent.ref);
-    }
-    setConsumedRefs(consumed);
+    // The messages that wait would send it too.
+    props.store.withdrawQueued(isActiveFile);
     for (const item of props.contextItems ?? []) {
       if (isActiveFile(item)) props.onRemoveContext?.(item.id);
     }
     props.onDismissActiveFile?.();
   }
 
-  /** Identities hidden from the chips bar: items represented by a live (or
-   *  consumed-but-not-yet-settled) inline token. Items with the same label
-   *  but a different identity (a twin in another root) — and any item the
-   *  host attached without path/rootId — keep showing. */
-  const hiddenChipIdentities = createMemo<Set<string>>(() => {
-    const identities = new Set(consumedRefs().keys());
-    for (const ref of inlineRefs().values()) identities.add(refIdentity(ref));
-    return identities;
-  });
+  /** Identities hidden from the chips bar: items represented by a live inline
+   *  token. Items with the same label but a different identity (a twin in
+   *  another root) — and any item the host attached without path/rootId — keep
+   *  showing. */
+  const hiddenChipIdentities = createMemo<Set<string>>(
+    () => new Set([...inlineRefs().values()].map(refKey)),
+  );
 
   const visibleContextItems = createMemo<AiContextItem[]>(() =>
     (props.contextItems ?? []).filter((item) => {
@@ -1190,7 +1045,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       if (item.kind === "selection") return true;
       // MRK-65: the active file already has its chip.
       if (isActiveFile(item)) return false;
-      const identity = itemIdentity(item);
+      const identity = itemKey(item);
       return identity === null || !hidden.has(identity);
     }),
   );
@@ -1384,7 +1239,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     setInput(next);
     setInlineRefs((prev) => new Map(prev).set(token, { entry: file, kind: "mention" }));
     setMentionQuery(null);
-    forgetPendingRemoval(file);
+    draftRegistry.wantMention(props.store.sessionId, file);
     readMention(file);
     queueMicrotask(() => {
       ta.focus();

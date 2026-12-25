@@ -10,7 +10,7 @@ import type { AIMessage, AIProvider } from "@markdraw/ai/types.ts";
 import { createAiChatStore, type AiChatStore } from "../composables/create-ai-chat-store.ts";
 import { createAppState, type ThemeMode } from "../composables/create-app-state.ts";
 import {
-  installAiDraftRegistry,
+  getAiDraftRegistry,
   resetAiDraftRegistry,
 } from "../composables/create-ai-drafts.ts";
 import {
@@ -108,6 +108,17 @@ const fire = new Proxy(fireEvent, {
     };
   },
 });
+
+/** The host half of the attached items, for a panel without an app state: the
+ *  list of the conversation of `store`, in the registry the panel reads. */
+function listHost(store: () => AiChatStore) {
+  const registry = getAiDraftRegistry();
+  return {
+    items: () => registry.items(store().sessionId),
+    land: (item: AiContextItem) => registry.addItem(store().sessionId, item),
+    remove: (id: string) => registry.removeItem(store().sessionId, id),
+  };
+}
 
 /** The host half of the inline-reference contract as AppShell wires it: the
  *  real app state's registry + pending slot, driven through the same
@@ -1371,6 +1382,9 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     return {
       cancel: () => {},
       cancelQueued: () => {},
+      withdrawQueued: () => {},
+      sentWith: () => undefined,
+      recordedSentWith: () => undefined,
       clear: () => {},
       editAndResend: async () => {},
       error: () => null,
@@ -1433,29 +1447,29 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     expect(baseElement.querySelector(".ai-inline-mention")).toBeNull();
   });
 
-  it("async orphan: a token deleted before its item lands removes the item on arrival", async () => {
+  it("async orphan: a token deleted before its item lands removes the item on arrival", () => {
     const store = readyStore();
-    const onRemoveContext = vi.fn();
-    const [items, setItems] = createSignal<AiContextItem[]>([]);
+    const { items, land, remove } = listHost(() => store);
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
         contextItems={items()}
         mentionFiles={FILES}
-        onRemoveContext={onRemoveContext}
+        onRemoveContext={remove}
       />
     ));
     typeText(baseElement, "@al");
     pickMention(baseElement);
     // The host is still reading the file — no item yet when the token dies.
     typeText(baseElement, "x");
-    expect(onRemoveContext).not.toHaveBeenCalled();
-    // The item lands late → the pending-removal sweep drops it immediately.
-    setItems([ALPHA_ITEM]);
+    // The item lands late → it is not attached. The one after it is.
+    land(ALPHA_ITEM);
     flush();
-    await waitFor(() => {
-      expect(onRemoveContext).toHaveBeenCalledWith("mention:r:a/alpha.md");
-    });
+    expect(items()).toEqual([]);
+    expect(baseElement.querySelectorAll(".ai-context-chip")).toHaveLength(0);
+    land(ALPHA_ITEM);
+    flush();
+    expect(items()).toEqual([ALPHA_ITEM]);
   });
 
   it("the chips bar hides a tokened item but keeps a tree-added one showing", () => {
@@ -1473,10 +1487,11 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     expect(chips[0]!.textContent).toContain("beta.md");
   });
 
-  it("a mention whose item had not landed at park time is swept in the other chat and re-resolved on restore", async () => {
+  it("a mention whose item had not landed at park time is dropped, and re-resolved on restore", async () => {
     const [store, setStore] = createSignal(readyStore());
     const first = store();
-    const [items, setItems] = createSignal<AiContextItem[]>([]);
+    const { items, remove } = listHost(store);
+    const landInFirst = () => getAiDraftRegistry().addItem(first.sessionId, { ...ALPHA_ITEM });
     // The host resolves the mention ASYNC — it has NOT landed when the
     // switch parks the draft (the first onMention call is still reading);
     // the re-resolve on restore (the second call) lands the item.
@@ -1484,15 +1499,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     const onMention = vi.fn(() => {
       mentionCalls += 1;
       if (mentionCalls < 2) return;
-      setItems((prev) =>
-        prev.some((i) => i.id === ALPHA_ITEM.id)
-          ? prev
-          : [...prev, { ...ALPHA_ITEM }],
-      );
-    });
-    installAiDraftRegistry({
-      addContextItem: (item) =>
-        setItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item])),
+      landInFirst();
     });
     const { baseElement } = render(() => (
       <AiPanel
@@ -1500,7 +1507,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
         contextItems={items()}
         mentionFiles={FILES}
         onMention={onMention}
-        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
+        onRemoveContext={remove}
       />
     ));
     typeText(baseElement, "@al");
@@ -1508,11 +1515,12 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     expect(items()).toHaveLength(0);
     setStore(readyStore());
     flush();
-    // The late arrival must not leak into the other chat: the park queued
-    // the identity, so the pending-removal sweep drops it on arrival.
-    setItems([ALPHA_ITEM]);
+    // The late arrival leaks neither into the other chat nor into its own,
+    // where the draft is parked: the park refused it.
+    landInFirst();
     flush();
-    await waitFor(() => expect(items()).toHaveLength(0));
+    expect(items()).toHaveLength(0);
+    expect(getAiDraftRegistry().items(first.sessionId)).toHaveLength(0);
     // Back to A: the draft rides back and the token is re-resolved through
     // the host (onMention fires a second time), its item landing again.
     setStore(first);
@@ -1522,7 +1530,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     expect(baseElement.querySelector(".ai-inline-mention")?.textContent).toBe("@alpha.md");
   });
 
-  it("submit keeps tokens verbatim, reorders to textual order, and removes items only after the send resolves", async () => {
+  it("submit keeps tokens verbatim, reorders to textual order, and removes the items once the send took them", async () => {
     const send = deferred();
     const sendMessage = vi.fn(() => send.promise);
     const store = stubStore({ sendMessage });
@@ -1553,33 +1561,32 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     expect(onReorderContext.mock.invocationCallOrder[0]!).toBeLessThan(
       sendMessage.mock.invocationCallOrder[0]!,
     );
-    // Consumed-but-not-removed: the chips stay hidden, items stay attached
-    // (a queued steering send reads the preamble when the turn actually runs).
-    expect(onRemoveContext).not.toHaveBeenCalled();
-    expect(baseElement.querySelectorAll(".ai-context-chip")).toHaveLength(0);
+    // The message has its items: they leave the conversation right after the
+    // send took them, not before, and not when the reply ends.
+    expect(onRemoveContext.mock.calls.flat().sort()).toEqual([
+      "mention:r:a/alpha.md",
+      "mention:r:b/beta.md",
+    ]);
+    expect(onRemoveContext.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      sendMessage.mock.invocationCallOrder[0]!,
+    );
     send.resolve();
-    await waitFor(() => {
-      expect(onRemoveContext).toHaveBeenCalledWith("mention:r:b/beta.md");
-      expect(onRemoveContext).toHaveBeenCalledWith("mention:r:a/alpha.md");
-    });
+    await send.promise;
+    flush();
+    expect(onRemoveContext).toHaveBeenCalledTimes(2);
   });
 
   it("a chat switch with a live token takes its item out of the context and the draft rides back on return (F1)", async () => {
     const [store, setStore] = createSignal(readyStore());
     const first = store();
-    const [items, setItems] = createSignal<AiContextItem[]>([ALPHA_ITEM]);
-    // The registry the panel parks into / restores from — wired like the app
-    // state does (take() re-attaches items through the host's add path).
-    installAiDraftRegistry({
-      addContextItem: (item) =>
-        setItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item])),
-    });
+    const { items, land, remove } = listHost(store);
+    land(ALPHA_ITEM);
     const { baseElement } = render(() => (
       <AiPanel
         store={store()}
         contextItems={items()}
         mentionFiles={FILES}
-        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
+        onRemoveContext={remove}
       />
     ));
     typeText(baseElement, "@al");
@@ -1592,6 +1599,7 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     // LEAVES the global context with them — it cannot surface in the other
     // chat's chips or ride its sends.
     expect(items()).toHaveLength(0);
+    expect(getAiDraftRegistry().items(first.sessionId)).toHaveLength(0);
     expect(baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value).toBe("");
     setStore(first);
     flush();
@@ -1617,10 +1625,10 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     expect(ta.value).toBe("@notes.md @docs/b/notes.md ");
   });
 
-  it("a steering send keeps its mention items attached until the queued turn actually runs (real store)", async () => {
+  it("a steering send takes its mention items with it until the queued turn runs (real store)", async () => {
     // One gated turn per chat() call, capturing the outgoing messages — the
-    // test must prove the QUEUED turn still saw the mention content in its
-    // preamble (getContext is read when the turn runs, not at queue time).
+    // test must prove the QUEUED turn has the mention content in its preamble,
+    // though the item left the conversation when the message was sent.
     const gates: Array<() => void> = [];
     const outgoing: AIMessage[][] = [];
     const provider: AIProvider = {
@@ -1637,18 +1645,18 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
         return [];
       },
     };
-    const [items, setItems] = createSignal<AiContextItem[]>([]);
     const store = createAiChatStore({
       getProvider: () => provider,
-      getContext: () => buildContextPreamble(items()),
+      getContext: ({ items }) => buildContextPreamble(items),
     });
+    const { items, land, remove } = listHost(() => store);
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
         contextItems={items()}
         mentionFiles={FILES}
-        onMention={() => setItems([BETA_ITEM])}
-        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
+        onMention={() => land(BETA_ITEM)}
+        onRemoveContext={remove}
       />
     ));
     // Turn 1 streams (its gate stays closed)...
@@ -1660,18 +1668,15 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     pickMention(baseElement);
     fire.keyDown(ta, { key: "Enter" });
     expect(store.queued().map((q) => q.text)).toEqual(["@beta.md"]);
-    // The mention's item must STAY attached while the message sits queued.
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(items()).toEqual([BETA_ITEM]);
+    // The next message would not take the file: it is of the one that waits.
+    expect(items()).toEqual([]);
     // Finish turn 1 → the queued turn runs WITH the mention content attached.
     gates[0]!();
     await waitFor(() => expect(gates).toHaveLength(2));
     expect(outgoing[1]!.at(-1)?.content).toContain("BETA");
-    expect(items()).toEqual([BETA_ITEM]);
-    // Only after the queued turn completes does the consumed item release.
     gates[1]!();
-    await waitFor(() => expect(items()).toEqual([]));
+    await waitFor(() => expect(store.streaming()).toBe(false));
+    expect(items()).toEqual([]);
   });
 
   it("twin labels: deleting one twin's token removes ITS item, not the other twin's", () => {
@@ -1727,32 +1732,25 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     expect(onRemoveContext).toHaveBeenCalledWith("mention:r1:a/notes.md");
   });
 
-  it("twin labels: an async-orphan removal only kills the dead token's twin when items land", async () => {
+  it("twin labels: an async-orphan removal only kills the dead token's twin when items land", () => {
     const store = readyStore();
-    const [items, setItems] = createSignal<AiContextItem[]>([]);
-    const onRemoveContext = vi.fn((id: string) =>
-      setItems((prev) => prev.filter((i) => i.id !== id)),
-    );
+    const { items, land, remove } = listHost(() => store);
     const { baseElement } = render(() => (
       <AiPanel
         store={store}
         contextItems={items()}
         mentionFiles={TWIN_FILES}
-        onRemoveContext={onRemoveContext}
+        onRemoveContext={remove}
       />
     ));
     // Mention the r2 twin and kill its token before the host lands any item.
     typeText(baseElement, "@notes");
     pickMention(baseElement, 1);
     typeText(baseElement, "x");
-    expect(onRemoveContext).not.toHaveBeenCalled();
-    // BOTH twins land in the same batch — the sweep may only take r2's.
-    setItems([TWIN_R1_ITEM, TWIN_R2_ITEM]);
+    // BOTH twins land in the same batch — only r2's is refused.
+    land(TWIN_R1_ITEM);
+    land(TWIN_R2_ITEM);
     flush();
-    await waitFor(() => {
-      expect(onRemoveContext).toHaveBeenCalledWith("mention:r2:b/notes.md");
-    });
-    expect(onRemoveContext).toHaveBeenCalledTimes(1);
     expect(items()).toEqual([TWIN_R1_ITEM]);
     expect(baseElement.querySelectorAll(".ai-context-chip")).toHaveLength(1);
   });
@@ -1797,6 +1795,9 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
     return {
       cancel: () => {},
       cancelQueued: () => {},
+      withdrawQueued: () => {},
+      sentWith: () => undefined,
+      recordedSentWith: () => undefined,
       clear: () => {},
       editAndResend: async () => {},
       error: () => null,
@@ -2007,7 +2008,7 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
     expect(chips[0]!.textContent).toContain("other.md:1-2");
   });
 
-  it("submit keeps the token verbatim, reorders cross-kind item IDS in textual order, and removes only after the send settles", async () => {
+  it("submit keeps the token verbatim, reorders cross-kind item IDS in textual order, and removes both once the send took them", async () => {
     const send = deferred();
     const sendMessage = vi.fn(() => send.promise);
     const store = stubStore({ sendMessage });
@@ -2040,14 +2041,18 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
       "mention:r:a/alpha.md",
       "selection:doc.md:10-20",
     ]);
-    // Consumed-but-not-settled: nothing removed, chips stay hidden.
-    expect(onRemoveContext).not.toHaveBeenCalled();
-    expect(baseElement.querySelectorAll(".ai-context-chip")).toHaveLength(0);
+    // Both leave with the message, after the send took them.
+    expect(onRemoveContext.mock.calls.flat()).toEqual([
+      "mention:r:a/alpha.md",
+      "selection:doc.md:10-20",
+    ]);
+    expect(onRemoveContext.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      sendMessage.mock.invocationCallOrder[0]!,
+    );
     send.resolve();
-    await waitFor(() => {
-      expect(onRemoveContext).toHaveBeenCalledWith("mention:r:a/alpha.md");
-      expect(onRemoveContext).toHaveBeenCalledWith("selection:doc.md:10-20");
-    });
+    await send.promise;
+    flush();
+    expect(onRemoveContext).toHaveBeenCalledTimes(2);
   });
 
   it("submit commits the host's context reorder before the provider reads it", async () => {
@@ -2098,9 +2103,8 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
   });
 
   it("a chat switch with a live selection token takes its item out of the context and back on return (F1)", async () => {
-    const [store, setStore] = createSignal(readyStore());
-    const first = store();
     const state = inlineReferenceState();
+    const firstId = state.aiSessions.activeId()!;
     // The item goes through the REAL app state (addAiContext) and the panel
     // reads/mutates it through the real accessors — the registry
     // createAppState installed re-attaches on restore.
@@ -2109,7 +2113,7 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
       <AiPanel
         contextItems={state.aiContextItems()}
         inlineReferenceHost={state.aiInlineReferenceHost}
-        store={store()}
+        store={state.aiSessions.activeStore()}
         onRemoveContext={state.removeAiContext}
       />
     ));
@@ -2117,13 +2121,13 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
     flush();
     const tokened = baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value;
     expect(tokened).toContain("@doc.md:3-7");
-    setStore(readyStore());
+    state.aiSessions.createSession();
     flush();
     // MRK-104 + F1: the switch parks the draft + token and the item LEAVES
     // the global context with them (F1 variant: a selection token).
     expect(state.aiContextItems()).toHaveLength(0);
     expect(baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value).toBe("");
-    setStore(first);
+    state.aiSessions.activateSession(firstId);
     flush();
     expect(baseElement.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value).toBe(tokened);
     expect(state.aiContextItems()).toEqual([SEL_ITEM]);
@@ -2747,7 +2751,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
     flush();
     const { baseElement } = render(() => (
       <AiPanel
-        store={readyStore()}
+        store={state.aiSessions.activeStore()}
         activeFileContext={state.activeFileContext()}
         sentContextItems={state.sentContextItems}
         contextItems={state.aiContextItems()}
@@ -2766,8 +2770,7 @@ describe("AiPanel — context-aware suggestions (MRK-105)", () => {
       "Outline the main sections",
       "Find open TODOs in the workspace",
     ]);
-    const id = state.newChat();
-    const store = state.aiSessions.storeFor(id)!;
+    const store = state.aiSessions.activeStore();
     await store.sendMessage("hi");
     const userTurn = store.messages().find((t) => t.role === "user")!;
     expect((userTurn.context ?? []).map((i) => i.path)).toEqual(["other.md"]);
@@ -3105,17 +3108,14 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
 
   it("MRK-104(d): unmounting the pane (Outline/References) parks the draft; remounting restores it with its items", () => {
     const store = readyStore();
-    const [items, setItems] = createSignal<AiContextItem[]>([ALPHA_ITEM]);
-    installAiDraftRegistry({
-      addContextItem: (item) =>
-        setItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item])),
-    });
+    const { items, land, remove } = listHost(() => store);
+    land(ALPHA_ITEM);
     const first = render(() => (
       <AiPanel
         store={store}
         contextItems={items()}
         mentionFiles={FILES}
-        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
+        onRemoveContext={remove}
       />
     ));
     const ta = typeText(first.baseElement, "draft @al");
@@ -3134,7 +3134,7 @@ describe("AiPanel — draft registry: context never leaks across chats, drafts o
         store={store}
         contextItems={items()}
         mentionFiles={FILES}
-        onRemoveContext={(id) => setItems((prev) => prev.filter((i) => i.id !== id))}
+        onRemoveContext={remove}
       />
     ));
     flush();

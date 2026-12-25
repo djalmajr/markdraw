@@ -10,6 +10,7 @@ preconditions:
 walkable: partial
 coverage:
   - `packages/ui/src/components/chat-history-menu.vtest.tsx`
+  - `packages/ui/src/components/ai-panel-attachments.vtest.tsx`
   - `packages/core/src/ai-chat-sessions.test.ts`
   - `tests/e2e/tauri/chat-history-keyboard.e2e.ts`
   - `tests/e2e/tauri/chat-delete-asks.e2e.ts`

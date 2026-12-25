@@ -2502,10 +2502,13 @@ export function App() {
     if (!api) return false;
     const file = state.paneManager.activePane().selectedFile();
     if (!file) return false;
+    const chat = state.aiSessions.activeId();
     const item = excalidrawSelectionToContext(await api.getScene(), file);
     if (!item) return false;
     // Diagram text elements can carry pasted keys — scrub like any other chip.
-    state.addAiContext({ ...item, content: scrubAi(item.content) });
+    state.addAiContext({ ...item, content: scrubAi(item.content) }, chat);
+    // The person went to another chat meanwhile: its field gets no reference.
+    if (chat !== null && state.aiSessions.activeId() !== chat) return true;
     // Inline composer token: the chip label ("name · N el") reads poorly as a
     // token, so the reference uses the short "<file>:sel" form instead.
     state.requestAiInlineReference(
@@ -3012,6 +3015,9 @@ export function App() {
   async function addFileMention(
     file: { kind?: "dir" | "file"; label: string; path: string; rootId: string },
   ) {
+    // The file is for this chat, also when another one is on the screen by the
+    // time it was read.
+    const chat = state.aiSessions.activeId();
     const rootPath = rootPaths().get(file.rootId);
     const absolutePath = joinWorkspacePath(rootPath, file.path);
     if (file.kind === "dir") {
@@ -3046,7 +3052,7 @@ export function App() {
         rootId: file.rootId,
         rootPath,
         ...(absolutePath ? { absolutePath } : {}),
-      });
+      }, chat);
       return;
     }
     try {
@@ -3058,7 +3064,7 @@ export function App() {
         rootId: file.rootId,
         rootPath,
         ...(absolutePath ? { absolutePath } : {}),
-      });
+      }, chat);
     } catch {
       // MRK-55/F2: unreadable (binary no classifier marks, deleted, …) —
       // name the file in an error toast instead of skipping in silence.
