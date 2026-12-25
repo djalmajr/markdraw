@@ -17,6 +17,7 @@ coverage:
   - `packages/ui/src/components/drawing-notice.vtest.tsx`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts`
   - `tests/e2e/tauri/media-keeps-its-zoom.e2e.ts`
+  - `tests/e2e/tauri/bugbash/pdf-displays.e2e.ts`
   - `packages/ui/src/components/media-viewer.vtest.tsx`
 files:
   - packages/ui/src/components/media-viewer.tsx
@@ -48,6 +49,9 @@ Conferir os recursos que moram ao lado das notas.
    - Com a faixa na tela, fechar a aba, fechar a pasta ou sair do app pergunta antes.
    - Conhecido: um desenho aberto e sem traços novos não mostra sozinho a mudança feita por fora; ela aparece ao abrir o arquivo de novo.
 11. Variação: **dar zoom em uma imagem e arrastá-la, ou dar zoom em um PDF e rolar até uma página, ir para outra aba e voltar** → o zoom e a posição são os mesmos. Eles são da aba: a mesma imagem em dois painéis tem dois zooms. Uma imagem ou um PDF ajustado ("Fit to window", "Fit width") continua ajustado quando a janela ou o painel muda de tamanho.
+12. Variação: **clicar em "Zoom in" em um PDF ajustado à largura** → a página passa da largura do painel, e o painel rola para os lados até as duas bordas dela. O ponto que estava no meio da vista continua no meio. "Fit width" volta à largura do painel, sem rolagem para os lados; uma página mais larga que a primeira também cabe nela.
+13. Variação: **abrir um PDF em uma tela com escala (125%, 150%, 200%), ou levar a janela para outra tela** → o texto é nítido em todas. Em um zoom muito alto de uma página grande, ele fica menos nítido, mas a página nunca fica em branco.
+14. Variação: **rolar depressa um PDF longo** → só as páginas perto da vista ficam desenhadas. Uma página que ainda não foi desenhada aparece vazia, no tamanho certo, e se desenha em seguida; a posição não pula.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

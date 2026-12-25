@@ -346,6 +346,9 @@ interface AppShellProps {
    *  the "Move to Other Pane" context menu item is hidden. Host wires
    *  the actual cross-pane open + close orchestration. */
   onMoveTab?: (tabId: string, fromPaneIndex: number) => void;
+  /** The "Split editor" button, when the host has more to do than open or close
+   *  the second pane. */
+  onToggleSplit?: () => void;
 
   // Platform-specific content (extension: FileAccessWarning wrapper)
   contentWrapper?: (content: JSX.Element) => JSX.Element;
@@ -993,13 +996,13 @@ export function AppShell(props: AppShellProps) {
             onToggleSplit={
               props.enableSplit === false
                 ? undefined
-                : () => {
+                : props.onToggleSplit ?? (() => {
                     if (s.paneManager.panes().length > 1) {
                       s.paneManager.collapseRightPane();
                     } else {
                       s.paneManager.splitFromActive();
                     }
-                  }
+                  })
             }
             supportsPreview={s.canPreview()}
             supportsEdit={s.canEdit()}

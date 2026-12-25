@@ -57,3 +57,48 @@ export async function typeAndAsk(tauri: Tauri, ask: string): Promise<void> {
   // Otherwise the autosave had its turn before the question, and this proves nothing.
   expect(took).toBeLessThan(1_000);
 }
+
+/** Picks "Close Workspace" in the menu of the only folder, which is open, and types
+ *  `text` in `file` before the close ends: the close waits for the backend to take
+ *  the new list of folders, and this holds that call until the text is there. The
+ *  app's commands travel through the webview's own `fetch`. */
+export async function typeWhileFolderCloses(tauri: Tauri, file: string, text: string): Promise<void> {
+  await tauri.evalJs(`(async () => {
+    const until = async (what, find) => {
+      const end = performance.now() + 3000;
+      for (;;) {
+        const found = find();
+        if (found) return found;
+        if (performance.now() > end) throw new Error('not found: ' + what);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    const original = window.fetch;
+    let release = () => {};
+    let waits = false;
+    const held = new Promise((resolve) => { release = resolve; });
+    window.fetch = async (input, init) => {
+      if (String(input?.url ?? input).endsWith('/mcp_set_roots')) { waits = true; await held; }
+      return original.call(window, input, init);
+    };
+    try {
+      ${pickItem("Close Workspace")}
+      await until('the close that waits', () => waits);
+      const row = await until('the file in the tree', () => document.querySelector('.tree-item[data-path=' + JSON.stringify(${JSON.stringify(file)}) + ']'));
+      row.click();
+      const edit = await until('the Edit button', () => [...document.querySelectorAll('[role="tab"]')]
+        .find((el) => (el.getAttribute('aria-label') ?? el.textContent).trim() === 'Edit' && !el.disabled && el.getAttribute('aria-disabled') !== 'true'
+          && document.querySelector('.tab-bar-item-active .tab-bar-item-name')?.textContent === ${JSON.stringify(file)}));
+      edit.click();
+      const editor = await until('the editor of the file', () => [...${PANE}.querySelectorAll('.cm-content')]
+        .find((el) => el.getClientRects().length > 0 && el.textContent.trim() !== ''));
+      editor.focus();
+      if (!document.execCommand('insertText', false, ${JSON.stringify(text)})) throw new Error('nothing was typed');
+      await until('the typed text', () => editor.textContent.includes(${JSON.stringify(text)}));
+    } finally {
+      release();
+      window.fetch = original;
+    }
+    return 'typed';
+  })()`);
+}

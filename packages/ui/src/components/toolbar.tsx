@@ -171,7 +171,7 @@ export function Toolbar(props: ToolbarProps) {
   );
 
   const renderSplitToggle = () => (
-    <Show when={props.onToggleSplit && props.hasRoot}>
+    <Show when={props.onToggleSplit && (props.hasRoot || props.isSplit)}>
       <Tooltip>
         <TooltipTrigger
           aria-label={(useLocale(), m.toolbar_split_editor())}

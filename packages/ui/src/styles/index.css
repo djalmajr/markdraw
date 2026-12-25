@@ -1600,6 +1600,8 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  /* The viewer puts the place back itself when a page changes size. */
+  overflow-anchor: none;
   display: flex;
   padding: 16px;
   background: hsl(var(--background));
@@ -1645,6 +1647,8 @@ body:has(.app.window-frame-toolbar) .doc-body a {
 /* Continuous vertical scroll: every page stacked, no page navigation. */
 .media-pdf-doc {
   margin: auto;
+  /* As wide as its widest page: past the pane, the stage scrolls sideways. */
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1652,8 +1656,9 @@ body:has(.app.window-frame-toolbar) .doc-body a {
 }
 
 .media-pdf-page {
+  /* Paper, also before the page is drawn. */
+  background: white;
   display: block;
-  max-width: 100%;
   box-shadow: 0 1px 6px rgb(0 0 0 / 0.2);
 }
 
@@ -4855,6 +4860,15 @@ kbd.shortcuts-help-key {
     padding: 0;
     overflow: visible !important;
     transform: none !important;
+  }
+
+  /* A page of a PDF with a zoom is wider than the paper. */
+  .media-pdf-doc {
+    flex-shrink: 1;
+  }
+
+  .media-pdf-page {
+    max-width: 100%;
   }
 }
 
