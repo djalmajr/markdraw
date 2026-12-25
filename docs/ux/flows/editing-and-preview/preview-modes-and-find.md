@@ -15,6 +15,7 @@ coverage:
   - `packages/ui/src/components/preview.vtest.tsx:154`
   - `packages/ui/src/components/preview-held-address.vtest.tsx`
   - `tests/e2e/tauri/ai-secrets-stay-home.e2e.ts`
+  - `tests/e2e/tauri/document-stays-in-the-preview.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - packages/ui/src/components/editor.tsx
