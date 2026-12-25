@@ -173,6 +173,42 @@ describe("the controls of the window by the keyboard", () => {
   );
 
   test(
+    "one click on the composer closes Chat mode and leaves the focus there",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await screen.getByRole("button", "Chat mode").tap();
+      const build = screen.getByRole("menuitemradio", { name: /^Build$/ });
+      await expect(build).toBeVisible();
+      await screen.getByPlaceholder(/^Ask/).tap();
+      await expect(build).toBeHidden();
+      await expect
+        .poll(async () => String(await tauri.evalJs(`document.activeElement.tagName + ' ' + String(!!document.activeElement.closest('.ai-panel'))`)), { timeout: 10_000 })
+        .toBe("TEXTAREA true");
+    },
+  );
+
+  test(
+    "a click outside Quick Open gives the focus back to the tree",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const nav = screen.getByRole("navigation");
+      await nav.tap();
+      await nav.press("Control+p");
+      const input = screen.getByRole("combobox");
+      await expect(input).toBeVisible();
+      await tauri.evalJs(
+        `document.querySelector('.quick-open-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 2, clientY: 2 })); 'pressed'`,
+      );
+      await expect(input).toBeHidden();
+      await expect
+        .poll(async () => String(await tauri.evalJs(`String(document.activeElement.matches('nav.file-tree'))`)), { timeout: 10_000 })
+        .toBe("true");
+    },
+  );
+
+  test(
     "the help shows the recorded keys, and F11 is refused",
     { platforms: ["tauri"] },
     async ({ screen, wsRoot }) => {
@@ -196,7 +232,7 @@ describe("the controls of the window by the keyboard", () => {
       await expect(dialog).toBeHidden();
       await nav.press("Control+/");
       const help = screen.getByRole("dialog", "Keyboard shortcuts");
-      await expect(help.getByRole("listitem").filter({ hasText: /Open AI chat.*J/ })).toBeVisible();
+      await expect(help.getByRole("listitem").filter({ hasText: /Open AI chat[\s\S]*J/ })).toBeVisible();
     },
   );
 });

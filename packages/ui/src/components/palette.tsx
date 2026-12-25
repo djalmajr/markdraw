@@ -145,8 +145,10 @@ export function Palette<T>(props: PaletteProps<T>) {
     }
   }
 
-  function handleBackdropClick(event: MouseEvent) {
-    if (event.target === event.currentTarget) props.onClose();
+  function handleBackdropClick(event: MouseEvent & { currentTarget: Element }) {
+    if (event.target !== event.currentTarget) return;
+    focus.pressedOutside(event);
+    props.onClose();
   }
 
   // A document-level Esc capture covers the case where focus has drifted

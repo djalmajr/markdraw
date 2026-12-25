@@ -6,6 +6,7 @@ import { AboutDialog } from "./about-dialog.tsx";
 import { CommandPalette } from "./command-palette.tsx";
 import { FindInFiles } from "./find-in-files.tsx";
 import { QuickOpen } from "./quick-open.tsx";
+import { ShortcutsHelp } from "./shortcuts-help.tsx";
 import { SettingsDialog } from "./settings-dialog.tsx";
 import {
   DropdownMenu,
@@ -160,6 +161,54 @@ describe("the focus after a palette", () => {
     await show("command");
     press("Escape");
     expect(document.activeElement).toBe(opener());
+  });
+});
+
+describe("a press outside a palette", () => {
+  const under = Object.getOwnPropertyDescriptor(Document.prototype, "elementsFromPoint");
+  afterEach(() => {
+    if (under) Object.defineProperty(document, "elementsFromPoint", under);
+    else Reflect.deleteProperty(document, "elementsFromPoint");
+  });
+  /** Presses the backdrop over `below`; false when the browser may not move the focus. */
+  function pressOver(below: Element): boolean {
+    const backdrop = document.querySelector(".quick-open-backdrop, .shortcuts-help-backdrop")!;
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [backdrop, below, document.body] });
+    const kept = fireEvent.mouseDown(backdrop, { button: 0 });
+    flush();
+    return kept;
+  }
+
+  it.each(["command", "quick", "find"] as const)("goes back to where Escape goes: %s", async (which) => {
+    const { show } = app();
+    opener().focus();
+    await show(which);
+    expect(pressOver(screen.getByTestId("document"))).toBe(false);
+    expect(field()).toBeNull();
+    expect(document.activeElement).toBe(opener());
+  });
+
+  it.each(["command", "quick", "find"] as const)("goes to the field that was pressed: %s", async (which) => {
+    const { show } = app();
+    opener().focus();
+    await show(which);
+    pressOver(screen.getByRole("textbox", { name: "Chat" }));
+    expect(field()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Chat" }));
+  });
+
+  it("the help keeps the focus where it was, or gives it to the field that was pressed", () => {
+    const [open, setOpen] = createSignal(true);
+    app();
+    render(() => <ShortcutsHelp open={open()} onClose={() => setOpen(false)} />);
+    opener().focus();
+    expect(pressOver(screen.getByTestId("document"))).toBe(false);
+    expect(document.querySelector(".shortcuts-help-backdrop")).toBeNull();
+    expect(document.activeElement).toBe(opener());
+    setOpen(true);
+    flush();
+    pressOver(screen.getByRole("textbox", { name: "Chat" }));
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Chat" }));
   });
 });
 

@@ -28,6 +28,7 @@ import {
 } from "@markdraw/core/keyboard-shortcuts.ts";
 import {
   clearKeybinding,
+  deadKeybinding,
   formatBinding,
   getStoredKeybindings,
   keybindingConflicts,
@@ -69,6 +70,7 @@ import {
   type ModelCacheStatus,
 } from "./model-picker.tsx";
 import { confirm } from "./confirm-dialog.tsx";
+import { showToast } from "./ui/toast.tsx";
 
 const messages = m as unknown as Record<string, () => string>;
 const SETTINGS_LABEL_FALLBACKS: Record<string, string> = {
@@ -1745,7 +1747,12 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
     );
   };
 
+  /** Changes with each form, so the end of a save knows if its form is open. */
+  let formTurn = 0;
+
   function resetForm(): void {
+    formTurn += 1;
+    setSavingServer(false);
     setRefusedId(null);
     setEditingId(null);
     setId("");
@@ -1798,7 +1805,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
 
   async function save(): Promise<void> {
     const trimmedId = id().trim();
-    if (!trimmedId || idTaken() || savingServer()) return;
+    if (!trimmedId || idTaken()) return;
     const trimmedName = name().trim();
     const t = transport();
     const editing = editingId() !== null;
@@ -1831,6 +1838,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
             ...(editing || Object.keys(headerMap).length ? { headers: headerMap } : {}),
           }),
     };
+    const turn = formTurn;
     try {
       const saved = props.onSaveMcpServer?.(server);
       if (saved) {
@@ -1838,12 +1846,20 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
         await saved;
       }
     } catch (e) {
-      if (e !== MCP_ID_TAKEN) throw e;
-      setRefusedId(trimmedId);
+      if (e !== MCP_ID_TAKEN) {
+        if (turn === formTurn) setSavingServer(false);
+        throw e;
+      }
+      if (turn === formTurn) {
+        setSavingServer(false);
+        setRefusedId(trimmedId);
+      } else {
+        // Its form is gone, and with it the field that would say this.
+        showToast({ title: `${trimmedId}: ${m.settings_mcp_id_taken()}`, variant: "error" });
+      }
       return;
-    } finally {
-      setSavingServer(false);
     }
+    if (turn !== formTurn) return;
     resetForm();
     setView("list");
   }
@@ -2255,13 +2271,11 @@ function KeybindingsSection(props: { platform: Platform }): JSX.Element {
     request(s.id, null, { mac: [...s.keys.mac], other: [...s.keys.other] });
   }
 
-  /** Combinations stored twice by an older version: only the first command of
-   *  the catalog answers, and the others say why they do not. */
+  /** A combination stored by an older version that does not run its command. */
   const storedConflict = (id: string): PendingKeybinding | null => {
     const keys = { mac: [...keysInForce(id, "mac")], other: [...keysInForce(id, "other")] };
-    const usedBy = keybindingConflicts(id, keys[props.platform], props.platform);
-    const before = SHORTCUTS.slice(0, SHORTCUTS.findIndex((s) => s.id === id));
-    return usedBy.some((c) => before.some((s) => s.id === c.id)) ? { id, keys, usedBy } : null;
+    const usedBy = deadKeybinding(id, props.platform);
+    return usedBy.length > 0 ? { id, keys, usedBy } : null;
   };
   const conflictOf = (id: string): PendingKeybinding | null => {
     const change = pending();

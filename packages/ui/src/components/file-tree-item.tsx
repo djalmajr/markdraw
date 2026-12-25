@@ -418,8 +418,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
     },
   );
 
-  function handleClick() {
-    if (isEditing()) return;
+  /** False for what happens in the open menu of the row: it is outside the row
+   *  in the page, but its events come up here through the components. */
+  const isOnRow = (e: Event): boolean => !!itemRef?.contains(e.target as Node);
+
+  function handleClick(e: MouseEvent) {
+    if (isEditing() || !isOnRow(e)) return;
     if (isDirectory()) {
       // A folder row click selects/focuses the folder (so keyboard actions
       // like ⌘V target it) — it does NOT expand. Expansion is the chevron's
@@ -438,8 +442,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
     setExpanded(!expanded());
   }
 
-  function handleDoubleClick() {
-    if (isEditing()) return;
+  function handleDoubleClick(e: MouseEvent) {
+    if (isEditing() || !isOnRow(e)) return;
     if (isDirectory()) {
       setExpanded(!expanded());
       return;
@@ -448,7 +452,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
   }
 
   function handleMouseDown(e: MouseEvent) {
-    if (e.button === 1 && !isDirectory()) {
+    if (e.button === 1 && !isDirectory() && isOnRow(e)) {
       e.preventDefault();
       props.onOpenInNewTab?.(props.entry);
     }

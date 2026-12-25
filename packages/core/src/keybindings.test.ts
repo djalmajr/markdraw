@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import {
   type KeyEventLike,
   clearKeybinding,
+  deadKeybinding,
   effectiveKeys,
   formatBinding,
   getStoredKeybindings,
@@ -144,6 +145,33 @@ describe("conflicts", () => {
     expect(ids("view.toggleReaderMode", ["F11"], "other")).toEqual([]);
     expect(ids("ai.openChat", ["Shift", "F11"], "other")).toEqual([]);
     expect(ids("ai.openChat", ["Ctrl", "."], "other")).toEqual(["view.toggleReaderMode"]);
+  });
+
+  it("the command of a menu key keeps it: Ctrl+W is of Close Tab", () => {
+    expect(ids("ai.openChat", ["Ctrl", "W"], "other")).toEqual(["menu.closeTab fixed", "tab.close"]);
+    expect(ids("tab.close", ["Ctrl", "W"], "other")).toEqual([]);
+    expect(ids("nav.findInFiles", ["Ctrl", "F"], "other")).toEqual(["menu.find fixed"]);
+    expect(ids("ai.openChat", ["⌘", "Q"], "mac")).toEqual(["menu.quit fixed"]);
+    expect(ids("ai.openChat", ["Ctrl", "Q"], "other")).toEqual([]);
+  });
+
+  it("names what leaves a stored combination without an answer", () => {
+    const dead = (id: string) => deadKeybinding(id, "other").map((c) => c.id);
+    for (const [key, by] of [["N", "tree.newFile"], ["F", "menu.find"], ["S", "file.save"]] as const) {
+      setStoredKeybinding("ai.openChat", { mac: ["⌘", key], other: ["Ctrl", key] });
+      expect(dead("ai.openChat"), key).toEqual([by]);
+    }
+    setStoredKeybinding("ai.openChat", { mac: ["F11"], other: ["F11"] });
+    expect(dead("ai.openChat")).toEqual(["view.toggleReaderMode.F11"]);
+    setStoredKeybinding("ai.openChat", { mac: ["⌘", "J"], other: ["Ctrl", "J"] });
+    expect(dead("ai.openChat")).toEqual([]);
+    expect(dead("tab.close")).toEqual([]);
+  });
+
+  it("Close Tab is not told dead by an old command on Ctrl+W: the menu still runs it", () => {
+    setStoredKeybinding("tab.new", { mac: ["⌘", "W"], other: ["Ctrl", "W"] });
+    expect(deadKeybinding("tab.close", "other")).toEqual([]);
+    expect(deadKeybinding("tab.new", "other").map((c) => c.id)).toEqual(["menu.closeTab", "tab.close"]);
   });
 
   it("finds the command that answers to the same key press by another token", () => {

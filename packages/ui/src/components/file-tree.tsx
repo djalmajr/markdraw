@@ -614,12 +614,13 @@ export function FileTree(props: FileTreeProps) {
     }
 
     /** As in the menu of a row: the tree goes on from this workspace, unless
-     *  the command opens a name field. */
+     *  the command opens a name field or closes the workspace. */
     let opensField = false;
+    let closes = false;
     function focusAfterMenu(): HTMLElement | "none" {
       const nav = navRef?.closest<HTMLElement>("nav.file-tree");
       if (opensField || !nav) return "none";
-      selectNode("", rootId);
+      if (!closes) selectNode("", rootId);
       return nav;
     }
 
@@ -657,14 +658,16 @@ export function FileTree(props: FileTreeProps) {
             draggable.ref(el);
             droppable.ref(el);
           }}
-          onClick={() => {
+          onClick={(e) => {
+            // The menu of the workspace is outside its row in the page.
+            if (!e.currentTarget.contains(e.target as Node)) return;
             if (Date.now() < suppressRootClickUntil) return;
             // Match child folders: a row click selects the root (so ⌘V targets
             // its top level); expand/collapse is the chevron's (or dbl-click's)
             // job.
             selectNode("", rootId);
           }}
-          onDblClick={() => toggleRoot()}
+          onDblClick={(e) => { if (e.currentTarget.contains(e.target as Node)) toggleRoot(); }}
         >
           <div class="workspace-root-main">
             <Show when={canReorderRoots()}>
@@ -701,7 +704,7 @@ export function FileTree(props: FileTreeProps) {
             <span class="workspace-root-name">{propsRoot.root().name}</span>
           </div>
           <div class="workspace-root-actions">
-            <DropdownMenu onOpenChange={(open: boolean) => { if (open) opensField = false; }}>
+            <DropdownMenu onOpenChange={(open: boolean) => { if (open) opensField = closes = false; }}>
               <DropdownMenuTrigger
                 as="button"
                 class="workspace-root-btn"
@@ -810,7 +813,10 @@ export function FileTree(props: FileTreeProps) {
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     class="gap-2"
-                    onSelect={() => props.onCloseRoot!(rootId)}
+                    onSelect={() => {
+                      closes = true;
+                      props.onCloseRoot!(rootId);
+                    }}
                   >
                     <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_workspace())}</span>
                   </DropdownMenuItem>
@@ -868,6 +874,22 @@ export function FileTree(props: FileTreeProps) {
   );
 
   const rootIds = createMemo(() => props.roots.map((r) => r.id));
+
+  // The current row leaves with its workspace: go on from the open file.
+  createEffect(
+    () => {
+      const current = activeRootId();
+      return current !== null && !rootIds().includes(current);
+    },
+    (gone) => {
+      if (!gone) return;
+      untrack(() => {
+        const open = props.selectedRootId;
+        if (open !== null && rootIds().includes(open)) selectNode(props.selectedPath, open);
+        else selectNode(null, null);
+      });
+    },
+  );
 
   // MRK-116 (review F1): pruning a closed root's expansion entry belongs to
   // the store's owner (AppShell), not this component — closing the LAST

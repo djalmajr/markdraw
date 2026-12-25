@@ -34,7 +34,7 @@ Escolher o que responde e quanto ele pode fazer.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. No rodapé do composer, **clicar no botão de modelo** → o seletor abre ("Search models…"), agrupado por provedor, com as etiquetas de origem "API" e "Subscription".
-2. **Clicar no modo** ("Chat mode") → "Ask", "Build" e "Plan" ficam disponíveis para escolha, também com setas, Home, End e Enter; a opção atual é anunciada como marcada.
+2. **Clicar no modo** ("Chat mode") → "Ask", "Build" e "Plan" ficam disponíveis para escolha, também com setas, Home, End e Enter; a opção atual é anunciada como marcada. **Esc** volta para o botão; um clique no campo da mensagem fecha a lista e já escreve nele.
 3. **Clicar no raciocínio** ("Reasoning effort") → os níveis que o modelo ativo expõe aparecem; para modelos de CLI, o seletor é ocultado.
 4. Sem modelo resolvido, o placeholder "Select…" aparece; em DEV, o rodapé mostra "Mock (dev)".
 5. Variação: atualizar a lista de modelos exige rede e não é caminhável offline — na instância e2e não há provedores conectados, só o modo é caminhável de ponta a ponta, por isso o fluxo é parcial.

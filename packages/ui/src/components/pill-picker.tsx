@@ -37,10 +37,14 @@ export interface PillPickerProps {
  * short-list selects (mode, reasoning effort) so all three pills are consistent.
  */
 export function PillPicker(props: PillPickerProps): JSX.Element {
+  let trigger: HTMLElement | undefined;
+
   return (
-    <DropdownMenu gutter={4}>
+    // Not modal: the first press outside closes the list and does its own work.
+    <DropdownMenu gutter={4} modal={false}>
       <DropdownMenuTrigger
         as="button"
+        ref={(el: HTMLElement) => (trigger = el)}
         type="button"
         class="ai-mp-trigger"
         title={props.title ?? props.currentLabel}
@@ -55,6 +59,9 @@ export function PillPicker(props: PillPickerProps): JSX.Element {
         class="ai-mp-popover ai-mp-popover-compact"
         side={props.placement === "top-start" ? "top" : "bottom"}
         align="start"
+        // A click does not focus the button, and the menu would go back to
+        // what had the focus before it.
+        finalFocus={() => trigger}
       >
         <DropdownMenuRadioGroup
           class="ai-mp-list"

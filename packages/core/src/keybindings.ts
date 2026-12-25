@@ -156,9 +156,13 @@ export function effectiveKeys(
 
 // ── Conflicts ───────────────────────────────────────────────────────────────
 
-/** Combinations the app answers to outside the remappable catalog: the menu of
- *  the system (Open Folder), Save, the new entries of the tree and the second
- *  key of the reader mode. No other command can take them. */
+/** A key of the native menu that is the same on every system but for ⌘/Ctrl. */
+const menuKeys = (key: string) => ({ mac: ["⌘", key], other: ["Ctrl", key] });
+
+/** Combinations the app answers to outside the remappable catalog: the native
+ *  menu (`apps/desktop/src/lib/menu.ts`), which takes its keys before the page
+ *  sees them, Save, the new entries of the tree and the second key of the
+ *  reader mode. No other command can take them. */
 export const FIXED_SHORTCUTS: readonly (Pick<ShortcutDescriptor, "id" | "descriptionKey" | "keys"> & {
   /** The command of the catalog that these keys run too. */
   alsoRuns?: string;
@@ -176,6 +180,23 @@ export const FIXED_SHORTCUTS: readonly (Pick<ShortcutDescriptor, "id" | "descrip
     keys: { mac: ["F11"], other: ["F11"] },
     alsoRuns: "view.toggleReaderMode",
   },
+  { id: "menu.closeTab", descriptionKey: "shortcut_tab_close", keys: menuKeys("W"), alsoRuns: "tab.close" },
+  { id: "menu.find", descriptionKey: "preview_find", keys: menuKeys("F") },
+  { id: "menu.undo", descriptionKey: "editor_undo", keys: menuKeys("Z") },
+  { id: "menu.redo", descriptionKey: "editor_redo", keys: { mac: ["⌘", "⇧", "Z"], other: ["Ctrl", "Y"] } },
+  { id: "menu.cut", descriptionKey: "tree_cut", keys: menuKeys("X") },
+  { id: "menu.copy", descriptionKey: "tree_copy", keys: menuKeys("C") },
+  { id: "menu.paste", descriptionKey: "tree_paste", keys: menuKeys("V") },
+  { id: "menu.selectAll", descriptionKey: "shortcut_menu_select_all", keys: menuKeys("A") },
+  { id: "menu.hide", descriptionKey: "shortcut_menu_hide", keys: menuKeys("H") },
+  {
+    id: "menu.hideOthers",
+    descriptionKey: "shortcut_menu_hide_others",
+    keys: { mac: ["⌘", "⌥", "H"], other: ["Ctrl", "Alt", "H"] },
+  },
+  // On macOS "Close Window" shares ⌘W with "Close Tab".
+  { id: "menu.closeWindow", descriptionKey: "shortcut_menu_close_window", keys: { mac: [], other: ["Alt", "F4"] } },
+  { id: "menu.quit", descriptionKey: "quit_confirm", keys: { mac: ["⌘", "Q"], other: [] } },
 ];
 
 export interface KeybindingConflict {
@@ -210,6 +231,19 @@ export function keybindingConflicts(
   ]
     .filter((s) => s.id !== id)
     .map((s) => ({ id: s.id, descriptionKey: s.descriptionKey, fixed: fixedIds.has(s.id) }));
+}
+
+/** The commands that leave `id` without an answer to its own keys, stored by an
+ *  older version: a fixed one, or one that comes before it in the catalog. */
+export function deadKeybinding(id: string, platform: Platform): KeybindingConflict[] {
+  const keys = effectiveKeys(id, platform);
+  const own = FIXED_SHORTCUTS.some(
+    (s) => s.alsoRuns === id && sameBinding(keys, platform === "mac" ? s.keys.mac : s.keys.other),
+  );
+  if (own) return [];
+  const usedBy = keybindingConflicts(id, keys, platform);
+  const before = SHORTCUTS.slice(0, SHORTCUTS.findIndex((s) => s.id === id));
+  return usedBy.some((c) => c.fixed || before.some((s) => s.id === c.id)) ? usedBy : [];
 }
 
 /** Leave a command without keys on this platform; the other one keeps its. */

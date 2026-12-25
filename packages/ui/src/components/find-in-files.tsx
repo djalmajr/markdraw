@@ -198,8 +198,10 @@ export function FindInFiles(props: FindInFilesProps) {
     }
   }
 
-  function handleBackdropClick(event: MouseEvent) {
-    if (event.target === event.currentTarget) props.onClose();
+  function handleBackdropClick(event: MouseEvent & { currentTarget: Element }) {
+    if (event.target !== event.currentTarget) return;
+    focus.pressedOutside(event);
+    props.onClose();
   }
 
   // Document-level Esc capture (mirror of the palette pattern).

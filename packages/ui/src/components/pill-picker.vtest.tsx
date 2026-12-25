@@ -11,7 +11,12 @@ const OPTIONS = [
   { value: "plan", label: "Plan" },
 ];
 
-async function openPicker() {
+const byKeyboard = (button: HTMLElement) => {
+  button.focus();
+  fireEvent.click(button, { detail: 0 });
+};
+
+async function openPicker(open = byKeyboard) {
   const onSelect = vi.fn();
   const [current, setCurrent] = createSignal("build");
   render(() => (
@@ -27,8 +32,7 @@ async function openPicker() {
     />
   ));
   const trigger = screen.getByRole("button", { name: "Chat mode" });
-  trigger.focus();
-  fireEvent.click(trigger, { detail: 0 });
+  open(trigger);
   flush();
   await screen.findByRole("menu");
   return { onSelect, trigger };
@@ -54,6 +58,37 @@ describe("PillPicker", () => {
       expect(stops.length).toBeLessThanOrEqual(1);
     }
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("opened by a click that does not focus the button, Escape still goes to the button", async () => {
+    render(() => <button type="button">Before</button>);
+    const { trigger } = await openPicker((button) => {
+      screen.getByRole("button", { name: "Before" }).focus();
+      fireEvent.pointerDown(button, { button: 0, pointerType: "mouse" });
+      fireEvent.pointerUp(button, { button: 0, pointerType: "mouse" });
+      fireEvent.click(button, { detail: 1 });
+    });
+    option("Build").focus();
+    press("Escape");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("one press on the composer closes the list and leaves the focus there", async () => {
+    render(() => <textarea aria-label="Composer" />);
+    await openPicker();
+    const composer = screen.getByRole("textbox", { name: "Composer" });
+    for (const event of [
+      new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }),
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }),
+    ]) expect(composer.dispatchEvent(event), event.type).toBe(true);
+    // What the browser does with a press that nobody took.
+    composer.focus();
+    fireEvent.pointerUp(composer, { button: 0, pointerType: "mouse" });
+    fireEvent.click(composer, { detail: 1 });
+    flush();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(composer);
   });
 
   it("Enter picks the option, closes the list and goes back to the button", async () => {

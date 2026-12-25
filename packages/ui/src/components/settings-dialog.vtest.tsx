@@ -6,6 +6,8 @@ import { effectiveKeys, setStoredKeybinding } from "@markdraw/core/keybindings.t
 import { switchLocale } from "@markdraw/i18n/solid";
 import { MCP_ID_TAKEN, SettingsDialog, parseStoredSettingsSection } from "./settings-dialog.tsx";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { Toaster } from "./ui/toast.tsx";
+import { toast } from "@ui-sdk/solid/toast";
 
 afterEach(cleanup);
 
@@ -1527,6 +1529,8 @@ describe("SettingsDialog keybinding conflicts (MRK-91)", () => {
     ["Open Folder", "o", "KeyO", { ctrlKey: true }],
     ["New File", "n", "KeyN", { ctrlKey: true }],
     ["Toggle Reader / Zen mode (hide chrome, center preview)", "F11", "F11", {}],
+    ["Close tab", "w", "KeyW", { ctrlKey: true }],
+    ["Find in preview", "f", "KeyF", { ctrlKey: true }],
     ["New Folder", "N", "KeyN", { ctrlKey: true, shiftKey: true }],
   ] as const)("a combination that cannot change hands is refused: %s", (command, key, code, init) => {
     start();
@@ -1545,6 +1549,20 @@ describe("SettingsDialog keybinding conflicts (MRK-91)", () => {
     expect(keys("ai.openChat")).toBe("");
     expect(keys("help.shortcuts")).toBe("Ctrl+L");
   });
+
+  it.each([["Ctrl+N", ["Ctrl", "N"], "New File"], ["F11", ["F11"], "Toggle Reader / Zen mode (hide chrome, center preview)"]] as const)(
+    "a fixed combination stored by an older version is said on its row: %s",
+    (_name, stored, command) => {
+      setStoredKeybinding("ai.openChat", { mac: [...stored], other: [...stored] });
+      start();
+      expect(screen.getAllByRole("alert").map((a) => a.textContent?.toLowerCase())).toEqual([
+        `already used by “${command.toLowerCase()}”, which cannot change.`,
+      ]);
+      tap(screen.getByRole("button", { name: "Reset to default Open AI chat" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(row("Open AI chat").textContent).toBe("Ctrl+L");
+    },
+  );
 
   it("the recorder moves to another row, and only that one records", () => {
     start();
@@ -1647,6 +1665,69 @@ describe("SettingsDialog id of an MCP server (MRK-247)", () => {
     expect(submit().disabled).toBe(false);
   });
 
+  /** A host whose writes end when the test says. */
+  function slowHost() {
+    const ends: { ok: () => void; taken: () => void }[] = [];
+    const onSaveMcpServer = vi.fn((_server: unknown) => new Promise<void>((resolve, reject) => {
+      ends.push({ ok: resolve, taken: () => reject(MCP_ID_TAKEN) });
+    }));
+    const view = openForm({ onSaveMcpServer });
+    return { ...view, onSaveMcpServer, ends };
+  }
+  const settle = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    flush();
+  };
+  const fill = (server: string) => {
+    add();
+    type("Command", "run");
+    type("ID", server);
+  };
+
+  it("a second press while the write runs saves nothing more", async () => {
+    const { ends, onSaveMcpServer } = slowHost();
+    fill("one");
+    const button = submit();
+    tap(button);
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    flush();
+    expect(onSaveMcpServer).toHaveBeenCalledTimes(1);
+    ends[0]!.ok();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+  });
+
+  it("the end of a slow save leaves alone a form opened after it, and that one saves too", async () => {
+    const { ends, onSaveMcpServer } = slowHost();
+    fill("one");
+    tap(submit());
+    tap(screen.getByRole("button", { name: "Back" }));
+    fill("two");
+    ends[0]!.ok();
+    await settle();
+    expect(id()).toHaveProperty("value", "two");
+    expect(screen.getByRole("textbox", { name: "Command" })).toHaveProperty("value", "run");
+    tap(submit());
+    expect(onSaveMcpServer.mock.calls.map(([server]) => (server as { id: string }).id)).toEqual(["one", "two"]);
+    ends[1]!.ok();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+  });
+
+  it("the first end does not free or close a second form that is saving", async () => {
+    const { ends } = slowHost();
+    fill("one");
+    tap(submit());
+    tap(screen.getByRole("button", { name: "Back" }));
+    fill("two");
+    tap(submit());
+    ends[0]!.ok();
+    await settle();
+    expect(id()).toHaveProperty("value", "two");
+    expect(submit().disabled).toBe(true);
+    ends[1]!.ok();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+  });
+
   it("editing keeps the id, and says nothing about it", () => {
     const { onSaveMcpServer } = openForm();
     tap(screen.getByRole("button", { name: "Edit" }));
@@ -1662,5 +1743,22 @@ describe("SettingsDialog id of an MCP server (MRK-247)", () => {
   it("shows the id of the servers of one name, and only of them", () => {
     openForm({ mcpServers: [FILES, { ...FILES, id: "files-2" }, { ...FILES, id: "alone", name: "Alone" }] });
     expect(screen.getAllByText(/^ID: /).map((el) => el.textContent)).toEqual(["ID: files", "ID: files-2"]);
+  });
+
+  // Last: the announcer of the toasts, an empty alert, stays on the page.
+  it("a refusal that comes after its form was left is said outside the form", async () => {
+    render(() => <Toaster />);
+    const { ends } = slowHost();
+    fill("one");
+    tap(submit());
+    tap(screen.getByRole("button", { name: "Back" }));
+    fill("two");
+    ends[0]!.taken();
+    await waitFor(() => expect(screen.getByText(`one: ${TAKEN}`)).toBeTruthy());
+    expect(id()).toHaveProperty("value", "two");
+    expect(id().getAttribute("aria-invalid")).toBeNull();
+    // The list of toasts outlives this screen.
+    toast.dismiss();
+    flush();
   });
 });

@@ -46,6 +46,14 @@ function giveBack(origin: Element | null): void {
   documentTarget()?.focus({ preventScroll: true });
 }
 
+const TEXT_FIELD = 'textarea, [contenteditable="true"], input:not([type]), input[type="text"], input[type="search"]';
+
+/** The field of text under a press on the backdrop of an overlay. */
+export function fieldUnder(event: MouseEvent, backdrop: Element): HTMLElement | null {
+  const under = document.elementsFromPoint?.(event.clientX, event.clientY).find((el) => !backdrop.contains(el));
+  return under?.closest<HTMLElement>(TEXT_FIELD) ?? null;
+}
+
 /** The focus of an overlay that takes it by itself: remembers who had it on
  *  open, and gives it back on close unless something else took it meanwhile. */
 export function createPaletteFocus(isOpen: () => boolean) {
@@ -71,6 +79,12 @@ export function createPaletteFocus(isOpen: () => boolean) {
   );
 
   return {
+    /** Call when a press on the backdrop closes the overlay. */
+    pressedOutside(event: MouseEvent & { currentTarget: Element }): void {
+      // The browser would move the focus to the page after the overlay is gone.
+      event.preventDefault();
+      origin = fieldUnder(event, event.currentTarget) ?? origin;
+    },
     /** Call before the choice runs, so what it opens or focuses starts from
      *  the element the person was on, not from an input about to leave. */
     leave: () => {

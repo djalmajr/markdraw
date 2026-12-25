@@ -10,6 +10,7 @@ import {
 } from "@markdraw/core/keyboard-shortcuts.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { fieldUnder } from "./palette-focus.tsx";
 import { keysInForce } from "./palette-keys.tsx";
 
 const messages = m as unknown as Record<string, () => string>;
@@ -42,8 +43,12 @@ export function ShortcutsHelp(props: ShortcutsHelpProps) {
 
   const grouped = createMemo(() => groupShortcuts(SHORTCUTS));
 
-  function handleBackdropClick(event: MouseEvent) {
-    if (event.target === event.currentTarget) props.onClose();
+  function handleBackdropClick(event: MouseEvent & { currentTarget: Element }) {
+    if (event.target !== event.currentTarget) return;
+    // The help never takes the focus: keep the press from dropping it.
+    event.preventDefault();
+    fieldUnder(event, event.currentTarget)?.focus();
+    props.onClose();
   }
 
   // Esc closes from anywhere — input focus is irrelevant here, the modal
