@@ -1,7 +1,8 @@
 import "./happy-dom-nodes.ts";
 import DOMPurify from "dompurify";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { extractTocFromHtml, sanitizeDrawing, sanitizeHtml, showSanitizedHtml } from "./html-fragment.ts";
+import { showHtml } from "./held-address.ts";
+import { extractTocFromHtml, sanitizeDrawing, sanitizeHtml } from "./html-fragment.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -10,7 +11,7 @@ afterEach(() => {
 
 function shown(html: string): HTMLElement {
   const container = document.createElement("div");
-  showSanitizedHtml(container, html);
+  showHtml(container, sanitizeHtml(html));
   return container;
 }
 
@@ -28,7 +29,7 @@ describe("converter output on the screen", () => {
   it("takes the place of what was there", () => {
     const container = document.createElement("div");
     container.append("old");
-    showSanitizedHtml(container, "<p>new</p>");
+    showHtml(container, sanitizeHtml("<p>new</p>"));
     expect(container.innerHTML).toBe("<p>new</p>");
   });
 

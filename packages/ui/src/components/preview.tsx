@@ -40,7 +40,8 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { clickedLink, linkAddress, sanitizeDrawing, showSanitizedHtml, watchOutline } from "../lib/html-fragment.ts";
+import { clickedLink, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
+import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
@@ -562,7 +563,7 @@ async function renderKrokiBlocks(
       block.style.color = "";
       block.style.fontStyle = "";
       // renderKroki returns SVG from an external service
-      showSanitizedHtml(block, svg);
+      showHtml(block, sanitizeHtml(svg));
     } catch (e: any) {
       if (isStale(gen)) return;
       block.replaceChildren(diagramError(`Kroki error (${type}): ${e?.message || "Unknown"}\n\n${source}`));
@@ -977,6 +978,8 @@ export function Preview(props: PreviewProps) {
   const [viewerImage, setViewerImage] = createSignal<string | null>(null);
   // HTML currently attached to the article, not the previous document.
   const [renderedHtml, setRenderedHtml] = createSignal<string | null>(null);
+  /** Grows when the person lets a held address load: the document renders again. */
+  const [allowedVersion, setAllowedVersion] = createSignal(0);
 
   // Per-image display menu for inline preview images. Opened by CLICKING the
   // image (hover put the menu too far to reach before it dismissed); it floats at
@@ -1455,6 +1458,13 @@ export function Preview(props: PreviewProps) {
   }
 
   function handleClick(e: MouseEvent) {
+    if (allowHeld(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      setAllowedVersion((version) => version + 1);
+      return;
+    }
+
     // Open the diagram viewer when clicking a rendered Mermaid or Kroki block.
     const diagram = (e.target as HTMLElement).closest<HTMLElement>(
       ".mermaid[data-processed], .kroki[data-processed]",
@@ -1644,6 +1654,7 @@ export function Preview(props: PreviewProps) {
     if (articleRef) articles.push(articleRef);
     for (const article of articles) {
       setMediaNoticeText(article, text);
+      relabelHeld(article);
       relabelWaitingDiagrams(article);
     }
   }, { defer: true });
@@ -1663,6 +1674,7 @@ export function Preview(props: PreviewProps) {
       tabId: props.currentTabId ?? null,
       activationVersion: props.tabActivationVersion,
       theme: props.darkMode,
+      allowed: allowedVersion(),
       tabs: untrack(cacheTabs),
     }),
     ({ html: _html, tabId, activationVersion, theme, tabs }) => {
@@ -1877,7 +1889,7 @@ export function Preview(props: PreviewProps) {
     const container = isNewDocument ? document.createElement("div") : preview.article;
     const scrollContainer = articleRef.closest(".content");
     const prevScrollTop = scrollContainer?.scrollTop ?? 0;
-    showSanitizedHtml(container, _html);
+    keepHeldFocus(container, () => showHtml(container, sanitizeHtml(_html)));
     if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
     wrapTablesForScroll(container);
