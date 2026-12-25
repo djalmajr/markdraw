@@ -60,7 +60,13 @@ beforeEach(() => {
     if (command === "read_dir") return [alpha, beta];
     if (command === "plugin:event|listen") return 1;
   });
-  vi.stubGlobal("__TAURI_INTERNALS__", { invoke, transformCallback: () => 1 });
+  // The backend never answers a read with nothing: a file no test wrote is not there.
+  const backend = async (command: string, args: Record<string, unknown>) => {
+    const answer = await invoke(command, args);
+    if (command === "read_file" && answer === undefined && /\.\w+$/.test(String(args.path))) throw "No such file or directory (os error 2)";
+    return answer;
+  };
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: backend, transformCallback: () => 1 });
   vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", { unregisterListener: vi.fn() });
 });
 
@@ -827,7 +833,9 @@ describe("superseded tree reads and the pending tab identity", () => {
       await f.switchBack();
       await vi.advanceTimersByTimeAsync(1100);
       expect(f.observed()).toMatchObject({
-        selected: f.after.path, root: workspace, buffer: "Unsaved", reads: [],
+        selected: f.after.path, root: workspace, buffer: "Unsaved",
+        // The save reads the file it is about to replace, by its new name (MRK-198).
+        reads: [{ path: `${workspace}/${f.after.path}` }],
         writes: [{ path: `${workspace}/${f.after.path}`, content: "Unsaved" }],
       });
     } finally { await f.newerArrives(); }
@@ -3388,7 +3396,7 @@ describe("the mounted app restores the saved session at startup", () => {
 
       // No screen turns auto-refresh off yet: the state does.
       it("asks with auto-refresh off too", async () => {
-        const { state, paneManager, loader } = fixture();
+        const { state, paneManager, loader, folder } = fixture();
         const pane = paneManager.activePane();
         openDocument(pane, alpha, "alpha");
         pane.setEditorContent("old alpha");
@@ -3400,7 +3408,7 @@ describe("the mounted app restores the saved session at startup", () => {
         const exit = vi.fn(async () => {});
         const { quit } = createQuit({
           panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
-          scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId,
+          scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
           ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit,
         });
         await quit();
@@ -3446,9 +3454,15 @@ describe("the mounted app restores the saved session at startup", () => {
         await vi.advanceTimersByTimeAsync(5_000);
         expect(calls("write_file")).toEqual([]);
         expect(editorOf(0).state.doc.toString()).toBe("old alpha");
-        // Control: the autosave goes on with the next key.
+        // The next key does not replace the newer file either: the notice asks (MRK-198).
         type(0, "more ");
         await vi.advanceTimersByTimeAsync(1_500);
+        expect(calls("write_file")).toEqual([]);
+        expect(disk.get(NOTES)).toBe(NEWER);
+        const keep = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="pane-notice"] button'))
+          .find((button) => button.textContent === "Keep my text")!;
+        keep.click();
+        await vi.advanceTimersByTimeAsync(100);
         expect(calls("write_file").map(({ content }) => content)).toEqual(["more old alpha"]);
       }, APP_TIMEOUT);
 
@@ -4015,7 +4029,7 @@ describe("the mounted app restores the saved session at startup", () => {
     }, APP_TIMEOUT);
 
     it("does not write the text of a pane that shows another file than its tab", async () => {
-      const { state, paneManager } = fixture();
+      const { state, paneManager, folder } = fixture();
       const pane = paneManager.activePane();
       openDocument(pane, alpha, "alpha");
       pane.setEditorContent("typed alpha");
@@ -4025,7 +4039,7 @@ describe("the mounted app restores the saved session at startup", () => {
       const ask = vi.fn(async (_losses: Losses) => false);
       const { quit } = createQuit({
         panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
-        scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId,
+        scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
         ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit: async () => {},
       });
       await quit();

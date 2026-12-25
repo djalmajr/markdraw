@@ -12,6 +12,7 @@ import type {
   ExcalidrawWriteResult,
 } from "../components/excalidraw-frame.tsx";
 import type { AITool } from "@markdraw/ai/types.ts";
+import { normalizeLineEnds, restoreLineEnds } from "@markdraw/core/line-ends.ts";
 
 /** Filesystem bridge for the creation/read tools. Paths are workspace-relative
  *  and validated by the Rust side (rejects `..`/absolute paths, creates parent
@@ -850,14 +851,17 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           // untouched regions byte-identical and maps placeholder lines back.
           const applied = applyLineEdits(raw, parsed.hunks, path);
           if ("error" in applied) return { status: "error", message: applied.error };
-          await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restore(applied.next));
+          await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(restore(applied.next), restore(raw)));
           return { path, replacements: parsed.hunks.length, status: "edited", ...edited };
         }
         // find/replace mode is coordinate-free: the bridge scrubs reads for
         // the model's benefit, so restore its strings and match against the
         // REAL text (no-op when no scrubbing dep is wired).
-        const content = restore(raw);
-        const find = typeof a.find === "string" ? restore(a.find) : "";
+        // It also has nothing to do with the line ends of the file, which the
+        // write gives back.
+        const original = restore(raw);
+        const content = normalizeLineEnds(original);
+        const find = typeof a.find === "string" ? normalizeLineEnds(restore(a.find)) : "";
         if (!find) {
           return { status: "error", message: "`find` is required (or pass `edits` for line-anchored mode)." };
         }
@@ -887,8 +891,9 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         const next =
           a.all === true
             ? content.split(find).join(replace)
-            : content.replace(find, replace);
-        await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, next);
+            // A function: "$&" in a replacement text is only text.
+            : content.replace(find, () => replace);
+        await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, original));
         return { path, replacements: a.all === true ? occurrences : 1, status: "edited", ...edited };
       },
     };
@@ -953,9 +958,9 @@ function clampLine(n: number, totalLines: number): number {
  *  app__edit_file's line-anchored hunks: both sides MUST agree on what
  *  "line N" means, so trailing `\r` is normalized away — CRLF and LF files
  *  number identically, and an expectedText written with plain `\n` matches
- *  either. (applyLineEdits re-joins with the file's dominant line ending.) */
+ *  either. (The write gives each line of the file its own end back.) */
 function splitLines(content: string): string[] {
-  return content.split(/\r?\n/);
+  return normalizeLineEnds(content).split("\n");
 }
 
 /** One hunk of app__edit_file's line-anchored `edits` mode. */
@@ -1055,8 +1060,7 @@ function applyLineEdits(
     const replacement = hunk.replace === "" ? [] : splitLines(hunk.replace);
     lines.splice(hunk.startLine - 1, hunk.endLine - hunk.startLine + 1, ...replacement);
   }
-  const eol = content.includes("\r\n") ? "\r\n" : "\n";
-  return { next: lines.join(eol) };
+  return { next: lines.join("\n") };
 }
 
 /** A workspace root paired with the model-facing name that namespaces its

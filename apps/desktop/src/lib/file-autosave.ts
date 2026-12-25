@@ -39,10 +39,11 @@ export function createFileAutosave(
         if (pane.tabs.activeTabId() !== (tab?.id ?? null)) return;
         if (pane.selectedFile() !== file || documentRootId(pane) !== rootId) return;
         // Watcher reloads and undo can leave the working buffer equal to the
-        // last save. Rewriting it could overwrite a newer external change.
+        // last save: there is nothing to write.
         if (pane.editorContent() === pane.savedContent()) return;
-        // What this save writes: `save` reads the buffer synchronously, in this
-        // same tick, so the content captured here is the one that reaches disk.
+        // What this save writes: `save` takes the buffer in this same tick, before
+        // it reads the disk. When it then writes nothing, because the file changed
+        // elsewhere, the mark matches only a disk with this very text.
         const rootPath = echo?.rootPath(rootId);
         if (echo && rootPath) echo.writes.mark(`${rootPath}/${file.path}`, pane.editorContent());
         void save().then(reindex);

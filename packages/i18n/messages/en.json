@@ -944,5 +944,15 @@
   "guide_shot_excalidraw_caption": "Native Excalidraw editing",
   "ai_plan_done_count": "{done} of {total} done",
   "save_slow": "“{name}” is still being saved. The disk is taking longer than usual.",
-  "save_failed_changed": "The file was changed somewhere else after the last save."
+  "save_failed_changed": "The file was changed somewhere else after the last save.",
+  "save_changed_keep": "Keep my text",
+  "save_changed_use_disk": "Use the one on disk",
+  "save_changed_drop_title": "Drop the unsaved text?",
+  "save_changed_drop_description": "“{name}” has text that was not saved, and it cannot be brought back after this.",
+  "save_changed_drop_confirm": "Drop the text",
+  "save_changed_drawing_kept": "Your drawing is still here.",
+  "save_changed_drawing_keep": "Keep mine",
+  "save_changed_drawing_drop_title": "Drop what you drew?",
+  "save_changed_drawing_drop_description": "“{name}” has changes that were not saved, and they cannot be brought back after this.",
+  "save_changed_drawing_drop_confirm": "Drop the changes"
 }

@@ -13,10 +13,10 @@ import {
 } from "@markdraw/core/tabs.ts";
 import { findEntryInTree, type AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
 import { copyPath, createDir, createFile, movePath, openDirectory, readFileContent, readTree, renameFile, trashPath, writeFile } from "./fs.ts";
 import { joinRelative, nextAvailableName, withDefaultExtension } from "./fs-paths.ts";
 import {
-  CHANGED_ELSEWHERE,
   fileKey,
   formatUnsavedTabList,
   runUnsavedCloseGesture as runSharedUnsavedCloseGesture,
@@ -24,7 +24,13 @@ import {
   type UnsavedCloseScanDeps,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
-import { copyOf, isTab, moveRefs, refOf, type OpenCopy, type SaveFailures, type SaveResult, type TabRef } from "./save-failure.ts";
+import { decideExternalReload } from "./external-reload.ts";
+import { moveLineEnds, rememberLineEnds, textForDisk } from "./file-line-ends.ts";
+import { CHANGED_ELSEWHERE, readFileOnDisk, type DocumentDisk, type FileOnDisk } from "./file-on-disk.ts";
+import {
+  copyOf, isTab, moveRefs, openCopiesWhere, refOf,
+  type OpenCopy, type SaveAttempt, type SaveFailures, type SaveResult, type TabRef,
+} from "./save-failure.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
 
@@ -60,7 +66,11 @@ interface FolderDeps {
    *  without one, folder.ts logs it. */
   onRootCloseSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
   /** Learns the outcome of each save, and the new place of a document. */
-  saveFailures?: Pick<SaveFailures, "begin" | "moved">;
+  saveFailures?: Pick<SaveFailures, "begin" | "moved" | "clear">;
+  /** One choice of the notice is about to drop unsaved text that Undo cannot
+   *  bring back, because no editor shows it. True when the person accepts.
+   *  Without it nothing is dropped. */
+  confirmDropText?: (fileName: string) => Promise<boolean>;
 }
 
 /** MRK-108's name for the shared unsaved-tab record: MRK-131 moved the
@@ -144,7 +154,7 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
 }
 
 export function createFolder(deps: FolderDeps) {
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onFileRenamed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onFileRenamed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -707,6 +717,7 @@ export function createFolder(deps: FolderDeps) {
       // path when listDestinationless is off.
       listDestinationless: false,
       reportSaveFailure,
+      disk: documentDisk,
       closeSnapshot: () => closeSnapshotRootTabs(rootIds),
     };
     if (!confirmUnsavedRootClose) {
@@ -769,13 +780,16 @@ export function createFolder(deps: FolderDeps) {
     await saveShownDocument(state.paneManager.activePane());
   }
 
+  const absolutePath = ({ rootId, path }: Pick<TabRef, "rootId" | "path">) => `${rootPaths().get(rootId)}/${path}`;
+
   /** Saves the text a tab holds now, shown or not: the Save command, the autosave
    *  and "Try again" of its notice. Null when there was nothing to save.
    *
-   *  An edit is written. A text that a write of ours was to replace is compared
-   *  with the disk first, because somebody else may have written the file since:
-   *  it is written only over what we left there (MRK-186). A held tab is never
-   *  written: the disk is only asked whether it has the text of the tab now. */
+   *  The disk is read first, and nothing is written over the text of somebody
+   *  else (MRK-198): the tab is held, and the person chooses. A text that a write
+   *  of ours was to replace is written only over what we left there (MRK-186).
+   *  Between that read and the write there is only the way to the backend and the
+   *  writes that wait there: a change in that moment is still replaced. */
   async function saveTab(ref: TabRef): Promise<SaveResult | null> {
     // A rename, or a move to the other pane, can change the tab meanwhile.
     const live = { ...ref };
@@ -800,7 +814,11 @@ export function createFolder(deps: FolderDeps) {
         const doubt = doubtOf(copy);
         const inDoubt = doubt?.texts.includes(text) ?? false;
         if (!copy.unsaved && !inDoubt && !copy.held) return null;
-        if (!inDoubt && !copy.held) return await writeTab({ ...live }, rootPath, text);
+        if (!inDoubt && !copy.held) {
+          const result = await saveEdit(live, copy);
+          if (result === "again") continue;
+          return result;
+        }
 
         // A write that did not end, also the one of the other pane, may still
         // change what the disk has.
@@ -809,16 +827,21 @@ export function createFolder(deps: FolderDeps) {
           await Promise.all(others);
           continue;
         }
-        const found = await readFileContent(`${rootPath}/${live.path}`)
-          .then((disk) => ({ disk }), (error: unknown) => ({ error }));
+        const found = await readFileOnDisk(`${rootPath}/${live.path}`);
         // The person typed, or the tab was renamed, during the read.
         const now = copyOf(state.paneManager.panes(), live, text);
-        if (now?.held && now.saved === copy.saved && "disk" in found && found.disk === text) {
+        if (now?.held && now.saved === copy.saved && "text" in found && found.text === text) {
           release(now, text);
           return "saved";
         }
         if (now?.held !== copy.held || now?.text !== text || now.saved !== copy.saved || now.pane !== copy.pane || now.tab.id !== copy.tab.id) continue;
-        if (!now.held && "disk" in found && isOurs(found.disk, live, doubt)) return await writeTab({ ...live }, rootPath, text);
+        if (now.held && "text" in found && found.text === textBeforeHold(now)) {
+          letGo(now, found.text);
+          // Read by the next turn, which saves it as any other edit.
+          flush();
+          continue;
+        }
+        if (!now.held && "text" in found && isLeftover(found.text, live, doubt)) return await writeTab({ ...live }, rootPath, text);
         return keepBoth(now, found);
       }
     } finally {
@@ -826,19 +849,71 @@ export function createFolder(deps: FolderDeps) {
     }
   }
 
+  /** The place of a save among all of them: an older one is never written after a
+   *  newer one of the same tab, whatever the order in which their reads end. */
+  let saves = 0;
+
+  /** Saves an edit, `copy`, over the text it was typed over. "again" when the tab
+   *  changed during the read in a way that needs another look at it. */
+  async function saveEdit(live: TabRef, copy: OpenCopy): Promise<SaveResult | "again" | null> {
+    const { text } = copy;
+    const order = ++saves;
+    const path = absolutePath(live);
+    // Before the read: a disk that takes long to answer is told too.
+    const attempt = saveFailures?.begin({ ...live }, text);
+    const found = await readFileOnDisk(path);
+    const now = copyOf(state.paneManager.panes(), live, text);
+    const newer = [...writing].filter(([other, write]) => isTab(other, live.pane, live.tabId) && write.order > order);
+    if (!now || now.inTransition || !now.unsaved && now.text !== text) {
+      // Closed, or undone: there is nothing to save any more.
+      attempt?.dropped();
+      return null;
+    }
+    if (now.held || now.saved !== copy.saved || newer.length > 0 || absolutePath(live) !== path || now.tab.id !== live.tabId) {
+      attempt?.dropped();
+      await Promise.all(newer.map(([, write]) => write.end));
+      return "again";
+    }
+    if ("text" in found) {
+      const doubt = doubtOf(now);
+      const verdict = decideExternalReload({ disk: found.text, saved: now.saved, current: text });
+      if (verdict === "reload" && running((other) => isSameFile(other, live)).length === 0) {
+        markSaved(now, text);
+        attempt?.saved();
+        return "saved";
+      }
+      const over = verdict !== "hold" || documentDisk.isOurs(path, found.text, now.saved);
+      if (!over && !isLeftover(found.text, live, doubt)) {
+        // Every other tab with text of its own is in the same place.
+        const result = keepBoth(now, found, attempt);
+        holdBack(path, found);
+        return result;
+      }
+      // What a write that failed left there may have lost its line ends.
+      return await writeTab({ ...live }, rootPaths().get(live.rootId)!, text, { attempt, raw: over ? found.raw : undefined, order });
+    }
+    // Deleted by somebody else: the file is made again with the text.
+    if (found.missing) return await writeTab({ ...live }, rootPaths().get(live.rootId)!, text, { attempt, order });
+    return keepBoth(now, found, attempt);
+  }
+
   /** The disk has a text that is not ours, or gives none: nothing is written, and
    *  the text of the tab stays there, unsaved, with the notice. */
-  function keepBoth(copy: OpenCopy, found: { disk: string } | { error: unknown }): SaveResult {
-    const error = "disk" in found ? new Error(CHANGED_ELSEWHERE) : found.error;
+  function keepBoth(copy: OpenCopy, found: FileOnDisk, attempt?: SaveAttempt): SaveResult {
+    const error = "text" in found ? new Error(CHANGED_ELSEWHERE) : found.error;
     console.warn(`Did not save ${copy.tab.filePath}:`, error);
-    // A read that failed says nothing about the disk: only the notice changes.
-    if ("disk" in found) {
-      markSaved(copy, found.disk);
-      if (!copy.held) copy.pane.tabs.updateTabContent(copy.tab.id, { held: true });
+    // Another read that failed says nothing about the disk: only the notice changes.
+    if ("text" in found || found.notText) {
+      if (!copy.held) {
+        forgetBefore(copy);
+        befores.add({ ...refOf(copy), text: copy.saved });
+        copy.pane.tabs.updateTabContent(copy.tab.id, { held: true });
+      }
+      if ("text" in found) markSaved(copy, found.text);
       // What we left there is not there any more.
       forgetDoubts(copy);
     }
-    saveFailures?.begin(refOf(copy), copy.text).failed(error);
+    (attempt ?? saveFailures?.begin(refOf(copy), copy.text))?.failed(error);
     return { error };
   }
 
@@ -846,8 +921,213 @@ export function createFolder(deps: FolderDeps) {
    *  the tab has now is that text, or an ordinary edit of it. */
   function release(copy: OpenCopy, text: string): void {
     markSaved(copy, text);
+    forgetBefore(copy);
     copy.pane.tabs.updateTabContent(copy.tab.id, { held: undefined });
     saveFailures?.begin(refOf(copy), text).saved();
+  }
+
+  /** The tab is held no more, and its text is an edit of `saved`, which the disk
+   *  has: the autosave writes it. */
+  function letGo(copy: OpenCopy, saved: string): void {
+    markSaved(copy, saved);
+    forgetBefore(copy);
+    copy.pane.tabs.updateTabContent(copy.tab.id, { held: undefined });
+    saveFailures?.clear(refOf(copy));
+  }
+
+  /** The last text each held tab saved before it was held. */
+  const befores = new Set<TabRef & { text: string }>();
+
+  /** The one of the tab, or the one of the tab it was in the other pane. */
+  const beforeOf = (copy: OpenCopy) =>
+    [...befores].find((before) => isTab(before, copy.pane, copy.tab.id))
+      ?? [...befores].find((before) => isGone(before) && isSameFile(before, refOf(copy)));
+  const textBeforeHold = (copy: OpenCopy) => beforeOf(copy)?.text;
+  function forgetBefore(copy: OpenCopy): void {
+    for (const before of befores) {
+      if (isTab(before, copy.pane, copy.tab.id) || (isGone(before) && isSameFile(before, refOf(copy)))) befores.delete(before);
+    }
+  }
+
+  /** The tabs of the file at `path`, through any open folder. */
+  const copiesAt = (path: string) => openCopiesWhere(state.paneManager.panes(), (tab) => absolutePath({ rootId: tab.rootId, path: tab.filePath }) === path)
+    .filter((copy) => !copy.inTransition);
+
+  /** The last text the app wrote to a file, and the texts its tabs had as saved
+   *  then. A tab that has another one read the file after somebody else wrote it:
+   *  finding our text again is news to it. */
+  const lastWrites = new Map<string, { text: string; over: ReadonlySet<string> }>();
+
+  const documentDisk: DocumentDisk = {
+    isOurs(path, disk, saved) {
+      const last = lastWrites.get(path);
+      if (last?.text === disk && last.over.has(saved)) return true;
+      // A write on its way: all of it is there, or its first part.
+      return [...writing].some(([ref, write]) => absolutePath(ref) === path && write.text.startsWith(disk));
+    },
+    wrote(path, text) {
+      lastWrites.set(path, { text, over: new Set([text, ...copiesAt(path).map((copy) => copy.saved)]) });
+      // A document with no tab left keeps no text in memory.
+      for (const other of lastWrites.keys()) if (other !== path && copiesAt(other).length === 0) lastWrites.delete(other);
+    },
+    holdBack,
+  };
+
+  /** What the disk has, for every tab of the file that has text of its own. */
+  function holdBack(path: string, found: FileOnDisk): void {
+    if (!("text" in found) && !found.notText) return;
+    for (const copy of copiesAt(path)) {
+      if (!copy.unsaved && !copy.held) continue;
+      if (!("text" in found)) {
+        if (!copy.held) keepBoth(copy, found);
+        continue;
+      }
+      const verdict = decideExternalReload({
+        disk: found.text, saved: copy.saved, current: copy.text,
+        held: copy.held ? { before: textBeforeHold(copy) } : undefined,
+      });
+      if (verdict === "reload") release(copy, found.text);
+      else if (verdict === "release") letGo(copy, found.text);
+      else if (verdict === "hold") {
+        const ours = !copy.held
+          && (documentDisk.isOurs(path, found.text, copy.saved) || isLeftover(found.text, refOf(copy), doubtOf(copy)));
+        if (!ours) keepBoth(copy, found);
+      }
+    }
+  }
+
+  /** The files being looked at, and whether they changed again meanwhile. */
+  const looking = new Map<string, { again: boolean }>();
+
+  /** The watcher saw a change of the file at `path`: the tabs with text of their
+   *  own learn it now, not at their next save. Nothing is written. One look at a
+   *  time for each file, or an older answer could come after a newer one. */
+  async function lookAtDisk(path: string): Promise<void> {
+    const current = looking.get(path);
+    if (current) {
+      current.again = true;
+      return;
+    }
+    const look = { again: true };
+    looking.set(path, look);
+    try {
+      while (look.again) {
+        look.again = false;
+        // A write of ours that did not end is what the event may be about.
+        for (let own = running((ref) => absolutePath(ref) === path); own.length > 0; own = running((ref) => absolutePath(ref) === path)) {
+          await Promise.all(own);
+        }
+        if (!copiesAt(path).some((copy) => copy.unsaved || copy.held)) return;
+        const before = saves;
+        const found = await readFileOnDisk(path);
+        // A save that started meanwhile looks at the disk by itself, and its
+        // write makes this answer an old one.
+        if (saves !== before || running((ref) => absolutePath(ref) === path).length > 0) look.again = true;
+        else holdBack(path, found);
+      }
+    } finally {
+      looking.delete(path);
+    }
+  }
+
+  /** The editor that shows this tab, where Undo can bring a text back. */
+  function editorOf({ pane, tab }: OpenCopy): EditorApi | undefined {
+    const editor = (pane as PaneStore & { editorApi?: EditorApi }).editorApi;
+    return pane.tabs.activeTabId() === tab.id && editor?.holdsDocument(tab.id) ? editor : undefined;
+  }
+
+  /** True when no text of `copies` is lost by replacing it: an editor shows it, or
+   *  the person accepts. `accepted` has the texts they were asked about. */
+  async function mayDrop(copies: () => OpenCopy[], accepted: Set<string>): Promise<boolean> {
+    const lost = () => copies().filter((copy) => copy.unsaved && !editorOf(copy) && !accepted.has(copy.text));
+    for (let texts = lost(); texts.length > 0; texts = lost()) {
+      if (!confirmDropText || !(await confirmDropText(texts[0]!.tab.fileName))) return false;
+      for (const copy of texts) accepted.add(copy.text);
+    }
+    return true;
+  }
+
+  /** The tab gets the text of the disk, with nothing unsaved. Where an editor
+   *  shows it, Undo brings back the text it had. */
+  function showDiskText(copy: OpenCopy, text: string): void {
+    const { pane, tab } = copy;
+    const editor = editorOf(copy);
+    letGo(copy, text);
+    forgetDoubts(copy);
+    if (copy.text === text) return;
+    if (editor) {
+      editor.replaceDocument(text);
+    } else if (pane.tabs.activeTabId() === tab.id) {
+      // The preview follows, through the reader the document was loaded with.
+      state.debouncedConvert(text, tab.filePath, async () => null, pane);
+    } else {
+      // Its preview is made again when the tab is shown.
+      pane.tabs.updateTabContent(tab.id, { editorContent: text, diskChange: Symbol() });
+    }
+  }
+
+  /** "Keep my text": the text of this tab replaces the one of the disk, whatever
+   *  it is now. The other tabs of the file get it too: one choice is enough. */
+  async function keepText(ref: TabRef): Promise<SaveResult | null> {
+    const live = { ...ref };
+    waiting.add(live);
+    try {
+      const mine = () => copyOf(state.paneManager.panes(), live);
+      const others = () => copiesAt(absolutePath(live)).filter((copy) => !isTab(live, copy.pane, copy.tab.id));
+      const accepted = new Set<string>();
+      for (;;) {
+        if (!(await mayDrop(() => others().filter((copy) => copy.text !== mine()?.text), accepted))) return null;
+        const own = running((other) => isSameFile(other, live));
+        if (own.length === 0) break;
+        await Promise.all(own);
+      }
+      const path = absolutePath(live);
+      const found = await readFileOnDisk(path);
+      const copy = mine();
+      if (!copy || copy.inTransition || !rootPaths().has(copy.tab.rootId)) return null;
+      Object.assign(live, refOf(copy));
+      const raw = "text" in found && absolutePath(live) === path ? found.raw : undefined;
+      const result = await writeTab({ ...live }, rootPaths().get(live.rootId)!, copy.text, { raw });
+      if (result === "saved") {
+        for (const other of others()) {
+          // What was typed in another tab during the write was in no question.
+          if (other.unsaved && other.text !== copy.text && (editorOf(other) || accepted.has(other.text))) showDiskText(other, copy.text);
+        }
+      }
+      return result;
+    } finally {
+      waiting.delete(live);
+    }
+  }
+
+  /** "Use the one on disk", for every tab of the file. */
+  async function useDiskText(ref: TabRef): Promise<void> {
+    const live = { ...ref };
+    waiting.add(live);
+    try {
+      const copies = () => copiesAt(absolutePath(live)).filter((copy) => copy.unsaved || copy.held);
+      const accepted = new Set<string>();
+      for (;;) {
+        if (!(await mayDrop(copies, accepted))) return;
+        await Promise.all(running((other) => isSameFile(other, live)));
+        const path = absolutePath(live);
+        const found = await readFileOnDisk(path);
+        // Renamed, saved, or another text without an editor, during the read.
+        if (absolutePath(live) !== path || running((other) => isSameFile(other, live)).length > 0) continue;
+        if (copies().some((copy) => copy.unsaved && !editorOf(copy) && !accepted.has(copy.text))) continue;
+        if ("text" in found) {
+          rememberLineEnds(path, found.raw);
+          for (const copy of copies()) showDiskText(copy, found.text);
+        } else {
+          // There is no text to show: the one of the tab stays, and the notice says why.
+          const copy = copyOf(state.paneManager.panes(), live);
+          if (copy) saveFailures?.begin(refOf(copy), copy.text).failed(found.error);
+        }
+        return;
+      }
+    } finally {
+      waiting.delete(live);
+    }
   }
 
   async function saveShownDocument(targetPane: PaneStore) {
@@ -886,10 +1166,10 @@ export function createFolder(deps: FolderDeps) {
 
   /** The tabs with a write on its way, which a rename can change meanwhile, and
    *  the end of each write. */
-  const writing = new Map<TabRef, Promise<void>>();
+  const writing = new Map<TabRef, { end: Promise<void>; text: string; order: number }>();
   const running = (which: (ref: TabRef) => boolean) =>
-    [...writing].filter(([ref]) => which(ref)).map(([, end]) => end);
-  /** The tabs with a save that did not start its write yet. */
+    [...writing].filter(([ref]) => which(ref)).map(([, { end }]) => end);
+  /** The tabs with work that waits for the disk or for the person. */
   const waiting = new Set<TabRef>();
 
   /** What the disk may hold after our writes of a tab, when that is not only its
@@ -907,8 +1187,7 @@ export function createFolder(deps: FolderDeps) {
 
   /** By its place on the disk: with a folder and its parent both open, two tabs
    *  can hold one file. */
-  const isSameFile = (a: TabRef, b: TabRef) =>
-    `${rootPaths().get(a.rootId)}/${a.path}` === `${rootPaths().get(b.rootId)}/${b.path}`;
+  const isSameFile = (a: TabRef, b: TabRef) => absolutePath(a) === absolutePath(b);
 
   const isGone = ({ pane, tabId }: TabRef) => !state.paneManager.panes().includes(pane) || !pane.tabs.getTab(tabId);
 
@@ -924,7 +1203,8 @@ export function createFolder(deps: FolderDeps) {
     for (const doubt of doubts) if (isTab(doubt, pane, tab.id) || (isGone(doubt) && isSameFile(doubt, refOf({ pane, tab })))) doubts.delete(doubt);
   }
 
-  const isOurs = (disk: string, ref: TabRef, doubt?: Doubt) =>
+  /** What a write of ours that failed, or that an undo followed, left there. */
+  const isLeftover = (disk: string, ref: TabRef, doubt?: Doubt) =>
     doubt?.texts.includes(disk)
     || [...doubts].some((other) => isSameFile(other, ref) && other.cuts.some((text) => text.startsWith(disk)));
 
@@ -957,24 +1237,41 @@ export function createFolder(deps: FolderDeps) {
     }
   }
 
-  async function writeTab(ref: TabRef, rootPath: string, content: string): Promise<SaveResult> {
-    const attempt = saveFailures?.begin(ref, content);
+  /** `raw` is the text of the file that is replaced, for its line ends. */
+  async function writeTab(
+    ref: TabRef,
+    rootPath: string,
+    content: string,
+    { attempt = saveFailures?.begin(ref, content), raw, order = ++saves }: {
+      attempt?: SaveAttempt; raw?: string; order?: number;
+    } = {},
+  ): Promise<SaveResult> {
     const written = { ...ref };
-    let end = () => {};
-    writing.set(written, new Promise((resolve) => { end = resolve; }));
+    let finish = () => {};
+    const end = new Promise<void>((resolve) => { finish = resolve; });
+    writing.set(written, { end, text: content, order });
     try {
-      await writeFile(`${rootPath}/${ref.path}`, content);
+      const path = `${rootPath}/${ref.path}`;
+      const bytes = textForDisk(path, content, raw);
+      await writeFile(path, bytes);
+      rememberLineEnds(absolutePath(written), bytes);
       for (const doubt of doubts) if (isSameFile(doubt, written)) doubts.delete(doubt);
+      documentDisk.wrote(absolutePath(written), content);
       // Undefined when the tab closed: there is nothing to mark.
       const live = copyOf(state.paneManager.panes(), written, content);
       if (live) {
         markSaved(live, content);
+        // The person chose this text, or another tab found the change while this
+        // write was on its way: the disk has our text now, and nothing is held.
+        if (live.held) letGo(live, content);
         // Undone during the write: the tab holds the text from before it.
         if (live.text !== content && !live.unsaved) {
           doubts.add({ ...refOf(live), saved: content, texts: [live.text, content], cuts: [] });
         }
       }
       attempt?.saved();
+      // Whoever waits for this write reads the tab right after it.
+      flush();
       return "saved";
     } catch (e) {
       console.error("Failed to save file:", e);
@@ -984,7 +1281,7 @@ export function createFolder(deps: FolderDeps) {
       return { error: e };
     } finally {
       writing.delete(written);
-      end();
+      finish();
     }
   }
 
@@ -1043,6 +1340,12 @@ export function createFolder(deps: FolderDeps) {
           : { rootId, from: old, newRootId: moved.newRootId, to: moved.to });
       }
     }
+    moveLineEnds(from, to);
+    for (const [path, last] of [...lastWrites]) {
+      if (path !== from && !path.startsWith(`${from}/`)) continue;
+      lastWrites.delete(path);
+      lastWrites.set(to + path.slice(from.length), last);
+    }
     for (const pane of state.paneManager.panes()) {
       const tabs = pane.tabs.tabs();
       const activeId = pane.tabs.activeTabId();
@@ -1080,6 +1383,7 @@ export function createFolder(deps: FolderDeps) {
         moveRefs(writing.keys(), pane, tab.id, to);
         moveRefs(waiting, pane, tab.id, to);
         moveRefs(doubts, pane, tab.id, to);
+        moveRefs(befores, pane, tab.id, to);
         saveFailures?.moved(pane, tab.id, to);
       }
     }
@@ -1307,6 +1611,10 @@ export function createFolder(deps: FolderDeps) {
     handleDelete,
     handleEditorSave,
     saveTab,
+    keepText,
+    useDiskText,
+    lookAtDisk,
+    documentDisk,
     handleOpenFolder,
     handleRename,
     openFolderPath,

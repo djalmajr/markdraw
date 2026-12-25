@@ -2976,6 +2976,8 @@ describe("conversion cost", () => {
       const olderRefresh = h.emitFsChange([path]);
       await vi.advanceTimersByTimeAsync(10);
       expect(release).toBeTypeOf("function");
+      // The other program takes it back: a save over it would hold instead (MRK-198).
+      h.disk.set(path, pane.savedContent());
       const latest = "newer local edit saved to disk";
       try {
         type(h.app, latest);
@@ -3120,6 +3122,8 @@ describe("conversion cost", () => {
       const olderRefresh = h.emitFsChange([path]);
       await vi.advanceTimersByTimeAsync(10);
       expect(release).toBeTypeOf("function");
+      // The other program takes it back: a save over it would hold instead (MRK-198).
+      h.disk.set(path, pane.savedContent());
       const latest = "newer local edit saved by hand";
       try {
         type(h.app, latest);
@@ -3165,6 +3169,8 @@ describe("conversion cost", () => {
       const olderRefresh = h.emitFsChange([path]);
       await vi.advanceTimersByTimeAsync(10);
       expect(release).toBeTypeOf("function");
+      // The other program takes it back: a save over it would hold instead (MRK-198).
+      h.disk.set(path, pane.savedContent());
       try {
         type(h.app, "intermediate text");
         await vi.advanceTimersByTimeAsync(1300);
@@ -3398,8 +3404,9 @@ describe("conversion cost", () => {
       }
       expect(h.counters.writes).toBe(3);
       expect(h.counters.conversions - base).toBe(3);
-      // 1 load + 3 refreshes read the main file: the events were handled, then skipped
-      expect(h.counters.readFile).toBe(4);
+      // 1 load + 3 refreshes read the main file: the events were handled, then skipped.
+      // Each of the 3 saves read it too, to compare it (MRK-198).
+      expect(h.counters.readFile).toBe(7);
       expect(h.counters.readFileRelative).toBe(0);
       // skipped, not failed: a refresh that threw would put an error in the preview
       expect(pane.html()).not.toContain("Error converting file");

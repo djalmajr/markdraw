@@ -82,6 +82,8 @@ mock.module("./fs.ts", () => ({
   readFilesRelative: async () => new Map<string, string>(),
   readFileContent: async (path: string) => {
     if (readFileFor) return readFileFor(path);
+    // A document that no test put on the disk: a save makes it (MRK-198).
+    if (/\.\w+$/.test(path)) throw "No such file or directory (os error 2)";
     rootQueries.push(path);
     throw goneRoots.has(path) ? "No such file or directory (os error 2)" : "Is a directory (os error 21)";
   },
@@ -222,6 +224,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
+/** A save reads the disk before it writes (MRK-198): its write starts a few turns
+ *  after the call. */
+async function writeStarts(count = 1) {
+  for (let i = 0; i < 20 && writeFileCalls.length < count; i += 1) await Promise.resolve();
+  expect(writeFileCalls).toHaveLength(count);
+}
+
 describe("createFolder.handleEditorSave — pin per-doc target before await (DJA-41)", () => {
   it("writes savedContent to the pane that originated the save, NOT the pane active when writeFile resolves", async () => {
     // Mutation captured: reverting `targetPane.setSavedContent(content)`
@@ -252,6 +261,7 @@ describe("createFolder.handleEditorSave — pin per-doc target before await (DJA
     const savePromise = folder.handleEditorSave();
     // Flip to pane 1 BEFORE the write resolves.
     paneManager.setActivePane(1);
+    await writeStarts();
     resolveWrite!();
     await savePromise;
 
@@ -281,6 +291,7 @@ describe("createFolder.handleEditorSave — pin per-doc target before await (DJA
     });
 
     const saving = folder.handleEditorSave();
+    await writeStarts();
     resolveWrite!();
     await saving;
 
@@ -2956,6 +2967,8 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
         panes: () => paneManager.panes(),
         rootPathOf: () => "/work/root1",
         saveTab: async () => null,
+        keepText: async () => null,
+        useDiskText: async () => null,
         saveAs: { pick: async () => null, write: async () => {}, tell: () => {}, platform: "Linux" },
       });
       const folder = createFolder({
@@ -2969,10 +2982,11 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
     });
     const shown = () => app.failures.noticeOf(pane)?.text() ?? null;
     const settle = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); flush(); await Promise.resolve(); flush(); };
-    const save = (text: string) => {
+    const save = async (text: string) => {
       pane.setEditorContent(text);
       flush();
       const saving = app.folder.handleEditorSave();
+      await writeStarts(writes.length + 1);
       const write = writes.at(-1)!;
       return async (answer: Answer, error: string) => {
         if (answer === "saved") write.resolve();
@@ -3005,8 +3019,8 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
     for (const order of ["in order", "reversed"] as const) {
       it(`first ${first}, second ${second}, answers ${order}: ${reason ? "a notice" : "none"}`, async () => {
         const app = setup();
-        const one = app.save("v1");
-        const two = app.save("v2");
+        const one = await app.save("v1");
+        const two = await app.save("v2");
         const answers = [() => one(first, FULL), () => two(second, DENIED)];
         for (const answer of order === "in order" ? answers : answers.reverse()) await answer();
         if (reason) expect(app.shown()).toMatch(reason);
@@ -3041,11 +3055,11 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
 
   it("a failure shows at once although a newer save is on its way, and a success does not hide it before that one answers", async () => {
     const app = setup();
-    const one = app.save("v1");
-    const two = app.save("v2");
+    const one = await app.save("v1");
+    const two = await app.save("v2");
     await one("failed", FULL);
     expect(app.shown()).toMatch(/space|espaço|espacio/);
-    const three = app.save("v3");
+    const three = await app.save("v3");
     await two("saved", "");
     expect(app.shown()).toMatch(/space|espaço|espacio/);
     await three("saved", "");

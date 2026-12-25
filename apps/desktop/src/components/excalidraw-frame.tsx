@@ -180,11 +180,18 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   // Not a signal: `save` and the host handle need the value of this moment.
   let state: "loading" | "open" | { problem: string } = "loading";
 
+  // The host's own reason to read the file again: the person chose what it has.
+  const [reloads, setReloads] = createSignal(0);
+
   // Ephemeral (scratch) mode has no file: it starts from the host-held scene
   // and never touches the disk.
   const file = untrack(() => host.ephemeral)
     ? undefined
-    : drawingFiles.open(path, (failedPath, message) => host.onSaveError?.(failedPath, message));
+    : drawingFiles.open(
+      path,
+      (failedPath, message) => host.onSaveError?.(failedPath, message),
+      () => setReloads((count) => count + 1),
+    );
   onCleanup(() => file?.close());
 
   createEffect(
@@ -198,7 +205,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   // the file. `untrack`: the host updates the scratch scene on every edit, and
   // that must not reset the canvas.
   createEffect(
-    () => host.reloadToken,
+    () => [host.reloadToken, reloads()],
     () => {
       if (!file) {
         setScene(untrack(() => host.initialScene) ?? { appState: {}, elements: [], files: {} });

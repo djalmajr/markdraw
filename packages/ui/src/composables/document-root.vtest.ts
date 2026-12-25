@@ -779,11 +779,11 @@ describe("what is on screen", () => {
     expect(first.drawingData!.elements[0]!.id).toBe("from-A");
     expect(asked).toEqual([["/a", "sketch.excalidraw"]]);
 
-    const same = () => {
+    const same = (readsOfA = 1) => {
       expect(guest()).toBe(first);
       expect(first.drawingData!.elements[0]!.id).toBe("from-A");
       expect(asked).toEqual([["/a", "sketch.excalidraw"]]);
-      expect([reads("/a/sketch.excalidraw"), reads("/b/sketch.excalidraw")]).toEqual([1, 0]);
+      expect([reads("/a/sketch.excalidraw"), reads("/b/sketch.excalidraw")]).toEqual([readsOfA, 0]);
     };
     await openRoot(t, "/b");
     same();
@@ -797,7 +797,8 @@ describe("what is on screen", () => {
     expect([disk.get("/a/sketch.excalidraw")!.includes("drawn"), disk.get("/b/sketch.excalidraw")]).toEqual([true, scene("from-B")]);
     expect(await t.folder.requestCloseRoot("/b")).toBe(true);
     await settle();
-    same();
+    // The write read the file first, to compare it (MRK-198).
+    same(2);
   });
 
   it("an image and an HTML page are read from the folder of the document", async () => {

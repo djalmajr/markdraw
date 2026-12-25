@@ -10,7 +10,9 @@ import { fileKind } from "@markdraw/core/utils.ts";
 import * as m from "@markdraw/i18n";
 import type { DocumentNotice } from "@markdraw/ui/components/pane-notice.tsx";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
-import { CHANGED_ELSEWHERE, fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
+import type { UnsavedTab } from "./close-unsaved-tabs.ts";
+import { textForDisk } from "./file-line-ends.ts";
+import { CHANGED_ELSEWHERE } from "./file-on-disk.ts";
 
 type SaveFailureReason = "no-space" | "no-permission" | "missing" | "changed" | "other";
 
@@ -113,12 +115,12 @@ export interface OpenCopy {
   inTransition: boolean;
 }
 
-function openCopies(panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, "rootId" | "path">): OpenCopy[] {
+export function openCopiesWhere(panes: readonly PaneStore[], which: (tab: TabState) => boolean): OpenCopy[] {
   return panes.flatMap((pane) => {
     const activeId = pane.tabs.activeTabId();
     return pane.tabs.tabs()
       // A tab that still needs its load holds no text.
-      .filter((tab) => tab.rootId === rootId && tab.filePath === path && !tab.needsLoad)
+      .filter((tab) => tab.filePath && !tab.needsLoad && which(tab))
       .map((tab) => {
         const shown = tab.id === activeId;
         const text = shown ? pane.editorContent() : tab.editorContent;
@@ -130,11 +132,14 @@ function openCopies(panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, 
           saved,
           unsaved: text !== saved,
           held: tab.held ?? false,
-          inTransition: shown && pane.selectedFile()?.path !== path,
+          inTransition: shown && pane.selectedFile()?.path !== tab.filePath,
         };
       });
   });
 }
+
+const openCopies = (panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, "rootId" | "path">) =>
+  openCopiesWhere(panes, (tab) => tab.rootId === rootId && tab.filePath === path);
 
 /** The tab of `ref`, whatever it holds now. When it is gone, a tab of the same
  *  document with `text`: it went to the other pane, which gives it a new id. */
@@ -163,6 +168,8 @@ export type SaveResult = "saved" | { error: unknown };
 export interface SaveAttempt {
   saved: () => void;
   failed: (error: unknown) => void;
+  /** Nothing was written after all, and there is nothing to say about it. */
+  dropped: () => void;
 }
 
 export interface SaveFailuresDeps {
@@ -170,6 +177,9 @@ export interface SaveFailuresDeps {
   rootPathOf: (rootId: string) => string | undefined;
   /** Saves the text of one tab; null when it has none to save (folder.ts). */
   saveTab: (tab: TabRef) => Promise<SaveResult | null>;
+  /** The two choices of a held tab (folder.ts). */
+  keepText: (tab: TabRef) => Promise<unknown>;
+  useDiskText: (tab: TabRef) => Promise<unknown>;
   saveAs: SaveAsDeps;
 }
 
@@ -217,6 +227,8 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     if (known) return known;
     const ref = { ...tab };
     const retry = { label: () => m.save_failed_retry(), run: () => { void deps.saveTab(ref); } };
+    const keep = { label: () => m.save_changed_keep(), run: () => { void deps.keepText({ ...ref }); } };
+    const useDisk = { label: () => m.save_changed_use_disk(), run: () => { void deps.useDiskText({ ...ref }); } };
     const copy = { label: () => m.save_failed_copy(), run: () => { void saveCopy({ ...ref }); } };
     const state: CopyState = {
       ref, pending: new Map(), slow: false, answered: 0, saved: false, failure: null,
@@ -229,7 +241,9 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
         // A save that still runs has nothing to try again.
         get actions() {
           version();
-          return state.failure ? [retry, copy] : [copy];
+          if (!state.failure) return [copy];
+          // Trying again would find the same text of somebody else.
+          return ref.pane.tabs.getTab(ref.tabId)?.held ? [keep, useDisk, copy] : [retry, copy];
         },
       },
     };
@@ -265,7 +279,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
         if (live.text !== "") text = live.text;
       }
       // Also when the document is closed: the person chose this place for it.
-      await writeTextTo(deps.saveAs, picked, text);
+      await writeTextTo(deps.saveAs, picked, textForDisk(placeOf(ref), text));
     } finally {
       asking.delete(ref);
     }
@@ -313,7 +327,17 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     return {
       saved: () => answer(null),
       failed: (error) => answer(isRefused(error) ? "refused" : { error }),
+      dropped: () => answer("refused"),
     };
+  }
+
+  /** What the notice of this tab said is over, without a save. */
+  function clear(tab: TabRef): void {
+    const state = stateAt(tab.pane, tab.tabId);
+    if (!state) return;
+    state.failure = null;
+    tidy();
+    publish();
   }
 
   /** The document of a tab was renamed or moved, or a folder above it. */
@@ -413,7 +437,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     },
   );
 
-  return { begin, moved, noticeOf, reportClose };
+  return { begin, clear, moved, noticeOf, reportClose };
 }
 
 export type SaveFailures = ReturnType<typeof createSaveFailures>;

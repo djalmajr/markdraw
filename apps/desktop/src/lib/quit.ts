@@ -5,9 +5,11 @@
 
 import type { TabState } from "@markdraw/core/tabs.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
-import { quitAfterSavingDrawings } from "../components/drawing-files.ts";
+import { drawingFiles, quitAfterSavingDrawings } from "../components/drawing-files.ts";
 import { fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
-import { readFileContent, writeFile } from "./fs.ts";
+import { textForDisk } from "./file-line-ends.ts";
+import { readFileOnDisk, type DocumentDisk } from "./file-on-disk.ts";
+import { writeFile } from "./fs.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
 /** Same limit as the drawings, which are written at the same time. */
@@ -28,6 +30,9 @@ export interface QuitDeps {
   scratchHasContent: (pane: PaneStore, tab: TabState) => boolean;
   rootPathOf: (rootId: string) => string | undefined;
   rootNameOf: (rootId: string) => string;
+  /** Holds the tabs whose text would replace what somebody else wrote: when the
+   *  person stays, the notice is there (folder.ts `documentDisk`). */
+  disk: DocumentDisk;
   /** The question about the losses; true when the person accepts them. */
   ask: (losses: Losses) => Promise<boolean>;
   /** Another dialog is open: a new one would replace it unanswered. */
@@ -62,6 +67,13 @@ interface OpenFile {
 const isDirty = (copy: Copy) => copy.text !== copy.saved;
 /** Names one text of one file or draft. */
 const textId = ({ tab, text }: Copy) => JSON.stringify([tab.rootId, tab.filePath, text]);
+
+/** One text or drawing that leaving would lose. */
+interface Loss {
+  id: string;
+  /** Null for a draft. */
+  file: UnsavedTab | null;
+}
 
 /** The text to write to a file, or undefined when it is not known which one is
  *  right. `bases` are the texts the disk may hold for the write to be safe: a
@@ -149,23 +161,22 @@ export function createQuit(deps: QuitDeps) {
       await running;
       return;
     }
-    let disk: string | undefined;
-    try {
-      if (path) disk = await readFileContent(path);
-    } catch (error) {
-      console.error(`Failed to read ${path} before leaving:`, error);
-    }
+    const found = path ? await readFileOnDisk(path) : undefined;
+    if (found && "error" in found) console.error(`Failed to read ${path} before leaving:`, found.error);
     // The person may have typed, or answered, during the read.
     if (pass.over || writing.has(key)) return;
     const file = unsavedFiles().find((other) => other.key === key);
     if (!file) return;
     for (const copy of file.dirty) judged.add(textId(copy));
     const choice = chooseText(file);
-    if (!path || disk === undefined || !choice) return;
-    const { text, from, bases } = choice;
-    if (disk !== text) {
-      if (!bases.includes(disk)) return;
-      const write = writeFile(path, text);
+    if (!path || !found) return;
+    if (!("text" in found) || !choice || (found.text !== choice.text && !choice.bases.includes(found.text))) {
+      deps.disk.holdBack(path, found);
+      return;
+    }
+    const { text, from } = choice;
+    if (found.text !== text) {
+      const write = writeFile(path, textForDisk(path, text, found.raw));
       writing.set(key, write.catch(() => {}));
       try {
         await write;
@@ -177,6 +188,7 @@ export function createQuit(deps: QuitDeps) {
       }
     }
     for (const copy of from) markSaved(copy, text);
+    deps.disk.wrote(path, text);
   }
 
   async function writeText(pass: { over: boolean }, accepted: Set<string>): Promise<void> {
@@ -192,7 +204,7 @@ export function createQuit(deps: QuitDeps) {
 
   /** Writes what is safe, for two seconds at most, and returns the texts that
    *  are still only in memory and that nobody accepted to lose. */
-  async function save(accepted: Set<string>): Promise<Copy[]> {
+  async function save(accepted: Set<string>): Promise<Loss[]> {
     const pass = { over: false };
     saving += 1;
     const limit = new Promise<void>((resolve) => setTimeout(resolve, TEXT_LIMIT_MS));
@@ -208,31 +220,42 @@ export function createQuit(deps: QuitDeps) {
     });
     pass.over = true;
     saving -= 1;
-    return [...drafts(), ...unsavedFiles().flatMap(({ dirty }) => dirty)]
-      .filter((copy) => !accepted.has(textId(copy)));
+    return [
+      ...drafts().map((copy) => ({ id: textId(copy), file: null })),
+      ...unsavedFiles().flatMap(({ dirty }) => dirty).map((copy) => ({ id: textId(copy), file: fileOf(copy) })),
+      ...heldDrawings(),
+    ].filter(({ id }) => !accepted.has(id));
   }
+
+  const fileOf = ({ tab, text }: Copy): UnsavedTab => ({
+    rootId: tab.rootId,
+    rootName: deps.rootNameOf(tab.rootId),
+    filePath: tab.filePath,
+    fileName: tab.fileName,
+    path: `${deps.rootPathOf(tab.rootId) ?? ""}/${tab.filePath}`,
+    content: text,
+  });
+
+  /** The drawings whose file somebody else changed. Their tab can be closed. */
+  const heldDrawings = (): Loss[] => drawingFiles.heldChanges().map(({ path, content }) => {
+    const [parent = "", fileName = ""] = path.split("/").slice(-2);
+    return { id: JSON.stringify([path, content]), file: { rootId: "", rootName: parent, filePath: path, fileName, path, content } };
+  });
 
   /** The window is shown first: the question must be seen. */
   async function show(): Promise<void> {
     await deps.showWindow().catch((error: unknown) => console.warn("Failed to show the window:", error));
   }
 
-  async function mayLose(lost: Copy[]): Promise<boolean> {
+  async function mayLose(lost: Loss[]): Promise<boolean> {
     asking = true;
     try {
       await show();
       if (deps.isDialogOpen()) return false;
-      held = new Set(lost.map(textId));
+      held = new Set(lost.map(({ id }) => id));
       return await deps.ask({
-        drafts: lost.some(({ tab }) => tab.rootId === SCRATCH_ROOT_ID),
-        files: lost.filter(({ tab }) => tab.rootId !== SCRATCH_ROOT_ID).map(({ tab, text }) => ({
-          rootId: tab.rootId,
-          rootName: deps.rootNameOf(tab.rootId),
-          filePath: tab.filePath,
-          fileName: tab.fileName,
-          path: `${deps.rootPathOf(tab.rootId) ?? ""}/${tab.filePath}`,
-          content: text,
-        })),
+        drafts: lost.some(({ file }) => file === null),
+        files: lost.flatMap(({ file }) => file ?? []),
       });
     } finally {
       asking = false;
@@ -249,7 +272,7 @@ export function createQuit(deps: QuitDeps) {
       if (deps.isInstalling()) return false;
       if (lost.length === 0) return true;
       if (!(await mayLose(lost)) || deps.isInstalling()) return false;
-      for (const copy of lost) accepted.add(textId(copy));
+      for (const { id } of lost) accepted.add(id);
     }
   }
 
@@ -285,8 +308,8 @@ export function createQuit(deps: QuitDeps) {
     await install(async () => (await save(accepted)).length === 0);
   }
 
-  /** The autosave compares nothing with the disk. It stays out while the exit
-   *  does its own writes, and leaves alone a text the question named. */
+  /** The autosave stays out while the exit does its own writes, and leaves alone a
+   *  text the question named. */
   function mayAutosave(): boolean {
     const copies = openCopies();
     // A text that changed is no longer the one of the question, even if the

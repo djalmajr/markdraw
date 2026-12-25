@@ -944,5 +944,15 @@
   "guide_shot_excalidraw_caption": "Edición nativa en Excalidraw",
   "ai_plan_done_count": "{done} de {total} completados",
   "save_slow": "“{name}” todavía se está guardando. El disco está tardando más de lo normal.",
-  "save_failed_changed": "El archivo se modificó en otro lugar después del último guardado."
+  "save_failed_changed": "El archivo se modificó en otro lugar después del último guardado.",
+  "save_changed_keep": "Conservar mi texto",
+  "save_changed_use_disk": "Usar el del disco",
+  "save_changed_drop_title": "¿Descartar el texto sin guardar?",
+  "save_changed_drop_description": "“{name}” tiene un texto que no se guardó, y no se podrá recuperar después.",
+  "save_changed_drop_confirm": "Descartar el texto",
+  "save_changed_drawing_kept": "Tu dibujo sigue aquí.",
+  "save_changed_drawing_keep": "Conservar el mío",
+  "save_changed_drawing_drop_title": "¿Descartar lo que dibujaste?",
+  "save_changed_drawing_drop_description": "“{name}” tiene cambios que no se guardaron, y no se podrán recuperar después.",
+  "save_changed_drawing_drop_confirm": "Descartar los cambios"
 }

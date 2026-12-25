@@ -11,8 +11,10 @@ coverage:
   - `packages/ui/src/components/editor.vtest.tsx:59`
   - `packages/ui/src/components/editor.vtest.tsx:66`
   - `packages/ui/src/components/editor.vtest.tsx:101`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:279`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:296`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:2513`
   - `tests/e2e/tauri/save-failure-notice.e2e.ts:76`
+  - `tests/e2e/tauri/changed-on-disk.e2e.ts:79`
 files:
   - packages/ui/src/components/editor.tsx
   - packages/ui/src/components/editor-toolbar.tsx
@@ -21,6 +23,9 @@ files:
   - packages/ui/src/composables/create-editor-history-store.ts
   - apps/desktop/src/lib/file-autosave.ts
   - apps/desktop/src/lib/external-reload.ts
+  - apps/desktop/src/lib/file-line-ends.ts
+  - apps/desktop/src/lib/file-on-disk.ts
+  - apps/desktop/src/lib/folder.ts
   - apps/desktop/src/lib/fs.ts
   - apps/desktop/src/lib/save-failure.ts
 ---
@@ -38,7 +43,14 @@ Corrigir um trecho de uma nota e manter a correção.
    - **Devolver a permissão e clicar em "Try again"** → o texto vai para o disco, a faixa some e o foco volta ao texto.
    - **Clicar em "Save a copy…" e escolher outro lugar** → a cópia é gravada; o documento aberto continua sem salvar e a faixa continua.
    - **Renomear, mover, excluir ou fechar o documento com o diálogo de "Save a copy…" aberto e então escolher o lugar** → o texto vai para o lugar escolhido, ou uma mensagem diz por que não foi.
-   - Conhecido: ao sair, se um arquivo não puder ser gravado, a pergunta de saída o nomeia. Depois de "Cancel", a faixa só aparece na próxima edição ou no próximo `Ctrl+S`; até lá, só o ponto de não salvo na aba indica isso.
+   - Conhecido: ao sair, se um arquivo não puder ser gravado, a pergunta de saída o nomeia. Depois de "Cancel", a faixa só aparece na próxima edição ou no próximo `Ctrl+S`; até lá, só o ponto de não salvo na aba indica isso. Quando a causa é um arquivo mudado por outro programa, a faixa já está lá depois de "Cancel".
+7. Variação: outro programa muda o arquivo enquanto a aba tem texto não salvo. **Digitar e mudar o arquivo por fora** → nada é gravado, e a faixa aparece logo, sem precisar digitar de novo, com "Keep my text", "Use the one on disk" e "Save a copy…". O mesmo vale para o salvamento automático, `Ctrl+S`, "Save and close", o fechamento da pasta e a saída.
+   - **Clicar em "Keep my text"** → o texto da aba vai para o disco, também se o arquivo mudou outra vez, e a aba volta a salvar sozinha.
+   - **Clicar em "Use the one on disk"** → o editor mostra o texto do disco, sem o ponto de não salvo. `Ctrl+Z` traz de volta o texto que estava ali, como não salvo.
+   - Com o arquivo nos dois painéis, uma escolha resolve os dois. Se ela descartar o texto de uma aba que não está à vista, o app pergunta antes.
+   - **Por fora, devolver o último texto salvo, ou gravar o mesmo texto da aba** → a faixa some sozinha.
+   - Os desenhos (`.excalidraw`) seguem a mesma regra: veja `open-media-and-diagram-files`. Um arquivo excluído por fora é criado de novo pelo próximo salvamento, se a aba ainda o mostra.
+8. Variação: um arquivo com fins de linha do Windows (`\r\n`). **Mudar uma letra e salvar** → só aquela linha muda no disco. Desfazer tudo tira o ponto de não salvo.
 
 ## Resultado esperado
 A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.

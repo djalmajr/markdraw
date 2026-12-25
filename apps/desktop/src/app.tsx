@@ -157,7 +157,7 @@ import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
 import { FileWatcher } from "./lib/watcher.ts";
-import { createFileLoader } from "./lib/file-loader.ts";
+import { createFileLoader, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
@@ -177,7 +177,8 @@ import {
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
-import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
+import { createDrawingNotices } from "./components/drawing-notice.ts";
+import { outsideChange, writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
@@ -435,7 +436,7 @@ export function App() {
     paneManager: createPaneManager({
       onTabSelected: (pane, tab) => { void tabActions.selectTab(pane, tab); },
     }),
-    documentNotice: (pane) => saveFailures.noticeOf(pane),
+    documentNotice: (pane) => saveFailures.noticeOf(pane) ?? drawingNoticeOf(pane),
     applyTheme,
     convertAdoc,
     convertMarkdown,
@@ -1696,6 +1697,7 @@ export function App() {
     void refreshWatchedFiles(eventPaths, "focused");
   });
   async function refreshWatchedFiles(eventPaths: readonly string[], source: "focused" | "recursive") {
+    drawingFiles.changedOnDisk(pathMatcher(eventPaths).matches);
     try {
       await loader.handleWatcherChange(eventPaths, source, (pane, tabId, changedElsewhere) => {
         if (changedElsewhere && state.paneManager.activePane() === pane) reindexActiveFile();
@@ -1708,7 +1710,9 @@ export function App() {
   }
 
   // Create modules: loader -> navigation -> folder -> dnd
-  const loader = createFileLoader({ rootPaths, state, watcher, ownWrites });
+  const loader = createFileLoader({
+    rootPaths, state, watcher, ownWrites, lookAtDisk: (path) => { void folder.lookAtDisk(path); },
+  });
 
   const navigation = createNavigation({
     loadFileContent: loader.loadFileContent,
@@ -1781,10 +1785,22 @@ export function App() {
     tell: (title) => showToast({ title, variant: "error", duration: 8000 }),
     platform: navigator.platform,
   };
+  const drawingNoticeOf = createDrawingNotices({
+    rootPathOf: (rootId) => rootPaths().get(rootId),
+    confirmDrop: (name) => confirm({
+      title: m.save_changed_drawing_drop_title(),
+      description: m.save_changed_drawing_drop_description({ name }),
+      confirmLabel: m.save_changed_drawing_drop_confirm(),
+      variant: "destructive",
+    }),
+    saveAs: saveAsDeps,
+  });
   const saveFailures: SaveFailures = createSaveFailures({
     panes: () => state.paneManager.panes(),
     rootPathOf: (rootId) => rootPaths().get(rootId),
     saveTab: (tab) => folder.saveTab(tab),
+    keepText: (tab) => folder.keepText(tab),
+    useDiskText: (tab) => folder.useDiskText(tab),
     saveAs: saveAsDeps,
   });
 
@@ -1794,6 +1810,12 @@ export function App() {
     state,
     watcher,
     saveFailures,
+    confirmDropText: (name) => confirm({
+      title: m.save_changed_drop_title(),
+      description: m.save_changed_drop_description({ name }),
+      confirmLabel: m.save_changed_drop_confirm(),
+      variant: "destructive",
+    }),
     // MRK-108 round 2: the request flow's gesture closes the snapshot roots'
     // tabs in every current pane itself, synchronously with its final scan
     // (folder.ts closeSnapshotRootTabs). This hook sweeps a DIRECT close's
@@ -1967,6 +1989,7 @@ export function App() {
     scratchHasContent: paneScratchHasContent,
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
+    disk: folder.documentDisk,
     ask: (losses) => confirm({ ...quitQuestion(losses), variant: "destructive" }),
     isDialogOpen: isConfirmOpen,
     showWindow,
@@ -2358,7 +2381,8 @@ export function App() {
   // persistently-failing file alerts once per session, not on every write.
   const excalidrawSaveErrorsAlerted = new Set<string>();
   function handleExcalidrawSaveError(filePath: string, message: string): void {
-    if (excalidrawSaveErrorsAlerted.has(filePath)) return;
+    // Not after "Keep mine", which is an answer the person waits for.
+    if (excalidrawSaveErrorsAlerted.has(filePath) && !drawingFiles.isHeld(filePath)) return;
     excalidrawSaveErrorsAlerted.add(filePath);
     void confirm(drawingSaveFailure(filePath, message));
   }
@@ -2535,6 +2559,8 @@ export function App() {
     // reads it from memory, and it stays there until the new content is written.
     // Then saves of the (possibly open) target stay suppressed until the reload.
     await drawingFiles.saveFile(target.absPath);
+    const refusal = await outsideChange(target, mode);
+    if (refusal) return { ok: false, error: refusal };
     setExcalidrawSavesSuppressed([target.absPath], true);
     const written = await writeGeneratedDrawing(
       target,
@@ -3561,6 +3587,7 @@ export function App() {
       extraUnsaved: scratchSceneHasContent,
       onScratchClosed: (tab) => { scratchScenes.delete(tab.filePath); },
       reopenHistory,
+      disk: folder.documentDisk,
       confirm: confirmUnsavedTabsClose,
       reportSaveFailure: (error, tab) => {
         // The tab whose write failed stays open; name the file so the user
