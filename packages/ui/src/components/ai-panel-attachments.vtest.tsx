@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRoot, createSignal, flush, Show } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { setChatMessages, setChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
 import type { AIMessage, AIProvider } from "@markdraw/ai/types.ts";
 import { createAppState, type ThemeMode } from "../composables/create-app-state.ts";
 import { AiPanel, type AiMentionEntry } from "./ai-panel.tsx";
@@ -140,6 +141,15 @@ function app({ held = false } = {}) {
           words: content.split("</context>\n\n").at(-1),
         })),
   };
+}
+
+/** Closes the chat, and starts the app again: only what is stored is left. The
+ *  list of the chats is stored at once with a change of mode. */
+function restart(before: ReturnType<typeof app>, chat: string): ReturnType<typeof app> {
+  act(() => before.state.closeChat(chat));
+  act(() => before.state.setAiMode("build"));
+  cleanup();
+  return app();
 }
 
 const field = (): HTMLTextAreaElement => document.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
@@ -326,6 +336,23 @@ describe("Regenerate, and Edit and resend", () => {
     },
   );
 
+  it("Regenerate after the app started again sends no file that the message did not have", async () => {
+    const before = app();
+    before.tree(ALPHA);
+    send("one");
+    await before.answer();
+    const chat = before.chats.activeId()!;
+    const a = restart(before, chat);
+    act(() => a.state.openChatFromHistory(chat));
+    // Nothing is known of the message but the ids of its files.
+    expect(chips()).toEqual([]);
+    a.tree(ALPHA);
+    a.tree(BETA);
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["alpha.md-TEXT"]);
+  });
+
   it("Regenerate in a chat opened from the history sends no file that the message did not have", async () => {
     const a = app();
     const first = a.chats.activeId()!;
@@ -485,6 +512,208 @@ describe("the items belong to their conversation", () => {
     enter();
     await settle();
     expect(a.requests()[0]!.files).toEqual(["SELECTED-TEXT"]);
+  });
+});
+
+describe("a duplicated chat (review F1)", () => {
+  /** A chat whose message "one" went with alpha from the tree and beta by
+   *  mention, answered. */
+  async function answered({ tree = true, byMention = true } = {}) {
+    const a = app();
+    if (tree) a.tree(ALPHA);
+    if (byMention) {
+      mention("one ", "beta");
+      enter();
+    } else send("one");
+    await a.answer();
+    return { a, source: a.chats.activeId()! };
+  }
+  const duplicate = (a: ReturnType<typeof app>, chat = a.chats.activeId()!): string => {
+    act(() => a.state.forkChat(chat));
+    return a.chats.activeId()!;
+  };
+  const regenerated = async (a: ReturnType<typeof app>) => {
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    return a.requests()[0]!.files;
+  };
+  /** Sends the edit that is open, as it is, with other words at its end. */
+  const resent = async (a: ReturnType<typeof app>) => {
+    type(`${field().value} changed`);
+    enter();
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    return a.requests()[0]!.files;
+  };
+
+  it.each([
+    ["the attached items and the mentions", { tree: true, byMention: true }, ["alpha.md-TEXT", "beta.md-TEXT"]],
+    ["the attached items only", { tree: true, byMention: false }, ["alpha.md-TEXT"]],
+    ["the mentions only", { tree: false, byMention: true }, ["beta.md-TEXT"]],
+  ])("Regenerate sends %s of the message, and the copy has none attached", async (_what, how, files) => {
+    const { a } = await answered(how);
+    duplicate(a);
+    expect(chips()).toEqual([]);
+    expect(await regenerated(a)).toEqual(files);
+    expect(a.state.aiContextItems()).toEqual([]);
+  });
+
+  it.each([
+    ["the attached items and the mentions", { tree: true, byMention: true }, ["alpha.md-TEXT", "beta.md-TEXT"]],
+    ["the attached items only", { tree: true, byMention: false }, ["alpha.md-TEXT"]],
+    ["the mentions only", { tree: false, byMention: true }, ["beta.md-TEXT"]],
+  ])("Edit and resend shows and sends %s of the message, and nothing stays attached", async (_what, how, files) => {
+    const { a } = await answered(how);
+    duplicate(a);
+    button("Edit and resend");
+    expect(chips()).toEqual(how.tree ? ["alpha.md"] : []);
+    expect(pills()).toEqual(how.byMention ? ["@beta.md"] : []);
+    expect(await resent(a)).toEqual(files);
+    expect(chips()).toEqual([]);
+    expect(a.state.aiContextItems()).toEqual([]);
+    // The message as edited is of the copy still: a second edit has them too.
+    await a.answer();
+    button("Edit and resend");
+    expect(chips()).toEqual(how.tree ? ["alpha.md"] : []);
+  });
+
+  it("a chip taken out during the edit does not go; the × of the edit takes the others out", async () => {
+    const { a } = await answered();
+    duplicate(a);
+    button("Edit and resend");
+    button("Cancel editing");
+    expect(chips()).toEqual([]);
+    expect(a.state.aiContextItems()).toEqual([]);
+    button("Edit and resend");
+    takeOut("alpha.md");
+    expect(await resent(a)).toEqual(["beta.md-TEXT"]);
+  });
+
+  it("the edit left for another chat and back keeps its chips, and the other chat has none", async () => {
+    const { a, source } = await answered();
+    const copy = duplicate(a);
+    button("Edit and resend");
+    act(() => a.state.newChat());
+    expect(chips()).toEqual([]);
+    expect(a.state.aiDrafts.items(a.chats.draftIdOf(copy)!)).toEqual([]);
+    act(() => a.chats.activateSession(copy));
+    expect(chips()).toEqual(["alpha.md"]);
+    button("Cancel editing");
+    expect(chips()).toEqual([]);
+    act(() => a.chats.activateSession(source));
+    expect(chips()).toEqual(["alpha.md"]);
+  });
+
+  it("a file attached in the copy stays after an edit of a message that had it", async () => {
+    const { a } = await answered();
+    duplicate(a);
+    a.tree(ALPHA);
+    button("Edit and resend");
+    expect(await resent(a)).toEqual(["alpha.md-TEXT", "beta.md-TEXT"]);
+    expect(chips()).toEqual(["alpha.md"]);
+    // The edited message went with the file of the copy: the next edit of it
+    // does not take that one out either.
+    await a.answer();
+    button("Edit and resend");
+    button("Cancel editing");
+    expect(chips()).toEqual(["alpha.md"]);
+  });
+
+  it("in the source, an edit does not bring back a file taken out since", async () => {
+    const { a } = await answered();
+    takeOut("alpha.md");
+    button("Edit and resend");
+    expect(chips()).toEqual([]);
+    expect(pills()).toEqual(["@beta.md"]);
+  });
+
+  it.each(["deleted", "closed"])("the source %s after the copy changes nothing in it", async (how) => {
+    const { a, source } = await answered();
+    duplicate(a);
+    act(() => (how === "deleted" ? a.state.deleteChat(source) : a.state.closeChat(source)));
+    expect(await regenerated(a)).toEqual(["alpha.md-TEXT", "beta.md-TEXT"]);
+  });
+
+  it("the copy of a copy has them too", async () => {
+    const { a } = await answered();
+    duplicate(a);
+    duplicate(a);
+    expect(await regenerated(a)).toEqual(["alpha.md-TEXT", "beta.md-TEXT"]);
+  });
+
+  it("the copy closed, and opened from the history, has them too", async () => {
+    const { a } = await answered();
+    const copy = duplicate(a);
+    act(() => a.state.closeChat(copy));
+    act(() => a.state.openChatFromHistory(copy));
+    button("Edit and resend");
+    expect(chips()).toEqual(["alpha.md"]);
+    button("Cancel editing");
+    expect(await regenerated(a)).toEqual(["alpha.md-TEXT", "beta.md-TEXT"]);
+  });
+
+  it("copied from the history with the source closed: the same files, in Regenerate and in an edit", async () => {
+    const { a, source } = await answered();
+    act(() => a.state.closeChat(source));
+    duplicate(a, source);
+    button("Edit and resend");
+    expect(chips()).toEqual(["alpha.md"]);
+    button("Cancel editing");
+    expect(await regenerated(a)).toEqual(["alpha.md-TEXT", "beta.md-TEXT"]);
+  });
+
+  it("copied from the history of an earlier run: no file, also one with the same name attached elsewhere", async () => {
+    const { a: before, source } = await answered();
+    const a = restart(before, source);
+    a.tree(ALPHA);
+    duplicate(a, source);
+    expect(await regenerated(a)).toEqual([]);
+  });
+
+  it("copied while a reply runs and a message waits: the running one has its files, the other stays behind", async () => {
+    const a = app({ held: true });
+    const source = a.chats.activeId()!;
+    a.tree(ALPHA);
+    await a.reads[0]!.land();
+    send("one");
+    takeOut("alpha.md");
+    mention("two ", "beta");
+    enter();
+    await settle();
+    const copy = duplicate(a);
+    expect(queue()).toEqual([]);
+    // The file of the message that waits arrives while the copy is shown.
+    await a.reads[1]!.land();
+    expect(chips()).toEqual([]);
+    button("Edit and resend");
+    expect(chips()).toEqual(["alpha.md"]);
+    expect(await resent(a)).toEqual(["alpha.md-TEXT"]);
+    await a.answer(source);
+    await settle();
+    expect(a.requests(source).map(({ files }) => files)).toEqual([["alpha.md-TEXT"], ["beta.md-TEXT"]]);
+    expect(a.requests(copy)).toHaveLength(1);
+  });
+
+  it("a long chat keeps only its last messages when closed, each still with its own files", async () => {
+    setChatSessionsIndex({
+      sessions: [{ id: "long", title: "Long", createdAt: 1, lastActiveAt: 1, isArchived: false, isOpen: true }],
+      activeId: "long",
+    });
+    setChatMessages(
+      "long",
+      Array.from({ length: 200 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `m${i}` }) as const),
+    );
+    const a = app();
+    expect(a.chats.activeId()).toBe("long");
+    mention("one ", "alpha");
+    enter();
+    await a.answer();
+    expect(a.chats.activeStore().messages()).toHaveLength(202);
+    act(() => a.state.closeChat("long"));
+    act(() => a.state.openChatFromHistory("long"));
+    expect(a.chats.activeStore().messages()).toHaveLength(200);
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["alpha.md-TEXT"]);
   });
 });
 

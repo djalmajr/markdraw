@@ -39,6 +39,7 @@ Corrigir uma pergunta enviada ou pedir outra resposta.
 3. **Na mensagem do assistente, clicar em "Regenerate"** → a resposta é gerada de novo, com os anexos que a mensagem tinha ao ser enviada, e não com os que foram anexados depois.
 4. Variação: numa resposta incompleta, o mesmo "Regenerate" aparece inline; **"Copy" vira "Copied"** ao copiar; cancelar a edição com o × (ou Escape) devolve o rascunho anterior, com as menções, os anexos e o cursor.
 5. Variação: **com a edição aberta, ir para outra aba, um chat novo, o histórico ou o "Outline" e voltar** → a edição continua no mesmo chat, com o texto alterado. Se a mensagem não existe mais, o texto editado vira rascunho, antes do que estava atrás dele, com uma linha em branco entre os dois.
+6. Variação: **num chat duplicado** → os dois botões enviam os arquivos que a mensagem tinha; na edição, os anexos aparecem como chips e saem com ela.
 
 ## Resultado esperado
 A pergunta editada substitui o turno, e nenhum texto digitado se perde; regenerar produz uma resposta nova.

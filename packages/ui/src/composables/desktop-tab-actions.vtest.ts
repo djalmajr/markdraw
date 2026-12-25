@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
 import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
+import type { AIProvider } from "@markdraw/ai/types.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { TabState } from "@markdraw/core/tabs.ts";
 import { UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
@@ -37,12 +38,18 @@ vi.mock("../lib/dnd/index.ts", async (importOriginal) => ({
 
 // The configuration the mounted app gives to its state: the tools the assistant
 // gets are only reachable from there.
-const mounted: { config?: Parameters<typeof createAppState>[0] } = {};
+const mounted: { config?: Parameters<typeof createAppState>[0]; provider?: AIProvider; state?: AppState } = {};
 vi.mock("./create-app-state.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("./create-app-state.ts")>();
   return {
     ...original,
-    createAppState: (config: Parameters<typeof createAppState>[0]) => original.createAppState(mounted.config = config),
+    createAppState: (config: Parameters<typeof createAppState>[0]) => {
+      mounted.config = config;
+      const { provider } = mounted;
+      return (mounted.state = original.createAppState(
+        provider ? { ...config, createAIProvider: () => provider } : config,
+      ));
+    },
   };
 });
 
@@ -1900,6 +1907,104 @@ describe("the mounted app restores the saved session at startup", () => {
   const tabIds = () => Array.from(document.querySelectorAll("[data-tab-id]"), (el) => el.getAttribute("data-tab-id"));
   const activeTabId = () => document.querySelector(".tab-bar-item-active")?.closest("[data-tab-id]")?.getAttribute("data-tab-id") ?? null;
   const commandOrder = () => invoke.mock.calls.map(([command, args]) => `${command}:${(args as { path?: string })?.path ?? ""}`);
+
+  // MRK-254: what is read slowly is for the chat that was on the screen when
+  // the person asked, read in the request of each chat.
+  describe("a file read slowly goes to the chat it was added in", () => {
+    let sent: { chat?: string; content: string }[] = [];
+    beforeEach(() => {
+      sent = [];
+      mounted.provider = {
+        async *chat(messages, options) {
+          sent.push({ ...(options?.sessionId ? { chat: options.sessionId } : {}), content: messages.at(-1)!.content });
+          yield { type: "done" };
+        },
+        complete: async () => "",
+        embed: async () => [],
+      };
+    });
+    afterEach(() => delete mounted.provider);
+
+    const openChat = async (): Promise<string> => {
+      const id = mounted.state!.newChat();
+      flush();
+      await settleApp(3);
+      return id;
+    };
+    /** What a message sent now in the chat `id` takes to the provider. */
+    const asked = async (id: string): Promise<string> => {
+      const { aiSessions } = mounted.state!;
+      await aiSessions.storeFor(id)!.sendMessage("hi");
+      await settleApp(3);
+      return sent.filter(({ chat }) => chat === aiSessions.draftIdOf(id)).at(-1)!.content;
+    };
+
+    // The PDF is one that cannot be read: its notice is attached by the same
+    // call as its text, and needs no real PDF here.
+    it.each([
+      ["a text file", "slow.md", (read: PromiseWithResolvers<string>) => read.resolve("SLOW-TEXT"), "SLOW-TEXT"],
+      ["a PDF", "slow.pdf", (read: PromiseWithResolvers<string>) => read.reject("offline"), "slow.pdf"],
+    ])("%s from the tree", async (_what, name, finish, mark) => {
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      const read = Promise.withResolvers<string>();
+      let reads = 0;
+      const begin = (path: unknown) => (String(path).includes(name) ? ((reads += 1), read.promise) : undefined);
+      await mountApp({
+        held: { [workspace]: Promise.resolve([{ kind: "file", name, path: name }]) },
+        answer: (command, args) => (/^read_(?!dir)/.test(command) ? begin(args.path) : undefined),
+      });
+      vi.stubGlobal("fetch", (url: unknown) => begin(url) ?? Promise.reject(new Error("offline")));
+      vi.stubGlobal("__TAURI_INTERNALS__", {
+        ...(globalThis as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__,
+        convertFileSrc: (path: string) => path,
+      });
+      const first = await openChat();
+      const row = Array.from(document.querySelectorAll(".tree-item")).find((el) => el.textContent?.includes(name))!;
+      for (const el of [row, ...row.querySelectorAll("*")]) el.dispatchEvent(new CustomEvent("tree-add-to-chat"));
+      await settleApp(3);
+      expect(reads).toBeGreaterThan(0);
+      const second = await openChat();
+      finish(read);
+      await settleApp(20);
+      expect(await asked(second)).toBe("hi");
+      expect(await asked(first)).toContain(mark);
+    }, APP_TIMEOUT);
+
+    it("the selection of a drawing, with no reference to it in the field of the other chat", async () => {
+      const name = "slow.excalidraw";
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      const tab = persistedTab(workspace, name);
+      setTabSession({ tabs: [tab], activeTabId: tab.id }, sessionKey);
+      await mountApp({
+        held: { [workspace]: Promise.resolve([{ kind: "file", name, path: name }]) },
+        answer: (command) =>
+          command === "read_file" ? Promise.resolve('{"type":"excalidraw","elements":[]}') : undefined,
+      });
+      await vi.waitFor(async () => {
+        await settleApp(1);
+        expect(document.querySelector("z-frame")).not.toBeNull();
+      });
+      const first = await openChat();
+      const scene = Promise.withResolvers<unknown>();
+      const getScene = vi.fn(() => scene.promise);
+      Object.assign(document.querySelector("z-frame")!, { getScene });
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "i", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await settleApp(3);
+      expect(getScene).toHaveBeenCalledTimes(1);
+      const second = await openChat();
+      scene.resolve({
+        elements: [{ id: "x", type: "text", text: "SHAPE-TEXT" }],
+        appState: { selectedElementIds: { x: true } },
+        files: {},
+      });
+      await settleApp(20);
+      expect(document.querySelector<HTMLTextAreaElement>(".ai-composer-input")!.value).toBe("");
+      expect(await asked(second)).toBe("hi");
+      expect(await asked(first)).toContain("SHAPE-TEXT");
+    }, APP_TIMEOUT);
+  });
 
   it("reopens the folders and tabs after a reload, whatever order they finish in", async () => {
     const a = persistedTab(workspace, "alpha.md");

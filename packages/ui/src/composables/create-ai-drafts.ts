@@ -58,6 +58,9 @@ export interface AiParkedDraft {
 export interface AiParkedEdit extends AiParkedDraft {
   index: number;
   original: string;
+  /** The attached items that came with the message, and are not of the
+   *  conversation: they leave with the edit. */
+  brought: readonly AiContextItem[];
 }
 
 /** Identity of a mentioned file or folder. Labels collide across folders (two

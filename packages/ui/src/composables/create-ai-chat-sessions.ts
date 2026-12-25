@@ -33,6 +33,7 @@ import {
   type ChatContextResult,
   type ChatFileLocation,
   type ChatTurn,
+  type SentWith,
   createAiChatStore,
   settleOpenCalls,
 } from "./create-ai-chat-store.ts";
@@ -197,6 +198,17 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     return wireId;
   }
 
+  // What the messages of a closed chat were sent with, by index. In memory only.
+  const closedSentWith = new Map<string, (SentWith | undefined)[]>();
+  const sentWithIn = (store: AiChatStore) => durableTurns(store).map((_, i) => store.sentWith(i));
+  /** The stored messages of a closed chat, and what each was sent with. The
+   *  store keeps only the last ones of a long chat, so they match from the end. */
+  function closedTurns(id: string): { turns: ChatTurn[]; sent: (SentWith | undefined)[] } {
+    const turns = hydrateTurns(getChatMessages(id));
+    const sent = closedSentWith.get(id) ?? [];
+    return { turns, sent: sent.slice(Math.max(0, sent.length - turns.length)) };
+  }
+
   function flushIndex(): void {
     const { index, evictedIds } = enforceSessionCap({ sessions: metas(), activeId: activeId() });
     for (const id of evictedIds) {
@@ -209,6 +221,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       config.onSessionClosed?.(id);
       if (wireId) getAiDraftRegistry().drop(wireId);
       wireIds.delete(id);
+      closedSentWith.delete(id);
       deleteChatMessages(id);
     }
     if (evictedIds.length) setMetas((ms) => ms.filter((m) => !evictedIds.includes(m.id)));
@@ -277,7 +290,11 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
   }
 
   // ── Store instantiation (owner-aware) ─────────────────────────────────────
-  function instantiate(id: string, initial: ChatTurn[]): { store: AiChatStore; dispose: () => void } {
+  function instantiate(
+    id: string,
+    initial: ChatTurn[],
+    initialSentWith?: readonly (SentWith | undefined)[],
+  ): { store: AiChatStore; dispose: () => void } {
     const make = () =>
       createRoot((dispose) => {
         const store = createAiChatStore({
@@ -298,6 +315,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
             : {}),
           sessionId: wireIdFor(id),
           initialMessages: initial,
+          ...(initialSentWith ? { initialSentWith } : {}),
         });
 
         // Persist + auto-title when this session's turns change. Tracks ONLY the
@@ -388,7 +406,10 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
   function teardown(id: string, persistPartial: boolean): void {
     const rec = records.get(id);
     if (rec) {
-      if (persistPartial) flushMessages(id, durableTurns(rec.store));
+      if (persistPartial) {
+        flushMessages(id, durableTurns(rec.store));
+        closedSentWith.set(id, sentWithIn(rec.store));
+      }
       rec.store.cancel();
       rec.dispose();
       records.delete(id);
@@ -449,9 +470,13 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     // Live source → its in-memory turns (incl. an in-flight partial);
     // closed/archived source → its persisted messages.
     const rec = records.get(id);
-    const turns: ChatTurn[] = rec
-      ? durableTurns(rec.store).map((t) => ({ ...t }))
-      : hydrateTurns(getChatMessages(id));
+    const source = rec
+      ? { turns: durableTurns(rec.store).map((t) => ({ ...t })), sent: sentWithIn(rec.store) }
+      : closedTurns(id);
+    const { turns } = source;
+    // The messages of the copy were sent with what they had in the source. The
+    // attached list of the copy starts empty.
+    const sent = source.sent.map((one) => one && { ...one, copied: true as const });
     const firstUser = turns.find((t) => t.role === "user");
     const forkId = newId();
     const now = Date.now();
@@ -468,7 +493,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
         ...withMode(src.mode),
       },
     ]);
-    records.set(forkId, instantiate(forkId, turns));
+    records.set(forkId, instantiate(forkId, turns, sent));
     // Make the copied turns durable immediately (same write path teardown
     // uses) — the per-store effect only persists on the debounce.
     flushMessages(forkId, turns);
@@ -501,7 +526,11 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       lastActiveAt: Date.now(),
       ...withMode(m.mode),
     });
-    if (!records.has(id)) records.set(id, instantiate(id, hydrateTurns(getChatMessages(id))));
+    if (!records.has(id)) {
+      const { turns, sent } = closedTurns(id);
+      records.set(id, instantiate(id, turns, sent));
+      closedSentWith.delete(id);
+    }
     setActiveId(id);
     bump();
     schedulePersistIndex();
@@ -542,6 +571,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     clearTimeout(msgTimers.get(id));
     msgTimers.delete(id);
     wireIds.delete(id);
+    closedSentWith.delete(id);
     deleteChatMessages(id); // immediate — destructive, must not be lost to a debounce
     setMetas((ms) => ms.filter((m) => m.id !== id));
     if (activeId() === id) setActiveId(neighbor);

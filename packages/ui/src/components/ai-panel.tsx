@@ -22,6 +22,7 @@ import {
   mentionKey,
   refKey,
   type AiParkedDraft,
+  type AiParkedEdit,
 } from "../composables/create-ai-drafts.ts";
 import {
   getSentContextItems,
@@ -245,7 +246,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // ── Edit-and-resend (a past user turn loaded into the composer) ─────────
   // The draft it takes the place of waits in the draft registry.
-  const [editing, setEditing] = createSignal<{ index: number; original: string } | null>(null);
+  const [editing, setEditing] = createSignal<Pick<AiParkedEdit, "brought" | "index" | "original"> | null>(null);
 
   /** Whether the message of an edit is still in the conversation of `store`. */
   const isStillThere = (store: AiChatStore, edit: { index: number; original: string }): boolean => {
@@ -335,9 +336,10 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   function startEditing(index: number, content: string): void {
     // A second "Edit" leaves the first one, like its ×: the draft behind both
     // is the same.
-    if (editing()) clearTrackedTokens();
-    else parkDraft(props.store);
-    setEditing({ index, original: content });
+    if (editing()) {
+      clearTrackedTokens();
+      dropBrought();
+    } else parkDraft(props.store);
     setInput(content);
     joinedCommands = [];
     // Loading the turn bypasses the textarea's input event (where syncSlash /
@@ -345,8 +347,9 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // capture the edit's Enter.
     closeLists();
     // The mentions of the message come with its text, and their items with
-    // them. One attached to the conversation has its chip, which stays.
-    const sent = props.store.sentMentions(index);
+    // them. One attached to the conversation has its chip, which stays. In a
+    // duplicated chat nothing is attached, so the other items come as chips.
+    const sent = props.store.sentWith(index);
     const attached = draftRegistry.items(props.store.sessionId);
     const refs = new Map<string, TrackedRef>();
     const items: AiContextItem[] = [];
@@ -357,7 +360,11 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       refs.set(token, ref);
       items.push(item);
     }
-    draftRegistry.attachItems(props.store.sessionId, items);
+    const brought = (sent?.copied ? sent.items : []).filter(
+      (item) => !items.includes(item) && !attached.some(({ id }) => id === item.id),
+    );
+    draftRegistry.attachItems(props.store.sessionId, [...brought, ...items]);
+    setEditing({ index, original: content, brought });
     setInlineRefs(refs);
     filledAt = performance.now();
     textarea?.focus();
@@ -403,7 +410,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   function cancelEditing(): void {
     // The mentions made during the edit die with it — their items too.
     clearTrackedTokens();
+    dropBrought();
     endEditing();
+  }
+
+  /** The attached items that came with the edited message leave with the edit. */
+  function dropBrought(): void {
+    for (const item of broughtIn(props.contextItems ?? [])) props.onRemoveContext?.(item.id);
   }
 
   /** The edit is over: the draft it took the place of has the field again. */
@@ -457,6 +470,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       scrollerController.scrollToEnd();
       void props.store.editAndResend(edit.index, text, { draft });
       releaseSentItems(tracked);
+      dropBrought();
       // After the send took its items: the ones of the draft that comes back
       // now are not for it.
       endEditing();
@@ -779,6 +793,10 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   const itemsOf = (store: AiChatStore): readonly AiContextItem[] =>
     store === props.store ? (props.contextItems ?? []) : draftRegistry.items(store.sessionId);
 
+  /** The items of `attached` that came with the message being edited. */
+  const broughtIn = (attached: readonly AiContextItem[]): AiContextItem[] =>
+    attached.filter((item) => editing()?.brought.includes(item));
+
   /** What the field holds now: text, tokens, the items behind them — the exact
    *  objects, so a parked draft gets them back verbatim — and the caret. */
   function currentDraft(store: AiChatStore = props.store): AiParkedDraft {
@@ -814,7 +832,11 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       else if (item) draftRegistry.removeItem(sessionId, item.id);
       if (ref.kind === "mention") draftRegistry.refuseMention(sessionId, ref.entry, !item);
     }
-    if (edit) draftRegistry.setEdit(sessionId, { ...draft, ...edit });
+    if (edit) {
+      const brought = broughtIn(itemsOf(store));
+      for (const { id } of brought) draftRegistry.removeItem(sessionId, id);
+      draftRegistry.setEdit(sessionId, { ...draft, ...edit, items: [...brought, ...draft.items] });
+    }
     else draftRegistry.set(sessionId, draft);
   }
 
@@ -827,7 +849,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
    *  caret of the draft. */
   function restoreDraft(store: AiChatStore): AiParkedDraft["caret"] {
     const edit = draftRegistry.takeEdit(store.sessionId, (parked) => isStillThere(store, parked));
-    setEditing(edit ? { index: edit.index, original: edit.original } : null);
+    setEditing(edit ? { index: edit.index, original: edit.original, brought: edit.brought } : null);
     const draft = edit ?? draftRegistry.take(store.sessionId);
     joinedCommands = draft?.commands ?? [];
     if (!draft) {

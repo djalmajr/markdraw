@@ -145,6 +145,13 @@ export interface QueuedMessage {
   text: string;
 }
 
+/** What a user turn was sent with: its attached items and its mentions. */
+export interface SentWith extends Pick<AiParkedDraft, "items" | "tokens"> {
+  /** The turn came with a duplicated chat, whose own list does not have the
+   *  items: an edit of the turn has to bring them all. */
+  copied?: true;
+}
+
 /** Options of a send. */
 export interface SendOptions {
   system?: string;
@@ -185,9 +192,8 @@ export interface AiChatStore {
   /** The person took a file out of the context: the waiting messages go
    *  without it, and its mention is plain words in them. */
   withdrawQueued(matches: (file: { kind?: string; path?: string; rootId?: string }) => boolean): void;
-  /** The mentions of the user turn at `index`, with their items, as it was
-   *  sent. Undefined for a turn that this store did not send. */
-  sentMentions(index: number): Pick<AiParkedDraft, "items" | "tokens"> | undefined;
+  /** What the user turn at `index` was sent with. */
+  sentWith(index: number): SentWith | undefined;
   /** Edit a PAST user turn and re-run from it: truncates the history to the
    *  turns before `index`, pushes the edited text as the new user turn and
    *  streams a fresh reply — everything after the edited turn is dropped.
@@ -251,6 +257,9 @@ export interface AiChatStoreConfig {
   /** Restored turns to seed history on construction (multi-chat hydration).
    *  Omitted for the single-session and inline stores. */
   initialMessages?: ChatTurn[];
+  /** What each of `initialMessages` was sent with, by index, when the app still
+   *  knows (a chat duplicated, or opened from the history). */
+  initialSentWith?: readonly (SentWith | undefined)[];
   /** Stable per-conversation id, forwarded as `sessionId` on every chat call
    *  (OpenCode Go needs it as `x-opencode-session`). Without one, the store
    *  generates an id once on creation and reuses it for all its turns. */
@@ -313,7 +322,11 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   let controller: AbortController | null = null;
   const sessionId = config.sessionId || crypto.randomUUID();
   // What each user turn was sent with. In memory only, like the attached items.
-  const sentWith = new WeakMap<ChatTurn, Pick<AiParkedDraft, "items" | "tokens">>();
+  const sentWith = new WeakMap<ChatTurn, SentWith>();
+  config.initialMessages?.forEach((turn, i) => {
+    const sent = config.initialSentWith?.[i];
+    if (sent) sentWith.set(turn, sent);
+  });
   // A send made while a turn streams must NOT settle at queue time: it did not
   // run yet. This list is the queue; the signal above shows it.
   let waiting: (QueuedMessage & {
@@ -369,17 +382,16 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   function appendUserTurn(
     base: ChatTurn[],
     content: string,
-    items: AiContextItem[],
-    opts?: SendOptions,
+    sent: SentWith,
   ): { context: ChatContextResolution; history: ChatTurn[] } {
     const draft: ChatTurn[] = [...base, { role: "user", content }];
-    const context = resolveContext(draft, items);
+    const context = resolveContext(draft, sent.items);
     const userTurn: ChatTurn = {
       role: "user",
       content,
       ...(context.items && context.items.length ? { context: context.items } : {}),
     };
-    sentWith.set(userTurn, { items, tokens: opts?.draft?.tokens ?? [] });
+    sentWith.set(userTurn, sent);
     return { context, history: [...base, userTurn] };
   }
 
@@ -396,7 +408,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         giveBackWaiting();
         return;
       }
-      const turn = makeTurn(messages(), next.text, next.items, next.opts);
+      const turn = makeTurn(messages(), next.text, {
+        items: next.items,
+        tokens: next.opts?.draft?.tokens ?? [],
+      });
       if ("failure" in turn) {
         waiting = waiting.map((m) => (m === next ? { ...m, failure: turn.failure } : m));
         continue;
@@ -416,12 +431,11 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   function makeTurn(
     base: ChatTurn[],
     text: string,
-    items: AiContextItem[],
-    opts?: SendOptions,
+    sent: SentWith,
   ): ReturnType<typeof appendUserTurn> | { failure: AiChatError } {
     if (!providerReady()) return { failure: { code: "no_provider" } };
     try {
-      return appendUserTurn(base, text, items, opts);
+      return appendUserTurn(base, text, sent);
     } catch (e) {
       return { failure: { code: "unknown", message: e instanceof Error ? e.message : String(e) } };
     }
@@ -441,22 +455,30 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     return getAiDraftRegistry().itemsForMessage(sessionId, opts?.draft?.tokens);
   }
 
-  /** The items a turn of the conversation was sent with. A turn of a store
-   *  that is gone (a chat opened from the history) only left their ids: the
-   *  ones still attached go, and never one that it did not have. */
-  function itemsOf(turn: ChatTurn): AiContextItem[] {
+  /** What a turn of the conversation was sent with. A turn from before the app
+   *  started only left the ids of its items: the ones attached now go, and
+   *  never one that it did not have. */
+  function sentWithOf(turn: ChatTurn): SentWith {
     const ids = new Set(turn.context?.map(({ id }) => id));
     return (
-      sentWith.get(turn)?.items ??
-      getAiDraftRegistry().items(sessionId).filter(({ id }) => ids.has(id))
+      sentWith.get(turn) ?? {
+        items: getAiDraftRegistry().items(sessionId).filter(({ id }) => ids.has(id)),
+        tokens: [],
+      }
     );
   }
 
   /** Send now, then what waits. When it cannot be made, nothing changes in the
    *  conversation, and what the person wrote comes back. */
-  async function sendNow(base: ChatTurn[], text: string, opts?: SendOptions): Promise<SendOutcome> {
+  async function sendNow(
+    base: ChatTurn[],
+    text: string,
+    opts?: SendOptions,
+    copied?: true,
+  ): Promise<SendOutcome> {
     const items = attachedItems(opts);
-    const turn = makeTurn(base, text, items, opts);
+    const tokens = opts?.draft?.tokens ?? [];
+    const turn = makeTurn(base, text, { items, tokens, ...(copied ? { copied } : {}) });
     if ("failure" in turn) {
       setError(turn.failure);
       return giveBack(opts?.draft ? [{ ...opts.draft, items }] : []);
@@ -502,7 +524,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // Without a trailing user turn there is nothing to re-ask.
     const asked = history.at(-1);
     if (asked?.role !== "user") return;
-    const context = resolveContext(history, itemsOf(asked));
+    const context = resolveContext(history, sentWithOf(asked).items);
     setError(null);
     setMessages(history);
     await runTurn(history, { context });
@@ -524,7 +546,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // The history is cut only when the new turn exists (sendNow): the cut
     // persists through the sessions effect, so a no-provider edit would
     // otherwise permanently delete the later turns.
-    return sendNow(messages().slice(0, index), trimmed, opts);
+    return sendNow(messages().slice(0, index), trimmed, opts, sentWithOf(messages()[index]!).copied);
   }
 
   /** The `file` of a finished call that names one, or nothing to add. The app's
@@ -856,9 +878,9 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     queued,
     cancelQueued,
     withdrawQueued,
-    sentMentions: (index) => {
+    sentWith: (index) => {
       const turn = messages()[index];
-      return turn && sentWith.get(turn);
+      return turn?.role === "user" ? sentWithOf(turn) : undefined;
     },
     editAndResend,
     retryLast,
