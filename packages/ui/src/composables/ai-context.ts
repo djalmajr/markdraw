@@ -46,6 +46,10 @@ export interface AiOpenDocument {
   moves: number;
   /** Read from a stored message, which can be of an earlier run of the app. */
   stored?: true;
+  /** Its name when an edit of the message was sent, when it had another one
+   *  before. The other files of the message are compared with this name: one
+   *  that has the old name by now is another file. */
+  named?: FilePlace & { label: string };
 }
 
 const ACTIVE_ID_PREFIX = "active:";

@@ -417,6 +417,9 @@ const isSame = (a: AnyFile, b: AnyFile): boolean =>
 
 const DOCUMENT_KEY = "document";
 
+/** The document by the name it had when its message was sent. */
+const nameOf = (document: AiOpenDocument): FilePlace & { label: string } => document.named ?? document;
+
 /** The files of a message, each once: the open document stands for the same
  *  file attached or mentioned, like its chip does. `isBack`: a file whose read
  *  failed is there again. */
@@ -424,7 +427,7 @@ function filesOf(message: OutgoingMessage, isBack: (file: AnyFile) => boolean): 
   const { document } = message;
   const files: QueuedFile[] = [];
   const add = (key: string, file: AnyFile & Pick<QueuedFile, "kind" | "label">, state: AiReadState): void => {
-    if (state === "none" || (document && key !== DOCUMENT_KEY && isSame(file, document))) return;
+    if (state === "none" || (document && key !== DOCUMENT_KEY && isSame(file, nameOf(document)))) return;
     const { kind, label, path, rootId } = file;
     files.push({
       key,
@@ -438,9 +441,9 @@ function filesOf(message: OutgoingMessage, isBack: (file: AnyFile) => boolean): 
   if (document) {
     // An empty document sends nothing, so a mention of it is waited for: its
     // one chip says that too.
-    const mentioned = message.reads.find(([read]) => isSame(read!.file, document));
+    const mentioned = message.reads.find(([read]) => isSame(read!.file, nameOf(document)));
     const state = message.documentRead?.state() ?? (mentioned && stateOf(mentioned));
-    add(DOCUMENT_KEY, { ...document, kind: "file" }, state === undefined || state === "none" ? "ready" : state);
+    add(DOCUMENT_KEY, { ...nameOf(document), kind: "file" }, state === undefined || state === "none" ? "ready" : state);
   }
   for (const item of message.items) add(item.id, item, "ready");
   message.reads.forEach((group) => add(readsKey(group), group[0]!.file, stateOf(group)));
@@ -524,8 +527,9 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
    *  document open again, or the file attached to the conversation by a new
    *  read. An empty one is not there. */
   function foundAgain({ document }: OutgoingMessage, file: AnyFile): AiContextItem | undefined {
-    const open = document && isSame(file, document) ? textOnScreen(document) : undefined;
-    return open ?? getAiDraftRegistry().items(sessionId).find((item) => isSame(item, file) && item.content.trim() !== "");
+    const named = file === document ? nameOf(document) : file;
+    const open = document && isSame(named, nameOf(document)) ? textOnScreen(document) : undefined;
+    return open ?? getAiDraftRegistry().items(sessionId).find((item) => isSame(item, named) && item.content.trim() !== "");
   }
 
   /** Something of a waiting message changed: its row shows it, and it goes when
@@ -632,13 +636,17 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     opts: SendOptions | undefined,
     replaces?: OutgoingMessage["replaces"],
   ): OutgoingMessage {
-    const document = opts?.document !== undefined ? opts.document : config.getOpenDocument?.();
+    const own = opts?.document;
+    const document =
+      own === undefined
+        ? config.getOpenDocument?.()
+        : own && { ...own, named: config.documentPlace?.(own) ?? nameOf(own) };
     const files = getAiDraftRegistry().filesForMessage(sessionId, opts?.draft?.tokens);
     // The text of the open document goes in the place of the same file: a
     // reading of it changes nothing.
     const onScreen = document && config.documentOnScreen?.(document);
     const reads = onScreen?.content.trim()
-      ? files.reads.filter(([read]) => !isSame(read!.file, document!))
+      ? files.reads.filter(([read]) => !isSame(read!.file, nameOf(document!)))
       : files.reads;
     return {
       text,
@@ -696,14 +704,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         setWaiting(waiting);
         return;
       }
-      const base = baseOf(next);
-      if (!base) {
-        // The message it is of is gone: the text of an edit stays, as a draft.
-        setWaiting(waiting.filter((message) => message !== next));
-        next.settle(giveBack(next.again ? [] : [next]));
-        continue;
-      }
-      const turn = makeTurn(base, next);
+      const turn = makeTurn(baseOf(next), next);
       if ("failure" in turn) {
         next.failure = turn.failure;
         continue;
@@ -717,11 +718,24 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     }
   }
 
-  /** The turns that a message goes after. */
-  function baseOf({ again, replaces }: OutgoingMessage): ChatTurn[] | undefined {
+  /** The turns that a message goes after. The one it is of is there: see
+   *  `cutTo`. */
+  function baseOf({ again, replaces }: OutgoingMessage): ChatTurn[] {
     if (!replaces) return messages();
-    const index = messages().indexOf(replaces.turn);
-    return index < 0 ? undefined : messages().slice(0, again ? index + 1 : index);
+    return messages().slice(0, messages().indexOf(replaces.turn) + (again ? 1 : 0));
+  }
+
+  /** The conversation is `turns` from here on. What waits and is of a turn that
+   *  is not there any more leaves the queue at once, whatever its row says: it
+   *  would hold the ones behind it for nothing. The text of an edit stays, as a
+   *  draft. */
+  function cutTo(turns: ChatTurn[]): void {
+    setMessages(turns);
+    const over = waiting.filter(({ replaces }) => replaces && !turns.includes(replaces.turn));
+    if (over.length === 0) return;
+    setWaiting(waiting.filter((message) => !over.includes(message)));
+    const outcome = giveBack(over.filter(({ again }) => !again));
+    for (const message of over) message.settle(message.again ? undefined : outcome);
   }
 
   /** The user turn after `base` (the last one of it, for a Regenerate), or why
@@ -742,7 +756,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // The same file attached is the document, also when it has another name
     // since: only the text of now goes.
     const others = document?.content.trim()
-      ? sent.items.filter((item) => !isSame(item, message.document!))
+      ? sent.items.filter((item) => !isSame(item, nameOf(message.document!)))
       : sent.items;
     try {
       if (message.again) return { context: resolveContext(base, others, document), history: base };
@@ -754,7 +768,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
   async function sendTurn(turn: ReturnType<typeof appendUserTurn>, opts?: SendOptions): Promise<void> {
     setError(null);
-    setMessages(turn.history);
+    cutTo(turn.history);
     await runTurn(turn.history, {
       ...(opts?.system !== undefined ? { system: opts.system } : {}),
       context: turn.context,
@@ -789,7 +803,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // messages behind.
     const first = message.replaces !== undefined || waiting.length === 0;
     if (running || !first || (providerReady() && !isReady(message))) return enqueue(message);
-    const turn = makeTurn(baseOf(message)!, message);
+    const turn = makeTurn(baseOf(message), message);
     if ("failure" in turn) {
       setError(turn.failure);
       return giveBack(message.opts?.draft ? [message] : []);
@@ -1124,7 +1138,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     for (const { key } of files) message.unread.delete(key);
     const isGone = (file: AnyFile, key?: string): boolean =>
       files.some((gone) => gone.key === key || isSame(gone, file));
-    if (message.document && isGone(message.document, DOCUMENT_KEY)) {
+    if (message.document && isGone(nameOf(message.document), DOCUMENT_KEY)) {
       message.document = null;
       delete message.documentRead;
     }
@@ -1152,7 +1166,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     const { document } = message;
     message.reads = message.reads.filter((group) => {
       const item = stateOf(group) === "failed" ? foundAgain(message, group[0]!.file) : undefined;
-      if (item && !(document && isSame(item, document))) message.items = [...message.items, item];
+      if (item && !(document && isSame(item, nameOf(document)))) message.items = [...message.items, item];
       return !item;
     });
     if (document && message.documentRead?.state() === "failed") {
@@ -1189,8 +1203,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     if (!Number.isInteger(index) || index < 0 || index >= turns.length) return;
     // A fresh list (slice) — a snapshot taken before the restore is never
     // mutated. Nothing is sent to the model; no file is touched.
-    setMessages(turns.slice(0, index + 1));
+    cutTo(turns.slice(0, index + 1));
     setError(null);
+    // One that left can have held the others. The next flush shows the cut.
+    void Promise.resolve().then(drainQueue);
   }
 
   function systemPrompt(): string | undefined {

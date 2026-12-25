@@ -1034,14 +1034,15 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }
   }
 
-  /** True when `file` is the document of the active-file chip, by its name of
-   *  now or by the one it had when the edited message was sent. */
+  /** True when `file` is the document of the active-file chip. */
   function isActiveFile(file: { kind?: string; path?: string; rootId?: string }): boolean {
+    const active = fieldDocument();
     return (
+      !!active &&
       file.kind !== "folder" &&
       file.kind !== "dir" &&
       file.kind !== "selection" &&
-      [fieldDocument(), editing()?.document].some((active) => !!active && isSameFile(file, active))
+      isSameFile(file, active)
     );
   }
 

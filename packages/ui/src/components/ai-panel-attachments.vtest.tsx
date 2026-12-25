@@ -2711,6 +2711,230 @@ describe("Regenerate, and Edit and resend, take the document of the message (MRK
     });
   });
 
+  describe.each(AGAIN)("%s waits, and its message is not there any more (review, F1)", (name, again, words) => {
+    /** What comes back to the field: the text of an edit, never a Regenerate. */
+    const back = name === "Regenerate" ? "" : words;
+    const editWithoutDocument = (n = 0): void => {
+      button("Edit and resend", n);
+      if (chips().includes("doc.md")) takeOut("doc.md");
+      type("one replaced");
+      enter();
+    };
+
+    it.each(["reading", "failed", "open again"])("its row is %s: it leaves at once, and the ones behind it go in order", async (state) => {
+      const { a } = await closedSince();
+      const arrive = state === "reading" ? slowDisk(a) : undefined;
+      again();
+      await settle();
+      expect(says()).toEqual([state === "reading" ? "Reading doc.md" : "Failed to read doc.md"]);
+      send("two");
+      send("three");
+      if (state === "open again") {
+        a.open("doc.md", "back-TEXT");
+        expect(sendButtons().map((one) => one.textContent)).toEqual(["Send"]);
+        a.open("private.md", "private-TEXT");
+      }
+      editWithoutDocument();
+      await settle();
+      // The reply of the edit is still in course.
+      expect(queue()).toEqual(["two", "three"]);
+      expect(says()).toEqual([]);
+      expect(field().value).toBe(back);
+      expect(isEditing()).toBe(false);
+      await arrive?.("late-TEXT");
+      for (let i = 0; i < 3; i += 1) await a.answer();
+      await settle();
+      expect(a.requests().slice(1)).toEqual([
+        { files: [], words: "one replaced" },
+        { files: ["private-TEXT"], words: "two" },
+        { files: ["private-TEXT"], words: "three" },
+      ]);
+      expect(said(a)).toEqual(["one replaced", "ok", "two", "ok", "three", "ok"]);
+      expect(field().value).toBe(back);
+    });
+
+    it("after the press on Send anyway, behind an edit that reads: it leaves with the turn", async () => {
+      const { a } = await closedSince();
+      again();
+      await settle();
+      const arrive = slowDisk(a);
+      button("Edit and resend");
+      type("one replaced");
+      enter();
+      expect(queue()).toEqual(["one replaced", words]);
+      pressSend("Send anyway");
+      expect(queue()).toEqual(["one replaced", words]);
+      await arrive("disk-TEXT");
+      await a.answer();
+      await settle();
+      expect(a.requests().slice(1)).toEqual([{ files: ["disk-TEXT"], words: "one replaced" }]);
+      expect(queue()).toEqual([]);
+      expect(field().value).toBe(back);
+    });
+
+    it("an earlier message edited, or an earlier point restored: the next message leaves", async () => {
+      for (const how of ["edited", "restored"]) {
+        const a = app();
+        send("zero");
+        await a.answer();
+        a.open("doc.md");
+        send("one");
+        await a.answer();
+        a.closeDocuments();
+        if (name === "Regenerate") again();
+        else {
+          button("Edit and resend", 1);
+          type(words);
+          enter();
+        }
+        await settle();
+        expect(says()).toEqual(["Failed to read doc.md"]);
+        send("two");
+        if (how === "edited") editWithoutDocument();
+        else act(() => a.chats.activeStore().restoreCheckpoint(1));
+        await settle();
+        expect(field().value).toBe(back);
+        await a.answer();
+        if (how === "edited") await a.answer();
+        await settle();
+        expect(queue()).toEqual([]);
+        expect(a.requests().slice(2).map((request) => request.words)).toEqual(
+          how === "edited" ? ["one replaced", "two"] : ["two"],
+        );
+        cleanup();
+      }
+    });
+
+    it("control: a message that is still there keeps its row, also when the ones behind it wait", async () => {
+      const { a } = await closedSince();
+      again();
+      await settle();
+      send("two");
+      await settle();
+      expect(queue()).toEqual([words, "two"]);
+      expect(a.requests()).toHaveLength(1);
+    });
+  });
+
+  it("control: an edit that waits stays when its message is only asked again", async () => {
+    const a = app({ held: true });
+    send("one");
+    await a.answer();
+    button("Edit and resend");
+    mention("other ", "beta");
+    enter();
+    button("Regenerate");
+    await settle();
+    expect(queue()).toEqual(["other @beta.md"]);
+    await a.reads[0]!.land();
+    await a.answer();
+    await a.answer();
+    expect(a.requests().map(({ words }) => words)).toEqual(["one", "one", "other @beta.md"]);
+    expect(said(a)).toEqual(["other @beta.md", "ok"]);
+  });
+
+  it("the provider gone behind a Regenerate that failed: the next send empties the queue, and the words come back", async () => {
+    const { a } = await closedSince();
+    button("Regenerate");
+    await settle();
+    send("two");
+    a.disconnect();
+    send("three");
+    await settle();
+    expect(queue()).toEqual([]);
+    expect(field().value).toBe("two\n\nthree");
+    expect(said(a)).toEqual(["one", "ok"]);
+    expect(a.requests()).toHaveLength(1);
+  });
+
+  it("a rename made before the send is of another file (review, F2)", async () => {
+    const { a } = await answered();
+    act(() => a.state.noteFileMoved("r/doc.md", "r/new.md"));
+    act(() => a.state.rewriteTabPaths("r", "doc.md", "new.md"));
+    a.open("doc.md", "second-TEXT");
+    send("two");
+    await a.answer();
+    a.closeDocuments();
+    a.disk.set("doc.md", "second-TEXT");
+    a.disk.set("new.md", "first-TEXT");
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(3));
+    expect(a.requests()[2]).toEqual({ files: ["second-TEXT"], words: "two" });
+  });
+
+  describe("a new file with the old name of the document, in an edit (review, F4)", () => {
+    /** alpha.md is other.md by now, and the edit mentions the new alpha.md. */
+    async function mentioned(options: { shown: boolean }) {
+      const a = app({ held: true });
+      a.open("alpha.md", "asked-TEXT");
+      send("one");
+      await a.answer();
+      act(() => a.state.noteFileMoved("r/alpha.md", "r/other.md"));
+      act(() => a.state.rewriteTabPaths("r", "alpha.md", "other.md"));
+      a.edit("renamed-TEXT");
+      if (!options.shown) a.closeDocuments();
+      a.disk.set("other.md", "renamed-TEXT");
+      button("Edit and resend");
+      mention("one ", "alpha");
+      expect([chips(), pills()]).toEqual([["other.md"], ["@alpha.md"]]);
+      return a;
+    }
+    const both = { files: ["renamed-TEXT", "alpha.md-TEXT"], words: "one @alpha.md" };
+
+    it.each([true, false])("both go, and Regenerate sends both again (its document open: %s)", async (shown) => {
+      const a = await mentioned({ shown });
+      await a.reads[0]!.land();
+      enter();
+      await a.answer();
+      expect(a.requests().slice(1)).toEqual([both]);
+      button("Regenerate");
+      await a.answer();
+      expect(a.requests().slice(1)).toEqual([both, both]);
+    });
+
+    it.each([true, false])("still read at the send: the row shows both, and both go (its document open: %s)", async (shown) => {
+      const a = await mentioned({ shown });
+      enter();
+      expect(waitingFiles()).toEqual([["other.md", "alpha.md"]]);
+      await a.reads[0]!.land();
+      await a.answer();
+      expect(a.requests().slice(1)).toEqual([both]);
+    });
+
+    it("added from the tree it has its own chip, and the × of the document leaves it", async () => {
+      const a = await mentioned({ shown: true });
+      type("one");
+      a.tree(ALPHA);
+      await a.reads.at(-1)!.land();
+      expect(chips()).toEqual(["other.md", "alpha.md"]);
+      takeOut("other.md");
+      expect(chips()).toEqual(["alpha.md"]);
+      enter();
+      await a.answer();
+      expect(a.requests().slice(1)).toEqual([{ files: ["alpha.md-TEXT"], words: "one" }]);
+    });
+
+    it("the × of the one in the row leaves the other", async () => {
+      const a = await mentioned({ shown: true });
+      enter();
+      button("Remove alpha.md from the message");
+      await a.answer();
+      expect(a.requests().slice(1)).toEqual([{ files: ["renamed-TEXT"], words: "one @alpha.md" }]);
+    });
+
+    it("the one that failed is attached again: the document does not pass for it", async () => {
+      const a = await mentioned({ shown: true });
+      enter();
+      await a.reads[0]!.fail();
+      expect(says()).toEqual(["Failed to read alpha.md"]);
+      a.tree(ALPHA);
+      await a.reads[1]!.land("again-TEXT");
+      pressSend("Send");
+      await a.answer();
+      expect(a.requests().slice(1)).toEqual([{ files: ["renamed-TEXT", "again-TEXT"], words: "one @alpha.md" }]);
+    });
+  });
+
   describe("the field during an edit", () => {
     it("shows the document of the message, whatever is opened, and the open one again after it", async () => {
       const { a } = await closedSince();
