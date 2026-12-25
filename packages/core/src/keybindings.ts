@@ -161,8 +161,8 @@ const menuKeys = (key: string) => ({ mac: ["⌘", key], other: ["Ctrl", key] });
 
 /** Combinations the app answers to outside the remappable catalog: the native
  *  menu (`apps/desktop/src/lib/menu.ts`), which takes its keys before the page
- *  sees them, Save, the new entries of the tree and the second key of the
- *  reader mode. No other command can take them. */
+ *  sees them, Save, the new entries and the Trash of the tree, and the second key
+ *  of the reader mode. No other command can take them. */
 export const FIXED_SHORTCUTS: readonly (Pick<ShortcutDescriptor, "id" | "descriptionKey" | "keys"> & {
   /** The command of the catalog that these keys run too. */
   alsoRuns?: string;
@@ -176,6 +176,8 @@ export const FIXED_SHORTCUTS: readonly (Pick<ShortcutDescriptor, "id" | "descrip
     descriptionKey: "tree_new_folder",
     keys: { mac: ["⌘", "⇧", "N"], other: ["Ctrl", "Shift", "N"] },
   },
+  { id: "tree.moveToTrash", descriptionKey: "tree_move_to_trash", keys: { mac: ["⌘", "Backspace"], other: ["Delete"] } },
+  { id: "tree.moveToTrash.Ctrl", descriptionKey: "tree_move_to_trash", keys: { mac: [], other: ["Ctrl", "Delete"] } },
   {
     id: "view.toggleReaderMode.F11",
     descriptionKey: "shortcut_view_reader_mode",

@@ -60,7 +60,7 @@ const typeAndLeave = async (tauri: Tauri, leave: string) =>
 /** Page code: a click as the person makes it, which a pane takes at the press. */
 const CLICK = `const click = (el) => {
   if (!el) throw new Error('nothing to click');
-  for (const type of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+  for (const type of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 }));
 };`;
 
 const activePane = async (tauri: Tauri) =>

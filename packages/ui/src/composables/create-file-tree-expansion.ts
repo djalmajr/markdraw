@@ -26,6 +26,9 @@ export interface FileTreeExpansion {
   isPathExpanded(rootId: string, path: string): boolean;
   setPathExpanded(rootId: string, path: string, expanded: boolean): void;
   expandPaths(rootId: string, paths: string[]): void;
+  /** A folder has a new path: it and the folders inside it are open there as
+   *  they were at the old one, whatever was open at the new one before. */
+  movePath(from: { rootId: string; path: string }, to: { rootId: string; path: string }): void;
   /** Whether the store holds an entry for `rootId` (never creates one). */
   hasRoot(rootId: string): boolean;
   /** Drop one root's entry — call when its workspace root closes. */
@@ -39,14 +42,15 @@ export interface FileTreeExpansion {
 export function createFileTreeExpansion(): FileTreeExpansion {
   const [state, setState] = createSignal<Map<string, ReadonlySet<string>>>(new Map());
 
+  // Every write starts from what `setState` hands it: `state()` still answers
+  // from before the batch, and a second write in it would undo the first.
+
   /** Replace `rootId`'s Set via `mutate`; a null return means "no change". */
   function withRoot(rootId: string, mutate: (paths: Set<string>) => Set<string> | null): void {
-    const current = state();
-    const paths = mutate(new Set(current.get(rootId)));
-    if (paths === null) return;
-    const map = new Map(current);
-    map.set(rootId, paths);
-    setState(map);
+    setState((current) => {
+      const paths = mutate(new Set(current.get(rootId)));
+      return paths === null ? current : new Map(current).set(rootId, paths);
+    });
   }
 
   return {
@@ -70,26 +74,37 @@ export function createFileTreeExpansion(): FileTreeExpansion {
         return changed ? paths : null;
       });
     },
+    movePath(from, to) {
+      const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
+      const open: string[] = [];
+      withRoot(from.rootId, (paths) => {
+        for (const path of paths) if (within(path, from.path)) open.push(path);
+        for (const path of open) paths.delete(path);
+        return paths;
+      });
+      withRoot(to.rootId, (paths) => {
+        for (const path of [...paths]) if (within(path, to.path)) paths.delete(path);
+        for (const path of open) paths.add(to.path + path.slice(from.path.length));
+        return paths;
+      });
+    },
     hasRoot(rootId) {
       return state().has(rootId);
     },
     dropRoot(rootId) {
-      const current = state();
-      if (!current.has(rootId)) return;
-      const map = new Map(current);
-      map.delete(rootId);
-      setState(map);
+      setState((current) => {
+        if (!current.has(rootId)) return current;
+        const map = new Map(current);
+        map.delete(rootId);
+        return map;
+      });
     },
     retainRoots(liveRootIds) {
       const live = liveRootIds instanceof Set ? liveRootIds : new Set(liveRootIds);
-      const current = state();
-      let changed = false;
-      const map = new Map<string, ReadonlySet<string>>();
-      for (const [rootId, paths] of current) {
-        if (live.has(rootId)) map.set(rootId, paths);
-        else changed = true;
-      }
-      if (changed) setState(map);
+      setState((current) => {
+        const map = new Map([...current].filter(([rootId]) => live.has(rootId)));
+        return map.size === current.size ? current : map;
+      });
     },
   };
 }

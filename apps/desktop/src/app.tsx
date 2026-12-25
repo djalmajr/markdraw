@@ -228,6 +228,7 @@ const RELEASES_INDEX_URL =
 import { UpdateAvailableDialog } from "@markdraw/ui/components/update-available-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
+import { selectedCreatePlace } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
 import { createSaveFailures, openCopiesWhere, saveDraft, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
@@ -1968,10 +1969,10 @@ export function App() {
   });
 
   const autosave = async (target: AutosaveTarget) => { if (leaving.mayAutosave(target)) await folder.handleEditorSave(target); };
-  createFileAutosave(state, autosave, reindexTab, {
+  const { editOrder } = createFileAutosave(state, autosave, reindexTab, {
     writes: ownWrites,
     rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
-  }, (target) => !leaving.mayAutosave(target) || folder.keepsFromAutosave(target));
+  }, (target) => !leaving.mayAutosave(target) || folder.keepsFromAutosave(target), folder.handleTabMoved);
   onCleanup(() => { void watcher.destroy(); });
 
   // Hyprland: the toolbar and the welcome screen move the window only once
@@ -1995,6 +1996,7 @@ export function App() {
   const leaving = createQuit({
     panes: () => state.paneManager.panes(),
     activePane: () => state.paneManager.activePane(),
+    editOrder,
     scratchHasContent: paneScratchHasContent,
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
@@ -2863,12 +2865,17 @@ export function App() {
     open: handleLoadFileWithTab,
   });
 
-  /** Start an inline create: resolve the target dir from the current
-   *  selection (folder → inside it; file → its sibling dir; nothing → the
-   *  active root) and open the inline input via `creatingAt`. The open file
-   *  only names a directory of its own root: with another folder selected,
-   *  the new entry goes to the top of that folder. */
+  /** Start an inline create in the place selected in the file tree (folder →
+   *  inside it; file → its sibling dir) and open the inline input via
+   *  `creatingAt`. With nothing selected there, or the tree hidden, the open
+   *  file tells the place. It only names a directory of its own root: with
+   *  another folder selected, the new entry goes to the top of that folder. */
   function startInlineCreate(kind: "file" | "folder") {
+    const place = selectedCreatePlace();
+    if (place) {
+      state.setCreatingAt({ ...place, kind });
+      return;
+    }
     const rootId = state.selectedRootId();
     if (!rootId) return;
     const sel = documentRootId(state.paneManager.activePane()) === rootId ? state.selectedFile() : null;

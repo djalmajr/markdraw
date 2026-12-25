@@ -81,4 +81,15 @@ describe("ShortcutsHelp", () => {
     expect(screen.getByText(/Quick Open/i)).not.toBeNull();
     expect(screen.getByText(/Show keyboard shortcuts/i)).not.toBeNull();
   });
+
+  it.each([
+    ["mac", "⌘+⌫"],
+    ["other", "Del"],
+  ] as const)("tells the key of the tree for Move to Trash among the ones of File: %s", (platform, keys) => {
+    render(() => <ShortcutsHelp open onClose={() => {}} platform={platform} />);
+    const file = screen.getByText("File").closest("section")!;
+    const rows = [...file.querySelectorAll("li")].filter((el) => el.textContent!.startsWith("Move to Trash"));
+    expect(rows.map((el) => el.querySelector(".shortcuts-help-keys")!.textContent)).toEqual([keys]);
+    expect(screen.getAllByText("Move to Trash")).toHaveLength(1);
+  });
 });

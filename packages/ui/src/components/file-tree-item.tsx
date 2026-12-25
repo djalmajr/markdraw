@@ -4,7 +4,6 @@ import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import type { ExpandAction } from "./file-tree.tsx";
 import IconChevronRight from "~icons/lucide/chevron-right";
 import IconFolder from "~icons/lucide/folder";
 import IconFile from "~icons/lucide/file-text";
@@ -111,7 +110,6 @@ interface FileTreeItemProps {
    * recreate every menu and freeze the UI).
    */
   visiblePaths: () => Set<string>;
-  expandAction: ExpandAction;
   isExpanded: (path: string) => boolean;
   onSetExpanded: (path: string, expanded: boolean) => void;
   focusedPath: string | null;
@@ -184,7 +182,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
   let nameRef: HTMLSpanElement | undefined;
   /** Kept for a menu that ends after its row left the page. */
   let treeNav: HTMLElement | null = null;
-  let lastExpandVersion = 0;
   const refusalId = createUniqueId();
   let left = false;
 
@@ -196,14 +193,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
 
   // Auto-expand handled centrally in FileTree when selectedPath changes.
 
-  // React to expand/collapse all action
-  createEffect(() => props.expandAction, (ea) => {
-    if (ea.version > lastExpandVersion && props.entry.kind === "directory") {
-      setExpanded(ea.action === "expand");
-    }
-    lastExpandVersion = ea.version;
-  });
-
   // A row that leaves the page (its folder closes, a refresh, a delete) with the
   // focus on it hands the focus to the tree: it would fall to `body`, where the
   // tree gets no key. Focus anywhere else stays there. A name being edited is
@@ -211,8 +200,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
   onCleanup(() => {
     left = true;
     const request = untrack(editRequest);
-    if (request) keepDraft(request);
     const active = document.activeElement;
+    if (request) {
+      keepDraft(request);
+      // A window without the focus told the name so; the name still has it.
+      if (active === nameRef) nameFieldOf(request).focused = true;
+    }
     if (active && active !== nameRef && itemRef?.contains(active)) focusNav();
   });
 
@@ -409,7 +402,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
       if (!request || nameFieldOf(request).busy()) return;
       keepDraft(request);
       nameFieldOf(request).leave();
-      closeRename();
+      closeRename(request);
     },
   );
 
@@ -695,8 +688,11 @@ export function FileTreeItem(props: FileTreeItemProps) {
   /** The tree takes the focus only from the name: the person can be elsewhere
    *  by the time a refused or slow rename ends. The page tells it, not the last
    *  `blur`: a window that loses the focus sends one and keeps the name active. */
-  function closeRename() {
+  function closeRename(request: EditRequest) {
+    const field = nameFieldOf(request);
     const inName = document.activeElement === nameRef;
+    // Of a row that left the page, the request knows it (`onCleanup`).
+    if (!left) field.focused = inName;
     app.setEditingPath(null);
     if (inName) focusNav();
   }
@@ -715,7 +711,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     void field.submit(next, () => onRename(entry, rootId, next)).then((renamed) => {
       // By the time a slow rename ends, another row can be in edit mode: that
       // edit is not this one's to close.
-      if (renamed && app.editingPath() === request) closeRename();
+      if (renamed && app.editingPath() === request) closeRename(request);
     });
   }
 
@@ -723,7 +719,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     const request = editRequest();
     if (!request) return;
     nameFieldOf(request).cancel();
-    closeRename();
+    closeRename(request);
   }
 
   function handleNameKeyDown(e: KeyboardEvent) {
@@ -838,6 +834,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
               // Some engines send a blur when the focused row leaves the page.
               if (!request || left) return;
               const field = nameFieldOf(request);
+              // The end of the field takes the focus away itself.
+              if (field.isOver()) return;
               field.focused = false;
               // A name already refused is not asked for again by leaving it.
               if (!field.isRefused()) commitRename();
@@ -924,7 +922,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
               depth={props.depth + 1}
               entry={child}
               visiblePaths={props.visiblePaths}
-              expandAction={props.expandAction}
               isExpanded={props.isExpanded}
               onSetExpanded={props.onSetExpanded}
               focusedPath={props.focusedPath}

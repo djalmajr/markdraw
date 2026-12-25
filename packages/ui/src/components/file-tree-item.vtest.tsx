@@ -47,7 +47,6 @@ function renderRow(
         depth={0}
         entry={entry}
         visiblePaths={() => new Set([entry.path])}
-        expandAction={{ action: "expand", version: 0 }}
         isExpanded={() => false}
         onSetExpanded={() => {}}
         focusedPath={null}
