@@ -31,6 +31,7 @@ import type {
   ToolActivity,
   TurnUsage,
 } from "../composables/create-ai-chat-store.ts";
+import { toolSourceLabel } from "../composables/create-ai-chat-store.ts";
 import { isInsideItsFolder } from "../composables/create-ai-chat-files.ts";
 import {
   renderChatMarkdown,
@@ -103,6 +104,8 @@ export interface AiMessageProps {
   sources?: ChatTurnSource[];
   /** The engine ended the run without a complete answer. */
   incomplete?: "empty" | "pending";
+  /** The reply was stopped with a tool call still open. */
+  interrupted?: boolean;
   /** Why this reply failed. */
   error?: AiChatError;
   /** The failure is the one of the last send: announce it. A failure read
@@ -250,6 +253,9 @@ function toolStepTitle(tool: ToolActivity): string {
   useLocale();
   const name = toolDisplayName(tool.toolName);
   const target = toolTargetSuffix(tool);
+  if (tool.status === "interrupted") {
+    return `${m.ai_message_tool_interrupted()} ${toolActivityTargetLabel(tool)}`;
+  }
   const status = isRejectedTool(tool)
     ? "rejected"
     : tool.status === "running"
@@ -634,6 +640,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       running: m.ai_message_tool_running(),
       failedToRun: m.ai_message_tool_failed(),
       denied: m.ai_message_tool_rejected(),
+      interrupted: m.ai_message_tool_interrupted(),
     };
   };
   const terminalLabels = () => {
@@ -643,6 +650,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       running: m.ai_message_tool_running(),
       failedToRun: m.ai_message_tool_failed(),
       rejected: m.ai_message_tool_rejected(),
+      interrupted: m.ai_message_tool_interrupted(),
       exitedWithCode: m.ai_message_terminal_exited_with_code(),
     };
   };
@@ -677,7 +685,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
           title: toolStepTitle(tool),
           // `pending` is the trace's muted state: a declined step neither
           // succeeded (check) nor failed (alert, counted in the header).
-          status: rejected
+          status: rejected || tool.status === "interrupted"
             ? "pending"
             : tool.status === "running"
               ? "running"
@@ -722,6 +730,8 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       const command = display(segment.command);
       const entry: TerminalCommand = rejected
         ? { command, rejected: true }
+        : tool.status === "interrupted"
+          ? { command, interrupted: true }
         : tool.status === "running"
           ? {
               command,
@@ -740,19 +750,27 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
     }
     const state: ToolState = rejected
       ? "output-denied"
+      : tool.status === "interrupted"
+        ? "interrupted"
       : tool.status === "running"
         ? "input-available"
         : tool.status === "error"
           ? "output-error"
           : "output-available";
-    const sourceSuffix = tool.source && tool.source !== "app" ? ` · ${tool.source}` : "";
+    // Only a server says its id: the app's name in every row would be noise.
+    const source = tool.inApp ? undefined : toolSourceLabel(tool);
+    const sourceSuffix = source ? ` · ${source}` : "";
     return (
       <div>
         <Tool
           state={state}
           title={`${toolActivityTargetLabel(tool)}${sourceSuffix}`}
           icon={toolActivityIcon(tool)}
-          streaming={rejected ? false : !!props.streaming || tool.status === "running"}
+          streaming={
+            rejected || tool.status === "interrupted"
+              ? false
+              : !!props.streaming || tool.status === "running"
+          }
           output={!rejected && tool.status === "done" ? raw : undefined}
           errorText={!rejected && tool.status === "error" ? raw : undefined}
           labels={toolLabels()}
@@ -882,7 +900,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
                 }}
               />
             </Show>
-            <Show when={props.incomplete}>
+            <Show when={props.incomplete || (props.interrupted && !props.error)}>
               <Marker>
                 <MarkerIcon>
                   <IconCircleAlert width={13} height={13} />

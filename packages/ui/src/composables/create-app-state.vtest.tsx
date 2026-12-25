@@ -1575,7 +1575,6 @@ describe("AppState — AI Plan/Build mode", () => {
 
   it("build mode: forwards tools, auto-approves the gate, and does not save a plan", async () => {
     const { calls, provider } = captureProvider();
-    const approvalGate = vi.fn(async () => false);
     const onPlanComplete = vi.fn();
     await withState(
       async (state) => {
@@ -1589,21 +1588,19 @@ describe("AppState — AI Plan/Build mode", () => {
             toolName: "edit",
           }),
         ).resolves.toBe(true);
-        expect(approvalGate).not.toHaveBeenCalled();
+        expect(state.aiApprovals.lastArrived()).toBeNull();
         expect(onPlanComplete).not.toHaveBeenCalled();
       },
       {
         createAIProvider: () => provider,
         getAITools: () => fakeTools,
         onPlanComplete,
-        onToolApprovalRequest: approvalGate,
       },
     );
   });
 
   it("ask mode: forwards tools as prompt-gated and calls the approval gate", async () => {
     const { calls, provider } = captureProvider();
-    const approvalGate = vi.fn(async () => false);
     await withState(
       async (state) => {
         state.setAiMode("ask");
@@ -1612,23 +1609,26 @@ describe("AppState — AI Plan/Build mode", () => {
         expect(calls.at(-1)?.tools).toEqual([
           expect.objectContaining({ approval: "prompt", name: "edit" }),
         ]);
-        await expect(
-          calls.at(-1)?.onApprovalRequest?.({
-            args: { path: "notes.md" },
-            source: "app",
-            toolName: "edit",
-          }),
-        ).resolves.toBe(false);
-        expect(approvalGate).toHaveBeenCalledWith({
+        const answer = calls.at(-1)?.onApprovalRequest?.({
           args: { path: "notes.md" },
           source: "app",
           toolName: "edit",
         });
+        await vi.waitFor(() => expect(state.aiApprovals.pendingFor(id)).not.toBeNull());
+        const request = state.aiApprovals.pendingFor(id)!;
+        expect(request).toEqual({
+          args: { path: "notes.md" },
+          conversationId: id,
+          decide: expect.any(Function),
+          source: "app",
+          toolName: "edit",
+        });
+        request.decide(false);
+        await expect(answer).resolves.toBe(false);
       },
       {
         createAIProvider: () => provider,
         getAITools: () => fakeTools,
-        onToolApprovalRequest: approvalGate,
       },
     );
   });

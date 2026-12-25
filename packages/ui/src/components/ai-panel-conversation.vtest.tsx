@@ -492,6 +492,43 @@ describe("one chip for one file", () => {
     expect(state.aiContextItems().map((item) => item.path)).toEqual(["notes.md"]);
   });
 
+  it.each(["fails", "ends without a file"])(
+    "a mention taken out while its reading %s does not take the file added again from the tree",
+    async (how) => {
+      const { state, mention, mount } = app();
+      let end = () => {};
+      const reading = new Promise<void>((resolve, reject) => {
+        end = how === "fails" ? () => reject(new Error("no")) : resolve;
+      });
+      mount((() => reading) as unknown as typeof mention);
+      pick();
+      remove();
+      end();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      flush();
+      act(() => mention(FILE));
+      expect(state.aiContextItems().map((item) => item.path)).toEqual(["notes.md"]);
+    },
+  );
+
+  it("a mention taken out while it was read, and read after all, is still taken out", async () => {
+    const { state, mention, mount } = app();
+    let arrive = () => {};
+    const readings = [new Promise<void>((resolve) => (arrive = resolve)).then(() => mention(FILE)), Promise.resolve()];
+    mount((() => readings.shift()) as unknown as typeof mention);
+    pick();
+    type("");
+    // Two readings of the same file: the end of one is not the end of the other.
+    pick();
+    remove();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+    arrive();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+    expect(state.aiContextItems()).toEqual([]);
+  });
+
   it("the file goes, a selection of it stays", async () => {
     const { state, mount, send } = app();
     act(() =>

@@ -17,7 +17,7 @@ import {
 import { captureMcpState, listenForMcpState, type McpStateRequest } from "./lib/mcp-live-state.ts";
 import { frontApprovalOnArrival } from "./lib/approval-arrival.ts";
 import { createMcpApprovalQueue, type McpApprovalRequest } from "@markdraw/ui/components/mcp-approval-dialog.tsx";
-import { AiToolApproval, type AiToolApprovalToolRequest } from "@markdraw/ui/components/ai-tool-approval.tsx";
+import { AiToolApproval } from "@markdraw/ui/components/ai-tool-approval.tsx";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { createAppState, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
@@ -27,7 +27,6 @@ import { exportChatArtifact, savePlanArtifact } from "./lib/ai-artifacts.ts";
 import { createMockProvider } from "@markdraw/ai/mock-provider.ts";
 import type { AIConfig, MCPServerConfig, UserAIConfig } from "@markdraw/ai/config-schema.ts";
 import type { AIProvider, AITool } from "@markdraw/ai/types.ts";
-import { createApprovalGate } from "@markdraw/ai/approval-policy.ts";
 import { resolveModel } from "@markdraw/ai/resolve-model.ts";
 import { reasoningLevelsFor } from "@markdraw/ai/reasoning.ts";
 import {
@@ -125,6 +124,7 @@ import {
 } from "./lib/skill-discovery.ts";
 import {
   buildInProcessTools,
+  mergeChatTools,
   type ExcalidrawGenerateOutcome,
   type ExcalidrawGenerateRequest,
   type ExcalidrawMermaidOutcome,
@@ -288,13 +288,8 @@ export function App() {
   const displayAi = (text: string): string =>
     replaceUnrestoredPlaceholders(restoreAi(text), m.ai_secret_expired());
 
-  // A prompt-tier tool call (MCP / unknown) awaiting Accept/Reject before it
-  // runs, rendered inline in the conversation by AiToolApproval. The value
-  // is also the card's decision identity, so it is built once per prompt.
-  const [pendingApproval, setPendingApproval] = createSignal<AiToolApprovalToolRequest | null>(null);
-
-  /** Display copy of the gate's args with scrubbed secrets restored (the old
-   *  floating bar did this per detail; Confirmation renders the copy whole).
+  /** Display copy of the args of a tool that waits for Accept/Reject, with
+   *  scrubbed secrets restored (Confirmation renders the copy whole).
    *  Cyclic structures pass through untouched for Confirmation to label. */
   function approvalDisplayArgs(args: unknown, seen = new WeakSet<object>()): unknown {
     if (typeof args === "string") return restoreAi(args);
@@ -462,13 +457,12 @@ export function App() {
     },
     getSkillContext: (request) =>
       buildSkillContextForPrompt(discoveredSkills(), request.userMessage),
-    // Engine-enforced Accept/Reject for prompt-tier tools (arrow defers the
-    // read — the gate is defined further down in this component).
-    onToolApprovalRequest: (req) => requestToolApproval(req),
+    // What the approval card shows of the arguments of a tool.
+    displayToolArgs: (args) => approvalDisplayArgs(args),
     // Plan mode persists each produced plan under the workspace's .markdraw/plans.
     onPlanComplete: handlePlanComplete,
     // The rows of the files that a reply created or changed.
-    locateChatFile: (path, source) => chatFiles.locate(path, source),
+    locateChatFile: (path, inApp) => chatFiles.locate(path, inApp),
     openChatFile: (file) => { void chatFiles.open(file); },
     // Chat tab "Export" → native Save As, defaulting to .markdraw/chats.
     onExportChat: handleExportChat,
@@ -1190,7 +1184,7 @@ export function App() {
     // Tools go UNWRAPPED: the engine enforces the Accept/Reject gate now
     // (ChatOptions.onApprovalRequest, threaded via createAppState below).
     // Wrapping here too would double-gate every prompt-tier call.
-    return [...inProcess, ...mcp];
+    return mergeChatTools(inProcess, mcp);
   }
 
   /** Persist a Plan-mode result to `<root>/.markdraw/plans/plan-<stamp>.md`.
@@ -1236,19 +1230,6 @@ export function App() {
       console.error("[export] failed to save chat:", e);
     }
   }
-
-  /** Serialized, abort-aware approval gate for prompt-tier tool calls: shows one
-   *  bar at a time (FIFO so concurrent calls in a step don't clobber it) and
-   *  auto-denies + hides on Stop/clear (the run's abort signal settles it). */
-  const requestToolApproval = createApprovalGate((req, decide) => {
-    setPendingApproval({
-      toolName: req.toolName,
-      source: req.source,
-      args: approvalDisplayArgs(req.args),
-      decide,
-    });
-    return () => setPendingApproval(null);
-  });
 
   /** The imperative editor handle of the active pane, or undefined when the
    *  active pane isn't a text editor (preview/diagram). */
@@ -1371,23 +1352,35 @@ export function App() {
   // undo whatever covers it at arrival (modal Settings, reader mode).
   // Runs only when a new pending request arrives, never re-runs while the
   // same request waits, so it cannot close a dialog opened afterwards.
+  // A request of another conversation shows the panel too, for the mark on its
+  // tab, but nobody is moved to that conversation.
+  function frontApproval(pending: boolean, fromAnotherChat: boolean): void {
+    frontApprovalOnArrival(
+      {
+        hasPendingApproval: pending,
+        settingsOpen: settingsOpen(),
+        readerMode: state.readerMode(),
+        fromAnotherChat,
+      },
+      {
+        closeSettings: () => setSettingsOpen(false),
+        exitReaderMode: () => state.setReaderMode(false),
+        showPanel: () => state.setTocVisible(true),
+        focusComposer: () => state.focusAiComposer(),
+      },
+    );
+  }
   createEffect(
-    () => mcpApprovals.current() || pendingApproval(),
-    (pending) => {
-      frontApprovalOnArrival(
-        {
-          hasPendingApproval: !!pending,
-          settingsOpen: settingsOpen(),
-          readerMode: state.readerMode(),
-        },
-        {
-          closeSettings: () => setSettingsOpen(false),
-          exitReaderMode: () => state.setReaderMode(false),
-          showPanel: () => state.setTocVisible(true),
-          focusComposer: () => state.focusAiComposer(),
-        },
-      );
-    },
+    () => mcpApprovals.current(),
+    (pending) => frontApproval(!!pending, false),
+  );
+  createEffect(
+    () => state.aiApprovals.lastArrived(),
+    (request) =>
+      frontApproval(
+        !!request,
+        request?.conversationId !== untrack(() => state.aiSessions.activeId()),
+      ),
   );
   let mcpSettingsChanged = false;
   async function updateMcpServerMaskSecrets(maskSecrets: boolean): Promise<void> {
@@ -3901,7 +3894,7 @@ export function App() {
         <AiToolApproval
           mcpRequest={mcpApprovals.current()}
           onMcpDecide={mcpApprovals.decide}
-          toolRequest={pendingApproval()}
+          toolRequest={state.aiApprovals.pendingFor(state.aiSessions.activeId())}
         />
       }
       aiStreaming={aiStreaming()}
@@ -3989,7 +3982,7 @@ export function App() {
       onGoForward={navigation.handleGoForward}
       onLoadFile={handleLoadFileWithTab}
       onOpenInNewTab={handleOpenInNewTab}
-      onAddFileMention={(f) => void addFileMention(f)}
+      onAddFileMention={addFileMention}
       onDoubleClickFile={handleOpenInNewTab}
       onNavigate={navigation.handleNavigate}
       onUnresolvedFragment={(_id, source?: FragmentSource) => {

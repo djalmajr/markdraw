@@ -18,12 +18,16 @@ const tool = (over: Partial<AITool>): AITool => ({
 
 describe("resolveApprovalTier", () => {
   it("honors an explicit approval tier", () => {
-    expect(resolveApprovalTier(tool({ approval: "prompt", source: "app" }))).toBe("prompt");
+    expect(resolveApprovalTier(tool({ approval: "prompt", inApp: true }))).toBe("prompt");
     expect(resolveApprovalTier(tool({ approval: "auto", source: "some-mcp" }))).toBe("auto");
   });
 
   it("auto-runs in-process app tools", () => {
-    expect(resolveApprovalTier(tool({ source: "app" }))).toBe("auto");
+    expect(resolveApprovalTier(tool({ inApp: true, source: "app" }))).toBe("auto");
+  });
+
+  it("prompts for a server that is only named like the app", () => {
+    expect(resolveApprovalTier(tool({ name: "app__read_file", source: "app" }))).toBe("prompt");
   });
 
   it("prompts for MCP / unknown-source tools by default", () => {
@@ -35,14 +39,14 @@ describe("resolveApprovalTier", () => {
 describe("needsApproval", () => {
   it("is true exactly when the tier is prompt", () => {
     expect(needsApproval(tool({ source: "ai-memory" }))).toBe(true);
-    expect(needsApproval(tool({ source: "app" }))).toBe(false);
-    expect(needsApproval(tool({ source: "app", approval: "prompt" }))).toBe(true);
+    expect(needsApproval(tool({ inApp: true }))).toBe(false);
+    expect(needsApproval(tool({ inApp: true, approval: "prompt" }))).toBe(true);
   });
 });
 
 describe("withApproval", () => {
   it("returns auto-tier tools unchanged (no wrapper)", () => {
-    const t = tool({ source: "app" });
+    const t = tool({ inApp: true });
     expect(withApproval(t, async () => true)).toBe(t);
   });
 
@@ -85,6 +89,18 @@ describe("withApproval", () => {
     });
     await wrapped.execute({ a: 1 });
     expect(seen).toEqual({ toolName: "ai-memory__q", source: "ai-memory", args: { a: 1 } });
+  });
+
+  it("tells the approver that the tool is of the app only by the mark", async () => {
+    const marks: unknown[] = [];
+    for (const inApp of [true, undefined] as const) {
+      const wrapped = withApproval(tool({ source: "app", approval: "prompt", inApp }), async (req) => {
+        marks.push(req.inApp);
+        return false;
+      });
+      await wrapped.execute({});
+    }
+    expect(marks).toEqual([true, undefined]);
   });
 
   it("never asks or runs when the signal is already aborted", async () => {
