@@ -53,6 +53,9 @@ interface FolderDeps {
    *  the direct-close path's tab sweep, and `undefined` falls back to the
    *  pane active when the close publishes. */
   onRootClosed?: (rootId: string, pane?: PaneStore) => void;
+  /** A folder is open again, and these documents of it stayed open without it
+   *  (absolute paths): their files may have changed meanwhile. */
+  onDocumentsBack?: (paths: string[]) => void;
   onFileRenamed?: (pane: PaneStore, rootId: string, oldPath: string, entry: FSEntry, newRootId?: string, tabId?: string) => void;
   /** MRK-108: when the roots about to close hold tabs with unsaved changes,
    *  asks the user once for the whole gesture (the close-all count dialog is
@@ -158,7 +161,7 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
 
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onFileRenamed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onFileRenamed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -219,6 +222,12 @@ export function createFolder(deps: FolderDeps) {
     }
     return changed;
   }
+
+  // Where each folder closed since the start was. Text typed while its folder was
+  // closing keeps its tab, and is still the text of that file (MRK-278).
+  const closedRoots = new Map<string, string>();
+  /** The place of a folder, open or closed: only the person saves in a closed one. */
+  const rootPathOf = (rootId: string) => rootPaths().get(rootId) ?? closedRoots.get(rootId);
 
   function serial<T>(task: () => Promise<T>): Promise<T> {
     const run = rootUpdates.then(task);
@@ -345,6 +354,8 @@ export function createFolder(deps: FolderDeps) {
       return "opened";
     }
 
+    /** The documents of this folder that stayed open without it. */
+    const back = new Set<string>();
     try {
       state.setLoading(true);
       const read = () => readTree(path, state.showHiddenEntries(), state.respectGitignore());
@@ -390,6 +401,9 @@ export function createFolder(deps: FolderDeps) {
           id: path,
           name: getPathName(path),
         });
+        for (const { tab } of openCopiesWhere(state.paneManager.panes(), (each) => each.rootId === path)) {
+          back.add(`${path}/${tab.filePath}`);
+        }
       });
       if (!applied) {
         if (overtaken === "opened") select();
@@ -412,6 +426,11 @@ export function createFolder(deps: FolderDeps) {
       return missing ? "missing" : "failed";
     } finally {
       state.setLoading(false);
+      if (back.size > 0) {
+        // A pane that loads is not read again.
+        flush();
+        onDocumentsBack?.([...back]);
+      }
     }
   }
 
@@ -567,7 +586,12 @@ export function createFolder(deps: FolderDeps) {
   ): Promise<boolean> {
     try {
       closedByUser.add(rootId);
-      return await updateRoots((next, wanted) => { next.delete(rootId); wanted.delete(rootId); }, (next) => {
+      return await updateRoots((next, wanted) => {
+        const path = next.get(rootId);
+        if (path) closedRoots.set(rootId, path);
+        next.delete(rootId);
+        wanted.delete(rootId);
+      }, (next) => {
         supersedeTreeReads(rootId);
         state.removeRoot(rootId);
         if (next.size === 0) void watcher.destroy();
@@ -794,6 +818,8 @@ export function createFolder(deps: FolderDeps) {
   function keepsFromAutosave({ pane, tabId }: AutosaveTarget): boolean {
     const tab = pane.tabs.getTab(tabId);
     if (!tab?.filePath) return false;
+    // The person closed its folder: the autosave goes on when it is open again.
+    if (!rootPaths().has(tab.rootId) && closedRoots.has(tab.rootId)) return true;
     const path = absolutePath(refOf({ pane, tab }));
     trashVersion();
     return questions.isOpen(path) || trashed.has(path);
@@ -833,7 +859,7 @@ export function createFolder(deps: FolderDeps) {
     return () => tabs.some((tab) => isTab(tab, pane, pane.tabs.activeTabId() ?? ""));
   }
 
-  const absolutePath = ({ rootId, path }: Pick<TabRef, "rootId" | "path">) => `${rootPaths().get(rootId)}/${path}`;
+  const absolutePath = ({ rootId, path }: Pick<TabRef, "rootId" | "path">) => `${rootPathOf(rootId)}/${path}`;
 
   /** Saves the text a tab holds now, shown or not: the Save command, the autosave
    *  and "Try again" of its notice. Null when there was nothing to save.
@@ -855,8 +881,9 @@ export function createFolder(deps: FolderDeps) {
       let known: string | undefined;
       for (;;) {
         const copy = copyOf(state.paneManager.panes(), live, known);
-        const rootPath = copy && rootPaths().get(copy.tab.rootId);
+        const rootPath = copy && rootPathOf(copy.tab.rootId);
         if (!copy || copy.inTransition || !rootPath) return null;
+        if (by === "autosave" && !rootPaths().has(copy.tab.rootId)) return null;
         Object.assign(live, refOf(copy));
         const { text } = copy;
         known = text;
@@ -974,10 +1001,10 @@ export function createFolder(deps: FolderDeps) {
         return result;
       }
       // What a write that failed left there may have lost its line ends.
-      return await writeTab({ ...live }, rootPaths().get(live.rootId)!, text, { attempt, raw: over ? found.raw : undefined, order });
+      return await writeTab({ ...live }, rootPathOf(live.rootId)!, text, { attempt, raw: over ? found.raw : undefined, order });
     }
     // Deleted by somebody else: the file is made again with the text.
-    if (found.missing) return await writeTab({ ...live }, rootPaths().get(live.rootId)!, text, { attempt, order });
+    if (found.missing) return await writeTab({ ...live }, rootPathOf(live.rootId)!, text, { attempt, order });
     return keepBoth(now, found, attempt);
   }
 
@@ -1228,10 +1255,10 @@ export function createFolder(deps: FolderDeps) {
       const asked = questions.count(path);
       const found = await documentDisk.read(path);
       const copy = mine();
-      if (!copy || isAsked(path, asked) || copy.inTransition || !rootPaths().has(copy.tab.rootId)) return null;
+      if (!copy || isAsked(path, asked) || copy.inTransition || !rootPathOf(copy.tab.rootId)) return null;
       Object.assign(live, refOf(copy));
       const raw = "text" in found && absolutePath(live) === path ? found.raw : undefined;
-      const result = await writeTab({ ...live }, rootPaths().get(live.rootId)!, copy.text, { raw });
+      const result = await writeTab({ ...live }, rootPathOf(live.rootId)!, copy.text, { raw });
       if (result === "saved") {
         for (const other of others()) {
           // What was typed in another tab during the write was in no question.
@@ -1470,11 +1497,11 @@ export function createFolder(deps: FolderDeps) {
    *  path, before the tree read can wait.
    *
    *  Two open folders can hold one file, when one is inside the other. The tabs
-   *  opened through the other folder follow it too: with the old name, their next
-   *  save would create the file again. */
+   *  opened through the other folder follow it too, also when that one is closed:
+   *  with the old name, their next save would create the file again. */
   function repointTabs(from: string, to: string, moved: Relocation): void {
     const relocations = [moved];
-    for (const [rootId, rootPath] of rootPaths()) {
+    for (const [rootId, rootPath] of new Map([...closedRoots, ...rootPaths()])) {
       if (rootId === moved.rootId) continue;
       if (rootPath === from || rootPath.startsWith(`${from}/`)) {
         // That folder itself went away with the name: its documents stay open
@@ -1763,6 +1790,7 @@ export function createFolder(deps: FolderDeps) {
 
   return {
     getPathName,
+    rootPathOf,
     handleCreateFile,
     handleCreateFolder,
     handleMove,

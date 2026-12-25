@@ -539,8 +539,12 @@ export interface SaveDraftDeps {
   panes: () => readonly PaneStore[];
   textOf: (pane: PaneStore, tab: TabState) => string;
   /** Writes the text where the person chooses and opens that file; false when
-   *  nothing was written or the file did not open. */
-  saveAs: (text: string, defaultName: string) => Promise<boolean>;
+   *  nothing was written or the file did not open. "kept": it was written in a
+   *  file the app does not show, and the person was told. */
+  saveAs: (text: string, defaultName: string) => Promise<boolean | "kept">;
+  /** A file has the text of the draft, which stays open: until it changes there
+   *  is nothing to save. */
+  keep: (tab: TabState, text: string) => void;
   /** The draft is on the disk as it is. */
   close: (pane: PaneStore, tab: TabState) => void;
 }
@@ -550,7 +554,9 @@ export interface SaveDraftDeps {
  *  not in that pane any more, stays open. */
 export async function saveDraft(deps: SaveDraftDeps, pane: PaneStore, tab: TabState): Promise<void> {
   const text = deps.textOf(pane, tab);
-  if (!(await deps.saveAs(text, tab.fileName))) return;
+  const saved = await deps.saveAs(text, tab.fileName);
+  if (saved === "kept") deps.keep(tab, text);
+  if (saved !== true) return;
   const live = deps.panes().includes(pane) ? pane.tabs.getTab(tab.id) : undefined;
   if (live?.filePath !== tab.filePath) return;
   // Not asked of a drawing: leaving its frame rewrites the view it stores.

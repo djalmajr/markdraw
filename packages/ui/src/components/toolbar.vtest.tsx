@@ -66,6 +66,13 @@ describe("Toolbar — split editor toggle", () => {
     expect(baseElement.querySelector('[aria-label="Split editor"]')).toBeNull();
   });
 
+  it("shows the split toggle without a workspace while two panes are on the screen (MRK-277)", () => {
+    const { baseElement } = render(() => (
+      <Toolbar {...BASE_PROPS} hasRoot={false} onToggleSplit={() => {}} isSplit />
+    ));
+    expect(baseElement.querySelector('[aria-label="Split editor"]')?.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("clicking the split toggle invokes onToggleSplit exactly once", () => {
     // Mutation captured: deleting the `onChange` prop on the Toggle would
     // leave the click silent and the spy never fires.
