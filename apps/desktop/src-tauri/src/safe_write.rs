@@ -65,13 +65,9 @@ impl From<io::Error> for Stop {
     }
 }
 
-/// Replace the content of `path`, or create it. The folder must exist.
-pub(crate) fn write(path: &Path, content: &[u8]) -> io::Result<()> {
-    write_beside_copies(path, content, || {})
-}
-
-/// The same, while the file may be read for a copy: `before_in_place` is called
-/// before a write in place, which such a reader could see half done.
+/// Replace the content of `path`, or create it. The folder must exist. The file
+/// may be read for a copy meanwhile: `before_in_place` is called before a write
+/// in place, which such a reader could see half done.
 pub(crate) fn write_beside_copies(
     path: &Path,
     content: &[u8],
@@ -721,7 +717,15 @@ mod tests {
         let contents = ["a".repeat(300_000), "b".repeat(200_000)];
         fs::write(&doc, &contents[0]).unwrap();
         let done = std::sync::atomic::AtomicBool::new(false);
+        /// Also when a save fails: the scope waits for the reader.
+        struct Finish<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         std::thread::scope(|scope| {
+            let finish = Finish(&done);
             let reader = scope.spawn(|| {
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     let seen = read(&doc);
@@ -734,7 +738,7 @@ mod tests {
             for i in 0..60 {
                 save(&doc, &contents[(i + 1) % 2]).unwrap();
             }
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            drop(finish);
             assert_eq!(reader.join().unwrap(), None, "bytes a reader saw");
         });
     }
@@ -1029,15 +1033,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pipe_stays_a_pipe_and_gets_the_content() {
-        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
         let dir = tempdir().unwrap();
         let pipe = dir.path().join("pipe");
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
         // Open for both, so neither this nor the save waits for the other end.
+        // A pipe that got nothing is an error, not a wait.
         let mut held = OpenOptions::new()
             .read(true)
             .write(true)
+            .custom_flags(libc::O_NONBLOCK)
             .open(&pipe)
             .unwrap();
         save(&pipe, "text").unwrap();
@@ -1050,7 +1056,7 @@ mod tests {
     /// Saves while another program acts just before each check of the target.
     fn write_while(path: &Path, content: &str, act: impl FnMut() + 'static) -> io::Result<()> {
         MEANWHILE.set(Some(Box::new(act)));
-        let written = write(path, content.as_bytes());
+        let written = write_beside_copies(path, content.as_bytes(), || {});
         MEANWHILE.set(None);
         written
     }

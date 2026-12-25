@@ -594,7 +594,8 @@ mod tests {
                     crate::create_file,
                     crate::create_dir,
                     crate::copy_path,
-                    crate::move_path
+                    crate::move_path,
+                    crate::ai_keychain::ai_write_config
                 ]))
                 .build(mock_context(noop_assets()))
                 .unwrap();
@@ -640,6 +641,13 @@ mod tests {
             self.call(
                 "rename_file",
                 json!({ "root": root, "oldRelative": old, "newRelative": new }),
+            )
+        }
+
+        fn copy(&self, root: &Path, from: &str, to: &str) -> Answer {
+            self.call(
+                "copy_path",
+                json!({ "srcRoot": root, "fromRelative": from, "dstRoot": root, "toRelative": to }),
             )
         }
 
@@ -709,6 +717,7 @@ mod tests {
     }
 
     /// A pipe, open for both ends: nobody waits for the other one any more.
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     fn open_pipe(pipe: &Path) -> fs::File {
         use std::os::unix::fs::OpenOptionsExt;
@@ -720,6 +729,7 @@ mod tests {
             .unwrap()
     }
 
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     fn make_pipe(pipe: &Path) {
         let made = std::process::Command::new("mkfifo").arg(pipe).status();
@@ -1008,6 +1018,7 @@ mod tests {
 
     /// The save of a pipe that nobody reads never ends, like the one on a drive
     /// that does not answer.
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     #[test]
     fn a_save_that_hangs_stops_only_its_own_file() {
@@ -1034,6 +1045,7 @@ mod tests {
     }
 
     /// The copy of a folder stops at a pipe in it, as at a very large file.
+    // Unix only: a Windows folder cannot hold a pipe.
     #[cfg(unix)]
     #[test]
     fn a_copy_of_a_folder_stops_only_the_saves_that_could_break_it() {
@@ -1042,19 +1054,10 @@ mod tests {
         let root = dir.path();
         let folder = root.join("folder");
         fs::create_dir(&folder).unwrap();
-        make_pipe(&folder.join("a-pipe"));
         fs::write(folder.join("doc.md"), "old").unwrap();
         fs::write(folder.join("linked.md"), "old").unwrap();
         fs::hard_link(folder.join("linked.md"), root.join("other.md")).unwrap();
-        let copied = page.call(
-            "copy_path",
-            json!({ "srcRoot": root, "fromRelative": "folder", "dstRoot": root, "toRelative": "copy" }),
-        );
-        until(&QUEUE, "the copy starts", |list| {
-            list.operations
-                .iter()
-                .any(|o| o.names.contains(&root.join("copy")) && o.stage == Stage::Running)
-        });
+        let copied = copy_that_stops(&page, root, "folder");
 
         page.save(&folder.join("doc.md"), "new").get().unwrap();
         page.save(&folder.join("fresh.md"), "new").get().unwrap();
@@ -1079,6 +1082,205 @@ mod tests {
         assert_eq!(read(&root.join("other.md")), "new");
         into_the_copy.get().unwrap();
         renamed.get().unwrap();
+    }
+
+    /// Copies `folder` of `root` to `copy`, and returns when the copy runs. It
+    /// stops at a pipe in the folder, until `open_pipe`, and fails there.
+    // Unix only: a Windows folder cannot hold a pipe.
+    #[cfg(unix)]
+    fn copy_that_stops(page: &Page, root: &Path, folder: &str) -> Answer {
+        make_pipe(&root.join(folder).join("a-pipe"));
+        let copied = page.copy(root, folder, "copy");
+        until(&QUEUE, "the copy starts", |list| {
+            list.operations
+                .iter()
+                .any(|o| o.names.contains(&root.join("copy")) && o.stage == Stage::Running)
+        });
+        copied
+    }
+
+    /// Only a save runs beside a copy: anything else would change which files
+    /// the folder has while the copy reads it.
+    // Unix only: a Windows folder cannot hold a pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_a_delete_and_a_creation_wait_for_the_copy_of_their_folder() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("folder");
+        fs::create_dir(&folder).unwrap();
+        for name in ["renamed.md", "moved.md", "deleted.md"] {
+            fs::write(folder.join(name), name).unwrap();
+        }
+        let files = || {
+            let mut names: Vec<_> = fs::read_dir(&folder)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let copied = copy_that_stops(&page, root, "folder");
+        let before = files();
+
+        // Each one is about a file of its own, so only the copy can hold it.
+        let waits = |name: &str| {
+            let path = folder.join(name);
+            // One that ran and ended is not in the list any more.
+            let own = |list: &List| list.operations.iter().position(|o| o.names.contains(&path));
+            until(&QUEUE, "the operation learns its files", |list| {
+                own(list).is_none_or(|own| list.operations[own].known)
+            });
+            let list = QUEUE.list();
+            let held = own(&list).is_some_and(|own| {
+                let own = &list.operations[own];
+                own.stage == Stage::Waiting && matches!(list.look(own.id), Look::Blocked)
+            });
+            assert!(held, "{name} did not wait for the copy");
+        };
+        let at = |name: &str| json!({ "root": root, "relative": format!("folder/{name}") });
+        let renamed = page.rename(&folder, "renamed.md", "new-name.md");
+        waits("renamed.md");
+        let moved = page.move_to(&folder, "moved.md", root, "moved.md");
+        waits("moved.md");
+        let target = folder.join("deleted.md");
+        let deleted = spawn(Place::last(&[&target.clone()]), move |_| {
+            fs::remove_file(target).map_err(|e| e.to_string())
+        });
+        waits("deleted.md");
+        // It does not exist: nothing reaches the trash of the person.
+        let trashed = page.call("trash_path", at("missing.md"));
+        waits("missing.md");
+        let file = page.call("create_file", at("created.md"));
+        waits("created.md");
+        let created = page.call("create_dir", at("created"));
+        waits("created");
+        assert_eq!(files(), before);
+        assert!(!copied.arrived());
+
+        let pipe = open_pipe(&folder.join("a-pipe"));
+        copied.get().unwrap_err();
+        drop(pipe);
+        renamed.get().unwrap();
+        moved.get().unwrap();
+        finish(deleted).unwrap().unwrap();
+        trashed.get().unwrap_err();
+        file.get().unwrap();
+        created.get().unwrap();
+        assert_eq!(files(), ["a-pipe", "created", "created.md", "new-name.md"]);
+        assert_eq!(read(&root.join("moved.md")), "moved.md");
+    }
+
+    /// The copy waits for the saves that run, so a save that waited for it too
+    /// would never end, and neither would the copy.
+    #[test]
+    fn a_write_in_place_does_not_wait_for_a_copy_that_has_not_started() {
+        let page = Page::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("busy.md"), "busy").unwrap();
+        // Two names: it is written in place.
+        fs::write(folder.join("linked.md"), "old").unwrap();
+        fs::hard_link(folder.join("linked.md"), root.join("other.md")).unwrap();
+        let held = hold(&folder.join("busy.md"));
+        let copied = page.copy(root, "folder", "copy");
+        // `get` has a limit, so the two waiting for each other is a failure.
+        page.save(&folder.join("linked.md"), "new").get().unwrap();
+        assert_eq!(read(&root.join("other.md")), "new");
+        assert!(!copied.arrived());
+        assert!(!root.join("copy").exists(), "the copy had not started");
+        drop(held);
+        copied.get().unwrap();
+        assert_eq!(read(&root.join("copy/linked.md")), "new");
+        assert_eq!(read(&root.join("copy/busy.md")), "busy");
+    }
+
+    /// The folder of the settings comes from the environment, which belongs to
+    /// the whole process: the test runs again in a child, alone, with a folder
+    /// of its own. The settings of the person are never touched.
+    // Unix only: a Windows folder cannot hold a pipe, and Windows does not take
+    // the folder of the settings from these variables.
+    #[cfg(unix)]
+    #[test]
+    fn the_ai_settings_written_in_place_wait_for_a_copy_of_their_folder() {
+        const NAME: &str =
+            "file_queue::tests::the_ai_settings_written_in_place_wait_for_a_copy_of_their_folder";
+        const HOME: &str = "MARKDRAW_TEST_SETTINGS_HOME";
+        let Some(home) = std::env::var_os(HOME) else {
+            let dir = tempdir().unwrap();
+            let home = fs::canonicalize(dir.path()).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--nocapture"])
+                .env(HOME, &home)
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join("config"))
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(text.contains("running 1 test"), "{text}");
+            assert!(output.status.success(), "{text}");
+            return;
+        };
+
+        // Set by hand to a folder in use: nothing there may be touched.
+        assert!(
+            fs::read_dir(&home).unwrap().next().is_none(),
+            "not a new folder"
+        );
+        let page = Page::new();
+        let home = PathBuf::from(home);
+        let settings = crate::ai_keychain::config_path(&page.webview).unwrap();
+        assert!(settings.starts_with(&home), "{}", settings.display());
+        let folder = settings.parent().unwrap();
+        let root = folder.parent().unwrap();
+        fs::create_dir_all(folder).unwrap();
+        fs::write(&settings, "oldest").unwrap();
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let copied = copy_that_stops(&page, root, name);
+
+        // Replaced in one step: it does not wait for the copy.
+        let replaced = page.call("ai_write_config", json!({ "contents": "old" }));
+        replaced.get().unwrap();
+        assert_eq!(read(&settings), "old");
+        assert!(!copied.arrived());
+
+        // Two names: it is written in place.
+        fs::hard_link(&settings, home.join("other.json")).unwrap();
+        assert_eq!(QUEUE.changed.receiver_count(), 1, "only the copy listens");
+        let saved = page.call("ai_write_config", json!({ "contents": "new" }));
+        // Nothing else runs in this process. The two operations listen to the
+        // list, and the save once more when it waits before it writes.
+        let end = Instant::now() + DEADLINE;
+        while QUEUE.changed.receiver_count() < 3 {
+            assert!(!saved.arrived(), "it did not wait for the copy");
+            assert!(Instant::now() < end, "it waits, or is answered");
+            std::thread::yield_now();
+        }
+        // The count alone does not tell who listens.
+        let list = QUEUE.list();
+        let own = list.operations.iter().find(|o| o.kind == Kind::Save);
+        assert!(
+            own.is_some_and(|own| list.is_copied(own.id)),
+            "the copy does not hold it"
+        );
+        drop(list);
+        assert!(!saved.arrived(), "it did not wait for the copy");
+        assert_eq!(read(&settings), "old");
+        assert!(!copied.arrived());
+
+        let pipe = open_pipe(&folder.join("a-pipe"));
+        copied.get().unwrap_err();
+        drop(pipe);
+        saved.get().unwrap();
+        assert_eq!(read(&settings), "new");
+        assert_eq!(read(&home.join("other.json")), "new");
     }
 
     #[test]
