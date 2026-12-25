@@ -4792,8 +4792,11 @@ kbd.shortcuts-help-key {
 }
 
 /* === Print === */
+/* WebKitGTK takes these margins only to work out how tall a page is, inside the
+   margins of the print dialog. With the same margin on the four sides that is
+   more than fits, and the last lines of each page fall in the bottom margin. */
 @page {
-  margin: 56px;
+  margin: 72px 56px;
 }
 
 @media print {
@@ -4801,20 +4804,21 @@ kbd.shortcuts-help-key {
   .no-print,
   .sidebar,
   .resize-handle,
-  .editor-panel,
+  .editor-panel:not(:only-child),
   .search-overlay,
   .toc-panel,
+  .tab-bar,
+  .pane-notice,
+  .pane-splitter,
+  .win-controls,
   .status-bar {
     display: none !important;
   }
 
-  /* Hide Kobalte/corvu portals (dropdowns, tooltips, popovers) */
-  body>[data-kb-overlay],
-  body>[data-kb-menu],
-  body>[role="menu"],
-  body>[role="listbox"],
-  body>[role="tooltip"],
-  body>div:not(#root) {
+  /* Menus, tooltips and dialogs live beside the app, in the body; the notices
+     (toasts) are popovers. */
+  body > :not(#root),
+  [popover] {
     display: none !important;
   }
 
@@ -4848,6 +4852,51 @@ kbd.shortcuts-help-key {
     overflow: visible !important;
   }
 
+  /* No box around a document may cut it: split into pages, the text is taller
+     than the box says, and what passes the end of the box is lost. */
+  .preview-panel,
+  .editor-panel,
+  .editor-container {
+    height: auto;
+    overflow: visible;
+  }
+
+  .panes-container {
+    height: auto;
+    overflow: visible;
+    gap: 24px;
+  }
+
+  /* The pane that is not in use is dimmed on the screen only. */
+  .panes-container .pane-view {
+    opacity: 1 !important;
+  }
+
+  /* With no preview beside it (Edit, a code file), what there is to print is the
+     text of the editor. The editor itself keeps only the lines near its view, so
+     the export puts the whole text beside it (`textForPaper`). */
+  .editor-container > .cm-editor {
+    display: none !important;
+  }
+
+  .editor-container > .print-text {
+    display: block !important;
+    margin: 0;
+    color: black;
+    font-family: var(--font-mono);
+    font-size: 10pt;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* In a PDF, a ligature such as the one of `</` is lost to search and copy. */
+  .editor-container > .print-text,
+  .doc-body pre,
+  .doc-body code {
+    font-variant-ligatures: none;
+  }
+
   .content:not(:where(.doc-body .content)) {
     overflow: visible !important;
     height: auto !important;
@@ -4862,10 +4911,18 @@ kbd.shortcuts-help-key {
     transform: none !important;
   }
 
+  /* The margin below the last block would open one more page, blank, when the
+     text ends at the end of a page. */
+  .doc-body > :last-child,
+  .doc-body > :last-child > :last-child,
+  .doc-body > :last-child > :last-child > :last-child,
+  .doc-body > :last-child > :last-child > :last-child > :last-child {
+    margin-bottom: 0 !important;
+  }
+
   /* The document of the pane in use is exported, and a PDF beside it is not: only
      its pages near the view are drawn, and the others would be blank paper. */
-  .panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active):has(.media-viewer-pdf),
-  .panes-container:has(.pane-view:not(.pane-view-active) .media-viewer-pdf) > .pane-splitter {
+  .panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active):has(.media-viewer-pdf) {
     display: none !important;
   }
 
