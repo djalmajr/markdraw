@@ -1624,6 +1624,9 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
       const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flush(); };
       /** Long after a print that ended, or never began. */
       const LONG_AFTER = 10_000;
+      const touch = (type: "pointerdown" | "keydown") => { document.body.dispatchEvent(new Event(type, { bubbles: true })); flush(); };
+      /** The dialog closed some time ago, and the person goes on in the window. */
+      const personBack = async (type: "pointerdown" | "keydown" = "pointerdown") => { await pass(LONG_AFTER); touch(type); await pass(1); };
       const looks = (app: App) => ({ place: app.place(), left: app.stage().scrollLeft, zoom: app.label(), sizes: sizes(app), shown: pagesOf(app).map((page) => page.style.width) });
 
       /** The file open on the screen, and time in the hands of the test. */
@@ -1654,7 +1657,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         await pass(LONG_AFTER);
         expect(sizes(app)).toEqual(Array(9).fill(ON_PAPER));
         tell("afterprint");
-        await pass(LONG_AFTER);
+        await personBack();
         expect(looks(app)).toEqual(before);
         // What pdf.js kept of each page is let go too.
         expect(new Set(cleaned)).toEqual(new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]));
@@ -1678,7 +1681,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         await pass(LONG_AFTER);
         expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
         tell("afterprint");
-        await pass(LONG_AFTER);
+        await personBack();
         expect(looks(app)).toEqual(before);
       });
 
@@ -1688,7 +1691,40 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         void app.exportPdf();
         await pass(1);
         expect(printed).toHaveLength(1);
-        await pass(LONG_AFTER);
+        await personBack();
+        expect(looks(app)).toEqual(before);
+      });
+
+      it.each(["pointerdown", "keydown"] as const)("a dialog open for long has every page, each time it takes them, until a %s in the window", async (type) => {
+        const app = await opened();
+        const before = looks(app);
+        void app.exportPdf();
+        await pass(1);
+        // The key that chose the command is still down.
+        touch("keydown");
+        await pass(60_000);
+        expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
+        tell("beforeprint");
+        tell("afterprint");
+        await pass(60_000);
+        expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
+        tell("beforeprint");
+        // A print that goes on in a window that can be used.
+        await personBack(type);
+        expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
+        tell("afterprint");
+        await personBack(type);
+        expect(looks(app)).toEqual(before);
+      });
+
+      it("with nobody back at the window, the pages go after ten minutes", async () => {
+        const app = await opened();
+        const before = looks(app);
+        void app.exportPdf();
+        await pass(1);
+        await pass(9 * 60_000);
+        expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
+        await pass(2 * 60_000);
         expect(looks(app)).toEqual(before);
       });
 
@@ -1716,7 +1752,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         await pass(LONG_AFTER);
         expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
         tell("afterprint");
-        await pass(LONG_AFTER);
+        await personBack();
         expect(alive(app)).toEqual([1, 2, 3]);
       });
 
@@ -1729,7 +1765,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         expect(bytes).toBeLessThanOrEqual(768 * 2 ** 20);
         expect(bytes).toBeGreaterThan(760 * 2 ** 20);
         expect(printed[0]!.sizes).toEqual(Array(200).fill([843, 1193]));
-        await pass(LONG_AFTER);
+        await personBack();
         expect(alive(app)).toEqual([1, 2, 3]);
       });
 
@@ -1744,7 +1780,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         const before = looks(app);
         await Promise.all([app.exportPdf(), pass(1)]);
         expect(printed[0]!.sizes).toEqual(Array(5).fill(ON_PAPER));
-        await pass(LONG_AFTER);
+        await personBack();
         expect(looks(app)).toEqual(before);
       });
 
@@ -1772,7 +1808,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         await pass(1);
         expect(printed).toHaveLength(1);
         expect(printed[0]!.says).toBeNull();
-        await pass(LONG_AFTER);
+        await personBack();
         expect(printed).toHaveLength(1);
       });
 
@@ -1794,7 +1830,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         onPaper.finish();
         await pass(1);
         expect(printed[0]!.sizes).toEqual(Array(8).fill(ON_PAPER));
-        await pass(LONG_AFTER);
+        await personBack();
         expect(app.label()).toBe("169%");
         expect(app.place()).toEqual(place);
         expectSharp(app);

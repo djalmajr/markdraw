@@ -245,8 +245,10 @@ interface AppStateConfig {
 
 export { FontFamilies, FontSizes };
 
-/** A print is over when none is going on for this long. */
+/** With no print going on for this long, the next key or click tells that it is over. */
 const PRINT_REST = 3000;
+/** And with nobody back at the window, this long. */
+const PRINT_FORGOTTEN = 600_000;
 
 export function findEntryInTree(entries: FSEntry[], path: string): FSEntry | null {
   for (const entry of entries) {
@@ -1784,24 +1786,34 @@ export function createAppState(config: AppStateConfig) {
 
   /** Calls `done` once the print that the host is asked for ended. The call of the
    *  host returns before: at once on macOS and Windows, and on Linux with the
-   *  dialog, where nothing else tells of a print that was cancelled. */
+   *  dialog, where nothing else tells of a print that was cancelled. On macOS the
+   *  sheet can take the pages long after the call, and more than once. It holds
+   *  the keys and the clicks of the window, so the first one tells that it closed. */
   function watchPrint(done: () => void) {
     let printing = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopWaiting = () => {
+      clearTimeout(timer);
+      for (const type of ["pointerdown", "keydown"]) window.removeEventListener(type, end, true);
+    };
+    const waitForPerson = () => {
+      for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, end, true);
+      timer = setTimeout(end, PRINT_FORGOTTEN);
+    };
     const onBefore = () => {
       printing = true;
-      clearTimeout(timer);
+      stopWaiting();
     };
     const rest = () => {
-      clearTimeout(timer);
-      if (!printing) timer = setTimeout(end, PRINT_REST);
+      stopWaiting();
+      if (!printing) timer = setTimeout(waitForPerson, PRINT_REST);
     };
     const onAfter = () => {
       printing = false;
       rest();
     };
     const end = () => {
-      clearTimeout(timer);
+      stopWaiting();
       window.removeEventListener("beforeprint", onBefore);
       window.removeEventListener("afterprint", onAfter);
       done();
