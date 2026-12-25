@@ -864,7 +864,7 @@
   "guide_diagrams_item1": "Los diagramas Mermaid se renderizan directamente en la vista previa.",
   "guide_diagrams_item2": "Kroki se usa para PlantUML, Ditaa, Graphviz y formatos relacionados.",
   "guide_export_h2": "Exportar",
-  "guide_export_item1": "Abre el menú ⋮, elige <strong>Exportar PDF</strong> e imprime en un archivo PDF.",
+  "guide_export_item1": "Abre el menú (☰), elige <strong>Exportar PDF</strong> e imprime en un archivo PDF.",
   "guide_export_item2": "Con un PDF abierto, el mismo lugar ofrece <strong>Guardar una copia…</strong>, que escribe una copia exacta del archivo.",
   "guide_shortcuts_h2": "Atajos de teclado",
   "guide_shortcuts_intro": "En macOS usa <code>Cmd</code>; en Linux y Windows usa <code>Ctrl</code>. Pulsa <code>Cmd/Ctrl+/</code> en cualquier lugar de la app para abrir la referencia de atajos en vivo.",

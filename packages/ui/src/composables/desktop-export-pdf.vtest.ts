@@ -228,6 +228,20 @@ describe("export-pdf with a PDF open (MRK-284)", () => {
     expect(calls("save_file_copy")).toEqual([PAPER]);
   }, TIMEOUT);
 
+  it("a second folder is opened with the PDF of the first on the screen: the copy is of the first", async () => {
+    await mount([["docs/paper.pdf"]]);
+    const answer = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => command === "open_directory_dialog" ? "/work/two" : answer(command, args));
+    await click(document.querySelector<HTMLElement>(".toolbar [aria-haspopup='menu']")!);
+    await click(labels("menuitem").find((el) => /open folder/i.test(el.textContent!))!);
+    await wait(500);
+    expect(calls("mcp_set_roots").at(-1)).toMatchObject({ roots: [{ path: ROOT }, { path: "/work/two" }] });
+    expect(paneAt(0).querySelector(".media-filename")?.textContent).toBe("paper.pdf");
+    picked = "/home/me/copy.pdf";
+    await WAYS["the native menu"]();
+    expect(calls("save_file_copy")).toEqual([PAPER]);
+  }, TIMEOUT);
+
   it("in a split the action is of the pane in use", async () => {
     await mount([["docs/paper.pdf"], ["notes.md"]], 1);
     await WAYS["the native menu"]();

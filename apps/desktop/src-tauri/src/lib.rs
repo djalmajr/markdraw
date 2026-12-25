@@ -276,6 +276,34 @@ fn is_pdf_name(name: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
+/// How the save dialog opens: what it filters, and where.
+struct SaveDialog {
+    filter: (&'static str, &'static [&'static str]),
+    folder: Option<PathBuf>,
+}
+
+impl SaveDialog {
+    fn new(default_dir: Option<&str>, default_name: &str) -> Self {
+        let is_pdf = is_pdf_name(default_name);
+        let folder = default_dir.map(|dir| {
+            // Ensure the suggested directory exists so the dialog opens into it
+            // (e.g. a not-yet-created `.markdraw/chats`). Best-effort. The one of an
+            // open PDF was there; when it is gone, it must not come back empty.
+            if !is_pdf {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            // Through the components: Windows wants its own separator.
+            Path::new(dir).components().collect()
+        });
+        let filter: (_, &[_]) = if is_pdf {
+            ("PDF", &["pdf"])
+        } else {
+            ("Markdown", &["md", "markdown"])
+        };
+        Self { filter, folder }
+    }
+}
+
 #[tauri::command]
 async fn save_file_dialog(
     app: AppHandle,
@@ -283,24 +311,12 @@ async fn save_file_dialog(
     default_name: String,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
+    let SaveDialog { filter, folder } = SaveDialog::new(default_dir.as_deref(), &default_name);
     let mut builder = app.dialog().file().set_file_name(&default_name);
-    let is_pdf = is_pdf_name(&default_name);
-    if let Some(dir) = default_dir {
-        // Ensure the suggested directory exists so the dialog opens into it
-        // (e.g. a not-yet-created `.markdraw/chats`). Best-effort. The one of an
-        // open PDF was there; when it is gone, it must not come back empty.
-        if !is_pdf {
-            let _ = std::fs::create_dir_all(&dir);
-        }
-        // Through the components: Windows wants its own separator.
-        builder = builder.set_directory(Path::new(&dir).components().collect::<PathBuf>());
+    if let Some(folder) = folder {
+        builder = builder.set_directory(folder);
     }
-    let builder = if is_pdf {
-        builder.add_filter("PDF", &["pdf"])
-    } else {
-        builder.add_filter("Markdown", &["md", "markdown"])
-    };
-    let path = builder.blocking_save_file();
+    let path = builder.add_filter(filter.0, filter.1).blocking_save_file();
     Ok(path.map(|p| p.to_string()))
 }
 

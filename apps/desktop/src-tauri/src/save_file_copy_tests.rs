@@ -202,3 +202,54 @@ fn the_dialog_knows_a_pdf_by_its_name() {
         assert_eq!(is_pdf_name(name), pdf, "{name}");
     }
 }
+
+#[test]
+fn the_dialog_of_a_pdf_filters_pdfs_and_does_not_bring_a_folder_back() {
+    let disk = Disk::new();
+    let there = disk.open.join("sub");
+    let dialog = SaveDialog::new(there.to_str(), "paper.pdf");
+    assert_eq!(dialog.filter, ("PDF", &["pdf"][..]));
+    assert_eq!(dialog.folder, Some(there));
+
+    let gone = disk.other.join("gone");
+    let dialog = SaveDialog::new(gone.to_str(), "paper.pdf");
+    assert_eq!(dialog.folder.as_ref(), Some(&gone));
+    assert!(!gone.exists());
+    assert_eq!(SaveDialog::new(None, "paper.pdf").folder, None);
+}
+
+#[test]
+fn the_dialog_of_a_text_filters_markdown_and_makes_its_folder() {
+    let disk = Disk::new();
+    let chats = disk.open.join(".markdraw/chats");
+    let dialog = SaveDialog::new(chats.to_str(), "chat.md");
+    assert_eq!(dialog.filter, ("Markdown", &["md", "markdown"][..]));
+    assert_eq!(dialog.folder.as_ref(), Some(&chats));
+    assert!(chats.is_dir());
+}
+
+/// Windows has no pipe among the files of a folder.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_refused_without_waiting_for_its_other_end() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let disk = Disk::new();
+    let pipe = disk.open.join("pipe.pdf");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let target = disk.other.join("out.pdf");
+    let (sender, answer) = std::sync::mpsc::channel();
+    let answered = std::thread::scope(|scope| {
+        scope.spawn(|| sender.send(disk.copy("pipe.pdf", &target)).unwrap());
+        let answered = answer.recv_timeout(Duration::from_secs(10));
+        // Lets go of a copy that waits, so the test ends.
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe);
+        answered
+    });
+    let refused = answered.expect("answered at once").unwrap_err();
+    assert_eq!(refused["step"], "read");
+    assert!(!target.exists());
+}

@@ -36,7 +36,7 @@ Compartilhar um documento pronto como PDF.
    - **Escolher o próprio PDF** → ele fica como estava.
    - **Trocar de aba, de documento ou de painel com o diálogo aberto** → a cópia é do PDF que foi pedido. Um segundo pedido nesse tempo não abre outro diálogo.
    - **O PDF sumiu ou não pode ser lido** → o aviso "Couldn't open “paper.pdf”" aparece, e nenhum arquivo é criado.
-   - **O destino não aceita a cópia** (disco cheio, pasta sem permissão) → o aviso diz que o arquivo não pôde ser salvo e por quê. Um arquivo que já estava lá continua inteiro.
+   - **O destino não aceita a cópia** (disco cheio, pasta sem permissão) → o aviso diz que o arquivo não pôde ser salvo e por quê. Um arquivo que já estava lá continua inteiro, com uma exceção: quando o sistema não deixa trocar o arquivo de uma vez, ele é regravado no lugar, e uma falha no meio (um disco que enche) pode deixá-lo vazio ou incompleto. Isso vale para um arquivo com mais de um hard link, um de outro dono, ou um em uma pasta que não aceita arquivos novos. O PDF original não é tocado em nenhum caso.
 5. Variação: **com a tela dividida** → a ação é a do painel em uso. Com um PDF no outro painel, o papel tem só o documento exportado, na largura toda. Um documento ou uma imagem no outro painel sai ao lado.
 6. Variação: **com uma imagem ou um desenho aberto** → a ação se chama "Export PDF" e imprime o que está na tela.
 
