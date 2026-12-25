@@ -48,7 +48,7 @@ A ação não tem um atalho de teclado.
 O que é mais largo que a folha se ajusta a ela, sem barra de rolagem: uma tabela sai como com "Wrap tables" ligado, com colunas iguais; uma fórmula quebra depois dos seus operadores; uma imagem em tamanho original e um diagrama encolhem; links e valores longos das propriedades quebram.
 
 ## O que ainda não sai inteiro
-- **Uma fórmula larga que não tem onde quebrar** (uma fração, uma matriz, uma expressão entre `\left(` e `\right)`, linhas alinhadas): o documento inteiro encolhe um pouco para ela caber. Se ela passar de cerca de 1,4 vez a largura da folha, o fim dela, à direita, não sai. Dentro de uma célula de tabela, o que passar da borda da folha não sai. O mesmo limite vale para um diagrama do Kroki cujo SVG não tem `viewBox`.
+- **Uma fórmula larga que não tem onde quebrar** (uma fração, uma matriz, uma expressão entre `\left(` e `\right)`, linhas alinhadas): o documento inteiro encolhe para ela caber, até cerca de dois terços do tamanho do texto. Se ela passar de cerca de 1,4 vez a largura da folha, o fim dela, à direita, não sai. Dentro de uma célula de tabela, o que passar da borda da folha não sai. Com a tela dividida, o que passar do próprio painel fica escondido pelo outro. O mesmo limite vale para um diagrama do Kroki cujo SVG não tem `viewBox`.
 - **Uma caixa com rolagem própria**, escrita em HTML no documento: sai só a parte visível.
 - **Um arquivo `.html` no preview**: sai só a parte que está visível no painel. Em "Edit" sai o código-fonte inteiro.
 - **Uma imagem que ainda está carregando** sai em branco, e **um diagrama que depende da rede** (PlantUML e outros do Kroki) sai como "Rendering diagram…". Os diagramas Mermaid são desenhados antes de imprimir.
