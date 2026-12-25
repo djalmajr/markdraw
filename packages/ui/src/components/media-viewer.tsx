@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { createPanZoom, type MediaView } from "../composables/create-pan-zoom.ts";
@@ -18,6 +18,16 @@ const SCALE_STEP = 0.25;
 const STAGE_PADDING = 32;
 /** A fitted PDF is drawn again this long after its width stopped changing. */
 const REFIT_DELAY = 150;
+/** Pages are drawn this many heights of the stage above and below the view, and
+ *  let go past that: a page of a screen with a scale of 2 takes some 16 MB. */
+const REACH = 1;
+/** The most pixels one page is drawn with, and the longest side. An engine
+ *  refuses or empties a canvas past its own limit, so a page that needs more is
+ *  drawn with fewer and shown at its size: soft, never blank. The pixels are the
+ *  default of the viewer of pdf.js (`maxCanvasPixels`), 128 MB; the side is the
+ *  one of the biggest square canvas of WebKit and Chromium (2^28 pixels). */
+const MAX_CANVAS_PIXELS = 2 ** 25;
+const MAX_CANVAS_SIDE = 16384;
 const SCROLL_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
 
 export interface MediaViewerProps {
@@ -59,6 +69,26 @@ interface MediaSource {
   kind: MediaViewerProps["kind"];
   src: string | null;
   loadBlob: (() => Promise<Blob>) | null;
+}
+
+/** How the pages are shown. */
+interface PageZoom {
+  scale: number;
+  /** The width no page goes past: the one of the stage while fitted. */
+  room: number;
+  /** Pixels of the screen in a CSS pixel. */
+  density: number;
+}
+
+interface PdfPage {
+  /** Its size at 100%: the one of the first page until it is `measured`. */
+  width: number;
+  height: number;
+  measured: boolean;
+  proxy?: PDFPageProxy;
+  /** The width of the canvas it was drawn on, or could not be; null when it is
+   *  not drawn. */
+  drawnWidth: number | null;
 }
 
 /** The whole pixels of a page `length` long. A canvas has no fraction of one, and
@@ -137,7 +167,7 @@ function MediaFile(props: {
     props.onFailedChange?.(true);
   }
 
-  // PDF zoom: an absolute scale we re-rasterize the pages at (+ fit-to-width).
+  // PDF zoom: an absolute scale the pages are drawn at (+ fit-to-width).
   // Images use the shared pan-zoom hook below instead — transform-based, pannable.
   const [scale, setScale] = createSignal(keptPdf?.scale ?? 1);
   // Fit mode: images by CSS object-fit, PDFs by following the stage's width.
@@ -187,41 +217,54 @@ function MediaFile(props: {
   // pdf.js 6 removed `PDFDocumentProxy.destroy`; the loading task owns the
   // worker, so releasing the document means destroying the task that loaded it.
   let pdfLoadingTask: PDFDocumentLoadingTask | null = null;
-  let basePageWidth = 0;
   let stageRef: HTMLDivElement | undefined;
   const canvasRefs: (HTMLCanvasElement | undefined)[] = [];
-  let renderGen = 0;
-  let renderTasks: RenderTask[] = [];
+  /** The page that is being drawn. One at a time: pdf.js shares its worker. */
+  let drawing: { index: number; width: number; task: RenderTask; cancelled: boolean } | null = null;
+  let drawingPages = false;
 
   // Where the pages must be scrolled to once they have their size; null when
   // the screen already shows the place, or when the person scrolls first.
   let pendingPlace: PdfPlace | null = keptPdf ?? null;
-  // The place the screen showed at `stageWidth`. The pages change size with the
-  // stage before anything here hears about it, so by then it is too late to read.
+  // The place the screen showed at `stageWidth`, to go back to when the pages
+  // change size. Reading it again each time would add up what a browser rounds.
   let seenPlace: PdfPlace = { page: 0, offset: 0, left: 0 };
   let stageWidth = 0;
-  // The scroll of the stage when it showed `seenPlace`, and the width its pages
-  // could take: another position is the person's.
-  let seenAt = { top: 0, left: 0, room: 0 };
-  // The scale the pages have on the screen: ahead of the drawn one while the
-  // width changes. Each page keeps its size at 100% and the scale it is shown at.
-  let shownScale = untrack(scale);
-  const pages: { width: number; height: number; shownAt: number }[] = [];
+  // The scroll of the stage when it showed `seenPlace`: another position is the
+  // person's.
+  let seenAt = { top: 0, left: 0 };
+  // How the pages are on the screen, and how they are drawn: apart only while the
+  // width changes, when what is drawn is stretched.
+  let shown: PageZoom = { scale: untrack(scale), room: Infinity, density: window.devicePixelRatio || 1 };
+  let drawn = shown;
+  let pages: PdfPage[] = [];
   let refitTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** The first page that ends below `y`, a height of the window; the number of
+   *  pages when there is none. */
+  function pageBelow(y: number): number {
+    let from = 0;
+    let to = pages.length;
+    while (from < to) {
+      const middle = (from + to) >> 1;
+      const rect = canvasRefs[middle]?.getBoundingClientRect();
+      if (rect && rect.bottom > y) to = middle;
+      else from = middle + 1;
+    }
+    return from;
+  }
 
   function readPlace(): PdfPlace {
     const top = stageRef!.getBoundingClientRect().top;
     const left = stageRef!.scrollLeft;
-    for (let page = 0; page < pageCount(); page++) {
-      const rect = canvasRefs[page]?.getBoundingClientRect();
-      if (rect && rect.height > 0 && rect.bottom > top) return { page, offset: (top - rect.top) / rect.height, left };
-    }
-    return { page: 0, offset: 0, left };
+    const page = pageBelow(top);
+    const rect = canvasRefs[page]?.getBoundingClientRect();
+    return rect ? { page, offset: (top - rect.top) / rect.height, left } : { page: 0, offset: 0, left };
   }
 
   function scrollToPlace({ page, offset, left }: PdfPlace) {
     // A file that lost pages meanwhile ends at its last one.
-    const rect = canvasRefs[Math.min(page, pageCount() - 1)]?.getBoundingClientRect();
+    const rect = canvasRefs[Math.min(page, pages.length - 1)]?.getBoundingClientRect();
     if (!stageRef || !rect) return;
     stageRef.scrollTop += rect.top - stageRef.getBoundingClientRect().top + offset * rect.height;
     stageRef.scrollLeft = left;
@@ -229,7 +272,7 @@ function MediaFile(props: {
   }
 
   function noteScroll() {
-    seenAt = { top: stageRef!.scrollTop, left: stageRef!.scrollLeft, room: stageRef!.clientWidth - STAGE_PADDING };
+    seenAt = { top: stageRef!.scrollTop, left: stageRef!.scrollLeft };
   }
 
   function movedByPerson(): boolean {
@@ -237,7 +280,7 @@ function MediaFile(props: {
   }
 
   function notePlace() {
-    if (!stageRef?.isConnected || stageRef.offsetWidth !== stageWidth || pageCount() === 0) return;
+    if (!stageRef?.isConnected || stageRef.offsetWidth !== stageWidth || pages.length === 0) return;
     seenPlace = readPlace();
     noteScroll();
   }
@@ -250,74 +293,215 @@ function MediaFile(props: {
     if (!movedByPerson()) return;
     pendingPlace = null;
     notePlace();
+    updatePages();
   }
 
-  /** The same when the width changed too, in the same frame: the pages have their
-   *  new size already, so the place comes from how far the stage scrolled and the
-   *  size the pages had. */
+  /** The same when the width changed too, in the same frame. The pages still have
+   *  the size they had. */
   function followScrollBeforeWidth(stage: HTMLElement) {
     if (pendingPlace || !movedByPerson()) return;
     // The browser moves a stage that is past its new end; that is not the person.
     if (stage.scrollTop >= stage.scrollHeight - stage.clientHeight - 1) return;
-    const count = pageCount();
-    if (pages.filter(Boolean).length < count) return;
-    const [first, second] = canvasRefs.map((canvas) => canvas?.getBoundingClientRect());
-    const gap = first && second ? second.top - first.bottom : 0;
-    const heightOf = (index: number) => {
-      const { width, height } = shownSize(index);
-      return height * Math.min(1, seenAt.room / width);
-    };
-    let { page } = seenPlace;
-    let into = seenPlace.offset * heightOf(page) + stage.scrollTop - seenAt.top;
-    while (page < count - 1 && into >= heightOf(page)) into -= heightOf(page++) + gap;
-    while (page > 0 && into < -gap) into += heightOf(--page) + gap;
-    seenPlace = { page, offset: into / heightOf(page), left: stage.scrollLeft };
+    seenPlace = readPlace();
+  }
+
+  /** Changes the size of pages, and keeps what the top of the view shows. */
+  function keepingPlace(change: () => void) {
+    onStageScroll();
+    change();
+    if (!pendingPlace) scrollToPlace(seenPlace);
   }
 
   /** The person moves: the place kept for them must not win. */
   function onStageGesture() {
     // Without pages there is nothing to scroll yet.
-    if (!pendingPlace || pageCount() === 0) return;
+    if (!pendingPlace || pages.length === 0) return;
     pendingPlace = null;
     notePlace();
+    updatePages();
   }
 
-  /** The size of a page at `shownScale`: the pixels it has once drawn there. */
-  function shownSize(index: number) {
+  /** The pixels of the screen a page takes. */
+  function screenPixels(index: number, { scale, room, density }: PageZoom) {
     const { width, height } = pages[index]!;
-    return { width: wholePixels(width * shownScale), height: wholePixels(height * shownScale) };
+    const by = Math.min(scale, room / width) * density;
+    return { width: wholePixels(width * by), height: wholePixels(height * by), scale: by };
   }
 
-  /** Shows a page at `shownScale`, whatever scale its pixels were drawn at. */
+  /** The pixels a page is drawn with: those of the screen, up to the limit. */
+  function canvasPixels(index: number) {
+    const { width, height } = pages[index]!;
+    const by = Math.min(
+      screenPixels(index, drawn).scale,
+      MAX_CANVAS_SIDE / Math.max(width, height),
+      Math.sqrt(MAX_CANVAS_PIXELS / (width * height)),
+    );
+    return { width: wholePixels(width * by), height: wholePixels(height * by), scale: by };
+  }
+
+  /** Gives a page its size on the screen, whatever is drawn on it. */
   function layPage(index: number) {
-    const page = pages[index];
     const canvas = canvasRefs[index];
-    if (!page || !canvas) return;
-    const { width, height } = shownSize(index);
-    canvas.style.width = `${width}px`;
+    if (!canvas) return;
+    const { width, height } = screenPixels(index, shown);
+    canvas.style.width = `${width / shown.density}px`;
     canvas.style.aspectRatio = `${width} / ${height}`;
-    page.shownAt = shownScale;
   }
 
-  /** Gives a page its size on the screen; what is drawn on it stays. */
-  function sizePage(index: number, viewport: { width: number; height: number }, at: number) {
-    const moved = pages[index]?.shownAt !== shownScale;
-    pages[index] = { width: viewport.width / at, height: viewport.height / at, shownAt: shownScale };
-    layPage(index);
-    if (moved && !pendingPlace) notePlace();
+  function layPages(scale: number, room: number) {
+    shown = { scale, room, density: window.devicePixelRatio || 1 };
+    // Nothing goes past the stage while fitted; a scrollbar would only blink there
+    // between a new width and the pages that follow it.
+    if (stageRef) stageRef.style.overflowX = room === Infinity ? "" : "hidden";
+    for (let index = 0; index < pages.length; index++) layPage(index);
   }
 
-  function stretchPages(to: number) {
-    shownScale = to;
-    for (let index = 0; index < pageCount(); index++) layPage(index);
+  /** The width the stage has for a page. */
+  function stageRoom(): number {
+    return (stageRef?.clientWidth ?? 0) - STAGE_PADDING;
   }
 
-  /** Draws the PDF at `next`, or puts it back when it already is. */
-  function drawAt(next: number) {
+  /** Lays the pages at the width of the stage. They can bring its scrollbar, or
+   *  send it away, and with it change that width. When each width undoes the
+   *  other, the narrow one stays. */
+  function layFitted() {
+    const lay = () => {
+      const room = stageRoom();
+      // Nothing fits: the pages stay as they are until there is a width.
+      if (room > 0) layPages(clampScale(room / pages[0]!.width), room);
+    };
+    lay();
+    if (stageRoom() === shown.room) return;
+    lay();
+    if (stageRoom() < shown.room) lay();
+  }
+
+  /** Draws the pages as they are shown. */
+  function drawShown() {
     clearTimeout(refitTimer);
     refitTimer = undefined;
-    if (next === scale()) stretchPages(next);
-    else setScale(next);
+    drawn = shown;
+    setScale(shown.scale);
+    updatePages();
+  }
+
+  /** Lays the pages at another zoom, and keeps the point in the middle of the view. */
+  function zoomPdf(lay: () => void) {
+    if (!stageRef || pages.length === 0) return;
+    const stage = stageRef;
+    const middle = () => {
+      const box = stage.getBoundingClientRect();
+      return { x: box.left + stage.clientLeft + stage.clientWidth / 2, y: box.top + stage.clientTop + stage.clientHeight / 2 };
+    };
+    const before = middle();
+    const page = Math.min(pageBelow(before.y), pages.length - 1);
+    const from = canvasRefs[page]?.getBoundingClientRect();
+    lay();
+    const to = canvasRefs[page]?.getBoundingClientRect();
+    // On the way to a place, that is where the pages go.
+    if (!pendingPlace && from && to) {
+      const after = middle();
+      stage.scrollTop += to.top + ((before.y - from.top) / from.height) * to.height - after.y;
+      stage.scrollLeft += to.left + ((before.x - from.left) / from.width) * to.width - after.x;
+      notePlace();
+    }
+    drawShown();
+  }
+
+  /** The pages to be drawn: from the one at the top of the view down, and then
+   *  the ones before it. */
+  function pagesInReach(): number[] {
+    if (!stageRef || pendingPlace) return [];
+    const { top, bottom } = stageRef.getBoundingClientRect();
+    const reach = stageRef.clientHeight * REACH;
+    const inReach: number[] = [];
+    const first = pageBelow(top - reach);
+    for (let index = first; index < pages.length; index++) {
+      if (canvasRefs[index]!.getBoundingClientRect().top >= bottom + reach) break;
+      inReach.push(index);
+    }
+    const seen = Math.max(0, pageBelow(top) - first);
+    return [...inReach.slice(seen), ...inReach.slice(0, seen)];
+  }
+
+  function letGo(index: number) {
+    const page = pages[index]!;
+    const canvas = canvasRefs[index];
+    // Its size on the screen is in its style, and stays.
+    if (canvas) canvas.width = canvas.height = 0;
+    page.drawnWidth = null;
+    page.proxy?.cleanup();
+  }
+
+  function cancelDrawing() {
+    if (!drawing || drawing.cancelled) return;
+    drawing.cancelled = true;
+    drawing.task.cancel();
+  }
+
+  /** Lets go of the pages out of reach, and draws the ones in it. */
+  function updatePages() {
+    if (left || !pdfDoc || pendingPlace) return;
+    const inReach = new Set(pagesInReach());
+    if (drawing && (!inReach.has(drawing.index) || drawing.width !== canvasPixels(drawing.index).width)) cancelDrawing();
+    pages.forEach((page, index) => {
+      if (page.drawnWidth !== null && !inReach.has(index)) letGo(index);
+    });
+    void drawPages();
+  }
+
+  async function drawPages(): Promise<void> {
+    if (drawingPages) return;
+    drawingPages = true;
+    // Asked again after each page: the view may be somewhere else by then.
+    const next = () => pagesInReach().find((index) => pages[index]!.drawnWidth !== canvasPixels(index).width);
+    for (let index = next(); index !== undefined && !left; index = next()) await drawPage(index);
+    drawingPages = false;
+  }
+
+  async function drawPage(index: number): Promise<void> {
+    const page = pages[index]!;
+    try {
+      const proxy = await pdfDoc!.getPage(index + 1);
+      if (left) return;
+      measurePage(index, proxy);
+      if (!pagesInReach().includes(index)) return;
+      const { width, height, scale } = canvasPixels(index);
+      // Before anything can fail: a page that cannot be drawn is not tried for ever.
+      page.drawnWidth = width;
+      const canvas = canvasRefs[index]!;
+      const canvasContext = canvas.getContext("2d");
+      if (!canvasContext) return;
+      canvas.width = width;
+      canvas.height = height;
+      const task = proxy.render({ canvasContext, viewport: proxy.getViewport({ scale }), canvas });
+      drawing = { index, width, task, cancelled: false };
+      await task.promise;
+    } catch {
+      // A page that failed stays empty; a cancelled one is drawn again below.
+      if (!drawing) page.drawnWidth = canvasPixels(index).width;
+    } finally {
+      if (drawing?.cancelled) page.drawnWidth = null;
+      drawing = null;
+    }
+  }
+
+  /** Takes in the size of a page, which was shown at the size of the first one. */
+  function measurePage(index: number, proxy: PDFPageProxy) {
+    const page = pages[index]!;
+    page.proxy = proxy;
+    if (page.measured) return;
+    page.measured = true;
+    const { width, height } = proxy.getViewport({ scale: 1 });
+    if (width === page.width && height === page.height) return;
+    const change = () => {
+      page.width = width;
+      page.height = height;
+      layPage(index);
+    };
+    // Below the view it moves nothing in it.
+    if (index > seenPlace.page) change();
+    else keepingPlace(change);
   }
 
   function readView(): MediaView | undefined {
@@ -327,7 +511,7 @@ function MediaFile(props: {
     // Left before its pages were in place: it is still where it was going.
     const live = stageRef?.isConnected && stageRef.offsetWidth === stageWidth && movedByPerson();
     const { page, offset, left } = pendingPlace ?? (live ? readPlace() : seenPlace);
-    return { kind, fit: fit(), scale: scale(), page, offset, left };
+    return { kind, fit: fit(), scale: drawn.scale, page, offset, left };
   }
   untrack(() => props.onShown)(readView);
 
@@ -335,27 +519,6 @@ function MediaFile(props: {
     void pdfLoadingTask?.destroy();
     pdfLoadingTask = null;
     pdfDoc = null;
-  }
-
-  function cancelRenders() {
-    for (const t of renderTasks) {
-      try {
-        t.cancel();
-      } catch {
-        // already settled
-      }
-    }
-    renderTasks = [];
-  }
-
-  // Scale that makes a page fill the stage width (minus padding). Falls back
-  // to 1 before the stage is measured or the doc's base width is known.
-  function computeFitScale(): number {
-    if (stageRef && basePageWidth) {
-      const avail = stageRef.clientWidth - STAGE_PADDING;
-      if (avail > 0) return clampScale(avail / basePageWidth);
-    }
-    return 1;
   }
 
   // Load the PDF once its address is known.
@@ -394,9 +557,9 @@ function MediaFile(props: {
       pdfDoc = doc;
       const first = await doc.getPage(1);
       if (left) return;
-      basePageWidth = first.getViewport({ scale: 1 }).width;
-      if (fit()) setScale(computeFitScale());
-      // Mounting the canvases (via pageCount) drives the render effect.
+      const { width, height } = first.getViewport({ scale: 1 });
+      pages = Array.from({ length: doc.numPages }, (_, index) => ({ width, height, measured: index === 0, drawnWidth: null }));
+      // Mounting the canvases (via pageCount) brings `openPages`.
       setPageCount(doc.numPages);
     } catch (e) {
       // Leaving the file already released the worker, and its failure says
@@ -414,68 +577,40 @@ function MediaFile(props: {
     }
   }
 
-  // Render every page into its canvas on load and on zoom change. Pages are
-  // drawn sequentially; a generation counter + task cancellation bail out
-  // when a newer render (zoom) or a file switch supersedes this pass.
-  createEffect(
-    () => ({ count: pageCount(), scale: scale() }),
-    ({ count }) => {
-    void (async () => {
-        if (!pdfDoc || count === 0) return;
-        const gen = ++renderGen;
-        cancelRenders();
-        // Let the <For> mount its canvases before we reach for the refs.
-        await Promise.resolve();
-        if (gen !== renderGen) return;
-        let first = 1;
-        if (pendingPlace) {
-          // The place is only known with every page at its size, and drawing them
-          // takes long: size them all, scroll, and draw from that page on.
-          stretchPages(scale());
-          for (let i = 1; i <= count; i++) {
-            if (pages[i - 1]) continue;
-            const page = await pdfDoc.getPage(i).catch(() => null);
-            if (gen !== renderGen) return;
-            if (page && canvasRefs[i - 1]) sizePage(i - 1, page.getViewport({ scale: scale() }), scale());
-          }
-          onStageScroll();
-          if (pendingPlace) {
-            seenPlace = pendingPlace;
-            pendingPlace = null;
-            scrollToPlace(seenPlace);
-          } else notePlace();
-          first = Math.min(seenPlace.page + 1, count);
-        } else shownScale = scale();
-        for (let step = 0; step < count; step++) {
-          const i = ((first - 1 + step) % count) + 1;
-          if (gen !== renderGen) return;
-          const canvas = canvasRefs[i - 1];
-          if (!canvas) continue;
-          const ctx = canvas.getContext("2d");
-          if (!ctx) continue;
-          try {
-            const page = await pdfDoc.getPage(i);
-            if (gen !== renderGen) return;
-            const viewport = page.getViewport({ scale: scale() });
-            sizePage(i - 1, viewport, scale());
-            canvas.width = wholePixels(viewport.width);
-            canvas.height = wholePixels(viewport.height);
-            const task = page.render({ canvasContext: ctx, viewport, canvas });
-            renderTasks.push(task);
-            await task.promise;
-          } catch {
-            // RenderingCancelledException fires on superseded renders — benign.
-          }
-        }
-    })();
-    },
-  );
+  createEffect(pageCount, (count) => {
+    if (count > 0) void openPages();
+  });
+
+  /** Lays every page, draws the ones in reach, and takes in the size of each. */
+  async function openPages(): Promise<void> {
+    // Let the <For> mount its canvases before we reach for the refs.
+    await Promise.resolve();
+    if (left) return;
+    // Before anything is drawn: the pages bring the scrollbar, which takes from
+    // the width they fit.
+    if (fit()) layFitted();
+    else layPages(shown.scale, Infinity);
+    if (!pendingPlace) notePlace();
+    drawShown();
+    for (let index = 1; index < pages.length; index++) {
+      const proxy = await pdfDoc!.getPage(index + 1).catch(() => null);
+      if (left) return;
+      if (proxy) measurePage(index, proxy);
+    }
+    // The place is only known with every page at its size.
+    onStageScroll();
+    if (pendingPlace) {
+      seenPlace = pendingPlace;
+      pendingPlace = null;
+      scrollToPlace(seenPlace);
+    }
+    updatePages();
+  }
 
   // The place on the screen stays when the width of the stage changes, fitted or
   // not, and "fit" stays "fit". While the width changes the pages are stretched;
-  // they are drawn once it stops, because drawing clears them. The outer width is
-  // compared because a scrollbar that comes and goes with the new page size
-  // changes the inner one, and would never settle.
+  // they are drawn once it stops, because drawing clears them. A scrollbar that
+  // comes or goes changes the inner width alone, which only a fitted PDF follows.
   onSettled(() => {
     if (kind !== "pdf" || !stageRef) return;
     const stage = stageRef;
@@ -488,25 +623,40 @@ function MediaFile(props: {
     stage.addEventListener("scroll", onStageScroll, { passive: true });
     window.addEventListener("keydown", onKey);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
-      if (stage.offsetWidth === stageWidth) return;
-      if (pageCount() > 0) followScrollBeforeWidth(stage);
+      const resized = stage.offsetWidth !== stageWidth;
+      if (resized && pages.length > 0) followScrollBeforeWidth(stage);
       stageWidth = stage.offsetWidth;
-      if (pageCount() === 0) return;
-      if (fit()) {
-        const next = computeFitScale();
-        stretchPages(next);
+      if (pages.length === 0) return;
+      if (fit() && (resized || stageRoom() !== shown.room)) {
+        layFitted();
         clearTimeout(refitTimer);
-        refitTimer = setTimeout(() => {
-          if (next !== scale()) pendingPlace ??= seenPlace;
-          drawAt(next);
-        }, REFIT_DELAY);
+        refitTimer = setTimeout(drawShown, REFIT_DELAY);
+      } else if (!resized) {
+        // Another height: other pages are in reach.
+        updatePages();
+        return;
       }
-      // With a place still pending, the pages before it have no size yet.
       if (pendingPlace) noteScroll();
       else scrollToPlace(seenPlace);
+      updatePages();
     });
     observer?.observe(stage);
+    // A window that goes to a screen with another scale: the same size of page
+    // takes other pixels. A query only tells of the scale it names.
+    let screen: MediaQueryList | undefined;
+    const watchScreen = () => {
+      screen = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      screen.addEventListener("change", onScreenChange, { once: true });
+    };
+    const onScreenChange = () => {
+      watchScreen();
+      if (pages.length === 0) return;
+      keepingPlace(() => (fit() ? layFitted() : layPages(shown.scale, Infinity)));
+      drawShown();
+    };
+    watchScreen();
     return () => {
+      screen?.removeEventListener("change", onScreenChange);
       observer?.disconnect();
       window.removeEventListener("keydown", onKey);
     };
@@ -515,24 +665,25 @@ function MediaFile(props: {
   onCleanup(() => {
     left = true;
     if (failed) props.onFailedChange?.(false);
-    renderGen++;
     clearTimeout(refitTimer);
     if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
-    cancelRenders();
+    cancelDrawing();
+    // The pixels go now, not when the engine collects the canvases.
+    pages.forEach((page, index) => { if (page.drawnWidth !== null) letGo(index); });
     releasePdf();
   });
 
   // Zoom dispatches to the right engine: images use the pan-zoom hook
-  // (multiplicative step + drag-to-pan), PDFs re-rasterize at an absolute scale.
+  // (multiplicative step + drag-to-pan), PDFs are drawn again at an absolute scale.
   function zoomIn() {
     setFit(false);
     if (kind === "image") imageZoom.zoomIn();
-    else drawAt(clampScale(shownScale + SCALE_STEP));
+    else zoomPdf(() => layPages(clampScale(shown.scale + SCALE_STEP), Infinity));
   }
   function zoomOut() {
     setFit(false);
     if (kind === "image") imageZoom.zoomOut();
-    else drawAt(clampScale(shownScale - SCALE_STEP));
+    else zoomPdf(() => layPages(clampScale(shown.scale - SCALE_STEP), Infinity));
   }
   function fitView() {
     setFit(true);
@@ -540,7 +691,7 @@ function MediaFile(props: {
       imageZoom.reset();
       return;
     }
-    drawAt(computeFitScale());
+    zoomPdf(layFitted);
   }
 
   // Wheel / trackpad-pinch zoom on the image; the first tick leaves fit mode so
@@ -614,6 +765,8 @@ function MediaFile(props: {
                     {(i) => (
                       <canvas
                         class="media-pdf-page"
+                        width={0}
+                        height={0}
                         ref={(el) => (canvasRefs[i] = el)}
                       />
                     )}
