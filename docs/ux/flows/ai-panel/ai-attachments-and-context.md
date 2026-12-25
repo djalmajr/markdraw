@@ -81,10 +81,15 @@ Um endereço numa resposta, num raciocínio ou num plano pode ter sido pedido po
 - Num plano salvo ou num chat exportado, a chave dentro de um endereço `http:` ou `https:` vira "[hidden secret]".
 
 São duas barreiras, e cada uma faz uma coisa:
-- **A que impede o envio é a da visualização.** Nada de um documento carrega sozinho de um endereço de outro lugar que tem uma senha ou chave: no lugar aparece um aviso com o endereço, sem a chave, e o botão "Load anyway". Ela vale para qualquer documento, escrito pela pessoa, pelo assistente ou por um servidor. Veja `editing-and-preview/preview-modes-and-find.md`.
+- **A que impede o envio é a da visualização.** Nada de um documento carrega sozinho de um endereço de outro lugar que tem uma senha ou chave: no lugar aparece um aviso com o endereço, sem a chave, e o botão "Load anyway". Ela vale para Markdown, AsciiDoc e a página de um arquivo HTML, escritos pela pessoa, pelo assistente ou por um servidor. Um desenho do Excalidraw é mais restrito: nele, nada carrega de um endereço, com ou sem chave. Veja `editing-and-preview/preview-modes-and-find.md`.
 - **A do assistente evita o erro mais comum.** Ele não grava uma chave num endereço `http:` ou `https:` de um site para o qual aquele arquivo ainda não a enviava: a ferramenta recusa e diz qual é o site. Trocar `http` por `https`, mudar um parâmetro ou mover o endereço no mesmo arquivo é permitido. Ela não reconhece um endereço escrito de outro jeito (`//site`, uma entidade, um atributo de AsciiDoc); esses casos ficam para a primeira.
 
-O que nenhuma das duas faz: impedir que a pessoa abra um link que tem a chave, ou que uma página HTML com um script próprio envie um texto que está em outro ponto da página.
+O que nenhuma das duas faz:
+- impedir que a pessoa abra um link que tem a chave;
+- impedir que uma página HTML com um script próprio envie um texto que está em outro ponto da página;
+- olhar os arquivos ao lado de uma página HTML: um `.css`, um `.js` ou outro `.html` que ela mostra num quadro;
+- num script ou num diagrama, reconhecer `token = …` ou `password: …` como uma chave: ali isso costuma ser só código. As chaves com um começo próprio (`sk-`, `ghp_`, `AKIA` e as outras da lista) são reconhecidas, e também uma senha que o aplicativo já viu, quando está num endereço;
+- impedir que um diagrama Kroki com uma chave, mas sem endereço, vá para o serviço que o desenha.
 
 Os valores ficam só na memória. Depois de reiniciar o aplicativo, um marcador de uma conversa antiga aparece como "[expired secret]", e o assistente não consegue gravá-lo num arquivo.
 

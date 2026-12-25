@@ -15,9 +15,10 @@ interface Finding {
   addresses: string[][];
 }
 
-let around: (address: string) => string[] | null = aroundSecrets;
+type SecretFinder = (address: string, program?: boolean) => string[] | null;
+let around: SecretFinder = (address, program) => aroundSecrets(address, undefined, program);
 /** The host knows the keys of this session; without it, only the patterns do. */
-export function setSecretFinder(find: (address: string) => string[] | null): void {
+export function setSecretFinder(find: SecretFinder): void {
   around = find;
 }
 
@@ -33,8 +34,11 @@ const ONE_ADDRESS = /^(?:src|(?:xlink:)?href|poster|background|data)$/;
  *  escape that can write one. */
 const WEB_ADDRESS = /https?:|[\\/]{2}|\\(?:x|u|[0-9a-f])/i;
 
+/** These load one picture or sound, and never run or read anything in it. */
+const MEDIA = /^(?:img|source|video|audio)$/;
+const isData = (value: string) => /^\s*data:/i.test(value.slice(0, 64));
+
 function isLocal(value: string, base: string): boolean {
-  if (/^\s*data:/i.test(value.slice(0, 64))) return true;
   try {
     const { protocol, origin } = new URL(value, base);
     return !/^(?:https?|ftp|file):$/.test(protocol) || (protocol !== "file:" && origin === new URL(document.baseURI).origin);
@@ -43,24 +47,35 @@ function isLocal(value: string, base: string): boolean {
   }
 }
 
+/** What of an attribute can send a key when it loads. A fragment is not sent. */
+function sentPart(value: string, media: boolean, base: string): string {
+  // Anything else can load more from the page or the style in a `data:`.
+  if (isData(value)) return media ? "" : value;
+  if (isLocal(value, base)) return "";
+  return media ? value.split("#", 1)[0]! : value;
+}
+
 /** The attributes of `el` that load an address with a key in it. */
 function heldAttributes(el: Element, base: string): { name: string; value: string; parts: string[] }[] {
   const held = [];
+  const media = MEDIA.test(el.localName);
   for (const { name, value } of el.attributes) {
     const kind = name.toLowerCase();
     if (value.length < 8 || NEVER_LOADS.test(kind) || allowed.has(value)) continue;
     // A link loads with a click.
     if (/^(?:xlink:)?href$/.test(kind) && /^(?:a|area)$/i.test(el.localName)) continue;
-    if (ONE_ADDRESS.test(kind) && isLocal(value, base)) continue;
-    const parts = around(value);
+    const parts = /^on/.test(kind)
+      ? heldProgram(value)?.addresses[0]
+      : around(ONE_ADDRESS.test(kind) ? sentPart(value, media, base) : value);
     if (parts) held.push({ name, value, parts });
   }
   return held;
 }
 
 /** A diagram, a style or a script that has a key and an address. Nothing tells
- *  here what its program does with them. */
-function heldProgram(text: string): Finding | null {
+ *  here what its program does with them. `base`: the page gives a style the
+ *  address of another place. */
+function heldProgram(text: string, style = false, base = false): Finding | null {
   if (allowed.has(text) || text.length < 8) return null;
   // Mermaid also writes an entity as `#58;`. No tag can end the element early.
   const decoder = document.createElement("textarea");
@@ -68,8 +83,8 @@ function heldProgram(text: string): Finding | null {
     .replaceAll("<", "&lt;")
     .replace(/&?#(x?[0-9a-f]+);|#(\w+);/gi, (_, code?: string, name?: string) => (code && /^(?:x|\d+$)/i.test(code) ? `&#${code};` : `&${code ?? name};`));
   const plain = decoder.value;
-  if (!WEB_ADDRESS.test(plain.replace(/[\t\r\n]/g, ""))) return null;
-  const parts = around(plain) ?? around(text);
+  if (!base && !WEB_ADDRESS.test(plain.replace(/[\t\r\n]/g, ""))) return null;
+  const parts = around(plain, !style) ?? around(text, !style);
   if (!parts) return null;
   // Of the whole text, the word with the key or, when it is alone, the address.
   const words = parts.join("\0").split(/[\s"'<>()]+/);
@@ -159,24 +174,31 @@ export function holdToc(toc: Element): void {
   hold(toc);
 }
 
+/** The elements of `root`, also in its templates: one can be a shadow root. */
+function* elementsIn(root: ParentNode): Generator<Element> {
+  for (const el of root.querySelectorAll("*")) {
+    yield el;
+    if (el instanceof HTMLTemplateElement) yield* elementsIn(el.content);
+  }
+}
+
 /** What a whole page would load by itself with a key in the address, or null.
  *  It runs in a frame, where nothing can be put in the place of one element. */
 export function heldInPage(html: string): Finding | null {
   const page = new DOMParser().parseFromString(html, "text/html");
-  const base = page.querySelector("base[href]")?.getAttribute("href") ?? "";
-  let from = document.baseURI;
-  try {
-    from = new URL(base, from).href;
-  } catch {
-    // The page has no base that works: the browser ignores it too.
-  }
+  const elements = [...elementsIn(page)];
+  // One of another place counts for the whole page, wherever it is.
+  const bases = [page.querySelector("base[href]")?.getAttribute("href"), ...elements.map((el) => el.getAttribute("xml:base"))];
+  const elsewhere = bases.find((base) => base && URL.canParse(base, document.baseURI) && !isLocal(base, document.baseURI));
+  const from = elsewhere ? new URL(elsewhere, document.baseURI).href : document.baseURI;
   const found: Finding = { values: [], addresses: [] };
-  for (const el of page.querySelectorAll("*")) {
+  for (const el of elements) {
     for (const { value, parts } of heldAttributes(el, from)) {
       found.values.push(value);
       found.addresses.push(parts);
     }
-    const program = el.matches("style, script") ? heldProgram(el.textContent ?? "") : null;
+    const style = el.localName === "style";
+    const program = style || el.localName === "script" ? heldProgram(el.textContent ?? "", style, style && !!elsewhere) : null;
     if (!program) continue;
     found.values.push(...program.values);
     found.addresses.push(...program.addresses);

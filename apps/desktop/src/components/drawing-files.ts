@@ -58,6 +58,47 @@ export function parseDrawing(text: string): DrawingContent {
   return { scene: { appState: appState ?? {}, elements: shapes, files: files ?? {} } };
 }
 
+/** Keeps from the canvas what it would load from an address (MRK-286): a picture
+ *  that is not in the file itself, and a generated frame, which is a whole page.
+ *  One for each canvas, since it can report an older scene late. */
+export function createDrawingGuard() {
+  let files: Record<string, unknown> = {};
+  const generated = new Map<string, unknown>();
+  // No file can have a frame with the same name.
+  const name = crypto.randomUUID();
+  const isInTheFile = (picture: unknown) =>
+    isRecord(picture) && typeof picture.dataURL === "string" && picture.dataURL.startsWith("data:image/");
+
+  return {
+    /** The scene for the canvas, and whether something was kept from it. */
+    take(scene: Scene): { scene: Scene; kept: boolean } {
+      const pictures = Object.entries(scene.files ?? {});
+      files = Object.fromEntries(pictures.filter(([, picture]) => !isInTheFile(picture)));
+      let kept = Object.keys(files).length > 0;
+      const elements = scene.elements?.map((shape) => {
+        if (!isRecord(shape) || !isRecord(shape.customData) || shape.customData.generationData == null) return shape;
+        kept = true;
+        const code = `${name}-${generated.size}`;
+        generated.set(code, shape.customData.generationData);
+        // The canvas shows an error in the frame, and keeps these fields.
+        return { ...shape, customData: { ...shape.customData, generationData: { status: "error", code, message: "—" } } };
+      });
+      if (!kept) return { scene, kept };
+      return { scene: { ...scene, elements, files: Object.fromEntries(pictures.filter(([id]) => !(id in files))) }, kept };
+    },
+    /** The scene for the file: what the canvas has, with what was kept from it. */
+    giveBack(scene: Scene): Scene {
+      const elements = scene.elements?.map((shape) => {
+        if (!isRecord(shape) || !isRecord(shape.customData) || !isRecord(shape.customData.generationData)) return shape;
+        const code = shape.customData.generationData.code;
+        if (typeof code !== "string" || !generated.has(code)) return shape;
+        return { ...shape, customData: { ...shape.customData, generationData: generated.get(code) } };
+      });
+      return { ...scene, ...(elements ? { elements } : {}), files: { ...scene.files, ...files } };
+    },
+  };
+}
+
 /** Do two texts hold the same drawing? Another program may only change the
  *  spaces or the line ends of the JSON. */
 function isSameDrawing(a: string, b: string): boolean {

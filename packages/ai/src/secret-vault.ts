@@ -42,8 +42,9 @@ export interface SecretVault {
   show: (text: string, labels: { lost: string; inAddress?: string }) => string;
   /** An address with the known secrets as markers. */
   hide: (address: string) => string;
-  /** The parts of an address around the passwords and keys in it, or null. */
-  around: (address: string) => string[] | null;
+  /** The parts of an address, or of a program (a script, a diagram), around the
+   *  passwords and keys in it, or null. */
+  around: (address: string, program?: boolean) => string[] | null;
   /** The provider, with every text that goes to it scrubbed. */
   guard: (provider: AIProvider) => AIProvider;
   /** The arguments of a call as the approval card shows them: what will really
@@ -241,7 +242,7 @@ export function createSecretVault(): SecretVault {
         return host === undefined ? secret : (inAddress ?? marker);
       }),
     hide: (address) => hideKnownSecrets(address, map),
-    around: (address) => aroundSecrets(address, map),
+    around: (address, program) => aroundSecrets(address, map, program),
     guard: (provider) => ({
       ...provider,
       chat: (messages, options) => {

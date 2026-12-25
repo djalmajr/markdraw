@@ -90,6 +90,9 @@ interface Span {
   end: number;
 }
 
+/** A web address in a program. A `//` that no quote opens is a comment. */
+const PROGRAM_ADDRESS = /(?:https?:|["'`(=]\s*[\\/]{2})[^\s"'`<>()]*/gi;
+
 /** The secrets of one map, ready to be looked for in a text in one reading of
  *  it, however many they are. */
 class KnownSecrets {
@@ -173,11 +176,15 @@ class KnownSecrets {
   }
 
   /** The known secrets of a text, the pieces of them, and the values alone of
-   *  the ones with a name (`password: …`), which can lose it. */
-  in(text: string): string[] {
+   *  the ones with a name (`password: …`), which can lose it. In a program the
+   *  name with its value is often plain code (`token = lexer.next`): there only
+   *  the value counts, and only in a web address. */
+  in(text: string, program = false): string[] {
+    const spans = [...this.#spansIn(text), ...this.#pieceSpansIn(text)].map(({ start, end }) => text.slice(start, end));
+    const addresses = program ? (text.match(PROGRAM_ADDRESS) ?? []).join("\n") : text;
     return [
-      ...[...this.#spansIn(text), ...this.#pieceSpansIn(text)].map(({ start, end }) => text.slice(start, end)),
-      ...[...this.#values].filter((value) => text.includes(value)),
+      ...(program ? spans.filter((secret) => !/^\w+\s*[:=]/.test(secret)) : spans),
+      ...[...this.#values].filter((value) => addresses.includes(value)),
     ];
   }
 
@@ -418,6 +425,9 @@ const GLUED_PATTERNS = SECRET_PATTERNS.map(
   ({ source, flags }) => new RegExp(source.replace(/^\\b|\\b$/g, ""), flags),
 );
 
+/** Without the one of a name with a value, which has no mark of a key. */
+const MARKED_PATTERNS = GLUED_PATTERNS.filter(({ source }) => !source.includes("password"));
+
 /** `disk-usage-by-folder` has `sk-` and is no key: a key has letters and digits
  *  together. */
 function isOrdinaryName(match: string, before: string): boolean {
@@ -450,17 +460,22 @@ function decodeAddress(address: string): string {
 }
 
 /** The parts of an address around the passwords and keys in it, or null when it
- *  has none: the known ones of `map`, and what the patterns recognize. */
-export function aroundSecrets(address: string, map: Map<string, string> = new Map()): string[] | null {
+ *  has none: the known ones of `map`, and what the patterns recognize. `program`:
+ *  the text is a script or a diagram, not an address. */
+export function aroundSecrets(
+  address: string,
+  map: Map<string, string> = new Map(),
+  program = false,
+): string[] | null {
   for (const text of new Set([decodeAddress(address), address])) {
-    const found = new Set(knownSecretsOf(map).in(text));
+    const found = new Set(knownSecretsOf(map).in(text, program));
     replacePatterns(
       text,
       (match, at) => {
         if (!isOrdinaryName(match, text.charAt(at - 1))) found.add(match);
         return match;
       },
-      GLUED_PATTERNS,
+      program ? MARKED_PATTERNS : GLUED_PATTERNS,
     );
     if (found.size === 0) continue;
     // Longest first: one can be part of another.

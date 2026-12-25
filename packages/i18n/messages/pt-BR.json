@@ -171,6 +171,7 @@
   "quit_confirm": "Sair",
   "draft_save_title": "Salvar rascunho?",
   "draft_save_description": "\"{name}\" é um rascunho não salvo. Salvar antes de fechar?",
+  "drawing_address_kept": "Parte deste desenho não é mostrada, porque carregaria de um endereço. Ela continua no arquivo.",
   "drawing_save_failed_title": "Não foi possível salvar o diagrama",
   "drawing_save_failed_description": "As alterações em \"{path}\" não puderam ser gravadas no disco:\n\n{message}\n\nVerifique as permissões da pasta e se o arquivo não está bloqueado por outro programa (ex.: OneDrive, antivírus).",
   "dialog_cancel": "Cancelar",

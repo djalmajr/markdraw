@@ -21,6 +21,13 @@ const KEY = ["sk", "madeUp00", "forTests11", "only22"].join("-");
 const TYPED_KEY = ["sk", "madeUp33", "forTests44", "typed55"].join("-");
 const MARKER = "\\[secret-[a-z0-9]{8}-\\d+\\]";
 
+/** A drawing whose picture is at an address. */
+const SKETCH = JSON.stringify({
+  type: "excalidraw", version: 2, source: "e2e", appState: {},
+  elements: [{ id: "pic", type: "image", fileId: "web", status: "saved", x: 0, y: 0, width: 90, height: 90, scale: [1, 1] }],
+  files: { web: { id: "web", mimeType: "image/png", dataURL: `http://127.0.0.1:9/${KEY}.png`, created: 1 } },
+});
+
 /** notes.md, with a key, open in Edit. */
 const test = base.extend<{ doc: string }>({
   doc: async ({ app, screen, tauri }, use) => {
@@ -30,6 +37,7 @@ const test = base.extend<{ doc: string }>({
     writeFileSync(doc, `key: ${KEY}\nend\n`);
     // Nothing answers there, and it is this computer.
     writeFileSync(join(root, "picture.md"), `before\n\n![pic](http://127.0.0.1:9/${KEY}.png)\n\nafter\n`);
+    writeFileSync(join(root, "sketch.excalidraw"), SKETCH);
     try {
       await app.clearState();
       await tauri.evalJs(
@@ -162,6 +170,29 @@ describe("MRK-286 the keys of the person stay on the computer", () => {
 
       await screen.getByRole("button", /^Load anyway/).tap();
       await expect.poll(body, { timeout: 10_000 }).toEqual({ notice: null, pictures: [`http://127.0.0.1:9/${KEY}.png`] });
+    },
+  );
+
+  test(
+    "a drawing does not get a picture that is at an address, and its file stays the same",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, doc }) => {
+      const sketch = join(doc, "..", "sketch.excalidraw");
+      await screen.getByRole("navigation").getByText("sketch.excalidraw").doubleTap();
+      const pane = async () =>
+        JSON.parse(String(await tauri.evalJs(`(() => {
+          const pane = document.querySelector('[data-pane-index="0"]');
+          const canvas = pane?.querySelector('z-frame iframe')?.contentDocument;
+          return JSON.stringify({
+            notice: pane?.querySelector('.pane-notice-text')?.textContent ?? null,
+            open: (canvas?.querySelectorAll('canvas').length ?? 0) > 0,
+          });
+        })()`))) as { notice: string | null; open: boolean };
+      await expect.poll(pane, { timeout: 30_000 }).toEqual({
+        notice: "Part of this drawing is not shown, because it would load from an address. It stays in the file.",
+        open: true,
+      });
+      expect(readFileSync(sketch, "utf8")).toBe(SKETCH);
     },
   );
 });

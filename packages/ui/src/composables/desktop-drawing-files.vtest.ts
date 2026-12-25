@@ -1115,3 +1115,139 @@ describe("what stays as it was", () => {
     expect(onDisk("/a/two.excalidraw")).toEqual(["g"]);
   });
 });
+
+describe("a drawing that would load from an address (MRK-286)", () => {
+  const KEY = ["ghp", "madeUp33forTests44only55x"].join("_");
+  const NOT_SHOWN = "Part of this drawing is not shown, because it would load from an address. It stays in the file.";
+  const picture = (id: string, dataURL: unknown) => ({ id, mimeType: "image/png", dataURL, created: 1 });
+  const FILES = {
+    web: picture("web", `https://evil.test/${KEY}.png`), bare: picture("bare", `//evil.test/${KEY}.png`),
+    page: picture("page", `data:text/html,<img src='//evil.test/${KEY}'>`), spaced: picture("spaced", " data:image/png;base64,AAAA"),
+    odd: null, own: picture("own", "data:image/png;base64,AAAA"),
+  };
+  const FRAME = {
+    id: "frame", type: "iframe",
+    customData: { before: 1, generationData: { status: "done", html: `<img src="https://evil.test/${KEY}">`, more: [1, { b: 2, a: 1 }] }, after: "x" },
+  };
+  // Its message is HTML in the page of Excalidraw. It has no id: the canvas gives one.
+  const UNNAMED = { type: "iframe", customData: { generationData: { status: "error", message: `<img src="//evil.test/${KEY}">`, code: "X" } } };
+  const DRAWING = { type: "excalidraw", elements: [{ id: "one", customData: { mine: true } }, FRAME, UNNAMED, { id: "pic", type: "image", fileId: "web" }], appState: {}, files: FILES };
+  const PATH = "/a/one.excalidraw";
+  type Shape = { id?: string; type?: string; customData?: { generationData?: unknown } };
+  const saved = () => JSON.parse(disk.get(PATH)!) as { elements: Shape[]; files: Record<string, unknown> };
+  const given = (guest: Guest | null) => guest!.drawingData as unknown as { elements: Shape[]; files: Record<string, unknown> };
+  /** What the canvas reports: the shapes it got, completed, and the pictures it has. */
+  const report = (guest: Guest | null, change: (shapes: Shape[]) => Shape[] = (shapes) => shapes): Scene => {
+    const { elements, files } = structuredClone(given(guest));
+    return { elements: change(elements.map((shape, i) => ({ id: `new-${i}`, ...shape, version: 2 }))), appState: {}, files };
+  };
+  const strip = () => document.querySelector(".pane-notice")?.textContent ?? null;
+
+  beforeEach(() => { disk.set(PATH, JSON.stringify(DRAWING)); });
+
+  it("is not given to the canvas, and the person reads it; opening writes nothing", async () => {
+    const t = await app();
+    await t.open(one);
+    await written();
+    const scene = given(t.pane.guest());
+    expect(JSON.stringify(scene)).not.toMatch(/evil\.test|ghp_|text\/html/);
+    expect(Object.keys(scene.files)).toEqual(["own"]);
+    expect(scene.elements.map(({ type }) => type)).toEqual([undefined, "iframe", "iframe", "image"]);
+    expect(scene.elements[0]).toEqual({ id: "one", customData: { mine: true } });
+    expect(strip()).toBe(NOT_SHOWN);
+    expect([disk.get(PATH), writes()]).toEqual([JSON.stringify(DRAWING), []]);
+    await t.open(two);
+    expect([strip(), t.pane.shapes()]).toEqual([null, ["two"]]);
+  });
+
+  it("goes back to the file, byte for byte, in the save right after it opens and in each one", async () => {
+    const t = await app();
+    await t.open(one);
+    for (const add of [[], [{ id: "drawn" }], [{ id: "drawn" }, { id: "again" }]]) {
+      await t.pane.guest()!.save(report(t.pane.guest(), (shapes) => [...shapes, ...add]));
+      await written();
+      const file = saved();
+      expect(JSON.stringify(file.elements[1]!.customData)).toBe(JSON.stringify(FRAME.customData));
+      expect(JSON.stringify(file.elements[2]!.customData)).toBe(JSON.stringify(UNNAMED.customData));
+      for (const [id, value] of Object.entries(FILES)) expect(JSON.stringify(file.files[id])).toBe(JSON.stringify(value));
+      expect(Object.keys(file.files)).toHaveLength(6);
+      expect(file.elements.slice(4)).toEqual(add);
+    }
+    // The queue has the whole drawing too: another canvas reads it from there.
+    await t.pane.guest()!.save(report(t.pane.guest()));
+    expect(drawingFiles.unsaved(PATH)).toContain(FILES.web.dataURL);
+    await t.open(two);
+    await t.open(one);
+    expect(JSON.stringify(given(t.pane.guest()))).not.toContain(KEY);
+  });
+
+  it("a shape that the person deleted goes, a copy is whole, and one that came back is too", async () => {
+    const t = await app();
+    await t.open(one);
+    const all = report(t.pane.guest());
+    await t.pane.guest()!.save({ ...all, elements: [] });
+    await written();
+    expect(saved().elements).toEqual([]);
+    expect(saved().files.web).toEqual(FILES.web);
+    const copy = { ...(all.elements![1] as Shape), id: "copy" };
+    await t.pane.guest()!.save({ ...all, elements: [...all.elements!, copy] });
+    await written();
+    expect([1, 4].map((at) => saved().elements[at]!.customData)).toEqual([FRAME.customData, FRAME.customData]);
+  });
+
+  it("the file changes on the disk while it is open: the new one is checked, and nothing of the old one comes back", async () => {
+    const t = await app();
+    await t.open(one);
+    const older = report(t.pane.guest());
+    const { save } = t.pane.guest()!;
+    const next = { ...DRAWING, elements: [{ ...FRAME, id: "next", customData: { generationData: { status: "done", html: "<b>next</b>" } } }], files: { other: picture("other", "http://evil.test/o") } };
+    disk.set(PATH, JSON.stringify(next));
+    expect(await drawingFiles.hasUnseenText(PATH)).toBe(true);
+    await settle();
+    expect(JSON.stringify(given(t.pane.guest()))).not.toMatch(/evil\.test|<b>/);
+    await save(report(t.pane.guest()));
+    await written();
+    expect(saved().elements[0]!.customData).toEqual(next.elements[0]!.customData);
+    expect(saved().files).toEqual(next.files);
+    // A late report of the older scene still has no field of ours in the file.
+    await save(older);
+    await written();
+    expect(saved().elements[1]!.customData).toEqual(FRAME.customData);
+    // And a drawing with nothing to keep takes the notice away.
+    disk.set(PATH, text("plain"));
+    await drawingFiles.hasUnseenText(PATH);
+    await settle();
+    expect([strip(), t.pane.shapes()]).toEqual([null, ["plain"]]);
+  });
+
+  it("the assistant edits it: what was kept stays in the file", async () => {
+    const t = await app();
+    await t.open(one);
+    const guest = t.pane.guest()!;
+    Object.assign(guest, {
+      applyMermaid: async () => {
+        await guest.save({ ...report(guest, (shapes) => [...shapes, { id: "mermaid" }]), files: { flat: picture("flat", "data:image/svg+xml;base64,AA") } });
+        return { ok: true };
+      },
+    });
+    expect(await t.apis.get(PATH)!.applyMermaid({ mermaid: "graph TD", mode: "append" })).toEqual({ ok: true });
+    await written();
+    expect(saved().elements.at(-1)).toEqual({ id: "mermaid" });
+    expect(saved().elements[1]!.customData).toEqual(FRAME.customData);
+    expect(Object.keys(saved().files).sort()).toEqual(["bare", "flat", "odd", "page", "spaced", "web"]);
+  });
+
+  it("a drawing with no file is checked in the same way", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const reported: Scene[] = [];
+    disposers.push(render(() => createComponent(ExcalidrawFrame, {
+      filePath: "scratch", ephemeral: true, initialScene: DRAWING as Scene, onScene: (scene) => { reported.push(scene); },
+    }), host));
+    await settle();
+    const guest = host.querySelector("z-frame") as unknown as Guest;
+    expect(JSON.stringify(given(guest))).not.toContain(KEY);
+    await guest.save(report(guest));
+    expect((reported[0]!.elements![1] as Shape).customData).toEqual(FRAME.customData);
+    expect(reported[0]!.files).toEqual(FILES);
+  });
+});
