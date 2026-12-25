@@ -429,6 +429,20 @@ describe("the keys in an address", () => {
     expect(vault.around(`//a.test/${VALUE}.png`)).toEqual(["//a.test/", ".png"]);
   });
 
+  it("a program: a known value counts wherever it is, one that reads as code only in an address", () => {
+    const vault = createSecretVault();
+    const name = ["to", "ken"].join("");
+    for (const value of [VALUE, "lexer.nextToken", "createAccessToken", "++requestCount"]) vault.scrub(`${name} = ${value}`);
+    for (const kind of [true, "known"] as const) {
+      expect(vault.around(`send("${VALUE}")`, kind)).toEqual(['send("', '")']);
+      expect(vault.around(`send("hunter2\\x68unter2")`, kind)).toEqual(['send("', '")']);
+      expect(vault.around(`"a"; ${name} = lexer.nextToken(); // "b"\nconst ${name} = createAccessToken(); ${name} = ++requestCount`, kind)).toBeNull();
+      expect(vault.around(`"//a.test/?${name} = lexer.nextToken"`, kind)).toEqual([`"//a.test/?${name} = `, '"']);
+    }
+    // A key that is not known is not looked for in the last kind.
+    expect([vault.around(`"${KEY}"`, true), vault.around(`"${KEY}"`, "known")]).toEqual([['"', '"'], null]);
+  });
+
   it("an ordinary address has none", () => {
     for (const address of [
       "https://a.test/disk-usage-by-folder-2026.png", "https://a.test/task-management-overview.png", "https://a.test/%E9%zz&#99999999;",

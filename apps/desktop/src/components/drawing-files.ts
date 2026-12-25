@@ -58,14 +58,34 @@ export function parseDrawing(text: string): DrawingContent {
   return { scene: { appState: appState ?? {}, elements: shapes, files: files ?? {} } };
 }
 
+/** The generated frames that no canvas got, by the code that is in their place. */
+const keptFrames = new Map<string, unknown>();
+/** The codes, by the content: a drawing that is opened again adds nothing. */
+const frameCodes = new Map<string, string>();
+/** The pictures that no canvas got, by their id. */
+const keptPictures = new Map<string, unknown>();
+// No file can have a frame with the same name.
+const FRAME_NAME = crypto.randomUUID();
+
+function codeOf(generationData: unknown): string {
+  const content = JSON.stringify(generationData);
+  const code = frameCodes.get(content) ?? `${FRAME_NAME}-${frameCodes.size}`;
+  frameCodes.set(content, code);
+  keptFrames.set(code, generationData);
+  return code;
+}
+
+const pictureOf = (shape: unknown): string | undefined =>
+  isRecord(shape) && typeof shape.fileId === "string" ? shape.fileId : undefined;
+
 /** Keeps from the canvas what it would load from an address (MRK-286): a picture
  *  that is not in the file itself, and a generated frame, which is a whole page.
- *  One for each canvas, since it can report an older scene late. */
+ *  One for each canvas, since it can report an older scene late. What was kept is
+ *  in one place for all of them: a shape can be copied from one to another. */
 export function createDrawingGuard() {
   let files: Record<string, unknown> = {};
-  const generated = new Map<string, unknown>();
-  // No file can have a frame with the same name.
-  const name = crypto.randomUUID();
+  /** The pictures that shapes of the file itself name and it does not have. */
+  let missing = new Set<unknown>();
   const isInTheFile = (picture: unknown) =>
     isRecord(picture) && typeof picture.dataURL === "string" && picture.dataURL.startsWith("data:image/");
 
@@ -74,12 +94,13 @@ export function createDrawingGuard() {
     take(scene: Scene): { scene: Scene; kept: boolean } {
       const pictures = Object.entries(scene.files ?? {});
       files = Object.fromEntries(pictures.filter(([, picture]) => !isInTheFile(picture)));
+      for (const [id, picture] of Object.entries(files)) keptPictures.set(id, picture);
+      missing = new Set(scene.elements?.map(pictureOf).filter((id) => id !== undefined && !Object.hasOwn(scene.files ?? {}, id)));
       let kept = Object.keys(files).length > 0;
       const elements = scene.elements?.map((shape) => {
         if (!isRecord(shape) || !isRecord(shape.customData) || shape.customData.generationData == null) return shape;
         kept = true;
-        const code = `${name}-${generated.size}`;
-        generated.set(code, shape.customData.generationData);
+        const code = codeOf(shape.customData.generationData);
         // The canvas shows an error in the frame, and keeps these fields.
         return { ...shape, customData: { ...shape.customData, generationData: { status: "error", code, message: "—" } } };
       });
@@ -91,10 +112,15 @@ export function createDrawingGuard() {
       const elements = scene.elements?.map((shape) => {
         if (!isRecord(shape) || !isRecord(shape.customData) || !isRecord(shape.customData.generationData)) return shape;
         const code = shape.customData.generationData.code;
-        if (typeof code !== "string" || !generated.has(code)) return shape;
-        return { ...shape, customData: { ...shape.customData, generationData: generated.get(code) } };
+        if (typeof code !== "string" || !keptFrames.has(code)) return shape;
+        return { ...shape, customData: { ...shape.customData, generationData: keptFrames.get(code) } };
       });
-      return { ...scene, ...(elements ? { elements } : {}), files: { ...scene.files, ...files } };
+      const all: Record<string, unknown> = { ...scene.files, ...files };
+      // A picture that came with a shape of another drawing.
+      for (const id of scene.elements?.map(pictureOf) ?? []) {
+        if (id !== undefined && !Object.hasOwn(all, id) && !missing.has(id) && keptPictures.has(id)) all[id] = keptPictures.get(id);
+      }
+      return { ...scene, ...(elements ? { elements } : {}), files: all };
     },
   };
 }

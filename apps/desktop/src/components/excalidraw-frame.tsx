@@ -9,6 +9,7 @@ import { sceneToFile } from "@markdraw/diagram/scene.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import type { ExcalidrawScene } from "@markdraw/ui/composables/ai-context.ts";
+import { isHeldDiagram } from "@markdraw/ui/lib/held-address.ts";
 import { PaneNotice } from "@markdraw/ui/components/pane-notice.tsx";
 import { createDrawingGuard, drawingFiles, parseDrawing, type DrawingContent } from "./drawing-files.ts";
 
@@ -336,6 +337,14 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
       });
       if (typeof state === "object") return fail(`The file could not be opened as a drawing: ${state.problem}`);
       if (state !== "open" || typeof frameEl?.applyMermaid !== "function") return fail("Excalidraw editor not ready");
+      // Mermaid loads the images of its text while it draws, and no guard of the
+      // scene sees that (MRK-286).
+      if (isHeldDiagram(input.mermaid)) {
+        return fail(
+          "Nothing was drawn: this diagram has a password or key of the user in it, and drawing it can send it out. " +
+            "Write the diagram without it.",
+        );
+      }
       assistantWrites = true;
       try {
         return await frameEl.applyMermaid(input);

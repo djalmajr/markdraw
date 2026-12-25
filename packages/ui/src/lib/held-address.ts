@@ -5,7 +5,7 @@
 // the converter and the sanitizer, and before they are in a live document: an
 // image loads as soon as it is in one.
 import * as m from "@markdraw/i18n";
-import { aroundSecrets } from "@markdraw/ai/secret-scrub.ts";
+import { aroundSecrets, type ProgramKind } from "@markdraw/ai/secret-scrub.ts";
 
 /** What of a place would load. */
 interface Finding {
@@ -15,7 +15,7 @@ interface Finding {
   addresses: string[][];
 }
 
-type SecretFinder = (address: string, program?: boolean) => string[] | null;
+type SecretFinder = (address: string, program?: ProgramKind) => string[] | null;
 let around: SecretFinder = (address, program) => aroundSecrets(address, undefined, program);
 /** The host knows the keys of this session; without it, only the patterns do. */
 export function setSecretFinder(find: SecretFinder): void {
@@ -36,6 +36,9 @@ const WEB_ADDRESS = /https?:|[\\/]{2}|\\(?:x|u|[0-9a-f])/i;
 
 /** These load one picture or sound, and never run or read anything in it. */
 const MEDIA = /^(?:img|source|video|audio)$/;
+/** An address that is itself a script. The browser reads it with no line break
+ *  or tab, and with nothing of what is before it. */
+const isScript = (value: string) => /^[\0-\x20]*javascript:/i.test(value.replace(/[\t\r\n]/g, ""));
 const isData = (value: string) => /^\s*data:/i.test(value.slice(0, 64));
 
 function isLocal(value: string, base: string): boolean {
@@ -64,7 +67,7 @@ function heldAttributes(el: Element, base: string): { name: string; value: strin
     if (value.length < 8 || NEVER_LOADS.test(kind) || allowed.has(value)) continue;
     // A link loads with a click.
     if (/^(?:xlink:)?href$/.test(kind) && /^(?:a|area)$/i.test(el.localName)) continue;
-    const parts = /^on/.test(kind)
+    const parts = /^on/.test(kind) || (ONE_ADDRESS.test(kind) && isScript(value))
       ? heldProgram(value)?.addresses[0]
       : around(ONE_ADDRESS.test(kind) ? sentPart(value, media, base) : value);
     if (parts) held.push({ name, value, parts });
@@ -72,9 +75,11 @@ function heldAttributes(el: Element, base: string): { name: string; value: strin
   return held;
 }
 
-/** A diagram, a style or a script that has a key and an address. Nothing tells
- *  here what its program does with them. `base`: the page gives a style the
- *  address of another place. */
+/** A diagram, a style or a script with a key in it. Nothing tells here what its
+ *  program does with it: a diagram or a script can build an address of any
+ *  pieces, so one with a key that the app knows waits, with an address or not.
+ *  A key that only looks like one needs an address beside it, and so does a
+ *  style. `base`: the page gives a style the address of another place. */
 function heldProgram(text: string, style = false, base = false): Finding | null {
   if (allowed.has(text) || text.length < 8) return null;
   // Mermaid also writes an entity as `#58;`. No tag can end the element early.
@@ -83,13 +88,20 @@ function heldProgram(text: string, style = false, base = false): Finding | null 
     .replaceAll("<", "&lt;")
     .replace(/&?#(x?[0-9a-f]+);|#(\w+);/gi, (_, code?: string, name?: string) => (code && /^(?:x|\d+$)/i.test(code) ? `&#${code};` : `&${code ?? name};`));
   const plain = decoder.value;
-  if (!base && !WEB_ADDRESS.test(plain.replace(/[\t\r\n]/g, ""))) return null;
-  const parts = around(plain, !style) ?? around(text, !style);
+  const hasAddress = base || WEB_ADDRESS.test(plain.replace(/[\t\r\n]/g, ""));
+  if (style && !hasAddress) return null;
+  const kind = style ? false : hasAddress || "known";
+  const parts = around(plain, kind) ?? around(text, kind);
   if (!parts) return null;
   // Of the whole text, the word with the key or, when it is alone, the address.
   const words = parts.join("\0").split(/[\s"'<>()]+/);
-  const word = words.find((part) => part.includes("\0") && WEB_ADDRESS.test(part)) ?? words.find((part) => /https?:/i.test(part)) ?? "\0";
+  const word = words.find((part) => part.includes("\0") && WEB_ADDRESS.test(part)) ?? words.find((part) => /https?:|[\\/]{2}\w/i.test(part)) ?? "\0";
   return { values: [text], addresses: [word.split("\0")] };
+}
+
+/** Whether a diagram that is drawn somewhere else than in a document has a key. */
+export function isHeldDiagram(source: string): boolean {
+  return heldProgram(source) !== null;
 }
 
 function describe(finding: Finding): string {

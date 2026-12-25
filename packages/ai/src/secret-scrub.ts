@@ -90,8 +90,18 @@ interface Span {
   end: number;
 }
 
-/** A web address in a program. A `//` that no quote opens is a comment. */
-const PROGRAM_ADDRESS = /(?:https?:|["'`(=]\s*[\\/]{2})[^\s"'`<>()]*/gi;
+/** Words joined as in code (`lexer.nextToken`, `authorization_code`), with no
+ *  digit: after `token = ` it is most often plain code, and no password. */
+const CODE_NAME = /^(?:\+\+|--)?(?=.*(?:[._]|[a-z][A-Z]))[A-Za-z._]+$/;
+
+/** A web address in a program, for a {@link CODE_NAME} only: in quotes up to the
+ *  closing one, or else up to a space. A `//` before a space is a comment. */
+const PROGRAM_ADDRESS =
+  /(["'`])\s*(?:https?:|[\\/]{2}(?=\S))(?:(?!\1)[^])*|(?:https?:|[(=:]\s*[\\/]{2})[^\s"'`<>()]*/gi;
+
+/** What the text to look in is: an address (or a style), a program (a script, a
+ *  diagram), or a program where only the known secrets count. */
+export type ProgramKind = boolean | "known";
 
 /** The secrets of one map, ready to be looked for in a text in one reading of
  *  it, however many they are. */
@@ -176,15 +186,19 @@ class KnownSecrets {
   }
 
   /** The known secrets of a text, the pieces of them, and the values alone of
-   *  the ones with a name (`password: …`), which can lose it. In a program the
-   *  name with its value is often plain code (`token = lexer.next`): there only
-   *  the value counts, and only in a web address. */
+   *  the ones with a name (`password: …`), which can lose it. A program can build
+   *  an address in any way, so there a value counts wherever it is. Only one that
+   *  reads as code (`token = lexer.nextToken`) has to be in a web address. */
   in(text: string, program = false): string[] {
     const spans = [...this.#spansIn(text), ...this.#pieceSpansIn(text)].map(({ start, end }) => text.slice(start, end));
-    const addresses = program ? (text.match(PROGRAM_ADDRESS) ?? []).join("\n") : text;
+    let addresses: string | undefined;
+    const inAddress = (value: string) =>
+      (addresses ??= (text.match(PROGRAM_ADDRESS) ?? []).join("\n")).includes(value);
     return [
       ...(program ? spans.filter((secret) => !/^\w+\s*[:=]/.test(secret)) : spans),
-      ...[...this.#values].filter((value) => addresses.includes(value)),
+      ...[...this.#values].filter(
+        (value) => text.includes(value) && (!program || !CODE_NAME.test(value) || inAddress(value)),
+      ),
     ];
   }
 
@@ -459,17 +473,30 @@ function decodeAddress(address: string): string {
   return text.replace(/[\t\r\n]/g, "");
 }
 
+/** The text of a program with its escapes (`\x2f`, `\u{2f}`, `\/`) as what they
+ *  write, and a line that goes on in the next one joined. */
+function withoutEscapes(program: string): string {
+  return program
+    .replace(/\\\r?\n[ \t]*/g, "")
+    .replace(/\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|u\{([0-9a-f]{1,6})\}|U([0-9a-f]{8})|([^]))/gi, (escape, x, u, point, long, char?: string) => {
+      if (char !== undefined) return char;
+      const code = parseInt(x ?? u ?? point ?? long, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : escape;
+    });
+}
+
 /** The parts of an address around the passwords and keys in it, or null when it
- *  has none: the known ones of `map`, and what the patterns recognize. `program`:
- *  the text is a script or a diagram, not an address. */
+ *  has none: the known ones of `map`, and what the patterns recognize. */
 export function aroundSecrets(
   address: string,
   map: Map<string, string> = new Map(),
-  program = false,
+  program: ProgramKind = false,
 ): string[] | null {
-  for (const text of new Set([decodeAddress(address), address])) {
-    const found = new Set(knownSecretsOf(map).in(text, program));
-    replacePatterns(
+  const texts = [decodeAddress(address), address];
+  if (program) texts.push(decodeAddress(withoutEscapes(address)));
+  for (const text of new Set(texts)) {
+    const found = new Set(knownSecretsOf(map).in(text, program !== false));
+    if (program !== "known") replacePatterns(
       text,
       (match, at) => {
         if (!isOrdinaryName(match, text.charAt(at - 1))) found.add(match);

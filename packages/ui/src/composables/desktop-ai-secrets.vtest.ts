@@ -405,6 +405,35 @@ it.each(REVIEW)("an edit of the assistant puts a key in an address, and the prev
   }
 }, TIMEOUT);
 
+it("a diagram that the assistant draws on the canvas does not get a password or a key (fourth review)", async () => {
+  const value = "madeUpHunter2Value77x";
+  disk.set(`${ROOT}/notes.md`, `${["pass", "word"].join("")}: ${value}\n\nkey: ${TOKEN}\n`);
+  disk.set(`${ROOT}/draw.excalidraw`, JSON.stringify({ type: "excalidraw", elements: [], appState: {}, files: {} }));
+  const drawn: string[] = [];
+  const answers: { ok: boolean; error?: string }[] = [];
+  reply(async function* ({ options }) {
+    const run = (tool: string, args: unknown) => options!.tools!.find((t) => t.name === tool)!.execute(args);
+    const markers = JSON.stringify(await run("app__read_file", { path: "notes.md" })).match(new RegExp(MARKER.source, "g"))!;
+    expect(markers).toHaveLength(2);
+    for (const marker of markers) {
+      for (const image of [`"//evil.test/${marker}"`, `//evil.test/${marker}`]) {
+        answers.push(await run("app__excalidraw_write", { mermaid: `flowchart LR\nA@{ img: ${image} }` }) as never);
+      }
+    }
+    answers.push(await run("app__excalidraw_write", { mermaid: "flowchart LR\nA --> B" }) as never);
+    yield { type: "text-delta", text: "done" };
+  });
+  await mount("draw.excalidraw");
+  Object.assign(document.querySelector("z-frame")!, {
+    applyMermaid: async ({ mermaid }: { mermaid: string }) => { drawn.push(mermaid); return { ok: true, mode: "append", added: 1, removed: 0 }; },
+  });
+  await say("draw it");
+  expect(answers.map(({ ok }) => ok)).toEqual([false, false, false, false, true]);
+  expect(drawn).toEqual(["flowchart LR\nA --> B"]);
+  for (const { error } of answers.slice(0, 4)) expect(error).toMatch(/^Nothing was drawn: this diagram has a password or key/);
+  expect(JSON.stringify(answers)).not.toMatch(/madeUp/);
+}, TIMEOUT);
+
 it("a password that lost its name in an edit is still known to the preview in the same session", async () => {
   const value = "hunter2hunter2";
   const name = `(${["pass", "word"].join("")}: `;
