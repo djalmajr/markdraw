@@ -21,7 +21,10 @@ coverage:
   - `packages/ui/src/composables/collapse-editor.vtest.tsx`
   - `tests/e2e/tauri/collapse-split-keeps-text.e2e.ts`
   - `packages/ui/src/composables/collapse-while-loading.vtest.ts`
+  - `packages/ui/src/composables/desktop-draft-without-folder.vtest.ts`
+  - `tests/e2e/tauri/draft-without-a-folder.e2e.ts`
 files:
+  - packages/ui/src/components/app-shell.tsx
   - packages/ui/src/components/pane-splitter.tsx
   - packages/ui/src/components/tab-bar.tsx
   - packages/ui/src/composables/create-pane-manager.ts
@@ -49,6 +52,7 @@ Comparar ou editar dois arquivos lado a lado.
 9. Variação: arrastar a aba para o outro painel funciona; o layout persiste ao reabrir o aplicativo.
 10. Variação: com um rascunho com texto em um painel e o foco no outro, **fechar a janela** com a preferência "Quit app" → o aplicativo pergunta antes de sair; **clicar em "Cancel"** → ele continua aberto, com os dois painéis e o texto do rascunho. Sem rascunho, o texto digitado logo antes em qualquer um dos painéis é escrito no disco antes de sair. Se o mesmo arquivo tem edições diferentes não salvas nos dois painéis, o texto não salvo do painel ativo é escrito, e o aplicativo pergunta antes de descartar o do outro painel; se nenhum dos dois é o documento ativo, nada é escrito e o aplicativo pergunta, com o nome do arquivo.
 11. Variação: com uma edição não salva de um arquivo em um painel, **abrir o mesmo arquivo no outro painel e recolher o layout antes de a leitura terminar** → fica uma aba só, com o texto editado e ainda marcada como não salva; o fim da leitura, ou uma falha dela, não muda esse texto, e o próximo salvamento o grava. Sem edição em nenhum dos painéis, a aba mostra o texto do disco.
+12. Variação: com um rascunho em um dos painéis, **fechar a única pasta aberta** ("Close Workspace" ou "Close All Workspaces") → o rascunho continua na tela, no painel dele, com a aba e o texto; digitar, salvar (`Ctrl+S`), fechar a aba e sair funcionam como antes. O outro painel mostra a tela inicial quando fica sem documento; se o painel sem documento é o segundo, ele some até uma pasta abrir de novo. **Pressionar `Ctrl+\`** com o rascunho no segundo painel e nenhuma pasta aberta → o layout recolhe e o rascunho passa para o painel que ficou.
 
 ## Resultado esperado
 Dois painéis independentes lado a lado, com foco alternável e layout persistido. Recolher o layout não perde abas nem texto.

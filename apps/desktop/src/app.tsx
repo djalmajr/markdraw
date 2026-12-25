@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { createConverter } from "@markdraw/core/converter.ts";
 import ConvertWorker from "@markdraw/core/convert-worker.ts?worker";
 import type { IndexedFile } from "@markdraw/core/file-index.ts";
@@ -20,7 +20,7 @@ import { createMcpApprovalQueue, type McpApprovalRequest } from "@markdraw/ui/co
 import { AiToolApproval } from "@markdraw/ui/components/ai-tool-approval.tsx";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { createAppState, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
+import { createAppState, holdsDocument, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import { createSessionRestore, documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { exportChatArtifact, savePlanArtifact } from "./lib/ai-artifacts.ts";
@@ -3792,9 +3792,20 @@ export function App() {
           openOnly("help");
         },
         "view.splitEditor": (ev) => {
-          if (rootPaths().size === 0) return;
+          const right = state.paneManager.panes()[1];
+          if (rootPaths().size === 0) {
+            // Only a second pane with a document is on the screen (MRK-276).
+            if (!right || !holdsDocument(right)) return;
+            ev.preventDefault();
+            const shown = [right.tabs.getActiveTab(), ...right.tabs.tabs()].find((tab) => tab?.filePath);
+            state.paneManager.collapseRightPane();
+            flush();
+            const moved = shown && tabStore().findTabByFile(shown.filePath, shown.rootId);
+            if (moved && !tabStore().activeTabId()) void handleActivateTab(moved.id);
+            return;
+          }
           ev.preventDefault();
-          if (state.paneManager.panes().length >= 2) state.paneManager.collapseRightPane();
+          if (right) state.paneManager.collapseRightPane();
           else state.paneManager.splitFromActive();
         },
         "view.focusFirstPane": (ev) => {
@@ -3878,6 +3889,10 @@ export function App() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   });
+
+  /** The bars follow every pane: the draft may be in the one not in use. */
+  const hasTabStrip = createMemo(() => rootPaths().size > 0 || tabStore().tabs().length > 0
+    || state.paneManager.panes().some(holdsDocument));
 
   const customWindowFrame = usesCustomWindowFrame(navigator.platform);
 
@@ -3964,9 +3979,9 @@ export function App() {
       importOpenCodeMcps={importOpenCode()}
       onImportOpenCodeMcpsChange={toggleImportOpenCode}
       showRecentHistory={true}
-      showEditorTabs={rootPaths().size > 0 || tabStore().tabs().length > 0}
-      showNavButtons={rootPaths().size > 0 || tabStore().tabs().length > 0}
-      showToolbar={rootPaths().size > 0 || tabStore().tabs().length > 0}
+      showEditorTabs={hasTabStrip()}
+      showNavButtons={hasTabStrip()}
+      showToolbar={hasTabStrip()}
       showSidebar={state.sidebarVisible() && rootPaths().size > 0}
       showWindowControls={customWindowFrame}
       showCloseBehaviorToggle={true}
