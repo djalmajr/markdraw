@@ -79,6 +79,9 @@ export interface AiSkillEntry {
  *  registry (type-only), which parks and restores the composer's tracked
  *  tokens as-is. */
 export type TrackedRef = { entry: AiMentionEntry; kind: "mention" } | { itemId: string; kind: "item" };
+/** A reference of a message that was sent or queued and did not settle yet:
+ *  how many messages hold it, and whether the person took it out meanwhile. */
+type ConsumedRef = { count: number; ref: TrackedRef; removed?: boolean };
 type SlashMatch =
   | { command: SlashCommandDef; description?: string; kind: "command"; name: string }
   | { description?: string; kind: "skill"; name: string; skill: AiSkillEntry };
@@ -129,7 +132,7 @@ export interface AiPanelProps {
   /** The active-document chip (read via tool, shown for awareness), or null.
    *  Sending and counting use the host-provided sentContextItems projection;
    *  this chip remains the display-only active-file indicator. */
-  activeFileContext?: { label: string; path?: string } | null;
+  activeFileContext?: { label: string; path?: string; rootId?: string } | null;
   /** Host side of host-requested inline references (a selection chip →
    *  composer "@token"): this panel registers a consumer on mount and the
    *  host hands each request to it. A request made while no composer was
@@ -236,6 +239,12 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // ── Edit-and-resend (a past user turn loaded into the composer) ─────────
   const [editing, setEditing] = createSignal<{ index: number } | null>(null);
+
+  /** How many messages after the edited one the resend replaces. */
+  const replacedCount = (): number => {
+    const edit = editing();
+    return edit ? Math.max(0, props.store.messages().length - edit.index - 1) : 0;
+  };
 
   // The panel is a single instance fed the ACTIVE session's store — a pending
   // edit must die on chat switch or its index would truncate the wrong chat.
@@ -545,10 +554,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   });
 
   function syncSkill(ta: HTMLTextAreaElement): void {
-    if (!props.skills?.length) {
-      setSkillQuery(null);
-      return;
-    }
+    // Tracked with no skill loaded too: opening asks the host for them, and
+    // the list shows by itself when they arrive (MRK-154).
     const upToCaret = ta.value.slice(0, ta.selectionStart ?? ta.value.length);
     const match = SKILL_RE.exec(upToCaret);
     if (match) {
@@ -560,6 +567,26 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       setSkillQuery(null);
     }
   }
+
+  /** The field lost the focus with no list on the screen: a list that arrives
+   *  now must not open over what the person is doing. */
+  function forgetWaitingSkill(): void {
+    if (skillQuery() !== null && skillMatches().length === 0) setSkillQuery(null);
+  }
+
+  // The skills arrive with no key pressed: moving the caret sends no input
+  // event, so what is before it is read again. Off the "$" word, the list stays
+  // closed and Enter sends the message.
+  createEffect(
+      () => props.skills,
+      () =>
+        untrack(() => {
+          if (skillQuery() === null || !textarea) return;
+          const upToCaret = textarea.value.slice(0, textarea.selectionStart ?? textarea.value.length);
+          const match = SKILL_RE.exec(upToCaret);
+          if ((match?.[2] ?? null) !== skillQuery()) setSkillQuery(match?.[2] ?? null);
+        }),
+    );
 
   createEffect(
       () => skillQuery() !== null,
@@ -599,7 +626,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   // actually fires — counted, because the SAME ref can ride two in-flight
   // sends (a steering send while a turn streams).
   const [inlineRefs, setInlineRefs] = createSignal<Map<string, TrackedRef>>(new Map());
-  const [consumedRefs, setConsumedRefs] = createSignal<Map<string, number>>(new Map());
+  const [consumedRefs, setConsumedRefs] = createSignal<Map<string, ConsumedRef>>(new Map());
   // Mention identities whose context item didn't exist yet at removal time
   // (the host resolves file content ASYNC, so a token can die before its
   // item lands). Item refs never queue here — their item exists synchronously
@@ -880,7 +907,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       const next = new Map(prev);
       for (const ref of tracked.values()) {
         const identity = refIdentity(ref);
-        next.set(identity, (next.get(identity) ?? 0) + 1);
+        // Referenced again: this send needs the item, whatever was removed before.
+        next.set(identity, { count: (next.get(identity)?.count ?? 0) + 1, ref });
       }
       return next;
     });
@@ -906,12 +934,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       const next = new Map(consumedRefs());
       for (const ref of tracked.values()) {
         const identity = refIdentity(ref);
-        const count = next.get(identity) ?? 0;
-        if (count <= 1) {
-          next.delete(identity);
-          released.push(ref);
+        const consumed = next.get(identity);
+        if (consumed && consumed.count > 1) {
+          next.set(identity, { ...consumed, count: consumed.count - 1 });
         } else {
-          next.set(identity, count - 1);
+          next.delete(identity);
+          // Removed meanwhile: a second removal would wait for an item that
+          // never comes, and take the next mention of the same file.
+          if (!consumed?.removed) released.push(ref);
         }
       }
       setConsumedRefs(next);
@@ -921,6 +951,49 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       }
     };
     void sent.then(release, release);
+  }
+
+  /** True when `file` is the document of the active-file chip. The folder
+   *  counts when both sides know theirs: two folders can hold the same path. */
+  function isActiveFile(file: { kind?: string; path?: string; rootId?: string }): boolean {
+    const active = props.activeFileContext;
+    return (
+      !!active &&
+      active.path !== undefined &&
+      file.path === active.path &&
+      file.kind !== "folder" &&
+      file.kind !== "dir" &&
+      file.kind !== "selection" &&
+      (file.rootId === undefined || active.rootId === undefined || file.rootId === active.rootId)
+    );
+  }
+
+  /** "Remove from context" on the chip of the active file. The chip stands for
+   *  the file however it got into the context, so its mention goes too: after
+   *  this the file is not sent (MRK-65). A mention token stays in the text as
+   *  plain words. */
+  function removeActiveFile(): void {
+    const kept = new Map(inlineRefs());
+    for (const [token, ref] of inlineRefs()) {
+      if (ref.kind !== "mention" || !isActiveFile(ref.entry)) continue;
+      kept.delete(token);
+      // Not landed yet: sweep it on arrival.
+      if (!findMentionItem(ref.entry)) removeTrackedRef(ref);
+    }
+    if (kept.size !== inlineRefs().size) setInlineRefs(kept);
+    // A message already sent or queued reads the context when it runs, so its
+    // mention goes too, also when the file is still being read.
+    const consumed = new Map(consumedRefs());
+    for (const [identity, sent] of consumed) {
+      if (sent.removed || sent.ref.kind !== "mention" || !isActiveFile(sent.ref.entry)) continue;
+      consumed.set(identity, { ...sent, removed: true });
+      if (!findMentionItem(sent.ref.entry)) removeTrackedRef(sent.ref);
+    }
+    setConsumedRefs(consumed);
+    for (const item of props.contextItems ?? []) {
+      if (isActiveFile(item)) props.onRemoveContext?.(item.id);
+    }
+    props.onDismissActiveFile?.();
   }
 
   /** Identities hidden from the chips bar: items represented by a live (or
@@ -941,6 +1014,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       // keep showing.
       if (hidden.has(`item\n${item.id}`)) return false;
       if (item.kind === "selection") return true;
+      // MRK-65: the active file already has its chip.
+      if (isActiveFile(item)) return false;
       const identity = itemIdentity(item);
       return identity === null || !hidden.has(identity);
     }),
@@ -1135,6 +1210,12 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     setInput(next);
     setInlineRefs((prev) => new Map(prev).set(token, { entry: file, kind: "mention" }));
     setMentionQuery(null);
+    // Wanted again: an earlier removal still waiting must not take it.
+    setPendingRemovals((prev) => {
+      const next = new Set(prev);
+      next.delete(mentionIdentity(file));
+      return next;
+    });
     props.onMention?.(file);
     queueMicrotask(() => {
       ta.focus();
@@ -1224,8 +1305,17 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       e.preventDefault();
       submit();
     } else if (e.key === "Escape") {
-      // Escape also abandons an in-progress edit (composer back to empty).
-      cancelEditing();
+      // A search without a result has no list to close, but it is still what
+      // Escape leaves first (MRK-61). Only an in-progress edit is abandoned
+      // with its text; a draft is never erased by Escape.
+      if (slashQuery() !== null || skillQuery() !== null || mentionQuery() !== null) {
+        e.preventDefault();
+        setSlashQuery(null);
+        setSkillQuery(null);
+        setMentionQuery(null);
+      } else if (editing()) {
+        cancelEditing();
+      }
     }
   }
 
@@ -1300,6 +1390,9 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                   reasoningMs={msg.reasoningMs}
                   sources={msg.sources}
                   incomplete={msg.incomplete}
+                  error={msg.error}
+                  errorIsNew={msg.error !== undefined && msg.error === props.store.error()}
+                  onOpenFile={props.store.openFile}
                   // Any user turn can be edited-and-resent: the click loads its
                   // content into the composer (the store guards re-runs while a
                   // turn streams).
@@ -1339,7 +1432,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             </Show>
           </Show>
           <Show when={props.approval}>{(approval) => approval()}</Show>
-          <Show when={props.store.error()}>
+          {/* The failure of a reply is shown with the reply. */}
+          <Show when={props.store.error() !== props.store.messages().at(-1)?.error && props.store.error()}>
             {(err) => (
               <div class="ai-error" role="alert">
                 {(useLocale(), err().code === "no_provider" ? m.ai_error_no_provider() : err().message || m.ai_error_generic())}
@@ -1377,8 +1471,18 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         <Show when={editing()}>
           <div class="ai-editing-bar">
             <span class="ai-editing-label">{(useLocale(), m.ai_message_edit())}</span>
+            <Show when={replacedCount() > 0}>
+              <span>
+                {(
+                  useLocale(),
+                  replacedCount() === 1
+                    ? m.ai_message_edit_replaces_one()
+                    : m.ai_message_edit_replaces({ count: replacedCount() })
+                )}
+              </span>
+            </Show>
             <button
-              aria-label={(useLocale(), m.ai_context_remove())}
+              aria-label={(useLocale(), m.ai_message_edit_cancel())}
               class="ai-context-chip-x"
               type="button"
               onClick={cancelEditing}
@@ -1397,7 +1501,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               <button
                 type="button"
                 class="ai-context-chip-x"
-                aria-label={(useLocale(), m.ai_context_remove())}
+                aria-label={(useLocale(), m.ai_queued_cancel())}
                 onClick={() => props.store.cancelQueued()}
               >
                 <IconX width={11} height={11} />
@@ -1416,7 +1520,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                     type="button"
                     class="ai-context-chip-x"
                     aria-label={(useLocale(), m.ai_context_remove())}
-                    onClick={() => props.onDismissActiveFile?.()}
+                    onClick={removeActiveFile}
                   >
                     <IconX width={11} height={11} />
                   </button>
@@ -1579,6 +1683,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                 syncSkill(e.currentTarget);
               }}
               onKeyDown={onKeyDown}
+              onBlur={forgetWaitingSkill}
               onScroll={(e) => {
                 if (highlightEl) highlightEl.scrollTop = e.currentTarget.scrollTop;
               }}

@@ -21,6 +21,16 @@ export interface ToolActivity {
   args?: unknown;
   status: "running" | "done" | "error";
   result?: unknown;
+  /** The file this call created or changed, located when the call ended. The
+   *  path in `args` alone is not enough later: the same relative path exists
+   *  in other folders, and the open folders change. */
+  file?: ChatFileLocation;
+}
+
+/** A file on the disk: the folder it was opened from and the path inside it. */
+export interface ChatFileLocation {
+  rootPath: string;
+  path: string;
 }
 
 /** Per-run telemetry captured from the provider's terminal `usage` stream
@@ -67,6 +77,9 @@ export interface ChatTurn {
   sources?: ChatTurnSource[];
   /** The engine ended the run without a complete answer. */
   incomplete?: "empty" | "pending";
+  /** Why this reply failed (assistant turns only). It stays with the reply:
+   *  `store.error()` is only the failure of the last send. */
+  error?: AiChatError;
   /** Context metadata used for this user turn. The raw context text is not
    *  stored; this is only the small display/debug snapshot shown in chat. */
   context?: ChatTurnContextItem[];
@@ -82,6 +95,19 @@ export interface ChatTurn {
 export type AiChatError =
   | { code: AIErrorCode; message: string }
   | { code: "no_provider"; message?: undefined };
+
+/** A turn that exists only to show a failure: nothing arrived before it. The
+ *  model never sees it. */
+function isFailureOnly(turn: ChatTurn): boolean {
+  return (
+    turn.error !== undefined &&
+    turn.content === "" &&
+    !turn.tools?.length &&
+    !turn.reasoning &&
+    !turn.sources?.length &&
+    turn.incomplete === undefined
+  );
+}
 
 export interface AiChatStore {
   /** Completed turns (user + assistant). */
@@ -131,6 +157,9 @@ export interface AiChatStore {
   restoreCheckpoint(index: number): void;
   /** Clear history, error and any in-flight turn. */
   clear(): void;
+  /** Open a file that a reply created or changed, by the place recorded when
+   *  the call ended. Absent when the host cannot open files. */
+  openFile?: (file: ChatFileLocation) => void;
   /** The default system prompt applied to turns, if the host configured one
    *  (used by the context-usage display). */
   systemPrompt(): string | undefined;
@@ -170,6 +199,11 @@ export interface AiChatStoreConfig {
   /** Called when an assistant turn finalizes with non-empty text (used by Plan
    *  mode to persist the produced plan). */
   onAssistantTurn?: (content: string) => void;
+  /** Where the path of a finished tool call is on the disk, or null when the
+   *  host cannot tell. */
+  locateFile?: (path: string, source?: string) => ChatFileLocation | null;
+  /** Host side of `AiChatStore.openFile`. */
+  openFile?: (file: ChatFileLocation) => void;
   /** Engine-level Accept/Reject gate for prompt-tier tools, forwarded into
    *  ChatOptions. When set, pass UNWRAPPED tools (the engine enforces). */
   onApprovalRequest?: (req: {
@@ -208,6 +242,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   // while the turn's finally-append is still pending.
   let turnReasoningMs: number | undefined;
   let turnIncomplete: "empty" | "pending" | undefined;
+  let turnError: AiChatError | undefined;
   const [streaming, setStreaming] = createSignal(false);
   const [error, setError] = createSignal<AiChatError | null>(null);
   const [queued, setQueued] = createSignal<string | null>(null);
@@ -351,6 +386,19 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     await drainQueue();
   }
 
+  /** The `file` of a finished call that names one, or nothing to add. The app's
+   *  edit tool answers with `editedPath` when it edited another path than the
+   *  one it was asked for. */
+  function locatedFile(activity: ToolActivity, result: unknown): { file?: ChatFileLocation } {
+    const field = (value: unknown, name: string): unknown =>
+      typeof value === "object" && value !== null ? (value as Record<string, unknown>)[name] : undefined;
+    const edited = activity.source === "app" ? field(result, "editedPath") : undefined;
+    const path = edited ?? field(activity.args, "path");
+    if (typeof path !== "string" || !path.trim()) return {};
+    const file = config.locateFile?.(path.trim(), activity.source);
+    return file ? { file } : {};
+  }
+
   /** Streams one assistant turn for `history` (which must end with the user
    *  turn being answered): provider resolution, the streaming buffer, tool
    *  activity, and the finally-append of the consolidated reply. Shared by
@@ -368,6 +416,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     setReasoningStartedAt(null);
     turnReasoningMs = undefined;
     turnIncomplete = undefined;
+    turnError = undefined;
     setToolActivity([]);
     setStreaming(true);
     controller = new AbortController();
@@ -378,9 +427,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // Inject the explicit context (attached files/selections) into the latest
     // user message that's SENT to the model — the stored/displayed turn above
     // stays clean so the chat doesn't show the raw context dump.
-    const lastIndex = history.length - 1;
     const context = opts?.context ?? resolveContext(history);
-    const aiMessages: AIMessage[] = history.map((t, i) => ({
+    const sent = history.filter((t) => !isFailureOnly(t));
+    const lastIndex = sent.length - 1;
+    const aiMessages: AIMessage[] = sent.map((t, i) => ({
       role: t.role,
       content: i === lastIndex && context.preamble ? `${context.preamble}\n\n${t.content}` : t.content,
     }));
@@ -453,7 +503,12 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
           setToolActivity((prev) =>
             prev.map((a) =>
               a.toolCallId === part.toolCallId
-                ? { ...a, status: isError ? "error" : "done", result: part.result }
+                ? {
+                    ...a,
+                    status: isError ? "error" : "done",
+                    result: part.result,
+                    ...(isError ? {} : locatedFile(a, part.result)),
+                  }
                 : a,
             ),
           );
@@ -466,7 +521,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         } else if (part.type === "error") {
           // `aborted` is user-initiated — keep the partial reply, no error UI.
           if (part.code !== "aborted") {
-            setError({ code: part.code, message: part.message });
+            turnError = { code: part.code, message: part.message };
           }
           break;
         } else if (part.type === "done") {
@@ -475,10 +530,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         // `citation` parts are ignored until file:line grounding lands.
       }
     } catch (e) {
-      setError({
+      turnError = {
         code: "unknown",
         message: e instanceof Error ? e.message : String(e),
-      });
+      };
     } finally {
       const finalText = streamingText();
       const turnTools = toolActivity();
@@ -488,12 +543,15 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       const finalReasoningMs =
         turnReasoningMs ?? (startedAt !== null ? Date.now() - startedAt : undefined);
       const finalIncomplete = turnIncomplete;
+      const finalError = turnError;
+      if (finalError) setError(finalError);
       if (
         finalText.length > 0 ||
         turnTools.length > 0 ||
         finalReasoning.length > 0 ||
         finalSources.length > 0 ||
-        finalIncomplete !== undefined
+        finalIncomplete !== undefined ||
+        finalError !== undefined
       ) {
         setMessages((prev) => [
           ...prev,
@@ -506,6 +564,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
               : {}),
             ...(finalSources.length > 0 ? { sources: finalSources } : {}),
             ...(finalIncomplete !== undefined ? { incomplete: finalIncomplete } : {}),
+            ...(finalError !== undefined ? { error: finalError } : {}),
             ...(turnTools.length ? { tools: turnTools } : {}),
             ...(turnUsage ? { usage: turnUsage } : {}),
           },
@@ -518,6 +577,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       setReasoningStartedAt(null);
       turnReasoningMs = undefined;
       turnIncomplete = undefined;
+      turnError = undefined;
       setToolActivity([]);
       setStreaming(false);
       controller = null;
@@ -545,6 +605,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     setReasoningStartedAt(null);
     turnReasoningMs = undefined;
     turnIncomplete = undefined;
+    turnError = undefined;
     setToolActivity([]);
     setError(null);
   }
@@ -589,6 +650,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     cancel,
     restoreCheckpoint,
     clear,
+    ...(config.openFile ? { openFile: config.openFile } : {}),
     systemPrompt,
     listTools,
     sessionId,

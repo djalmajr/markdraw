@@ -15,6 +15,11 @@ export function formatChatTranscript(title: string, turns: ChatTurn[]): string {
   for (const turn of turns) {
     lines.push(`## ${ROLE_HEADING[turn.role]}`, "");
     if (turn.content.trim()) lines.push(turn.content.trimEnd(), "");
+    if (turn.error) {
+      const reason = turn.error.message?.trim();
+      // A quote, each line of the reason in it.
+      lines.push(...["Response failed.", ...(reason ? reason.split(/\r?\n/) : [])].map((line) => `> ${line}`), "");
+    }
     if (turn.tools?.length) {
       for (const t of turn.tools) {
         const src = t.source && t.source !== "app" ? ` · ${t.source}` : "";

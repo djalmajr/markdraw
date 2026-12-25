@@ -130,6 +130,7 @@ import {
   type ExcalidrawMermaidOutcome,
   type ExcalidrawMermaidRequest,
   type ExcalidrawTargetFileOutcome,
+  resolveWorkspacePath,
 } from "./lib/ai-tools.ts";
 // Spec-based diagram generation (host-side, DOM-free): build + validate + merge
 // into the open project's .excalidraw files.
@@ -183,6 +184,7 @@ import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
 import { buildAnchorIndex } from "@markdraw/core/asciidoc-anchors.ts";
 import { flattenWorkspace } from "@markdraw/core/file-index.ts";
 import { createAnchorNavigation, type AnchorIndexState } from "./lib/anchor-navigation.ts";
+import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
 import { fetchMediaBytes, routeMediaAsset } from "./lib/media-asset.ts";
@@ -463,8 +465,37 @@ export function App() {
     onToolApprovalRequest: (req) => requestToolApproval(req),
     // Plan mode persists each produced plan under the workspace's .markdraw/plans.
     onPlanComplete: handlePlanComplete,
+    // The rows of the files that a reply created or changed.
+    locateChatFile: (path, source) => chatFiles.locate(path, source),
+    openChatFile: (file) => { void chatFiles.open(file); },
     // Chat tab "Export" → native Save As, defaulting to .markdraw/chats.
     onExportChat: handleExportChat,
+  });
+
+  const chatFiles = createAiChatFiles({
+    roots: () => rootPaths(),
+    resolveToolPath: (path) => {
+      const resolved = resolveWorkspacePath(Array.from(rootPaths().values()), path);
+      return "error" in resolved ? null : { rootPath: resolved.root.path, path: resolved.rel };
+    },
+    // Any other read error (a binary file, a permission) is told by the loader.
+    isGone: async ({ rootPath, path }) => {
+      try {
+        await readFileContent(`${rootPath}/${path}`);
+        return false;
+      } catch (e) {
+        return /os error (?:2|3|20)\b/i.test(String(e));
+      }
+    },
+    openFile: (path, rootId) =>
+      tabActions.openFile(
+        { kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path },
+        rootId,
+      ),
+    onGone: (path) =>
+      showToast({ title: m.ai_message_file_gone(), description: path, duration: 4000 }),
+    onFolderClosed: (path) =>
+      showToast({ title: m.ai_message_file_folder_closed(), description: path, duration: 4000 }),
   });
 
   // Load the AI config (ai.json merged with builtins) once at startup, then

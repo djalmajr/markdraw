@@ -1,23 +1,8 @@
-// Bugbash AT4/AT14 (ai-attachments-and-context explore triage,
-// 2026-12-16, phase 1 static): opening notes.md shows its
-// active-document chip, and tree "Add to chat" on the same file
-// adds a second, identical "notes.md" chip (AT14 saw the same
-// duplication for guide.adoc, one entry without its own remove
-// control in the tree reading). Verdict: app defect (display).
-// The chip row renders the active-file chip (activeFileContext,
-// packages/ui/src/composables/create-app-state.ts — label-only,
-// read through the tool) AND every explicit context item, with
-// no suppression of an item that duplicates the active path;
-// the dedupe exists only at send time in getContext ("skip one
-// that just duplicates the active file by path",
-// create-app-state.ts), so the user sees two undistinguished
-// chips for one file. AT7 (guide.adoc "loses" the notes.md chip)
-// is the MRK-46 bubbling manifestation — the menu click opens
-// guide.adoc, so the active chip follows it — covered by the
-// MRK-46 fix, not re-drafted here. Expected failure until the
-// chip row shows the active file once.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Bugbash AT4/AT14 (MRK-65): opening notes.md shows its chip, and "Add to
+// chat" on the same file added a second, identical one. The chip row shows the
+// active file once now, and its "Remove from context" takes the file out
+// however it got in: after it nothing of the file is sent. Unit proof:
+// packages/ui/src/components/ai-panel-conversation.vtest.tsx.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,7 +69,6 @@ describe("bugbash AT4 duplicate context chip", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AT4 app defect: chip row renders the active-file chip and the explicit mention item for the same path side by side",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -105,6 +89,12 @@ describe("bugbash AT4 duplicate context chip", () => {
       expect(
         await settled(() => screen.getByRole("button", /remove from context/i).count()),
       ).toBe(1);
+
+      // Removed once, the file is out: no second chip takes its place.
+      await screen.getByRole("button", /remove from context/i).tap();
+      expect(
+        await settled(() => screen.getByRole("button", /remove from context/i).count()),
+      ).toBe(0);
     },
   );
 });
