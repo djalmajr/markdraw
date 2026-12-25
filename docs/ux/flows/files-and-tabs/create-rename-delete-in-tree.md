@@ -12,11 +12,17 @@ coverage:
   - `tests/e2e/tauri/golden-path.e2e.ts:103`
   - `tests/e2e/tauri/rename-same-name-in-two-folders.e2e.ts:106`
   - `tests/e2e/tauri/create-with-hidden-sidebar.e2e.ts:95`
-  - `packages/ui/src/components/create-entry-place.vtest.tsx:132`
+  - `packages/ui/src/components/create-entry-place.vtest.tsx:143`
+  - `packages/ui/src/components/create-entry-place.vtest.tsx:208`
+  - `packages/ui/src/components/file-tree-name-field.vtest.tsx:147`
+  - `tests/e2e/tauri/refused-name-stays-in-field.e2e.ts:100`
 files:
   - packages/ui/src/components/file-tree.tsx
   - packages/ui/src/components/file-tree-item.tsx
   - packages/ui/src/components/create-row.tsx
+  - packages/ui/src/components/file-tree-name-field.tsx
+  - packages/core/src/entry-name.ts
+  - apps/desktop/src/lib/create-entry.ts
   - packages/ui/src/components/confirm-dialog.tsx
   - apps/desktop/src/lib/folder.ts
   - apps/desktop/src/lib/fs.ts
@@ -30,11 +36,14 @@ Criar e organizar arquivos sem sair do aplicativo.
 1. No menu de ações do workspace ("Workspace actions"), **clicar em "New File"** → campo inline com o placeholder "name.md"; **digitar `idea.md` e pressionar Enter** → o arquivo é criado e aberto.
 2. No menu ⋯ da linha, **clicar em "Rename"** → renomeação inline do arquivo.
 3. No menu da linha, **clicar em "Move to Trash"** → após confirmar, a entrada sai da árvore.
-4. **Clicar em "New Folder"** → cria uma pasta pelo mesmo campo inline.
-5. Variação: **`Ctrl+N` cria arquivo e `Ctrl+Shift+N` cria pasta**; nome vazio ou com `../` é recusado; **Esc cancela** a criação inline.
+4. **Clicar em "New Folder"** → cria uma pasta pelo mesmo campo inline. Em "New File" e "New Folder", **digitar um caminho como `notes/today.md`** → as pastas que faltam são criadas, e o arquivo novo aparece na árvore e abre.
+5. Variação: **`Ctrl+N` cria arquivo e `Ctrl+Shift+N` cria pasta**; nome vazio cancela; **Esc cancela** a criação inline, sem mensagem.
 6. Variação: com **duas pastas abertas que têm um arquivo de mesmo nome**, selecionar o da segunda pasta e **pressionar `F2`** → só essa linha entra em edição; **digitar o novo nome e pressionar Enter** → só o arquivo da segunda pasta muda na árvore e em disco.
 7. Variação: com **um documento aberto**, uma **pasta** ou um **arquivo que não está aberto** também pode ser renomeado, por `F2` ou pelo menu → a linha continua em edição até o Enter e o documento aberto continua aberto. Durante a edição, `Ctrl+Tab` não troca de aba; um clique fora da linha confirma o nome digitado, e Esc cancela.
 8. Variação: com a **barra lateral oculta**, `Ctrl+N`, `Ctrl+Shift+N` ou os comandos "New File" e "New Folder" da paleta → a barra lateral aparece e o campo de nome abre com o foco, com as pastas acima dele abertas. A barra continua visível depois do Enter ou do Esc. Um filtro digitado na árvore continua valendo, e a pasta do campo aparece enquanto ele está aberto.
+9. Variação: em "New File", "New Folder" ou "Rename", **digitar um nome que já existe, um nome inválido (`../x.md`, `a//b.md`, com `\` ou `:`, ou com `/` no "Rename") ou um nome que o disco recusa e pressionar Enter** → o campo continua aberto com o texto e o foco, e o motivo aparece logo abaixo. **Digitar de novo** → o motivo some. **Clicar fora** → o campo e o motivo ficam, e o foco vai para onde a pessoa clicou. **Esc** → fecha sem mensagem.
+10. Variação: com o campo aberto, **fechar o workspace, ocultar a barra lateral ou fechar a pasta do campo** → o pedido termina; se havia um nome digitado, um aviso diz que ele não foi gravado.
+11. Variação: em **modo leitura**, `Ctrl+N` ou "New File" da paleta → nenhum campo abre; um aviso diz para sair do modo leitura. Com o documento em uma **pasta que a árvore não lista**, um aviso diz qual é a pasta.
 
 ## Resultado esperado
 Criação, renomeação e lixeira refletem na árvore e em disco.

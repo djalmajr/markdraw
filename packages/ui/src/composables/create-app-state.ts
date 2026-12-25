@@ -114,6 +114,7 @@ import {
 } from "@markdraw/core/favorites.ts";
 import { fileKind, isMdFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import { extractTocFromHtml } from "../lib/html-fragment.ts";
+import * as m from "@markdraw/i18n";
 import type { DocumentNotice } from "../components/pane-notice.tsx";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -359,9 +360,20 @@ export function createAppState(config: AppStateConfig) {
   const [editingPath, setEditingPath] = createSignal<QualifiedPath | null>(null);
   const [creatingAt, setCreatingAtSignal] = createSignal<CreatingAt | null>(null);
   /** The name field is a row of the file tree, so asking for one shows the
-   *  sidebar. Reader mode hides it on purpose and stays as it is. */
+   *  sidebar. Reader mode hides it on purpose and stays as it is: the request
+   *  ends there, and the person reads why. */
   function setCreatingAt(target: CreatingAt | null): void {
-    if (target && !readerMode()) setSidebarVisible(true);
+    if (target && readerMode()) {
+      // Loaded here: this module also runs where components do not compile (the
+      // Bun tests of the desktop app).
+      const title = m.tree_create_reader_mode();
+      void import("../components/ui/toast.tsx").then(({ showToast }) => {
+        showToast({ title, variant: "warning", duration: 8000 });
+      });
+      setCreatingAtSignal(null);
+      return;
+    }
+    if (target) setSidebarVisible(true);
     setCreatingAtSignal(target);
   }
   const [moveClipboard, setMoveClipboard] = createSignal<MoveClipboard | null>(null);
@@ -611,6 +623,13 @@ export function createAppState(config: AppStateConfig) {
       return next;
     });
   }
+  // The name field of a new entry goes away with the file tree.
+  createEffect(
+    () => readerMode() || !sidebarVisible(),
+    (treeHidden) => {
+      if (treeHidden) setCreatingAtSignal(null);
+    },
+  );
   // Backlink index — host (desktop / extension) builds it by reading
   // every workspace file. AppState owns the signal so the right
   // gutter can read incoming-references for the active doc without

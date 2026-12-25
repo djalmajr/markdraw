@@ -14,6 +14,7 @@ import { createPaneManager } from "../composables/create-pane-manager.ts";
 import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.ts";
 import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
+import { createEntryHandler } from "../../../../apps/desktop/src/lib/create-entry.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { FileTree } from "./file-tree.tsx";
 import { ConfirmDialog } from "./confirm-dialog.tsx";
@@ -1538,6 +1539,12 @@ describe("FileTree inline rename while a document is open", () => {
           disk.set(`${args.root}/${args.newRelative}${path.slice(from.length)}`, text);
         }
       }
+      if (command === "create_file") {
+        const path = `${args.root}/${args.relative}`;
+        await holds.get(`create_file ${path}`);
+        if (disk.has(path)) throw "file already exists";
+        disk.set(path, "");
+      }
       return command === "plugin:event|listen" ? 1 : undefined;
     };
     vi.stubGlobal("__TAURI_INTERNALS__", { invoke, transformCallback: () => 1, convertFileSrc: (path: string) => path });
@@ -1550,15 +1557,15 @@ describe("FileTree inline rename while a document is open", () => {
     vi.unstubAllGlobals();
   });
 
-  /** The files right under `root`, and one level of folders below it. */
-  function readDir(root: string): FSEntry[] {
-    const paths = [...disk.keys()].filter((path) => path.startsWith(`${root}/`)).map((path) => path.slice(root.length + 1));
-    const folders = new Set(paths.filter((path) => path.includes("/")).map((path) => path.split("/")[0]!));
+  /** The files and folders under `root`; `parent` is where the paths start. */
+  function readDir(root: string, parent = ""): FSEntry[] {
+    const names = [...disk.keys()]
+      .filter((path) => path.startsWith(`${root}/${parent}`))
+      .map((path) => path.slice(root.length + 1 + parent.length));
+    const folders = new Set(names.filter((name) => name.includes("/")).map((name) => name.split("/")[0]!));
     return [
-      ...[...folders].sort().map((name) =>
-        dir(name, paths.filter((path) => path.startsWith(`${name}/`)).map((path) => file(path.slice(name.length + 1), path))),
-      ),
-      ...paths.filter((path) => !path.includes("/")).sort().map((path) => file(path)),
+      ...[...folders].sort().map((name) => dir(name, readDir(root, `${parent}${name}/`), parent + name)),
+      ...names.filter((name) => !name.includes("/")).sort().map((name) => file(name, parent + name)),
     ];
   }
 
@@ -1613,6 +1620,11 @@ describe("FileTree inline rename while a document is open", () => {
           selectedRootId={app.state.selectedRootId()}
           onSelect={(entry, rootId) => { void app.actions.openFile(entry, rootId); }}
           onRename={app.folder.handleRename}
+          onCreate={createEntryHandler({
+            folder: app.folder,
+            findEntry: app.state.findEntryByPath,
+            open: (entry, rootId) => app.actions.openFile(entry, rootId),
+          })}
         />
       </AppProvider>
     ));
@@ -1713,7 +1725,7 @@ describe("FileTree inline rename while a document is open", () => {
     expect(app.editing()).toEqual([]);
   });
 
-  it("a rename that fails puts the name back and closes the edit", async () => {
+  it("a rename the disk refuses keeps the edit with the typed name, and Escape puts the old one back", async () => {
     const app = await mountApp("/a");
     await app.open("/a/notes.md");
     await app.chooseRename("/a/other.md");
@@ -1721,15 +1733,65 @@ describe("FileTree inline rename while a document is open", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       fireEvent.keyDown(typeName("moved.md"), { key: "Enter" });
-      release(new Error("Permission denied"));
+      release(new Error("Permission denied (os error 13)"));
+      await settle();
+      expect(app.editing()).toEqual(["/a/other.md"]);
+      expect(app.name("/a/other.md").textContent).toBe("moved.md");
+      expect(document.activeElement).toBe(app.name("/a/other.md"));
+      expect(disk.has("/a/other.md")).toBe(true);
+      fireEvent.keyDown(app.name("/a/other.md"), { key: "Escape" });
       await settle();
       expect(app.editing()).toEqual([]);
       expect(app.name("/a/other.md").textContent).toBe("other.md");
       expect(document.activeElement).toBe(app.row("/a/other.md").closest("nav"));
-      expect(disk.has("/a/other.md")).toBe(true);
     } finally {
       errors.mockRestore();
     }
+  });
+
+  describe("a new file with a path", () => {
+    async function typePath(app: Awaited<ReturnType<typeof mountApp>>, parentPath: string, path: string) {
+      app.state.setCreatingAt({ parentPath, rootId: "/a", kind: "file" });
+      await settle();
+      fireEvent.input(document.activeElement!, { target: { value: path } });
+      fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+      await settle();
+    }
+    const field = () => document.querySelector<HTMLInputElement>(".tree-create-input");
+
+    it.each([
+      ["", "notes/today.md", "notes/today.md"],
+      ["", "x/y/z", "x/y/z.md"],
+      ["docs", "notes/today.md", "docs/notes/today.md"],
+    ])("parent «%s»: %s is created, shown and opened in folders that were not in the tree", async (parent, typed, created) => {
+      const app = await mountApp("/a");
+      await app.open("/a/notes.md");
+      await typePath(app, parent, typed);
+      expect(disk.get(`/a/${created}`)).toBe("");
+      expect(field()).toBeNull();
+      expect(app.row(`/a/${created}`).classList.contains("selected")).toBe(true);
+      expect(app.document()).toEqual([`/a/${created}`, created, ""]);
+    });
+
+    it("the tree is read again while the disk works: the path stays, and the file opens after it", async () => {
+      const app = await mountApp("/a");
+      const release = hold("create_file /a/docs/notes/today.md");
+      await typePath(app, "docs", "notes/today.md");
+      const before = field();
+      // The folder of the path is on the disk before its file.
+      disk.set("/a/docs/notes/other.md", "other");
+      await app.folder.refreshAllRoots();
+      await settle();
+      expect(app.names()).toContain("notes");
+      expect(field()).not.toBe(before);
+      expect(field()!.value).toBe("notes/today.md");
+      expect(document.activeElement).toBe(field());
+      release();
+      await settle();
+      expect(field()).toBeNull();
+      expect(app.document()[0]).toBe("/a/docs/notes/today.md");
+      expect(app.names()).toContain("today.md");
+    });
   });
 
   it("keeps the edit when the same path is open in the other folder", async () => {

@@ -1,4 +1,4 @@
-import { createMemo, Show, For, onCleanup, onSettled, createEffect, untrack } from "solid-js";
+import { createMemo, createUniqueId, Show, For, onCleanup, onSettled, createEffect, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
@@ -24,7 +24,8 @@ import IconFilePlus from "~icons/lucide/file-plus";
 import IconFolderPlus from "~icons/lucide/folder-plus";
 import { PointerSensor } from "@dnd-kit/dom";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
-import { CreateRow } from "./create-row.tsx";
+import { NewEntryRow } from "./create-row.tsx";
+import { nameFieldOf, NameRefusalNote } from "./file-tree-name-field.tsx";
 import { type ItemDndData, siblingDropParent, toItemDndId } from "./tree-dnd.ts";
 import {
   ContextMenu,
@@ -148,7 +149,7 @@ interface FileTreeItemProps {
   /** Desktop-only: commit a new file/folder created inline under
    *  `parentPath` (workspace-relative, "" = root). When omitted (web/
    *  extension), the New File / New Folder entries are hidden. */
-  onCreate?: (parentPath: string, name: string, kind: "file" | "folder", rootId: string) => void;
+  onCreate?: (parentPath: string, name: string, kind: "file" | "folder", rootId: string) => void | Promise<void>;
   /** Desktop-only: move `entry` into `targetDirRel` ("" = workspace root).
    *  Powers drag & drop and the Cut/Paste menu entries. When omitted
    *  (web/extension), dragging and Cut/Paste are disabled. */
@@ -165,15 +166,6 @@ interface FileTreeItemProps {
    * noise than value. Defaults to true so desktop keeps the menu.
    */
   showItemMenu?: boolean;
-}
-
-/** Reject empty, traversal segments, and characters disallowed on common filesystems. */
-function isValidFilename(name: string): boolean {
-  const trimmed = name.trim();
-  if (!trimmed || trimmed === "." || trimmed === "..") return false;
-  // Disallow path separators and common reserved/control characters
-  // eslint-disable-next-line no-control-regex
-  return !/[<>:"/\\|?*\x00-\x1f]/.test(trimmed);
 }
 
 /** File-row icon, chosen by kind so images and PDFs read distinctly from
@@ -196,8 +188,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
   let itemRef: HTMLDivElement | undefined;
   let nameRef: HTMLSpanElement | undefined;
   let lastExpandVersion = 0;
-  // Whether a rename is currently in flight (to avoid double-commits via blur).
-  let busyRename = false;
+  const refusalId = createUniqueId();
+  let left = false;
 
   const expanded = createMemo(() => props.isExpanded(props.entry.path));
   const setExpanded = (value: boolean) => props.onSetExpanded(props.entry.path, value);
@@ -218,8 +210,11 @@ export function FileTreeItem(props: FileTreeItemProps) {
   // A row that leaves the page (its folder closes, a refresh, a delete) with the
   // focus on it hands the focus to the tree: it would fall to `body`, where the
   // tree gets no key. Focus anywhere else stays there. A name being edited is
-  // left out: its blur commits the rename.
+  // left out: its text waits in the request for the row that comes next.
   onCleanup(() => {
+    left = true;
+    const request = untrack(editRequest);
+    if (request) keepDraft(request);
     const active = document.activeElement;
     if (active && active !== nameRef && itemRef?.contains(active)) focusNav();
   });
@@ -320,28 +315,58 @@ export function FileTreeItem(props: FileTreeItemProps) {
     const handler = clip.mode === "cut" ? props.onMove : props.onCopy;
     void Promise.resolve(handler?.(clip.entry, dir, clip.rootId, props.rootId)).catch(() => {});
   }
-  const isEditing = () => {
+  /** The rename asked for on this row, null while its name is only shown. */
+  const editRequest = () => {
     const editing = app.editingPath();
-    return !!editing && editing.path === props.entry.path && editing.rootId === props.rootId;
+    return editing && editing.path === props.entry.path && editing.rootId === props.rootId ? editing : null;
   };
+  const isEditing = () => editRequest() !== null;
+  const editRefusal = () => {
+    const request = editRequest();
+    return request && nameFieldOf(request).refusal();
+  };
+  type EditRequest = NonNullable<ReturnType<typeof editRequest>>;
+
+  /** The new entry asked for right inside this folder. */
+  const createRequest = () => {
+    const target = app.creatingAt();
+    return target && target.parentPath === props.entry.path && target.rootId === props.rootId ? target : null;
+  };
+
+  /** Takes the text of the row into its request, which outlives the row. */
+  function keepDraft(request: EditRequest) {
+    const field = nameFieldOf(request);
+    const text = nameRef?.textContent ?? "";
+    if (!field.isOver() && text !== props.entry.name) field.draft = text;
+  }
   const indent = () => props.depth * INDENT_PER_DEPTH + BASE_PADDING;
 
   // When entering edit mode, focus the .tree-name span and select the basename.
-  createEffect(() => isEditing(), (editing) => {
-    if (!editing || !nameRef) return;
-    busyRename = false;
+  // A request that already has a text comes from a row the tree mounted anew:
+  // the text goes on in this one. Leaving edit mode shows the entry's own name.
+  createEffect(() => editRequest(), (request, before) => {
+    if (!nameRef) return;
+    if (!request) {
+      if (before && nameRef.textContent !== props.entry.name) nameRef.textContent = props.entry.name;
+      return;
+    }
     // Defer to next microtask so the contenteditable attribute is in the DOM
     queueMicrotask(() => {
-      if (!nameRef || !isEditing()) return;
+      if (!nameRef || left || editRequest() !== request) return;
+      const field = nameFieldOf(request);
+      const text = field.draft ?? props.entry.name;
+      if (field.draft !== null) {
+        nameRef.textContent = text;
+        if (!field.focused) return;
+      }
       nameRef.focus();
-      const text = props.entry.name;
       const dot = props.entry.kind === "file" ? text.lastIndexOf(".") : -1;
       const end = dot > 0 ? dot : text.length;
       const firstText = nameRef.firstChild;
       if (firstText && firstText.nodeType === Node.TEXT_NODE) {
         const range = document.createRange();
-        range.setStart(firstText, 0);
-        range.setEnd(firstText, Math.min(end, firstText.textContent?.length ?? 0));
+        range.setStart(firstText, field.draft === null ? 0 : text.length);
+        range.setEnd(firstText, field.draft === null ? end : text.length);
         const sel = window.getSelection();
         sel?.removeAllRanges();
         sel?.addRange(range);
@@ -377,7 +402,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
     (now, before) => {
       if (!now?.document || !before || isSameDocument(before.document, now.document)) return;
       if (now.document.path === props.entry.path && now.document.rootId === props.rootId) return;
-      cancelRename();
+      const request = editRequest();
+      // While the disk works on the name, its answer ends the edit.
+      if (!request || nameFieldOf(request).busy()) return;
+      keepDraft(request);
+      nameFieldOf(request).leave();
+      closeRename();
     },
   );
 
@@ -505,6 +535,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
   }
 
   function startRename() {
+    if (isEditing()) {
+      nameRef?.focus();
+      return;
+    }
     app.setEditingPath({ path: props.entry.path, rootId: props.rootId });
   }
 
@@ -655,53 +689,33 @@ export function FileTreeItem(props: FileTreeItemProps) {
     nav?.focus();
   }
 
+  function closeRename() {
+    app.setEditingPath(null);
+    focusNav();
+  }
+
   function commitRename() {
-    if (busyRename || !nameRef) return;
+    const request = editRequest();
+    if (!request || !nameRef) return;
+    const field = nameFieldOf(request);
+    if (field.isOver()) return;
     const next = (nameRef.textContent ?? "").trim();
-    if (!next || next === props.entry.name) {
+    const { onRename, entry, rootId } = props;
+    if (!next || next === entry.name || !onRename) {
       cancelRename();
       return;
     }
-    if (!isValidFilename(next) || !props.onRename) {
-      cancelRename();
-      return;
-    }
-    busyRename = true;
-    const { path } = props.entry;
-    const { rootId } = props;
-    // By the time a slow rename ends, another row can be in edit mode: that
-    // edit is not this one's to close, unless its row left with this folder.
-    const editingAnotherRow = (renamed: boolean) => {
-      const now = app.editingPath();
-      if (!now) return false;
-      if (now.rootId !== rootId) return true;
-      return now.path !== path && !(renamed && now.path.startsWith(`${path}/`));
-    };
-    props
-      .onRename(props.entry, props.rootId, next)
-      .then(() => {
-        busyRename = false;
-        if (editingAnotherRow(true)) return;
-        app.setEditingPath(null);
-        focusNav();
-      })
-      .catch((e: unknown) => {
-        console.error("Rename failed:", e);
-        // Revert text on error and exit edit mode
-        if (nameRef) nameRef.textContent = props.entry.name;
-        busyRename = false;
-        if (editingAnotherRow(false)) return;
-        app.setEditingPath(null);
-        focusNav();
-      });
+    void field.submit(next, () => onRename(entry, rootId, next)).then((renamed) => {
+      // By the time a slow rename ends, another row can be in edit mode: that
+      // edit is not this one's to close.
+      if (renamed && app.editingPath() === request) closeRename();
+    });
   }
 
   function cancelRename() {
-    if (busyRename) return;
-    // Revert any in-progress edits before exiting edit mode
-    if (nameRef) nameRef.textContent = props.entry.name;
-    app.setEditingPath(null);
-    focusNav();
+    const request = editRequest();
+    if (request) nameFieldOf(request).cancel();
+    closeRename();
   }
 
   function handleNameKeyDown(e: KeyboardEvent) {
@@ -779,11 +793,28 @@ export function FileTreeItem(props: FileTreeItemProps) {
             class={["tree-name", { "tree-name-editing": isEditing() }]}
             
             contenteditable={isEditing()}
+            role={isEditing() ? "textbox" : undefined}
+            aria-invalid={editRefusal() ? "true" : undefined}
+            aria-describedby={editRefusal() ? refusalId : undefined}
             spellcheck={false}
+            onInput={(e) => {
+              const request = editRequest();
+              if (request) nameFieldOf(request).typed(e.currentTarget.textContent ?? "");
+            }}
+            onFocus={() => {
+              const request = editRequest();
+              if (request) nameFieldOf(request).focused = true;
+            }}
             onKeyDown={handleNameKeyDown}
             onPaste={handleNamePaste}
             onBlur={() => {
-              if (isEditing()) commitRename();
+              const request = editRequest();
+              // Some engines send a blur when the focused row leaves the page.
+              if (!request || left) return;
+              const field = nameFieldOf(request);
+              field.focused = false;
+              // A name already refused is not asked for again by leaving it.
+              if (!field.isRefused()) commitRename();
             }}
             onClick={(e) => {
               if (isEditing()) e.stopPropagation();
@@ -865,25 +896,20 @@ export function FileTreeItem(props: FileTreeItemProps) {
           </ContextMenuContent>
         </Show>
       </ContextMenu>
+      <Show when={editRequest()} keyed>
+        {(request) => (
+          <NameRefusalNote field={nameFieldOf(request)} id={refusalId} indent={indent()} />
+        )}
+      </Show>
       <Show when={isDirectory() && (expanded() || props.forceExpand)}>
-        <Show when={app.creatingAt()?.parentPath === props.entry.path && app.creatingAt()?.rootId === props.rootId}>
-          <CreateRow
-            kind={app.creatingAt()!.kind}
-            indent={(props.depth + 1) * INDENT_PER_DEPTH + BASE_PADDING}
-            icon={
-              app.creatingAt()!.kind === "folder"
-                ? <IconFolder width={14} height={14} />
-                : <IconFilePlain width={14} height={14} />
-            }
-            onCommit={(name) => {
-              const c = app.creatingAt();
-              // Its workspace closed while the row was leaving the page.
-              if (!c) return;
-              app.setCreatingAt(null);
-              props.onCreate?.(c.parentPath, name, c.kind, props.rootId);
-            }}
-            onCancel={() => app.setCreatingAt(null)}
-          />
+        <Show when={createRequest()} keyed>
+          {(request) => (
+            <NewEntryRow
+              request={request}
+              indent={(props.depth + 1) * INDENT_PER_DEPTH + BASE_PADDING}
+              onCreate={props.onCreate}
+            />
+          )}
         </Show>
         <For each={props.entry.children ?? []}>
           {(child) => (
