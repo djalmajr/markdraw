@@ -63,6 +63,13 @@ const loadInActiveCmd = fc.record({ name: fileNameArb, root: rootIdArb }).map(
   }),
 );
 
+const newEmptyTabCmd = fc.constant({
+  apply: (s: Store) => {
+    s.openTab({ kind: "file", name: "New Tab", path: "" }, "r1");
+  },
+  describe: () => "newEmptyTab(+)",
+} as Cmd);
+
 const closeActiveCmd = fc.constant({
   apply: (s: Store) => {
     const id = s.activeTabId();
@@ -144,6 +151,7 @@ const closeRootCmd = rootIdArb.map(
 const cmdArb = fc.oneof(
   { weight: 5, arbitrary: openTabCmd },
   { weight: 2, arbitrary: loadInActiveCmd },
+  { weight: 2, arbitrary: newEmptyTabCmd },
   { weight: 3, arbitrary: closeActiveCmd },
   { weight: 1, arbitrary: closeAllCmd },
   { weight: 2, arbitrary: reopenClosedCmd },
@@ -184,6 +192,12 @@ function assertInvariants(s: Store, _m: State, trace: string[]): void {
     if (typeof t.fileName !== "string" || typeof t.filePath !== "string") {
       throw new Error(`I4 broken — malformed tab ${JSON.stringify(t)} after: ${trace.join(", ")}`);
     }
+  }
+
+  // I6: a pane has at most one temporary tab
+  const temporary = tabs.filter((t) => !t.isPinned).map((t) => t.id);
+  if (temporary.length > 1) {
+    throw new Error(`I6 broken — temporary tabs ${temporary.join(",")} after: ${trace.join(", ")}`);
   }
 
   // I5: getDirtyTabs ⊆ tabs

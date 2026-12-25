@@ -39,11 +39,13 @@ const getPage = vi.fn(async () => ({
 // loading task that owns the worker; `PDFDocumentProxy` has no `destroy`.
 const destroyTask = vi.fn(async () => {});
 const getDocumentArgs: unknown[] = [];
+const defaultDocument = (): unknown => ({ numPages: 3, getPage });
+const openDocument = vi.fn(defaultDocument);
 vi.mock("pdfjs-dist", () => ({
   GlobalWorkerOptions: { workerSrc: "" },
   getDocument: (arg: unknown) => {
     getDocumentArgs.push(arg);
-    return { promise: Promise.resolve({ numPages: 3, getPage }), destroy: destroyTask };
+    return { promise: Promise.resolve(openDocument()), destroy: destroyTask };
   },
 }));
 
@@ -645,6 +647,309 @@ describe("MediaViewer — change of file in the same pane (MRK-215)", () => {
     expect([...live]).toEqual([]);
     view.unmount();
     expect(destroyTask).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * MRK-267: the zoom and the position belong to the tab. The real panes, tabs and
+ * viewer; happy-dom has no layout, so a stage is `stageWidth` wide and each page
+ * is as tall as its canvas, 16px apart, scrolled by the stage's `scrollTop`.
+ */
+describe("open-media-and-diagram-files: an image and a PDF keep their zoom and place (MRK-267)", () => {
+  const PAGE = { width: 600, height: 800 };
+  let stageWidth = 632;
+  let resize: () => void = () => {};
+  let rendered: number[] = [];
+  let pageTotal = 5;
+  let holdPdf: Promise<void> | null = null;
+  let disposeApp: (() => void) | undefined;
+
+  beforeEach(() => {
+    localStorage.clear();
+    stageWidth = 632;
+    rendered = [];
+    pageTotal = 5;
+    holdPdf = null;
+    const watchers = new Set<() => void>();
+    resize = () => { for (const watcher of [...watchers]) watcher(); };
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) {}
+      observe() { watchers.add(this.callback); }
+      unobserve() {}
+      disconnect() { watchers.delete(this.callback); }
+    });
+    const isStage = (el: Element) => el.classList.contains("media-stage");
+    for (const name of ["clientWidth", "offsetWidth"] as const) {
+      vi.spyOn(HTMLElement.prototype, name, "get").mockImplementation(function (this: HTMLElement) {
+        return isStage(this) ? stageWidth : 0;
+      });
+    }
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as never);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const box = (top: number, height: number) =>
+        ({ top, height, bottom: top + height, left: 0, right: stageWidth, width: stageWidth, x: 0, y: top }) as DOMRect;
+      if (!this.classList.contains("media-pdf-page")) return box(0, 500);
+      const pages = [...this.parentElement!.children] as HTMLCanvasElement[];
+      const before = pages.slice(0, pages.indexOf(this as HTMLCanvasElement));
+      const top = before.reduce((sum, page) => sum + page.height + 16, 16);
+      return box(top - this.closest(".media-stage")!.scrollTop, (this as HTMLCanvasElement).height);
+    });
+    fetchMock.mockImplementation(async (_src: unknown) => {
+      await holdPdf;
+      return { ok: true, arrayBuffer: async () => PDF_BYTES.slice().buffer };
+    });
+    openDocument.mockImplementation(() => ({
+      numPages: pageTotal,
+      getPage: async (number: number) => ({
+        getViewport: ({ scale }: { scale: number }) => ({ width: PAGE.width * scale, height: PAGE.height * scale }),
+        render: () => { rendered.push(number); return { promise: Promise.resolve(), cancel: () => {} }; },
+      }),
+    }));
+  });
+  afterEach(() => {
+    cleanup();
+    disposeApp?.();
+    openDocument.mockReset();
+    openDocument.mockImplementation(defaultDocument);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function settle() {
+    for (let turn = 0; turn < 12; turn++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      flush();
+    }
+  }
+
+  function mountPanes(count: 1 | 2 = 1) {
+    const { state, dispose } = createRoot((dispose) => ({
+      dispose,
+      state: createAppState({
+        paneManager: createPaneManager(),
+        getStoredTheme: () => "light",
+        applyTheme: () => {},
+        convertAdoc: async () => { throw new Error("unexpected"); },
+        convertMarkdown: async () => { throw new Error("unexpected"); },
+      }),
+    }));
+    disposeApp = dispose;
+    if (count === 2) state.paneManager.splitFromActive();
+    flush();
+    return state.paneManager.panes().map((pane, index) => {
+      const { container } = render(() => (
+        <AppProvider state={state}>
+          <PaneView pane={pane} paneIndex={index} isActive state={state} resolveFileSrc={(_rootId, path) => `asset://${path}`} />
+        </AppProvider>
+      ));
+      const paths = new Map<string, string>();
+      // As in the tree: one entry for each file, whatever tab shows it.
+      const entries = new Map<string, FSEntry>();
+      // In the same turn as the tab, as the app does.
+      const show = async (path: string) => {
+        if (!entries.has(path)) entries.set(path, { kind: "file", name: path, path });
+        pane.setSelectedFile(entries.get(path)!);
+        pane.setSelectedRootId("r1");
+        await settle();
+      };
+      const press = (label: string) => {
+        fireEvent.click(container.querySelector(`.media-toolbar [aria-label="${label}"]`)!);
+        flush();
+      };
+      const stage = () => container.querySelector<HTMLElement>(".media-stage")!;
+      return {
+        pane,
+        async open(name: string) {
+          const id = pane.tabs.openTab({ kind: "file", name, path: name }, "r1");
+          paths.set(id, name);
+          await show(name);
+          return id;
+        },
+        async go(id: string) {
+          pane.tabs.activateTab(id);
+          await show(paths.get(id)!);
+        },
+        async rename(id: string, name: string) {
+          pane.tabs.updateTabFile(id, name, name);
+          await show(name);
+        },
+        press,
+        stage,
+        drag(x: number, y: number) {
+          stage().setPointerCapture = () => {};
+          const pointer = (type: string, clientX: number, clientY: number) =>
+            stage().dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX, clientY }));
+          pointer("pointerdown", 0, 0);
+          flush();
+          pointer("pointermove", x, y);
+          pointer("pointerup", x, y);
+          flush();
+        },
+        label: () => container.querySelector(".zoom-controls-label")!.textContent,
+        transform: () => container.querySelector<HTMLElement>("img.media-image")?.style.transform ?? null,
+        fitted: () => container.querySelector(".media-image-fit") !== null,
+        heights: () => [...container.querySelectorAll<HTMLCanvasElement>("canvas.media-pdf-page")].map((page) => page.height),
+      };
+    });
+  }
+
+  it("an image comes back with its zoom and where it was dragged to", async () => {
+    const [app] = mountPanes();
+    const photo = await app!.open("photo.png");
+    app!.press("Zoom in");
+    app!.drag(40, -25);
+    const left = app!.transform();
+    expect(left).toBe("translate(40px, -25px) scale(1.25)");
+
+    await app!.open("other.png");
+    expect(app!.label()).toBe("Fit");
+    expect(app!.fitted()).toBe(true);
+
+    await app!.go(photo);
+    expect(app!.label()).toBe("125%");
+    expect(app!.transform()).toBe(left);
+  });
+
+  it("a fitted image comes back fitted", async () => {
+    const [app] = mountPanes();
+    const photo = await app!.open("photo.png");
+    app!.press("Zoom in");
+    app!.press("Fit to window");
+    await app!.open("other.png");
+    app!.press("Zoom in");
+    await app!.go(photo);
+    expect(app!.label()).toBe("Fit");
+    expect(app!.fitted()).toBe(true);
+  });
+
+  it("a PDF comes back with its zoom, at the same place, and draws that page first", async () => {
+    const [app] = mountPanes();
+    const doc = await app!.open("doc.pdf");
+    app!.press("Zoom in");
+    await settle();
+    expect(app!.label()).toBe("125%");
+    // Page 3 of 1000px pages starts at 2048: 250px into it.
+    app!.stage().scrollTop = 2298;
+    app!.stage().scrollLeft = 33;
+
+    await app!.open("photo.png");
+    rendered = [];
+    await app!.go(doc);
+    expect(app!.label()).toBe("125%");
+    expect(app!.heights()).toEqual([1000, 1000, 1000, 1000, 1000]);
+    expect(app!.stage().scrollTop).toBe(2298);
+    expect(app!.stage().scrollLeft).toBe(33);
+    expect(rendered).toEqual([3, 4, 5, 1, 2]);
+  });
+
+  it("a PDF left while it still loads keeps the place it had", async () => {
+    const [app] = mountPanes();
+    const doc = await app!.open("doc.pdf");
+    app!.press("Zoom in");
+    await settle();
+    app!.stage().scrollTop = 2298;
+    const photo = await app!.open("photo.png");
+
+    const read = Promise.withResolvers<void>();
+    holdPdf = read.promise;
+    await app!.go(doc);
+    expect(app!.heights()).toEqual([]);
+    await app!.go(photo);
+    read.resolve();
+    await settle();
+    await app!.go(doc);
+    expect(app!.label()).toBe("125%");
+    expect(app!.stage().scrollTop).toBe(2298);
+  });
+
+  it("a PDF that lost pages meanwhile opens at its last one", async () => {
+    const [app] = mountPanes();
+    const doc = await app!.open("doc.pdf");
+    app!.stage().scrollTop = 16 + 4 * 816;
+    await app!.open("photo.png");
+    pageTotal = 2;
+    await app!.go(doc);
+    expect(app!.heights()).toEqual([800, 800]);
+    expect(app!.stage().scrollTop).toBe(832);
+  });
+
+  it("the same image in two panes, and in two tabs of one pane, has a zoom for each", async () => {
+    const [left, right] = mountPanes(2);
+    const first = await left!.open("photo.png");
+    await right!.open("photo.png");
+    left!.press("Zoom in");
+    expect([left!.label(), right!.label()]).toEqual(["125%", "Fit"]);
+    right!.press("Zoom out");
+    expect([left!.label(), right!.label()]).toEqual(["125%", "80%"]);
+
+    const twin = await left!.open("photo.png");
+    expect(twin).not.toBe(first);
+    expect(left!.label()).toBe("Fit");
+    await left!.go(first);
+    expect(left!.label()).toBe("125%");
+    await left!.go(twin);
+    expect(left!.label()).toBe("Fit");
+  });
+
+  it("an image renamed on the screen keeps its zoom", async () => {
+    const [app] = mountPanes();
+    const photo = await app!.open("photo.png");
+    app!.press("Zoom in");
+    app!.drag(12, 34);
+    await app!.rename(photo, "renamed.png");
+    expect(app!.transform()).toBe("translate(12px, 34px) scale(1.25)");
+  });
+
+  it("an edit of the tab list does not start the viewer over", async () => {
+    const [app] = mountPanes();
+    const photo = await app!.open("photo.png");
+    const stage = app!.stage();
+    app!.press("Zoom in");
+    app!.pane.tabs.updateTabContent(photo, { includePaths: [] });
+    await settle();
+    expect(app!.stage()).toBe(stage);
+    expect(app!.label()).toBe("125%");
+  });
+
+  it("a fitted PDF follows the width of the window at the same place; a zoomed one keeps its scale", async () => {
+    const [app] = mountPanes();
+    await app!.open("doc.pdf");
+    expect(app!.label()).toBe("100%");
+    // The top of page 3.
+    app!.stage().scrollTop = 1648;
+    stageWidth = 332;
+    resize();
+    await settle();
+    expect(app!.label()).toBe("50%");
+    expect(app!.heights()).toEqual([400, 400, 400, 400, 400]);
+    expect(app!.stage().scrollTop).toBe(848);
+
+    app!.press("Zoom in");
+    await settle();
+    expect(app!.label()).toBe("75%");
+    stageWidth = 632;
+    resize();
+    await settle();
+    expect(app!.label()).toBe("75%");
+
+    app!.press("Fit width");
+    await settle();
+    expect(app!.label()).toBe("100%");
+    stageWidth = 332;
+    resize();
+    await settle();
+    expect(app!.label()).toBe("50%");
+  });
+
+  it("a PDF left fitted fits the width the window has when it comes back", async () => {
+    const [app] = mountPanes();
+    const doc = await app!.open("doc.pdf");
+    app!.stage().scrollTop = 1648;
+    await app!.open("photo.png");
+    stageWidth = 332;
+    await app!.go(doc);
+    expect(app!.label()).toBe("50%");
+    expect(app!.stage().scrollTop).toBe(848);
   });
 });
 

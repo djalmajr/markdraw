@@ -556,6 +556,38 @@ describe("watcher recovery and rename regressions", () => {
     }
   });
 
+  it("opens a file in the pane it is given, not in the active one (MRK-151)", async () => {
+    const { folder, paneManager, actions } = fixture();
+    const notes: FSEntry = { kind: "file", name: "notes.txt", path: "notes.txt" };
+    invoke.mockImplementation(async (command) => {
+      if (command === "read_dir") return [alpha, notes];
+      if (command === "read_file") return "on the disk";
+      if (command === "plugin:event|listen") return 1;
+    });
+    await folder.openFolderPath(workspace);
+    paneManager.splitFromActive();
+    flush();
+    paneManager.setActivePane(0);
+    flush();
+    const [left, right] = paneManager.panes() as [PaneStore, PaneStore];
+    const open = async (entry: FSEntry) => {
+      const opening = actions.openFile(entry, workspace, false, true, right);
+      await vi.advanceTimersByTimeAsync(10);
+      await opening;
+      flush();
+    };
+    // The second time a text file has no preview to reuse: it is read again.
+    for (const entry of [alpha, notes, notes]) {
+      await open(entry);
+      expect(right.tabs.getActiveTab()?.filePath).toBe(entry.path);
+      expect(right.editorContent()).toBe("on the disk");
+      expect(right.selectedFile()?.path).toBe(entry.path);
+      expect(left.tabs.tabs()).toEqual([]);
+      expect(left.selectedFile()).toBeNull();
+    }
+    expect(paneManager.activePaneIndex()).toBe(0);
+  });
+
   it("moves a dirty active tab across roots without selecting a pending sibling", async () => {
     const { folder, paneManager, watcher } = fixture();
     const other = "/other";
@@ -1833,6 +1865,7 @@ describe("the mounted app restores the saved session at startup", () => {
   // The app keeps one worker for the whole file, so the tests that need a
   // finished conversion turn the answers on here, not on a new stub.
   let workerAnswers = false;
+  let workerHtml = "<p>content</p>";
 
   /** Answers a command before the default tree does; undefined leaves it to the tree. */
   type AppAnswer = (command: string, args: Record<string, unknown>) => Promise<unknown> | undefined;
@@ -1881,7 +1914,7 @@ describe("the mounted app restores the saved session at startup", () => {
     vi.stubGlobal("Worker", class {
       onmessage: ((event: { data: unknown }) => void) | null = null;
       postMessage({ id }: { id: number }) {
-        if (workerAnswers) queueMicrotask(() => this.onmessage?.({ data: { id, html: "<p>content</p>", error: null } }));
+        if (workerAnswers) queueMicrotask(() => this.onmessage?.({ data: { id, html: workerHtml, error: null } }));
       }
       terminate() {}
       addEventListener() {}
@@ -2322,6 +2355,267 @@ describe("the mounted app restores the saved session at startup", () => {
       await settleApp();
       expect(paneTabs(0)).toEqual([alphaId, betaId]);
       expect(paneTabs(1)).toEqual([betaId]);
+    }, APP_TIMEOUT);
+  });
+
+  /** Lets the reads and conversions end, far below the autosave delay. */
+  async function loadedApp() {
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(5);
+      await settleApp(4);
+    }
+  }
+  const pressKey = async (key: string, init: KeyboardEventInit = {}) => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true, ...init }));
+    await loadedApp();
+  };
+
+  // MRK-151 — Enter on the focused × fires `click` with no `mousedown`, so the
+  // pane of the draft is not the active one while the dialogs are up.
+  describe("saving a draft of the inactive pane (MRK-151)", () => {
+    beforeEach(() => { workerAnswers = true; });
+    afterEach(() => { workerAnswers = false; });
+
+    const savedId = `${workspace}::draft.md`;
+
+    async function closeDraftOfPane(owner: 0 | 1) {
+      const answer: AppAnswer = (command) => {
+        if (command === "save_file_dialog") return Promise.resolve(`${workspace}/draft.md`);
+        if (command === "read_dir") return Promise.resolve([alpha, beta, { kind: "file", name: "draft.md", path: "draft.md" }]);
+      };
+      const other = owner === 1 ? 0 : 1;
+      await mountSplit(["alpha.md"], ["beta.md"], owner, answer);
+      const before = paneTabs(owner);
+      await pressKey("p", { shiftKey: true });
+      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((el) => /new scratch.*markdown/i.test(el.textContent ?? ""));
+      await press(option!, 0);
+      const draftId = paneTabs(owner).find((id) => !before.includes(id))!;
+      editorIn(owner).dispatch({ changes: { from: 0, insert: "only in memory" } });
+      flush();
+      await press(document.querySelector<HTMLElement>(`[data-pane-index="${other}"]`)!, 0);
+      expect(activePanes()).toEqual([String(other)]);
+      tabIn(owner, draftId).querySelector<HTMLElement>(".tab-bar-item-close")!.click();
+      await settleApp();
+      return { before, draftId, other };
+    }
+
+    it.each([1, 0] as const)("Save opens the file in pane %i, where the draft was, and leaves the other pane alone", async (owner) => {
+      const { before, other } = await closeDraftOfPane(owner);
+      const untouched = paneTabs(other);
+      await answer("Save");
+      await loadedApp();
+
+      expect(paneTabs(owner)).toEqual([...before, savedId]);
+      expect(paneTabs(other)).toEqual(untouched);
+      expect(activePanes()).toEqual([String(owner)]);
+      expect(tabIn(owner, savedId).className).toContain("tab-bar-item-active");
+      expect(calls("write_file")).toContainEqual(expect.objectContaining({ path: `${workspace}/draft.md`, content: "only in memory" }));
+    }, APP_TIMEOUT);
+
+    it("a cancelled save dialog moves nothing", async () => {
+      const { before, draftId, other } = await closeDraftOfPane(1);
+      const inner = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (command, args) => command === "save_file_dialog" ? null : inner(command, args));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([...before, draftId]);
+      expect(activePanes()).toEqual([String(other)]);
+    }, APP_TIMEOUT);
+  });
+
+  // MRK-261 — the real shortcuts, panes, loader, editor and preview.
+  describe("a closed tab comes back where it was (MRK-261)", () => {
+    const LINES = 1_000;
+    const text = (lines: number) => Array.from({ length: lines }, (_, index) => `line ${index}`).join("\n");
+    let onDisk: Record<string, string>;
+    const disk: AppAnswer = (command, args) => {
+      if (command !== "read_file") return undefined;
+      const found = onDisk[String(args.path).slice(workspace.length + 1)];
+      return found === undefined ? undefined : Promise.resolve(found);
+    };
+
+    beforeEach(() => {
+      workerAnswers = true;
+      workerHtml = Array.from({ length: 50 }, (_, index) => `<p>block ${index}</p>`).join("");
+      onDisk = { "alpha.md": text(LINES), "beta.md": text(LINES) };
+      // happy-dom has no layout: every block of the preview is 200px tall, and
+      // every line of the editor 14px.
+      const isContent = (el: Element) => el.classList.contains("content");
+      const nativeHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!.get!;
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+        if (this.classList.contains("cm-scroller")) return 100_000;
+        return isContent(this) ? this.querySelectorAll(".doc-body > *").length * 200 : nativeHeight.call(this);
+      });
+      // CodeMirror scrolls only an editor that has a height.
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains("cm-scroller") ? 500 : 0;
+      });
+      const nativeRect = Element.prototype.getBoundingClientRect;
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        if (this.classList.contains("cm-line")) return { top: 0, bottom: 14, height: 14, left: 0, right: 100, width: 100, x: 0, y: 0 } as DOMRect;
+        const article = this.parentElement;
+        const content = article?.classList.contains("doc-body") ? article.closest(".content") : null;
+        if (!content) return nativeRect.call(this);
+        const top = Array.from(article!.children).indexOf(this) * 200 - content.scrollTop;
+        return { top, bottom: top + 200, height: 200, left: 0, right: 100, width: 100, x: 0, y: top } as DOMRect;
+      });
+    });
+    afterEach(() => {
+      workerAnswers = false;
+      workerHtml = "<p>content</p>";
+    });
+
+    /** The first line on the screen. Not pixels: CodeMirror guesses the height
+     *  of the lines it never drew, and guesses again as it draws; in happy-dom
+     *  that also moves the edge between two lines, so one line is the margin. */
+    const topLine = (index = 0) => {
+      const view = editorIn(index);
+      const block = view.lineBlockAtHeight(view.scrollDOM.scrollTop);
+      return view.state.doc.lineAt(block.from).number;
+    };
+    const expectTopLine = (line: number, index = 0) =>
+      expect(Math.abs(topLine(index) - line), `line ${topLine(index)} is at the top, not ${line}`).toBeLessThanOrEqual(1);
+    /** Scrolls the editor as a person does, and tells the line it stops at. */
+    const scrollEditor = async (top: number) => {
+      const { scrollDOM } = editorIn(0);
+      scrollDOM.scrollTop = top;
+      scrollDOM.dispatchEvent(new Event("scroll"));
+      await loadedApp();
+      expect(topLine()).toBeGreaterThan(20);
+      return topLine();
+    };
+    const content = () => document.querySelector<HTMLElement>('[data-pane-index="0"] .preview-panel .content')!;
+    const setMode = async (label: string) => {
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+        .find((el) => (el.getAttribute("aria-label") ?? el.textContent)?.trim() === label)!.click();
+      await loadedApp();
+    };
+    const reopen = () => pressKey("T", { shiftKey: true });
+
+    async function mountTabs(mode: "Edit" | "Preview") {
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      setTabSession({ tabs: ["alpha.md", "beta.md"].map((name) => persistedTab(workspace, name)), activeTabId: alphaId }, sessionKey);
+      await mountApp({ answer: disk });
+      await loadedApp();
+      await setMode(mode);
+      expect(activeTabId()).toBe(alphaId);
+    }
+
+    it("in Edit", async () => {
+      await mountTabs("Edit");
+      const line = await scrollEditor(4_207);
+      await pressKey("w");
+      expect(tabIds()).toEqual([betaId]);
+      await reopen();
+      expect(activeTabId()).toBe(alphaId);
+      expect(editorIn(0).state.doc.lines).toBe(LINES);
+      expectTopLine(line);
+    }, APP_TIMEOUT);
+
+    it("in Preview", async () => {
+      await mountTabs("Preview");
+      content().scrollTop = 3_450;
+      await pressKey("w");
+      expect(tabIds()).toEqual([betaId]);
+      await reopen();
+      expect(activeTabId()).toBe(alphaId);
+      expect(content().scrollTop).toBe(3_450);
+    }, APP_TIMEOUT);
+
+    it("two tabs in a row, each at its own place", async () => {
+      await mountTabs("Edit");
+      const alphaLine = await scrollEditor(4_207);
+      await pressKey("w");
+      await setMode("Edit");
+      const betaLine = await scrollEditor(1_015);
+      expect(Math.abs(betaLine - alphaLine)).toBeGreaterThan(20);
+      await pressKey("w");
+      expect(tabIds()).toEqual([]);
+      for (let i = 0; i < 2; i++) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "T", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        flush();
+      }
+      await loadedApp();
+      expect(activeTabId()).toBe(alphaId);
+      expectTopLine(alphaLine);
+      await press(tabIn(0, betaId), 0);
+      tabIn(0, betaId).click();
+      await loadedApp();
+      expect(activeTabId()).toBe(betaId);
+      expectTopLine(betaLine);
+    }, APP_TIMEOUT);
+
+    it("closed in Edit, the place it had in Preview is still there", async () => {
+      await mountTabs("Preview");
+      content().scrollTop = 3_450;
+      for (const id of [betaId, alphaId]) {
+        tabIn(0, id).click();
+        await loadedApp();
+      }
+      const removed = content();
+      await setMode("Edit");
+      expect(removed.isConnected).toBe(false);
+      // A browser forgets the scroll of an element it removed; happy-dom keeps it.
+      removed.scrollTop = 0;
+      await pressKey("w");
+      await reopen();
+      await setMode("Preview");
+      expect(activeTabId()).toBe(alphaId);
+      expect(content().scrollTop).toBe(3_450);
+    }, APP_TIMEOUT);
+
+    it("a file that became shorter opens at its end, with no error", async () => {
+      await mountTabs("Edit");
+      await scrollEditor(4_207);
+      await pressKey("w");
+      onDisk["alpha.md"] = text(20);
+      await reopen();
+      expect(editorIn(0).state.doc.lines).toBe(20);
+      const last = editorIn(0).lineBlockAt(editorIn(0).state.doc.length);
+      expect(last.top).toBeGreaterThan(200);
+      expect(topLine()).toBeGreaterThanOrEqual(19);
+      expect(document.querySelector(".error")).toBeNull();
+    }, APP_TIMEOUT);
+
+    it("a shorter preview opens at its end", async () => {
+      await mountTabs("Preview");
+      content().scrollTop = 3_450;
+      await pressKey("w");
+      workerHtml = "<p>one</p><p>two</p>";
+      onDisk["alpha.md"] = text(2);
+      await reopen();
+      expect(content().scrollTop).toBe(400);
+    }, APP_TIMEOUT);
+
+    it("a file that is gone reopens its tab and shows no text of it", async () => {
+      await mountTabs("Edit");
+      await scrollEditor(4_207);
+      await pressKey("w");
+      const inner = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "read_file" && args.path === `${workspace}/alpha.md`) throw missing;
+        return inner(command, args);
+      });
+      await reopen();
+      expect(activeTabId()).toBe(alphaId);
+      expect(document.querySelector('[data-pane-index="0"] .cm-editor')).toBeNull();
+      await pressKey("w");
+      expect(activeTabId()).toBe(betaId);
+    }, APP_TIMEOUT);
+
+    it("a tab moved to the other pane opens there at the same place", async () => {
+      await mountTabs("Edit");
+      const line = await scrollEditor(4_207);
+      tabIn(0, alphaId).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+      await loadedApp();
+      const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+        .find((el) => /split pane|other pane/i.test(el.textContent ?? ""));
+      expect(item).toBeDefined();
+      item!.click();
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([alphaId]);
+      expectTopLine(line, 1);
     }, APP_TIMEOUT);
   });
 

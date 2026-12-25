@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { createConverter } from "@markdraw/core/converter.ts";
 import ConvertWorker from "@markdraw/core/convert-worker.ts?worker";
 import type { IndexedFile } from "@markdraw/core/file-index.ts";
@@ -2128,7 +2128,7 @@ export function App() {
 
   // ── File open via OS file associations ──────────────────────────────────
   // Handles both cold start (argv) and already-running (single-instance event).
-  async function openFileByAbsolutePath(absolutePath: string): Promise<void> {
+  async function openFileByAbsolutePath(absolutePath: string, pane?: PaneStore): Promise<void> {
     // Extract the directory (root) and filename from the absolute path
     const normalized = absolutePath.replace(/\\/g, "/");
     const lastSlash = normalized.lastIndexOf("/");
@@ -2145,7 +2145,7 @@ export function App() {
     // Find the file in the tree and load it (via tab system)
     const entry = state.findEntryByPath(fileName, dirPath);
     if (entry) {
-      await handleLoadFileWithTab(entry, dirPath);
+      await tabActions.openFile(entry, dirPath, false, true, pane);
     }
   }
 
@@ -3406,13 +3406,22 @@ export function App() {
   /** Persist a scratch's content to a user-chosen path. Returns true when saved,
    *  false when the user cancels the dialog or the write fails, which a toast
    *  tells (caller then keeps the tab). On
-   *  success the saved file is opened so editing continues on the real file. */
-  async function saveScratchAs(content: string, defaultName: string): Promise<boolean> {
+   *  success the saved file is opened so editing continues on the real file, in
+   *  `pane`, where the draft was: the keyboard reaches a draft of the pane that
+   *  is not the active one (MRK-151). */
+  async function saveScratchAs(content: string, defaultName: string, pane: PaneStore): Promise<boolean> {
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
     try {
+      // The split may have closed while the dialog was up.
+      const paneIndex = state.paneManager.panes().indexOf(pane);
+      if (paneIndex >= 0) {
+        state.paneManager.setActivePane(paneIndex);
+        // Opening the folder selects it in the active pane: publish it first.
+        flush();
+      }
       // Open the real file so editing continues there (becomes the active tab).
-      await openFileByAbsolutePath(dest);
+      await openFileByAbsolutePath(dest, paneIndex >= 0 ? pane : undefined);
       return true;
     } catch (e) {
       console.error("open saved scratch failed:", e);
@@ -3425,7 +3434,7 @@ export function App() {
     return saveDraft({
       panes: () => state.paneManager.panes(),
       textOf: (owner, draft) => scratchContent(draft, owner),
-      saveAs: saveScratchAs,
+      saveAs: (text, defaultName) => saveScratchAs(text, defaultName, pane),
       close: (owner, draft) => {
         scratchScenes.delete(draft.filePath);
         owner.tabs.closeTab(draft.id); // raw close — content is already saved, no prompt

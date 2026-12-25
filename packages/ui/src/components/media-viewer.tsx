@@ -1,8 +1,8 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { createPanZoom } from "../composables/create-pan-zoom.ts";
+import { createPanZoom, type MediaView } from "../composables/create-pan-zoom.ts";
 import { ZoomControls } from "./zoom-controls.tsx";
 
 // Worker asset URL. Vite emits the worker as a standalone file and hands
@@ -26,13 +26,31 @@ export interface MediaViewerProps {
    *  changes or the viewer unmounts. */
   loadBlob?: (() => Promise<Blob>) | null;
   fileName: string;
+  /** The tab the file is shown in. The zoom and the position belong to it, so
+   *  another tab with the same file starts the viewer over. */
+  tabId?: string | null;
+  /** How the tab was left; without it the file starts fitted. */
+  view?: MediaView;
+  /** Receives, once, what reads the zoom and position on the screen now. It
+   *  answers nothing for a tab the viewer does not show. */
+  onViewReader?: (read: MediaViewReader) => void;
   /** True when the file on the screen could not be read or displayed, and
    *  false once the viewer leaves a file that had failed. */
   onFailedChange?: (failed: boolean) => void;
 }
 
-/** What one opened file is shown from. The three values are read together. */
+export type MediaViewReader = (tabId: string) => MediaView | undefined;
+
+/** The part of a PDF's `MediaView` that says where it is scrolled to. */
+interface PdfPlace {
+  page: number;
+  offset: number;
+  left: number;
+}
+
+/** What one opened file is shown from. The values are read together. */
 interface MediaSource {
+  tabId: string | null;
   kind: MediaViewerProps["kind"];
   src: string | null;
   loadBlob: (() => Promise<Blob>) | null;
@@ -54,24 +72,51 @@ function clampScale(n: number): number {
  * The host reuses one viewer for every file of a pane. Each file handed over
  * (the same one included, so a failure is tried again) gets a `MediaFile` of
  * its own: address, error, loading text, page count and zoom belong to it, so
- * an answer that arrives late for a file that was left has nowhere to show.
+ * an answer that arrives late for a file that was left has nowhere to show. It
+ * starts from the zoom and position its tab was left with.
  */
 export function MediaViewer(props: MediaViewerProps) {
+  // On its own, compared by value: the host derives it from the tab list, which
+  // changes with every edit, and a new source starts the viewer over.
+  const tabId = createMemo(() => props.tabId ?? null);
   const source = createMemo<MediaSource>(() => ({
+    tabId: tabId(),
     kind: props.kind,
     src: props.src,
     loadBlob: props.src ? null : (props.loadBlob ?? null),
   }));
+  let shown: { tabId: string | null; read: () => MediaView | undefined } | undefined;
+  const readView: MediaViewReader = (id) => (shown?.tabId === id ? untrack(shown.read) : undefined);
+  untrack(() => props.onViewReader)?.(readView);
   return (
     <Show when={source()} keyed>
-      {(current: MediaSource) => <MediaFile source={current} fileName={props.fileName} onFailedChange={props.onFailedChange} />}
+      {(current: MediaSource) => (
+        <MediaFile
+          source={current}
+          // The same tab again (its file is tried again): what is on the screen
+          // is newer than what the tab kept.
+          view={(current.tabId !== null ? readView(current.tabId) : undefined) ?? props.view}
+          onShown={(read) => { shown = { tabId: current.tabId, read }; }}
+          fileName={props.fileName}
+          onFailedChange={props.onFailedChange}
+        />
+      )}
     </Show>
   );
 }
 
-function MediaFile(props: { source: MediaSource; fileName: string; onFailedChange?: (failed: boolean) => void }) {
+function MediaFile(props: {
+  source: MediaSource;
+  view?: MediaView;
+  onShown: (read: () => MediaView | undefined) => void;
+  fileName: string;
+  onFailedChange?: (failed: boolean) => void;
+}) {
   // Constant for this instance: another source is another `MediaFile`.
   const { kind, src, loadBlob } = untrack(() => props.source);
+  const kept = untrack(() => props.view);
+  const keptImage = kept?.kind === "image" && kind === "image" ? kept : undefined;
+  const keptPdf = kept?.kind === "pdf" && kind === "pdf" ? kept : undefined;
   // Set once the pane shows another file, or none.
   let left = false;
   let failed = false;
@@ -82,16 +127,17 @@ function MediaFile(props: { source: MediaSource; fileName: string; onFailedChang
 
   // PDF zoom: an absolute scale we re-rasterize the pages at (+ fit-to-width).
   // Images use the shared pan-zoom hook below instead — transform-based, pannable.
-  const [scale, setScale] = createSignal(1);
-  // Image-only: fit-to-container mode (CSS object-fit). Zooming exits it.
-  const [fit, setFit] = createSignal(kind === "image");
+  const [scale, setScale] = createSignal(keptPdf?.scale ?? 1);
+  // Fit mode: images by CSS object-fit, PDFs by following the stage's width.
+  // Zooming exits it.
+  const [fit, setFit] = createSignal((keptImage ?? keptPdf)?.fit ?? true);
   const [imageError, setImageError] = createSignal(false);
   // Image zoom + pan via `transform: translate(tx,ty) scale(scale)`. Multiplicative
   // step, clamped to the same MIN/MAX as the PDF path; cursor-anchored wheel +
   // drag-to-pan. Replaces the old naturalWidth-gated width/transform fork (which
   // silently fell back to a paint-only, un-scrollable transform → "zoom stops at
   // 100%") with one mechanism that always works.
-  const imageZoom = createPanZoom({ minScale: MIN_SCALE, maxScale: MAX_SCALE });
+  const imageZoom = createPanZoom({ minScale: MIN_SCALE, maxScale: MAX_SCALE, initial: keptImage });
 
   // `blob:` URL of the loaded fallback (see `loadBlob`), revoked on cleanup.
   const [blobUrl, setBlobUrl] = createSignal<string | null>(null);
@@ -134,6 +180,38 @@ function MediaFile(props: { source: MediaSource; fileName: string; onFailedChang
   const canvasRefs: (HTMLCanvasElement | undefined)[] = [];
   let renderGen = 0;
   let renderTasks: RenderTask[] = [];
+
+  // Where the pages must be scrolled to once they have their size; null when
+  // the screen already shows the place.
+  let pendingPlace: PdfPlace | null = keptPdf ?? null;
+
+  function readPlace(): PdfPlace {
+    const top = stageRef!.getBoundingClientRect().top;
+    const left = stageRef!.scrollLeft;
+    for (let page = 0; page < pageCount(); page++) {
+      const rect = canvasRefs[page]?.getBoundingClientRect();
+      if (rect && rect.height > 0 && rect.bottom > top) return { page, offset: (top - rect.top) / rect.height, left };
+    }
+    return { page: 0, offset: 0, left };
+  }
+
+  function scrollToPlace({ page, offset, left }: PdfPlace) {
+    // A file that lost pages meanwhile ends at its last one.
+    const rect = canvasRefs[Math.min(page, pageCount() - 1)]?.getBoundingClientRect();
+    if (!stageRef || !rect) return;
+    stageRef.scrollTop += rect.top - stageRef.getBoundingClientRect().top + offset * rect.height;
+    stageRef.scrollLeft = left;
+  }
+
+  function readView(): MediaView | undefined {
+    if (kind === "image") {
+      return { kind, fit: fit(), scale: imageZoom.scale(), tx: imageZoom.tx(), ty: imageZoom.ty() };
+    }
+    // Left before its pages were in place: it is still where it was going.
+    const place = pendingPlace ?? (stageRef?.isConnected ? readPlace() : null);
+    return place ? { kind, fit: fit(), scale: scale(), page: place.page, offset: place.offset, left: place.left } : undefined;
+  }
+  untrack(() => props.onShown)(readView);
 
   function releasePdf() {
     void pdfLoadingTask?.destroy();
@@ -199,7 +277,7 @@ function MediaFile(props: { source: MediaSource; fileName: string; onFailedChang
       const first = await doc.getPage(1);
       if (left) return;
       basePageWidth = first.getViewport({ scale: 1 }).width;
-      setScale(computeFitScale());
+      if (fit()) setScale(computeFitScale());
       // Mounting the canvases (via pageCount) drives the render effect.
       setPageCount(doc.numPages);
     } catch (e) {
@@ -230,7 +308,25 @@ function MediaFile(props: { source: MediaSource; fileName: string; onFailedChang
         cancelRenders();
         // Let the <For> mount its canvases before we reach for the refs.
         await Promise.resolve();
-        for (let i = 1; i <= count; i++) {
+        let first = 1;
+        if (pendingPlace) {
+          // The place is only known with every page at its size, and drawing them
+          // takes long: size them all, scroll, and draw from that page on.
+          for (let i = 1; i <= count; i++) {
+            const page = await pdfDoc.getPage(i).catch(() => null);
+            if (gen !== renderGen) return;
+            const canvas = canvasRefs[i - 1];
+            if (!page || !canvas) continue;
+            const viewport = page.getViewport({ scale: scale() });
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+          }
+          first = Math.min(pendingPlace.page + 1, count);
+          scrollToPlace(pendingPlace);
+          pendingPlace = null;
+        }
+        for (let step = 0; step < count; step++) {
+          const i = ((first - 1 + step) % count) + 1;
           if (gen !== renderGen) return;
           const canvas = canvasRefs[i - 1];
           if (!canvas) continue;
@@ -253,6 +349,26 @@ function MediaFile(props: { source: MediaSource; fileName: string; onFailedChang
     },
   );
 
+  // "Fit" stays "fit": the PDF follows the width of its stage, at the same place
+  // of the text. The outer width is compared because a scrollbar that comes and
+  // goes with the new page size changes the inner one, and would never settle.
+  onSettled(() => {
+    if (kind !== "pdf" || !stageRef || typeof ResizeObserver === "undefined") return;
+    const stage = stageRef;
+    let width = stage.offsetWidth;
+    const observer = new ResizeObserver(() => {
+      if (stage.offsetWidth === width || stage.offsetWidth === 0) return;
+      width = stage.offsetWidth;
+      if (!fit() || pageCount() === 0) return;
+      const next = computeFitScale();
+      if (next === scale()) return;
+      pendingPlace ??= readPlace();
+      setScale(next);
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  });
+
   onCleanup(() => {
     left = true;
     if (failed) props.onFailedChange?.(false);
@@ -265,20 +381,18 @@ function MediaFile(props: { source: MediaSource; fileName: string; onFailedChang
   // Zoom dispatches to the right engine: images use the pan-zoom hook
   // (multiplicative step + drag-to-pan), PDFs re-rasterize at an absolute scale.
   function zoomIn() {
-    if (kind === "image") {
-      setFit(false);
-      imageZoom.zoomIn();
-    } else setScale((s) => clampScale(s + SCALE_STEP));
+    setFit(false);
+    if (kind === "image") imageZoom.zoomIn();
+    else setScale((s) => clampScale(s + SCALE_STEP));
   }
   function zoomOut() {
-    if (kind === "image") {
-      setFit(false);
-      imageZoom.zoomOut();
-    } else setScale((s) => clampScale(s - SCALE_STEP));
+    setFit(false);
+    if (kind === "image") imageZoom.zoomOut();
+    else setScale((s) => clampScale(s - SCALE_STEP));
   }
   function fitView() {
+    setFit(true);
     if (kind === "image") {
-      setFit(true);
       imageZoom.reset();
       return;
     }
@@ -299,8 +413,10 @@ function MediaFile(props: { source: MediaSource; fileName: string; onFailedChang
   const displayScale = () => (kind === "image" ? imageZoom.scale() : scale());
   const zoomLabel = () =>
     fit() && kind === "image" ? m.media_fit_label() : `${Math.round(displayScale() * 100)}%`;
-  const zoomOutDisabled = () => !fit() && displayScale() <= MIN_SCALE;
-  const zoomInDisabled = () => !fit() && displayScale() >= MAX_SCALE;
+  // A fitted image has no scale of its own; a fitted PDF does.
+  const hasScale = () => kind === "pdf" || !fit();
+  const zoomOutDisabled = () => hasScale() && displayScale() <= MIN_SCALE;
+  const zoomInDisabled = () => hasScale() && displayScale() >= MAX_SCALE;
 
   // Images: pan + zoom via ONE transform (no naturalWidth race). Fit mode returns
   // undefined so CSS object-fit governs. PDFs never hit this — their canvases are
