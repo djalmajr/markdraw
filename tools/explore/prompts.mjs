@@ -16,6 +16,7 @@ const KNOWN = [
   "a change in Settings is saved at once, and closing Settings keeps it",
   "a change of yours in a document changes its headings, its word count and its outline",
   "code inside a paragraph is on the screen but not in the text you read",
+  "your arrow keys do not reach menus, lists, tabs and radio buttons as the keys of a person do",
 ].join("; ")
 
 const START = {
