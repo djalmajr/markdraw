@@ -5,7 +5,7 @@
 // The replies come from the scripted mock (packages/ai/src/mock-provider.ts).
 // Unit proof: packages/ui/src/components/ai-panel-conversation.vtest.tsx.
 import { cpSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
@@ -119,21 +119,36 @@ describe("MRK-236 the conversation", () => {
     "the row of a file whose folder was closed says so, and opens no folder",
     { platforms: ["tauri"] },
     async ({ screen, tauri, wsRoot }) => {
-      void wsRoot;
-      const create = `#mock-tool app__create_file ${JSON.stringify({ path: "plan.md", content: "# Plan\n" })}`;
-      await send(screen, tauri, create);
-      // The menu of the folder, as a person closes it.
-      await tauri.evalJs(
-        `(() => { const b = document.querySelector('.workspace-root-actions button'); if (!(b instanceof HTMLElement)) throw new Error('folder menu button not found'); b.click(); return 'opened'; })()`,
-      );
-      await screen.getByRole("menuitem", "Close Workspace").tap();
-      const folders = async () =>
-        Number(await tauri.evalJs("document.querySelectorAll('.workspace-root-name').length"));
-      await expect.poll(folders).toBe(0);
+      // The panel leaves the screen with the last folder, so a second one stays.
+      const other = `${wsRoot}-other`;
+      cpSync(SAMPLE, other, { recursive: true });
+      try {
+        const create = `#mock-tool app__create_file ${JSON.stringify({ path: "plan.md", content: "# Plan\n" })}`;
+        await send(screen, tauri, create);
+        await tauri.evalJs(`(async () => { await window.__DEV__.openFolder(${JSON.stringify(other)}); return 'opened'; })()`);
+        const folders = async () =>
+          JSON.parse(
+            String(
+              await tauri.evalJs(
+                "(() => JSON.stringify(Array.from(document.querySelectorAll('.workspace-root-name'), (el) => el.textContent.trim())))()",
+              ),
+            ),
+          ) as string[];
+        await expect.poll(folders).toEqual([basename(wsRoot), basename(other)]);
 
-      await screen.getByRole("button", "Open plan.md (Added)").tap();
-      await expect(screen.getByText("The folder of this file is closed.").first()).toBeVisible();
-      expect(await settled(folders)).toBe(0);
+        // The menu of the first folder, as a person closes it.
+        await tauri.evalJs(
+          `(() => { const b = document.querySelector('.workspace-root-actions button'); if (!(b instanceof HTMLElement)) throw new Error('folder menu button not found'); b.click(); return 'opened'; })()`,
+        );
+        await screen.getByRole("menuitem", "Close Workspace").tap();
+        await expect.poll(folders).toEqual([basename(other)]);
+
+        await screen.getByRole("button", "Open plan.md (Added)").tap();
+        await expect(screen.getByText("The folder of this file is closed.").first()).toBeVisible();
+        expect(await settled(async () => (await folders()).join())).toBe(basename(other));
+      } finally {
+        rmSync(other, { recursive: true, force: true });
+      }
     },
   );
 
