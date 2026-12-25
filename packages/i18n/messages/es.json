@@ -370,6 +370,8 @@
   "chat_fork": "Duplicar chat",
   "ai_queued": "En cola",
   "ai_queued_cancel": "Cancelar mensaje en cola",
+  "ai_queued_file_remove": "Quitar {name} del mensaje",
+  "ai_queued_send_anyway": "Enviar de todos modos",
   "ai_plan_dismiss": "Descartar plan",
   "ai_provider_none": "Sin proveedor",
   "ai_empty_title": "Pregunta lo que quieras sobre este documento",

@@ -17,8 +17,16 @@ import type {
   ToolApprovalRequest,
 } from "@markdraw/ai/types.ts";
 import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
-import type { AiContextItem } from "./ai-context.ts";
-import { getAiDraftRegistry, joinDrafts, type AiParkedDraft } from "./create-ai-drafts.ts";
+import { isSameFile, type AiContextItem, type AiOpenDocument, type FilePlace } from "./ai-context.ts";
+import {
+  createAiRead,
+  getAiDraftRegistry,
+  joinDrafts,
+  type AiMessageFiles,
+  type AiParkedDraft,
+  type AiRead,
+  type AiReadState,
+} from "./create-ai-drafts.ts";
 
 /** One tool invocation surfaced during a turn (MCP server or in-process app
  *  tool). With the non-streaming engine these arrive after the loop resolves,
@@ -138,11 +146,24 @@ function isForTheModel(turn: ChatTurn): boolean {
   return turn.role === "user" || turn.content.trim() !== "";
 }
 
-/** A message that waits for the reply in course to end. */
+/** A file that goes with a message that waits. */
+export interface QueuedFile extends FilePlace {
+  /** Its name in the message, for `removeQueuedFile`. It stays the same when
+   *  the file was read. */
+  key: string;
+  kind: AiContextItem["kind"];
+  label: string;
+  state: Exclude<AiReadState, "none">;
+}
+
+/** A message that waits: for the reply in course, for the ones before it, or
+ *  for its files. */
 export interface QueuedMessage {
   id: number;
   /** What will be sent. */
   text: string;
+  /** What goes with it, the document that was open first. */
+  files: QueuedFile[];
 }
 
 /** What a user turn was sent with: its attached items and its mentions. */
@@ -188,13 +209,15 @@ export interface AiChatStore {
   error: () => AiChatError | null;
   /** Whether a provider is configured (drives the empty-state vs ready UI). */
   providerReady: () => boolean;
-  /** Steering: the messages that wait while a turn streams, in order. */
+  /** Steering: the messages that wait, in order. */
   queued: () => QueuedMessage[];
   /** Drop one waiting message without sending it. */
   cancelQueued(id: number): void;
-  /** The person took a file out of the context: the waiting messages go
-   *  without it, and its mention is plain words in them. */
-  withdrawQueued(matches: (file: { kind?: string; path?: string; rootId?: string }) => boolean): void;
+  /** One waiting message goes without one of its files (`QueuedFile.key`), and
+   *  the mention of it is plain words in the message. */
+  removeQueuedFile(id: number, key: string): void;
+  /** A waiting message goes without the files that could not be read. */
+  sendQueuedWithoutFailed(id: number): void;
   /** What the user turn at `index` was sent with. */
   sentWith(index: number): SentWith | undefined;
   /** The same, without a guess from the items attached now: what a chat that is
@@ -211,8 +234,9 @@ export interface AiChatStore {
    *  place. No-op while streaming or
    *  when there is no trailing conversation to retry. */
   retryLast(): Promise<void>;
-  /** Send a user message and stream the reply. While a turn streams the text
-   *  QUEUES instead (steering), after the ones that already wait, and the
+  /** Send a user message and stream the reply. While a turn streams, or a file
+   *  of it is still being read, the text QUEUES instead (steering), after the
+   *  ones that already wait, and the
    *  returned promise settles only when its own turn completes — or when it
    *  leaves the queue unsent (Stop, its ×). No-op when the text is blank. */
   sendMessage(text: string, opts?: SendOptions): Promise<SendOutcome>;
@@ -273,13 +297,23 @@ export interface AiChatStoreConfig {
   /** Explicit context preamble (attached files/selections) injected into the
    *  message SENT to the model. The displayed turn stays clean — only the
    *  outgoing copy carries it. Resolved when the message leaves; `items` are
-   *  the ones it had when the person sent it. */
+   *  the ones it had when the person sent it, and `document` the document that
+   *  was open then, with its text of now (null: none). Without `document`, the
+   *  one that is open now goes. */
   getContext?: (request: {
+    document?: AiContextItem | null;
     history: ChatTurn[];
     items: AiContextItem[];
     mode?: AIChatMode;
     userMessage: string;
   }) => ChatContextResult;
+  /** The open document that a message sent now goes with, or null. */
+  getOpenDocument?: () => AiOpenDocument | null;
+  /** That document with the text it has on the screen, also when it is not
+   *  saved; null when it is not open any more. */
+  documentOnScreen?: (document: AiOpenDocument) => AiContextItem | null;
+  /** That document with the text it has on the disk. Fails when it is gone. */
+  readDocument?: (document: AiOpenDocument) => Promise<AiContextItem>;
   /** Called when an assistant turn finalizes with non-empty text (used by Plan
    *  mode to persist the produced plan). */
   onAssistantTurn?: (content: string, mode?: AIChatMode) => void;
@@ -299,6 +333,82 @@ function appendTextDelta(current: string, delta: string): string {
   if (delta.startsWith(current)) return delta;
   return current + delta;
 }
+
+/** A message as the person sent it: what it takes is decided then. */
+interface OutgoingMessage extends AiMessageFiles {
+  text: string;
+  opts?: SendOptions;
+  /** Undefined: the host tells no document. */
+  document?: AiOpenDocument | null;
+  /** The document read from the disk, when it was closed since. */
+  documentRead?: AiRead;
+  /** The past turn that it takes the place of, with the ones after it. */
+  replaces?: { turn: ChatTurn; copied?: true };
+}
+
+interface WaitingMessage extends OutgoingMessage {
+  id: number;
+  /** Why it could not be made. It keeps its place, and comes back with the
+   *  others of its kind when the rest was sent. */
+  failure?: AiChatError;
+  settle: (outcome: SendOutcome) => void;
+}
+
+/** The reads that can bring one file, as one: the first that ends well does. */
+function stateOf(group: readonly AiRead[]): AiReadState {
+  const states = group.map((read) => read.state());
+  return (["ready", "reading", "failed"] as const).find((state) => states.includes(state)) ?? "none";
+}
+const itemOf = (group: readonly AiRead[]): AiContextItem | undefined =>
+  group.find((read) => read.state() === "ready")?.item();
+
+/** The items of a message: the ones it had, and the ones read since. */
+function itemsOf(message: AiMessageFiles): AiContextItem[] {
+  const items = [...message.items];
+  for (const group of message.reads) {
+    const item = itemOf(group);
+    if (item && !items.some(({ id }) => id === item.id)) items.push(item);
+  }
+  return items;
+}
+
+type AnyFile = FilePlace & { kind?: string };
+const kindOf = ({ kind }: AnyFile): string => (kind === "dir" ? "folder" : (kind ?? "file"));
+const isSame = (a: AnyFile, b: AnyFile): boolean =>
+  kindOf(a) !== "selection" && kindOf(a) === kindOf(b) && isSameFile(a, b);
+
+const DOCUMENT_KEY = "document";
+
+/** The files of a message, each once: the open document stands for the same
+ *  file attached or mentioned, like its chip does. */
+function filesOf(message: OutgoingMessage): QueuedFile[] {
+  const { document } = message;
+  const files: QueuedFile[] = [];
+  const add = (key: string, file: AnyFile & Pick<QueuedFile, "kind" | "label">, state: AiReadState): void => {
+    if (state === "none" || (document && key !== DOCUMENT_KEY && isSame(file, document))) return;
+    const { kind, label, path, rootId } = file;
+    files.push({
+      key,
+      kind,
+      label,
+      state,
+      ...(path !== undefined ? { path } : {}),
+      ...(rootId !== undefined ? { rootId } : {}),
+    });
+  };
+  if (document) {
+    // An empty document sends nothing, so a mention of it is waited for: its
+    // one chip says that too.
+    const mentioned = message.reads.find(([read]) => isSame(read!.file, document));
+    const state = message.documentRead?.state() ?? (mentioned && stateOf(mentioned));
+    add(DOCUMENT_KEY, { ...document, kind: "file" }, state === undefined || state === "none" ? "ready" : state);
+  }
+  for (const item of message.items) add(item.id, item, "ready");
+  message.reads.forEach((group) => add(readsKey(group), group[0]!.file, stateOf(group)));
+  return files;
+}
+const readsKey = ([read]: readonly AiRead[]): string =>
+  ["read", read!.file.kind, read!.file.rootId, read!.file.path, read!.file.label].join("\n");
 
 interface RunTurnOptions {
   context: ChatContextResolution;
@@ -335,26 +445,35 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   });
   // A send made while a turn streams must NOT settle at queue time: it did not
   // run yet. This list is the queue; the signal above shows it.
-  let waiting: (QueuedMessage & {
-    /** The attached items, as they were when the person sent it. */
-    items: AiContextItem[];
-    opts?: SendOptions;
-    /** Why it could not be made. It keeps its place, and comes back with the
-     *  others of its kind when the rest was sent. */
-    failure?: AiChatError;
-    settle: (outcome: SendOutcome) => void;
-  })[] = [];
+  let waiting: WaitingMessage[] = [];
   let lastQueuedId = 0;
+  /** A turn runs. Plain, as a signal shows a write only on the next flush. */
+  let running = false;
 
-  function setWaiting(next: typeof waiting): void {
+  function setWaiting(next: WaitingMessage[]): void {
     waiting = next;
-    setQueued(next.map(({ id, text }) => ({ id, text })));
+    setQueued(next.map((message) => ({ id: message.id, text: message.text, files: filesOf(message) })));
   }
 
-  /** Give the text of what was not sent back to the person. */
-  function giveBack(drafts: AiParkedDraft[]): SendOutcome {
-    if (drafts.length === 0) return;
-    if (getAiDraftRegistry().giveBack(sessionId, drafts.reduce(joinDrafts))) return "returned";
+  /** Something of a waiting message changed: its row shows it, and it goes when
+   *  that was all it waited for. */
+  function waitingChanged(message: WaitingMessage): void {
+    if (!waiting.includes(message)) return;
+    setWaiting(waiting);
+    void drainQueue();
+  }
+
+  /** Give the text of what was not sent back to the person, with its files. */
+  function giveBack(messages: OutgoingMessage[]): SendOutcome {
+    if (messages.length === 0) return;
+    const drafts = messages.map((message): AiParkedDraft => ({
+      text: message.text,
+      tokens: [],
+      ...message.opts?.draft,
+      items: itemsOf(message),
+    }));
+    const reads = messages.flatMap((message) => message.reads.flat());
+    if (getAiDraftRegistry().giveBack(sessionId, drafts.reduce(joinDrafts), reads)) return "returned";
   }
 
   /** Empty the queue without sending, and give its text back. */
@@ -362,9 +481,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     const unsent = waiting;
     if (unsent.length === 0) return;
     setWaiting([]);
-    const outcome = giveBack(
-      unsent.map(({ items, opts, text }) => ({ text, tokens: [], ...opts?.draft, items })),
-    );
+    const outcome = giveBack(unsent);
     for (const message of unsent) message.settle(outcome);
   }
 
@@ -372,11 +489,16 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     return config.getProvider() !== null;
   }
 
-  function resolveContext(history: ChatTurn[], items: AiContextItem[]): ChatContextResolution {
+  function resolveContext(
+    history: ChatTurn[],
+    items: AiContextItem[],
+    document?: AiContextItem | null,
+  ): ChatContextResolution {
     const lastIndex = history.length - 1;
     const mode = config.getMode?.();
     return normalizeContextResult(
       config.getContext?.({
+        ...(document !== undefined ? { document } : {}),
         history,
         items,
         ...(mode ? { mode } : {}),
@@ -389,9 +511,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     base: ChatTurn[],
     content: string,
     sent: SentWith,
+    document?: AiContextItem | null,
   ): { context: ChatContextResolution; history: ChatTurn[] } {
     const draft: ChatTurn[] = [...base, { role: "user", content }];
-    const context = resolveContext(draft, sent.items);
+    const context = resolveContext(draft, sent.items, document);
     const userTurn: ChatTurn = {
       role: "user",
       content,
@@ -401,12 +524,62 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     return { context, history: [...base, userTurn] };
   }
 
-  /** Send the waiting messages, one turn each, once the current turn settled.
-   *  Each sender settles after its own turn, also a failed one, and a failure
-   *  does not stop the ones behind it. The ones that could not be made come
-   *  back together at the end, in the order they were written. */
+  /** What a message takes from its conversation, at the moment it is sent. */
+  function compose(
+    text: string,
+    opts: SendOptions | undefined,
+    replaces?: OutgoingMessage["replaces"],
+  ): OutgoingMessage {
+    const document = config.getOpenDocument?.();
+    const files = getAiDraftRegistry().filesForMessage(sessionId, opts?.draft?.tokens);
+    // The text of the open document goes in the place of the same file: a
+    // reading of it changes nothing.
+    const onScreen = document && config.documentOnScreen?.(document);
+    const reads = onScreen?.content.trim()
+      ? files.reads.filter(([read]) => !isSame(read!.file, document!))
+      : files.reads;
+    return {
+      text,
+      items: files.items,
+      reads,
+      ...(document !== undefined ? { document } : {}),
+      ...(opts ? { opts } : {}),
+      ...(replaces ? { replaces } : {}),
+    };
+  }
+
+  /** Whether the message can leave now: each file of it was read. The text of
+   *  the document is of this moment, so it is read only when nothing else is
+   *  missing: `begin` starts to read one that is not open any more. */
+  function isReady(message: OutgoingMessage, begin?: () => void): boolean {
+    const { document } = message;
+    if (message.reads.some((group) => ["reading", "failed"].includes(stateOf(group)))) return false;
+    if (!document || !config.documentOnScreen || config.documentOnScreen(document)) return true;
+    if (!message.documentRead) begin?.();
+    return message.documentRead?.state() === "ready";
+  }
+
+  function documentOf({ document, documentRead }: OutgoingMessage): AiContextItem | null | undefined {
+    return document ? (config.documentOnScreen?.(document) ?? documentRead?.item() ?? null) : document;
+  }
+
+  function readDocumentOf(message: WaitingMessage): void {
+    const document = message.document!;
+    const read = createAiRead({ ...document, kind: "file" });
+    message.documentRead = read;
+    const reading = config.readDocument?.(document) ?? Promise.reject(new Error("no reader"));
+    reading.then(read.land, read.fail);
+    read.onSettled(() => waitingChanged(message));
+    setWaiting(waiting);
+  }
+
+  /** Send the waiting messages, one turn each, in the order they were written:
+   *  one whose files are not there yet holds the ones behind it. Each sender
+   *  settles after its own turn, also a failed one, and a failure does not stop
+   *  the ones behind it. The ones that could not be made come back together at
+   *  the end, in the order they were written. */
   async function drainQueue(): Promise<void> {
-    while (waiting.length > 0 && !streaming()) {
+    while (waiting.length > 0 && !running) {
       const next = waiting.find((message) => !message.failure);
       if (!next || !providerReady()) {
         // None can go: all come back, in their order.
@@ -414,12 +587,17 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         giveBackWaiting();
         return;
       }
-      const turn = makeTurn(messages(), next.text, {
-        items: next.items,
-        tokens: next.opts?.draft?.tokens ?? [],
-      });
+      if (!isReady(next, () => readDocumentOf(next))) return;
+      const base = baseOf(next);
+      if (!base) {
+        // The message it is an edit of is gone: the text stays, as a draft.
+        setWaiting(waiting.filter((message) => message !== next));
+        next.settle(giveBack([next]));
+        continue;
+      }
+      const turn = makeTurn(base, next);
       if ("failure" in turn) {
-        waiting = waiting.map((m) => (m === next ? { ...m, failure: turn.failure } : m));
+        next.failure = turn.failure;
         continue;
       }
       setWaiting(waiting.filter((message) => message !== next));
@@ -431,17 +609,28 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     }
   }
 
+  /** The turns that a message goes after. */
+  function baseOf({ replaces }: OutgoingMessage): ChatTurn[] | undefined {
+    if (!replaces) return messages();
+    const index = messages().indexOf(replaces.turn);
+    return index < 0 ? undefined : messages().slice(0, index);
+  }
+
   /** The user turn after `base`, or why it cannot be made (no provider, a
    *  failure while its context is read): the typed message is NOT pushed into
    *  the history when nothing can answer it. */
   function makeTurn(
     base: ChatTurn[],
-    text: string,
-    sent: SentWith,
+    message: OutgoingMessage,
   ): ReturnType<typeof appendUserTurn> | { failure: AiChatError } {
     if (!providerReady()) return { failure: { code: "no_provider" } };
+    const sent: SentWith = {
+      items: itemsOf(message),
+      tokens: message.opts?.draft?.tokens ?? [],
+      ...(message.replaces?.copied ? { copied: true } : {}),
+    };
     try {
-      return appendUserTurn(base, text, sent);
+      return appendUserTurn(base, message.text, sent, documentOf(message));
     } catch (e) {
       return { failure: { code: "unknown", message: e instanceof Error ? e.message : String(e) } };
     }
@@ -454,11 +643,6 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       ...(opts?.system !== undefined ? { system: opts.system } : {}),
       context: turn.context,
     });
-  }
-
-  /** What a message takes from its conversation, at the moment it is sent. */
-  function attachedItems(opts?: SendOptions): AiContextItem[] {
-    return getAiDraftRegistry().itemsForMessage(sessionId, opts?.draft?.tokens);
   }
 
   /** What a turn of the conversation was sent with. A turn from before the app
@@ -477,23 +661,30 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     };
   }
 
-  /** Send now, then what waits. When it cannot be made, nothing changes in the
-   *  conversation, and what the person wrote comes back. */
-  async function sendNow(
-    base: ChatTurn[],
-    text: string,
-    opts?: SendOptions,
-    copied?: true,
-  ): Promise<SendOutcome> {
-    const items = attachedItems(opts);
-    const tokens = opts?.draft?.tokens ?? [];
-    const turn = makeTurn(base, text, { items, tokens, ...(copied ? { copied } : {}) });
+  /** Send now, then what waits; or wait, when a file of it is not there yet.
+   *  When it cannot be made, nothing changes in the conversation, and what the
+   *  person wrote comes back. */
+  async function sendOrWait(message: OutgoingMessage): Promise<SendOutcome> {
+    // An edit is of a past turn, so it does not wait for the messages behind.
+    const first = message.replaces !== undefined || waiting.length === 0;
+    if (running || !first || (providerReady() && !isReady(message))) return enqueue(message);
+    const turn = makeTurn(baseOf(message)!, message);
     if ("failure" in turn) {
       setError(turn.failure);
-      return giveBack(opts?.draft ? [{ ...opts.draft, items }] : []);
+      return giveBack(message.opts?.draft ? [message] : []);
     }
-    await sendTurn(turn, opts);
+    await sendTurn(turn, message.opts);
     await drainQueue();
+  }
+
+  function enqueue(message: OutgoingMessage): Promise<SendOutcome> {
+    return new Promise<SendOutcome>((settle) => {
+      lastQueuedId += 1;
+      const queuedMessage: WaitingMessage = { ...message, id: lastQueuedId, settle };
+      for (const read of message.reads.flat()) read.onSettled(() => waitingChanged(queuedMessage));
+      setWaiting(message.replaces ? [queuedMessage, ...waiting] : [...waiting, queuedMessage]);
+      void drainQueue();
+    });
   }
 
   async function sendMessage(text: string, opts?: SendOptions): Promise<SendOutcome> {
@@ -503,23 +694,14 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // it — it auto-sends when the in-flight turn finishes. The returned
     // promise settles when its own turn ran (drainQueue) or it leaves the
     // queue, NOT at queue time.
-    if (streaming()) {
-      return new Promise<SendOutcome>((settle) => {
-        lastQueuedId += 1;
-        setWaiting([
-          ...waiting,
-          { id: lastQueuedId, text: trimmed, items: attachedItems(opts), settle, ...(opts ? { opts } : {}) },
-        ]);
-      });
-    }
-    return sendNow(messages(), trimmed, opts);
+    return sendOrWait(compose(trimmed, opts));
   }
 
   /** Re-run the trailing user turn: drops the last assistant reply (when one is
    *  trailing) and streams a fresh one. The user turn stays in place — no new
    *  turn is pushed. */
   async function retryLast(): Promise<void> {
-    if (streaming()) return;
+    if (running) return;
     // Check the provider BEFORE truncating: the slice below persists through
     // the sessions effect, so a no-provider retry would otherwise permanently
     // delete the old reply and leave only an error behind.
@@ -548,14 +730,16 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     text: string,
     opts?: SendOptions,
   ): Promise<SendOutcome> {
-    if (streaming()) return;
-    if (messages()[index]?.role !== "user") return;
+    if (running) return;
+    const edited = messages()[index];
+    if (edited?.role !== "user") return;
     const trimmed = text.trim();
     if (!trimmed) return;
-    // The history is cut only when the new turn exists (sendNow): the cut
+    // The history is cut only when the new turn exists (sendOrWait): the cut
     // persists through the sessions effect, so a no-provider edit would
     // otherwise permanently delete the later turns.
-    return sendNow(messages().slice(0, index), trimmed, opts, sentWithOf(messages()[index]!).copied);
+    const { copied } = sentWithOf(edited);
+    return sendOrWait(compose(trimmed, opts, { turn: edited, ...(copied ? { copied } : {}) }));
   }
 
   /** The `file` of a finished call that names one, or nothing to add. The app's
@@ -590,6 +774,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     turnIncomplete = undefined;
     turnError = undefined;
     setToolActivity([]);
+    running = true;
     setStreaming(true);
     controller = new AbortController();
     const { signal } = controller;
@@ -771,6 +956,11 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       turnIncomplete = undefined;
       turnError = undefined;
       setToolActivity([]);
+      // A document read for a message that did not leave is of an earlier moment.
+      for (const message of waiting) {
+        if (message.documentRead?.state() === "ready") delete message.documentRead;
+      }
+      running = false;
       setStreaming(false);
       controller = null;
     }
@@ -787,34 +977,38 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     if (!dropped) return;
     setWaiting(waiting.filter((message) => message !== dropped));
     dropped.settle();
+    // It can be the one that held the others.
+    void drainQueue();
   }
 
-  function withdrawQueued(
-    matches: (file: { kind?: string; path?: string; rootId?: string }) => boolean,
-  ): void {
-    setWaiting(
-      waiting.map((message) => {
-        const draft = message.opts?.draft;
-        // The same list: another file of the message can still arrive in it.
-        message.items.splice(0, Infinity, ...message.items.filter((item) => !matches(item)));
-        return {
-          ...message,
-          ...(draft
-            ? {
-                opts: {
-                  ...message.opts,
-                  draft: {
-                    ...draft,
-                    tokens: draft.tokens.filter(({ ref }) => ref.kind !== "mention" || !matches(ref.entry)),
-                  },
-                },
-              }
-            : {}),
-        };
-      }),
-    );
-    // Also the ones that did not arrive yet.
-    getAiDraftRegistry().withdrawMentions(sessionId, matches);
+  function removeQueuedFiles(id: number, chosen: (file: QueuedFile) => boolean): void {
+    const message = waiting.find((one) => one.id === id);
+    const files = message ? filesOf(message).filter(chosen) : [];
+    if (!message || files.length === 0) return;
+    const isGone = (file: AnyFile, key?: string): boolean =>
+      files.some((gone) => gone.key === key || isSame(gone, file));
+    if (message.document && isGone(message.document, DOCUMENT_KEY)) {
+      message.document = null;
+      delete message.documentRead;
+    }
+    message.items = message.items.filter((item) => !isGone(item, item.id));
+    message.reads = message.reads.filter((group) => !isGone(group[0]!.file, readsKey(group)));
+    const draft = message.opts?.draft;
+    if (draft) {
+      const tokens = draft.tokens.filter(({ ref }) =>
+        ref.kind === "mention" ? !isGone(ref.entry) : !isGone({ kind: "selection" }, ref.itemId),
+      );
+      message.opts = { ...message.opts, draft: { ...draft, tokens } };
+    }
+    waitingChanged(message);
+  }
+
+  function removeQueuedFile(id: number, key: string): void {
+    removeQueuedFiles(id, (file) => file.key === key);
+  }
+
+  function sendQueuedWithoutFailed(id: number): void {
+    removeQueuedFiles(id, (file) => file.state === "failed");
   }
 
   function clear(): void {
@@ -832,7 +1026,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   }
 
   function restoreCheckpoint(index: number): void {
-    if (streaming()) return;
+    if (running) return;
     const turns = messages();
     if (!Number.isInteger(index) || index < 0 || index >= turns.length) return;
     // A fresh list (slice) — a snapshot taken before the restore is never
@@ -886,7 +1080,8 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     providerReady,
     queued,
     cancelQueued,
-    withdrawQueued,
+    removeQueuedFile,
+    sendQueuedWithoutFailed,
     sentWith: (index) => {
       const turn = messages()[index];
       return turn?.role === "user" ? sentWithOf(turn) : undefined;

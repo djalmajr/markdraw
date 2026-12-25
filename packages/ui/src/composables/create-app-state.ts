@@ -14,10 +14,13 @@ import { createAiChatApprovals } from "./create-ai-chat-approvals.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
 import type { ChatFileLocation, ChatTurn } from "./create-ai-chat-store.ts";
 import { createAiInlineStore } from "./create-ai-inline-store.ts";
-import { installAiDraftRegistry } from "./create-ai-drafts.ts";
+import { createAiRead, installAiDraftRegistry, type AiRead, type AiReadFile } from "./create-ai-drafts.ts";
 import {
   type AiContextItem,
   type AiInlineReference,
+  type AiOpenDocument,
+  type FilePlace,
+  isSameFile,
   buildContextPreamble,
   dedupeTokenLabel,
 } from "./ai-context.ts";
@@ -236,6 +239,9 @@ interface AppStateConfig {
   locateChatFile?: (path: string, inApp: boolean) => ChatFileLocation | null;
   /** Open a file that a chat reply created or changed. */
   openChatFile?: (file: ChatFileLocation) => void;
+  /** The text of a document on the disk, for a chat message that waited until
+   *  the document was closed. Fails when the file is gone. */
+  readChatDocument?: (file: { path: string; rootId?: string }) => Promise<string>;
   /** Export a chat transcript (the host shows a Save dialog + writes the file). */
   onExportChat?: (payload: { title: string; markdown: string }) => void;
   /** Display copy of the arguments of a tool that waits for Accept/Reject. */
@@ -288,21 +294,7 @@ export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "pr
   return mode;
 }
 
-/** Where a file is: its folder and the path inside it. */
-interface FilePlace {
-  path?: string;
-  rootId?: string;
-}
-
-/** True when both are the same file. Two open folders can hold the same path,
- *  so the folder counts, when both sides know theirs. */
-export function isSameFile(a: FilePlace, b: FilePlace): boolean {
-  return (
-    a.path !== undefined &&
-    a.path === b.path &&
-    (a.rootId === undefined || b.rootId === undefined || a.rootId === b.rootId)
-  );
-}
+export { isSameFile };
 
 /** Remove the explicit files that are the active one, which is sent already.
  *  Without an active file that is sent, nothing is a duplicate. */
@@ -822,6 +814,68 @@ export function createAppState(config: AppStateConfig) {
     },
   );
 
+  // The renames and moves of open documents, in order: a message that waits
+  // follows the document it was sent with.
+  const documentMoves: { from: string; to: Required<FilePlace> }[] = [];
+  const placeKey = (rootId: string | null | undefined, path: string): string => `${rootId ?? ""}\n${path}`;
+  function noteDocumentMove(from: EditSite, to: EditSite): void {
+    const place = placeKey(from.rootId, from.filePath);
+    if (place === placeKey(to.rootId, to.filePath)) return;
+    documentMoves.push({ from: place, to: { path: to.filePath, rootId: to.rootId ?? "" } });
+  }
+  /** Where the document of a message is now. */
+  function placeNow({ path, rootId, moves }: AiOpenDocument): { path: string; rootId?: string } {
+    let place = { path, ...(rootId !== undefined ? { rootId } : {}) };
+    for (const move of documentMoves.slice(moves)) {
+      if (move.from === placeKey(place.rootId, place.path)) place = move.to;
+    }
+    return place;
+  }
+
+  /** The document that a message sent now goes with. A drawing has no text to
+   *  send, so its chip is only shown. */
+  function openChatDocument(): AiOpenDocument | null {
+    const active = activeFileContext();
+    return active && fileKind(active.label) === "document" ? { ...active, moves: documentMoves.length } : null;
+  }
+  const documentItem = (document: AiOpenDocument, content: string): AiContextItem => {
+    const { path, rootId } = placeNow(document);
+    return {
+      id: `active:${path}`,
+      kind: "file",
+      label: path === document.path ? document.label : path.slice(path.lastIndexOf("/") + 1),
+      path,
+      ...(rootId !== undefined ? { rootId } : {}),
+      content,
+    };
+  };
+  /** The document of a message with its text on the screen, in any pane or
+   *  tab. Null when no tab has its text: it was closed, or not read yet. */
+  function chatDocumentOnScreen(document: AiOpenDocument): AiContextItem | null {
+    const { path, rootId } = placeNow(document);
+    const active = paneManager.activePane();
+    const panes = [active, ...paneManager.panes().filter((pane) => pane !== active)];
+    for (const pane of panes) {
+      if (pane.selectedFile()?.path !== path || (documentRootId(pane) ?? undefined) !== rootId) continue;
+      if (pane.tabs.getActiveTab()?.needsLoad) continue;
+      // While its first reading goes on, the pane has the text of nothing, or
+      // of the document before it.
+      if (pane.loading() && pane.editorContent() === pane.savedContent()) continue;
+      return documentItem(document, pane.editorContent());
+    }
+    for (const pane of panes) {
+      const tab = pane.tabs
+        .tabs()
+        .find((one) => one.filePath === path && one.rootId === rootId && one.id !== pane.tabs.activeTabId());
+      if (tab && !tab.needsLoad) return documentItem(document, tab.editorContent);
+    }
+    return null;
+  }
+  async function readChatDocument(document: AiOpenDocument): Promise<AiContextItem> {
+    if (!config.readChatDocument) throw new Error("the host reads no document");
+    return documentItem(document, await config.readChatDocument(placeNow(document)));
+  }
+
   /** What is sent with `items`: the open document as it is now, and them. The
    *  single projection shared by sending and the panel's document count. */
   function withActiveDocument(items: readonly AiContextItem[]): AiContextItem[] {
@@ -853,6 +907,18 @@ export function createAppState(config: AppStateConfig) {
     // A deleted conversation has no draft id: what was read for it is dropped.
     const draftId = aiSessions.draftIdOf(id);
     if (draftId !== undefined) aiDrafts.addItem(draftId, item);
+  }
+  /** The host begins to read `file` for the chat: the mark that it ends with
+   *  the item, or with a failure. For the entry of a mention it is the read
+   *  that the mention asked for; else a new one, of the chat on the screen. */
+  function beginAiRead(file: AiReadFile, entry?: object): AiRead {
+    const asked = entry && aiDrafts.readOf(entry);
+    if (asked) return asked;
+    const id = aiSessions.activeId();
+    const draftId = id === null ? undefined : aiSessions.draftIdOf(id);
+    // With no chat, one opens for the file when it arrives.
+    if (draftId === undefined) return createAiRead(file, (item) => addAiContext(item));
+    return aiDrafts.hostRead(draftId, file);
   }
   function removeAiContext(id: string): void {
     aiDrafts.removeItem(aiSessions.activeStore().sessionId, id);
@@ -973,10 +1039,11 @@ export function createAppState(config: AppStateConfig) {
   /** Attach a resolved file (or folder listing) to the chat as a context chip
    *  — the single canonical channel shared by the composer's @-mention and the
    *  file-tree "Add to chat". Deduped by id via addAiContext; the chip's ×
-   *  (removeAiContext) drops the reference. `chat` as in addAiContext. */
-  function addFileMention(file: AiMentionContext, chat?: string | null): void {
+   *  (removeAiContext) drops the reference. `read` is the mark of
+   *  `beginAiRead`; without one, `chat` is as in addAiContext. */
+  function addFileMention(file: AiMentionContext, chat?: string | null, read?: AiRead): void {
     const kind = file.kind ?? "file";
-    addAiContext({
+    const item: AiContextItem = {
       id: `${kind === "folder" ? "folder" : "mention"}:${file.rootId ?? ""}:${file.path ?? ""}`,
       kind,
       label: file.label,
@@ -988,7 +1055,9 @@ export function createAppState(config: AppStateConfig) {
       ...(file.rootId !== undefined ? { rootId: file.rootId } : {}),
       ...(file.rootPath !== undefined ? { rootPath: file.rootPath } : {}),
       ...(file.absolutePath !== undefined ? { absolutePath: file.absolutePath } : {}),
-    }, chat);
+    };
+    if (read) read.land(item);
+    else addAiContext(item, chat);
   }
 
   // Chat mode: "build" (full tools, auto-run), "ask" (full tools, prompt for
@@ -1091,16 +1160,24 @@ export function createAppState(config: AppStateConfig) {
       if (mode === "build") return tools;
       return tools.map((tool) => ({ ...tool, approval: "prompt" as const }));
     },
+    getOpenDocument: openChatDocument,
+    documentOnScreen: chatDocumentOnScreen,
+    readDocument: readChatDocument,
     ...(config.locateChatFile ? { locateFile: config.locateChatFile } : {}),
     ...(config.openChatFile ? { openFile: config.openChatFile } : {}),
     onAssistantTurn: (content, mode) => {
       if (mode === "plan") config.onPlanComplete?.(content);
     },
     getContext: (request) => {
-      // The items are the ones of the message, never the ones on the screen:
-      // a message that waited, or of another conversation, has its own. An
-      // empty Markdown buffer or an Excalidraw scene adds no active document.
-      const items = withActiveDocument(request.items);
+      // The items and the document are the ones of the message, never the ones
+      // on the screen: a message that waited, or of another conversation, has
+      // its own. An empty Markdown buffer or an Excalidraw scene adds no
+      // document. Only Regenerate takes the document that is open now.
+      const { document } = request;
+      const items =
+        document === undefined
+          ? withActiveDocument(request.items)
+          : getSentContextItems(document && { ...document, path: document.path!, fileKind: "document" }, request.items);
       const attachedContext = buildContextPreamble(items);
       const skillContext = config.getSkillContext?.({
         history: request.history,
@@ -2282,6 +2359,7 @@ export function createAppState(config: AppStateConfig) {
    *  it and convert the same text again under the new identity, after the usual
    *  debounce, so the preview follows what the user typed. */
   function carryEdit(from: EditSite, to: EditSite) {
+    noteDocumentMove(from, to);
     const oldKey = editKey(from.tabId, from.rootId, from.filePath);
     const newKey = editKey(to.tabId, to.rootId, to.filePath);
     if (from.pane === to.pane && oldKey === newKey) return;
@@ -2381,6 +2459,7 @@ export function createAppState(config: AppStateConfig) {
     documentNotice: (pane: PaneStore) => config.documentNotice?.(pane) ?? null,
 
     // AI assistant — multi-chat session manager + encoded right-panel tab
+    beginAiRead,
     aiSessions,
     aiApprovals,
     aiInline,

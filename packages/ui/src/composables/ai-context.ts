@@ -19,6 +19,33 @@ export interface AiContextItem {
   content: string;
 }
 
+/** Where a file is: its folder and the path inside it. */
+export interface FilePlace {
+  path?: string;
+  rootId?: string;
+}
+
+/** True when both are the same file. Two open folders can hold the same path,
+ *  so the folder counts, when both sides know theirs. */
+export function isSameFile(a: FilePlace, b: FilePlace): boolean {
+  return (
+    a.path !== undefined &&
+    a.path === b.path &&
+    (a.rootId === undefined || b.rootId === undefined || a.rootId === b.rootId)
+  );
+}
+
+/** The document that was open when a message was sent. Which one, and not its
+ *  text: the message takes the text of the moment it leaves. */
+export interface AiOpenDocument {
+  label: string;
+  path: string;
+  rootId?: string;
+  /** How many renames and moves of open documents there were before: the ones
+   *  after it are followed. */
+  moves: number;
+}
+
 /** A host request for the chat composer to materialize a context item as an
  *  inline "@token" (selection chips ride the same per-message token lifecycle
  *  as @-mentions). */

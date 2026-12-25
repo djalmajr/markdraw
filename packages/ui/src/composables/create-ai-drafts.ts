@@ -12,7 +12,7 @@
 // object, so a disposed session's store is never retained.
 //
 // MRK-254: the attached items live here too, one list per conversation. A
-// message takes a copy when the person sends it (`itemsForMessage`), so what
+// message takes a copy when the person sends it (`filesForMessage`), so what
 // is attached later, or in another conversation, never goes with it.
 //
 // F1: a parked draft takes the items behind its tokens with it: they leave the
@@ -22,6 +22,11 @@
 // MRK-238: an edit of a sent message is parked here too, next to the draft
 // that it took the place of, and so is what the queue gives back (Stop, a
 // closed chat, a message that could not be sent).
+//
+// MRK-279, MRK-283: each file that is being read for the chat has its own mark
+// (`AiRead`), from the panel or the host that asked for it to here. A message
+// sent meanwhile keeps the marks of its own reads and waits for them, so the
+// end of another read of the same file changes nothing in it.
 //
 // In-memory only: drafts do not survive an app restart (owner decision,
 // 2026-12-16). A DELETED session drops its entry (create-ai-chat-sessions);
@@ -136,6 +141,98 @@ export function joinDrafts(first: AiParkedDraft, second: AiParkedDraft): AiParke
   };
 }
 
+/** A read that takes longer counts as one that failed. */
+export const READ_LIMIT_MS = 10_000;
+
+/** What is being read: a file or a folder, by its place, or a selection. */
+export type AiReadFile = Pick<AiContextItem, "kind" | "label" | "path" | "rootId">;
+
+/** "none": nothing came, and nothing is missing. */
+export type AiReadState = "reading" | "ready" | "failed" | "none";
+
+/** One read of one file, and the mark that ties its result to who asked. */
+export interface AiRead {
+  readonly file: AiReadFile;
+  /** Who gets the result: the conversation, only the message that was sent with
+   *  it, or nobody. Not part of `state`: a message can wait for a read whose
+   *  result the conversation gets too. */
+  to: "chat" | "message" | "nowhere";
+  state(): AiReadState;
+  /** The result, when it is "ready". */
+  item(): AiContextItem | undefined;
+  /** Whether the host is done. A read can be "failed", by its time, before. */
+  ended(): boolean;
+  /** Runs once, when it is not "reading" any more. */
+  onSettled(run: () => void): void;
+  /** The file was read. True when the conversation got it. */
+  land(item: AiContextItem): boolean;
+  /** The file could not be read. */
+  fail(): void;
+  /** It ended with nothing to attach, and that is not a failure. */
+  drop(): void;
+  /** Nobody waits for it: the host does not say when it ends. What it brings
+   *  is taken still. */
+  release(): void;
+}
+
+/** `attach` gives the result to the conversation. */
+export function createAiRead(file: AiReadFile, attach: (item: AiContextItem) => void = () => {}): AiRead {
+  let state: AiReadState = "reading";
+  let found: AiContextItem | undefined;
+  let ended = false;
+  let watchers: (() => void)[] = [];
+  const settle = (next: AiReadState): void => {
+    clearTimeout(limit);
+    state = next;
+    const told = watchers;
+    watchers = [];
+    for (const run of told) run();
+  };
+  const limit = setTimeout(() => settle("failed"), READ_LIMIT_MS);
+  const read: AiRead = {
+    file,
+    to: "chat",
+    state: () => state,
+    item: () => found,
+    ended: () => ended,
+    onSettled(run) {
+      if (state === "reading") watchers.push(run);
+    },
+    land(item) {
+      if (ended) return false;
+      ended = true;
+      const attached = read.to === "chat";
+      if (attached) attach(item);
+      // Too late for a message: it told the person that the file did not come.
+      if (state !== "failed") {
+        found = item;
+        settle("ready");
+      }
+      return attached;
+    },
+    fail() {
+      if (ended) return;
+      ended = true;
+      if (state !== "failed") settle("failed");
+    },
+    drop() {
+      ended = true;
+      read.release();
+    },
+    release() {
+      if (state === "reading") settle("none");
+    },
+  };
+  return read;
+}
+
+/** What a message takes from its conversation: the items that are there, and
+ *  for each file still being read, the reads that can bring it. */
+export interface AiMessageFiles {
+  items: AiContextItem[];
+  reads: AiRead[][];
+}
+
 export interface AiDraftRegistry {
   /** Park `draft` under `sessionId`, replacing any earlier entry. */
   set(sessionId: string, draft: AiParkedDraft): void;
@@ -158,41 +255,48 @@ export interface AiDraftRegistry {
    *  it cannot take a draft now (an edit has the field). Returns the undo. */
   attach(sessionId: string, receive: (draft: AiParkedDraft) => boolean): () => void;
   /** Give back what was written and not sent: into the composer on the screen,
-   *  else before the parked draft, with its items. True when the composer took
-   *  it. */
-  giveBack(sessionId: string, draft: AiParkedDraft): boolean;
+   *  else before the parked draft, with its items. What `reads` still bring is
+   *  for the conversation again. True when the composer took it. */
+  giveBack(sessionId: string, draft: AiParkedDraft, reads?: readonly AiRead[]): boolean;
 
   /** The items attached to a conversation: what its next message takes.
    *  Reactive. */
   items(sessionId: string): AiContextItem[];
-  /** Attach what the host read. When a mention of the same file was sent or
-   *  taken out while the file was read, that is where it goes instead. */
+  /** Attach an item. A host that does not use the mark of a mention gives its
+   *  file here: it is the end of the first read of that file. */
   addItem(sessionId: string, item: AiContextItem): void;
   /** Attach again what was attached before, whatever is being read. */
   attachItems(sessionId: string, items: readonly AiContextItem[]): void;
   removeItem(sessionId: string, id: string): void;
   /** Items whose id is in `ids` move to the end, in that order. */
   reorderItems(sessionId: string, ids: readonly string[]): void;
-  /** The items a message takes, at the moment the person sends it. A file that
-   *  is mentioned in it and still being read is put in this same list when it
-   *  arrives, and not in the conversation. */
-  itemsForMessage(sessionId: string, tokens?: readonly AiDraftToken[]): AiContextItem[];
-  /** The host reads the file of a mention until `reading` ends. */
-  mentionRead(sessionId: string, entry: AiMentionEntry, reading: Promise<unknown>): void;
+  /** What a message takes, at the moment the person sends it. The mentions of
+   *  it that are being read are its own from here on; any other file that is
+   *  being read goes with it and stays attached to the conversation. */
+  filesForMessage(sessionId: string, tokens?: readonly AiDraftToken[]): AiMessageFiles;
+  /** `ask` has the host read the file of a mention. The entry it gets is the
+   *  one of this read (`readOf`). When it answers with a promise, its end is
+   *  the end of the read; a host that answers nothing holds no message. */
+  mentionRead(sessionId: string, entry: AiMentionEntry, ask: (entry: AiMentionEntry) => unknown): void;
+  /** The read that a mention asked for with this very entry. */
+  readOf(entry: object): AiRead | undefined;
+  /** The host reads something that no mention asked for. A selection goes with
+   *  one message, as its word in the text; a file stays attached. */
+  hostRead(sessionId: string, file: AiReadFile): AiRead;
+  /** The last read of the mention failed, and nothing else reads it. */
+  mentionFailed(sessionId: string, entry: AiMentionEntry): boolean;
   /** The mention was taken out: what is still being read for it is not
-   *  attached when it arrives. `missing`: nothing arrived yet. */
-  refuseMention(sessionId: string, entry: AiMentionEntry, missing: boolean): void;
+   *  attached when it arrives. */
+  refuseMention(sessionId: string, entry: AiMentionEntry): void;
   /** The mention is wanted again. */
   wantMention(sessionId: string, entry: AiMentionEntry): void;
-  /** Take the files that `matches` out of the messages that wait for them. */
-  withdrawMentions(sessionId: string, matches: (entry: AiMentionEntry) => boolean): void;
 }
 
-/** Who gets the next arrival of a file that is being read: a message that was
- *  sent with it, or nobody. */
-interface Claim {
-  entry: AiMentionEntry;
-  to: AiContextItem[] | null;
+interface KnownRead {
+  read: AiRead;
+  /** `mentionKey` of the file; null for what has no place. */
+  key: string | null;
+  mention: boolean;
 }
 
 export function createAiDraftRegistry(): AiDraftRegistry {
@@ -203,11 +307,10 @@ export function createAiDraftRegistry(): AiDraftRegistry {
   // must see it, and a signal shows a write only on the next flush.
   const lists = new Map<string, AiContextItem[]>();
   const [version, setVersion] = createSignal(0);
-  const claims = new Map<string, Claim[]>();
-  /** Reads not ended yet, by conversation and file. */
-  const reads = new Map<string, number>();
-  const readKey = (sessionId: string, entry: AiMentionEntry): string =>
-    `${sessionId}\n${mentionKey(entry)}`;
+  /** The reads of each conversation: the ones that did not end, and the last
+   *  of a mention when it failed. */
+  const reads = new Map<string, KnownRead[]>();
+  const readByEntry = new WeakMap<object, AiRead>();
 
   const setItems = (sessionId: string, items: AiContextItem[]): void => {
     if (items.length > 0) lists.set(sessionId, items);
@@ -219,19 +322,25 @@ export function createAiDraftRegistry(): AiDraftRegistry {
     const added = items.filter((item) => !list.some((other) => other.id === item.id));
     if (added.length > 0) setItems(sessionId, [...list, ...added]);
   };
-  const claimsOn = (sessionId: string, entry: AiMentionEntry): Claim[] =>
-    (claims.get(sessionId) ?? []).filter((claim) => mentionKey(claim.entry) === mentionKey(entry));
-  const dropClaims = (sessionId: string, dropped: readonly Claim[]): void => {
-    claims.set(sessionId, (claims.get(sessionId) ?? []).filter((claim) => !dropped.includes(claim)));
+  const attachItem = (sessionId: string, item: AiContextItem): void => {
+    // Added again while its chip is there: it stays as it is, but it is the
+    // person's now, and no more the one that an edit brought and takes away
+    // (that one is told by the object, see `AiParkedEdit.brought`).
+    const list = lists.get(sessionId) ?? [];
+    if (list.some(({ id }) => id === item.id)) {
+      setItems(sessionId, list.map((one) => (one.id === item.id ? { ...one } : one)));
+    } else attachItems(sessionId, [item]);
   };
-  /** One claim for each read of `entry` that nobody claimed. A host that does
-   *  not say when it reads gets one when the file is `missing`. */
-  const claim = (sessionId: string, entry: AiMentionEntry, to: Claim["to"], missing: boolean): void => {
-    const running = reads.get(readKey(sessionId, entry)) ?? 0;
-    const count = running > 0 ? running - claimsOn(sessionId, entry).length : missing ? 1 : 0;
-    const added = Array.from({ length: Math.max(0, count) }, (): Claim => ({ entry, to }));
-    if (added.length > 0) claims.set(sessionId, [...(claims.get(sessionId) ?? []), ...added]);
+  const begin = (sessionId: string, file: AiReadFile, key: string | null, mention: boolean): AiRead => {
+    const read = createAiRead(file, (item) => attachItem(sessionId, item));
+    const kept = (reads.get(sessionId) ?? []).filter(
+      (known) => !known.read.ended() || (known.mention && known.read.state() === "failed" && !(mention && known.key === key)),
+    );
+    reads.set(sessionId, [...kept, { read, key, mention }]);
+    return read;
   };
+  const mentionReads = (sessionId: string, key: string | null): AiRead[] =>
+    (reads.get(sessionId) ?? []).flatMap((known) => (known.mention && known.key === key ? [known.read] : []));
   const prepend = (sessionId: string, draft: AiParkedDraft): void => {
     const behind = entries.get(sessionId);
     entries.set(sessionId, behind ? joinDrafts(draft, behind) : draft);
@@ -259,7 +368,8 @@ export function createAiDraftRegistry(): AiDraftRegistry {
     drop(sessionId) {
       entries.delete(sessionId);
       edits.delete(sessionId);
-      claims.delete(sessionId);
+      for (const { read } of reads.get(sessionId) ?? []) read.to = "nowhere";
+      reads.delete(sessionId);
       setItems(sessionId, []);
     },
     setEdit(sessionId, edit) {
@@ -282,13 +392,9 @@ export function createAiDraftRegistry(): AiDraftRegistry {
         if (composers.get(sessionId) === receive) composers.delete(sessionId);
       };
     },
-    giveBack(sessionId, draft) {
+    giveBack(sessionId, draft, unread = []) {
       const taken = composers.get(sessionId)?.(draft) ?? false;
-      // A file of it that is still being read is for the conversation again.
-      for (const { ref } of draft.tokens) {
-        if (ref.kind !== "mention") continue;
-        dropClaims(sessionId, claimsOn(sessionId, ref.entry).filter(({ to }) => to !== null));
-      }
+      for (const read of unread) if (read.to === "message") read.to = "chat";
       if (taken) {
         // Like its text, before what the field has.
         const behind = lists.get(sessionId) ?? [];
@@ -303,19 +409,9 @@ export function createAiDraftRegistry(): AiDraftRegistry {
     },
     addItem(sessionId, item) {
       const key = itemKey(item);
-      const first = (claims.get(sessionId) ?? []).find(({ entry }) => mentionKey(entry) === key);
-      if (!first) {
-        // Added again while its chip is there: it stays as it is, but it is
-        // the person's now, and no more the one that an edit brought and takes
-        // away (that one is told by the object, see `AiParkedEdit.brought`).
-        const list = lists.get(sessionId) ?? [];
-        if (list.some(({ id }) => id === item.id)) {
-          setItems(sessionId, list.map((one) => (one.id === item.id ? { ...one } : one)));
-        } else attachItems(sessionId, [item]);
-        return;
-      }
-      dropClaims(sessionId, [first]);
-      if (first.to && !first.to.some(({ id }) => id === item.id)) first.to.push(item);
+      const asked = key === null ? undefined : mentionReads(sessionId, key).find((read) => !read.ended());
+      if (asked) asked.land(item);
+      else attachItem(sessionId, item);
     },
     attachItems,
     removeItem(sessionId, id) {
@@ -330,41 +426,64 @@ export function createAiDraftRegistry(): AiDraftRegistry {
         ...list.filter((item) => rank.has(item.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!),
       ]);
     },
-    itemsForMessage(sessionId, tokens = []) {
+    filesForMessage(sessionId, tokens = []) {
       const items = [...(lists.get(sessionId) ?? [])];
+      const groups = new Map<string | AiRead, AiRead[]>();
+      const add = (key: string | null, read: AiRead): void => {
+        if (key === null) groups.set(read, [read]);
+        else groups.set(key, [...(groups.get(key) ?? []), read]);
+      };
       for (const { ref } of tokens) {
         if (ref.kind !== "mention") continue;
+        const key = mentionKey(ref.entry);
         const landed = items.some((item) =>
           itemKey(item) === null
             ? item.kind !== "selection" && item.label === ref.entry.label
-            : itemKey(item) === mentionKey(ref.entry),
+            : itemKey(item) === key,
         );
-        claim(sessionId, ref.entry, items, !landed);
+        for (const read of mentionReads(sessionId, key)) {
+          if (read.to !== "chat") continue;
+          read.to = "message";
+          if (!landed) add(key, read);
+        }
       }
-      return items;
+      for (const { read, key, mention } of reads.get(sessionId) ?? []) {
+        if (mention || read.to !== "chat" || read.ended()) continue;
+        if (key !== null && items.some((item) => itemKey(item) === key)) continue;
+        add(key, read);
+        if (read.file.kind === "selection") read.to = "message";
+      }
+      return { items, reads: [...groups.values()] };
     },
-    mentionRead(sessionId, entry, reading) {
-      const key = readKey(sessionId, entry);
-      reads.set(key, (reads.get(key) ?? 0) + 1);
-      const ended = (): void => {
-        const left = (reads.get(key) ?? 1) - 1;
-        if (left > 0) reads.set(key, left);
-        else reads.delete(key);
-        // A read that ended with no file (it cannot be read): nothing arrives
-        // for its claim, which would take the file when it is added again.
-        const waiting = claimsOn(sessionId, entry);
-        dropClaims(sessionId, waiting.slice(0, Math.max(0, waiting.length - left)));
+    mentionRead(sessionId, entry, ask) {
+      const asked = { ...entry };
+      const file: AiReadFile = {
+        kind: entry.kind === "dir" ? "folder" : "file",
+        label: entry.label,
+        path: entry.path,
+        rootId: entry.rootId,
       };
-      void reading.then(ended, ended);
+      const read = begin(sessionId, file, mentionKey(entry), true);
+      readByEntry.set(asked, read);
+      const reading = ask(asked);
+      if (reading instanceof Promise) reading.then(read.fail, read.fail);
+      else read.release();
     },
-    refuseMention(sessionId, entry, missing) {
-      claim(sessionId, entry, null, missing && !claimsOn(sessionId, entry).some(({ to }) => to === null));
+    readOf: (entry) => readByEntry.get(entry),
+    hostRead: (sessionId, file) => begin(sessionId, file, itemKey({ id: "", content: "", ...file }), false),
+    mentionFailed(sessionId, entry) {
+      const states = mentionReads(sessionId, mentionKey(entry)).flatMap((read) =>
+        read.to === "chat" ? [read.state()] : [],
+      );
+      return states.length > 0 && states.every((state) => state === "failed");
+    },
+    refuseMention(sessionId, entry) {
+      for (const read of mentionReads(sessionId, mentionKey(entry))) if (read.to === "chat") read.to = "nowhere";
     },
     wantMention(sessionId, entry) {
-      dropClaims(sessionId, claimsOn(sessionId, entry).filter(({ to }) => to === null));
-    },
-    withdrawMentions(sessionId, matches) {
-      for (const one of claims.get(sessionId) ?? []) if (matches(one.entry)) one.to = null;
+      for (const read of mentionReads(sessionId, mentionKey(entry))) {
+        if (read.to === "nowhere" && !read.ended()) read.to = "chat";
+      }
     },
   };
 }

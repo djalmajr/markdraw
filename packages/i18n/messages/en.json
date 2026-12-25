@@ -370,6 +370,8 @@
   "chat_fork": "Duplicate chat",
   "ai_queued": "Queued",
   "ai_queued_cancel": "Cancel queued message",
+  "ai_queued_file_remove": "Remove {name} from the message",
+  "ai_queued_send_anyway": "Send anyway",
   "ai_plan_dismiss": "Dismiss plan",
   "ai_provider_none": "No provider",
   "ai_empty_title": "Ask anything about this document",
