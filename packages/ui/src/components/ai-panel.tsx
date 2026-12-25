@@ -364,6 +364,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     for (const { ref, token } of sent?.tokens ?? []) {
       const item = findItem(ref, sent!.items);
       if (!item || !hasTokenWithBoundary(content, token)) continue;
+      // The chip of the document stands for a mention of it, whatever its name is now.
+      if (sent!.document && isSameFile(item, sent!.document.named ?? sent!.document)) continue;
       if (attached.some(({ id }) => id === item.id)) continue;
       refs.set(token, ref);
       items.push(item);

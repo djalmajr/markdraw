@@ -3103,3 +3103,41 @@ describe("the row said that it failed, and nothing moved the queue (MRK-287)", (
     expect(a.requests()[1]!.files).toEqual(["typed-TEXT"]);
   });
 });
+
+describe("the document of a message that has a new name since", () => {
+  describe.each(["mentioned", "attached"])("the document was also %s in it, then renamed", (how) => {
+    it.each(["Regenerate", "Edit and resend"])("%s: it goes once, with its text of now", async (what) => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      if (how === "mentioned") { mention("one ", "alpha"); enter(); }
+      else { a.tree(ALPHA); send("one"); }
+      await a.answer();
+      expect(a.requests()[0]!.files).toEqual(["asked-TEXT"]);
+      act(() => a.state.noteFileMoved("r/alpha.md", "r/other.md"));
+      act(() => a.state.rewriteTabPaths("r", "alpha.md", "other.md"));
+      a.edit("now-TEXT");
+      button(what);
+      if (what !== "Regenerate") { type(`${field().value} changed`); enter(); }
+      await a.answer();
+      expect(a.requests()[1]!.files).toEqual(["now-TEXT"]);
+    });
+  });
+
+  it("mentioned in its message, renamed, and taken out of the edit by its ×: nothing of it goes", async () => {
+    const a = app();
+    a.open("alpha.md", "asked-TEXT");
+    mention("one ", "alpha");
+    enter();
+    await a.answer();
+    act(() => a.state.noteFileMoved("r/alpha.md", "r/other.md"));
+    act(() => a.state.rewriteTabPaths("r", "alpha.md", "other.md"));
+    a.edit("now-TEXT");
+    button("Edit and resend");
+    expect(chips()).toEqual(["other.md"]);
+    takeOut("other.md");
+    type(`${field().value} changed`);
+    enter();
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual([]);
+  });
+});
