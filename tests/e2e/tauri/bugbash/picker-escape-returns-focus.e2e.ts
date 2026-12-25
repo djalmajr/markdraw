@@ -77,7 +77,7 @@ describe("bugbash AI-0/AI-8 picker Escape returns focus", () => {
 
       const trigger = screen.getByRole("button", { name: /chat mode/i });
       await trigger.tap();
-      const build = screen.getByRole("button", { name: /^Build$/ });
+      const build = screen.getByRole("menuitemradio", { name: /^Build$/ });
       await expect(build).toBeVisible();
 
       await build.press("Escape");
@@ -95,7 +95,7 @@ describe("bugbash AI-0/AI-8 picker Escape returns focus", () => {
 
       // And the keyboard route reopens from there.
       await trigger.press("Enter");
-      await expect(screen.getByRole("button", { name: /^Plan$/ })).toBeVisible();
+      await expect(screen.getByRole("menuitemradio", { name: /^Plan$/ })).toBeVisible();
     },
   );
 });

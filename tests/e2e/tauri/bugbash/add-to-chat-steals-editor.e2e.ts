@@ -23,6 +23,7 @@
 // add-to-chat-png.e2e.ts (OM12). Expected failure until the menu
 // click no longer opens the file (MRK-46 fix) or the panel dedupes
 // the active chip against an explicit mention of the same path.
+// Fixed by MRK-46: the mark is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,7 +94,6 @@ describe("bugbash AI-4/CP-17/CP-18 Add to chat side effects", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AI-4/CP-17/CP-18 app defect: the row-menu click bubbles into an open (MRK-46 class), stealing the editor and showing the file twice — active-doc chip plus explicit mention chip",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

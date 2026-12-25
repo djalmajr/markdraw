@@ -28,7 +28,7 @@ steps:
   - 2 apps/desktop/src/lib/ai-config.ts#applyMcpServerChange
   - 2 apps/desktop/src/lib/ai-mcp.ts#connectMcpServer
 skip:
-  - 4 it reads the configuration of another program
+  - 5 it reads the configuration of another program
 ---
 
 ## Objetivo do usuário
@@ -38,7 +38,8 @@ Dar ao assistente ferramentas extras de um servidor local.
 1. Em Configurações → "MCP servers", **clicar em "Add server"** → o formulário pede "ID", "Name (optional)", "Transport", "Command" e "Arguments (space-separated)".
 2. **Preencher ID `echo-e2e`, Command `node` e Arguments com o caminho da fixture, e clicar em "Save"** → a linha do servidor aparece como "Connected", com os chips das ferramentas.
 3. **Usar "Remove" ou "Edit" numa linha** → o servidor é removido ou editado.
-4. Variação: a importação de servidores do OpenCode ("Import MCP servers from OpenCode") está presente na interface, mas seu efeito fora desta máquina não é caminhável aqui.
+4. Variação: **"New MCP Server" com um ID que já existe** → o campo diz "A server with this ID already exists. Choose another ID.", o botão fica desativado e nada é gravado. Maiúsculas e minúsculas contam. Servidores com o mesmo nome mostram o ID no cartão.
+5. Variação: a importação de servidores do OpenCode ("Import MCP servers from OpenCode") está presente na interface, mas seu efeito fora desta máquina não é caminhável aqui.
 
 ## Resultado esperado
 O servidor aparece conectado, com suas duas ferramentas listadas, tudo local e sem rede.

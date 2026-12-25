@@ -49,6 +49,7 @@ function appHandlers(overrides: Record<string, unknown> = {}) {
     "persistMcpServers",
     "reportAiConfigWriteFailure",
     "saveMcpServer",
+    "connectSavedMcpServer",
     "removeMcpServer",
     "toggleMcpServer",
   ];
@@ -81,6 +82,7 @@ function appHandlers(overrides: Record<string, unknown> = {}) {
       current = await loadAIConfig();
     },
     showToast: () => {},
+    MCP_ID_TAKEN: "id-taken",
     refreshMcpStatuses: async () => {},
     connectMcpServer: async () => {},
     disconnectMcpServer: async () => {},
@@ -461,5 +463,49 @@ describe("MCP dentro da fila (sonda da revisão) — F1", () => {
       ["b", false],
     ]);
     expect(disconnected).toEqual(["a", "b"]);
+  });
+});
+
+describe("saveMcpServer — an id that exists (MRK-247)", () => {
+  const input = { id: "a", transport: "stdio", command: "new", enabled: true };
+  const save = (app: ReturnType<typeof appHandlers>, server: object) => app.saveMcpServer!(server as never);
+  const stored = () => (JSON.parse(raw as string) as { mcp: { id: string; command: string }[] }).mcp;
+
+  it("a new server with an id of the file is refused, and nothing is written or connected", async () => {
+    raw = JSON.stringify({ mcp: [{ id: "a", transport: "stdio", command: "old" }] });
+    const connected: string[] = [];
+    const app = appHandlers({ connectMcpServer: async (s: { id: string }) => { connected.push(s.id); } });
+    await expect(save(app, { ...input, isNew: true })).rejects.toBe("id-taken");
+    expect(writes).toEqual([]);
+    expect(connected).toEqual([]);
+  });
+
+  it("an edit replaces the server and ends with the write, not with the connection", async () => {
+    raw = JSON.stringify({ mcp: [{ id: "a", transport: "stdio", command: "old" }] });
+    const connected: string[] = [];
+    const app = appHandlers({
+      connectMcpServer: (s: { id: string }) => {
+        connected.push(s.id);
+        return new Promise(() => {});
+      },
+    });
+    await save(app, input);
+    expect(stored().map((s) => s.command)).toEqual(["new"]);
+    expect(connected).toEqual(["a"]);
+  });
+
+  it("a new server is stored without the mark of the form", async () => {
+    await save(appHandlers(), { ...input, isNew: true });
+    expect(stored()).toEqual([{ id: "a", transport: "stdio", enabled: true, command: "new" }] as never);
+  });
+
+  it("of two new servers with one id, the second is refused", async () => {
+    const app = appHandlers();
+    const ends = await Promise.allSettled([
+      save(app, { ...input, isNew: true }),
+      save(app, { ...input, command: "second", isNew: true }),
+    ]);
+    expect(ends.map((end) => end.status)).toEqual(["fulfilled", "rejected"]);
+    expect(stored().map((s) => s.command)).toEqual(["new"]);
   });
 });
