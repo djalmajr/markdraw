@@ -2112,6 +2112,64 @@ describe("a message that said it failed never leaves without the person (review 
     ]);
   });
 
+  it("its document open again, and another message sent: both wait for the press", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    send("three");
+    await isHeld(a);
+    expect(queue()).toEqual(["two", "three"]);
+    pressSend("Send");
+    await a.answer();
+    await a.answer();
+    expect(a.requests().slice(1).map(({ words }) => words)).toEqual(["two", "three"]);
+  });
+
+  it("the document gets its text before its mention fails: the message goes, with that text", async () => {
+    const a = app({ held: true });
+    a.open("alpha.md", "");
+    mention("one ", "alpha");
+    enter();
+    a.edit("typed-TEXT");
+    await a.reads[0]!.fail();
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["typed-TEXT"]);
+    expect(queue()).toEqual([]);
+  });
+
+  it("that document is empty again when its turn comes: the row says that the read failed", async () => {
+    const a = app({ held: true });
+    send("one");
+    a.open("alpha.md", "");
+    mention("two ", "alpha");
+    enter();
+    a.edit("typed-TEXT");
+    await a.reads[0]!.fail();
+    expect(says()).toEqual([]);
+    a.edit("");
+    await a.answer();
+    await isHeld(a);
+    expect(says()).toEqual(["Failed to read alpha.md"]);
+    // It said that it failed, so a new text waits for the press.
+    a.edit("again-TEXT");
+    await isHeld(a);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["again-TEXT"]);
+  });
+
+  it("another file failed before Enter, with a document open: the message waits and says so", async () => {
+    const a = app({ held: true });
+    a.open("alpha.md", "alpha-TEXT");
+    mention("one ", "beta");
+    await a.reads[0]!.fail();
+    // Enter reads it once more.
+    enter();
+    await a.reads[1]!.fail();
+    await settle();
+    expect(a.requests()).toEqual([]);
+    expect(says()).toEqual(["Failed to read beta.md"]);
+  });
+
   it("the words of the button are the ones of the field, in each language", async () => {
     const a = await failed();
     a.open("doc.md", "back-TEXT");

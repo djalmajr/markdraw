@@ -460,13 +460,16 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
   function setWaiting(next: WaitingMessage[]): void {
     waiting = next;
-    for (const message of next) {
-      const { document } = message;
-      // Said only when it is so: the document can be open again by now.
-      const isOpen = (file: AnyFile): boolean => file === document && textOnScreen(document) !== undefined;
-      for (const { key, state } of filesOf(message, isOpen)) if (state === "failed") message.unread.add(key);
-    }
+    for (const message of next) for (const { key } of failedFiles(message)) message.unread.add(key);
     setShown([...next]);
+  }
+
+  /** The files of a message that could not be read. Not its document when that
+   *  has a text on the screen by now: the text goes. */
+  function failedFiles(message: OutgoingMessage): QueuedFile[] {
+    const { document } = message;
+    const isOpen = (file: AnyFile): boolean => file === document && textOnScreen(document) !== undefined;
+    return filesOf(message, isOpen).filter(({ state }) => state === "failed");
   }
 
   /** The rows follow the screen: a file that failed can be there again, and be
@@ -618,7 +621,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
    *  missing: `begin` starts to read one that is not open any more. */
   function isReady(message: OutgoingMessage, begin?: () => void): boolean {
     const { document } = message;
-    if (message.reads.some((group) => ["reading", "failed"].includes(stateOf(group)))) return false;
+    if (message.reads.some((group) => stateOf(group) === "reading") || failedFiles(message).length > 0) return false;
     if (!document || !config.documentOnScreen || config.documentOnScreen(document)) return true;
     if (!message.documentRead) begin?.();
     return message.documentRead?.state() === "ready";
@@ -653,7 +656,12 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         return;
       }
       // After a failure it is for the person to send it.
-      if (next.unread.size > 0 || !isReady(next, () => readDocumentOf(next))) return;
+      if (next.unread.size > 0) return;
+      if (!isReady(next, () => readDocumentOf(next))) {
+        // A document that is empty again: its row says that the read failed.
+        setWaiting(waiting);
+        return;
+      }
       const base = baseOf(next);
       if (!base) {
         // The message it is an edit of is gone: the text stays, as a draft.
