@@ -126,7 +126,8 @@ describe("bugbash F4 Expand All", () => {
       )));
       expect(await settled(shown)).toEqual([60, 60, 1000]);
       expect(took).toBeGreaterThan(0);
-      expect(took).toBeLessThan(5_000);
+      // About 4 s in a development build on Linux (MRK-272). The limit only catches a page that hangs.
+      expect(took).toBeLessThan(20_000);
     },
   );
 });
