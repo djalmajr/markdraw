@@ -154,6 +154,9 @@ import { createTabActions } from "./tab-actions.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import * as tauriIpc from "./chaos-invoke.ts";
 
+/** What the folder told the state that moved on the disk. */
+let fileMoves: [string, string][] = [];
+
 function makeState(paneManager: ReturnType<typeof createPaneManager>): AppState {
   // The proxies read `paneManager.activePane()` on each access. Real
   // AppState builds the same shape; tests only need the slots
@@ -177,6 +180,7 @@ function makeState(paneManager: ReturnType<typeof createPaneManager>): AppState 
     showHiddenEntries: () => false,
     respectGitignore: () => true,
     pushRecentFolder: () => {},
+    noteFileMoved: (from: string, to: string) => { fileMoves.push([from, to]); },
     handleRecentFilesMoved: () => {},
     handleRecentFilesTrashed: () => {},
     addRoot: () => {},
@@ -201,6 +205,7 @@ function setupTwoPanes() {
 }
 
 beforeEach(() => {
+  fileMoves = [];
   mcpRootsCalls = [];
   resolveWrite = undefined;
   resolveRename = undefined;
@@ -479,6 +484,42 @@ describe("createFolder.handleMove", () => {
       folder.handleMove({ name: "docs", path: "docs", kind: "directory" }, "docs/inner", "root1"),
     ).rejects.toThrow(/into itself/);
     expect(renameFileCalls).toEqual([]);
+  });
+});
+
+// MRK-287: a chat message follows its document, also one that no tab shows.
+describe("a file or folder that is not open tells the state its new place", () => {
+  const setup = () =>
+    createFolder({
+      rootPaths: () => new Map([["/w/a", "/w/a"], ["/w/b", "/w/b"]]),
+      setRootPaths: () => {},
+      state: makeState(createPaneManager()),
+      watcher,
+    });
+  const turns = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+
+  it("a rename, once and only after the disk has it", async () => {
+    const done = setup().handleRename({ name: "doc.md", path: "sub/doc.md", kind: "file" }, "/w/a", "new.md");
+    await turns();
+    expect(fileMoves).toEqual([]);
+    resolveRename!();
+    await turns();
+    expect(fileMoves).toEqual([["/w/a/sub/doc.md", "/w/a/sub/new.md"]]);
+    resolveReadTree!([]);
+    await done;
+    expect(fileMoves).toHaveLength(1);
+  });
+
+  it("a folder moved to another open folder", async () => {
+    const done = setup().handleMove({ name: "docs", path: "docs", kind: "directory" }, "sub", "/w/a", "/w/b");
+    await turns();
+    resolveReadTree?.([]);
+    await turns();
+    resolveReadTree?.([]);
+    await done;
+    expect(fileMoves).toEqual([["/w/a/docs", "/w/b/sub/docs"]]);
   });
 });
 

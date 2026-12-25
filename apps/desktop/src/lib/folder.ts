@@ -1521,6 +1521,8 @@ export function createFolder(deps: FolderDeps) {
     }
     moveLineEnds(from, to);
     lastWrites.moved(from, to);
+    // Before the tabs: the chat follows a document that is not open too.
+    state.noteFileMoved(from, to);
     state.handleRecentFilesMoved(from, to, rootPaths().get(moved.newRootId) ?? moved.newRootId);
     for (const [path, how] of [...trashed]) {
       if (path !== from && !path.startsWith(`${from}/`)) continue;
