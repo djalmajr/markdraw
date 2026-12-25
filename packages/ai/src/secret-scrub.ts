@@ -39,6 +39,10 @@ const NONCE_KEY = "\u0000nonce";
 const NONCE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const NONCE_LENGTH = 8;
 
+/** Lower bound 6 keeps leniency toward shorter historical nonces; the upper
+ *  bound tracks NONCE_LENGTH so a future bump can't silently stop matching. */
+const PLACEHOLDER_SHAPE = new RegExp(`\\[secret-(?:[a-z0-9]{6,${NONCE_LENGTH}}-)?\\d+\\]`, "g");
+
 /** Read the map's nonce, generating and persisting one on first use. The
  *  slight modulo bias is fine — the nonce guards against accidental collision
  *  and fabrication, not against a cryptographic attacker. */
@@ -52,40 +56,378 @@ function mapNonce(map: Map<string, string>): string {
   return nonce;
 }
 
+const PEM_OPEN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
+const PEM_CLOSE = /-----END [A-Z ]*PRIVATE KEY-----/;
+
+/** Shorter than this, a piece of a key can be an ordinary word. */
+const PIECE = 16;
+/** A marker (left alone), or a run long enough to hold a piece of a key. */
+const MARKER_OR_RUN = /\[secret-[a-z0-9-]+\]|[A-Za-z0-9+/=_-]{16,}/g;
+const HEAD = 8;
+const KEY_CHARS = /^[A-Za-z0-9._~+/=-]+/;
+
+/** A secret whose pieces are recognizable by themselves: a private key block,
+ *  or a key with no name before it. The value of `token = …` is not one: it can
+ *  be an ordinary word or path that other texts have too. */
+function isRecognizableInPieces(secret: string): boolean {
+  return secret.startsWith("-----BEGIN ") || !/[\s:=]/.test(secret);
+}
+
+/** One step of a hash of the last {@link WINDOW} characters: what came before
+ *  them is shifted out, so a text is read once, character by character. */
+const WINDOW = 5;
+const HASH_SIZE = 0x40000;
+const hashWith = (hash: number, char: number): number => ((hash << 4) ^ char) & (HASH_SIZE - 1);
+
+function headHash(text: string): number {
+  let hash = 0;
+  for (let i = 0; i < WINDOW; i += 1) hash = hashWith(hash, text.charCodeAt(i));
+  return hash;
+}
+
+interface Span {
+  start: number;
+  end: number;
+}
+
+/** Words joined as in code (`lexer.nextToken`, `authorization_code`), with no
+ *  digit: after `token = ` it is most often plain code, and no password. */
+const CODE_NAME = /^(?:\+\+|--)?(?=.*(?:[._]|[a-z][A-Z]))[A-Za-z._]+$/;
+
+/** A web address in a script, for a {@link CODE_NAME} only: in quotes up to the
+ *  closing one ({@link withoutEscapes} takes out the escaped ones), or else up to
+ *  a space. A `//` before a space is a comment. Each is searched apart: one with no
+ *  quotes can go over the start of one that has them. */
+const SCRIPT_ADDRESSES = [
+  /(["'`])\s*(?:https?:|[\\/]{2}(?=\S))(?:(?!\1)[^])*/gi,
+  /(?:https?:|[(=:]\s*[\\/]{2})\S*/gi,
+];
+
+/** The text is a program (a script, a diagram), and not an address. */
+export interface ProgramSearch {
+  /** A diagram: each known secret counts, also a value that reads as code
+   *  ({@link CODE_NAME}), and so does each text with the mark of a key. */
+  diagram?: boolean;
+  /** There is a web address in it: what only looks like a key counts too. */
+  hasAddress?: boolean;
+}
+
+/** The secrets of a text. */
+export interface FoundSecrets {
+  /** The parts of the text around them. */
+  parts: string[];
+  /** The markers of the ones that the app knows. */
+  markers: string[];
+}
+
+/** The secrets of one map, ready to be looked for in a text in one reading of
+ *  it, however many they are. */
+class KnownSecrets {
+  /** How many entries of the map are here. */
+  size = 0;
+  count = 0;
+  readonly #bySecret = new Map<string, string>();
+  /** By their first characters, the secrets, and their lengths, longest first. */
+  readonly #heads = new Map<string, { lengths: number[]; secrets: Set<string> }>();
+  /** Where each run of {@link PIECE} characters is in a secret. */
+  readonly #pieces = new Map<string, { secret: string; at: number }[]>();
+  /** The value alone of a secret with a name, and the marker of the secret. */
+  readonly #values = new Map<string, string>();
+  // A cheap "nothing starts here", which is true for almost every position.
+  #headAt: Uint8Array | undefined;
+  #pieceAt: Uint8Array | undefined;
+
+  constructor(readonly map: Map<string, string>) {
+    for (const [placeholder, secret] of map) {
+      if (placeholder !== NONCE_KEY) this.#add(placeholder, secret);
+    }
+    this.size = map.size;
+  }
+
+  #add(placeholder: string, secret: string): void {
+    this.count += 1;
+    this.#bySecret.set(secret, placeholder);
+    if (secret.length < HEAD) return;
+    this.#headAt ??= new Uint8Array(HASH_SIZE);
+    this.#headAt[headHash(secret)] = 1;
+    const head = secret.slice(0, HEAD);
+    const entry = this.#heads.get(head) ?? { lengths: [], secrets: new Set<string>() };
+    this.#heads.set(head, entry);
+    entry.secrets.add(secret);
+    if (!entry.lengths.includes(secret.length)) {
+      entry.lengths.push(secret.length);
+      entry.lengths.sort((a, b) => b - a);
+    }
+    if (!isRecognizableInPieces(secret)) {
+      const value = /(?:[:=]|^Bearer\s)\s*["']?([^\s"']{12,})["']?$/i.exec(secret)?.[1];
+      if (value && !this.#values.has(value)) this.#values.set(value, placeholder);
+      return;
+    }
+    this.#pieceAt ??= new Uint8Array(HASH_SIZE);
+    for (let at = 0; at + PIECE <= secret.length; at += 1) {
+      const piece = secret.slice(at, at + PIECE);
+      const places = this.#pieces.get(piece);
+      if (!places) this.#pieces.set(piece, [{ secret, at }]);
+      // Enough to find the longest one, and a repeated text stays cheap.
+      else if (places.length < 8) places.push({ secret, at });
+      this.#pieceAt[headHash(piece)] = 1;
+    }
+  }
+
+  placeholderOf(match: string): string {
+    // A private key block can hold a match of an earlier pattern. The map keeps
+    // the real text, so that one restore gives all of it back.
+    const secret = match.includes("[secret-") ? restoreSecrets(match, this.map) : match;
+    const existing = this.#bySecret.get(secret);
+    if (existing) return existing;
+    // Nonce derived lazily, so a secret-free scrub leaves the map empty.
+    const placeholder = `[secret-${mapNonce(this.map)}-${this.count + 1}]`;
+    this.map.set(placeholder, secret);
+    this.#add(placeholder, secret);
+    this.size = this.map.size;
+    return placeholder;
+  }
+
+  /** The known secrets of a text as markers, whatever is around them, longest
+   *  first. `alsoLonger`: one that goes on, and is all one key for a pattern, is
+   *  another key that starts the same, and is taken out in full. */
+  replaceIn(text: string, alsoLonger = true): string {
+    const spans = this.#spansIn(text);
+    if (!alsoLonger) return this.#withMarkers(text, spans);
+    const longer = spans.map(({ start, end }, i) => {
+      // Never over the start of the next known one: that would cut it in two.
+      let next = i + 1;
+      while (next < spans.length && spans[next]!.start < end) next += 1;
+      return { start, end: Math.max(end, start + keyLengthAt(text, start, end, spans[next]?.start)) };
+    });
+    return this.#withMarkers(text, longer);
+  }
+
+  /** The known secrets of a text with their markers, the pieces of them, and the
+   *  values alone of the ones with a name (`password: …`), which can lose it. A program can build
+   *  an address in any way, so there a value counts wherever it is. Only in a
+   *  script, one that reads as code (`token = lexer.nextToken`) has to be in a
+   *  web address. */
+  in(text: string, program?: ProgramSearch): Map<string, string | undefined> {
+    const spans = [...this.#spansIn(text), ...this.#pieceSpansIn(text)].map(({ start, end }) => text.slice(start, end));
+    let addresses: string | undefined;
+    const inAddress = (value: string) =>
+      (addresses ??= SCRIPT_ADDRESSES.flatMap((address) => text.match(address) ?? []).join("\n")).includes(value);
+    const found = new Map<string, string | undefined>();
+    for (const secret of program ? spans.filter((span) => !/^\w+\s*[:=]/.test(span)) : spans) {
+      const place = this.#pieces.get(secret.slice(0, PIECE))?.find(({ secret: whole }) => whole.includes(secret));
+      found.set(secret, this.#bySecret.get(secret) ?? this.#bySecret.get(place?.secret ?? ""));
+    }
+    for (const [value, marker] of this.#values) {
+      if (!text.includes(value)) continue;
+      if (!program || program.diagram || !CODE_NAME.test(value) || inAddress(value)) found.set(value, marker);
+    }
+    return found;
+  }
+
+  #spansIn(text: string): Span[] {
+    const headAt = this.#headAt;
+    if (!headAt) return [];
+    const spans: Span[] = [];
+    let hash = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      hash = hashWith(hash, text.charCodeAt(i));
+      if (!headAt[hash]) continue;
+      const start = i - WINDOW + 1;
+      if (start < 0) continue;
+      const entry = this.#heads.get(text.slice(start, start + HEAD));
+      // Near the end, a cut text can be another secret, which is shorter.
+      const length = entry?.lengths.find(
+        (size) => start + size <= text.length && entry.secrets.has(text.slice(start, start + size)),
+      );
+      if (length === undefined) continue;
+      spans.push({ start, end: start + length });
+    }
+    return spans;
+  }
+
+  /** The pieces of known keys as markers: one line of a private key in a search
+   *  result, a key cut by an excerpt. No pattern matches them. */
+  replacePiecesIn(text: string): string {
+    return this.#withMarkers(text, this.#pieceSpansIn(text));
+  }
+
+  #pieceSpansIn(text: string): Span[] {
+    const pieceAt = this.#pieceAt;
+    if (!pieceAt) return [];
+    const spans: Span[] = [];
+    for (const run of withEscapesApart(text, (apart) => apart).matchAll(MARKER_OR_RUN)) {
+      if (run[0].startsWith("[")) continue;
+      const last = run.index + run[0].length;
+      let hash = 0;
+      let after = run.index;
+      for (let i = run.index; i < last; i += 1) {
+        hash = hashWith(hash, text.charCodeAt(i));
+        if (!pieceAt[hash]) continue;
+        const start = i - WINDOW + 1;
+        if (start < after || start + PIECE > last) continue;
+        let end = start;
+        for (const { secret, at } of this.#pieces.get(text.slice(start, start + PIECE)) ?? []) {
+          let size = PIECE;
+          while (start + size < last && secret[at + size] === text[start + size]) size += 1;
+          end = Math.max(end, start + size);
+        }
+        if (end === start || !/\d/.test(text.slice(start, end))) continue;
+        spans.push({ start, end });
+        after = end;
+      }
+    }
+    return spans;
+  }
+
+  #withMarkers(text: string, found: Span[]): string {
+    if (found.length === 0) return text;
+    // Longest first. A shorter one that overlaps is left for the next turn.
+    const taken = new Uint8Array(text.length);
+    const kept: Span[] = [];
+    for (const span of found.sort((a, b) => b.end - b.start - (a.end - a.start))) {
+      if (taken[span.start] || taken[span.end - 1]) continue;
+      taken.fill(1, span.start, span.end);
+      kept.push(span);
+    }
+    let out = "";
+    let from = 0;
+    for (const { start, end } of kept.sort((a, b) => a.start - b.start)) {
+      out += text.slice(from, start) + this.placeholderOf(text.slice(start, end));
+      from = end;
+    }
+    return out + text.slice(from);
+  }
+}
+
+/** How long the key at `start` is for the patterns, when it goes on after `end`,
+ *  up to `limit`. */
+function keyLengthAt(text: string, start: number, end: number, limit = text.length): number {
+  const more = KEY_CHARS.exec(text.slice(end, limit));
+  if (!more) return 0;
+  const candidate = text.slice(start, end + more[0].length);
+  let length = 0;
+  for (const pattern of SECRET_PATTERNS) {
+    const match = new RegExp(pattern.source, pattern.flags.replace("g", "y")).exec(candidate);
+    if (match) length = Math.max(length, match[0].length);
+  }
+  return length;
+}
+
+const indexes = new WeakMap<Map<string, string>, KnownSecrets>();
+
+function knownSecretsOf(map: Map<string, string>): KnownSecrets {
+  let known = indexes.get(map);
+  if (!known || known.size !== map.size) {
+    known = new KnownSecrets(map);
+    indexes.set(map, known);
+  }
+  return known;
+}
+
+/** Runs `change` on the text with its written escapes (`\n`, `\t`, `\u000a`,
+ *  `\"`, as in JSON) apart from what comes after them: in `\npassword` the `n`
+ *  would be the start of the word. Each character stands for one of the text,
+ *  so every place in it is the same. */
+function withEscapesApart(
+  text: string,
+  change: (apart: string, real: (part: string) => string) => string,
+): string {
+  if (!/\\(?:u[0-9a-fA-F]{4}|[nrtbfv"'])/.test(text)) return change(text, (part) => part);
+  // Characters that the text does not have, to know them afterwards.
+  let base = 0xe000;
+  while (base < 0xf800 && new RegExp(`[\\u${base.toString(16)}-\\u${(base + 0x7f).toString(16)}]`).test(text)) base += 0x80;
+  const space = [..."\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"].find((char) => !text.includes(char));
+  if (base >= 0xf800 || space === undefined) return change(text, (part) => part);
+  const apart = text.replace(/\\(?:u[0-9a-fA-F]{4}|[nrtbfv"'])/g, (escape) => {
+    const last = escape.charCodeAt(escape.length - 1);
+    // A quote stays one, and its bar is a space: `password: \"…`.
+    return last === 0x22 || last === 0x27
+      ? space + escape[1]!
+      : escape.slice(0, -1) + String.fromCharCode(base + last);
+  });
+  const letters = new RegExp(`[\\u${base.toString(16)}-\\u${(base + 0x7f).toString(16)}]`, "g");
+  const real = (part: string): string =>
+    part
+      .replace(letters, (char) => String.fromCharCode(char.charCodeAt(0) - base))
+      .replaceAll(space, "\\");
+  return change(apart, real);
+}
+
 export interface ScrubResult {
   /** Placeholder → original secret, for {@link restoreSecrets}. */
   map: Map<string, string>;
   text: string;
 }
 
+function replacePatterns(
+  text: string,
+  placeholderOf: (match: string, at: number) => string,
+  patterns = SECRET_PATTERNS,
+): string {
+  let out = text;
+  for (const pattern of patterns) {
+    // A private key block that nothing closes makes its pattern read the rest of
+    // the text again for each opening: only the text that has a close is read.
+    const close = pattern.source.startsWith("-----BEGIN")
+      ? [...out.matchAll(new RegExp(PEM_CLOSE, "g"))].at(-1)
+      : undefined;
+    if (pattern.source.startsWith("-----BEGIN") && !close) continue;
+    const end = close ? close.index + close[0].length : out.length;
+    out = out.slice(0, end).replace(pattern, placeholderOf) + out.slice(end);
+  }
+  return out;
+}
+
+/** A known secret of the map as its marker, and nothing else changed: for an
+ *  address, which is not a place to look for keys. */
+export function hideKnownSecrets(text: string, map: Map<string, string>): string {
+  return knownSecretsOf(map).replaceIn(text, false);
+}
+
 /** Replace recognized secrets with stable `[secret-<nonce>-N]` placeholders.
  *  Pass the `map` from a previous result to keep placeholders stable across
  *  multiple scrub calls in one turn (context + several tool results). */
 export function scrubSecrets(text: string, map: Map<string, string> = new Map()): ScrubResult {
+  const known = knownSecretsOf(map);
   let out = text;
-  // Reverse lookup so an already-seen secret reuses its placeholder; count
-  // only placeholder entries so the nonce entry never skews the numbering.
-  const bySecret = new Map<string, string>();
-  let count = 0;
-  for (const [placeholder, secret] of map) {
-    if (placeholder === NONCE_KEY) continue;
-    bySecret.set(secret, placeholder);
-    count += 1;
-  }
-
-  for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, (match) => {
-      const existing = bySecret.get(match);
-      if (existing) return existing;
-      count += 1;
-      // Nonce derived lazily, so a secret-free scrub leaves the map empty.
-      const placeholder = `[secret-${mapNonce(map)}-${count}]`;
-      map.set(placeholder, match);
-      bySecret.set(match, placeholder);
-      return placeholder;
-    });
-  }
+  let before: string;
+  // The known ones first, and all again until nothing changes: a pattern can
+  // find one that is also somewhere else in the text, glued to a letter, and a
+  // marker can leave alone what was glued to it. So the same text always gives
+  // the same result.
+  do {
+    before = out;
+    out = known.replaceIn(out);
+    out = replacePatterns(out, (match) => known.placeholderOf(match));
+    out = withEscapesApart(out, (apart, real) =>
+      real(replacePatterns(apart, (match) => known.placeholderOf(real(match)))),
+    );
+    out = known.replacePiecesIn(out);
+  } while (out !== before);
   return { map, text: out };
+}
+
+/** {@link scrubSecrets} for texts that are parts of one source, in order (the
+ *  chunks of a file): a private key block cut between them is taken out of each
+ *  part. Always returns as many texts as it got. */
+export function scrubSecretParts(texts: readonly string[], map: Map<string, string>): string[] {
+  const out = texts.map((text) => scrubSecrets(text, map).text);
+  for (let first = 0; first < out.length; first += 1) {
+    const from = [...out[first]!.matchAll(PEM_OPEN)].at(-1)?.index;
+    if (from === undefined) continue;
+    // A whole block is a marker by now: this one is closed in a later part.
+    const last = out.findIndex((text, i) => i > first && PEM_CLOSE.test(text));
+    if (last < 0) break;
+    const close = PEM_CLOSE.exec(out[last]!)!;
+    const to = close.index + close[0].length;
+    const pieces = [out[first]!.slice(from), ...out.slice(first + 1, last), out[last]!.slice(0, to)];
+    const marker = scrubSecrets(pieces.join("\n"), map).text;
+    out[first] = out[first]!.slice(0, from) + marker;
+    for (let i = first + 1; i < last; i += 1) out[i] = marker;
+    out[last] = marker + out[last]!.slice(to);
+  }
+  return out;
 }
 
 /** Put the original secrets back into model output before display, so the
@@ -93,12 +435,122 @@ export function scrubSecrets(text: string, map: Map<string, string> = new Map())
  *  Entries are keyed by their FULL placeholder string, so legacy `[secret-N]`
  *  entries present in a map restore exactly like nonce-format ones. */
 export function restoreSecrets(text: string, map: Map<string, string>): string {
-  let out = text;
-  for (const [placeholder, secret] of map) {
-    if (placeholder === NONCE_KEY) continue;
-    out = out.split(placeholder).join(secret);
+  return text.replace(PLACEHOLDER_SHAPE, (marker) => map.get(marker) ?? marker);
+}
+
+/** An explicit web address, up to what ends one in Markdown, HTML and AsciiDoc,
+ *  or a marker that is in none. */
+const ADDRESS_OR_MARKER = new RegExp(`https?:[^\\s<>"'\`|)]+|${PLACEHOLDER_SHAPE.source}`, "gi");
+
+/** Replace each marker of a text. `host` is the host of the web address that the
+ *  marker is part of, or undefined when it is in none that `new URL` reads. */
+export function replaceMarkers(
+  text: string,
+  replace: (marker: string, host: string | undefined) => string,
+): string {
+  if (!text.includes("[secret-")) return text;
+  return text.replace(ADDRESS_OR_MARKER, (part) => {
+    // A marker in the host is there without its brackets, which no host has.
+    const address = part.replace(PLACEHOLDER_SHAPE, (marker) => marker.slice(1, -1));
+    const host = part !== address && !part.startsWith("[") && URL.canParse(address) ? new URL(address).host : undefined;
+    return part.replace(PLACEHOLDER_SHAPE, (marker) => replace(marker, host));
+  });
+}
+
+/** The patterns also with a letter before or after: `xsk-…`. */
+const GLUED_PATTERNS = SECRET_PATTERNS.map(
+  ({ source, flags }) => new RegExp(source.replace(/^\\b|\\b$/g, ""), flags),
+);
+
+/** Without the one of a name with a value, which has no mark of a key. */
+const MARKED_PATTERNS = GLUED_PATTERNS.filter(({ source }) => !source.includes("password")).map(
+  // `Task---Step` is a line between two boxes, and no key goes on with two dashes.
+  ({ source, flags }) => new RegExp(source.replace(/^sk-/, "sk-(?!--)"), flags),
+);
+
+/** The ones that are a key by themselves. `Bearer` is an ordinary word, and what
+ *  comes after it in a diagram is most often a name (`Bearer YOUR_ACCESS_TOKEN`). */
+const KEY_PATTERNS = MARKED_PATTERNS.filter(({ source }) => !source.startsWith("Bearer"));
+
+function patternsFor(program: ProgramSearch | undefined): readonly RegExp[] {
+  if (!program) return GLUED_PATTERNS;
+  if (program.hasAddress) return MARKED_PATTERNS;
+  return program.diagram ? KEY_PATTERNS : [];
+}
+
+/** `disk-usage-by-folder` has `sk-` and is no key: a key has letters and digits
+ *  together. */
+function isOrdinaryName(match: string, before: string): boolean {
+  return (
+    match.startsWith("sk-") &&
+    /\w/.test(before) &&
+    !match.split(/[-_]/).some((part) => part.length >= 8 && /\d/.test(part) && /[a-z]/i.test(part))
+  );
+}
+
+/** An address as who gets it reads it: with no line break, and decoded. */
+function decodeAddress(address: string): string {
+  let text = address;
+  // It can be encoded twice; each turn makes it shorter.
+  for (let turn = 0; turn < 3; turn += 1) {
+    text = text
+      .replace(/&#(?:x([0-9a-f]{1,6})|(\d{1,7}));?/gi, (entity, hex?: string, decimal?: string) => {
+        const code = hex ? parseInt(hex, 16) : Number(decimal);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+      })
+      .replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+        try {
+          return decodeURIComponent(run);
+        } catch {
+          return run.replace(/%(..)/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+        }
+      });
   }
-  return out;
+  return text.replace(/[\t\r\n]/g, "");
+}
+
+/** The text of a program with its escapes (`\x2f`, `\u{2f}`, `\/`) as what they
+ *  write, and a line that goes on in the next one joined. An escaped quote goes: it
+ *  would look like the end of its text. */
+function withoutEscapes(program: string): string {
+  return program
+    .replace(/\\\r?\n[ \t]*/g, "")
+    .replace(/\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|u\{([0-9a-f]{1,6})\}|U([0-9a-f]{8})|([^]))/gi, (escape, x, u, point, long, char?: string) => {
+      const code = char === undefined ? parseInt(x ?? u ?? point ?? long, 16) : char.codePointAt(0)!;
+      if (code > 0x10ffff) return escape;
+      const written = String.fromCodePoint(code);
+      return /["'`]/.test(written) ? "" : written;
+    });
+}
+
+/** The passwords and keys in an address, or null when it has none: the known ones
+ *  of `map`, and what the patterns recognize. `program`: the text is no address,
+ *  but a script or a diagram. */
+export function aroundSecrets(
+  address: string,
+  map: Map<string, string> = new Map(),
+  program?: ProgramSearch,
+): FoundSecrets | null {
+  const texts = [decodeAddress(address), address];
+  if (program) texts.push(decodeAddress(withoutEscapes(address)));
+  for (const text of new Set(texts)) {
+    const found = knownSecretsOf(map).in(text, program);
+    replacePatterns(
+      text,
+      (match, at) => {
+        if (!isOrdinaryName(match, text.charAt(at - 1)) && !found.has(match)) found.set(match, undefined);
+        return match;
+      },
+      patternsFor(program),
+    );
+    if (found.size === 0) continue;
+    // Longest first: one can be part of another.
+    const parts = [...found.keys()]
+      .sort((a, b) => b.length - a.length)
+      .reduce((all, secret) => all.flatMap((part) => part.split(secret)), [text]);
+    return { parts, markers: [...new Set(found.values())].filter((marker) => marker !== undefined) };
+  }
+  return null;
 }
 
 /** Replace every placeholder-shaped token still present after a restore pass
@@ -108,8 +560,5 @@ export function restoreSecrets(text: string, map: Map<string, string>): string {
  *  Tool-args restore must NOT use this — there a stale placeholder has to
  *  keep failing its find-match (fail-safe), not silently morph. */
 export function replaceUnrestoredPlaceholders(text: string, label: string): string {
-  // Lower bound 6 keeps leniency toward shorter historical nonces; the upper
-  // bound tracks NONCE_LENGTH so a future bump can't silently stop matching.
-  const pattern = new RegExp(`\\[secret-(?:[a-z0-9]{6,${NONCE_LENGTH}}-)?\\d+\\]`, "g");
-  return text.replace(pattern, label);
+  return text.replace(PLACEHOLDER_SHAPE, label);
 }

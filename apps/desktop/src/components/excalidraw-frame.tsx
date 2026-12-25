@@ -9,7 +9,9 @@ import { sceneToFile } from "@markdraw/diagram/scene.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import type { ExcalidrawScene } from "@markdraw/ui/composables/ai-context.ts";
-import { drawingFiles, parseDrawing, type DrawingContent } from "./drawing-files.ts";
+import { heldInDiagram } from "@markdraw/ui/lib/held-address.ts";
+import { PaneNotice } from "@markdraw/ui/components/pane-notice.tsx";
+import { createDrawingGuard, drawingFiles, parseDrawing, type DrawingContent } from "./drawing-files.ts";
 
 export interface Scene {
   appState?: Record<string, unknown>;
@@ -201,6 +203,16 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   const host = untrack(() => props.host);
   const [scene, setScene] = createSignal<Scene | undefined>(undefined);
   const [problem, setProblem] = createSignal<string | null>(null);
+  const guard = createDrawingGuard();
+  /** Part of the drawing is only in the file, not on the canvas. */
+  const [kept, setKept] = createSignal(false);
+  /** Gives the canvas what it may have of a scene. */
+  function show(whole: Scene) {
+    const taken = guard.take(whole);
+    shapes = taken.scene.elements ?? [];
+    setKept(taken.kept);
+    setScene(taken.scene);
+  }
   // Not a signal: `save` and the host handle need the value of this moment.
   let state: "loading" | "open" | { problem: string } = "loading";
   // The shapes the canvas had last, and whether the assistant is changing them:
@@ -220,7 +232,10 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
       (failedPath, message) => host.onSaveError?.(failedPath, message),
       () => setReloads((count) => count + 1),
     );
-  onCleanup(() => file?.close());
+  onCleanup(() => {
+    file?.close();
+    guard.close();
+  });
 
   createEffect(
     () => host.suppressSave,
@@ -236,7 +251,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     () => [host.reloadToken, reloads()],
     () => {
       if (!file) {
-        setScene(untrack(() => host.initialScene) ?? { appState: {}, elements: [], files: {} });
+        show(untrack(() => host.initialScene) ?? { appState: {}, elements: [], files: {} });
         state = "open";
         return;
       }
@@ -258,8 +273,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
             return;
           }
           state = "open";
-          shapes = content.scene.elements ?? [];
-          setScene(content.scene);
+          show(content.scene);
           setProblem(null);
           host.onOpened?.();
         });
@@ -273,10 +287,10 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     // Ephemeral scratch: hand the scene to the host (kept in memory) instead of
     // writing it to disk. Materialized only on an explicit save-as.
     if (!file) {
-      host.onScene?.(s);
+      host.onScene?.(guard.giveBack(s));
       return { ok: true };
     }
-    file.change(sceneToFile(s));
+    file.change(sceneToFile(guard.giveBack(s)));
     const edited = !assistantWrites && !hasSameShapes(shapes, s.elements ?? []);
     shapes = s.elements ?? [];
     if (edited) host.onEdit?.();
@@ -326,6 +340,16 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
       });
       if (typeof state === "object") return fail(`The file could not be opened as a drawing: ${state.problem}`);
       if (state !== "open" || typeof frameEl?.applyMermaid !== "function") return fail("Excalidraw editor not ready");
+      // Mermaid loads the images of its text while it draws, and no guard of the
+      // scene sees that (MRK-286).
+      const markers = heldInDiagram(input.mermaid);
+      if (markers) {
+        const what = markers.length > 0 ? `the value of ${markers.join(", ")}` : "a password or key";
+        return fail(
+          `Nothing was drawn: this diagram has ${what} in it, and drawing it can send it out. ` +
+            "Write the diagram without it, also where it is an ordinary word.",
+        );
+      }
       assistantWrites = true;
       try {
         return await frameEl.applyMermaid(input);
@@ -415,16 +439,21 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
         </div>
       }
     >
+      <div style="display:flex;flex-direction:column;width:100%;height:100%">
+      <Show when={kept()}>
+        <PaneNotice announce notice={{ text: () => m.drawing_address_kept(), actions: [] }} />
+      </Show>
       <Frame
         name="excalidraw"
         src={guestOrigin}
         pathname="/excalidraw/index.html"
-        style="width:100%;height:100%;border:0;display:block"
+        style="width:100%;height:100%;min-height:0;border:0;display:block"
         drawingData={scene()}
         save={save}
         onReady={attachKeyForwarding}
         ref={(el: HTMLElement) => (frameEl = el as typeof frameEl)}
       />
+      </div>
     </Show>
   );
 }

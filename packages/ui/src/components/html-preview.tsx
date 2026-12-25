@@ -2,6 +2,7 @@ import { For, Loading, Show, createEffect, createMemo, createSignal, onCleanup, 
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { allowHeld, heldInPage, keepHeldFocus, showNotice } from "../lib/held-address.ts";
 
 /** Desktop folder-rooted preview host. When provided, a directory is served as
  *  an isolated `markdraw-preview://<token>` origin. The Rust side picks WHICH
@@ -73,8 +74,25 @@ function withBase(html: string, baseHref?: string): string {
  *   with root-absolute asset paths don't (that's what folderRoot mode is for).
  */
 export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
+  // What the page would load with a password or key in the address. No frame
+  // gets such a page: it is checked each time before one does.
+  const [held, setHeld] = createSignal(untrack(() => heldInPage(props.content)));
+  /** Whether `content` can go to a frame now. */
+  function passes(content: string): boolean {
+    const found = heldInPage(content);
+    setHeld(found);
+    return !found;
+  }
+  const [noticeHost, setNoticeHost] = createSignal<HTMLElement>();
+  createEffect(
+    () => [noticeHost(), held(), useLocale()] as const,
+    ([host, found]) => {
+      if (host && found) keepHeldFocus(host, () => showNotice(host, found));
+    },
+  );
+
   // ── srcdoc fallback ───────────────────────────────────────────────────────
-  const [doc, setDoc] = createSignal(untrack(() => withBase(props.content, props.baseHref)));
+  const [doc, setDoc] = createSignal(untrack(() => (held() ? "" : withBase(props.content, props.baseHref))));
   let srcdocTimer: ReturnType<typeof setTimeout> | undefined;
   createEffect(
     () => [props.folderRoot, props.content, props.baseHref] as const,
@@ -82,7 +100,9 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
       if (folderRoot) return; // folderRoot mode drives its own iframe
       const next = withBase(content, baseHref);
       clearTimeout(srcdocTimer);
-      srcdocTimer = setTimeout(() => setDoc(next), OVERLAY_DEBOUNCE_MS);
+      srcdocTimer = setTimeout(() => {
+        if (passes(content)) setDoc(next);
+      }, OVERLAY_DEBOUNCE_MS);
       return () => clearTimeout(srcdocTimer);
     },
   );
@@ -115,6 +135,10 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
     const content = props.content;
     clearTimeout(overlayTimer);
     const run = async () => {
+      if (!passes(content)) {
+        setVersion(-1);
+        return;
+      }
       await fr.setOverlay(t.token, t.entryRel, content);
       setVersion((v) => (v < 0 ? 0 : v + 1));
     };
@@ -129,6 +153,7 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
   // -1 → src() undefined → the <Show> below unmounts the iframe.
   createEffect(() => props.folderRoot, () => {
     setVersion(-1);
+    setHeld(null);
   }, { defer: true });
 
   // First load when the file/dir (target) resolves.
@@ -170,11 +195,26 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
     return `${origin}/${path}?am-token=${token}&v=${v}${hash}`;
   };
 
+  let focusFrame = false;
+  /** The button that had the focus is gone: the page that it loaded gets it. */
+  function frameRef(frame: HTMLIFrameElement) {
+    if (focusFrame) queueMicrotask(() => frame.focus());
+    focusFrame = false;
+  }
+  function loadHeld(event: MouseEvent) {
+    if (!allowHeld(event.target)) return;
+    focusFrame = true;
+    if (props.folderRoot) applyOverlay(true);
+    else if (passes(props.content)) setDoc(withBase(props.content, props.baseHref));
+  }
+
   return (
+    <Show when={!held()} fallback={<div class="html-preview-held" ref={setNoticeHost} onClick={loadHeld} />}>
     <Show
       when={props.folderRoot}
       fallback={
         <iframe
+          ref={frameRef}
           class="html-preview-frame"
           title={(useLocale(), m.preview_html_title())}
           sandbox={SANDBOX_SRCDOC}
@@ -191,6 +231,7 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
         <For each={src() ? [src()!] : []}>
           {(url) => (
             <iframe
+              ref={frameRef}
               class="html-preview-frame"
               title={(useLocale(), m.preview_html_title())}
               sandbox={SANDBOX_FOLDER}
@@ -202,6 +243,7 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
           )}
         </For>
       </Loading>
+    </Show>
     </Show>
   );
 }

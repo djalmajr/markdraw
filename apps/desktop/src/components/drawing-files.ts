@@ -58,6 +58,115 @@ export function parseDrawing(text: string): DrawingContent {
   return { scene: { appState: appState ?? {}, elements: shapes, files: files ?? {} } };
 }
 
+/** What canvases did not get, as JSON, by the code that is in its place. */
+type Kept = Map<string, string>;
+/** Of the drawings that are open. It stays as long as they are. */
+const keptOpen = new Set<Kept>();
+/** Of the ones closed last, oldest first: a shape can still be in the clipboard. */
+const keptClosed: Kept[] = [];
+/** How many characters the closed ones hold. The last one always stays. */
+const KEPT_LIMIT = 10_000_000;
+// No file can have a shape with the same code.
+const KEPT_NAME = crypto.randomUUID();
+let keptCount = 0;
+
+const sizeOf = (kept: Kept) => [...kept].reduce((size, [code, json]) => size + code.length + json.length, 0);
+
+/** The rest of a picture says when it was used, and can differ for the same one. */
+const isSamePicture = (a: unknown, b: unknown) =>
+  isRecord(a) && isRecord(b) && typeof a.dataURL === "string" ? a.dataURL === b.dataURL : JSON.stringify(a) === JSON.stringify(b);
+
+/** Keeps from the canvas what it would load from an address (MRK-286): a picture
+ *  that is not in the file itself, and a generated frame, which is a whole page.
+ *  One for each canvas, since it can report an older scene late. A shape can be
+ *  copied from one to another: its code tells what it is, whichever drawing it
+ *  came from. */
+export function createDrawingGuard() {
+  let files: Record<string, unknown> = {};
+  const kept: Kept = new Map();
+  const codes = new Map<string, string>();
+  keptOpen.add(kept);
+  const isInTheFile = (picture: unknown) =>
+    isRecord(picture) && typeof picture.dataURL === "string" && picture.dataURL.startsWith("data:image/");
+
+  function keep(value: unknown): string {
+    const json = JSON.stringify(value);
+    // A drawing that is read again adds nothing.
+    const code = codes.get(json) ?? `${KEPT_NAME}-${keptCount++}`;
+    codes.set(json, code);
+    kept.set(code, json);
+    return code;
+  }
+
+  /** What is behind a code, also of another drawing: from then on it is of this
+   *  one too, and stays when the other is closed. */
+  function find(code: unknown): unknown {
+    if (typeof code !== "string" || !code.startsWith(KEPT_NAME)) return undefined;
+    const json = kept.get(code) ?? [...keptOpen, ...keptClosed].find((other) => other.has(code))?.get(code);
+    if (json === undefined) return undefined;
+    kept.set(code, json);
+    return JSON.parse(json);
+  }
+
+  return {
+    /** The scene for the canvas, and whether something was kept from it. */
+    take(scene: Scene): { scene: Scene; kept: boolean } {
+      const pictures = Object.entries(scene.files ?? {});
+      files = Object.fromEntries(pictures.filter(([, picture]) => !isInTheFile(picture)));
+      let hasKept = Object.keys(files).length > 0;
+      const elements = scene.elements?.map((shape) => {
+        if (!isRecord(shape)) return shape;
+        const { customData, fileId } = shape;
+        let next = shape;
+        // Two drawings can have two pictures with one id.
+        if (typeof fileId === "string" && Object.hasOwn(files, fileId)) {
+          next = { ...next, fileId: keep({ id: fileId, picture: files[fileId] }) };
+        }
+        if (isRecord(customData) && customData.generationData != null) {
+          hasKept = true;
+          const code = keep({ frame: customData.generationData });
+          // The canvas shows an error in the frame, and keeps these fields.
+          next = { ...next, customData: { ...customData, generationData: { status: "error", code, message: "—" } } };
+        }
+        return next;
+      });
+      if (!hasKept) return { scene, kept: false };
+      return { scene: { ...scene, elements, files: Object.fromEntries(pictures.filter(([id]) => !(id in files))) }, kept: true };
+    },
+    /** The scene for the file: what the canvas has, with what was kept from it. */
+    giveBack(scene: Scene): Scene {
+      const all: Record<string, unknown> = { ...scene.files, ...files };
+      const elements = scene.elements?.map((shape) => {
+        if (!isRecord(shape)) return shape;
+        const { customData, fileId } = shape;
+        let next = shape;
+        const image = find(fileId);
+        if (isRecord(image) && typeof image.id === "string") {
+          // The id is of another picture here: this one keeps the code as its id.
+          if (!Object.hasOwn(all, image.id)) all[image.id] = image.picture;
+          const taken = !isSamePicture(all[image.id], image.picture);
+          const id = taken ? String(fileId) : image.id;
+          if (taken) all[id] = isRecord(image.picture) ? { ...image.picture, id } : image.picture;
+          next = { ...next, fileId: id };
+        }
+        const frame = isRecord(customData) && isRecord(customData.generationData) ? find(customData.generationData.code) : undefined;
+        if (isRecord(frame) && "frame" in frame) {
+          next = { ...next, customData: { ...(customData as object), generationData: frame.frame } };
+        }
+        return next;
+      });
+      return { ...scene, ...(elements ? { elements } : {}), files: all };
+    },
+    /** The canvas is gone. */
+    close(): void {
+      if (!keptOpen.delete(kept) || kept.size === 0) return;
+      keptClosed.push(kept);
+      let size = keptClosed.reduce((sum, one) => sum + sizeOf(one), 0);
+      while (keptClosed.length > 1 && size > KEPT_LIMIT) size -= sizeOf(keptClosed.shift()!);
+    },
+  };
+}
+
 /** Do two texts hold the same drawing? Another program may only change the
  *  spaces or the line ends of the JSON. */
 function isSameDrawing(a: string, b: string): boolean {

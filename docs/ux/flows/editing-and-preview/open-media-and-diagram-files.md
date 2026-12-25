@@ -14,6 +14,7 @@ coverage:
   - `tests/e2e/tauri/save-leaves-media.e2e.ts`
   - `tests/e2e/tauri/unreadable-drawing.e2e.ts`
   - `tests/e2e/tauri/drawing-first-stroke-and-undo.e2e.ts`
+  - `tests/e2e/tauri/ai-secrets-stay-home.e2e.ts`
   - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
   - `packages/ui/src/components/drawing-notice.vtest.tsx`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts`
@@ -56,6 +57,7 @@ Conferir os recursos que moram ao lado das notas.
 14. Variação: **rolar depressa um PDF longo** → só as páginas perto da vista ficam desenhadas. Uma página que ainda não foi desenhada aparece vazia, no tamanho certo, e se desenha em seguida; a posição não pula.
 15. Variação: **desenhar no instante em que o desenho abre** → o traço é salvo, sem precisar de outra mudança. Vale também logo depois de o assistente alterar o desenho aberto e de "Use the one on disk".
 16. Variação: **abrir um desenho, mover a vista, clicar nele e fechar, sem desenhar** → o arquivo continua no disco exatamente como estava, também quando é de uma versão antiga do Excalidraw.
+17. Variação: **abrir um desenho com uma imagem que está num endereço, e não no próprio arquivo, ou com um quadro de HTML gerado** → o desenho abre sem essa parte, e uma faixa diz "Part of this drawing is not shown, because it would load from an address. It stays in the file.". Nada é gravado ao abrir. **Editar o desenho** → a parte que não aparece continua no arquivo, igual.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

@@ -2,6 +2,7 @@
 // state. Plain TypeScript (no JSX) so non-UI test runners can import it.
 
 import DOMPurify, { type Config } from "dompurify";
+import { holdToc } from "./held-address.ts";
 
 // The library decides what is safe. This is only what the app needs on top.
 const CONFIG = {
@@ -62,11 +63,6 @@ export function sanitizeDrawing(svg: string): DocumentFragment {
   return clean(svg, DRAWING_CONFIG);
 }
 
-/** Shows converter output in `container`: the same nodes that were cleaned. */
-export function showSanitizedHtml(container: Element, input: string): void {
-  container.replaceChildren(document.importNode(sanitizeHtml(input), true));
-}
-
 /** The link of a document that a click or a middle click is on. Browsers also
  *  follow an area of an image map, a link in an SVG, and any element of MathML
  *  with an address. The path is of the event: no content can change it. */
@@ -102,6 +98,8 @@ export function watchOutline(toc: HTMLElement, follow: (event: MouseEvent) => vo
  *  shares its heading extraction instead of maintaining another parser. */
 export function extractTocFromHtml(input: string): HTMLElement | null {
   const toc = sanitizeHtml(input).querySelector<HTMLElement>("#toc");
-  if (toc) watchOutline(toc, (event) => event.preventDefault());
+  if (!toc) return null;
+  holdToc(toc);
+  watchOutline(toc, (event) => event.preventDefault());
   return toc;
 }
