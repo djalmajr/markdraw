@@ -2109,6 +2109,22 @@ export function createAppState(config: AppStateConfig) {
   }
   const exportSavesCopy = createMemo(() => pdfToCopy() !== null);
 
+  /** Puts the whole text of each pane that shows only its editor beside that
+   *  editor, for the paper alone (`.print-text`): the editor keeps in the page
+   *  only the lines near its view. The text stays until the next export, because
+   *  on some systems `printPage` answers before the paper is drawn. */
+  function textForPaper(): void {
+    document.querySelectorAll(".print-text").forEach((old) => old.remove());
+    paneManager.panes().forEach((pane, index) => {
+      if (effectivePaneEditorMode(pane) !== "edit") return;
+      const text = document.createElement("pre");
+      text.className = "print-text";
+      text.style.display = "none";
+      text.textContent = pane.editorContent();
+      document.querySelector(`[data-pane-index="${index}"] .editor-container`)?.append(text);
+    });
+  }
+
   let exportingPdf = false;
 
   async function handleExportPdf(): Promise<void> {
@@ -2126,6 +2142,7 @@ export function createAppState(config: AppStateConfig) {
       // removing `dark` first would give the article two diagram themes after
       // the dialog closes. The light theme belongs to the printed page only.
       await flushPendingMermaid();
+      textForPaper();
       const wasDark = document.documentElement.classList.contains("dark");
       if (wasDark) document.documentElement.classList.remove("dark");
       try {
