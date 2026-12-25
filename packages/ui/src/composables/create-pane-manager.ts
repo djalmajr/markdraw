@@ -145,6 +145,7 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
     // BEFORE the store is discarded — both collapse callers rely on the
     // manager for this (they invoke `collapseRightPane` bare).
     mergeTabsInto(list[0]!, list[list.length - 1]!, (merge) => onTabMerged?.(merge));
+    mergeKeptTabs(list[0]!, list[list.length - 1]!);
     const next = list.slice(0, -1);
     const index = Math.min(activeIndex(), next.length - 1);
     // Its store must not write the key again (a debounced write may be waiting).
@@ -319,6 +320,22 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
     // local record keeps pointing at the first version.
     onMerged({ source, target, tab, targetId: openMergedTab(source, target, tab, buffer) });
   }
+}
+
+/** The saved tabs that the closing pane keeps closed go after the survivor's, as
+ *  its open ones do. */
+function mergeKeptTabs(target: PaneStore, source: PaneStore): void {
+  const moved = source.keptClosed();
+  if (!moved) return;
+  const own = target.keptClosed();
+  const tabs = [...(own?.tabs ?? [])];
+  for (const tab of moved.tabs) {
+    // Open for good in the survivor, it is one of its ordinary tabs from now on.
+    if (target.tabs.findTabByFile(tab.filePath, tab.rootId)?.isPinned) continue;
+    if (!tabs.some(({ rootId, filePath }) => rootId === tab.rootId && filePath === tab.filePath)) tabs.push(tab);
+  }
+  target.keepClosed({ tabs, activeTabId: own?.activeTabId ?? moved.activeTabId });
+  target.tabs.persistSession();
 }
 
 function openMergedTab(source: PaneStore, target: PaneStore, tab: TabState, buffer: MergedBuffer): TabId {

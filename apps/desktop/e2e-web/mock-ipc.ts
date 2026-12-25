@@ -116,6 +116,7 @@ export function installE2eWebMock(): void {
         servedOnce(cmd);
         return null;
       }
+      case "files_sent_to_open":
       case "get_startup_args": {
         servedOnce(cmd);
         return [];
@@ -187,6 +188,7 @@ export function installE2eWebMock(): void {
         return [nextResourceRid++, id];
       }
       case "plugin:menu|set_as_app_menu":
+      case "plugin:menu|set_text":
       case "plugin:menu|set_as_window_menu": {
         servedOnce(cmd);
         return undefined;

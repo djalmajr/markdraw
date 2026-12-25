@@ -402,6 +402,9 @@ export function createTabActions({
 
     // To move a fixed tab opens nothing; to move a temporary one fixes it.
     if (!tab.isPinned) state.handleFileKept?.(tab.rootId, tab.filePath);
+    // A saved tab that the source keeps closed goes with it.
+    const kept = source.keptClosed();
+    if (kept) source.keepClosed({ ...kept, tabs: kept.tabs.filter((each) => each.rootId !== tab.rootId || each.filePath !== tab.filePath) });
     if (existingTarget) manager.setActivePane(targetIndex);
     const targetId = target.tabs.openTab(entry, tab.rootId);
     target.tabs.updateTabContent(targetId, moved);

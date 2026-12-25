@@ -91,10 +91,15 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod media_guard;
 mod media_read;
+// Loads the page again when its process ends.
+#[cfg(target_os = "linux")]
+mod page_ends;
 mod safe_write;
 // One operation at a time on a file, in the order the frontend asked.
 mod file_queue;
 use file_queue::Place;
+mod files_to_open;
+use files_to_open::{FilesToOpen, SentFile};
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
 mod window_caps;
@@ -1800,11 +1805,23 @@ async fn window_capabilities() -> window_caps::WindowCapabilities {
         .unwrap_or(window_caps::WindowCapabilities::ALL)
 }
 
-/// Return command-line args passed to the process (for file-open on cold start).
+/// Return command-line args passed to the process (for file-open on cold start),
+/// until their file is open: a page that comes back must not open it again.
 /// On Windows/Linux, double-clicking an associated file passes the path as argv[1].
 #[tauri::command]
-fn get_startup_args() -> Vec<String> {
-    std::env::args().skip(1).collect()
+fn get_startup_args(files: tauri::State<'_, FilesToOpen>) -> Vec<String> {
+    files.startup()
+}
+
+/// The files of a second start that no page opened yet.
+#[tauri::command]
+fn files_sent_to_open(files: tauri::State<'_, FilesToOpen>) -> Vec<SentFile> {
+    files.take_sent()
+}
+
+#[tauri::command]
+fn file_opened(files: tauri::State<'_, FilesToOpen>, path: String) {
+    files.opened(&path);
 }
 
 /// An e2e run keeps its window out of the way. `scripts/run-e2e.sh` always
@@ -2084,6 +2101,8 @@ pub fn run() {
             // When a second instance opens with file args, emit an event
             // so the frontend can navigate to the file.
             if let Some(path) = argv.get(1) {
+                // Kept too: no page hears the event while it is dead.
+                app.state::<FilesToOpen>().send(path.clone());
                 let _ = app.emit("open-file", path.clone());
             }
             // Focus the existing window and restore dock icon
@@ -2101,7 +2120,9 @@ pub fn run() {
 
     #[cfg(target_os = "linux")]
     {
-        builder = builder.plugin(media_guard::plugin());
+        builder = builder
+            .plugin(media_guard::plugin())
+            .manage(page_ends::PageEnds::default());
     }
 
     // macOS activates every app it opens, whatever the window's `focus` says.
@@ -2192,6 +2213,12 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_decorations(false);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = page_ends::watch(&window) {
+                    eprintln!("The page is not watched, and stays dead if it ends: {error}");
+                }
+            }
             // Tell the front-end when the desktop switches between light and
             // dark (the Linux tray icon follows it). tao watches the
             // freedesktop portal and sets this GTK setting to match, here on
@@ -2222,6 +2249,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(mcp_server::Registry::default()))
         .manage(Mutex::new(None::<mcp_server::AppEndpoint>))
         .manage(WindowMemory::default())
+        .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
         .manage(WatcherHolder(WatchSlot::new()))
         .manage(DirWatcherHolder(WatchSlot::new()))
         .manage(McpManager::default())
@@ -2245,6 +2273,8 @@ pub fn run() {
             read_file_bytes_confined,
             find_in_files,
             get_startup_args,
+            files_sent_to_open,
+            file_opened,
             set_dock_visible,
             toggle_maximize_instant,
             window_is_maximized,
@@ -2314,6 +2344,8 @@ pub fn run() {
     }
 
     app.run(|_app, _event| {
+        #[cfg(target_os = "linux")]
+        _app.state::<page_ends::PageEnds>().on_run_event(&_event);
         if matches!(_event, tauri::RunEvent::Exit) {
             _app.state::<std::sync::Arc<mcp_server::Registry>>()
                 .shutdown();
