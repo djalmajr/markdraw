@@ -54,7 +54,7 @@ Compartilhar um documento pronto como PDF.
    - **Se a página não terminar de carregar em 5 segundos** (uma imagem, uma fonte, um script ou um quadro que nunca responde) → ela para de carregar e é impressa como está, com o aviso de que não está completa no papel. O texto que viria depois de um script que não chegou não sai.
    - **Com a página já carregada, um pedido dela ainda aberto** (um `fetch`, um `EventSource`, uma imagem nova) é interrompido na hora de imprimir, sem aviso: no Linux ele seguraria a impressão para sempre. Uma página que se atualiza sozinha fica parada depois disso, até ser aberta de novo.
    - **Uma imagem que a página só carrega quando aparece na tela** (`loading="lazy"`) e que ainda não apareceu não sai no papel, sem aviso.
-   - **Com a página retida por ter uma senha ou chave num endereço** → sai o aviso que está na tela, sem o botão, e nunca o código da página.
+   - **Com a página retida por ter uma senha ou chave num endereço** → sai o aviso que está na tela, sem o botão, e nunca o código da página. Isso vale também depois de "Load anyway" quando a página não pode imprimir a si mesma, como no macOS: o clique vale para a tela, não para o papel.
    - **Uma página que se reescreveu depois de carregada** (`document.open()`, com ou sem `document.close()`) não responde mais ao app: sai o código-fonte, com o aviso.
    - **No macOS** a página não pode imprimir a si mesma: sai o código-fonte, inteiro, com o aviso "“page.html” is printed as source text". O mesmo acontece quando um link levou o quadro para um site.
 

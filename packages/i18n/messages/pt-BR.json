@@ -996,6 +996,7 @@
   "export_left_description": "“{name}” saiu da tela enquanto a exportação esperava por ele.",
   "export_source_title": "“{name}” sai como código-fonte",
   "export_source_description": "Não foi possível imprimir a página como ela aparece.",
+  "export_held_description": "A página tem uma senha ou chave em um endereço, por isso só um aviso sai no papel.",
   "safe_opening_title": "A janela parou várias vezes",
   "safe_opening_files": "Suas abas não foram abertas, porque um destes arquivos pode ser a causa: {files}. Abra-os pela árvore de arquivos.",
   "safe_opening_no_files": "Nenhum arquivo estava aberto."

@@ -996,6 +996,7 @@
   "export_left_description": "“{name}” salió de la pantalla mientras la exportación lo esperaba.",
   "export_source_title": "“{name}” se imprime como código fuente",
   "export_source_description": "No se pudo imprimir la página como se ve.",
+  "export_held_description": "La página tiene una contraseña o clave en una dirección, así que solo se imprime un aviso.",
   "safe_opening_title": "La ventana se detuvo varias veces",
   "safe_opening_files": "Tus pestañas no se abrieron, porque uno de estos archivos puede ser la causa: {files}. Ábrelos desde el árbol de archivos.",
   "safe_opening_no_files": "No había ningún archivo abierto."

@@ -4,6 +4,7 @@ import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
 import { documentRootId, type PaneStore } from "./create-pane-store.ts";
+import { heldText } from "../lib/held-address.ts";
 import type { EditorApi } from "../components/editor.tsx";
 import {
   createEditorHistoryStore,
@@ -2170,16 +2171,18 @@ export function createAppState(config: AppStateConfig) {
   /** Waits until what is on the screen is the whole document: the text of now,
    *  its images and its diagrams. Gives what is still missing when the time is
    *  over. With nothing to wait for it takes no time. */
-  async function untilReady(panes: PaneStore[], stopped: () => boolean): Promise<Set<Pending>> {
+  async function untilReady(panesNow: () => PaneStore[], stopped: () => boolean): Promise<Set<Pending>> {
     let late = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeUp = new Promise<void>((resolve) => {
       timer = setTimeout(() => { late = true; resolve(); }, EXPORT_WAIT_MS);
     });
     try {
-      let html = panes.map((pane) => pane.html());
+      let html = panesNow().map((pane) => pane.html());
       for (;;) {
         await Promise.race([flushPendingMermaid(), timeUp]);
+        // A page that is let load meanwhile goes to the paper alone.
+        const panes = panesNow();
         const pending = pendingOnPaper(panes);
         // The preview gets a new text in an effect: with one that arrived while
         // the diagrams were drawn, what is on the page is still the old one.
@@ -2198,23 +2201,24 @@ export function createAppState(config: AppStateConfig) {
 
   /** Puts beside the document, for the paper alone, what the page does not have:
    *  the whole text of each pane that shows only its editor, which keeps in the
-   *  page only the lines near its view, and the source of `sourceOf`. It stays
+   *  page only the lines near its view, and `source`, for the pane in use. It stays
    *  until the next export, because on some systems `printPage` answers before
    *  the paper is drawn. */
-  function preparePaper(asked: PaneStore, sourceOf: PaneStore | null): void {
+  function preparePaper(asked: PaneStore, source: string | null): void {
     document.querySelectorAll(".print-text").forEach((old) => old.remove());
     for (const pane of paneManager.panes()) {
+      const hasSource = pane === asked && source !== null;
       const element = paneElement(pane);
       // Only the visible part of these can go beside another document. The pane
       // in use can have changed since the export was asked for.
       const leftOut = pane !== asked && (showsPage(pane) || !!element?.querySelector(".media-viewer-pdf"));
       element?.toggleAttribute("data-not-printed", leftOut);
-      if (leftOut || (pane !== sourceOf && effectivePaneEditorMode(pane) !== "edit")) continue;
+      if (leftOut || (!hasSource && effectivePaneEditorMode(pane) !== "edit")) continue;
       const text = document.createElement("pre");
       text.className = "print-text";
       text.style.display = "none";
-      text.textContent = pane.editorContent();
-      element?.querySelector(pane === sourceOf ? ".preview-panel" : ".editor-container")?.append(text);
+      text.textContent = hasSource ? source : pane.editorContent();
+      element?.querySelector(hasSource ? ".preview-panel" : ".editor-container")?.append(text);
     }
   }
 
@@ -2290,7 +2294,7 @@ export function createAppState(config: AppStateConfig) {
           closeWaitingToast = () => toast.dismiss(id);
         });
       }, 200);
-      const missing = await untilReady(onPaper(), gone);
+      const missing = await untilReady(onPaper, gone);
       if (!gone()) for (const what of await failedOnPaper(onPaper())) missing.add(what);
       waited();
       // Another document is there now, and nobody asked for it on paper.
@@ -2304,12 +2308,17 @@ export function createAppState(config: AppStateConfig) {
         // A page that prints itself holds the screen: the notice is drawn first.
         if (showsPage(asked)) await new Promise((resolve) => setTimeout(resolve, 50));
       }
+      let source: string | null = null;
       if (showsPage(asked)) {
         const frame = config.printsFrames ? paneElement(asked)?.querySelector<HTMLIFrameElement>("iframe.html-preview-frame") : null;
         if (frame && await printFrame(frame)) return;
-        await showExportToast({ title: m.export_source_title({ name }), description: m.export_source_description(), variant: "warning", duration: 15_000 });
+        const held = heldText(asked.editorContent());
+        source = held ?? asked.editorContent();
+        await showExportToast(held
+          ? { title: m.export_missing_title({ name }), description: m.export_held_description(), variant: "warning", duration: 15_000 }
+          : { title: m.export_source_title({ name }), description: m.export_source_description(), variant: "warning", duration: 15_000 });
       }
-      preparePaper(asked, showsPage(asked) ? asked : null);
+      preparePaper(asked, source);
       // The theme stays as it is: the light colours of the paper are rules of
       // the style sheet, which do not depend on when the paper is drawn.
       await config.printPage?.();
