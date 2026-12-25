@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { lockFile } from "./support/lock-file.ts";
 import { settled } from "./support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -205,20 +206,25 @@ describe("collapse the split with unsaved text (MRK-161)", () => {
         })
         .toContain("Sample workspace");
       const before = (await readPanes(tauri))[1]!.editor!;
-      await editor(screen).press("Control+End");
-      await editor(screen).pressSequentially(TYPED);
+      const unlock = lockFile(path);
+      try {
+        await editor(screen).press("Control+End");
+        await editor(screen).pressSequentially(TYPED);
 
-      // Leaving the pane cancels its pending autosave: the edit stays unsaved.
-      await collapseFromPaneOne(screen, tauri, "README.md");
-      expect(await settled(async () => readFileSync(path, "utf8"))).toBe(
-        original,
-      );
+        // The disk refuses the autosave: the edit stays unsaved.
+        await collapseFromPaneOne(screen, tauri, "README.md");
+        expect(await settled(async () => readFileSync(path, "utf8"))).toBe(
+          original,
+        );
 
-      // The tree has a README.md of its own, before the tab strip.
-      await screen.getByRole("button", "README.md").last().tap();
-      expect(await settled(() => visibleText(tauri))).toEqual([
-        `${before}${TYPED}`,
-      ]);
+        // The tree has a README.md of its own, before the tab strip.
+        await screen.getByRole("button", "README.md").last().tap();
+        expect(await settled(() => visibleText(tauri))).toEqual([
+          `${before}${TYPED}`,
+        ]);
+      } finally {
+        unlock();
+      }
 
       await editor(screen).press("Control+End");
       await editor(screen).pressSequentially("X");
@@ -248,44 +254,49 @@ describe("collapse the split with unsaved text (MRK-161)", () => {
         })
         .toContain("Sample workspace");
       const before = (await readPanes(tauri))[1]!.editor!;
-      await editor(screen).press("Control+End");
-      await editor(screen).pressSequentially(TYPED);
-      // Leaving the pane cancels its pending autosave: the edit stays unsaved.
-      await screen.getByRole("heading", "Sample notes").tap();
-      await expect
-        .poll(async () => (await readPanes(tauri)).map((pane) => pane.active), {
-          timeout: 10_000,
-        })
-        .toEqual([true, false]);
-
-      const read = await holdReads(tauri, "README.md");
+      const unlock = lockFile(path);
       try {
-        await treeFile.doubleTap();
-        // A double click may ask for the file twice: the tab stays unread while
-        // every answer is held.
+        await editor(screen).press("Control+End");
+        await editor(screen).pressSequentially(TYPED);
+        // The disk refuses the autosave: the edit stays unsaved.
+        await screen.getByRole("heading", "Sample notes").tap();
         await expect
-          .poll(async () => (await read.held()) > 0, { timeout: 10_000 })
-          .toBe(true);
-        expect(readFileSync(path, "utf8")).toBe(original);
-        await screen.getByRole("button", /split editor/i).tap();
-        await expect
-          .poll(
-            async () =>
-              (await readPanes(tauri)).map(({ tabs, editor }) => ({ tabs, editor })),
-            { timeout: 10_000 },
-          )
-          .toEqual([
-            {
-              tabs: ["notes.md", "README.md"],
-              editor: `${before}${TYPED}`,
-            },
-          ]);
+          .poll(async () => (await readPanes(tauri)).map((pane) => pane.active), {
+            timeout: 10_000,
+          })
+          .toEqual([true, false]);
+
+        const read = await holdReads(tauri, "README.md");
+        try {
+          await treeFile.doubleTap();
+          // A double click may ask for the file twice: the tab stays unread while
+          // every answer is held.
+          await expect
+            .poll(async () => (await read.held()) > 0, { timeout: 10_000 })
+            .toBe(true);
+          expect(readFileSync(path, "utf8")).toBe(original);
+          await screen.getByRole("button", /split editor/i).tap();
+          await expect
+            .poll(
+              async () =>
+                (await readPanes(tauri)).map(({ tabs, editor }) => ({ tabs, editor })),
+              { timeout: 10_000 },
+            )
+            .toEqual([
+              {
+                tabs: ["notes.md", "README.md"],
+                editor: `${before}${TYPED}`,
+              },
+            ]);
+        } finally {
+          await read.release();
+        }
+        expect(await settled(() => visibleText(tauri))).toEqual([
+          `${before}${TYPED}`,
+        ]);
       } finally {
-        await read.release();
+        unlock();
       }
-      expect(await settled(() => visibleText(tauri))).toEqual([
-        `${before}${TYPED}`,
-      ]);
 
       await editor(screen).press("Control+End");
       await editor(screen).pressSequentially("X");

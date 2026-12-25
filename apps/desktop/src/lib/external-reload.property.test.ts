@@ -29,10 +29,10 @@ propTest(
     if (disk === saved) cx.collect("rerender-branch");
     else if (current === saved) cx.collect("reload-no-unsaved-edits");
     else if (disk === current) cx.collect("reload-disk-already-holds-buffer");
-    else cx.collect("keep-local-branch");
+    else cx.collect("hold-branch");
 
     // The outcome is always one of the three documented kinds.
-    expect(["rerender", "reload", "keep-local"]).toContain(decision);
+    expect(["rerender", "reload", "hold"]).toContain(decision);
 
     // The rule, per branch (the contract in external-reload.ts's doc comments).
     if (disk === saved) {
@@ -47,8 +47,8 @@ propTest(
       // Disk already holds exactly the buffer: adopt it, clearing the dirty mark.
       expect(decision).toBe("reload");
     } else {
-      // External change with unsaved edits: they win over the disk.
-      expect(decision).toBe("keep-local");
+      // External change with unsaved edits: neither text replaces the other.
+      expect(decision).toBe("hold");
     }
   })
     // The branch edges, pinned so phase 1 always checks them — the first two
@@ -59,9 +59,27 @@ propTest(
     .example(["", "", ""]) // empty everywhere: rerender
     .example(["x", "a", "a"]) // external change, clean buffer: reload
     .example(["ab", "a", "ab"]) // disk already holds the buffer: reload
-    .example(["x", "a", "ab"]) // external change, unsaved edits: keep-local
+    .example(["x", "a", "ab"]) // external change, unsaved edits: hold
     .cover("rerender-branch", 1)
     .cover("reload-no-unsaved-edits", 1)
     .cover("reload-disk-already-holds-buffer", 1)
-    .cover("keep-local-branch", 1),
+    .cover("hold-branch", 1),
+);
+
+// A held document (MRK-198): whatever the texts are, it is let go only when the
+// disk has the text of the tab or the last text saved before the hold.
+propTest(
+  "decideExternalReload: a held document stays held until the disk has one of its own texts",
+  property(text, text, text, text, (disk, saved, current, before, cx) => {
+    const decision = decideExternalReload({ disk, saved, current, held: { before } });
+    cx.collect(decision);
+    if (disk === current) expect(decision).toBe("reload");
+    else if (disk === before) expect(decision).toBe("release");
+    else expect(decision).toBe("hold");
+  })
+    .example(["x", "x", "ab", "a"]) // nothing new: hold, although disk === saved
+    .example(["a", "x", "ab", "a"]) // the last saved text again: release
+    .cover("reload", 1)
+    .cover("release", 1)
+    .cover("hold", 1),
 );

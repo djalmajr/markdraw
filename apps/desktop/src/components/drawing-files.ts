@@ -3,9 +3,16 @@
 // rename and the exit of the app all remove the canvas while a change may still
 // wait for the disk. Changes are kept per path, so each one is written once, in
 // order, and to the name the file has at that moment.
+//
+// Nothing is written over what somebody else wrote (MRK-198): the file is read
+// just before each write, and compared with the text the canvas was opened with
+// or that the app wrote since. A change that would replace another text is held
+// until the person chooses, or until the file has the old text again.
+import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { Scene } from "./excalidraw-frame.tsx";
+import { readFileOnDisk, type FileOnDisk } from "../lib/file-on-disk.ts";
 import { joinRelative } from "../lib/fs-paths.ts";
 
 const WRITE_DELAY_MS = 400;
@@ -51,6 +58,18 @@ export function parseDrawing(text: string): DrawingContent {
   return { scene: { appState: appState ?? {}, elements: shapes, files: files ?? {} } };
 }
 
+/** Do two texts hold the same drawing? Another program may only change the
+ *  spaces or the line ends of the JSON. */
+function isSameDrawing(a: string, b: string): boolean {
+  if (a === b) return true;
+  const plain = (text: string) => JSON.stringify(JSON.parse(text.replace(/^\uFEFF/, "")));
+  try {
+    return plain(a) === plain(b);
+  } catch {
+    return false;
+  }
+}
+
 /** The file behind one canvas. It follows the file when it is renamed. */
 export interface DrawingFile {
   /** The text of the file, or the change that is still on its way to it. */
@@ -72,9 +91,27 @@ interface Change {
   /** `content` was not handed to the disk yet. */
   dirty: boolean;
   failed: boolean;
+  /** The canvas it came from: `seen` is the text it was drawn over. */
+  source: OpenDrawing;
+  /** The file has the text of somebody else, and the person has not chosen. */
+  held: boolean;
+  /** The person chose this change: it is written over whatever the file has. */
+  chosen: boolean;
+  /** What was handed to the disk without a good answer: the file may have it, or
+   *  only its start. */
+  tried: string[];
   timer?: ReturnType<typeof setTimeout>;
   writing?: Promise<void>;
   onError: (path: string, message: string) => void;
+}
+
+interface OpenDrawing {
+  path: string;
+  /** The text of the file when the canvas read it, or the last one the app wrote
+   *  over that. */
+  seen?: string;
+  /** Reads the file into the canvas again. */
+  reload: () => void;
 }
 
 /** A rename, move or delete that is running. */
@@ -92,9 +129,14 @@ export function createDrawingFiles(disk: {
   write: (path: string, content: string) => Promise<unknown>;
 }) {
   const changes = new Map<string, Change>();
-  const open = new Set<{ path: string }>();
+  const open = new Set<OpenDrawing>();
   const relocations = new Set<Relocation>();
   let lastOrder = 0;
+  /** Writes that reached the disk. */
+  let landings = 0;
+  // `held` changes outside of any computation; this tells the readers.
+  const [version, setVersion] = createSignal(0);
+  const publish = () => queueMicrotask(() => setVersion((value) => value + 1));
 
   const isCurrent = (change: Change) => changes.get(change.path) === change;
   // The new name waits too: a change under it may be older than the one that is
@@ -104,26 +146,94 @@ export function createDrawingFiles(disk: {
 
   function forget(change: Change) {
     clearTimeout(change.timer);
-    if (isCurrent(change)) changes.delete(change.path);
+    if (!isCurrent(change)) return;
+    changes.delete(change.path);
+    if (change.held) publish();
+  }
+
+  /** What to do with a change when the file has `found`. */
+  function verdictOf(change: Change, found: FileOnDisk): "write" | "same" | "hold" {
+    // Deleted by somebody else: the file is made again, as always.
+    if ("error" in found) return found.missing ? "write" : "hold";
+    if (isSameDrawing(found.raw, change.content)) return "same";
+    const { seen } = change.source;
+    // Never undefined in the app: a canvas reports no change before its read.
+    const ours = seen === undefined || isSameDrawing(found.raw, seen)
+      || change.tried.some((text) => text.startsWith(found.raw));
+    return ours ? "write" : "hold";
+  }
+
+  /** A read that was refused says nothing about the text of the file. */
+  async function readDisk(change: Change): Promise<FileOnDisk> {
+    const found = await readFileOnDisk(change.path, disk.read);
+    if ("error" in found && !found.missing && !found.notText) throw found.error;
+    // Only what is there now can still be ours: the same text may come back later
+    // from somebody else.
+    const raw = "raw" in found ? found.raw : null;
+    change.tried = raw !== null && change.tried.some((text) => text.startsWith(raw)) ? [raw] : [];
+    return found;
+  }
+
+  function hold(change: Change) {
+    change.dirty = false;
+    change.failed = false;
+    change.held = true;
+    publish();
+  }
+
+  /** The file has `content` now, for every canvas that knew the text it replaced;
+   *  for all of them when the person chose it. */
+  function landed(change: Change, content: string) {
+    landings += 1;
+    const before = change.source.seen;
+    for (const file of open) {
+      if (file.path === change.path && (change.chosen || before === undefined || file.seen === before)) file.seen = content;
+    }
+    change.source.seen = content;
+    change.tried = [];
+    change.failed = false;
+    change.chosen = false;
+    if (change.held) publish();
+    change.held = false;
   }
 
   async function write(change: Change) {
     for (let retries = 1; ; retries -= 1) {
-      change.dirty = false;
+      let { order } = change;
       try {
-        await disk.write(change.path, change.content);
-        change.failed = false;
+        if (!change.chosen) {
+          const found = await readDisk(change);
+          // Dropped by the host during the read.
+          if (!isCurrent(change) || !change.dirty) return;
+          const verdict = verdictOf(change, found);
+          if (verdict === "hold") return hold(change);
+          if (verdict === "same") {
+            landed(change, change.content);
+            return forget(change);
+          }
+        }
+        const { content } = change;
+        ({ order } = change);
+        change.dirty = false;
+        change.tried.push(content);
+        await disk.write(change.path, content);
+        landed(change, content);
         if (!change.dirty) forget(change);
         return;
       } catch (error) {
         // Retry once: the common cause on Windows is a short lock (antivirus or
         // OneDrive scanning a new file). Then tell the host.
         if (retries > 0) {
+          change.dirty = true;
           await delay(RETRY_DELAY_MS);
-          if (!isCurrent(change)) return;
+          if (!isCurrent(change) || !change.dirty) return;
           continue;
         }
         if (!isCurrent(change)) return;
+        change.dirty = change.order !== order;
+        // The notice is there already, and stays.
+        if (change.held && !change.chosen) return;
+        change.chosen = false;
         change.failed = true;
         const message = messageOf(error);
         console.error(`[excalidraw] failed to save ${change.path}: ${message}`);
@@ -143,14 +253,99 @@ export function createDrawingFiles(disk: {
     await change.writing;
   }
 
+  async function relocated(change: Change): Promise<void> {
+    for (let moving = relocationOf(change.path); moving; moving = relocationOf(change.path)) await moving.done;
+  }
+
   /** Like `writeNow`, but a file on its way to another name is written there. */
   async function save(change: Change): Promise<void> {
-    for (let moving = relocationOf(change.path); moving; moving = relocationOf(change.path)) await moving.done;
+    await relocated(change);
     await writeNow(change);
   }
 
-  function openFile(path: string, onError: Change["onError"]): DrawingFile {
-    const file = { path };
+  /** Also a change that the disk refused, or that was held: the file may have
+   *  changed since. */
+  function saveAgain(change: Change): Promise<void> {
+    if (change.failed || change.held) change.dirty = true;
+    return save(change);
+  }
+
+  /** Holds a change that waits, if the file has the text of somebody else. It
+   *  writes nothing: our own writes bring us here too, and the person may be
+   *  drawing. */
+  async function check(change: Change): Promise<void> {
+    await relocated(change);
+    while (change.writing) await change.writing;
+    if (!isCurrent(change)) return;
+    change.writing = readDisk(change).then((found) => {
+      if (isCurrent(change) && verdictOf(change, found) === "hold") hold(change);
+    }, () => {}).finally(() => { change.writing = undefined; });
+    await change.writing;
+  }
+
+  /** The watcher saw changes in the files that `matches` accepts. */
+  function changedOnDisk(matches: (path: string) => boolean): void {
+    for (const change of changes.values()) {
+      if (matches(change.path)) void (change.held ? saveAgain(change) : check(change));
+    }
+  }
+
+  /** Whether the change of a file waits for the choice of the person. */
+  const isHeld = (path: string): boolean => (version(), changes.get(path)?.held ?? false);
+
+  const heldChanges = (): { path: string; content: string }[] =>
+    [...changes.values()].filter(({ held }) => held).map(({ path, content }) => ({ path, content }));
+
+  /** "Keep mine": writes the drawing over whatever the file has now. */
+  async function keep(path: string): Promise<void> {
+    const change = changes.get(path);
+    if (!change?.held) return;
+    await relocated(change);
+    while (change.writing) await change.writing;
+    if (!isCurrent(change) || !change.held) return;
+    change.chosen = true;
+    change.dirty = true;
+    await writeNow(change);
+  }
+
+  /** "Use the one on disk": shows the file in every canvas and drops the change,
+   *  if `ask` answers yes. Returns why the file cannot be shown; the change stays
+   *  then. */
+  async function useDisk(path: string, ask: () => Promise<boolean>): Promise<string | null> {
+    const change = changes.get(path);
+    if (!change?.held) return null;
+    const problem = async () => {
+      const content = await disk.read(change.path).then(parseDrawing, (error: unknown) => ({ problem: messageOf(error) }));
+      return "problem" in content ? content.problem : null;
+    };
+    const before = await problem();
+    if (before !== null) return before;
+    if (!(await ask())) return null;
+    await relocated(change);
+    // The file can change while the question is open.
+    const after = await problem();
+    while (change.writing) await change.writing;
+    if (!isCurrent(change) || !change.held) return null;
+    if (after !== null) return after;
+    forget(change);
+    for (const file of open) if (file.path === change.path) file.reload();
+    return null;
+  }
+
+  /** Before the host replaces the whole file: is there a text of somebody else
+   *  that no canvas shows? The canvases read it then, so a second call says no. */
+  async function hasUnseenText(path: string): Promise<boolean> {
+    const found = await readFileOnDisk(path, disk.read);
+    if ("error" in found) return false;
+    const behind = [...open].filter((file) =>
+      file.path === path && file.seen !== undefined && !isSameDrawing(file.seen, found.raw));
+    // One with a change of its own keeps it: the next write holds it.
+    if (!changes.has(path)) for (const file of behind) file.reload();
+    return behind.length > 0;
+  }
+
+  function openFile(path: string, onError: Change["onError"], reload: () => void = () => {}): DrawingFile {
+    const file: OpenDrawing = { path, reload };
     open.add(file);
     return {
       async read() {
@@ -159,17 +354,31 @@ export function createDrawingFiles(disk: {
         const carrier = [...relocations].find(({ from, to }) =>
           to !== null && isWithin(file.path, to) && changes.has(from + file.path.slice(to.length)));
         await carrier?.done;
-        return changes.get(file.path)?.content ?? disk.read(file.path);
+        for (;;) {
+          const change = changes.get(file.path);
+          if (change) {
+            file.seen = change.source.seen;
+            return change.content;
+          }
+          const landing = landings;
+          const text = await disk.read(file.path);
+          // Another canvas wrote meanwhile: this may be the text from before.
+          if (landing !== landings) continue;
+          file.seen = text;
+          return text;
+        }
       },
       change(content) {
         if (!open.has(file)) return;
         const order = ++lastOrder;
         let change = changes.get(file.path);
         if (!change) {
-          change = { path: file.path, content, order, dirty: true, failed: false, onError };
+          change = {
+            path: file.path, content, order, dirty: true, failed: false, source: file, held: false, chosen: false, tried: [], onError,
+          };
           changes.set(file.path, change);
         }
-        Object.assign(change, { content, order, dirty: true, onError });
+        Object.assign(change, { content, order, dirty: true, source: file, onError });
         clearTimeout(change.timer);
         const pending = change;
         change.timer = setTimeout(() => void save(pending), WRITE_DELAY_MS);
@@ -177,15 +386,14 @@ export function createDrawingFiles(disk: {
       discard() {
         const change = changes.get(file.path);
         if (!change) return;
-        if (change.failed) change.dirty = false;
+        if (change.failed || change.held) change.dirty = false;
         else forget(change);
       },
       close() {
         if (!open.delete(file)) return;
         const change = changes.get(file.path);
         if (!change) return;
-        if (change.failed) change.dirty = true;
-        void save(change).then(() => {
+        void saveAgain(change).then(() => {
           // Nobody is left to try again; the host was told about the failure.
           if (change.failed && ![...open].some(({ path }) => path === change.path)) forget(change);
         });
@@ -244,10 +452,7 @@ export function createDrawingFiles(disk: {
   async function saveAll(limitMs: number): Promise<void> {
     const work = async () => {
       if (open.size > 0) await delay(PAGE_DELAY_MS);
-      await Promise.all([...changes.values()].map((change) => {
-        if (change.failed) change.dirty = true;
-        return save(change);
-      }));
+      await Promise.all([...changes.values()].map(saveAgain));
     };
     await Promise.race([work(), delay(limitMs)]);
   }
@@ -256,21 +461,22 @@ export function createDrawingFiles(disk: {
    *  write failed. */
   async function saveFile(path: string): Promise<void> {
     const change = changes.get(path);
-    if (!change) return;
-    if (change.failed) change.dirty = true;
-    await save(change);
+    if (change) await saveAgain(change);
   }
 
   /** The change of a file that is not on disk yet, if there is one. */
   const unsaved = (path: string): string | undefined => changes.get(path)?.content;
 
-  /** The host replaced the file: a change from before is not written any more. */
+  /** The host replaced the file, or the person gave the change up: it is not
+   *  written any more. */
   function replaced(path: string): void {
     const change = changes.get(path);
     if (change) forget(change);
   }
 
-  return { open: openFile, relocate, replaced, saveAll, saveFile, unsaved };
+  return {
+    open: openFile, changedOnDisk, hasUnseenText, heldChanges, isHeld, keep, relocate, replaced, saveAll, saveFile, unsaved, useDisk,
+  };
 }
 
 /** The files of the drawings open in this window. */

@@ -10,7 +10,9 @@ import { fileKind } from "@markdraw/core/utils.ts";
 import * as m from "@markdraw/i18n";
 import type { DocumentNotice } from "@markdraw/ui/components/pane-notice.tsx";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
-import { CHANGED_ELSEWHERE, fileKey, type UnsavedTab } from "./close-unsaved-tabs.ts";
+import type { UnsavedTab } from "./close-unsaved-tabs.ts";
+import { textForDisk } from "./file-line-ends.ts";
+import { CHANGED_ELSEWHERE } from "./file-on-disk.ts";
 
 type SaveFailureReason = "no-space" | "no-permission" | "missing" | "changed" | "other";
 
@@ -113,12 +115,12 @@ export interface OpenCopy {
   inTransition: boolean;
 }
 
-function openCopies(panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, "rootId" | "path">): OpenCopy[] {
+export function openCopiesWhere(panes: readonly PaneStore[], which: (tab: TabState) => boolean): OpenCopy[] {
   return panes.flatMap((pane) => {
     const activeId = pane.tabs.activeTabId();
     return pane.tabs.tabs()
       // A tab that still needs its load holds no text.
-      .filter((tab) => tab.rootId === rootId && tab.filePath === path && !tab.needsLoad)
+      .filter((tab) => tab.filePath && !tab.needsLoad && which(tab))
       .map((tab) => {
         const shown = tab.id === activeId;
         const text = shown ? pane.editorContent() : tab.editorContent;
@@ -130,11 +132,14 @@ function openCopies(panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, 
           saved,
           unsaved: text !== saved,
           held: tab.held ?? false,
-          inTransition: shown && pane.selectedFile()?.path !== path,
+          inTransition: shown && pane.selectedFile()?.path !== tab.filePath,
         };
       });
   });
 }
+
+const openCopies = (panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, "rootId" | "path">) =>
+  openCopiesWhere(panes, (tab) => tab.rootId === rootId && tab.filePath === path);
 
 /** The tab of `ref`, whatever it holds now. When it is gone, a tab of the same
  *  document with `text`: it went to the other pane, which gives it a new id. */
@@ -163,6 +168,8 @@ export type SaveResult = "saved" | { error: unknown };
 export interface SaveAttempt {
   saved: () => void;
   failed: (error: unknown) => void;
+  /** Nothing was written after all, and there is nothing to say about it. */
+  dropped: () => void;
 }
 
 export interface SaveFailuresDeps {
@@ -170,6 +177,11 @@ export interface SaveFailuresDeps {
   rootPathOf: (rootId: string) => string | undefined;
   /** Saves the text of one tab; null when it has none to save (folder.ts). */
   saveTab: (tab: TabRef) => Promise<SaveResult | null>;
+  /** The two choices of a held tab (folder.ts). */
+  keepText: (tab: TabRef) => Promise<unknown>;
+  useDiskText: (tab: TabRef) => Promise<unknown>;
+  /** The person moved the file of the tab to the Trash (folder.ts). */
+  isInTrash: (tab: TabRef) => boolean;
   saveAs: SaveAsDeps;
 }
 
@@ -217,6 +229,8 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     if (known) return known;
     const ref = { ...tab };
     const retry = { label: () => m.save_failed_retry(), run: () => { void deps.saveTab(ref); } };
+    const keep = { label: () => m.save_changed_keep(), run: () => { void deps.keepText({ ...ref }); } };
+    const useDisk = { label: () => m.save_changed_use_disk(), run: () => { void deps.useDiskText({ ...ref }); } };
     const copy = { label: () => m.save_failed_copy(), run: () => { void saveCopy({ ...ref }); } };
     const state: CopyState = {
       ref, pending: new Map(), slow: false, answered: 0, saved: false, failure: null,
@@ -229,7 +243,9 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
         // A save that still runs has nothing to try again.
         get actions() {
           version();
-          return state.failure ? [retry, copy] : [copy];
+          if (!state.failure) return [copy];
+          // Trying again would find the same text of somebody else.
+          return ref.pane.tabs.getTab(ref.tabId)?.held ? [keep, useDisk, copy] : [retry, copy];
         },
       },
     };
@@ -265,7 +281,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
         if (live.text !== "") text = live.text;
       }
       // Also when the document is closed: the person chose this place for it.
-      await writeTextTo(deps.saveAs, picked, text);
+      await writeTextTo(deps.saveAs, picked, textForDisk(placeOf(ref), text));
     } finally {
       asking.delete(ref);
     }
@@ -313,7 +329,17 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     return {
       saved: () => answer(null),
       failed: (error) => answer(isRefused(error) ? "refused" : { error }),
+      dropped: () => answer("refused"),
     };
+  }
+
+  /** What the notice of this tab said is over, without a save. */
+  function clear(tab: TabRef): void {
+    const state = stateAt(tab.pane, tab.tabId);
+    if (!state) return;
+    state.failure = null;
+    tidy();
+    publish();
   }
 
   /** The document of a tab was renamed or moved, or a folder above it. */
@@ -327,6 +353,59 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     if (states.size > 0 || displaced) publish();
   }
 
+  // One object for each pane, so the buttons stay in place.
+  const trashNotices = new WeakMap<PaneStore, DocumentNotice>();
+  /** What is typed after the file went to the Trash is saved only when the person
+   *  asks: the file must not come back by itself (MRK-235). */
+  function trashNoticeOf(pane: PaneStore): DocumentNotice {
+    const known = trashNotices.get(pane);
+    if (known) return known;
+    const run = (action: (ref: TabRef, held: boolean) => Promise<unknown>) => () => {
+      const tab = pane.tabs.getActiveTab();
+      if (tab) void action(refOf({ pane, tab }), tab.held ?? false);
+    };
+    const notice: DocumentNotice = {
+      text: () => m.save_trashed({ name: pane.tabs.getActiveTab()?.fileName ?? "" }),
+      actions: [
+        { label: () => m.save_trashed_again(), run: run((ref, held) => (held ? deps.keepText(ref) : deps.saveTab(ref))) },
+        { label: () => m.save_failed_copy(), run: run(saveCopy) },
+      ],
+    };
+    trashNotices.set(pane, notice);
+    return notice;
+  }
+
+  /** The tab `pane` shows, when it has text its file does not have. */
+  function unsavedTab(pane: PaneStore): TabState | undefined {
+    const tab = pane.tabs.getActiveTab();
+    return tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent() && deps.rootPathOf(tab.rootId)
+      ? tab : undefined;
+  }
+
+  /** The same, when the file is in the Trash. */
+  function trashedTab(pane: PaneStore): TabState | undefined {
+    const tab = unsavedTab(pane);
+    return tab && deps.isInTrash(refOf({ pane, tab })) ? tab : undefined;
+  }
+
+  // The tree does not have a file that is gone, so a tab that is shown again finds
+  // nothing to open (tab-actions.ts `selectTab`). Its text must be seen, and only a
+  // text that is seen is saved.
+  createEffect(
+    () => deps.panes().filter((pane) => pane.selectedFile() === null && unsavedTab(pane)),
+    (panes) => {
+      if (panes.length === 0) return;
+      queueMicrotask(() => {
+        for (const pane of panes) {
+          const tab = pane.selectedFile() === null ? unsavedTab(pane) : undefined;
+          if (!tab) continue;
+          pane.setSelectedFile({ kind: "file", name: tab.fileName, path: tab.filePath });
+          pane.setSelectedRootId(tab.rootId);
+        }
+      });
+    },
+  );
+
   /** The notice about the tab `pane` shows. Another tab with the same document
    *  has its own: "could not be saved" would be false over a text that is on the
    *  disk. */
@@ -334,6 +413,13 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     version();
     const tabId = pane.tabs.activeTabId();
     const state = tabId === null ? undefined : stateAt(pane, tabId);
+    const trashed = trashedTab(pane);
+    if (trashed && pane.selectedFile()?.path === trashed.filePath) {
+      // "Save it again" can fail too. That somebody changed the file, or that it
+      // is not there, says nothing new.
+      const reason = state?.failure && saveFailureReason(state.failure.error, deps.saveAs.platform);
+      if (!reason || reason === "changed" || reason === "missing") return trashNoticeOf(pane);
+    }
     return (state?.failure || state?.slow) && pane.selectedFile()?.path === state.ref.path ? state.notice : null;
   }
 
@@ -413,7 +499,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     },
   );
 
-  return { begin, moved, noticeOf, reportClose };
+  return { begin, clear, moved, noticeOf, reportClose };
 }
 
 export type SaveFailures = ReturnType<typeof createSaveFailures>;

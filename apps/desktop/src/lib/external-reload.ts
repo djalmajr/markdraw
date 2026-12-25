@@ -1,5 +1,6 @@
-// What a file-watcher refresh may do with the open buffer. Pure, so the rule
-// is testable without a Tauri runtime or a real watcher.
+// What the app may do with an open document when the disk has some text: after a
+// file-watcher event, and before a save. Pure, so the rule is testable without a
+// Tauri runtime or a real watcher.
 //
 // The watcher fires for every write to the open file, including the app's own
 // autosave. Reloading blindly put the disk text back into the editor state:
@@ -9,23 +10,33 @@
 
 export type ExternalReload =
   /** Disk matches the last save: our own write, or an included file changed.
-   *  Keep the buffer; only re-render the preview from it. */
+   *  Keep the buffer; only re-render the preview from it. A save may write. */
   | "rerender"
   /** The file changed elsewhere and the buffer has no unsaved edits, or the
    *  disk already holds exactly the buffer: adopt it (clears the dirty mark). */
   | "reload"
-  /** The file changed elsewhere but there are unsaved edits: they win, and the
-   *  next autosave writes them over the external change. */
-  | "keep-local";
+  /** The file changed elsewhere and there are unsaved edits (MRK-198): the
+   *  buffer stays, nothing is written, and the person chooses. */
+  | "hold"
+  /** The document was held, and the disk has again the last saved text: the
+   *  edits are ordinary unsaved ones, and are saved as any other. */
+  | "release";
 
 export function decideExternalReload(state: {
   disk: string;
   saved: string;
   current: string;
+  /** Set while the document is held. `before` is the last text saved before
+   *  that, when it is known: `saved` is then the text somebody else wrote. */
+  held?: { before?: string };
 }): ExternalReload {
-  if (state.disk === state.saved) return "rerender";
-  if (state.current === state.saved || state.disk === state.current) return "reload";
-  return "keep-local";
+  const { disk, saved, current, held } = state;
+  if (held) {
+    if (disk === current) return "reload";
+    return disk === held.before ? "release" : "hold";
+  }
+  if (disk === saved) return "rerender";
+  return current === saved || disk === current ? "reload" : "hold";
 }
 
 // ── Echo of our own write ───────────────────────────────────────────────────

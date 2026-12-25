@@ -9,10 +9,9 @@
 //
 // Making the tab deterministically dirty: the app has no autosave-off
 // setting, and autosave writes 1s after the last edit (file-autosave.ts).
-// The test types one character and immediately taps the Preview mode tab —
-// the mode change re-runs the autosave effect, which cancels the pending
-// timer (file-autosave.ts createEffect: cancel() + mode === "preview"
-// return), so the edit stays unsaved with no timing race. The tab-bar dirty
+// The files are read-only (support/lock-file.ts), so the autosave cannot write
+// the character the test types, and the edit stays unsaved with no timing race,
+// also in Preview and in the background (MRK-250). The tab-bar dirty
 // marker (active tab: live pane buffer vs. last saved content, tab-bar.tsx)
 // is waited for right after, proving the app itself sees the tab as unsaved.
 //
@@ -33,6 +32,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { autosaveGaveUp, pickItem, typeAndAsk } from "./support/ask-while-typing.ts";
+import { lockFile, staysUnwritten } from "./support/lock-file.ts";
 import { fileTabs } from "./support/locators.ts";
 import { settled } from "./support/settled.ts";
 
@@ -89,6 +90,12 @@ async function closeAllFromFreeArea(
   const countDialog = await askCloseAllFromFreeArea(tauri, screen, countText);
   await countDialog.getByRole("button", /close all/i).tap();
 }
+
+/** Page code of the same path, for `typeAndAsk`. */
+const CLOSE_ALL = `
+  document.querySelector('.file-tree-list').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  ${pickItem("Close All Workspaces")}
+  (await until('Close All', () => [...document.querySelectorAll('[role="alertdialog"] button')].find((el) => el.textContent.trim() === 'Close All'))).click();`;
 
 /** The same path up to the count dialog, still waiting for its answer. */
 async function askCloseAllFromFreeArea(
@@ -166,10 +173,8 @@ async function clickTreeRow(
   );
 }
 
-/** The file's established dirty technique (MRK-108 header): type one
- *  character, then tap Preview — the mode change cancels the pending 1s
- *  autosave write (file-autosave.ts createEffect), so the edit stays
- *  unsaved with no timing race. */
+/** Types one character in a file that `lockFile` made read-only (the header
+ *  says why), then taps Preview. */
 async function makeTabDirty(
   screen: TestFixtures["screen"],
   editorText: string,
@@ -199,6 +204,7 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
       // The baseline the whole test hinges on: Discard must leave the copy
       // on disk exactly as it is.
       const originalNotes = readFileSync(join(wsRoot, "notes.md"), "utf8");
+      const unlock = lockFile(join(wsRoot, "notes.md"));
       try {
         await app.clearState();
         await openFolder(tauri, wsRoot);
@@ -208,9 +214,8 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
           "the workspace root open",
         );
 
-        // Open notes.md in the editor and type one character — then tap
-        // Preview right away: the mode change cancels the pending autosave
-        // write (1s debounce), so the tab stays deterministically unsaved.
+        // Open notes.md in the editor, type one character and tap Preview. The
+        // file is read-only, so the tab stays deterministically unsaved.
         const nav = screen.getByRole("navigation");
         await nav.getByText("notes.md").tap();
         // Mode tabs stay disabled while the file converts; poll until enabled.
@@ -222,8 +227,7 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         await editor.pressSequentially("x");
         await screen.getByRole("tab", "Preview").tap();
 
-        // The edit is unsaved: Preview cancelled the pending autosave, so the
-        // file on disk still holds the original text. (The tab-bar dirty dot
+        // The edit is unsaved: the file on disk still holds the original text. (The tab-bar dirty dot
         // is not a usable signal here: for the active tab it compares the
         // tab record, which only catches up with the live buffer on a tab
         // switch.) The dialog below is the app's own proof that it sees the
@@ -271,13 +275,17 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         );
 
         // ── Repeat and Discard: the tab closes without saving ─────────
-        await closeAllFromFreeArea(tauri, screen, /1 workspace will be closed/i);
+        await screen.getByRole("tab", "Edit").tap();
+        await autosaveGaveUp(tauri);
+        unlock();
+        await typeAndAsk(tauri, CLOSE_ALL);
         await waitForDom(
           tauri,
           `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('notes.md')`,
           "the unsaved-tabs confirmation again",
         );
         const discardDialog = screen.getByRole("alertdialog");
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
         await discardDialog.getByRole("button", /discard/i).tap();
 
         // Discard closes the workspace without writing: tree empty, tab
@@ -306,8 +314,9 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         );
         // The file on disk was never written: Discard closed the tab
         // without saving — the copy still holds the original content.
-        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
       } finally {
+        unlock();
         rmSync(wsRoot, { recursive: true, force: true });
       }
     },
@@ -338,6 +347,7 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
       if (!existsSync(fileB)) writeFileSync(fileB, "# Folder B notes\n", "utf8");
       const originalA = readFileSync(fileA, "utf8");
       const originalB = readFileSync(fileB, "utf8");
+      const unlocks = [lockFile(fileA), lockFile(fileB)];
       try {
         await app.clearState();
         await openFolder(tauri, wsRoot);
@@ -348,7 +358,7 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         );
 
         // Open a/notes.md and make it dirty: type one character, tap
-        // Preview (cancels the pending autosave). The dirty marker is not a
+        // Preview (the file is read-only). The dirty marker is not a
         // usable signal for the ACTIVE tab yet — it compares the tab record,
         // which only catches up with the live buffer on a tab switch
         // (pane-view.tsx activeTabDirty) — so the marker wait below comes
@@ -395,7 +405,16 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         expect(readFileSync(fileB, "utf8")).toBe(originalB);
 
         // ── The dialog: two DIFFERENT entries, each naming its folder ──
-        await closeAllFromFreeArea(tauri, screen, /1 workspace will be closed/i);
+        // Both texts are typed in the same second as the question. The bar has
+        // the tab of a first and the one of b, which is shown now, second.
+        const showTab = (index: number) => `document.querySelectorAll('.tab-bar-item')[${index}].click();`;
+        await screen.getByRole("tab", "Edit").tap();
+        await autosaveGaveUp(tauri);
+        await tauri.evalJs(`(() => { ${showTab(0)} return 'shown'; })()`);
+        await screen.getByRole("tab", "Edit").tap();
+        await autosaveGaveUp(tauri);
+        for (const unlock of unlocks) unlock();
+        await typeAndAsk(tauri, `${showTab(1)} await type('Folder B notes'); ${CLOSE_ALL}`);
         await waitForDom(
           tauri,
           `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('unsaved')`,
@@ -413,6 +432,11 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         expect(desc).toContain("notes.md — a");
         expect(desc).toContain("notes.md — b");
         expect(desc).not.toContain("notes.md, notes.md");
+
+        // Locked again: after Cancel the autosave goes on.
+        await staysUnwritten(fileA, unlocks[0]!, originalA);
+        await staysUnwritten(fileB, unlocks[1]!, originalB);
+        for (const path of [fileA, fileB]) lockFile(path);
 
         // ── Cancel: both tabs stay open ─────────────────────────────
         await dialog.getByRole("button", /cancel/i).tap();
@@ -434,9 +458,8 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
           `[...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].filter((el) => (el.textContent ?? '').startsWith('notes.md')).length === 2`,
           "both notes.md tabs still open after Cancel",
         );
-        expect(readFileSync(fileA, "utf8")).toBe(originalA);
-        expect(readFileSync(fileB, "utf8")).toBe(originalB);
       } finally {
+        for (const unlock of unlocks) unlock();
         rmSync(wsRoot, { recursive: true, force: true });
       }
     },

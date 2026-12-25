@@ -20,12 +20,11 @@
 import type { TabState } from "@markdraw/core/tabs.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
+import { drawingFiles } from "../components/drawing-files.ts";
+import { rememberLineEnds, textForDisk } from "./file-line-ends.ts";
+import { CHANGED_ELSEWHERE, type DocumentDisk } from "./file-on-disk.ts";
 import { writeFile } from "./fs.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
-
-/** Why a text is not written although the disk accepts it: it would replace what
- *  somebody else wrote. The tab is held until the disk has its text. */
-export const CHANGED_ELSEWHERE = "The file was changed by someone else after the last save";
 
 /** A tab the gesture would take with it that holds edits not written to disk
  *  yet — the app's existing dirty notion (editor buffer vs. the last content
@@ -88,6 +87,9 @@ export interface UnsavedCloseGesture {
   /** A "Save and close" write failed or conflicted — the tab stays open. The
    *  host reports it (app.tsx toasts the file name); without one, logs it. */
   reportSaveFailure: (error: unknown, tab: UnsavedTab) => void;
+  /** Tells our own writes from the ones of others, and holds the tabs whose text
+   *  would replace what somebody else wrote (folder.ts `documentDisk`). */
+  disk: DocumentDisk;
   /** Closes the gesture's tabs (folder.ts: the snapshot roots' tabs in every
    *  current pane; the tab-bar handler: the snapshot ids). Called SYNCHRONOUSLY
    *  with the clean final scan — no await between the two — so no edit can
@@ -127,10 +129,12 @@ export function scanUnsavedTabs(
       const written = writtenContents?.get(key);
       const hasWritten = writtenContents?.has(key) ?? false;
       const recordDirty = hasWritten ? editor !== written : editor !== saved;
+      const rootPath = gesture.rootPathOf(tab);
+      // A drawing the file does not have, because somebody else changed it.
+      const heldDrawing = rootPath !== undefined && drawingFiles.isHeld(`${rootPath}/${tab.filePath}`);
       // F2: the scene (or any other host-side content the record does not
       // show) counts as unsaved on top of the buffer comparison.
-      if (!recordDirty && !(gesture.extraUnsaved?.(tab) ?? false)) continue;
-      const rootPath = gesture.rootPathOf(tab);
+      if (!recordDirty && !heldDrawing && !(gesture.extraUnsaved?.(tab) ?? false)) continue;
       if (!rootPath && !gesture.listDestinationless) continue;
       unsaved.push({
         rootId: tab.rootId,
@@ -150,7 +154,7 @@ export function scanUnsavedTabs(
  *  each pane reads that pane's working signals; every other tab reads its own
  *  record. */
 function liveTabsOfFile(gesture: UnsavedCloseGesture, rootId: string, filePath: string) {
-  const matches: Array<{ pane: PaneStore; tab: TabState; editor: string }> = [];
+  const matches: Array<{ pane: PaneStore; tab: TabState; editor: string; saved: string }> = [];
   for (const pane of gesture.panes()) {
     const activeId = pane.tabs.activeTabId();
     for (const tab of pane.tabs.tabs()) {
@@ -162,6 +166,7 @@ function liveTabsOfFile(gesture: UnsavedCloseGesture, rootId: string, filePath: 
         pane,
         tab,
         editor: activeId === tab.id ? pane.editorContent() : tab.editorContent,
+        saved: activeId === tab.id ? pane.savedContent() : tab.savedContent,
       });
     }
   }
@@ -189,6 +194,12 @@ export async function writeUnsavedTabs(
     if (!files.has(key)) files.set(key, unsaved);
   }
   for (const [key, unsaved] of files) {
+    if (drawingFiles.isHeld(unsaved.path)) {
+      // Its tab has no text: the drawing is written by the one that holds it.
+      await drawingFiles.saveFile(unsaved.path);
+      if (drawingFiles.isHeld(unsaved.path)) failures.push({ error: new Error(CHANGED_ELSEWHERE), tab: unsaved });
+      continue;
+    }
     const liveTabs = liveTabsOfFile(gesture, unsaved.rootId, unsaved.filePath);
     const buffers = liveTabs.length > 0
       ? liveTabs.map(({ editor }) => editor)
@@ -205,8 +216,31 @@ export async function writeUnsavedTabs(
       continue;
     }
     const content = buffers[0]!;
+    // A write that began before the question may have this very text.
+    await gesture.disk.settled(unsaved.path);
+    // The text on the disk may be of somebody else (MRK-198): it is read just
+    // before the write, and only the text this one was typed over is replaced.
+    const found = await gesture.disk.read(unsaved.path);
+    const bases = liveTabs.map(({ saved }) => saved);
+    const mayWrite = "text" in found
+      ? found.text === content || bases.includes(found.text) || gesture.disk.isOurs(unsaved.path, found.text)
+      : found.missing;
+    if (!mayWrite) {
+      gesture.disk.holdBack(unsaved.path, found);
+      failures.push({ error: "text" in found ? new Error(CHANGED_ELSEWHERE) : found.error, tab: unsaved });
+      continue;
+    }
+    // The watcher can hold it, or the person can type, during the read.
+    if (liveTabs.some(({ pane, tab }) => pane.tabs.getTab(tab.id)?.held)) {
+      failures.push({ error: new Error(CHANGED_ELSEWHERE), tab: unsaved });
+      continue;
+    }
     try {
-      await writeFile(unsaved.path, content);
+      if (!("text" in found) || found.text !== content) {
+        const bytes = textForDisk(unsaved.path, content, "text" in found ? found.raw : undefined);
+        await writeFile(unsaved.path, bytes);
+        rememberLineEnds(unsaved.path, bytes);
+      }
       writtenContents.set(key, content);
     } catch (e) {
       failures.push({ error: e, tab: unsaved });
@@ -231,6 +265,7 @@ export async function writeUnsavedTabs(
         }
       }
     }
+    gesture.disk.wrote(unsaved.path, content);
   }
   return failures;
 }
@@ -422,6 +457,8 @@ export interface PaneTabsCloseOptions {
   reopenHistory: boolean;
   confirm: (tabs: readonly UnsavedTab[]) => Promise<"confirm" | "deny" | "cancel">;
   reportSaveFailure: (error: unknown, tab: UnsavedTab) => void;
+  /** See `UnsavedCloseGesture.disk`. */
+  disk: DocumentDisk;
 }
 
 export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promise<void> {
@@ -472,6 +509,7 @@ export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promi
       return choice;
     },
     reportSaveFailure: opts.reportSaveFailure,
+    disk: opts.disk,
     closeSnapshot: ({ discard }) => {
       // Rule 2, after the write: a layout change means nothing more closes
       // — the files already written stay written.
@@ -511,14 +549,42 @@ export async function runUnsavedCloseGesture(
   gesture: UnsavedCloseGesture,
   writtenContents: Map<string, string> = new Map(),
 ): Promise<"proceed" | "abort"> {
-  let tabs = scanUnsavedTabs(gesture);
+  // A stroke that waits for its write is saved, or held, before the scan: its
+  // file may have changed (MRK-198).
+  const drawn = gesture.scanPanes().flatMap((pane) => pane.tabs.tabs())
+    .filter(gesture.inSnapshot)
+    .map((tab) => `${gesture.rootPathOf(tab)}/${tab.filePath}`)
+    .filter((path) => drawingFiles.unsaved(path) !== undefined);
+  if (drawn.length > 0) await Promise.all(drawn.map(drawingFiles.saveFile));
+  const tabs = scanUnsavedTabs(gesture);
   if (tabs.length === 0) {
     // Nothing to save: this scan IS the final one and nothing was awaited
     // since it — close synchronously, with no gap to edit into.
     gesture.closeSnapshot({ discard: false });
     return "proceed";
   }
-  let choice = await gesture.confirm(tabs);
+  // From here to the end only this gesture writes these files.
+  const over: (() => void)[] = [];
+  const ask = async (about: readonly UnsavedTab[]) => {
+    over.push(gesture.disk.asking(about.flatMap(({ path }) => path || [])));
+    return await gesture.confirm(about);
+  };
+  try {
+    return await answer(gesture, tabs, ask, writtenContents);
+  } finally {
+    for (const end of over) end();
+  }
+}
+
+/** The question, and what its answers ask for. */
+async function answer(
+  gesture: UnsavedCloseGesture,
+  listed: UnsavedTab[],
+  ask: (tabs: readonly UnsavedTab[]) => Promise<"confirm" | "deny" | "cancel">,
+  writtenContents: Map<string, string>,
+): Promise<"proceed" | "abort"> {
+  let tabs = listed;
+  let choice = await ask(tabs);
   while (choice === "confirm") {
     // Every listed file is written once before anything closes.
     const failures = await writeUnsavedTabs(gesture, tabs, writtenContents);
@@ -539,12 +605,14 @@ export async function runUnsavedCloseGesture(
       return "proceed";
     }
     tabs = dirty;
-    choice = await gesture.confirm(dirty);
+    choice = await ask(dirty);
   }
   if (choice === "cancel") return "abort";
   // Discard: close the snapshot without saving. Do not let the earlier write
   // pass change the post-publish sweep's Discard semantics.
   writtenContents.clear();
+  // Before the close, which would keep a drawing for the next time.
+  for (const { path } of tabs) if (drawingFiles.isHeld(path)) drawingFiles.replaced(path);
   gesture.closeSnapshot({ discard: true });
   return "proceed";
 }

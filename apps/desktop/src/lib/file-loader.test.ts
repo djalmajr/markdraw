@@ -699,7 +699,7 @@ describe("createFileLoader / refreshFromDisk — autosave vs. watcher race", () 
   });
 
   it("keeps unsaved edits when the file changes elsewhere", async () => {
-    // Mutation captured: falling through to adopt the disk on "keep-local"
+    // Mutation captured: falling through to adopt the disk on "hold"
     // replaces what the user is typing with the other program's version.
     const { pane, refresh } = await setup("a", "a typed");
     const done = refresh();
