@@ -447,7 +447,7 @@ describe("one chip for one file", () => {
     act(() => fireEvent.mouseDown(document.querySelector(".ai-mention-item")!));
   };
 
-  it.each(["before", "after"])("a queued mention that lands %s the removal is not sent, and a new mention is", async (order) => {
+  it.each(["before", "after"])("a queued mention that lands %s its removal from the message is not sent, and a new mention is", async (order) => {
     let finish = () => {};
     const { state, mention, mount, sent } = app(new Promise<void>((resolve) => (finish = resolve)));
     let arrive = () => {};
@@ -458,6 +458,8 @@ describe("one chip for one file", () => {
     pick();
     enter();
     if (order === "before") act(() => arrive());
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Remove notes.md from the message" })));
+    // The × of the field is for the next messages only.
     remove();
     if (order === "after") act(() => arrive());
     expect(state.aiContextItems()).toEqual([]);

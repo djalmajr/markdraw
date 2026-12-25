@@ -6,7 +6,7 @@
 // and in the Ask mode a request of a tool holds the reply. What is checked is
 // the text that this mock received, see `record`.
 // Unit proof: packages/ui/src/components/ai-panel-attachments.vtest.tsx.
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -120,6 +120,39 @@ async function addFromTree(screen: Screen, tauri: Tauri, file: string): Promise<
   await screen.getByRole("menuitem", /add to chat/i).tap();
 }
 
+/** Opens a file with a click on its row of the tree, and waits for its chip. */
+async function openFromTree(screen: Screen, tauri: Tauri, file: string): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const row = Array.from(document.querySelectorAll('.tree-item')).find((el) => el.querySelector('.tree-name')?.textContent.trim() === ${JSON.stringify(file)}); if (!(row instanceof HTMLElement)) throw new Error('tree row not found'); row.click(); return 'opened'; })()`,
+  );
+  await expect.poll(async () => (await seen(tauri)).chips).toEqual([file]);
+}
+
+/** The files on the row of each waiting message. */
+async function waitingFiles(tauri: Tauri): Promise<string[][]> {
+  return JSON.parse(
+    String(
+      await tauri.evalJs(
+        `JSON.stringify(Array.from(document.querySelectorAll('.ai-panel .ai-queued-bar'), (row) => Array.from(row.querySelectorAll('.ai-queued-file-label'), (el) => el.textContent.trim())))`,
+      ),
+    ),
+  ) as string[][];
+}
+
+/** Holds a reply: in the Ask mode, a request of a tool waits for the person. */
+async function holdReply(screen: Screen, tauri: Tauri): Promise<void> {
+  await tauri.evalJs(
+    `(() => { const pill = document.querySelector('.ai-composer-bar .ai-mp-trigger'); if (!(pill instanceof HTMLElement)) throw new Error('mode button not found'); pill.click(); return 'opened'; })()`,
+  );
+  const pick = `(() => { const row = Array.from(document.querySelectorAll('.ai-mp-popover-compact .ai-mp-row')).find((el) => el.textContent.trim() === 'Ask'); if (!(row instanceof HTMLElement)) return false; row.click(); return true; })()`;
+  await expect.poll(async () => String(await tauri.evalJs(pick))).toBe("true");
+  await send(
+    screen,
+    `#mock-tool app__create_file ${JSON.stringify({ path: "never.md", content: "# New\n" })}`,
+  );
+  await expect(screen.getByRole("button", "Reject")).toBeVisible();
+}
+
 const tabScript = (index: number) =>
   `(() => { const tab = document.querySelectorAll('[data-rp-tab^="chat:"]')[${index}]; if (!(tab instanceof HTMLElement)) throw new Error('chat tab not found'); tab.click(); return 'shown'; })()`;
 
@@ -130,17 +163,7 @@ describe("MRK-254 the attached files of a message", () => {
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await record(tauri);
-      await tauri.evalJs(
-        `(() => { const pill = document.querySelector('.ai-composer-bar .ai-mp-trigger'); if (!(pill instanceof HTMLElement)) throw new Error('mode button not found'); pill.click(); return 'opened'; })()`,
-      );
-      const pick = `(() => { const row = Array.from(document.querySelectorAll('.ai-mp-popover-compact .ai-mp-row')).find((el) => el.textContent.trim() === 'Ask'); if (!(row instanceof HTMLElement)) return false; row.click(); return true; })()`;
-      await expect.poll(async () => String(await tauri.evalJs(pick))).toBe("true");
-
-      await send(
-        screen,
-        `#mock-tool app__create_file ${JSON.stringify({ path: "never.md", content: "# New\n" })}`,
-      );
-      await expect(screen.getByRole("button", "Reject")).toBeVisible();
+      await holdReply(screen, tauri);
 
       await mention(screen, tauri, "first ", "guide.adoc");
       await composer(screen).press("Enter");
@@ -197,6 +220,133 @@ describe("MRK-254 the attached files of a message", () => {
       await expect
         .poll(() => seen(tauri))
         .toEqual({ chips: ["notes.md"], mentions: ["@guide.adoc"], waiting: [] });
+    },
+  );
+
+  // MRK-279: the waiting message took the document that was open when it left.
+  test(
+    "a message that waits goes with the document that was open when it was sent",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await record(tauri);
+      await openFromTree(screen, tauri, "notes.md");
+      await holdReply(screen, tauri);
+      await send(screen, "about the first");
+      await expect.poll(() => waitingFiles(tauri)).toEqual([["notes.md"]]);
+
+      // One click opens in the same temporary tab: notes.md is closed.
+      await openFromTree(screen, tauri, "guide.adoc");
+      expect(await settled(() => waitingFiles(tauri))).toEqual([["notes.md"]]);
+
+      await screen.getByRole("button", "Reject").tap();
+      await expect.poll(() => filesOf(tauri, "about the first")).toEqual(["notes.md"]);
+      const request = (await received(tauri)).find(({ words }) => words === "about the first")!;
+      expect(request.text).toContain("A short markdown file used by the desktop E2E harness.");
+      expect(request.text).not.toContain("A short AsciiDoc file used by the desktop E2E harness.");
+    },
+  );
+
+  // MRK-279, review 2: opening a file only to read it sent the message.
+  test(
+    "a message whose document was gone waits for the person, also when the document is open again",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      await record(tauri);
+      await openFromTree(screen, tauri, "notes.md");
+      await holdReply(screen, tauri);
+      await send(screen, "about the gone one");
+      await expect.poll(() => waitingFiles(tauri)).toEqual([["notes.md"]]);
+      await openFromTree(screen, tauri, "guide.adoc");
+      const row = async () =>
+        JSON.parse(
+          String(
+            await tauri.evalJs(`(() => {
+              const row = document.querySelector('.ai-panel .ai-queued-bar');
+              const text = (selector) => row?.querySelector(selector)?.textContent.trim() ?? null;
+              return JSON.stringify({ says: text('.ai-queued-state'), button: text('.ai-queued-send') });
+            })()`),
+          ),
+        ) as { says: string | null; button: string | null };
+      const inTree = async () =>
+        (await tauri.evalJs(
+          `Array.from(document.querySelectorAll('.tree-item .tree-name')).some((el) => el.textContent.trim() === 'notes.md')`,
+        )) === true;
+
+      rmSync(join(wsRoot, "notes.md"));
+      await expect.poll(inTree, { timeout: 15_000 }).toBe(false);
+      await screen.getByRole("button", "Reject").tap();
+      await expect.poll(row).toEqual({ says: "Failed to read notes.md", button: "Send anyway" });
+
+      writeFileSync(join(wsRoot, "notes.md"), "# Back\n\nThe text that came back.\n");
+      await expect.poll(inTree, { timeout: 15_000 }).toBe(true);
+      await openFromTree(screen, tauri, "notes.md");
+      await expect.poll(row).toEqual({ says: null, button: "Send" });
+      expect(await settled(() => filesOf(tauri, "about the gone one"))).toBeUndefined();
+
+      await tauri.evalJs(
+        `(() => { const button = document.querySelector('.ai-panel .ai-queued-bar .ai-queued-send'); if (!(button instanceof HTMLElement)) throw new Error('send button of the row not found'); button.click(); return 'sent'; })()`,
+      );
+      await expect.poll(() => filesOf(tauri, "about the gone one")).toEqual(["notes.md"]);
+      const request = (await received(tauri)).find(({ words }) => words === "about the gone one")!;
+      expect(request.text).toContain("The text that came back.");
+    },
+  );
+
+  // MRK-279, review 1: a file added with no chat open was of no chat.
+  test(
+    "a file added with no chat open goes with the message of the chat that opens",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await record(tauri);
+      await tauri.evalJs(
+        `(() => { const more = document.querySelector('.rp-strip .rp-icon-btn[aria-label="More options"]'); if (!(more instanceof HTMLElement)) throw new Error('strip menu button not found'); more.click(); return 'opened'; })()`,
+      );
+      await screen.getByRole("menuitem", /outline/i).tap();
+      const chats = async () =>
+        Number(await tauri.evalJs(`document.querySelectorAll('[data-rp-tab^="chat:"]').length`));
+      const outlineShown = async () =>
+        (await tauri.evalJs(
+          `(() => { const pane = document.querySelector('[data-pane="toc"]'); return !!pane && pane.hidden === false; })()`,
+        )) === true;
+      await expect.poll(outlineShown).toBe(true);
+      await tauri.evalJs(
+        `(() => { const close = document.querySelector('[data-rp-tab^="chat:"] .rp-tab-close'); if (!(close instanceof HTMLElement)) throw new Error('close button of the chat not found'); close.click(); return 'closed'; })()`,
+      );
+      await expect.poll(chats).toBe(0);
+
+      await addFromTree(screen, tauri, "notes.md");
+      await expect.poll(chats).toBe(1);
+      await send(screen, "about the file");
+      await expect.poll(() => filesOf(tauri, "about the file")).toEqual(["notes.md"]);
+      await expect.poll(async () => (await seen(tauri)).chips).toEqual(["notes.md"]);
+    },
+  );
+
+  // MRK-281: the row of a waiting message shows its files, each with its ×.
+  test(
+    "a file leaves a waiting message by the × of its row, and not by the × of the field",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await record(tauri);
+      await holdReply(screen, tauri);
+      await addFromTree(screen, tauri, "notes.md");
+      await expect.poll(async () => (await seen(tauri)).chips).toEqual(["notes.md"]);
+      await mention(screen, tauri, "first ", "guide.adoc");
+      await composer(screen).press("Enter");
+      await expect.poll(() => waitingFiles(tauri)).toEqual([["notes.md", "guide.adoc"]]);
+
+      await screen.getByRole("button", "Remove from context").tap();
+      await expect.poll(async () => (await seen(tauri)).chips).toEqual([]);
+      expect(await settled(() => waitingFiles(tauri))).toEqual([["notes.md", "guide.adoc"]]);
+
+      await screen.getByRole("button", "Remove guide.adoc from the message").tap();
+      await expect.poll(() => waitingFiles(tauri)).toEqual([["notes.md"]]);
+
+      await screen.getByRole("button", "Reject").tap();
+      await expect.poll(() => filesOf(tauri, "first @guide.adoc")).toEqual(["notes.md"]);
     },
   );
 });

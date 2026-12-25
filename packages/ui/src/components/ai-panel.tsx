@@ -13,7 +13,7 @@ import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
 import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
-import type { AiChatStore } from "../composables/create-ai-chat-store.ts";
+import type { AiChatStore, QueuedMessage } from "../composables/create-ai-chat-store.ts";
 import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
 import {
   getAiDraftRegistry,
@@ -466,6 +466,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       // edited turn was already expanded at its original send. Its mentions go
       // with it like in a normal send.
       const draft = currentDraft();
+      readFailedMentions(draft);
       const tracked = takeTokens(text);
       scrollerController.scrollToEnd();
       void props.store.editAndResend(edit.index, text, { draft });
@@ -481,6 +482,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // bypasses the textarea's input event, so the autocomplete popovers must
     // close explicitly or they'd float over the streaming reply.
     const draft = currentDraft();
+    readFailedMentions(draft);
     setInput("");
     joinedCommands = [];
     closeLists();
@@ -771,8 +773,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   /** Ask the host to attach a mention. */
   function readMention(entry: AiMentionEntry): void {
-    const reading = props.onMention?.(entry);
-    if (reading instanceof Promise) draftRegistry.mentionRead(props.store.sessionId, entry, reading);
+    draftRegistry.mentionRead(props.store.sessionId, entry, (asked) => props.onMention?.(asked));
   }
 
   /** Remove the context item behind a tracked ref. What is still being read for
@@ -784,7 +785,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }
     const item = findMentionItem(ref.entry);
     if (item) props.onRemoveContext?.(item.id);
-    draftRegistry.refuseMention(props.store.sessionId, ref.entry, !item);
+    draftRegistry.refuseMention(props.store.sessionId, ref.entry);
   }
 
   // ── Draft parking (MRK-104 + review F1/F3) ───────────────────────────────
@@ -830,7 +831,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       const item = findItem(ref, draft.items);
       if (item && store === props.store) props.onRemoveContext?.(item.id);
       else if (item) draftRegistry.removeItem(sessionId, item.id);
-      if (ref.kind === "mention") draftRegistry.refuseMention(sessionId, ref.entry, !item);
+      if (ref.kind === "mention") draftRegistry.refuseMention(sessionId, ref.entry);
     }
     if (edit) {
       const brought = broughtIn(itemsOf(store));
@@ -872,9 +873,22 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   /** What was written and not sent (Stop with messages in the queue, a send
    *  that failed) goes before what the field has now. With an edit in the
-   *  field it is for the draft behind it: false, and the registry keeps it. */
-  function receiveDraft(draft: AiParkedDraft): boolean {
+   *  field it is for the draft behind it: false, and the registry keeps it. An
+   *  edit that did not leave takes the field, and what it has goes behind. */
+  function receiveDraft(draft: AiParkedDraft, edit?: AiParkedEdit): boolean {
     if (!textarea?.isConnected || untrack(editing)) return false;
+    if (edit) {
+      untrack(() => {
+        // What came back just before it is in the field only then.
+        flush();
+        parkDraft(outgoingStore);
+        draftRegistry.setEdit(outgoingStore.sessionId, edit);
+        placeCaret(restoreDraft(outgoingStore));
+      });
+      closeLists();
+      filledAt = performance.now();
+      return true;
+    }
     const joined = joinDrafts(draft, untrack(currentDraft));
     setInput(joined.text);
     setInlineRefs(
@@ -980,6 +994,19 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     return tracked;
   }
 
+  /** BEFORE a send: a mention whose file could not be read is read again, and
+   *  the message waits for it. It would go without the file, else. */
+  function readFailedMentions({ items, tokens }: AiParkedDraft): void {
+    for (const { ref } of tokens) {
+      if (ref.kind !== "mention" || findItem(ref, items)) continue;
+      const { sessionId } = props.store;
+      if (!draftRegistry.mentionFailed(sessionId, ref.entry)) continue;
+      // What comes of the late one is not for this message, nor for the next.
+      draftRegistry.refuseMention(sessionId, ref.entry);
+      readMention(ref.entry);
+    }
+  }
+
   /** AFTER a send: the message has its own copy of the items, so the ones of
    *  its mentions leave the conversation, and the next message goes without
    *  them. A message that could not be sent is in the field again, with them. */
@@ -1019,8 +1046,6 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       if (!findMentionItem(ref.entry)) removeTrackedRef(ref);
     }
     if (kept.size !== inlineRefs().size) setInlineRefs(kept);
-    // The messages that wait would send it too.
-    props.store.withdrawQueued(isActiveFile);
     for (const item of props.contextItems ?? []) {
       if (isActiveFile(item)) props.onRemoveContext?.(item.id);
     }
@@ -1523,23 +1548,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           </div>
         </Show>
         <Show when={props.store.queued().length > 0}>
-          <div class="flex flex-col gap-1">
-            <For each={props.store.queued()}>
+          <div class="ai-queued-list">
+            <For each={props.store.queued()} keyed={(message) => message.id}>
               {(message) => (
-                <div class="ai-queued-bar">
-                  <span class="ai-queued-label">{(useLocale(), m.ai_queued())}</span>
-                  <span class="ai-queued-text" title={message.text}>
-                    {message.text}
-                  </span>
-                  <button
-                    type="button"
-                    class="ai-context-chip-x"
-                    aria-label={(useLocale(), m.ai_queued_cancel())}
-                    onClick={() => props.store.cancelQueued(message.id)}
-                  >
-                    <IconX width={11} height={11} />
-                  </button>
-                </div>
+                <QueuedRow
+                  message={message()}
+                  store={props.store}
+                  onLeft={() => textarea?.focus()}
+                />
               )}
             </For>
           </div>
@@ -1565,14 +1581,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             <For each={visibleContextItems()}>
               {(item) => (
                 <span class="ai-context-chip" title={item.label}>
-                  <Switch fallback={<IconFileText width={12} height={12} />}>
-                    <Match when={item.kind === "folder"}>
-                      <IconFolder width={12} height={12} />
-                    </Match>
-                    <Match when={item.kind === "selection"}>
-                      <IconTextSelect width={12} height={12} />
-                    </Match>
-                  </Switch>
+                  <ContextIcon kind={item.kind} />
                   <span class="ai-context-chip-label">{item.label}</span>
                   <button
                     type="button"
@@ -1826,6 +1835,109 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           </Show>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ContextIcon(props: { kind: AiContextItem["kind"] }): JSX.Element {
+  return (
+    <Switch fallback={<IconFileText width={12} height={12} />}>
+      <Match when={props.kind === "folder"}>
+        <IconFolder width={12} height={12} />
+      </Match>
+      <Match when={props.kind === "selection"}>
+        <IconTextSelect width={12} height={12} />
+      </Match>
+    </Switch>
+  );
+}
+
+// ── A message that waits ──────────────────────────────────────────────────
+/** Its text, the files that go with it, and what it waits for. `onLeft`: the
+ *  focus was on something of the row that is gone. */
+function QueuedRow(props: { message: QueuedMessage; store: AiChatStore; onLeft: () => void }): JSX.Element {
+  let row: HTMLDivElement | undefined;
+  const namesOf = (state: "failed" | "reading"): string =>
+    props.message.files.flatMap((file) => (file.state === state ? [file.label] : [])).join(", ");
+  const failed = createMemo(() => namesOf("failed"));
+  const reading = createMemo(() => namesOf("reading"));
+
+  /** Runs `change`, and gives the focus of the keyboard a place that does no
+   *  harm: the file that took the place of the pressed one, else "Send anyway",
+   *  or "Send", else the field. Never the button that throws the message away. */
+  function keepingFocus(change: () => void): void {
+    const all = (selector: string): HTMLElement[] =>
+      row?.isConnected ? [...row.querySelectorAll<HTMLElement>(selector)] : [];
+    const isHere = row?.contains(document.activeElement) ?? false;
+    const at = Math.max(0, all(".ai-queued-file button").findIndex((one) => one === document.activeElement));
+    change();
+    flush();
+    if (!isHere) return;
+    const files = all(".ai-queued-file button");
+    const next = files[Math.min(at, files.length - 1)] ?? all(".ai-queued-send")[0];
+    if (next) next.focus();
+    else props.onLeft();
+  }
+
+  /** The field is next, also when the row stays: a second Enter there does
+   *  nothing, and on a control of the row it would take a file out. */
+  function send(): void {
+    props.store.sendQueued(props.message.id);
+    flush();
+    props.onLeft();
+  }
+
+  return (
+    <div class="ai-queued-bar" ref={(el) => (row = el)}>
+      <span class="ai-queued-label">{(useLocale(), m.ai_queued())}</span>
+      <span class="ai-queued-text" title={props.message.text}>
+        {props.message.text}
+      </span>
+      <button
+        type="button"
+        class="ai-context-chip-x"
+        aria-label={(useLocale(), m.ai_queued_cancel())}
+        onClick={() => keepingFocus(() => props.store.cancelQueued(props.message.id))}
+      >
+        <IconX width={11} height={11} />
+      </button>
+      <Show when={props.message.files.length > 0}>
+        <div class="ai-queued-files">
+          <For each={props.message.files} keyed={(file) => file.key}>
+            {(file) => (
+              <span class={["ai-queued-file", `ai-queued-file-${file().state}`]} title={file().path || file().label}>
+                <ContextIcon kind={file().kind} />
+                <span class="ai-queued-file-label">{file().label}</span>
+                <button
+                  type="button"
+                  class="ai-context-chip-x"
+                  aria-label={(useLocale(), m.ai_queued_file_remove({ name: file().label }))}
+                  onClick={() =>
+                    keepingFocus(() => props.store.removeQueuedFile(props.message.id, file().key))
+                  }
+                >
+                  <IconX width={11} height={11} />
+                </button>
+              </span>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={failed()}>
+        <span class="ai-queued-state ai-queued-state-failed" role="alert">
+          {(useLocale(), m.ai_queued_read_failed({ names: failed() }))}
+        </span>
+      </Show>
+      <Show when={failed() || (props.message.held && !reading())}>
+        <button type="button" class="ai-queued-send" onClick={send}>
+          {(useLocale(), failed() ? m.ai_queued_send_anyway() : m.ai_composer_send())}
+        </button>
+      </Show>
+      <Show when={!failed() && reading()}>
+        <span class="ai-queued-state" role="status">
+          {(useLocale(), m.ai_queued_reading({ names: reading() }))}
+        </span>
+      </Show>
     </div>
   );
 }

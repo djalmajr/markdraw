@@ -1382,7 +1382,8 @@ describe("AiPanel — inline @-mention tokens (Cursor-style)", () => {
     return {
       cancel: () => {},
       cancelQueued: () => {},
-      withdrawQueued: () => {},
+      removeQueuedFile: () => {},
+      sendQueued: () => {},
       sentWith: () => undefined,
       recordedSentWith: () => undefined,
       clear: () => {},
@@ -1795,7 +1796,8 @@ describe("AiPanel — inline selection tokens (host-requested item refs)", () =>
     return {
       cancel: () => {},
       cancelQueued: () => {},
-      withdrawQueued: () => {},
+      removeQueuedFile: () => {},
+      sendQueued: () => {},
       sentWith: () => undefined,
       recordedSentWith: () => undefined,
       clear: () => {},
