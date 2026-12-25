@@ -13,8 +13,9 @@
 // each session an isolated disposal scope nested under the app (no detached-root
 // warning; freed exactly when the session closes).
 
-import { createEffect, createRoot, createSignal, getOwner, onCleanup, runWithOwner, untrack, type Owner } from "solid-js";
-import type { AIProvider, AITool } from "@markdraw/ai/types.ts";
+import { createEffect, createRoot, createSignal, flush, getOwner, onCleanup, runWithOwner, untrack, type Owner } from "solid-js";
+import type { AIProvider, AITool, ToolApprovalRequest } from "@markdraw/ai/types.ts";
+import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import {
   type PersistedChatMessage,
   type PersistedChatSessionMeta,
@@ -32,6 +33,7 @@ import {
   type ChatFileLocation,
   type ChatTurn,
   createAiChatStore,
+  settleOpenCalls,
 } from "./create-ai-chat-store.ts";
 import { getAiDraftRegistry } from "./create-ai-drafts.ts";
 
@@ -63,6 +65,12 @@ export interface AiChatSessions {
   renameSession: (id: string, title: string) => void;
   /** Pin/unpin a session (tab strip sort + bulk-close protection). */
   setPinned: (id: string, pinned: boolean) => void;
+  /** The chat mode of a conversation; the last chosen one when it has none.
+   *  Reactive. */
+  modeOf: (id: string) => AIChatMode;
+  /** Change the mode of one conversation. Saved at once: an app closed right
+   *  after "Ask" must not come back in "Build". */
+  setMode: (id: string, mode: AIChatMode) => void;
   archiveSession: (id: string) => void;
   /** Un-archive (if needed), reopen as a live tab, and activate. Used by the
    *  history dropdown's row-click and "Restore". */
@@ -83,26 +91,35 @@ export interface AiChatSessions {
 
 export interface AiChatSessionsConfig {
   getProvider: () => AIProvider | null;
-  system?: () => string | undefined;
-  getTools?: () => AITool[] | Promise<AITool[]>;
+  /** The last mode chosen, for a conversation without one (a new one, or one
+   *  that an older version kept). */
+  lastMode?: () => AIChatMode;
+  /** These get the mode of the turn they serve (see `AiChatStoreConfig`). */
+  system?: (mode?: AIChatMode) => string | undefined;
+  getTools?: (mode?: AIChatMode) => AITool[] | Promise<AITool[]>;
   maxSteps?: number;
   /** Explicit context preamble injected into the sent message (shared across
    *  sessions — reflects the current composer context chips). */
-  getContext?: (request: { history: ChatTurn[]; userMessage: string }) => ChatContextResult;
+  getContext?: (request: {
+    history: ChatTurn[];
+    mode?: AIChatMode;
+    userMessage: string;
+  }) => ChatContextResult;
   /** Called when any session's assistant turn finalizes (Plan-mode save). */
-  onAssistantTurn?: (content: string) => void;
+  onAssistantTurn?: (content: string, mode?: AIChatMode) => void;
   /** See `AiChatStoreConfig` (forwarded to every session store). */
-  locateFile?: (path: string, source?: string) => ChatFileLocation | null;
+  locateFile?: (path: string, inApp: boolean) => ChatFileLocation | null;
   openFile?: (file: ChatFileLocation) => void;
   /** Title generation from the first user message; injected for purity/testing. */
   deriveTitle?: (firstUserMessage: string) => string;
-  /** Engine-level Accept/Reject gate, forwarded to every session store. */
-  onApprovalRequest?: (req: {
-    args: unknown;
-    signal?: AbortSignal;
-    source?: string;
-    toolName: string;
-  }) => Promise<boolean>;
+  /** Engine-level Accept/Reject gate, with the conversation that asks and the
+   *  mode of its turn. */
+  onApprovalRequest?: (
+    req: ToolApprovalRequest,
+    from: { conversationId: string; mode?: AIChatMode },
+  ) => Promise<boolean>;
+  /** The live store of a conversation is gone (closed, archived, deleted). */
+  onSessionClosed?: (id: string) => void;
 }
 
 /** Derive a short tab title from the first user message (≤40 chars, one line). */
@@ -180,6 +197,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       records.get(id)?.store.cancel();
       records.get(id)?.dispose();
       records.delete(id);
+      config.onSessionClosed?.(id);
       if (wireId) getAiDraftRegistry().drop(wireId);
       wireIds.delete(id);
       deleteChatMessages(id);
@@ -199,6 +217,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       ...(t.reasoningMs !== undefined ? { reasoningMs: t.reasoningMs } : {}),
       ...(t.sources && t.sources.length ? { sources: t.sources.map((s) => ({ ...s })) } : {}),
       ...(t.incomplete ? { incomplete: t.incomplete } : {}),
+      ...(t.interrupted ? { interrupted: true } : {}),
       ...(t.error ? { error: { ...t.error } } : {}),
     }));
   }
@@ -232,6 +251,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       store.streamingSources().length > 0 ||
       store.toolActivity().length > 0;
     if (store.streaming() && hasPartial) {
+      const tools = settleOpenCalls(store.toolActivity());
       return [
         ...base,
         {
@@ -239,7 +259,8 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           content: store.streamingText(),
           ...(store.streamingReasoning() ? { reasoning: store.streamingReasoning() } : {}),
           ...(store.streamingSources().length ? { sources: store.streamingSources() } : {}),
-          ...(store.toolActivity().length ? { tools: store.toolActivity() } : {}),
+          ...(tools.length ? { tools } : {}),
+          ...(tools.some((t) => t.status === "interrupted") ? { interrupted: true as const } : {}),
         },
       ];
     }
@@ -252,6 +273,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       createRoot((dispose) => {
         const store = createAiChatStore({
           getProvider: config.getProvider,
+          ...(config.lastMode ? { getMode: () => modeOf(id) } : {}),
           ...(config.system ? { system: config.system } : {}),
           ...(config.getTools ? { getTools: config.getTools } : {}),
           ...(config.maxSteps != null ? { maxSteps: config.maxSteps } : {}),
@@ -259,7 +281,12 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           ...(config.onAssistantTurn ? { onAssistantTurn: config.onAssistantTurn } : {}),
           ...(config.locateFile ? { locateFile: config.locateFile } : {}),
           ...(config.openFile ? { openFile: config.openFile } : {}),
-          ...(config.onApprovalRequest ? { onApprovalRequest: config.onApprovalRequest } : {}),
+          ...(config.onApprovalRequest
+            ? {
+                onApprovalRequest: (req: ToolApprovalRequest, mode?: AIChatMode) =>
+                  config.onApprovalRequest!(req, { conversationId: id, ...(mode ? { mode } : {}) }),
+              }
+            : {}),
           sessionId: wireIdFor(id),
           initialMessages: initial,
         });
@@ -306,6 +333,8 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       }
     };
     return msgs.map((m) => {
+      // Nothing runs in a kept message: a call kept as "running" was cut.
+      const cut = m.tools?.some((t) => t.status === "running") ?? false;
       return {
         role: m.role,
         content: m.content,
@@ -316,7 +345,9 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
                 toolCallId: t.toolCallId,
                 toolName: t.toolName,
                 ...(t.source !== undefined ? { source: t.source } : {}),
-                status: t.status,
+                ...(t.inApp !== undefined ? { inApp: t.inApp } : {}),
+                status:
+                  t.interrupted || t.status === "running" ? ("interrupted" as const) : t.status,
                 ...(t.argsJson != null ? { args: parse(t.argsJson) } : {}),
                 ...(t.resultJson != null ? { result: parse(t.resultJson) } : {}),
                 ...(t.file ? { file: t.file } : {}),
@@ -328,6 +359,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
         ...(m.reasoningMs !== undefined ? { reasoningMs: m.reasoningMs } : {}),
         ...(m.sources && m.sources.length ? { sources: m.sources.map((s) => ({ ...s })) } : {}),
         ...(m.incomplete ? { incomplete: m.incomplete } : {}),
+        ...(m.interrupted || cut ? { interrupted: true as const } : {}),
         ...(m.error ? { error: { ...m.error } as AiChatError } : {}),
       };
     });
@@ -351,7 +383,28 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       rec.store.cancel();
       rec.dispose();
       records.delete(id);
+      config.onSessionClosed?.(id);
     }
+  }
+
+  // ── Mode ───────────────────────────────────────────────────────────────────
+  /** The `mode` of an open conversation: its own, else the last one chosen. */
+  function withMode(own: AIChatMode | undefined): { mode?: AIChatMode } {
+    const mode = own ?? config.lastMode?.();
+    return mode ? { mode } : {};
+  }
+
+  function modeOf(id: string): AIChatMode {
+    return metas().find((m) => m.id === id)?.mode ?? config.lastMode?.() ?? "build";
+  }
+
+  function setMode(id: string, mode: AIChatMode): void {
+    patchMeta(id, { mode });
+    bump();
+    // Solid 2 commits a write on the next flush, and the save reads it back.
+    flush();
+    clearTimeout(indexTimer);
+    if (hasStorage()) flushIndex();
   }
 
   // ── Public lifecycle ──────────────────────────────────────────────────────
@@ -368,6 +421,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
         isArchived: false,
         isOpen: true,
         isPinned: false,
+        ...withMode(undefined),
       },
     ]);
     records.set(id, instantiate(id, []));
@@ -402,6 +456,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
         isArchived: false,
         isOpen: true,
         isPinned: false,
+        ...withMode(src.mode),
       },
     ]);
     records.set(forkId, instantiate(forkId, turns));
@@ -431,7 +486,12 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
   function openFromHistory(id: string): void {
     const m = metas().find((x) => x.id === id);
     if (!m) return;
-    patchMeta(id, { isOpen: true, isArchived: false, lastActiveAt: Date.now() });
+    patchMeta(id, {
+      isOpen: true,
+      isArchived: false,
+      lastActiveAt: Date.now(),
+      ...withMode(m.mode),
+    });
     if (!records.has(id)) records.set(id, instantiate(id, hydrateTurns(getChatMessages(id))));
     setActiveId(id);
     bump();
@@ -512,7 +572,12 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     sessions: PersistedChatSessionMeta[];
     activeId: string | null;
   }): { sessions: PersistedChatSessionMeta[]; activeId: string | null } {
-    const stored = persisted.sessions.map((m) => ({ ...m }));
+    // An open conversation gets its own mode now, or it would follow the next
+    // change made in another one.
+    const stored = persisted.sessions.map((m) => ({
+      ...m,
+      ...(m.isOpen && !m.isArchived ? withMode(m.mode) : {}),
+    }));
     const restored: PersistedChatSessionMeta[] = [];
     let active: string | null = null;
     hydrating = true;
@@ -550,6 +615,8 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     activateSession,
     renameSession,
     setPinned,
+    modeOf,
+    setMode,
     archiveSession,
     openFromHistory,
     restoreSession,

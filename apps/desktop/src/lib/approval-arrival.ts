@@ -12,6 +12,9 @@ export interface ApprovalArrivalState {
   hasPendingApproval: boolean;
   settingsOpen: boolean;
   readerMode: boolean;
+  /** The chat on screen is not the one that asks. Its tab carries the mark, so
+   *  the panel shows, but nobody is moved to another chat or loses the focus. */
+  fromAnotherChat?: boolean;
 }
 
 export interface ApprovalArrivalActions {
@@ -29,5 +32,5 @@ export function frontApprovalOnArrival(
   if (state.settingsOpen) actions.closeSettings();
   if (state.readerMode) actions.exitReaderMode();
   actions.showPanel();
-  actions.focusComposer();
+  if (!state.fromAnotherChat) actions.focusComposer();
 }

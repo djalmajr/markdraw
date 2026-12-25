@@ -50,6 +50,11 @@ const PersistedToolActivitySchema = v.object({
   // Where the file of a create/edit call is. A malformed value is dropped
   // alone (`fallback`), never the message that carries it.
   file: v.fallback(v.optional(PersistedChatFileSchema), undefined),
+  // The tool is the app's own (`AITool.inApp`).
+  inApp: v.fallback(v.optional(v.boolean()), undefined),
+  // The call was cut before it ended. `status` stays "error" with it: a new
+  // value there would make an older version drop the whole message.
+  interrupted: v.fallback(v.optional(v.boolean()), undefined),
 });
 
 // Per-run telemetry attached to an assistant turn (token totals + tool-call
@@ -98,6 +103,8 @@ const PersistedChatMessageSchema = v.object({
   sources: v.optional(v.array(PersistedChatSourceSchema)),
   incomplete: v.optional(v.picklist(["empty", "pending"] as const)),
   error: v.fallback(v.optional(PersistedChatErrorSchema), undefined),
+  /** The reply was stopped with a tool call still open. */
+  interrupted: v.fallback(v.optional(v.boolean()), undefined),
 });
 
 const PersistedChatSessionMetaSchema = v.object({
@@ -115,6 +122,9 @@ const PersistedChatSessionMetaSchema = v.object({
    *  sessions persisted before pinning existed still parse; consumers read it
    *  as `isPinned ?? false`. */
   isPinned: v.optional(v.boolean()),
+  /** The chat mode of this conversation. Absent in what an older version
+   *  saved; a value this version does not know reads as absent. */
+  mode: v.fallback(v.optional(v.picklist(["ask", "build", "plan"] as const)), undefined),
 });
 
 // Strict write-boundary schema.
@@ -168,7 +178,8 @@ function toPersistedTool(activity: {
   toolCallId: string;
   toolName: string;
   source?: string;
-  status: "running" | "done" | "error";
+  inApp?: boolean;
+  status: "running" | "done" | "error" | "interrupted";
   args?: unknown;
   result?: unknown;
   file?: { rootPath: string; path: string };
@@ -177,7 +188,10 @@ function toPersistedTool(activity: {
     toolCallId: activity.toolCallId,
     toolName: activity.toolName,
     ...(activity.source !== undefined ? { source: activity.source } : {}),
-    status: activity.status,
+    ...(activity.inApp !== undefined ? { inApp: activity.inApp } : {}),
+    ...(activity.status === "interrupted"
+      ? { status: "error" as const, interrupted: true }
+      : { status: activity.status }),
     argsJson: cappedStringify(activity.args),
     resultJson: cappedStringify(activity.result),
     ...(activity.file ? { file: { rootPath: activity.file.rootPath, path: activity.file.path } } : {}),
@@ -202,6 +216,7 @@ function capMessages(messages: PersistedChatMessage[]): PersistedChatMessage[] {
       ...(msg.reasoningMs !== undefined ? { reasoningMs: msg.reasoningMs } : {}),
       ...(msg.sources && msg.sources.length ? { sources: msg.sources } : {}),
       ...(msg.incomplete ? { incomplete: msg.incomplete } : {}),
+      ...(msg.interrupted ? { interrupted: true } : {}),
       ...(msg.error
         ? {
             error: {
@@ -288,6 +303,7 @@ function normalizeIndex(index: ChatSessionsIndex): ChatSessionsIndex {
       isArchived: s.isArchived,
       isOpen: s.isOpen,
       ...(s.isPinned ? { isPinned: true } : {}),
+      ...(s.mode ? { mode: s.mode } : {}),
     })),
     activeId: index.activeId,
   };

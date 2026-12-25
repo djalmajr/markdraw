@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal, createEffect, untrack } from "soli
 import type { JSX } from "@solidjs/web";
 import { PointerSensor } from "@dnd-kit/dom";
 import { useDragOperation, useDraggable, useDroppable } from "../lib/dnd/index.ts";
+import IconCircleQuestionMark from "~icons/lucide/circle-question-mark";
 import IconPin from "~icons/lucide/pin";
 import IconPlus from "~icons/lucide/plus";
 import IconEllipsis from "~icons/lucide/ellipsis";
@@ -36,6 +37,8 @@ export interface RightPanelTab {
   title: string;
   /** Chat only — drives the activity dot on inactive tabs. */
   streaming?: boolean;
+  /** Chat only — a request of it waits for the decision of the person. */
+  awaitingDecision?: boolean;
   /** Pinned tabs sort left, show a pin glyph, and resist bulk close. */
   pinned?: boolean;
 }
@@ -320,8 +323,23 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
               aria-label={(useLocale(), m.ai_tab_pinned())}
             />
           </Show>
-          <Show when={tab().kind === "chat" && tab().streaming && !isActive(tab())}>
-            <span class="rp-tab-dot" aria-hidden="true" />
+          {/* The mark that a decision waits takes the place of the dot, also on
+              the active tab. A named image, so the name of the tab says it. */}
+          <Show
+            when={tab().kind === "chat" && tab().awaitingDecision}
+            fallback={
+              <Show when={tab().kind === "chat" && tab().streaming && !isActive(tab())}>
+                <span class="rp-tab-dot" aria-hidden="true" />
+              </Show>
+            }
+          >
+            <IconCircleQuestionMark
+              width={12}
+              height={12}
+              class="rp-tab-awaiting shrink-0 text-primary"
+              role="img"
+              aria-label={(useLocale(), m.ai_tab_awaiting_decision())}
+            />
           </Show>
           <Show
             when={editingId() === tab().id}

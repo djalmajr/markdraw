@@ -202,10 +202,11 @@ interface AppShellProps {
   /** Resolve a file or folder as a chat context chip (desktop reads the file
    *  content, or builds a subtree listing for `kind: "dir"` — `path: ""` means
    *  the workspace root itself). Shared by the composer's @-mention and the
-   *  file-tree "Add to chat". */
+   *  file-tree "Add to chat". A promise settles when the reading ended, also
+   *  when nothing could be attached. */
   onAddFileMention?: (
     file: { kind?: "dir" | "file"; label: string; path: string; rootId: string },
-  ) => void;
+  ) => void | Promise<void>;
   onDoubleClickFile?: (entry: FSEntry, rootId: string) => void;
   onNavigate: (path: string, fragment?: string | null) => void;
   onUnresolvedFragment?: (id: string) => void;
