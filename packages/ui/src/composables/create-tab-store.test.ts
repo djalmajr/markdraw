@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { createRoot } from "solid-js";
+import { EditorView } from "@codemirror/view";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
-import { createTabStore } from "./create-tab-store.ts";
+import { createTabStore, type TabScrollPositions } from "./create-tab-store.ts";
 import { createPaneStore } from "./create-pane-store.ts";
 
 installLocalStorageMock();
@@ -536,6 +537,171 @@ describe("closeTabsWithoutReopen (MRK-131 F3)", () => {
       store.updateTabContent("r::b.md", { held: true });
       store.closeTab("r::b.md");
       expect(store.reopenClosedTab()?.held).toBeUndefined();
+    });
+  });
+});
+
+const EMPTY_TAB: FSEntry = { name: "New Tab", path: "", kind: "file" };
+
+function withPane<T>(fn: (store: ReturnType<typeof createTabStore>, pane: ReturnType<typeof createPaneStore>) => T): T {
+  return createRoot(() => {
+    const pane = createPaneStore("test");
+    return fn(createTabStore({ pane }), pane);
+  });
+}
+
+describe("a tab the person opened stays (MRK-260)", () => {
+  const shown = (store: ReturnType<typeof createTabStore>) =>
+    store.tabs().map((tab) => `${tab.filePath}${tab.isPinned ? "" : " (temporary)"}`);
+
+  it("files opened in tabs of \"+\" survive the next clicks, which share one temporary tab", () => {
+    withStore((store) => {
+      for (const name of ["notes.md", "README.md", "sample.png"]) {
+        store.openTab(EMPTY_TAB, "r");
+        store.loadInActiveTab(entry(name), "r");
+      }
+      expect(shown(store)).toEqual(["notes.md", "README.md", "sample.png"]);
+
+      store.loadInActiveTab(entry("sample.pdf"), "r");
+      expect(shown(store)).toEqual(["notes.md", "README.md", "sample.png", "sample.pdf (temporary)"]);
+
+      store.loadInActiveTab(entry("guide.adoc"), "r");
+      expect(shown(store)).toEqual(["notes.md", "README.md", "sample.png", "guide.adoc (temporary)"]);
+    });
+  });
+
+  it("a file already in the temporary tab stays once it is opened in a tab of \"+\"", () => {
+    withStore((store) => {
+      store.loadInActiveTab(entry("notes.md"), "r");
+      store.openTab(EMPTY_TAB, "r");
+      store.loadInActiveTab(entry("notes.md"), "r");
+      expect(shown(store)).toEqual(["notes.md"]);
+      store.loadInActiveTab(entry("other.md"), "r");
+      expect(shown(store)).toEqual(["notes.md", "other.md (temporary)"]);
+    });
+  });
+
+  it("a reopened tab does not become a second temporary tab", () => {
+    withStore((store) => {
+      const notes = store.loadInActiveTab(entry("notes.md"), "r");
+      store.closeTab(notes);
+      store.loadInActiveTab(entry("other.md"), "r");
+      store.reopenClosedTab();
+      expect(shown(store)).toEqual(["other.md (temporary)", "notes.md"]);
+    });
+  });
+
+  it("the temporary tab on the screen is not taken while it has unsaved text", () => {
+    withPane((store, pane) => {
+      const notes = store.loadInActiveTab(entry("notes.md"), "r");
+      pane.setSavedContent("disk");
+      pane.setEditorContent("typed");
+      store.loadInActiveTab(entry("other.md"), "r");
+      expect(shown(store)).toEqual(["notes.md", "other.md (temporary)"]);
+      expect(store.getTab(notes)?.editorContent).toBe("typed");
+    });
+  });
+
+  it("nor is one in the background; a clean one is", () => {
+    withPane((store) => {
+      const notes = store.loadInActiveTab(entry("notes.md"), "r");
+      store.openTab(entry("front.md"), "r");
+      store.updateTabContent(notes, { editorContent: "typed", savedContent: "disk" });
+      store.loadInActiveTab(entry("other.md"), "r");
+      expect(shown(store)).toEqual(["notes.md", "front.md", "other.md (temporary)"]);
+      expect(store.getTab(notes)?.editorContent).toBe("typed");
+      store.activateTab("r::front.md");
+      store.loadInActiveTab(entry("third.md"), "r");
+      expect(shown(store)).toEqual(["notes.md", "front.md", "third.md (temporary)"]);
+    });
+  });
+});
+
+describe("a tab keeps its place (MRK-261, MRK-267)", () => {
+  const at = (top: number): TabScrollPositions => ({
+    previewScrollTop: top,
+    previewScrollAnchor: { blockIndex: top / 100, offset: -5 },
+    editorPlace: EditorView.scrollIntoView(top),
+    mediaView: { kind: "image", fit: false, scale: top / 100, tx: top, ty: -top },
+  });
+  const placeIn = (tab: TabScrollPositions | undefined) => ({
+    previewScrollTop: tab?.previewScrollTop,
+    previewScrollAnchor: tab?.previewScrollAnchor,
+    editorPlace: tab?.editorPlace,
+    mediaView: tab?.mediaView,
+  });
+
+  it("closed and reopened: the place it had on the screen at that moment", () => {
+    withStore((store) => {
+      const a = store.openTab(entry("a.md"), "r");
+      const [old, last] = [at(100), at(700)];
+      store.snapshotActiveTab(old);
+      store.setScrollCapture((id) => (id === a ? last : {}));
+      store.closeTab(a);
+      expect(placeIn(store.reopenClosedTab())).toEqual(last);
+    });
+  });
+
+  it("a background tab closes with the place it was left at, not with the one on the screen", () => {
+    withStore((store) => {
+      const left = at(300);
+      const a = store.openTab(entry("a.md"), "r");
+      store.setScrollCapture((id) => (id === a ? left : at(900)));
+      store.openTab(entry("b.md"), "r");
+      store.closeTab(a);
+      expect(placeIn(store.reopenClosedTab())).toEqual(left);
+    });
+  });
+
+  it("several closed tabs come back in a row, each at its own place, while none has loaded", () => {
+    withStore((store) => {
+      const places: Record<string, TabScrollPositions> = {};
+      for (const [index, name] of ["a.md", "b.md", "c.md"].entries()) {
+        places[store.openTab(entry(name), "r")] = at(100 * (index + 1));
+      }
+      store.setScrollCapture((id) => places[id] ?? {});
+      for (const id of Object.keys(places)) {
+        store.activateTab(id);
+        store.closeTab(id);
+      }
+      // From here on the screen has nothing drawn, and reads as the top.
+      store.setScrollCapture(() => at(0));
+      for (const id of Object.keys(places).reverse()) expect(store.reopenClosedTab()?.id).toBe(id);
+      for (const [id, place] of Object.entries(places)) expect(placeIn(store.getTab(id))).toEqual(place);
+    });
+  });
+
+  it("the same file closed twice comes back at the last place, and asking again leaves it there", () => {
+    withStore((store) => {
+      for (const place of [at(100), at(500)]) {
+        const id = store.openTab(entry("a.md"), "r");
+        store.setScrollCapture(() => place);
+        store.closeTab(id);
+      }
+      expect(store.reopenClosedTab()?.previewScrollTop).toBe(500);
+      expect(store.reopenClosedTab()?.previewScrollTop).toBe(500);
+      expect(store.tabs()).toHaveLength(1);
+    });
+  });
+
+  it("renamed on the screen: the place goes with the new name", () => {
+    withStore((store) => {
+      const place = at(400);
+      const id = store.openTab(entry("a.png"), "r");
+      store.setScrollCapture(() => place);
+      store.updateTabFile(id, "b.png", "b.png");
+      expect(placeIn(store.getTab("r::b.png"))).toEqual(place);
+    });
+  });
+
+  it("a file that takes the temporary tab starts without the place of the one before", () => {
+    withStore((store) => {
+      store.setScrollCapture(() => at(400));
+      store.loadInActiveTab(entry("a.png"), "r");
+      const next = store.getTab(store.loadInActiveTab(entry("b.png"), "r"));
+      expect(placeIn(next)).toEqual({
+        previewScrollTop: 0, previewScrollAnchor: null, editorPlace: undefined, mediaView: undefined,
+      });
     });
   });
 });

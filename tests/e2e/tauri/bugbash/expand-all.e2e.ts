@@ -116,16 +116,20 @@ describe("bugbash F4 Expand All", () => {
       await expect.poll(async () => String(await tauri.evalJs(`String((${block})?.querySelectorAll('.tree-item.directory').length ?? 0)`)), { timeout: 15_000 }).toBe("10");
       await tauri.evalJs(`(${block}).querySelector('.workspace-root-btn').click(); 'open'`);
       await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
-      // From the click to the page with every row laid out, and its next task.
-      const took = Number(await tauri.evalJs(
-        `(async () => { const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => /expand all/i.test(el.textContent)); const start = performance.now(); item.click(); await new Promise((done) => setTimeout(done, 0)); document.querySelector('.file-tree-list').getBoundingClientRect(); await new Promise((done) => setTimeout(done, 0)); return String(performance.now() - start); })()`,
-      ));
+      // From the click to the page with every row laid out, and its next task. The
+      // click comes after the answer: the page does not answer while it draws, and
+      // on a busy computer that takes longer than a command may wait.
+      await tauri.evalJs(
+        `(() => { const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => /expand all/i.test(el.textContent)); setTimeout(() => { const start = performance.now(); item.click(); setTimeout(() => { document.querySelector('.file-tree-list').getBoundingClientRect(); setTimeout(() => { window.__expandAllTook = performance.now() - start; }, 0); }, 0); }, 50); return 'asked'; })()`,
+      );
+      const measured = async () => Number(await tauri.evalJs(`(() => String(window.__expandAllTook ?? 0))()`).catch(() => 0));
+      await expect.poll(measured, { timeout: 25_000 }).toBeGreaterThan(0);
+      const took = await measured();
       console.log(`Expand All, 1000 files: ${Math.round(took)} ms`);
       const shown = async () => JSON.parse(String(await tauri.evalJs(
         `(() => { const root = ${block}; return JSON.stringify([root.querySelectorAll('.tree-item.directory[data-expanded="true"]').length, root.querySelectorAll('.tree-item.directory').length, root.querySelectorAll('.tree-item.file').length]); })()`,
       )));
       expect(await settled(shown)).toEqual([60, 60, 1000]);
-      expect(took).toBeGreaterThan(0);
       // About 4 s in a development build on Linux (MRK-272). The limit only catches a page that hangs.
       expect(took).toBeLessThan(20_000);
     },

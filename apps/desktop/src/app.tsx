@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { createConverter } from "@markdraw/core/converter.ts";
 import ConvertWorker from "@markdraw/core/convert-worker.ts?worker";
 import type { IndexedFile } from "@markdraw/core/file-index.ts";
@@ -20,7 +20,7 @@ import { createMcpApprovalQueue, type McpApprovalRequest } from "@markdraw/ui/co
 import { AiToolApproval } from "@markdraw/ui/components/ai-tool-approval.tsx";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { createAppState, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
+import { createAppState, holdsDocument, type FragmentSource } from "@markdraw/ui/composables/create-app-state.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import { createSessionRestore, documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { exportChatArtifact, savePlanArtifact } from "./lib/ai-artifacts.ts";
@@ -180,6 +180,7 @@ import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { outsideChange, writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
+import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
 import { buildAnchorIndex } from "@markdraw/core/asciidoc-anchors.ts";
@@ -2130,25 +2131,64 @@ export function App() {
 
   // ── File open via OS file associations ──────────────────────────────────
   // Handles both cold start (argv) and already-running (single-instance event).
-  async function openFileByAbsolutePath(absolutePath: string): Promise<void> {
-    // Extract the directory (root) and filename from the absolute path
+  // With `draft` the file is that draft, just saved: it opens in the pane of the
+  // draft, as a fixed tab, and the draft goes back on the screen if it cannot.
+  // Tells if the file is on the screen, or ready to be.
+  async function openFileByAbsolutePath(absolutePath: string, draft?: { pane: PaneStore; tab: TabState }): Promise<boolean> {
     const normalized = absolutePath.replace(/\\/g, "/");
     const lastSlash = normalized.lastIndexOf("/");
-    if (lastSlash < 0) return;
+    if (lastSlash < 0) return false;
     const dirPath = normalized.slice(0, lastSlash);
     const fileName = normalized.slice(lastSlash + 1);
+    // A draft can also be a drawing.
+    if (!(draft ? isTreeVisibleFileType(fileName) : isSupportedFile(fileName))) return false;
 
-    if (!isSupportedFile(fileName)) return;
+    const found = await findInWorkspaces(normalized, dirPath);
+    if (!found) return false;
+    const { entry, rootId } = found;
 
-    // Open the parent directory as a workspace root
-    const opened = await folder.openFolderPath(dirPath);
-    if (!opened) return;
-
-    // Find the file in the tree and load it (via tab system)
-    const entry = state.findEntryByPath(fileName, dirPath);
-    if (entry) {
-      await handleLoadFileWithTab(entry, dirPath);
+    // The split may have closed during the dialog or while the folder was read.
+    const pane = draft && state.paneManager.panes().includes(draft.pane) ? draft.pane : state.paneManager.activePane();
+    const before = pane.tabs.findTabByFile(entry.path, rootId);
+    const saved = Symbol();
+    if (draft && before) {
+      // It was open, and has the text from before this save until it is read.
+      pane.tabs.updateTabContent(before.id, { diskChange: saved });
+      flush();
     }
+    await tabActions.openFile(entry, rootId, draft !== undefined, true, pane);
+    flush();
+    const tab = pane.tabs.findTabByFile(entry.path, rootId);
+    if (tab && !tab.needsLoad && tab.diskChange !== saved) return true;
+    if (draft && tab && pane.tabs.activeTabId() === tab.id) {
+      if (!before) pane.tabs.closeTabsWithoutReopen([tab.id]);
+      tabActions.activateTab(pane, draft.tab.id);
+    }
+    return false;
+  }
+
+  /** The entry of a file, in the open workspace it is in (the innermost one), or
+   *  in its own folder, opened as a workspace. */
+  async function findInWorkspaces(path: string, dirPath: string) {
+    const prefix = (root: string) => (root.endsWith("/") ? root : `${root}/`);
+    const rootId = Array.from(rootPaths().keys())
+      .filter((root) => path.startsWith(prefix(root)))
+      .sort((a, b) => b.length - a.length)[0];
+    if (rootId !== undefined) {
+      const inside = path.slice(prefix(rootId).length);
+      let entry = state.findEntryByPath(inside, rootId);
+      if (!entry) {
+        // Newer than the tree, which the watcher may still be about to read.
+        await folder.refreshRoot(rootId);
+        entry = state.findEntryByPath(inside, rootId);
+      }
+      if (entry) return { entry, rootId };
+      // Hidden or ignored there: only a workspace of its own can show it.
+      if (rootId === dirPath) return null;
+    }
+    if (!(await folder.openFolderPath(dirPath))) return null;
+    const entry = state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
+    return entry && { entry, rootId: dirPath };
   }
 
   // Cold start (also a webview reload, e.g. Vite HMR in dev): reopen the saved
@@ -2165,7 +2205,7 @@ export function App() {
         const args = await invoke<string[]>("get_startup_args");
         return args.find((a) => !a.startsWith("-") && isSupportedFile(a)) ?? null;
       },
-      openStartupFile: openFileByAbsolutePath,
+      openStartupFile: async (path) => { await openFileByAbsolutePath(path); },
     });
   });
 
@@ -3416,17 +3456,22 @@ export function App() {
     }
   }
 
-  /** Persist a scratch's content to a user-chosen path. Returns true when saved,
-   *  false when the user cancels the dialog or the write fails, which a toast
-   *  tells (caller then keeps the tab). On
-   *  success the saved file is opened so editing continues on the real file. */
-  async function saveScratchAs(content: string, defaultName: string): Promise<boolean> {
+  /** Persist a scratch's content to a user-chosen path, and open the file so
+   *  editing continues on it, in `pane`, where the draft was: the keyboard
+   *  reaches a draft of the pane that is not the active one (MRK-151). Returns
+   *  false, and the caller keeps the draft, when the user cancels the dialog, the
+   *  write fails, which a toast tells, or the saved file does not open. */
+  async function saveScratchAs(content: string, defaultName: string, pane: PaneStore, tab: TabState): Promise<boolean> {
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
     try {
-      // Open the real file so editing continues there (becomes the active tab).
-      await openFileByAbsolutePath(dest);
-      return true;
+      const paneIndex = state.paneManager.panes().indexOf(pane);
+      if (paneIndex >= 0) {
+        state.paneManager.setActivePane(paneIndex);
+        // Opening the folder selects it in the active pane: publish it first.
+        flush();
+      }
+      return await openFileByAbsolutePath(dest, { pane, tab });
     } catch (e) {
       console.error("open saved scratch failed:", e);
       return false;
@@ -3438,7 +3483,7 @@ export function App() {
     return saveDraft({
       panes: () => state.paneManager.panes(),
       textOf: (owner, draft) => scratchContent(draft, owner),
-      saveAs: saveScratchAs,
+      saveAs: (text, defaultName) => saveScratchAs(text, defaultName, pane, tab),
       close: (owner, draft) => {
         scratchScenes.delete(draft.filePath);
         owner.tabs.closeTab(draft.id); // raw close — content is already saved, no prompt
@@ -3799,9 +3844,24 @@ export function App() {
           openOnly("help");
         },
         "view.splitEditor": (ev) => {
-          if (rootPaths().size === 0) return;
+          const right = state.paneManager.panes()[1];
+          if (rootPaths().size === 0) {
+            // Only a second pane with a document is on the screen (MRK-276).
+            if (!right || !holdsDocument(right)) return;
+            ev.preventDefault();
+            const shown = [right.tabs.getActiveTab(), ...right.tabs.tabs()].find((tab) => tab?.filePath);
+            // What pane 1 shows, not what it holds: a draft there can be behind an
+            // empty tab too.
+            const left = state.paneManager.panes()[0]!.tabs.getActiveTab();
+            const leftIsEmpty = !left?.filePath || left.needsLoad;
+            state.paneManager.collapseRightPane();
+            flush();
+            const moved = shown && tabStore().findTabByFile(shown.filePath, shown.rootId);
+            if (moved && leftIsEmpty) void handleActivateTab(moved.id);
+            return;
+          }
           ev.preventDefault();
-          if (state.paneManager.panes().length >= 2) state.paneManager.collapseRightPane();
+          if (right) state.paneManager.collapseRightPane();
           else state.paneManager.splitFromActive();
         },
         "view.focusFirstPane": (ev) => {
@@ -3885,6 +3945,10 @@ export function App() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   });
+
+  /** The bars follow every pane: the draft may be in the one not in use. */
+  const hasTabStrip = createMemo(() => rootPaths().size > 0 || tabStore().tabs().length > 0
+    || state.paneManager.panes().some(holdsDocument));
 
   const customWindowFrame = usesCustomWindowFrame(navigator.platform);
 
@@ -3971,9 +4035,9 @@ export function App() {
       importOpenCodeMcps={importOpenCode()}
       onImportOpenCodeMcpsChange={toggleImportOpenCode}
       showRecentHistory={true}
-      showEditorTabs={rootPaths().size > 0 || tabStore().tabs().length > 0}
-      showNavButtons={rootPaths().size > 0 || tabStore().tabs().length > 0}
-      showToolbar={rootPaths().size > 0 || tabStore().tabs().length > 0}
+      showEditorTabs={hasTabStrip()}
+      showNavButtons={hasTabStrip()}
+      showToolbar={hasTabStrip()}
       showSidebar={state.sidebarVisible() && rootPaths().size > 0}
       showWindowControls={customWindowFrame}
       showCloseBehaviorToggle={true}

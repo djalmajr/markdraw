@@ -563,6 +563,73 @@ describe("watcher recovery and rename regressions", () => {
     }
   });
 
+  it("opens a file in the pane it is given, not in the active one (MRK-151)", async () => {
+    const { folder, paneManager, actions } = fixture();
+    const notes: FSEntry = { kind: "file", name: "notes.txt", path: "notes.txt" };
+    invoke.mockImplementation(async (command) => {
+      if (command === "read_dir") return [alpha, notes];
+      if (command === "read_file") return "on the disk";
+      if (command === "plugin:event|listen") return 1;
+    });
+    await folder.openFolderPath(workspace);
+    paneManager.splitFromActive();
+    flush();
+    paneManager.setActivePane(0);
+    flush();
+    const [left, right] = paneManager.panes() as [PaneStore, PaneStore];
+    const open = async (entry: FSEntry) => {
+      const opening = actions.openFile(entry, workspace, false, true, right);
+      await vi.advanceTimersByTimeAsync(10);
+      await opening;
+      flush();
+    };
+    // The second time a text file has no preview to reuse: it is read again.
+    for (const entry of [alpha, notes, notes]) {
+      await open(entry);
+      expect(right.tabs.getActiveTab()?.filePath).toBe(entry.path);
+      expect(right.editorContent()).toBe("on the disk");
+      expect(right.selectedFile()?.path).toBe(entry.path);
+      expect(left.tabs.tabs()).toEqual([]);
+      expect(left.selectedFile()).toBeNull();
+    }
+    expect(paneManager.activePaneIndex()).toBe(0);
+  });
+
+  it("a file opened in the pane that is not active leaves the watcher on the active one (F5)", async () => {
+    const { folder, paneManager, actions, watcher } = fixture();
+    invoke.mockImplementation(async (command) => {
+      if (command === "read_dir") return [alpha, beta];
+      if (command === "read_file") return "on the disk";
+      if (command === "plugin:event|listen") return 1;
+    });
+    await folder.openFolderPath(workspace);
+    paneManager.splitFromActive();
+    flush();
+    const [left, right] = paneManager.panes() as [PaneStore, PaneStore];
+    const open = async (entry: FSEntry, pane: PaneStore) => {
+      const opening = actions.openFile(entry, workspace, true, true, pane);
+      await vi.advanceTimersByTimeAsync(10);
+      await opening;
+      flush();
+    };
+    paneManager.setActivePane(0);
+    flush();
+    await open(alpha, left);
+    const id = right.tabs.openTab(beta, workspace, { background: true });
+    right.tabs.markTabNeedsLoad(id);
+    flush();
+    const targets = [vi.spyOn(watcher, "setTarget"), vi.spyOn(watcher, "stop")];
+    // Not read yet, then read: both ways to show a tab that is already there.
+    for (let time = 0; time < 2; time++) {
+      const opening = actions.openFile(beta, workspace, false, true, right);
+      await vi.advanceTimersByTimeAsync(10);
+      await opening;
+      flush();
+      expect(right.editorContent()).toBe("on the disk");
+      for (const target of targets) expect(target).not.toHaveBeenCalled();
+    }
+  });
+
   it("moves a dirty active tab across roots without selecting a pending sibling", async () => {
     const { folder, paneManager, watcher } = fixture();
     const other = "/other";
@@ -1840,6 +1907,7 @@ describe("the mounted app restores the saved session at startup", () => {
   // The app keeps one worker for the whole file, so the tests that need a
   // finished conversion turn the answers on here, not on a new stub.
   let workerAnswers = false;
+  let workerHtml = "<p>content</p>";
 
   /** Answers a command before the default tree does; undefined leaves it to the tree. */
   type AppAnswer = (command: string, args: Record<string, unknown>) => Promise<unknown> | undefined;
@@ -1888,7 +1956,7 @@ describe("the mounted app restores the saved session at startup", () => {
     vi.stubGlobal("Worker", class {
       onmessage: ((event: { data: unknown }) => void) | null = null;
       postMessage({ id }: { id: number }) {
-        if (workerAnswers) queueMicrotask(() => this.onmessage?.({ data: { id, html: "<p>content</p>", error: null } }));
+        if (workerAnswers) queueMicrotask(() => this.onmessage?.({ data: { id, html: workerHtml, error: null } }));
       }
       terminate() {}
       addEventListener() {}
@@ -2250,6 +2318,22 @@ describe("the mounted app restores the saved session at startup", () => {
     expect(calls("mcp_set_roots").at(-1)).toEqual({ roots: [{ path: workspace, name: "workspace" }] });
   }, APP_TIMEOUT);
 
+  it("opens a command-line file of a subfolder inside the open workspace, also one newer than its tree", async () => {
+    setOpenRoots([{ id: workspace, path: workspace }]);
+    let reads = 0;
+    const docs = (names: string[]): FSEntry => ({
+      kind: "directory", name: "docs", path: "docs",
+      children: names.map((name) => ({ kind: "file", name, path: `docs/${name}` })),
+    });
+    await mountApp({
+      args: [`${workspace}/docs/new.md`],
+      answer: (command, args) => command === "read_dir" && args.path === workspace
+        ? Promise.resolve([alpha, docs(reads++ === 0 ? [] : ["new.md"])]) : undefined,
+    });
+    expect(tabIds()).toEqual([`${workspace}::docs/new.md`]);
+    expect(calls("mcp_set_roots").at(-1)).toEqual({ roots: [{ path: workspace, name: "workspace" }] });
+  }, APP_TIMEOUT);
+
   it("starts empty when nothing was saved, and survives a folder that vanished", async () => {
     setOpenRoots([{ id: "/gone", path: "/gone" }]);
     await mountApp();
@@ -2272,6 +2356,7 @@ describe("the mounted app restores the saved session at startup", () => {
   const storedLayout = () => JSON.parse(localStorage.getItem(layoutKey)!);
   const editorIn = (index: number) =>
     EditorView.findFromDOM(document.querySelector<HTMLElement>(`[data-pane-index="${index}"] .cm-editor`)!)!;
+  const editorTextIn = (index: number) => editorIn(index).state.doc.toString();
   const dialog = () => document.querySelector('[role="alertdialog"]');
 
   async function press(target: HTMLElement, button: number) {
@@ -2291,7 +2376,7 @@ describe("the mounted app restores the saved session at startup", () => {
     const ids = (paths: string[]) => paths.map((path) => persistedTab(workspace, path));
     const [leftTabs, rightTabs] = [ids(left), ids(right)];
     localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: active }));
-    setOpenRoots([{ id: workspace, path: workspace }]);
+    if (getOpenRoots().length === 0) setOpenRoots([{ id: workspace, path: workspace }]);
     setTabSession({ tabs: leftTabs, activeTabId: leftTabs[0]!.id }, sessionKey);
     setTabSession({ tabs: rightTabs, activeTabId: rightTabs[0]!.id }, rightKey);
     await mountApp({ answer });
@@ -2427,6 +2512,578 @@ describe("the mounted app restores the saved session at startup", () => {
       await settleApp();
       expect(paneTabs(0)).toEqual([alphaId, betaId]);
       expect(paneTabs(1)).toEqual([betaId]);
+    }, APP_TIMEOUT);
+  });
+
+  /** Lets the reads and conversions end, far below the autosave delay. */
+  async function loadedApp() {
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(5);
+      await settleApp(4);
+    }
+  }
+  const pressKey = async (key: string, init: KeyboardEventInit = {}) => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true, ...init }));
+    await loadedApp();
+  };
+
+  // MRK-151 — Enter on the focused × fires `click` with no `mousedown`, so the
+  // pane of the draft is not the active one while the dialogs are up.
+  describe("saving a draft of the inactive pane (MRK-151)", () => {
+    beforeEach(() => { workerAnswers = true; });
+    afterEach(() => { workerAnswers = false; });
+
+    const savedId = `${workspace}::draft.md`;
+
+    // The disk: a file is there once it is written, and in the tree of the app
+    // once the app reads the folder again. No watcher tells of it here.
+    let onDisk: Map<string, string>;
+    const listing = (folder: string): FSEntry[] => {
+      const entries: FSEntry[] = [];
+      for (const path of onDisk.keys()) {
+        if (!path.startsWith(`${folder}/`)) continue;
+        let level = entries;
+        const names = path.slice(folder.length + 1).split("/");
+        names.forEach((name, index) => {
+          const inside = names.slice(0, index + 1).join("/");
+          if (index === names.length - 1) return void level.push({ kind: "file", name, path: inside });
+          let directory = level.find((entry) => entry.path === inside);
+          if (!directory) level.push(directory = { kind: "directory", name, path: inside, children: [] });
+          level = directory.children!;
+        });
+      }
+      return entries;
+    };
+    const saveTo = (path: string): AppAnswer => (command) => command === "save_file_dialog" ? Promise.resolve(path) : undefined;
+    const openFolders = () => Array.from(document.querySelectorAll(".tree-item[data-root-id]"), (el) => el.getAttribute("data-root-id"))
+      .filter((id, index, all) => all.indexOf(id) === index);
+
+    /** Closes a typed draft of pane `owner` by its ×, with the other pane active:
+     *  the question of the close is on the screen. `first` answers a command
+     *  before the defaults do. */
+    async function closeDraftOfPane(owner: 0 | 1, first?: AppAnswer) {
+      onDisk = new Map([workspace, otherRoot].flatMap((root) => ["alpha.md", "beta.md"].map((name) => [`${root}/${name}`, "# content"])));
+      const answer: AppAnswer = (command, args) => {
+        const answered = first?.(command, args);
+        if (answered) return answered;
+        const path = String(args.path);
+        if (command === "save_file_dialog") return Promise.resolve(`${workspace}/draft.md`);
+        if (command === "read_dir") return Promise.resolve(listing(path));
+        if (command === "write_file") onDisk.set(path, String(args.content));
+        if (command === "read_file" && onDisk.has(path)) return Promise.resolve(onDisk.get(path));
+      };
+      const other = owner === 1 ? 0 : 1;
+      await mountSplit(["alpha.md"], ["beta.md"], owner, answer);
+      const before = paneTabs(owner);
+      await pressKey("p", { shiftKey: true });
+      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((el) => /new scratch.*markdown/i.test(el.textContent ?? ""));
+      await press(option!, 0);
+      const draftId = paneTabs(owner).find((id) => !before.includes(id))!;
+      editorIn(owner).dispatch({ changes: { from: 0, insert: "only in memory" } });
+      flush();
+      await press(document.querySelector<HTMLElement>(`[data-pane-index="${other}"]`)!, 0);
+      expect(activePanes()).toEqual([String(other)]);
+      tabIn(owner, draftId).querySelector<HTMLElement>(".tab-bar-item-close")!.click();
+      await settleApp();
+      return { before, draftId, other };
+    }
+
+    it.each([1, 0] as const)("Save opens the file in pane %i, where the draft was, and leaves the other pane alone", async (owner) => {
+      const { before, other } = await closeDraftOfPane(owner);
+      const untouched = paneTabs(other);
+      await answer("Save");
+      await loadedApp();
+
+      expect(paneTabs(owner)).toEqual([...before, savedId]);
+      expect(paneTabs(other)).toEqual(untouched);
+      expect(activePanes()).toEqual([String(owner)]);
+      expect(tabIn(owner, savedId).className).toContain("tab-bar-item-active");
+      expect(calls("write_file")).toContainEqual(expect.objectContaining({ path: `${workspace}/draft.md`, content: "only in memory" }));
+    }, APP_TIMEOUT);
+
+    const inTree = async (path: string, rootId = workspace) => {
+      document.querySelector<HTMLElement>(`.tree-item[data-path="${path}"][data-root-id="${rootId}"]`)!.click();
+      await loadedApp();
+    };
+
+    it("the saved file is a fixed tab: the next click in the tree leaves it", async () => {
+      await closeDraftOfPane(1);
+      await answer("Save");
+      await loadedApp();
+      await inTree("alpha.md");
+      expect(paneTabs(1)).toEqual([betaId, savedId, alphaId]);
+    }, APP_TIMEOUT);
+
+    it("so is one saved with Ctrl+S", async () => {
+      const { draftId } = await closeDraftOfPane(1);
+      await answer("Cancel");
+      await press(tabIn(1, draftId), 0);
+      expect(activePanes()).toEqual(["1"]);
+      await pressKey("s");
+      expect(paneTabs(1)).toEqual([betaId, savedId]);
+      await inTree("alpha.md");
+      expect(paneTabs(1)).toEqual([betaId, savedId, alphaId]);
+    }, APP_TIMEOUT);
+
+    it("the split closed during the save dialog: the file opens in the pane that is left (F2)", async () => {
+      const pick = Promise.withResolvers<string>();
+      await closeDraftOfPane(1, (command) => command === "save_file_dialog" ? pick.promise : undefined);
+      await answer("Save");
+      await pressKey("\\");
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      pick.resolve(`${workspace}/draft.md`);
+      await loadedApp();
+      expect(activeTabId()).toBe(savedId);
+    }, APP_TIMEOUT);
+
+    it("the split closed while the folder of the file is read: the same (F4)", async () => {
+      const read = Promise.withResolvers<FSEntry[]>();
+      await closeDraftOfPane(1, (command, args) => {
+        if (command === "save_file_dialog") return Promise.resolve(`${otherRoot}/draft.md`);
+        if (command === "read_dir" && args.path === otherRoot) return read.promise;
+      });
+      await answer("Save");
+      await pressKey("\\");
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      read.resolve([{ kind: "file", name: "draft.md", path: "draft.md" }]);
+      await loadedApp();
+      expect(activeTabId()).toBe(`${otherRoot}::draft.md`);
+    }, APP_TIMEOUT);
+
+    it("the other pane keeps the folder it had selected in the tree (F5)", async () => {
+      // Both folders have a beta.md: the marked row tells which one is selected.
+      setOpenRoots([workspace, otherRoot].map((path) => ({ id: path, path })));
+      await closeDraftOfPane(1, saveTo(`${otherRoot}/draft.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(tabIn(1, `${otherRoot}::draft.md`)).not.toBeNull();
+      await press(document.querySelector<HTMLElement>('[data-pane-index="0"]')!, 0);
+      const marked = document.querySelector<HTMLElement>(".tree-item.focused");
+      expect([marked?.dataset.path, marked?.dataset.rootId]).toEqual(["alpha.md", workspace]);
+    }, APP_TIMEOUT);
+
+    it("a draft saved in a subfolder of an open workspace opens inside that workspace", async () => {
+      await closeDraftOfPane(1, saveTo(`${workspace}/docs/deep/draft.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${workspace}::docs/deep/draft.md`]);
+      expect(editorTextIn(1)).toBe("only in memory");
+      expect(openFolders()).toEqual([workspace]);
+    }, APP_TIMEOUT);
+
+    it("with a workspace inside another, it opens in the inner one", async () => {
+      const inner = `${workspace}/docs`;
+      setOpenRoots([workspace, inner].map((path) => ({ id: path, path })));
+      await closeDraftOfPane(1, saveTo(`${inner}/draft.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${inner}::draft.md`]);
+    }, APP_TIMEOUT);
+
+    it("a folder whose name only starts like the workspace is another one", async () => {
+      await closeDraftOfPane(1, saveTo(`${workspace}-more/draft.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${workspace}-more::draft.md`]);
+      expect(openFolders()).toEqual([workspace, `${workspace}-more`]);
+    }, APP_TIMEOUT);
+
+    it("a subfolder the workspace does not list opens on its own, as before", async () => {
+      const ignored = `${workspace}/ignored`;
+      await closeDraftOfPane(1, (command, args) => {
+        if (command === "save_file_dialog") return Promise.resolve(`${ignored}/draft.md`);
+        if (command === "read_dir" && args.path === workspace) return Promise.resolve([alpha, beta]);
+      });
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${ignored}::draft.md`]);
+    }, APP_TIMEOUT);
+
+    it("saved over a file that is open, the tab shows the text that was saved", async () => {
+      const { before } = await closeDraftOfPane(1, saveTo(`${workspace}/beta.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual(before);
+      expect(editorTextIn(1)).toBe("only in memory");
+    }, APP_TIMEOUT);
+
+    it("a drawing opens too", async () => {
+      await closeDraftOfPane(1, saveTo(`${workspace}/draft.excalidraw`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${workspace}::draft.excalidraw`]);
+    }, APP_TIMEOUT);
+
+    describe("the draft stays on the screen when the saved file does not open", () => {
+      async function expectDraftStays(first: AppAnswer) {
+        const { before, draftId } = await closeDraftOfPane(1, first);
+        await answer("Save");
+        await loadedApp();
+        expect(paneTabs(1)).toEqual([...before, draftId]);
+        expect(tabIn(1, draftId).className).toContain("tab-bar-item-active");
+        expect(editorTextIn(1)).toBe("only in memory");
+      }
+
+      it("a type the app does not show", async () => {
+        await expectDraftStays(saveTo(`${workspace}/draft.txt`));
+        expect(onDisk.get(`${workspace}/draft.txt`)).toBe("only in memory");
+      }, APP_TIMEOUT);
+
+      it("a file the workspace does not list, such as a hidden one", async () => {
+        await expectDraftStays((command, args) => {
+          if (command === "save_file_dialog") return Promise.resolve(`${workspace}/.draft.md`);
+          if (command === "read_dir" && args.path === workspace) return Promise.resolve([alpha, beta]);
+        });
+      }, APP_TIMEOUT);
+
+      it("a folder that cannot be opened", async () => {
+        await expectDraftStays((command, args) => {
+          if (command === "save_file_dialog") return Promise.resolve(`${otherRoot}/draft.md`);
+          if (command === "read_dir" && args.path === otherRoot) return Promise.reject("Permission denied (os error 13)");
+        });
+      }, APP_TIMEOUT);
+
+      it("a file that cannot be read back", async () => {
+        await expectDraftStays((command, args) => {
+          if (command === "save_file_dialog") return Promise.resolve(`${workspace}/draft.md`);
+          if (command === "read_file" && args.path === `${workspace}/draft.md`) return Promise.reject("Input/output error (os error 5)");
+        });
+      }, APP_TIMEOUT);
+    });
+
+    it("saved over an open file that cannot be read back, the draft stays on the screen beside it", async () => {
+      let saved = false;
+      const { before, draftId } = await closeDraftOfPane(1, (command, args) => {
+        if (command === "save_file_dialog") {
+          saved = true;
+          return Promise.resolve(`${workspace}/beta.md`);
+        }
+        if (saved && command === "read_file" && args.path === `${workspace}/beta.md`) return Promise.reject("Input/output error (os error 5)");
+      });
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([...before, draftId]);
+      expect(tabIn(1, draftId).className).toContain("tab-bar-item-active");
+      expect(editorTextIn(1)).toBe("only in memory");
+    }, APP_TIMEOUT);
+
+    it("a cancelled save dialog moves nothing", async () => {
+      const { before, draftId, other } = await closeDraftOfPane(1);
+      const inner = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (command, args) => command === "save_file_dialog" ? null : inner(command, args));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([...before, draftId]);
+      expect(activePanes()).toEqual([String(other)]);
+    }, APP_TIMEOUT);
+  });
+
+  // MRK-261 — the real shortcuts, panes, loader, editor and preview.
+  describe("a closed tab comes back where it was (MRK-261)", () => {
+    const LINES = 1_000;
+    const text = (lines: number) => Array.from({ length: lines }, (_, index) => `line ${index}`).join("\n");
+    let onDisk: Record<string, string>;
+    const disk: AppAnswer = (command, args) => {
+      if (command !== "read_file") return undefined;
+      const found = onDisk[String(args.path).slice(workspace.length + 1)];
+      return found === undefined ? undefined : Promise.resolve(found);
+    };
+
+    beforeEach(() => {
+      workerAnswers = true;
+      workerHtml = Array.from({ length: 50 }, (_, index) => `<p>block ${index}</p>`).join("");
+      onDisk = { "alpha.md": text(LINES), "beta.md": text(LINES) };
+      // happy-dom has no layout: every block of the preview is 200px tall, and
+      // every line of the editor 14px.
+      const isContent = (el: Element) => el.classList.contains("content");
+      const nativeHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!.get!;
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+        if (this.classList.contains("cm-scroller")) return 100_000;
+        return isContent(this) ? this.querySelectorAll(".doc-body > *").length * 200 : nativeHeight.call(this);
+      });
+      // CodeMirror scrolls only an editor that has a height.
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains("cm-scroller") ? 500 : 0;
+      });
+      const nativeRect = Element.prototype.getBoundingClientRect;
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        if (this.classList.contains("cm-line")) return { top: 0, bottom: 14, height: 14, left: 0, right: 100, width: 100, x: 0, y: 0 } as DOMRect;
+        const article = this.parentElement;
+        const content = article?.classList.contains("doc-body") ? article.closest(".content") : null;
+        if (!content) return nativeRect.call(this);
+        const top = Array.from(article!.children).indexOf(this) * 200 - content.scrollTop;
+        return { top, bottom: top + 200, height: 200, left: 0, right: 100, width: 100, x: 0, y: top } as DOMRect;
+      });
+    });
+    afterEach(() => {
+      workerAnswers = false;
+      workerHtml = "<p>content</p>";
+    });
+
+    /** The first line on the screen. Not pixels: CodeMirror guesses the height
+     *  of the lines it never drew, and guesses again as it draws; in happy-dom
+     *  that also moves the edge between two lines, so one line is the margin. */
+    const topLine = (index = 0) => {
+      const view = editorIn(index);
+      const block = view.lineBlockAtHeight(view.scrollDOM.scrollTop);
+      return view.state.doc.lineAt(block.from).number;
+    };
+    const expectTopLine = (line: number, index = 0) =>
+      expect(Math.abs(topLine(index) - line), `line ${topLine(index)} is at the top, not ${line}`).toBeLessThanOrEqual(1);
+    /** Scrolls the editor as a person does, and tells the line it stops at. */
+    const scrollEditor = async (top: number) => {
+      const { scrollDOM } = editorIn(0);
+      scrollDOM.scrollTop = top;
+      scrollDOM.dispatchEvent(new Event("scroll"));
+      await loadedApp();
+      expect(topLine()).toBeGreaterThan(20);
+      return topLine();
+    };
+    const content = () => document.querySelector<HTMLElement>('[data-pane-index="0"] .preview-panel .content')!;
+    const setMode = async (label: string) => {
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+        .find((el) => (el.getAttribute("aria-label") ?? el.textContent)?.trim() === label)!.click();
+      await loadedApp();
+    };
+    const reopen = () => pressKey("T", { shiftKey: true });
+
+    async function mountTabs(mode: "Edit" | "Preview") {
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      setTabSession({ tabs: ["alpha.md", "beta.md"].map((name) => persistedTab(workspace, name)), activeTabId: alphaId }, sessionKey);
+      await mountApp({ answer: disk });
+      await loadedApp();
+      await setMode(mode);
+      expect(activeTabId()).toBe(alphaId);
+    }
+
+    it("in Edit", async () => {
+      await mountTabs("Edit");
+      const line = await scrollEditor(4_207);
+      await pressKey("w");
+      expect(tabIds()).toEqual([betaId]);
+      await reopen();
+      expect(activeTabId()).toBe(alphaId);
+      expect(editorIn(0).state.doc.lines).toBe(LINES);
+      expectTopLine(line);
+    }, APP_TIMEOUT);
+
+    it("in Preview", async () => {
+      await mountTabs("Preview");
+      content().scrollTop = 3_450;
+      await pressKey("w");
+      expect(tabIds()).toEqual([betaId]);
+      await reopen();
+      expect(activeTabId()).toBe(alphaId);
+      expect(content().scrollTop).toBe(3_450);
+    }, APP_TIMEOUT);
+
+    it("two tabs in a row, each at its own place", async () => {
+      await mountTabs("Edit");
+      const alphaLine = await scrollEditor(4_207);
+      await pressKey("w");
+      await setMode("Edit");
+      const betaLine = await scrollEditor(1_015);
+      expect(Math.abs(betaLine - alphaLine)).toBeGreaterThan(20);
+      await pressKey("w");
+      expect(tabIds()).toEqual([]);
+      for (let i = 0; i < 2; i++) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "T", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        flush();
+      }
+      await loadedApp();
+      expect(activeTabId()).toBe(alphaId);
+      expectTopLine(alphaLine);
+      await press(tabIn(0, betaId), 0);
+      tabIn(0, betaId).click();
+      await loadedApp();
+      expect(activeTabId()).toBe(betaId);
+      expectTopLine(betaLine);
+    }, APP_TIMEOUT);
+
+    /** Leaves alpha.md on the screen and comes back to it. */
+    const ways = {
+      "changing tabs": async () => {
+        for (const id of [betaId, alphaId]) {
+          tabIn(0, id).click();
+          await loadedApp();
+        }
+      },
+      "closing and reopening": async () => {
+        await pressKey("w");
+        await reopen();
+      },
+    };
+
+    describe.each(Object.keys(ways) as (keyof typeof ways)[])("%s after a change of mode (F1)", (way) => {
+      it("left in Preview, Edit is where the person last saw it", async () => {
+        await mountTabs("Edit");
+        const old = await scrollEditor(4_207);
+        await ways["changing tabs"]();
+        const last = await scrollEditor(1_015);
+        expect(Math.abs(old - last)).toBeGreaterThan(20);
+        await setMode("Preview");
+        await ways[way]();
+        expect(activeTabId()).toBe(alphaId);
+        await setMode("Edit");
+        expectTopLine(last);
+      }, APP_TIMEOUT);
+
+      it("left in Edit, Preview is where the person last saw it", async () => {
+        await mountTabs("Preview");
+        content().scrollTop = 3_450;
+        await ways["changing tabs"]();
+        content().scrollTop = 1_250;
+        const removed = content();
+        await setMode("Edit");
+        removed.scrollTop = 0;
+        await ways[way]();
+        expect(activeTabId()).toBe(alphaId);
+        await setMode("Preview");
+        expect(content().scrollTop).toBe(1_250);
+      }, APP_TIMEOUT);
+    });
+
+    it("Preview, Edit and Preview again in one visit shows the last place (F1)", async () => {
+      await mountTabs("Preview");
+      content().scrollTop = 3_450;
+      await ways["changing tabs"]();
+      content().scrollTop = 1_250;
+      const removed = content();
+      await setMode("Edit");
+      removed.scrollTop = 0;
+      await setMode("Preview");
+      expect(content().scrollTop).toBe(1_250);
+    }, APP_TIMEOUT);
+
+    it("moved to the other pane, and back when the split closes, in Preview (F1)", async () => {
+      await mountTabs("Edit");
+      const line = await scrollEditor(4_207);
+      await setMode("Preview");
+      tabIn(0, alphaId).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+      await loadedApp();
+      Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+        .find((el) => /split pane|other pane/i.test(el.textContent ?? ""))!.click();
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([alphaId]);
+      await setMode("Edit");
+      expectTopLine(line, 1);
+      await setMode("Preview");
+      await pressKey("\\");
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      tabIn(0, alphaId).click();
+      await loadedApp();
+      await setMode("Edit");
+      expectTopLine(line);
+    }, APP_TIMEOUT);
+
+    it("a closed tab gives nothing to the same file opened from the tree (F1)", async () => {
+      await mountTabs("Edit");
+      tabIn(0, betaId).click();
+      await loadedApp();
+      await setMode("Preview");
+      tabIn(0, alphaId).click();
+      await loadedApp();
+      await scrollEditor(4_207);
+      await setMode("Preview");
+      await pressKey("w");
+      expect(activeTabId()).toBe(betaId);
+      document.querySelector<HTMLElement>('.tree-item[data-path="alpha.md"]')!.click();
+      await loadedApp();
+      await ways["changing tabs"]();
+      await setMode("Edit");
+      expect(topLine()).toBe(1);
+    }, APP_TIMEOUT);
+
+    it("a tab left before the next frame keeps its place (F5)", async () => {
+      await mountTabs("Edit");
+      const line = await scrollEditor(4_207);
+      tabIn(0, betaId).click();
+      await loadedApp();
+      await setMode("Edit");
+      // No timer and no frame runs between the two clicks.
+      for (const id of [alphaId, betaId]) {
+        tabIn(0, id).click();
+        flush();
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      }
+      await loadedApp();
+      expect(activeTabId()).toBe(betaId);
+      tabIn(0, alphaId).click();
+      await loadedApp();
+      expectTopLine(line);
+    }, APP_TIMEOUT);
+
+    it("closed in Edit, the place it had in Preview is still there", async () => {
+      await mountTabs("Preview");
+      content().scrollTop = 3_450;
+      for (const id of [betaId, alphaId]) {
+        tabIn(0, id).click();
+        await loadedApp();
+      }
+      const removed = content();
+      await setMode("Edit");
+      expect(removed.isConnected).toBe(false);
+      // A browser forgets the scroll of an element it removed; happy-dom keeps it.
+      removed.scrollTop = 0;
+      await pressKey("w");
+      await reopen();
+      await setMode("Preview");
+      expect(activeTabId()).toBe(alphaId);
+      expect(content().scrollTop).toBe(3_450);
+    }, APP_TIMEOUT);
+
+    it("a file that became shorter opens at its end, with no error", async () => {
+      await mountTabs("Edit");
+      await scrollEditor(4_207);
+      await pressKey("w");
+      onDisk["alpha.md"] = text(20);
+      await reopen();
+      expect(editorIn(0).state.doc.lines).toBe(20);
+      const last = editorIn(0).lineBlockAt(editorIn(0).state.doc.length);
+      expect(last.top).toBeGreaterThan(200);
+      expect(topLine()).toBeGreaterThanOrEqual(19);
+      expect(document.querySelector(".error")).toBeNull();
+    }, APP_TIMEOUT);
+
+    it("a shorter preview opens at its end", async () => {
+      await mountTabs("Preview");
+      content().scrollTop = 3_450;
+      await pressKey("w");
+      workerHtml = "<p>one</p><p>two</p>";
+      onDisk["alpha.md"] = text(2);
+      await reopen();
+      expect(content().scrollTop).toBe(400);
+    }, APP_TIMEOUT);
+
+    it("a file that is gone reopens its tab and shows no text of it", async () => {
+      await mountTabs("Edit");
+      await scrollEditor(4_207);
+      await pressKey("w");
+      const inner = invoke.getMockImplementation()!;
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "read_file" && args.path === `${workspace}/alpha.md`) throw missing;
+        return inner(command, args);
+      });
+      await reopen();
+      expect(activeTabId()).toBe(alphaId);
+      expect(document.querySelector('[data-pane-index="0"] .cm-editor')).toBeNull();
+      await pressKey("w");
+      expect(activeTabId()).toBe(betaId);
+    }, APP_TIMEOUT);
+
+    it("a tab moved to the other pane opens there at the same place", async () => {
+      await mountTabs("Edit");
+      const line = await scrollEditor(4_207);
+      tabIn(0, alphaId).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+      await loadedApp();
+      const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+        .find((el) => /split pane|other pane/i.test(el.textContent ?? ""));
+      expect(item).toBeDefined();
+      item!.click();
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([alphaId]);
+      expectTopLine(line, 1);
     }, APP_TIMEOUT);
   });
 

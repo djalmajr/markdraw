@@ -8,7 +8,7 @@ import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts";
 import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { fileKind } from "@markdraw/core/utils.ts";
-import type { AppState } from "../composables/create-app-state.ts";
+import { holdsDocument, type AppState } from "../composables/create-app-state.ts";
 import { createFileTreeExpansion } from "../composables/create-file-tree-expansion.ts";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabStore } from "../composables/create-tab-store.ts";
@@ -455,17 +455,31 @@ export function AppShell(props: AppShellProps) {
     return index === 0 ? ratio : 1 - ratio;
   }
 
-  // Visible panes: hide secondary panes when no workspace is open. The
-  // persisted layout might restore 2 panes from a prior session; with
-  // no workspace each empty pane shows the dropzone EmptyState — which
-  // duplicates the affordance and confuses the welcome screen. We
-  // keep the persisted state intact so reopening a workspace brings
-  // the split back automatically; we just don't render pane[1] yet.
+  // Visible panes: hide a second pane without a document when no workspace
+  // is open. The persisted layout might restore 2 panes from a prior
+  // session; with no workspace each empty pane shows the dropzone
+  // EmptyState — which duplicates the affordance and confuses the welcome
+  // screen. We keep the persisted state intact so reopening a workspace
+  // brings the split back automatically; we just don't render pane[1] yet.
+  // A draft belongs to no workspace, so its pane stays (MRK-276).
   const visiblePanes = createMemo(() => {
     const all = s.paneManager.panes();
-    if (!props.hasRoot) return all.slice(0, 1);
+    if (!props.hasRoot && !all.slice(1).some(holdsDocument)) return all.slice(0, 1);
     return all;
   });
+
+  // The pane in use left the screen while pane 0 shows a document: the
+  // keyboard, the toolbar and Save act on the pane in use, so it is pane 0
+  // now. With no document at all the saved layout stays as it is.
+  createEffect(
+    () => {
+      const visible = visiblePanes();
+      return s.paneManager.activePaneIndex() >= visible.length && holdsDocument(visible[0]!);
+    },
+    (stranded) => {
+      if (stranded) s.paneManager.setActivePane(0);
+    },
+  );
 
   /**
    * Single drag handler for the cross-pane DragDropProvider. Three

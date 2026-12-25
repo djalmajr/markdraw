@@ -286,3 +286,29 @@ describe("createPaneManager collapse merge — browser build (F1/F3)", () => {
     ]);
   });
 });
+
+describe("closing the split keeps the place of its tabs (MRK-261, MRK-267)", () => {
+  it("the tab on the screen brings the place it has now, a background one the place it was left at", () => {
+    const m = createPaneManager();
+    m.splitFromActive();
+    flush();
+    const right = m.panes()[1]!;
+    const back = right.tabs.openTab(fe("back.png"), "root");
+    const mediaView = { kind: "image", fit: false, scale: 2, tx: 30, ty: -40 } as const;
+    right.tabs.setScrollCapture((id) => (id === back
+      ? { mediaView }
+      : { previewScrollTop: 640, previewScrollAnchor: { blockIndex: 3, offset: -8 } }));
+    flush();
+    right.tabs.openTab(fe("front.md"), "root");
+    flush();
+
+    m.collapseRightPane();
+    flush();
+
+    const left = m.panes()[0]!.tabs;
+    expect(left.findTabByFile("back.png", "root")).toMatchObject({ mediaView, previewScrollTop: 0 });
+    expect(left.findTabByFile("front.md", "root")).toMatchObject({
+      previewScrollTop: 640, previewScrollAnchor: { blockIndex: 3, offset: -8 },
+    });
+  });
+});

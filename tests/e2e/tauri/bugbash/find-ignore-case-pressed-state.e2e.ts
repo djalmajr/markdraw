@@ -6,12 +6,9 @@
 // contradicts the behaviour at every point. Verdict: app defect
 // (a11y state), one cause for both bars. Both bars render the same
 // SearchOverlay toggle (packages/ui/src/components/
-// search-overlay.tsx): it signals the active option only with the
-// CSS class `search-option-btn-active`, never `aria-pressed`, while
-// the semantic reader (e2e-tauri src/reader.ts) — like
-// assistive tech — reports `pressed` only from `aria-pressed`.
-// The ui-sdk Toggle used by the surrounding toolbars does set it.
-// Expected failure until the button exposes aria-pressed.
+// search-overlay.tsx), which signalled the active option only with a
+// CSS class. Fixed by MRK-222: the button carries `aria-pressed`, as
+// the ui-sdk Toggle of the surrounding toolbars does.
 // NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
 // busy — phase 2 runs these drafts and adjusts locators).
 import { cpSync, rmSync } from "node:fs";
@@ -64,7 +61,6 @@ describe("bugbash PV-6/PV-7 Ignore case pressed state", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "PV-6 app defect (a11y): Ignore case is active by default but exposes no aria-pressed, so its state contradicts the matching behaviour",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -80,9 +76,7 @@ describe("bugbash PV-6/PV-7 Ignore case pressed state", () => {
       await expect(screen.getByText("1/2")).toBeVisible();
 
       // …so the toggle must read pressed, and follow each press.
-      // Read the DOM: the toggle's state is a class today, and the
-      // reader's attribute map never carries aria-pressed either way
-      // — 'absent' here is exactly the PV-6 defect assertion.
+      // Read the DOM: 'absent' here is the PV-6 defect.
       const ignoreCasePressed = async (): Promise<string> =>
         String(
           await tauri.evalJs(
@@ -105,7 +99,6 @@ describe("bugbash PV-6/PV-7 Ignore case pressed state", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "PV-7 app defect (a11y): same SearchOverlay toggle in the preview bar — active by default, never exposes aria-pressed",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
