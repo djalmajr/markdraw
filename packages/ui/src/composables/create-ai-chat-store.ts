@@ -150,6 +150,9 @@ export interface SentWith extends Pick<AiParkedDraft, "items" | "tokens"> {
   /** The turn came with a duplicated chat, whose own list does not have the
    *  items: an edit of the turn has to bring them all. */
   copied?: true;
+  /** Not known, only what could be found: the message is from before the app
+   *  started, and just the ids of its items are stored. */
+  guessed?: true;
 }
 
 /** Options of a send. */
@@ -194,6 +197,9 @@ export interface AiChatStore {
   withdrawQueued(matches: (file: { kind?: string; path?: string; rootId?: string }) => boolean): void;
   /** What the user turn at `index` was sent with. */
   sentWith(index: number): SentWith | undefined;
+  /** The same, without a guess from the items attached now: what a chat that is
+   *  closed keeps. */
+  recordedSentWith(index: number): SentWith | undefined;
   /** Edit a PAST user turn and re-run from it: truncates the history to the
    *  turns before `index`, pushes the edited text as the new user turn and
    *  streams a fresh reply — everything after the edited turn is dropped.
@@ -456,16 +462,19 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   }
 
   /** What a turn of the conversation was sent with. A turn from before the app
-   *  started only left the ids of its items: the ones attached now go, and
-   *  never one that it did not have. */
+   *  started only left the ids of its items: the ones attached now go, then the
+   *  ones that were found when the chat was duplicated, and never one that it
+   *  did not have. It is looked up each time, as they can be attached later. */
   function sentWithOf(turn: ChatTurn): SentWith {
-    const ids = new Set(turn.context?.map(({ id }) => id));
-    return (
-      sentWith.get(turn) ?? {
-        items: getAiDraftRegistry().items(sessionId).filter(({ id }) => ids.has(id)),
-        tokens: [],
-      }
-    );
+    const known = sentWith.get(turn);
+    if (known && !known.guessed) return known;
+    const found = [...getAiDraftRegistry().items(sessionId), ...(known?.items ?? [])];
+    return {
+      tokens: [],
+      ...known,
+      items: (turn.context ?? []).flatMap(({ id }) => found.find((item) => item.id === id) ?? []),
+      guessed: true,
+    };
   }
 
   /** Send now, then what waits. When it cannot be made, nothing changes in the
@@ -881,6 +890,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     sentWith: (index) => {
       const turn = messages()[index];
       return turn?.role === "user" ? sentWithOf(turn) : undefined;
+    },
+    recordedSentWith: (index) => {
+      const turn = messages()[index];
+      return turn && sentWith.get(turn);
     },
     editAndResend,
     retryLast,

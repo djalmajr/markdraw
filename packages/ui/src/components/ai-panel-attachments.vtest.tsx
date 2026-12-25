@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRoot, createSignal, flush, Show } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { setChatMessages, setChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
+import { getChatMessages, setChatMessages, setChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
 import type { AIMessage, AIProvider } from "@markdraw/ai/types.ts";
 import { createAppState, type ThemeMode } from "../composables/create-app-state.ts";
 import { AiPanel, type AiMentionEntry } from "./ai-panel.tsx";
@@ -618,6 +618,34 @@ describe("a duplicated chat (review F1)", () => {
     expect(chips()).toEqual(["alpha.md"]);
   });
 
+  it.each(["cancelled", "sent"])(
+    "a file added again during the edit, with its chip there already, stays when the edit is %s",
+    async (how) => {
+      const { a } = await answered();
+      duplicate(a);
+      button("Edit and resend");
+      expect(chips()).toEqual(["alpha.md"]);
+      a.tree(ALPHA);
+      a.tree(GAMMA);
+      expect(chips()).toEqual(["alpha.md", "gamma.md"]);
+      if (how === "cancelled") button("Cancel editing");
+      else expect((await resent(a)).sort()).toEqual(["alpha.md-TEXT", "beta.md-TEXT", "gamma.md-TEXT"]);
+      expect(chips()).toEqual(["alpha.md", "gamma.md"]);
+      expect(pills()).toEqual([]);
+    },
+  );
+
+  it("added again during the edit, it stays also when the chat is left and the edit cancelled later", async () => {
+    const { a } = await answered();
+    const copy = duplicate(a);
+    button("Edit and resend");
+    a.tree(ALPHA);
+    act(() => a.state.newChat());
+    act(() => a.chats.activateSession(copy));
+    button("Cancel editing");
+    expect(chips()).toEqual(["alpha.md"]);
+  });
+
   it("in the source, an edit does not bring back a file taken out since", async () => {
     const { a } = await answered();
     takeOut("alpha.md");
@@ -714,6 +742,157 @@ describe("a duplicated chat (review F1)", () => {
     button("Regenerate");
     await waitFor(() => expect(a.requests()).toHaveLength(2));
     expect(a.requests()[1]!.files).toEqual(["alpha.md-TEXT"]);
+  });
+});
+
+describe("a message from before the app started (review 2, F1)", () => {
+  /** A message that went with alpha and beta from the tree, after a restart:
+   *  only their ids are known. */
+  async function started() {
+    const before = app();
+    before.tree(ALPHA);
+    before.tree(BETA);
+    send("one");
+    await before.answer();
+    const chat = before.chats.activeId()!;
+    const a = restart(before, chat);
+    act(() => a.state.openChatFromHistory(chat));
+    return { a, chat };
+  }
+  const reopen = (a: ReturnType<typeof app>, chat: string): void => {
+    act(() => a.state.closeChat(chat));
+    act(() => a.state.openChatFromHistory(chat));
+  };
+  const LEAVE: [string, (a: ReturnType<typeof app>, chat: string) => void][] = [
+    ["closed and opened", reopen],
+    ["duplicated", (a, chat) => act(() => a.state.forkChat(chat))],
+    ["duplicated from the history", (a, chat) => {
+      act(() => a.state.closeChat(chat));
+      act(() => a.state.forkChat(chat));
+    }],
+  ];
+
+  it.each(LEAVE)("%s, and its file attached again: Regenerate sends it", async (_how, leave) => {
+    const { a, chat } = await started();
+    leave(a, chat);
+    a.tree(ALPHA);
+    a.tree(GAMMA);
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["alpha.md-TEXT"]);
+  });
+
+  it.each(LEAVE)("%s, and its file attached again: Edit and resend sends it", async (_how, leave) => {
+    const { a, chat } = await started();
+    leave(a, chat);
+    a.tree(ALPHA);
+    button("Edit and resend");
+    expect(chips()).toEqual(["alpha.md"]);
+    type("one changed");
+    enter();
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["alpha.md-TEXT"]);
+  });
+
+  it.each(LEAVE.slice(0, 2))("%s with one of its files attached: the other one still goes when it is back", async (_how, leave) => {
+    const { a, chat } = await started();
+    a.tree(ALPHA);
+    leave(a, chat);
+    a.tree(BETA);
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["alpha.md-TEXT", "beta.md-TEXT"]);
+  });
+
+  it("a file attached when the chat closed, and taken out later, does not go", async () => {
+    const { a, chat } = await started();
+    a.tree(ALPHA);
+    reopen(a, chat);
+    takeOut("alpha.md");
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual([]);
+  });
+});
+
+describe("the storage is full when the chat closes (review 2, F2)", () => {
+  /** "one" went with alpha and is stored; what `then` does is not. Then the
+   *  chat is closed and opened: "one" is what it has. */
+  async function halfStored(then: (a: ReturnType<typeof app>) => void) {
+    const a = app();
+    const chat = a.chats.activeId()!;
+    a.tree(ALPHA);
+    send("one");
+    await a.answer();
+    takeOut("alpha.md");
+    // The first message is stored by itself, a moment after its reply.
+    await waitFor(() => expect(getChatMessages(chat)).toHaveLength(2));
+    const real = localStorage;
+    vi.stubGlobal(
+      "localStorage",
+      new Proxy(real, {
+        get: (target, name) => {
+          const value = Reflect.get(target, name) as unknown;
+          if (name !== "setItem") return typeof value === "function" ? value.bind(target) : value;
+          return (key: string, text: string) => {
+            if (key.includes(chat)) throw new DOMException("full", "QuotaExceededError");
+            target.setItem(key, text);
+          };
+        },
+      }),
+    );
+    onTestFinished(() => void vi.unstubAllGlobals());
+    a.tree(BETA);
+    then(a);
+    await a.answer();
+    act(() => a.state.aiContextItems().forEach(({ id }) => a.state.removeAiContext(id)));
+    act(() => a.state.closeChat(chat));
+    act(() => a.state.openChatFromHistory(chat));
+    vi.unstubAllGlobals();
+    expect(a.chats.activeStore().messages().map(({ content }) => content)).toEqual(["one", "ok"]);
+    return a;
+  }
+
+  it.each<[string, (a: ReturnType<typeof app>) => void, string?]>([
+    ["another message", () => send("two")],
+    ["the same one, edited to other words", () => {
+      button("Edit and resend");
+      type("other words");
+      enter();
+    }],
+    ["the same one, sent again with the same words and another file", () => {
+      button("Edit and resend");
+      later();
+      enter();
+    }],
+    ["the same one, edited to other words with a newer text of its file", (a) => {
+      takeOut("beta.md");
+      a.tree(ALPHA, "newer-TEXT");
+      button("Edit and resend");
+      type("other words");
+      enter();
+    }, "newer-TEXT"],
+  ])("the message that stayed does not get the file of what was lost: %s", async (_what, then, lost = "beta.md-TEXT") => {
+    const a = await halfStored(then);
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(3));
+    expect(a.requests()[1]!.files).toEqual([lost]);
+    expect(a.requests()[2]).toEqual({ files: [], words: "one" });
+  });
+
+  it("a message longer than what is stored of it keeps its files", async () => {
+    const a = app();
+    const chat = a.chats.activeId()!;
+    a.tree(ALPHA);
+    send("word ".repeat(10_100));
+    await a.answer();
+    takeOut("alpha.md");
+    act(() => a.state.closeChat(chat));
+    act(() => a.state.openChatFromHistory(chat));
+    expect(a.chats.activeStore().messages()[0]!.content).toContain("[truncated]");
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests().map(({ files }) => files)).toEqual([["alpha.md-TEXT"], ["alpha.md-TEXT"]]);
   });
 });
 

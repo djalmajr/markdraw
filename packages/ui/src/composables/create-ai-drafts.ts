@@ -305,7 +305,13 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       const key = itemKey(item);
       const first = (claims.get(sessionId) ?? []).find(({ entry }) => mentionKey(entry) === key);
       if (!first) {
-        attachItems(sessionId, [item]);
+        // Added again while its chip is there: it stays as it is, but it is
+        // the person's now, and no more the one that an edit brought and takes
+        // away (that one is told by the object, see `AiParkedEdit.brought`).
+        const list = lists.get(sessionId) ?? [];
+        if (list.some(({ id }) => id === item.id)) {
+          setItems(sessionId, list.map((one) => (one.id === item.id ? { ...one } : one)));
+        } else attachItems(sessionId, [item]);
         return;
       }
       dropClaims(sessionId, [first]);

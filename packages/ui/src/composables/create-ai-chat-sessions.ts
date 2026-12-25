@@ -19,6 +19,7 @@ import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import {
   type PersistedChatMessage,
   type PersistedChatSessionMeta,
+  capMessages,
   deleteChatMessages,
   enforceSessionCap,
   getChatMessages,
@@ -198,15 +199,32 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     return wireId;
   }
 
-  // What the messages of a closed chat were sent with, by index. In memory only.
-  const closedSentWith = new Map<string, (SentWith | undefined)[]>();
-  const sentWithIn = (store: AiChatStore) => durableTurns(store).map((_, i) => store.sentWith(i));
-  /** The stored messages of a closed chat, and what each was sent with. The
-   *  store keeps only the last ones of a long chat, so they match from the end. */
+  // The messages of a closed chat as they are stored, and what each was sent
+  // with. In memory only.
+  const closedSentWith = new Map<string, { stored: PersistedChatMessage; sent: SentWith | undefined }[]>();
+  function keepSentWith(id: string, store: AiChatStore): void {
+    const turns = durableTurns(store);
+    const stored = capMessages(mapTurns(turns));
+    // Only the last messages of a long chat are stored.
+    const cut = turns.length - stored.length;
+    closedSentWith.set(
+      id,
+      stored.map((message, i) => ({ stored: message, sent: store.recordedSentWith(cut + i) })),
+    );
+  }
+  const isSameMessage = (a: PersistedChatMessage, b: PersistedChatMessage | undefined): boolean =>
+    a.role === b?.role &&
+    a.content === b.content &&
+    (a.context ?? []).map(({ id }) => id).join("\n") === (b.context ?? []).map(({ id }) => id).join("\n");
+  /** The stored messages of a closed chat, and what each was sent with. When
+   *  they are not the ones it had (the storage was full, and older ones stayed),
+   *  nothing is known: a message must not get the files of another. */
   function closedTurns(id: string): { turns: ChatTurn[]; sent: (SentWith | undefined)[] } {
-    const turns = hydrateTurns(getChatMessages(id));
-    const sent = closedSentWith.get(id) ?? [];
-    return { turns, sent: sent.slice(Math.max(0, sent.length - turns.length)) };
+    const messages = getChatMessages(id);
+    const kept = closedSentWith.get(id) ?? [];
+    const same =
+      kept.length === messages.length && kept.every(({ stored }, i) => isSameMessage(stored, messages[i]));
+    return { turns: hydrateTurns(messages), sent: same ? kept.map(({ sent }) => sent) : [] };
   }
 
   function flushIndex(): void {
@@ -408,7 +426,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     if (rec) {
       if (persistPartial) {
         flushMessages(id, durableTurns(rec.store));
-        closedSentWith.set(id, sentWithIn(rec.store));
+        keepSentWith(id, rec.store);
       }
       rec.store.cancel();
       rec.dispose();
@@ -471,12 +489,16 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     // closed/archived source → its persisted messages.
     const rec = records.get(id);
     const source = rec
-      ? { turns: durableTurns(rec.store).map((t) => ({ ...t })), sent: sentWithIn(rec.store) }
+      ? { turns: durableTurns(rec.store).map((t) => ({ ...t })), sent: durableTurns(rec.store).map((_, i) => rec.store.sentWith(i)) }
       : closedTurns(id);
     const { turns } = source;
     // The messages of the copy were sent with what they had in the source. The
     // attached list of the copy starts empty.
-    const sent = source.sent.map((one) => one && { ...one, copied: true as const });
+    const sent = turns.map((turn, i): SentWith | undefined =>
+      turn.role === "user"
+        ? { ...(source.sent[i] ?? { items: [], tokens: [], guessed: true }), copied: true }
+        : undefined,
+    );
     const firstUser = turns.find((t) => t.role === "user");
     const forkId = newId();
     const now = Date.now();
