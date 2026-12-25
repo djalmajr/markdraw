@@ -4911,6 +4911,46 @@ kbd.shortcuts-help-key {
     transform: none !important;
   }
 
+  /* Nothing scrolls on paper: what is wider than the page wraps or shrinks. What
+     can do neither passes the edge of its box, and the engine makes the whole
+     document a little smaller for it. Cut by its box, it would be lost. */
+  .doc-body .table-wrapper,
+  .doc-body .katex-display {
+    overflow: visible;
+  }
+
+  .frontmatter-value,
+  .frontmatter-link {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* A table that scrolls on the screen is printed as with "Wrap tables" on. */
+  .doc-body .table-wrapper > table {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  .doc-body .table-wrapper :is(th, td) {
+    overflow-wrap: anywhere;
+  }
+
+  /* A formula breaks after its operators, as one inside a line of text does. */
+  .doc-body .katex-display > .katex {
+    white-space: normal;
+  }
+
+  .doc-body img[data-size="original"] {
+    max-width: 100%;
+  }
+
+  /* A drawing with no `viewBox` cannot shrink: it would be cut. */
+  .doc-body .kroki svg[viewBox] {
+    max-width: 100%;
+    height: auto !important;
+  }
+
   /* The margin below the last block would open one more page, blank, when the
      text ends at the end of a page. */
   .doc-body > :last-child,

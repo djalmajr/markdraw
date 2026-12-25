@@ -6,6 +6,7 @@
 // any box around a document that is clipped again, which is how the end of the
 // text was lost, and any piece of the window that is printed again.
 import { readFileSync } from "node:fs";
+import { EditorView } from "@codemirror/view";
 import { createComponent, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
@@ -61,9 +62,10 @@ beforeEach(() => {
     removeEventListener() {}
   });
   sheet = document.createElement("style");
+  // In the order of the app: the sheet of the preview, then this one (main.tsx).
   // The directives of Tailwind are not CSS; its `@theme` and `@layer` blocks say
   // nothing about the paper.
-  sheet.textContent = readFileSync("src/styles/index.css", "utf8").replace(/^@(import|source|custom-variant)\b[^;]*;/gm, "");
+  sheet.textContent = ["asciidoc.css", "index.css"].map((name) => readFileSync(`src/styles/${name}`, "utf8")).join("\n").replace(/^@(import|source|custom-variant)\b[^;]*;/gm, "");
   document.head.append(sheet);
 });
 
@@ -173,9 +175,15 @@ describe("the paper of an exported document (MRK-291)", () => {
     // The strip of a text that was not saved, the buttons of the window (not drawn on macOS) and a dialog.
     for (const name of ["pane-notice", "win-controls"]) document.querySelector(name === "pane-notice" ? ".pane-view" : "#root")!.append(Object.assign(document.createElement("div"), { className: name }));
     document.body.append(Object.assign(document.createElement("section"), { className: "beside-the-app" }));
+    // A notice (toast) is a popover inside the app.
+    const notice = Object.assign(document.createElement("div"), { className: "open-notice" });
+    notice.setAttribute("popover", "manual");
+    document.querySelector("#root")!.append(notice);
+    notice.style.display = "block";
+    expect(shown(notice)).toBe(true);
     try {
       onPaper();
-      for (const piece of [...pieces, ".pane-notice", ".win-controls", ".beside-the-app"]) {
+      for (const piece of [...pieces, ".pane-notice", ".win-controls", ".beside-the-app", ".open-notice"]) {
         expect([piece, all(piece).filter(shown).length]).toEqual([piece, 0]);
       }
       expect(getComputedStyle(paneAt(1)).opacity).toBe("1");
@@ -188,10 +196,15 @@ describe("the paper of an exported document (MRK-291)", () => {
 
   it("the last block of a document leaves no margin below it, and the others keep theirs", async () => {
     await mount(["b.md"], "preview");
-    const [first, quote] = Array.from(document.querySelector(".doc-body")!.children) as HTMLElement[];
-    for (const el of [first!, quote!, quote!.firstElementChild as HTMLElement]) el.style.marginBottom = "16px";
+    const article = document.querySelector(".doc-body")!;
+    article.innerHTML = "<p>first</p><ul><li>one</li><li><blockquote><p>before</p><p>last</p></blockquote></li></ul>";
+    const blocks = all("*", article);
+    for (const el of blocks) el.style.marginBottom = "16px";
     onPaper();
-    expect([first!, quote!, quote!.firstElementChild!].map((el) => getComputedStyle(el).marginBottom)).toEqual(["16px", "0px", "0px"]);
+    // The end of the text is four boxes deep: the list, its last item, the quote, its last paragraph.
+    expect(blocks.map((el) => [el.localName, getComputedStyle(el).marginBottom])).toEqual([
+      ["p", "16px"], ["ul", "0px"], ["li", "16px"], ["li", "0px"], ["blockquote", "0px"], ["p", "16px"], ["p", "0px"],
+    ]);
   }, TIMEOUT);
 
   it("in Edit there is no preview to print: the whole text of the editor goes to the paper, of both panes", async () => {
@@ -213,6 +226,43 @@ describe("the paper of an exported document (MRK-291)", () => {
     onPaper("screen");
     await exportPdf();
     expect(texts()).toHaveLength(2);
+  }, TIMEOUT);
+
+  it("in Edit, what was typed and is not saved goes to the paper", async () => {
+    await mount(["a.md"], "edit");
+    await exportPdf();
+    EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!.dispatch({ changes: { from: 0, insert: "typed now\n" } });
+    await settle();
+    await exportPdf();
+    expect(all(".print-text").map((el) => el.textContent)).toEqual([`typed now\n${LONG}`]);
+  }, TIMEOUT);
+
+  it("what is wider than the page wraps or shrinks, and no box of the document cuts it", async () => {
+    await mount(["b.md"], "preview");
+    const article = document.querySelector<HTMLElement>(".doc-body")!;
+    article.classList.remove("doc-tables-wrap");
+    article.innerHTML = `<div class="table-wrapper"><table><tbody><tr><td>cell</td></tr></tbody></table></div>
+      <span class="katex-display"><span class="katex">sum</span></span>
+      <div class="frontmatter-value"><a class="frontmatter-link">address</a></div>
+      <div class="doc-img-scroll"><img data-size="original"></div>
+      <div class="kroki"><svg viewBox="0 0 2400 300" style="width: 2400px; height: 300px"></svg><svg width="900" height="300" style="height: 300px"></svg></div>`;
+    const style = (selector: string) => getComputedStyle(article.querySelector(selector)!);
+    expect([".table-wrapper", ".katex-display"].map((box) => style(box).overflowX)).toEqual(["auto", "auto"]);
+    onPaper();
+    for (const box of [".table-wrapper", ".katex-display"]) expect([box, style(box).overflow]).toEqual([box, "visible"]);
+    for (const text of [".frontmatter-value", ".frontmatter-link"]) {
+      expect([text, style(text).whiteSpace, style(text).overflowWrap]).toEqual([text, "normal", "anywhere"]);
+    }
+    const table = style("table");
+    expect([table.width, table.minWidth, table.tableLayout]).toEqual(["100%", "0", "fixed"]);
+    expect(style("td").overflowWrap).toBe("anywhere");
+    expect(style(".katex").whiteSpace).toBe("normal");
+    expect(style("img").maxWidth).toBe("100%");
+    const [scales, fixed] = all("svg", article).map((el) => getComputedStyle(el));
+    expect([scales!.maxWidth, scales!.height]).toEqual(["100%", "auto"]);
+    // Without a viewBox it would be cut, not made smaller.
+    expect([fixed!.maxWidth, fixed!.height]).not.toContain("100%");
+    expect(fixed!.height).toBe("300px");
   }, TIMEOUT);
 
   it("with a preview on the screen, the text of the editor is not printed too", async () => {

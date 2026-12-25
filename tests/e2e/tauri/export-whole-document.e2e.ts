@@ -80,7 +80,7 @@ describe("export-pdf: the whole document is on the paper (MRK-291)", () => {
 
       for (const mode of ["Preview", "Edit"]) {
         await screen.getByRole("banner").getByRole("tab", mode, { exact: true }).tap();
-        await expect(screen.getByRole("tab", mode, { exact: true })).toHaveAttribute("aria-selected", "true");
+        await expect(screen.getByRole("tab", mode, { exact: true })).toBeSelected();
         await takeThePaper(tauri);
         await screen.getByRole("button", "Menu").tap();
         await screen.getByRole("menuitem", "Export PDF").tap();
