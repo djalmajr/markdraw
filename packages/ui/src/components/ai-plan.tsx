@@ -48,9 +48,9 @@ export function AiPlan(props: AiPlanProps): JSX.Element {
     <Plan
       actions={
         <button
-          aria-label={(useLocale(), m.ai_context_remove())}
+          aria-label={(useLocale(), m.ai_plan_dismiss())}
           class="flex cursor-pointer items-center justify-center rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
-          title={(useLocale(), m.ai_context_remove())}
+          title={(useLocale(), m.ai_plan_dismiss())}
           type="button"
           onClick={() => props.onClear()}
         >

@@ -6,6 +6,8 @@ import IconRedo2 from "~icons/lucide/redo-2";
 import IconSearch from "~icons/lucide/search";
 import IconArrowUpDown from "~icons/lucide/arrow-up-down";
 import IconUndo2 from "~icons/lucide/undo-2";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 import { Toggle } from "./ui/toggle.tsx";
 import { Separator } from "./ui/separator.tsx";
 import {
@@ -43,21 +45,26 @@ interface EditorToolbarProps {
   onToggleSyncScroll: () => void;
 }
 
+/** "Spaces: 2", in the language of the screen. */
+function indentOption(mode: IndentMode, size: number): string {
+  useLocale();
+  return `${mode === "tabs" ? m.settings_editor_indent_tabs() : m.settings_editor_indent_spaces()}: ${size}`;
+}
+
 export function EditorToolbar(props: EditorToolbarProps) {
   function indentLabel() {
-    const mode = props.indentMode === "tabs" ? "Tabs" : "Spaces";
-    return `${mode}: ${props.indentSize}`;
+    return indentOption(props.indentMode, props.indentSize);
   }
 
   return (
     <div class="editor-toolbar no-print space-x-0.5">
       <Tooltip>
         <TooltipTrigger
-          aria-label="Find in editor"
+          aria-label={(useLocale(), m.editor_find())}
           render={(triggerProps) => (
             <Toggle
               {...triggerProps}
-              aria-label="Find in editor"
+              aria-label={(useLocale(), m.editor_find())}
               size="sm"
               pressed={props.searchOpen}
               onChange={() => props.onToggleFind()}
@@ -66,40 +73,40 @@ export function EditorToolbar(props: EditorToolbarProps) {
             </Toggle>
           )}
         />
-        <TooltipContent>Find in editor</TooltipContent>
+        <TooltipContent>{(useLocale(), m.editor_find())}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger
           as="button"
           class="content-toolbar-btn"
-          aria-label="Undo"
+          aria-label={(useLocale(), m.editor_undo())}
           aria-disabled={props.canUndo ? "false" : "true"}
           onClick={() => { if (props.canUndo) props.onUndo(); }}
         >
           <IconUndo2 width={14} height={14} />
         </TooltipTrigger>
-        <TooltipContent>Undo</TooltipContent>
+        <TooltipContent>{(useLocale(), m.editor_undo())}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger
           as="button"
           class="content-toolbar-btn"
-          aria-label="Redo"
+          aria-label={(useLocale(), m.editor_redo())}
           aria-disabled={props.canRedo ? "false" : "true"}
           onClick={() => { if (props.canRedo) props.onRedo(); }}
         >
           <IconRedo2 width={14} height={14} />
         </TooltipTrigger>
-        <TooltipContent>Redo</TooltipContent>
+        <TooltipContent>{(useLocale(), m.editor_redo())}</TooltipContent>
       </Tooltip>
       <Separator orientation="vertical" class="content-toolbar-separator" />
       <Tooltip>
         <TooltipTrigger
-          aria-label="Show line numbers"
+          aria-label={(useLocale(), m.editor_show_line_numbers())}
           render={(triggerProps) => (
             <Toggle
               {...triggerProps}
-              aria-label="Show line numbers"
+              aria-label={(useLocale(), m.editor_show_line_numbers())}
               size="sm"
               pressed={props.showLineNumbers}
               onChange={props.onToggleShowLineNumbers}
@@ -108,15 +115,15 @@ export function EditorToolbar(props: EditorToolbarProps) {
             </Toggle>
           )}
         />
-        <TooltipContent>Line numbers</TooltipContent>
+        <TooltipContent>{(useLocale(), m.settings_editor_line_numbers())}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger
-          aria-label="Show invisibles"
+          aria-label={(useLocale(), m.settings_editor_invisibles())}
           render={(triggerProps) => (
             <Toggle
               {...triggerProps}
-              aria-label="Show invisibles"
+              aria-label={(useLocale(), m.settings_editor_invisibles())}
               size="sm"
               pressed={props.showInvisibles}
               onChange={props.onToggleShowInvisibles}
@@ -125,15 +132,15 @@ export function EditorToolbar(props: EditorToolbarProps) {
             </Toggle>
           )}
         />
-        <TooltipContent>Show invisibles</TooltipContent>
+        <TooltipContent>{(useLocale(), m.settings_editor_invisibles())}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger
-          aria-label="Wrap text"
+          aria-label={(useLocale(), m.settings_editor_wrap_text())}
           render={(triggerProps) => (
             <Toggle
               {...triggerProps}
-              aria-label="Wrap text"
+              aria-label={(useLocale(), m.settings_editor_wrap_text())}
               size="sm"
               pressed={props.wrapText}
               onChange={props.onToggleWrapText}
@@ -142,16 +149,16 @@ export function EditorToolbar(props: EditorToolbarProps) {
             </Toggle>
           )}
         />
-        <TooltipContent>Wrap text</TooltipContent>
+        <TooltipContent>{(useLocale(), m.settings_editor_wrap_text())}</TooltipContent>
       </Tooltip>
       <Show when={props.showSyncScroll}>
         <Tooltip>
           <TooltipTrigger
-            aria-label="Sync scroll"
+            aria-label={(useLocale(), m.settings_editor_sync_scroll())}
             render={(triggerProps) => (
               <Toggle
                 {...triggerProps}
-              aria-label="Sync scroll"
+              aria-label={(useLocale(), m.settings_editor_sync_scroll())}
                 size="sm"
                 pressed={props.syncScroll}
                 onChange={props.onToggleSyncScroll}
@@ -160,7 +167,7 @@ export function EditorToolbar(props: EditorToolbarProps) {
               </Toggle>
             )}
           />
-          <TooltipContent>Sync scroll</TooltipContent>
+          <TooltipContent>{(useLocale(), m.settings_editor_sync_scroll())}</TooltipContent>
         </Tooltip>
       </Show>
       <Separator orientation="vertical" class="content-toolbar-separator" />
@@ -169,7 +176,7 @@ export function EditorToolbar(props: EditorToolbarProps) {
           <TooltipTrigger
             as={DropdownMenuTrigger}
             class="content-toolbar-btn"
-            aria-label={`Indent settings (${indentLabel()})`}
+            aria-label={(useLocale(), m.editor_indent_settings({ value: indentLabel() }))}
           >
             <IconIndentIncrease width={14} height={14} />
           </TooltipTrigger>
@@ -185,10 +192,10 @@ export function EditorToolbar(props: EditorToolbarProps) {
               props.onIndentChange(mode, size);
             }}
           >
-            <DropdownMenuRadioItem value="spaces:2">Spaces: 2</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="spaces:4">Spaces: 4</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="tabs:2">Tabs: 2</DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="tabs:4">Tabs: 4</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="spaces:2">{indentOption("spaces", 2)}</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="spaces:4">{indentOption("spaces", 4)}</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="tabs:2">{indentOption("tabs", 2)}</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="tabs:4">{indentOption("tabs", 4)}</DropdownMenuRadioItem>
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>

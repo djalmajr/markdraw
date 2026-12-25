@@ -485,3 +485,69 @@ describe("searchChatSessions", () => {
     expect(JSON.stringify(sessions)).toBe(snapshot);
   });
 });
+
+describe("the failure of a reply and the place of a changed file (MRK-236)", () => {
+  beforeEach(() => localStorage.clear());
+
+  const file = { rootPath: "/w/two", path: "docs/notes.md" };
+
+  it("come back as they were written", () => {
+    setChatMessages("s", [
+      { role: "user", content: "q" },
+      {
+        role: "assistant",
+        content: "half",
+        error: { code: "network", message: "offline" },
+        tools: [toPersistedTool({ toolCallId: "t", toolName: "app__create_file", status: "done", file })],
+      },
+    ]);
+    const reply = getChatMessages("s")[1]!;
+    expect(reply.error).toEqual({ code: "network", message: "offline" });
+    expect(reply.tools![0]!.file).toEqual(file);
+  });
+
+  it("a chat written before they existed is read, with neither", () => {
+    localStorage.setItem(
+      msgsKey("old"),
+      JSON.stringify([
+        { role: "user", content: "a\nb" },
+        {
+          role: "assistant",
+          content: "done",
+          tools: [{ toolCallId: "t", toolName: "x", status: "done", argsJson: null, resultJson: null }],
+        },
+      ]),
+    );
+    const read = getChatMessages("old");
+    expect(read.map((t) => t.content)).toEqual(["a\nb", "done"]);
+    expect(read[1]!.error).toBeUndefined();
+    expect(read[1]!.tools![0]!.file).toBeUndefined();
+  });
+
+  it("a malformed failure or place is dropped alone, never the message", () => {
+    localStorage.setItem(
+      msgsKey("bad"),
+      JSON.stringify([
+        {
+          role: "assistant",
+          content: "kept",
+          error: "boom",
+          tools: [
+            { toolCallId: "t", toolName: "x", status: "done", argsJson: null, resultJson: null, file: { path: 3 } },
+          ],
+        },
+      ]),
+    );
+    const read = getChatMessages("bad");
+    expect(read.map((t) => t.content)).toEqual(["kept"]);
+    expect(read[0]!.error).toBeUndefined();
+    expect(read[0]!.tools).toHaveLength(1);
+  });
+
+  it("bounds a huge reason", () => {
+    const [capped] = capMessages([
+      { role: "assistant", content: "", error: { code: "unknown", message: "x".repeat(MAX_MESSAGE_CONTENT_CHARS * 2) } },
+    ]);
+    expect(capped!.error!.message!.length).toBeLessThan(MAX_MESSAGE_CONTENT_CHARS + 100);
+  });
+});

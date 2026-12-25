@@ -136,8 +136,8 @@ const openDialogs = async (
     ),
   ) as string[];
 
-const QUESTION = "Rascunhos não salvos";
-const FILES_QUESTION = "Alterações não salvas";
+const QUESTION = "Unsaved drafts";
+const FILES_QUESTION = "Unsaved changes";
 const OFFER = "Update available";
 
 describe("quit with an unsaved draft (MRK-150)", () => {
@@ -198,10 +198,10 @@ describe("quit with an unsaved draft (MRK-150)", () => {
       const dialog = screen.getByRole("alertdialog");
       await expect(dialog).toBeVisible();
       await expect(
-        dialog.getByRole("heading", "Rascunhos não salvos"),
+        dialog.getByRole("heading", QUESTION),
       ).toBeVisible();
-      await expect(dialog.getByRole("button", "Sair")).toBeVisible();
-      await dialog.getByRole("button", "Cancelar").tap();
+      await expect(dialog.getByRole("button", "Quit")).toBeVisible();
+      await dialog.getByRole("button", "Cancel").tap();
       await expect(screen.getByRole("alertdialog")).toHaveCount(0);
 
       // The app is still open once the screen rests: same panes, same active
@@ -227,7 +227,7 @@ describe("quit with an unsaved draft (MRK-150)", () => {
       await askToClose(tauri);
       expect(await settled(() => openDialogs(tauri))).toEqual([QUESTION]);
 
-      await screen.getByRole("alertdialog").getByRole("button", "Cancelar").tap();
+      await screen.getByRole("alertdialog").getByRole("button", "Cancel").tap();
       expect(await settled(() => openDialogs(tauri))).toEqual([]);
       expect(await readPanes(tauri)).toEqual(before);
     },
@@ -270,8 +270,8 @@ describe("quit with an unsaved draft (MRK-150)", () => {
       await askToClose(tauri);
       const dialog = screen.getByRole("alertdialog");
       await expect(dialog.getByRole("heading", FILES_QUESTION)).toBeVisible();
-      await expect(dialog.getByText(/serão perdidas ao sair: notes\.md\. Sair mesmo assim\?/)).toBeVisible();
-      await dialog.getByRole("button", "Cancelar").tap();
+      await expect(dialog.getByText(/will be lost if you quit: notes\.md\. Quit anyway\?/)).toBeVisible();
+      await dialog.getByRole("button", "Cancel").tap();
       expect(await settled(() => openDialogs(tauri))).toEqual([]);
 
       await screen.getByRole("tab", "Edit & Preview").tap();
@@ -302,7 +302,7 @@ describe("quit with an unsaved draft (MRK-150)", () => {
 
       // The question lies over the offer: the tap below only works on top.
       await expect(screen.getByRole("heading", QUESTION)).toBeVisible();
-      await screen.getByRole("button", "Cancelar").tap();
+      await screen.getByRole("button", "Cancel").tap();
       expect(await settled(() => openDialogs(tauri))).toEqual([OFFER]);
 
       await screen.getByRole("alertdialog").getByRole("button", "Later").tap();

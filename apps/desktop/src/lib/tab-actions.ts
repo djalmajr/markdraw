@@ -376,6 +376,7 @@ export function createTabActions({
       includePaths: tab.includePaths,
       needsLoad: tab.needsLoad,
       diskChange: tab.diskChange,
+      held: tab.held,
     };
 
     if (existingTarget) manager.setActivePane(targetIndex);

@@ -20,8 +20,8 @@ export function SymbolPalette(props: SymbolPaletteProps) {
       getKey={(h) => `${h.line}:${h.text}`}
       placeholder={(useLocale(), m.find_heading_placeholder())}
       ariaLabel={(useLocale(), m.find_heading_placeholder())}
-      emptyItemsMessage="No headings in this document"
-      emptyResultsMessage="No matching heading"
+      emptyItemsMessage={(useLocale(), m.symbol_palette_empty())}
+      emptyResultsMessage={(useLocale(), m.symbol_palette_no_results())}
       renderRow={(heading) => <Row heading={heading} />}
       onSelect={props.onSelect}
       onClose={props.onClose}
@@ -48,7 +48,7 @@ function Row(props: { heading: Heading }) {
       </div>
       <Show when={props.heading.line >= 0}>
         <div class="quick-open-row-meta">
-          <span>line {props.heading.line + 1}</span>
+          <span>{(useLocale(), m.symbol_palette_line({ n: props.heading.line + 1 }))}</span>
         </div>
       </Show>
     </>

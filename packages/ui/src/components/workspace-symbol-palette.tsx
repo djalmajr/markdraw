@@ -29,8 +29,8 @@ export function WorkspaceSymbolPalette(props: WorkspaceSymbolPaletteProps) {
       getKey={(s) => `${s.rootId}::${s.path}::${s.heading.line}:${s.heading.text}`}
       placeholder={(useLocale(), m.find_workspace_heading_placeholder())}
       ariaLabel={(useLocale(), m.find_workspace_heading_placeholder())}
-      emptyItemsMessage="No headings in any document"
-      emptyResultsMessage="No matching heading"
+      emptyItemsMessage={(useLocale(), m.workspace_symbols_empty())}
+      emptyResultsMessage={(useLocale(), m.symbol_palette_no_results())}
       renderRow={(s) => <Row symbol={s} />}
       onSelect={props.onSelect}
       onClose={props.onClose}

@@ -91,7 +91,7 @@ describe("createAiChatStore", () => {
     expect(store.providerReady()).toBe(false);
     await store.sendMessage("hi");
     expect(store.messages()).toEqual([]);
-    expect(store.error()?.message).toBe("No AI provider configured");
+    expect(store.error()).toEqual({ code: "no_provider" });
   });
 
   it("ignores blank input and re-entrant sends", async () => {
@@ -520,7 +520,7 @@ describe("createAiChatStore", () => {
       { role: "user", content: "q2" },
       { role: "assistant", content: "a2" },
     ]);
-    expect(store.error()?.message).toBe("No AI provider configured");
+    expect(store.error()).toEqual({ code: "no_provider" });
   });
 
   it("resolves and forwards tools to the provider chat opts", async () => {
@@ -1051,5 +1051,152 @@ describe("createAiChatStore — Go session id", () => {
     await createAiChatStore({ getProvider: provider }).sendMessage("two");
     expect(seen).toHaveLength(2);
     expect(seen[0]).not.toBe(seen[1]);
+  });
+});
+
+describe("createAiChatStore — a failure stays with its reply (MRK-236)", () => {
+  /** Answers each call with the next script, and records what it was sent. */
+  function scripted(scripts: AIStreamPart[][]) {
+    const sent: AIMessage[][] = [];
+    const provider: AIProvider = {
+      async *chat(messages) {
+        sent.push(messages.map((t) => ({ ...t })));
+        for (const part of scripts[sent.length - 1] ?? []) yield part;
+      },
+      async complete() {
+        return "";
+      },
+      async embed() {
+        return [];
+      },
+    };
+    return { provider, sent };
+  }
+  const offline: AIStreamPart = { type: "error", code: "network", message: "offline" };
+  const ok: AIStreamPart[] = [{ type: "text-delta", text: "fine" }, { type: "done" }];
+
+  it("keeps the reason on the failed reply after the next send, and only there", async () => {
+    const { provider, sent } = scripted([[{ type: "text-delta", text: "half" }, offline], ok]);
+    const store = createAiChatStore({ getProvider: () => provider });
+    await store.sendMessage("one");
+    await store.sendMessage("two");
+    flush();
+    expect(store.error()).toBeNull();
+    expect(store.messages()).toEqual([
+      { role: "user", content: "one" },
+      { role: "assistant", content: "half", error: { code: "network", message: "offline" } },
+      { role: "user", content: "two" },
+      { role: "assistant", content: "fine" },
+    ]);
+    // The model reads the same turns as before.
+    expect(sent[1]).toEqual([
+      { role: "user", content: "one" },
+      { role: "assistant", content: "half" },
+      { role: "user", content: "two" },
+    ]);
+  });
+
+  it("marks a reply that failed before any text, and never sends that turn to the model", async () => {
+    const { provider, sent } = scripted([[offline], ok]);
+    const store = createAiChatStore({
+      getProvider: () => provider,
+      getContext: () => "CTX",
+    });
+    await store.sendMessage("one");
+    flush();
+    expect(store.messages().at(-1)).toEqual({
+      role: "assistant",
+      content: "",
+      error: { code: "network", message: "offline" },
+    });
+    await store.sendMessage("two");
+    expect(sent[1]).toEqual([
+      { role: "user", content: "one" },
+      { role: "user", content: "CTX\n\ntwo" },
+    ]);
+  });
+
+  it("a failed reply with only a thought is still sent, as before", async () => {
+    const { provider, sent } = scripted([[{ type: "reasoning-delta", text: "hm" }, offline], ok]);
+    const store = createAiChatStore({ getProvider: () => provider });
+    await store.sendMessage("one");
+    await store.sendMessage("two");
+    expect(sent[1]).toEqual([
+      { role: "user", content: "one" },
+      { role: "assistant", content: "" },
+      { role: "user", content: "two" },
+    ]);
+  });
+
+  it("a provider that throws leaves its reason on the reply", async () => {
+    const store = createAiChatStore({
+      getProvider: () => ({
+        // eslint-disable-next-line require-yield
+        async *chat() {
+          yield { type: "text-delta", text: "half" } as AIStreamPart;
+          throw new Error("socket closed");
+        },
+        async complete() {
+          return "";
+        },
+        async embed() {
+          return [];
+        },
+      }),
+    });
+    await store.sendMessage("one");
+    flush();
+    expect(store.messages().at(-1)!.error).toEqual({ code: "unknown", message: "socket closed" });
+  });
+
+  it("trying again replaces the failed reply; Stop marks no failure", async () => {
+    const { provider } = scripted([[{ type: "text-delta", text: "half" }, offline], ok]);
+    const store = createAiChatStore({ getProvider: () => provider });
+    await store.sendMessage("one");
+    await store.retryLast();
+    flush();
+    expect(store.messages()).toEqual([
+      { role: "user", content: "one" },
+      { role: "assistant", content: "fine" },
+    ]);
+
+    const stopped = createAiChatStore({ getProvider: () => pausingProvider() });
+    const pending = stopped.sendMessage("hi");
+    stopped.cancel();
+    await pending;
+    expect(stopped.messages().at(-1)).toEqual({ role: "assistant", content: "par" });
+  });
+
+  it("records where a changed file is when the call ends, not for a failed call", async () => {
+    const call = (id: string, path: string, isError?: boolean): AIStreamPart[] => [
+      { type: "tool-call", toolCallId: id, toolName: "app__create_file", source: "app", args: { path } },
+      { type: "tool-result", toolCallId: id, toolName: "app__create_file", result: {}, ...(isError ? { isError } : {}) },
+    ];
+    const { provider } = scripted([[...call("a", "two/notes.md"), ...call("b", "bad.md", true), { type: "done" }]]);
+    const store = createAiChatStore({
+      getProvider: () => provider,
+      locateFile: (path, source) => ({ rootPath: `/${source}`, path }),
+    });
+    await store.sendMessage("go");
+    flush();
+    expect(store.messages().at(-1)!.tools!.map((t) => t.file)).toEqual([
+      { rootPath: "/app", path: "two/notes.md" },
+      undefined,
+    ]);
+  });
+
+  it("records the file that the app's tool really edited; another server is not believed", async () => {
+    const edit = (id: string, source: string): AIStreamPart[] => [
+      { type: "tool-call", toolCallId: id, toolName: `${source}__edit_file`, source, args: { path: "ws/doc.md" } },
+      { type: "tool-result", toolCallId: id, toolName: `${source}__edit_file`, result: { status: "edited", editedPath: "doc.md" } },
+    ];
+    const { provider } = scripted([[...edit("a", "app"), ...edit("b", "disk"), { type: "done" }]]);
+    const store = createAiChatStore({
+      getProvider: () => provider,
+      locateFile: (path) => ({ rootPath: "/ws", path }),
+    });
+    await store.sendMessage("go");
+    flush();
+    expect(store.messages().at(-1)!.tools!.map((t) => t.file?.path)).toEqual(["doc.md", "ws/doc.md"]);
   });
 });

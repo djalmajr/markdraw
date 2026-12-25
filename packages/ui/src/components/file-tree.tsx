@@ -1,10 +1,11 @@
-import { createSignal, createUniqueId, createMemo, For, Show, createEffect, untrack } from "solid-js";
+import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, untrack } from "solid-js";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { FileTreeItem } from "./file-tree-item.tsx";
 import { type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
-import { CreateRow } from "./create-row.tsx";
+import { NewEntryRow } from "./create-row.tsx";
+import { nameFieldOf, shortEntryName } from "./file-tree-name-field.tsx";
 import { useApp } from "../context/app-context.tsx";
 import {
   createFileTreeExpansion,
@@ -23,6 +24,7 @@ import {
   ContextMenuContent,
   ContextMenuItem,
 } from "./ui/context-menu.tsx";
+import { showToast } from "./ui/toast.tsx";
 import { confirm } from "./confirm-dialog.tsx";
 import IconChevronRight from "~icons/lucide/chevron-right";
 import CollapseIcon from "~icons/fluent/arrow-between-up-20-filled";
@@ -77,7 +79,7 @@ interface FileTreeProps {
   onRename?: (entry: FSEntry, rootId: string, newName: string) => Promise<void>;
   /** Desktop-only: commit an inline-created file/folder under `parentPath`
    *  ("" = workspace root). When omitted, New File/Folder entries are hidden. */
-  onCreate?: (parentPath: string, name: string, kind: "file" | "folder", rootId: string) => void;
+  onCreate?: (parentPath: string, name: string, kind: "file" | "folder", rootId: string) => void | Promise<void>;
   /** Desktop-only: move an entry into a directory ("" = workspace root).
    *  Powers tree drag & drop and the Cut/Paste menu entries. */
   onMove?: (entry: FSEntry, targetDirRel: string, rootId: string, targetRootId?: string) => void | Promise<void>;
@@ -181,10 +183,14 @@ function fromRootDndId(dndId: unknown): string | null {
   return dndId.slice(ROOT_DND_PREFIX.length);
 }
 
+/** The requests for a name field whose place was already opened. Outside the
+ *  tree: hiding and showing the sidebar mounts a new one. */
+const openedRequests = new WeakSet<object>();
 
 export function FileTree(props: FileTreeProps) {
   const app = useApp();
   const [filterText, setFilterText] = createSignal("");
+  const isFiltering = () => filterText().length > 0;
   // The single "active" tree node — a file OR a folder. Drives the `.selected`
   // highlight and keyboard target alike, so a folder selects exactly like a
   // file (and can be selected with no file open). Synced from the open file
@@ -231,12 +237,118 @@ export function FileTree(props: FileTreeProps) {
       }
 
       queueMicrotask(() => {
-        if (!navRef) return;
+        // The name field of a new entry scrolls to itself when it takes the
+        // focus; scrolling to the open file could push it out of view.
+        if (!navRef || navRef.querySelector(".tree-create-input")) return;
         const el = navRef.querySelector<HTMLElement>(
           `.tree-item[data-path="${CSS.escape(sel)}"][data-root-id="${CSS.escape(rootId)}"]`,
         );
         el?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
       });
+    },
+  );
+
+  /** The folders the name field of a new entry sits in, outermost first (none
+   *  at the top of a workspace). Null when the tree has no place for it: the
+   *  workspace is closed, or its folder is not listed. */
+  function createTargetDirs(): string[] | null {
+    const target = app.creatingAt();
+    const root = target && findRoot(target.rootId);
+    if (!target || !root) return null;
+    if (!target.parentPath) return [];
+    const parts = target.parentPath.split("/");
+    const dirs = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+    let entries = root.entries;
+    for (const path of dirs) {
+      const dir = entries.find((entry) => entry.kind === "directory" && entry.path === path);
+      if (!dir) return null;
+      entries = dir.children ?? [];
+    }
+    return dirs;
+  }
+
+  // The name field is a row inside its folder: open that folder, the folders
+  // above it and the workspace, or the field has no place on the screen. Once
+  // for each request: what the person opens or closes after it stays.
+  let nameRequest: ReturnType<typeof app.creatingAt> = null;
+  let renameRequest: ReturnType<typeof app.editingPath> = null;
+  createEffect(
+    () => app.creatingAt(),
+    (target) => {
+      if (nameRequest && nameRequest !== target) nameFieldOf(nameRequest).leave();
+      nameRequest = target;
+      if (!target || openedRequests.has(target)) return;
+      openedRequests.add(target);
+      untrack(() => {
+        const dirs = createTargetDirs();
+        if (!dirs) {
+          app.setCreatingAt(null);
+          const name = shortEntryName(target.parentPath || target.rootId);
+          showToast({ title: m.tree_create_no_place({ name }), variant: "error", duration: 8000 });
+          return;
+        }
+        if (findRoot(target.rootId)?.collapsed) props.onToggleRootCollapsed?.(target.rootId);
+        expansion.expandPaths(target.rootId, dirs);
+      });
+    },
+  );
+
+  /** The folders of the name field while the tree draws it, null otherwise. */
+  const fieldDirs = createMemo(() => {
+    const target = app.creatingAt();
+    const dirs = createTargetDirs();
+    if (!target || !dirs || findRoot(target.rootId)?.collapsed) return null;
+    const open = isFiltering() || dirs.every((path) => expansion.isPathExpanded(target.rootId, path));
+    return open ? { rootId: target.rootId, dirs } : null;
+  });
+
+  // A request whose field was on the screen ends when its place goes away: the
+  // folder is deleted or closed, or its workspace is.
+  const drawnRequests = new WeakSet<object>();
+  createEffect(
+    () => ({ target: app.creatingAt(), drawn: fieldDirs() !== null }),
+    ({ target, drawn }) => {
+      if (!target) return;
+      if (drawn) drawnRequests.add(target);
+      else if (drawnRequests.has(target)) app.setCreatingAt(null);
+    },
+  );
+
+  // The tree leaves the page with its sidebar or with the last workspace, and
+  // takes both fields with it. The app state ends the request for a new entry.
+  onCleanup(() => {
+    const requests = [nameRequest, renameRequest];
+    queueMicrotask(() => {
+      for (const request of requests) if (request) nameFieldOf(request).leave();
+      if (renameRequest && app.editingPath() === renameRequest) app.setEditingPath(null);
+    });
+  });
+
+  function isListed(target: { path: string; rootId: string }): boolean {
+    let entries = findRoot(target.rootId)?.entries;
+    while (entries) {
+      const entry: FSEntry | undefined = entries.find(
+        ({ path }) => path === target.path || target.path.startsWith(`${path}/`),
+      );
+      if (entry?.path === target.path) return true;
+      entries = entry?.children;
+    }
+    return false;
+  }
+
+  // A rename ends with its workspace or its entry. The disk gives the new name
+  // before it answers, so an entry missing then is the rename at work.
+  createEffect(
+    () => {
+      const request = app.editingPath();
+      const gone = !!request
+        && (!findRoot(request.rootId) || (!nameFieldOf(request).busy() && !isListed(request)));
+      return { request, gone };
+    },
+    ({ request, gone }) => {
+      if (renameRequest && renameRequest !== request) nameFieldOf(renameRequest).leave();
+      renameRequest = request;
+      if (gone) app.setEditingPath(null);
     },
   );
 
@@ -487,6 +599,12 @@ export function FileTree(props: FileTreeProps) {
       });
     }
 
+    /** The new entry asked for at the top of this workspace. */
+    const createRequest = () => {
+      const target = app.creatingAt();
+      return target && target.parentPath === "" && target.rootId === rootId ? target : null;
+    };
+
     function toggleRoot() {
       setExpandActions((prev) => {
         if (!(rootId in prev)) return prev;
@@ -528,8 +646,8 @@ export function FileTree(props: FileTreeProps) {
             <Show when={canReorderRoots()}>
               <span
                 class="workspace-root-drag-handle"
-                aria-label="Reorder root"
-                title="Drag to reorder"
+                aria-label={(useLocale(), m.tree_reorder_root())}
+                title={(useLocale(), m.tree_drag_to_reorder())}
                 aria-describedby={reorderHintId}
                 ref={draggable.handleRef}
                 onKeyDown={(e: KeyboardEvent) => {
@@ -563,8 +681,8 @@ export function FileTree(props: FileTreeProps) {
               <DropdownMenuTrigger
                 as="button"
                 class="workspace-root-btn"
-                aria-label={m.tree_workspace_actions()}
-                title={m.tree_workspace_actions()}
+                aria-label={(useLocale(), m.tree_workspace_actions())}
+                title={(useLocale(), m.tree_workspace_actions())}
                 onClick={(e: MouseEvent) => e.stopPropagation()}
               >
                 <IconEllipsisVertical width={14} height={14} />
@@ -578,7 +696,7 @@ export function FileTree(props: FileTreeProps) {
                       app.setCreatingAt({ parentPath: "", rootId, kind: "file" });
                     }}
                   >
-                    <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {m.tree_new_file()}</span>
+                    <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {(useLocale(), m.tree_new_file())}</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     class="gap-2"
@@ -587,7 +705,7 @@ export function FileTree(props: FileTreeProps) {
                       app.setCreatingAt({ parentPath: "", rootId, kind: "folder" });
                     }}
                   >
-                    <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {m.tree_new_folder()}</span>
+                    <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {(useLocale(), m.tree_new_folder())}</span>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </Show>
@@ -609,7 +727,7 @@ export function FileTree(props: FileTreeProps) {
                       void Promise.resolve(handler?.(c.entry, "", c.rootId, rootId)).catch(() => {});
                     }}
                   >
-                    <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {m.tree_paste()}</span>
+                    <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {(useLocale(), m.tree_paste())}</span>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </Show>
@@ -625,7 +743,7 @@ export function FileTree(props: FileTreeProps) {
                       )
                     }
                   >
-                    <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {m.ai_add_to_chat()}</span>
+                    <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {(useLocale(), m.ai_add_to_chat())}</span>
                   </DropdownMenuItem>
                 </Show>
                 <DropdownMenuItem
@@ -643,7 +761,7 @@ export function FileTree(props: FileTreeProps) {
                     <Show when={nextRootBulkAction() === "expand"} fallback={<CollapseIcon width={14} height={14} />}>
                       <ExpandIcon width={14} height={14} />
                     </Show>
-                    {nextRootBulkAction() === "expand" ? m.tree_expand_all() : m.tree_collapse_all()}
+                    {(useLocale(), nextRootBulkAction() === "expand" ? m.tree_expand_all() : m.tree_collapse_all())}
                   </span>
                 </DropdownMenuItem>
                 <Show when={props.onRevealInFileManager}>
@@ -651,7 +769,7 @@ export function FileTree(props: FileTreeProps) {
                     class="gap-2"
                     onSelect={() => props.onRevealInFileManager!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
                   >
-                    <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {m.tree_reveal_file_manager()}</span>
+                    <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {(useLocale(), m.tree_reveal_file_manager())}</span>
                   </DropdownMenuItem>
                 </Show>
                 <Show when={props.onCopyPath}>
@@ -659,7 +777,7 @@ export function FileTree(props: FileTreeProps) {
                     class="gap-2"
                     onSelect={() => props.onCopyPath!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
                   >
-                    <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {m.tree_copy_path()}</span>
+                    <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {(useLocale(), m.tree_copy_path())}</span>
                   </DropdownMenuItem>
                 </Show>
                 <Show when={props.onCloseRoot}>
@@ -668,7 +786,7 @@ export function FileTree(props: FileTreeProps) {
                     class="gap-2"
                     onSelect={() => props.onCloseRoot!(rootId)}
                   >
-                    <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {m.tree_close_workspace()}</span>
+                    <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_workspace())}</span>
                   </DropdownMenuItem>
                 </Show>
               </DropdownMenuContent>
@@ -676,22 +794,8 @@ export function FileTree(props: FileTreeProps) {
           </div>
         </div>
         <Show when={!propsRoot.root().collapsed}>
-          <Show when={app.creatingAt()?.parentPath === "" && app.creatingAt()?.rootId === rootId}>
-            <CreateRow
-              kind={app.creatingAt()!.kind}
-              indent={24}
-              icon={
-                app.creatingAt()!.kind === "folder"
-                  ? <IconFolder width={14} height={14} />
-                  : <IconFile width={14} height={14} />
-              }
-              onCommit={(name) => {
-                const c = app.creatingAt()!;
-                app.setCreatingAt(null);
-                props.onCreate?.(c.parentPath, name, c.kind, rootId);
-              }}
-              onCancel={() => app.setCreatingAt(null)}
-            />
+          <Show when={createRequest()} keyed>
+            {(request) => <NewEntryRow request={request} indent={24} onCreate={props.onCreate} />}
           </Show>
           <For each={propsRoot.root().entries}>
             {(entry) => (
@@ -747,8 +851,6 @@ export function FileTree(props: FileTreeProps) {
   function findRoot(rootId: string): WorkspaceRoot | undefined {
     return props.roots.find((r) => r.id === rootId);
   }
-
-  const isFiltering = () => filterText().length > 0;
 
   const hasAnyEntries = createMemo(() => {
     const showAllDirs = props.showAllDirs ?? false;
@@ -997,7 +1099,7 @@ export function FileTree(props: FileTreeProps) {
           <Show when={filterText()}>
             <button
               class="file-tree-search-clear"
-              aria-label="Clear filter"
+              aria-label={(useLocale(), m.tree_filter_clear())}
               tabindex={-1}
               onClick={() => setFilterText("")}
             >
@@ -1009,8 +1111,8 @@ export function FileTree(props: FileTreeProps) {
           <DropdownMenuTrigger
             as="button"
             class="file-tree-levels"
-            aria-label="Tree options"
-            title="Tree options"
+            aria-label={(useLocale(), m.tree_options())}
+            title={(useLocale(), m.tree_options())}
             tabindex={-1}
           >
             <IconSlidersHorizontal width={16} height={16} />
@@ -1042,7 +1144,7 @@ export function FileTree(props: FileTreeProps) {
                   closeOnSelect={false}
                   onSelect={() => props.onToggleShowHiddenEntries?.()}
                 >
-                  <span class="flex-1">Show Hidden</span>
+                  <span class="flex-1">{(useLocale(), m.tree_show_hidden())}</span>
                   <Switch checked={props.showHiddenEntries ?? false} class="file-tree-switch">
                     <SwitchControl class="h-4 w-7">
                       <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
@@ -1055,7 +1157,7 @@ export function FileTree(props: FileTreeProps) {
                   closeOnSelect={false}
                   onSelect={() => props.onToggleShowAllDirs?.()}
                 >
-                  <span class="flex-1">Show All Folders</span>
+                  <span class="flex-1">{(useLocale(), m.tree_show_all_dirs())}</span>
                   <Switch checked={props.showAllDirs ?? false} class="file-tree-switch">
                     <SwitchControl class="h-4 w-7">
                       <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
@@ -1068,7 +1170,7 @@ export function FileTree(props: FileTreeProps) {
                   closeOnSelect={false}
                   onSelect={() => props.onToggleShowAllFiles?.()}
                 >
-                  <span class="flex-1">Show All Files</span>
+                  <span class="flex-1">{(useLocale(), m.tree_show_all_files())}</span>
                   <Switch checked={props.showAllFiles ?? false} class="file-tree-switch">
                     <SwitchControl class="h-4 w-7">
                       <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
@@ -1081,7 +1183,7 @@ export function FileTree(props: FileTreeProps) {
         </DropdownMenu>
       </div>
       <div class="file-tree-list" ref={navRef} onContextMenu={handleListContextMenu}>
-        <Show when={hasAnyEntries()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
+        <Show when={hasAnyEntries() || !!fieldDirs()} fallback={<div class="file-tree-empty">{(useLocale(), m.tree_no_files_found())}</div>}>
           <Show when={canReorderRoots()}>
             <span id={reorderHintId} hidden>{(useLocale(), m.tree_reorder_root_hint())}</span>
           </Show>
@@ -1093,7 +1195,7 @@ export function FileTree(props: FileTreeProps) {
             <For each={rootIds()}>
               {(rootId) => {
                 const root = createMemo(() => findRoot(rootId)!);
-                const visiblePaths = createMemo(() => {
+                const matchingPaths = createMemo(() => {
                   const r = root();
                   if (!r) return new Set<string>();
                   return computeVisiblePaths(
@@ -1102,6 +1204,13 @@ export function FileTree(props: FileTreeProps) {
                     props.showAllFiles ?? false,
                     filterText(),
                   );
+                });
+                // The folders of the name field show while it is open, even
+                // when the filter leaves them out; the filter text stays.
+                const visiblePaths = createMemo(() => {
+                  const field = fieldDirs();
+                  if (field?.rootId !== rootId || field.dirs.length === 0) return matchingPaths();
+                  return new Set([...matchingPaths(), ...field.dirs]);
                 });
                 const isActiveRoot = () => activeRootId() === rootId;
                 const rootSelectedPath = () => isActiveRoot() ? focusedPath() : null;

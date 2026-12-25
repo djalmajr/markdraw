@@ -51,6 +51,13 @@ export function AiInlineOverlay(props: AiInlineOverlayProps): JSX.Element {
     },
   );
 
+  const errorText = (): string => {
+    useLocale();
+    const error = s.error();
+    if (error?.code === "no_provider") return label("ai_error_no_provider");
+    return (error?.code === "provider" && error.message) || label("ai_error_generic");
+  };
+
   const style = (): JSX.CSSProperties => {
     const a = s.anchor();
     if (!a) return { top: "72px", right: "360px" };
@@ -164,7 +171,7 @@ export function AiInlineOverlay(props: AiInlineOverlayProps): JSX.Element {
           </Match>
 
           <Match when={s.status() === "error"}>
-            <div class="ai-error">{s.error() || (useLocale(), label("ai_error_generic"))}</div>
+            <div class="ai-error">{errorText()}</div>
             <div class="ai-inline-row">
               <Button size="sm" variant="ghost" onClick={() => s.close()}>
                 {(useLocale(), label("ai_inline_reject"))}

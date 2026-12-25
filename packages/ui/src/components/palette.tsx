@@ -1,6 +1,8 @@
 import { Show, createMemo, createSignal, For, onSettled, createEffect } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 
 export interface PaletteProps<T> {
   open: boolean;
@@ -151,13 +153,13 @@ export function Palette<T>(props: PaletteProps<T>) {
     <Show when={props.open}>
       <Portal>
         <div class="quick-open-backdrop" onMouseDown={handleBackdropClick}>
-          <div class="quick-open-panel" role="dialog" aria-label={props.ariaLabel ?? "Palette"}>
+          <div class="quick-open-panel" role="dialog" aria-label={props.ariaLabel ?? (useLocale(), m.palette_title())}>
             <div class="quick-open-input-wrap">
               <input
                 ref={inputRef}
                 class="quick-open-input"
                 type="text"
-                placeholder={props.placeholder ?? "Type to filter…"}
+                placeholder={props.placeholder ?? (useLocale(), m.palette_filter_placeholder())}
                 value={query()}
                 role="combobox"
                 aria-expanded="true"
@@ -170,8 +172,8 @@ export function Palette<T>(props: PaletteProps<T>) {
                 <button
                   type="button"
                   class="quick-open-clear"
-                  aria-label="Clear search"
-                  title="Clear search"
+                  aria-label={(useLocale(), m.palette_clear())}
+                  title={(useLocale(), m.palette_clear())}
                   onMouseDown={(event) => {
                     // Mousedown so the input doesn't lose focus before
                     // the click handler runs.
@@ -199,8 +201,8 @@ export function Palette<T>(props: PaletteProps<T>) {
                 fallback={
                   <li class="quick-open-empty">
                     {props.items.length === 0
-                      ? (props.emptyItemsMessage ?? "Nothing to show")
-                      : (props.emptyResultsMessage ?? "No matches")}
+                      ? (props.emptyItemsMessage ?? (useLocale(), m.palette_empty()))
+                      : (props.emptyResultsMessage ?? (useLocale(), m.find_in_files_no_results()))}
                   </li>
                 }
               >

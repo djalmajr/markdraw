@@ -11,7 +11,7 @@ import {
   type EditorHistoryEntry,
 } from "./create-editor-history-store.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
-import type { ChatTurn } from "./create-ai-chat-store.ts";
+import type { ChatFileLocation, ChatTurn } from "./create-ai-chat-store.ts";
 import { createAiInlineStore } from "./create-ai-inline-store.ts";
 import { installAiDraftRegistry } from "./create-ai-drafts.ts";
 import {
@@ -114,6 +114,7 @@ import {
 } from "@markdraw/core/favorites.ts";
 import { fileKind, isMdFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import { extractTocFromHtml } from "../lib/html-fragment.ts";
+import * as m from "@markdraw/i18n";
 import type { DocumentNotice } from "../components/pane-notice.tsx";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -229,6 +230,10 @@ interface AppStateConfig {
   /** Persist a plan produced in Plan mode (the host writes it to
    *  `.markdraw/plans`). Called with the assistant's plan text. */
   onPlanComplete?: (content: string) => void;
+  /** Where the path of a finished chat tool call is on the disk. */
+  locateChatFile?: (path: string, source?: string) => ChatFileLocation | null;
+  /** Open a file that a chat reply created or changed. */
+  openChatFile?: (file: ChatFileLocation) => void;
   /** Export a chat transcript (the host shows a Save dialog + writes the file). */
   onExportChat?: (payload: { title: string; markdown: string }) => void;
   /** Host Accept/Reject gate for prompt-tier tool calls, enforced by the
@@ -357,7 +362,24 @@ export function createAppState(config: AppStateConfig) {
   // The tree row being renamed. Two open folders can hold the same relative
   // path, so the folder is part of it.
   const [editingPath, setEditingPath] = createSignal<QualifiedPath | null>(null);
-  const [creatingAt, setCreatingAt] = createSignal<CreatingAt | null>(null);
+  const [creatingAt, setCreatingAtSignal] = createSignal<CreatingAt | null>(null);
+  /** The name field is a row of the file tree, so asking for one shows the
+   *  sidebar. Reader mode hides it on purpose and stays as it is: the request
+   *  ends there, and the person reads why. */
+  function setCreatingAt(target: CreatingAt | null): void {
+    if (target && readerMode()) {
+      // Loaded here: this module also runs where components do not compile (the
+      // Bun tests of the desktop app).
+      const title = m.tree_create_reader_mode();
+      void import("../components/ui/toast.tsx").then(({ showToast }) => {
+        showToast({ title, variant: "warning", duration: 8000 });
+      });
+      setCreatingAtSignal(null);
+      return;
+    }
+    if (target) setSidebarVisible(true);
+    setCreatingAtSignal(target);
+  }
   const [moveClipboard, setMoveClipboard] = createSignal<MoveClipboard | null>(null);
   const loading = (): boolean => paneManager.activePane().loading();
   const setLoading = ((value: unknown) =>
@@ -605,6 +627,13 @@ export function createAppState(config: AppStateConfig) {
       return next;
     });
   }
+  // The name field of a new entry goes away with the file tree.
+  createEffect(
+    () => readerMode() || !sidebarVisible(),
+    (treeHidden) => {
+      if (treeHidden) setCreatingAtSignal(null);
+    },
+  );
   // Backlink index — host (desktop / extension) builds it by reading
   // every workspace file. AppState owns the signal so the right
   // gutter can read incoming-references for the active doc without
@@ -753,12 +782,13 @@ export function createAppState(config: AppStateConfig) {
   // label-only and the desktop read tool serves a scene outline for diagrams;
   // images/PDFs stay out since there's nothing textual to read). Re-appears
   // when the user switches files.
-  const activeFileContext = createMemo<{ label: string; path: string } | null>(() => {
+  const activeFileContext = createMemo<{ label: string; path: string; rootId?: string } | null>(() => {
     if (activeFileContextDismissed()) return null;
     const f = selectedFile();
     const k = f ? fileKind(f.name) : null;
     if (!f || (k !== "document" && k !== "excalidraw")) return null;
-    return { label: f.name, path: f.path };
+    const rootId = documentRootId(paneManager.activePane());
+    return { label: f.name, path: f.path, ...(rootId !== null ? { rootId } : {}) };
   });
   createEffect(
     () => selectedFile()?.path, // re-show the active-file chip on a file switch
@@ -1024,6 +1054,8 @@ export function createAppState(config: AppStateConfig) {
       if (aiMode() !== "ask") return tools;
       return tools.map((tool) => ({ ...tool, approval: "prompt" as const }));
     },
+    ...(config.locateChatFile ? { locateFile: config.locateChatFile } : {}),
+    ...(config.openChatFile ? { openFile: config.openChatFile } : {}),
     onAssistantTurn: (content) => {
       if (aiMode() === "plan") config.onPlanComplete?.(content);
     },
@@ -1571,6 +1603,8 @@ export function createAppState(config: AppStateConfig) {
     });
     // Remove from order
     setRootOrder((prev) => prev.filter((id) => id !== rootId));
+    // A name field asked for in this folder has nowhere to open any more.
+    if (creatingAt()?.rootId === rootId) setCreatingAt(null);
     for (const pane of paneManager.panes()) {
       const documentRoot = documentRootId(pane);
       if (documentRoot !== rootId) {

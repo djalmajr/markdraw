@@ -2,6 +2,8 @@ import { createSignal, Show, createEffect } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { createPanZoom } from "../composables/create-pan-zoom.ts";
 import { ZoomControls } from "./zoom-controls.tsx";
+import * as m from "@markdraw/i18n";
+import { useLocale } from "@markdraw/i18n/solid";
 
 interface DiagramViewerProps {
   /** outerHTML of the SVG to display, or null when closed */
@@ -131,7 +133,7 @@ export function DiagramViewer(props: DiagramViewerProps) {
         class="diagram-viewer-overlay"
         role="dialog"
         aria-modal="true"
-        aria-label="Diagram viewer"
+        aria-label={(useLocale(), m.media_diagram_viewer())}
         onClick={handleBackdropClick}
       >
         <ZoomControls

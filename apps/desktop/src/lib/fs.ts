@@ -63,8 +63,9 @@ async function removing(path: string, operation: Promise<void>): Promise<void> {
 }
 
 /** Writes the text of a file. Rejects when a rename, move or delete that was
- *  still going on when this was called took the file away: its old name must not
- *  come back, and the text stays unsaved in its tab, which gets the new name.
+ *  still going on when this was called, or that started while this waited for
+ *  one, took the file away: its old name must not come back, and the text stays
+ *  unsaved in its tab, which gets the new name.
  *
  *  The backend refuses such a write too, but only while the removal runs there.
  *  Between its end and the moment the page knows about it, only the page can
@@ -73,9 +74,11 @@ export async function writeFile(
   filePath: string,
   content: string,
 ): Promise<void> {
-  const before = [...removals].filter(({ path }) => filePath === path || filePath.startsWith(`${path}/`));
-  for (const { done } of before) {
-    if (await done) throw new Error("The file was renamed, moved or deleted before it was saved");
+  const removal = () => [...removals].find(({ path }) => filePath === path || filePath.startsWith(`${path}/`));
+  for (let running = removal(); running; running = removal()) {
+    if (await running.done) throw new Error("The file was renamed, moved or deleted before it was saved");
+    // It failed. Its caller may not know yet, and must not be waited for again.
+    removals.delete(running);
   }
   await invoke("write_file", { path: filePath, content });
 }

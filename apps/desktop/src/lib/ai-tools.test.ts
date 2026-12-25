@@ -1051,8 +1051,15 @@ describe("multi-root filesystem tools (root-qualified paths)", () => {
       path: "ws/doc.md",
       replace: "new",
     });
-    expect(res).toEqual({ path: "ws/doc.md", replacements: 1, status: "edited" });
+    // It answers with the path it edited, so the chat opens that file.
+    expect(res).toEqual({ path: "ws/doc.md", replacements: 1, status: "edited", editedPath: "doc.md" });
     expect(calls.at(-1)).toEqual({ op: "writeFileAbs", args: ["/ws/doc.md", "new text"] });
+
+    const lines = await toolByName(deps, "app__edit_file").execute({
+      edits: [{ startLine: 1, endLine: 1, expectedText: "old text", replace: "newer" }],
+      path: "ws/doc.md",
+    });
+    expect(lines).toEqual({ path: "ws/doc.md", replacements: 1, status: "edited", editedPath: "doc.md" });
   });
 
   it("single root: creates never strip the prefix — they land exactly where addressed", async () => {

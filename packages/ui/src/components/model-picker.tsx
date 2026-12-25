@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import IconSearch from "~icons/lucide/search";
 import IconSlidersHorizontal from "~icons/lucide/sliders-horizontal";
@@ -69,6 +69,9 @@ export interface ModelPickerProps {
   currentLabel: string;
   onSelect: (value: string) => void;
   variant?: "pill" | "form";
+  /** Id of the text beside the picker: the trigger is named by it and by the
+   *  current label. Without it, by the current label only. */
+  labelledBy?: string;
   /** "⚙" — open the model manager (Settings → AI), where providers are
    *  connected/added and model visibility is toggled. */
   onManage?: () => void;
@@ -88,6 +91,7 @@ export interface ModelPickerProps {
  * input. Management lives in Settings — the header buttons just open it.
  */
 export function ModelPicker(props: ModelPickerProps): JSX.Element {
+  const valueId = createUniqueId();
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [refreshing, setRefreshing] = createSignal(false);
@@ -164,9 +168,10 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
         }]}
         
         title={props.currentLabel}
-        aria-label={props.currentLabel}
+        aria-label={props.labelledBy ? undefined : props.currentLabel}
+        aria-labelledby={props.labelledBy ? `${props.labelledBy} ${valueId}` : undefined}
       >
-        <span class="ai-mp-trigger-label">{props.currentLabel}</span>
+        <span id={valueId} class="ai-mp-trigger-label">{props.currentLabel}</span>
         <IconChevronDown width={13} height={13} class="ai-mp-trigger-chevron" />
       </PopoverTrigger>
       <PopoverContent class="ai-mp-popover">

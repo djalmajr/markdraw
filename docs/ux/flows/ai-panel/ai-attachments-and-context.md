@@ -12,6 +12,7 @@ coverage:
   - `packages/ui/src/components/ai-panel.vtest.tsx:398`
   - `packages/ui/src/components/ai-panel.vtest.tsx:422`
   - `packages/ui/src/components/ai-panel.vtest.tsx:1304-2291`
+  - `packages/ui/src/components/ai-panel-conversation.vtest.tsx`
 files:
   - packages/ui/src/components/ai-panel.tsx
   - packages/ui/src/components/ai-elements/context.tsx
@@ -39,9 +40,9 @@ Dar ao chat exatamente o contexto certo.
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. No composer, **digitar `@`** → a lista de menções aparece (arquivos, pastas e a raiz "workspace"); **selecionar um arquivo** → o token é inserido e um chip de contexto aparece.
 2. **Selecionar texto no editor e pressionar `Ctrl+L`** (ou "Add to chat" no menu da árvore) → um chip com a seleção é anexado.
-3. **Digitar `/`** → a lista de comandos e skills aparece; **digitar `$`** → a lista de skills aparece.
+3. **Digitar `/`** → a lista de comandos e skills aparece; **digitar `$`** → a lista de skills aparece; se as skills ainda não carregaram, ela abre sozinha quando chegam. **Pressionar Escape** numa busca sem resultado fecha a busca e mantém o texto.
 4. **Soltar um arquivo sobre o composer** → um chip é adicionado (as regras de aceite do arrastar ainda não foram totalmente conferidas).
-5. **Clicar no × do chip** ("Remove from context") → o item é desanexado; apagar o token `@` do texto remove o item correspondente.
+5. **Clicar no × do chip** ("Remove from context") → o item é desanexado; apagar o token `@` do texto remove o item correspondente. Um arquivo aberto e também mencionado tem um chip só: depois do ×, ele não é enviado, e o texto digitado fica.
 6. No anel de contexto ("{percent}% context"), **abrir o popover** → a distribuição mostra "System prompt", "Tool definitions", "Conversation" e "Total (estimated)".
 7. Variações: rótulos gêmeos são deduplicados com sufixo numérico; enviar durante o streaming enfileira a mensagem com o selo "Queued" e um × para cancelar; os chips só se desanexam depois que o envio resolve.
 

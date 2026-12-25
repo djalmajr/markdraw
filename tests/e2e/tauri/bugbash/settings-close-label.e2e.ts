@@ -6,10 +6,7 @@
 // the same message id the AI diff's Reject action uses — instead
 // of a close label; a fitting "Close" key already exists
 // (about_close in packages/i18n/messages/en.json, used by the
-// legacy AboutDialog's identical X button). Expected failure
-// until the settings close button carries a Close name.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// legacy AboutDialog's identical X button). Fixed by MRK-230.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +57,6 @@ describe("bugbash TB7 settings close label", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "TB7 app defect (low): Settings close (X) button aria-label reuses ai_inline_reject, so its only dismiss control reads 'Reject'",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

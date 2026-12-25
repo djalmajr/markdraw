@@ -195,16 +195,29 @@ pub async fn ai_read_config(app: AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub async fn ai_write_config(place: Place, app: AppHandle, contents: String) -> Result<(), String> {
+pub async fn ai_write_config<R: Runtime>(
+    place: Place,
+    app: AppHandle<R>,
+    contents: String,
+) -> Result<(), String> {
     let path = config_path(&app)?;
-    place.run(move |_| write_config(&path, &contents)).await
+    place
+        .run(move |turn| write_config(&path, &contents, || turn.wait_for_copies()))
+        .await
 }
 
-fn write_config(path: &std::path::Path, contents: &str) -> Result<(), String> {
+/// `before_in_place` as in `write_beside_copies`: the folder may be read for a
+/// copy.
+fn write_config(
+    path: &std::path::Path,
+    contents: &str,
+    before_in_place: impl FnOnce(),
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    crate::safe_write::write(path, contents.as_bytes()).map_err(|e| e.to_string())
+    crate::safe_write::write_beside_copies(path, contents.as_bytes(), before_in_place)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -215,10 +228,11 @@ mod tests {
     fn the_provider_list_is_replaced_in_one_step() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config").join("ai.json");
-        write_config(&path, "old").unwrap();
+        let in_place = || panic!("it is replaced, not written in place");
+        write_config(&path, "old", in_place).unwrap();
         // A handle on a file written in place would read the new text.
         let mut held = std::fs::File::open(&path).unwrap();
-        write_config(&path, "new").unwrap();
+        write_config(&path, "new", in_place).unwrap();
         let mut seen = String::new();
         std::io::Read::read_to_string(&mut held, &mut seen).unwrap();
         assert_eq!(seen, "old");

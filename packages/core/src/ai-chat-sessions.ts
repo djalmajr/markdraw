@@ -30,6 +30,11 @@ const TRUNCATION_SENTINEL = "\n\n…[truncated]";
 
 // ── Schemas ─────────────────────────────────────────────────────────────────
 
+const PersistedChatFileSchema = v.object({
+  rootPath: v.string(),
+  path: v.string(),
+});
+
 // Tool args/result arrive as arbitrary JSON (`unknown`) from tool calls —
 // potentially huge (file contents, search dumps) or non-serializable. We persist
 // a SIZE-CAPPED JSON STRING (or null when dropped) instead of the live object so
@@ -42,6 +47,9 @@ const PersistedToolActivitySchema = v.object({
   status: v.picklist(["running", "done", "error"] as const),
   argsJson: v.nullable(v.string()),
   resultJson: v.nullable(v.string()),
+  // Where the file of a create/edit call is. A malformed value is dropped
+  // alone (`fallback`), never the message that carries it.
+  file: v.fallback(v.optional(PersistedChatFileSchema), undefined),
 });
 
 // Per-run telemetry attached to an assistant turn (token totals + tool-call
@@ -69,6 +77,13 @@ const PersistedChatSourceSchema = v.object({
   title: v.optional(v.string()),
 });
 
+// Why a reply failed. `code` stays an open string: a code this version does not
+// know must not cost the message.
+const PersistedChatErrorSchema = v.object({
+  code: v.string(),
+  message: v.optional(v.string()),
+});
+
 const PersistedChatMessageSchema = v.object({
   role: v.picklist(["user", "assistant"] as const),
   content: v.string(),
@@ -82,6 +97,7 @@ const PersistedChatMessageSchema = v.object({
   reasoningMs: v.optional(v.number()),
   sources: v.optional(v.array(PersistedChatSourceSchema)),
   incomplete: v.optional(v.picklist(["empty", "pending"] as const)),
+  error: v.fallback(v.optional(PersistedChatErrorSchema), undefined),
 });
 
 const PersistedChatSessionMetaSchema = v.object({
@@ -155,6 +171,7 @@ function toPersistedTool(activity: {
   status: "running" | "done" | "error";
   args?: unknown;
   result?: unknown;
+  file?: { rootPath: string; path: string };
 }): PersistedToolActivity {
   return {
     toolCallId: activity.toolCallId,
@@ -163,18 +180,20 @@ function toPersistedTool(activity: {
     status: activity.status,
     argsJson: cappedStringify(activity.args),
     resultJson: cappedStringify(activity.result),
+    ...(activity.file ? { file: { rootPath: activity.file.rootPath, path: activity.file.path } } : {}),
   };
 }
 
 /** Bound a message list before it hits storage: keep the most-recent turns,
  *  truncate oversized content, cap the tool count per turn. */
 function capMessages(messages: PersistedChatMessage[]): PersistedChatMessage[] {
+  const capText = (text: string): string =>
+    text.length > MAX_MESSAGE_CONTENT_CHARS
+      ? text.slice(0, MAX_MESSAGE_CONTENT_CHARS) + TRUNCATION_SENTINEL
+      : text;
   const tail = messages.length > MAX_MESSAGES_PER_SESSION ? messages.slice(-MAX_MESSAGES_PER_SESSION) : messages;
   return tail.map((msg) => {
-    const content =
-      msg.content.length > MAX_MESSAGE_CONTENT_CHARS
-        ? msg.content.slice(0, MAX_MESSAGE_CONTENT_CHARS) + TRUNCATION_SENTINEL
-        : msg.content;
+    const content = capText(msg.content);
     const usage = msg.usage !== undefined ? { usage: msg.usage } : {};
     const context = msg.context && msg.context.length ? { context: msg.context.slice(0, 16) } : {};
     // Reasoning/sources/incomplete ride along unchanged (no new caps).
@@ -183,6 +202,14 @@ function capMessages(messages: PersistedChatMessage[]): PersistedChatMessage[] {
       ...(msg.reasoningMs !== undefined ? { reasoningMs: msg.reasoningMs } : {}),
       ...(msg.sources && msg.sources.length ? { sources: msg.sources } : {}),
       ...(msg.incomplete ? { incomplete: msg.incomplete } : {}),
+      ...(msg.error
+        ? {
+            error: {
+              code: msg.error.code,
+              ...(msg.error.message !== undefined ? { message: capText(msg.error.message) } : {}),
+            },
+          }
+        : {}),
     };
     if (!msg.tools || msg.tools.length === 0) {
       return { role: msg.role, content, ...context, ...usage, ...reasoningExtras };
