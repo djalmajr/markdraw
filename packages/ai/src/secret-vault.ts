@@ -10,6 +10,7 @@
 // logs or throws them.
 
 import {
+  aroundSecrets,
   hideKnownSecrets,
   replaceMarkers,
   restoreSecrets,
@@ -31,16 +32,18 @@ export interface SecretVault {
   scrub: (text: string) => string;
   /** Put the secrets back. A marker of another session stays as it is. */
   restore: (text: string) => string;
-  /** Whether a text that the person has holds this, by itself: something that
-   *  only looks like a marker, or an address with a secret in it. */
-  wasSeen: (text: string) => boolean;
+  /** Whether a text that the person has holds this, which only looks like a
+   *  marker. */
+  wasSeen: (marker: string) => boolean;
   /** The text for the screen, or for a file made of an answer. A secret comes
-   *  back, except inside an address: the text of a model can use one to send the
-   *  secret out. There it is `inAddress`, or the marker. A marker of another
+   *  back, except inside a web address: the text of a model can use one to send
+   *  the secret out. There it is `inAddress`, or the marker. A marker of another
    *  session is `lost`. */
   show: (text: string, labels: { lost: string; inAddress?: string }) => string;
   /** An address with the known secrets as markers. */
   hide: (address: string) => string;
+  /** The parts of an address around the passwords and keys in it, or null. */
+  around: (address: string) => string[] | null;
   /** The provider, with every text that goes to it scrubbed. */
   guard: (provider: AIProvider) => AIProvider;
   /** The arguments of a call as the approval card shows them: what will really
@@ -146,21 +149,13 @@ export function createSecretVault(): SecretVault {
   const seen = new Set<string>();
 
   const scrub = (text: string): string => scrubSecrets(text, map).text;
-  /** Scrubs a text of the person and remembers what in it is theirs. */
+  /** Scrubs a text of the person and remembers the markers that are theirs. */
   function read(text: string): string {
-    const out = scrub(text);
-    // What came with a marker is not known to be theirs: a model can write one.
-    const written = new Set<string>();
     replaceMarkers(text, (marker) => {
       if (!map.has(marker)) seen.add(marker);
-      written.add(marker);
       return marker;
     });
-    replaceMarkers(out, (marker, address) => {
-      if (address !== undefined && !written.has(marker)) seen.add(address);
-      return marker;
-    });
-    return out;
+    return scrub(text);
   }
   const restore = (text: string): string => restoreSecrets(text, map);
   const scrubResult = (value: unknown): unknown => mapStrings(value, scrub, { keys: true });
@@ -238,14 +233,15 @@ export function createSecretVault(): SecretVault {
   return {
     scrub: read,
     restore,
-    wasSeen: (text) => seen.has(text),
+    wasSeen: (marker) => seen.has(marker),
     show: (text, { lost, inAddress }) =>
-      replaceMarkers(text, (marker, address) => {
+      replaceMarkers(text, (marker, host) => {
         const secret = map.get(marker);
         if (secret === undefined) return seen.has(marker) ? marker : lost;
-        return address === undefined ? secret : (inAddress ?? marker);
+        return host === undefined ? secret : (inAddress ?? marker);
       }),
     hide: (address) => hideKnownSecrets(address, map),
+    around: (address) => aroundSecrets(address, map),
     guard: (provider) => ({
       ...provider,
       chat: (messages, options) => {

@@ -28,6 +28,8 @@ const test = base.extend<{ doc: string }>({
     const root = mkdtempSync(join(TMP_BASE, "ws-"));
     const doc = join(root, "notes.md");
     writeFileSync(doc, `key: ${KEY}\nend\n`);
+    // Nothing answers there, and it is this computer.
+    writeFileSync(join(root, "picture.md"), `before\n\n![pic](http://127.0.0.1:9/${KEY}.png)\n\nafter\n`);
     try {
       await app.clearState();
       await tauri.evalJs(
@@ -136,6 +138,30 @@ describe("MRK-286 the keys of the person stay on the computer", () => {
       await expect
         .poll(() => planText(tauri), { timeout: 10_000 })
         .toMatch(new RegExp(`use ${KEY} at https://example\\.test/${MARKER}`));
+    },
+  );
+
+  test(
+    "a picture with a key in its address loads only after a click",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, doc }) => {
+      expect(readFileSync(doc, "utf8")).toContain(KEY);
+      await screen.getByRole("navigation").getByText("picture.md").doubleTap();
+      await expect(screen.getByRole("tab", "Preview")).toBeEnabled();
+      await screen.getByRole("tab", "Preview").tap();
+      const body = async () =>
+        JSON.parse(String(await tauri.evalJs(`(() => {
+          const body = document.querySelector('[data-pane-index="0"] .doc-body');
+          return JSON.stringify({
+            notice: body?.querySelector('.held-address')?.textContent ?? null,
+            pictures: Array.from(body?.querySelectorAll('img') ?? [], (img) => img.getAttribute('src')),
+          });
+        })()`))) as { notice: string | null; pictures: string[] };
+      await expect.poll(async () => (await body()).notice, { timeout: 10_000 }).toContain("http://127.0.0.1:9/[hidden secret].png");
+      expect((await body()).pictures).toEqual([]);
+
+      await screen.getByRole("button", /^Load anyway/).tap();
+      await expect.poll(body, { timeout: 10_000 }).toEqual({ notice: null, pictures: [`http://127.0.0.1:9/${KEY}.png`] });
     },
   );
 });

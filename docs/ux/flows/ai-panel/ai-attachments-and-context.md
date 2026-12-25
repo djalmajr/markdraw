@@ -19,6 +19,7 @@ coverage:
   - `packages/ai/src/secret-vault.test.ts`
   - `apps/desktop/src/lib/ai-secrets.test.ts`
   - `packages/ui/src/composables/desktop-ai-secrets.vtest.ts`
+  - `packages/ui/src/components/preview-held-address.vtest.tsx`
   - `tests/e2e/tauri/ai-secrets-stay-home.e2e.ts`
   - `tests/e2e/tauri/bugbash/context-usage-ignores-attachments.e2e.ts`
 files:
@@ -77,8 +78,13 @@ O que não é:
 Um endereço numa resposta, num raciocínio ou num plano pode ter sido pedido por um texto de fora, para levar uma chave embora. Por isso:
 - Dentro de um endereço, o chat mostra e abre o marcador, nunca o valor real. No resto do texto, mostra o valor real.
 - O chat não carrega sozinho uma imagem de outro lugar: mostra o texto dela e o endereço, como um link.
-- O assistente não grava uma chave dentro de um endereço num documento, nem num diagrama Mermaid que carrega algo: a ferramenta recusa e diz por quê. Um endereço com uma chave que já estava num texto da pessoa pode ser editado e copiado.
-- Num plano salvo ou num chat exportado, a chave dentro de um endereço vira "[hidden secret]".
+- Num plano salvo ou num chat exportado, a chave dentro de um endereço `http:` ou `https:` vira "[hidden secret]".
+
+São duas barreiras, e cada uma faz uma coisa:
+- **A que impede o envio é a da visualização.** Nada de um documento carrega sozinho de um endereço de outro lugar que tem uma senha ou chave: no lugar aparece um aviso com o endereço, sem a chave, e o botão "Load anyway". Ela vale para qualquer documento, escrito pela pessoa, pelo assistente ou por um servidor. Veja `editing-and-preview/preview-modes-and-find.md`.
+- **A do assistente evita o erro mais comum.** Ele não grava uma chave num endereço `http:` ou `https:` de um site para o qual aquele arquivo ainda não a enviava: a ferramenta recusa e diz qual é o site. Trocar `http` por `https`, mudar um parâmetro ou mover o endereço no mesmo arquivo é permitido. Ela não reconhece um endereço escrito de outro jeito (`//site`, uma entidade, um atributo de AsciiDoc); esses casos ficam para a primeira.
+
+O que nenhuma das duas faz: impedir que a pessoa abra um link que tem a chave, ou que uma página HTML com um script próprio envie um texto que está em outro ponto da página.
 
 Os valores ficam só na memória. Depois de reiniciar o aplicativo, um marcador de uma conversa antiga aparece como "[expired secret]", e o assistente não consegue gravá-lo num arquivo.
 

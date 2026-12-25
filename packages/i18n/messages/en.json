@@ -281,6 +281,8 @@
   "search_previous": "Previous",
   "search_next": "Next",
   "pane_splitter_hint": "Drag to resize · double-click to reset",
+  "preview_address_held": "Not loaded: this address has a password or key in it.",
+  "preview_address_load": "Load anyway",
   "preview_media_unavailable": "This audio or video cannot play: this Linux is missing the GStreamer media plugins. Install gst-plugins-good (Arch), gstreamer1.0-plugins-good (Debian and Ubuntu) or gstreamer1-plugins-good (Fedora), then restart Markdraw.",
   "preview_media_unavailable_appimage": "This audio or video cannot play: the AppImage version of Markdraw does not play media on this Linux.",
   "anchor_target_not_found": "Link target not found",

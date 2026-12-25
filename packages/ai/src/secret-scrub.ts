@@ -64,7 +64,7 @@ const PIECE = 16;
 /** A marker (left alone), or a run long enough to hold a piece of a key. */
 const MARKER_OR_RUN = /\[secret-[a-z0-9-]+\]|[A-Za-z0-9+/=_-]{16,}/g;
 const HEAD = 8;
-const KEY_CHARS = /[A-Za-z0-9._~+/=-]+/y;
+const KEY_CHARS = /^[A-Za-z0-9._~+/=-]+/;
 
 /** A secret whose pieces are recognizable by themselves: a private key block,
  *  or a key with no name before it. The value of `token = …` is not one: it can
@@ -101,6 +101,7 @@ class KnownSecrets {
   readonly #heads = new Map<string, { lengths: number[]; secrets: Set<string> }>();
   /** Where each run of {@link PIECE} characters is in a secret. */
   readonly #pieces = new Map<string, { secret: string; at: number }[]>();
+  readonly #values = new Set<string>();
   // A cheap "nothing starts here", which is true for almost every position.
   #headAt: Uint8Array | undefined;
   #pieceAt: Uint8Array | undefined;
@@ -126,7 +127,11 @@ class KnownSecrets {
       entry.lengths.push(secret.length);
       entry.lengths.sort((a, b) => b - a);
     }
-    if (!isRecognizableInPieces(secret)) return;
+    if (!isRecognizableInPieces(secret)) {
+      const value = /(?:[:=]|^Bearer\s)\s*["']?([^\s"']{12,})["']?$/i.exec(secret)?.[1];
+      if (value) this.#values.add(value);
+      return;
+    }
     this.#pieceAt ??= new Uint8Array(HASH_SIZE);
     for (let at = 0; at + PIECE <= secret.length; at += 1) {
       const piece = secret.slice(at, at + PIECE);
@@ -156,20 +161,7 @@ class KnownSecrets {
    *  first. `alsoLonger`: one that goes on, and is all one key for a pattern, is
    *  another key that starts the same, and is taken out in full. */
   replaceIn(text: string, alsoLonger = true): string {
-    const headAt = this.#headAt;
-    if (!headAt) return text;
-    const spans: Span[] = [];
-    let hash = 0;
-    for (let i = 0; i < text.length; i += 1) {
-      hash = hashWith(hash, text.charCodeAt(i));
-      if (!headAt[hash]) continue;
-      const start = i - WINDOW + 1;
-      if (start < 0) continue;
-      const entry = this.#heads.get(text.slice(start, start + HEAD));
-      const length = entry?.lengths.find((size) => entry.secrets.has(text.slice(start, start + size)));
-      if (length === undefined) continue;
-      spans.push({ start, end: start + length });
-    }
+    const spans = this.#spansIn(text);
     if (!alsoLonger) return this.#withMarkers(text, spans);
     const longer = spans.map(({ start, end }, i) => {
       // Never over the start of the next known one: that would cut it in two.
@@ -180,11 +172,45 @@ class KnownSecrets {
     return this.#withMarkers(text, longer);
   }
 
+  /** The known secrets of a text, the pieces of them, and the values alone of
+   *  the ones with a name (`password: …`), which can lose it. */
+  in(text: string): string[] {
+    return [
+      ...[...this.#spansIn(text), ...this.#pieceSpansIn(text)].map(({ start, end }) => text.slice(start, end)),
+      ...[...this.#values].filter((value) => text.includes(value)),
+    ];
+  }
+
+  #spansIn(text: string): Span[] {
+    const headAt = this.#headAt;
+    if (!headAt) return [];
+    const spans: Span[] = [];
+    let hash = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      hash = hashWith(hash, text.charCodeAt(i));
+      if (!headAt[hash]) continue;
+      const start = i - WINDOW + 1;
+      if (start < 0) continue;
+      const entry = this.#heads.get(text.slice(start, start + HEAD));
+      // Near the end, a cut text can be another secret, which is shorter.
+      const length = entry?.lengths.find(
+        (size) => start + size <= text.length && entry.secrets.has(text.slice(start, start + size)),
+      );
+      if (length === undefined) continue;
+      spans.push({ start, end: start + length });
+    }
+    return spans;
+  }
+
   /** The pieces of known keys as markers: one line of a private key in a search
    *  result, a key cut by an excerpt. No pattern matches them. */
   replacePiecesIn(text: string): string {
+    return this.#withMarkers(text, this.#pieceSpansIn(text));
+  }
+
+  #pieceSpansIn(text: string): Span[] {
     const pieceAt = this.#pieceAt;
-    if (!pieceAt) return text;
+    if (!pieceAt) return [];
     const spans: Span[] = [];
     for (const run of withEscapesApart(text, (apart) => apart).matchAll(MARKER_OR_RUN)) {
       if (run[0].startsWith("[")) continue;
@@ -207,7 +233,7 @@ class KnownSecrets {
         after = end;
       }
     }
-    return this.#withMarkers(text, spans);
+    return spans;
   }
 
   #withMarkers(text: string, found: Span[]): string {
@@ -233,10 +259,9 @@ class KnownSecrets {
 /** How long the key at `start` is for the patterns, when it goes on after `end`,
  *  up to `limit`. */
 function keyLengthAt(text: string, start: number, end: number, limit = text.length): number {
-  if (end >= limit) return 0;
-  KEY_CHARS.lastIndex = end;
-  if (!KEY_CHARS.test(text)) return 0;
-  const candidate = text.slice(start, Math.min(KEY_CHARS.lastIndex, limit));
+  const more = KEY_CHARS.exec(text.slice(end, limit));
+  if (!more) return 0;
+  const candidate = text.slice(start, end + more[0].length);
   let length = 0;
   for (const pattern of SECRET_PATTERNS) {
     const match = new RegExp(pattern.source, pattern.flags.replace("g", "y")).exec(candidate);
@@ -291,9 +316,13 @@ export interface ScrubResult {
   text: string;
 }
 
-function replacePatterns(text: string, placeholderOf: (match: string) => string): string {
+function replacePatterns(
+  text: string,
+  placeholderOf: (match: string, at: number) => string,
+  patterns = SECRET_PATTERNS,
+): string {
   let out = text;
-  for (const pattern of SECRET_PATTERNS) {
+  for (const pattern of patterns) {
     // A private key block that nothing closes makes its pattern read the rest of
     // the text again for each opening: only the text that has a close is read.
     const close = pattern.source.startsWith("-----BEGIN")
@@ -365,78 +394,81 @@ export function restoreSecrets(text: string, map: Map<string, string>): string {
   return text.replace(PLACEHOLDER_SHAPE, (marker) => map.get(marker) ?? marker);
 }
 
-/** What in a text says that an address, or something that loads one, goes on
- *  from here. Also written in another way: `https&#58;//`, `https\://`, `//host`.
- *  Not `postgres://` and others: nothing opens those. */
-const ADDRESS =
-  /\b(?:https?|ftp|file):|(^|[^:])[\\/]{2}|\\:|&#?\w+;|\burl\(|\]\(|\b(?:image|link|include|video|audio):|\{[\w-]+\}/gi;
-/** What takes an address with no quotes, up to the next space. */
-const TAKES_ADDRESS = /\]\(|\b(?:src|srcset|href|poster|background)\s*=/gi;
+/** An explicit web address, up to what ends one in Markdown, HTML and AsciiDoc,
+ *  or a marker that is in none. */
+const ADDRESS_OR_MARKER = new RegExp(`https?:[^\\s<>"'\`|)]+|${PLACEHOLDER_SHAPE.source}`, "gi");
 
-/** Whether one of `places`, which are in order, is inside `start`–`end`. The
- *  ends that are asked for only grow. */
-function placesOf(text: string, pattern: RegExp): (start: number, end: number) => Span | undefined {
-  const places = [...text.matchAll(pattern)].map((match) => ({
-    start: match.index + (match[1]?.length ?? 0),
-    end: match.index + match[0].length,
-  }));
-  let next = 0;
-  return (start, end) => {
-    while (next < places.length && places[next]!.end <= end) next += 1;
-    const last = places[next - 1];
-    return last && last.start >= start ? last : undefined;
-  };
-}
-
-/** Replace each marker of a text. `address` is the text of the address that the
- *  marker is part of, up to the marker, or undefined when it is in none. Written
- *  for a text that wants to hide it: in doubt, it is an address. */
+/** Replace each marker of a text. `host` is the host of the web address that the
+ *  marker is part of, or undefined when it is in none that `new URL` reads. */
 export function replaceMarkers(
   text: string,
-  replace: (marker: string, address: string | undefined) => string,
+  replace: (marker: string, host: string | undefined) => string,
 ): string {
   if (!text.includes("[secret-")) return text;
-  const addressIn = placesOf(text, ADDRESS);
-  const takerIn = placesOf(text, TAKES_ADDRESS);
-  /** After the last space, and after the last space or quote. */
-  let word = 0;
-  let run = 0;
-  /** The quote or `<` that is still open. */
-  let open: { start: number; close: string } | undefined;
-  let taken = false;
-  let out = "";
-  let from = 0;
-  const tokens = new RegExp(`${PLACEHOLDER_SHAPE.source}|\\s+|["'\`<>|]`, "g");
-  for (const { 0: token, index } of text.matchAll(tokens)) {
-    const end = index + token.length;
-    if (token.startsWith("[")) {
-      const start = open ? Math.min(open.start, run) : run;
-      const place = addressIn(start, index);
-      const taker = takerIn(word, index);
-      const inside = place ?? taker ?? (taken ? { start } : undefined);
-      out += text.slice(from, index) + replace(token, inside && text.slice(inside.start, end));
-      from = end;
-    } else if (/\s/.test(token)) {
-      word = run = end;
-      // Nothing goes on after an empty line.
-      if (/\n[^\S\n]*\n/.test(token)) open = undefined;
-      if (!open) taken = false;
-    } else {
-      run = end;
-      if (token === open?.close) {
-        open = undefined;
-        taken = false;
-      } else if (token === "<") {
-        if (!open && /\S/.test(text.charAt(end))) open = { start: end, close: ">" };
-      } else if (token === '"' || token === "'") {
-        const taker = takerIn(word, index) ?? takerIn(Math.max(0, index - 16), index);
-        if (taker && text.slice(taker.end, index).trim() === "") taken = true;
-        // An apostrophe is no quote, and neither is one that ends a word.
-        if (!open && !/\w/.test(text.charAt(index - 1))) open = { start: end, close: token };
-      }
-    }
+  return text.replace(ADDRESS_OR_MARKER, (part) => {
+    // A marker in the host is there without its brackets, which no host has.
+    const address = part.replace(PLACEHOLDER_SHAPE, (marker) => marker.slice(1, -1));
+    const host = part !== address && !part.startsWith("[") && URL.canParse(address) ? new URL(address).host : undefined;
+    return part.replace(PLACEHOLDER_SHAPE, (marker) => replace(marker, host));
+  });
+}
+
+/** The patterns also with a letter before or after: `xsk-…`. */
+const GLUED_PATTERNS = SECRET_PATTERNS.map(
+  ({ source, flags }) => new RegExp(source.replace(/^\\b|\\b$/g, ""), flags),
+);
+
+/** `disk-usage-by-folder` has `sk-` and is no key: a key has letters and digits
+ *  together. */
+function isOrdinaryName(match: string, before: string): boolean {
+  return (
+    match.startsWith("sk-") &&
+    /\w/.test(before) &&
+    !match.split(/[-_]/).some((part) => part.length >= 8 && /\d/.test(part) && /[a-z]/i.test(part))
+  );
+}
+
+/** An address as who gets it reads it: with no line break, and decoded. */
+function decodeAddress(address: string): string {
+  let text = address;
+  // It can be encoded twice; each turn makes it shorter.
+  for (let turn = 0; turn < 3; turn += 1) {
+    text = text
+      .replace(/&#(?:x([0-9a-f]{1,6})|(\d{1,7}));?/gi, (entity, hex?: string, decimal?: string) => {
+        const code = hex ? parseInt(hex, 16) : Number(decimal);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+      })
+      .replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+        try {
+          return decodeURIComponent(run);
+        } catch {
+          return run.replace(/%(..)/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+        }
+      });
   }
-  return out + text.slice(from);
+  return text.replace(/[\t\r\n]/g, "");
+}
+
+/** The parts of an address around the passwords and keys in it, or null when it
+ *  has none: the known ones of `map`, and what the patterns recognize. */
+export function aroundSecrets(address: string, map: Map<string, string> = new Map()): string[] | null {
+  for (const text of new Set([decodeAddress(address), address])) {
+    const found = new Set(knownSecretsOf(map).in(text));
+    replacePatterns(
+      text,
+      (match, at) => {
+        if (!isOrdinaryName(match, text.charAt(at - 1))) found.add(match);
+        return match;
+      },
+      GLUED_PATTERNS,
+    );
+    if (found.size === 0) continue;
+    // Longest first: one can be part of another.
+    return [...found]
+      .sort((a, b) => b.length - a.length)
+      .reduce((parts, secret) => parts.flatMap((part) => part.split(secret)), [text]);
+  }
+  return null;
 }
 
 /** Replace every placeholder-shaped token still present after a restore pass

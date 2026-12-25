@@ -223,6 +223,7 @@ const RELEASES_INDEX_URL =
   "https://github.com/djalmajr/markdraw/releases";
 import { UpdateAvailableDialog } from "@markdraw/ui/components/update-available-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
+import { setSecretFinder } from "@markdraw/ui/lib/held-address.ts";
 import { ChatAddressGuard } from "@markdraw/ui/components/ai-message.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
 import { selectedCreatePlace } from "@markdraw/ui/components/file-tree-selection.ts";
@@ -280,6 +281,7 @@ export function App() {
   // The scrubs at the places that read a file stay: they see all of its text,
   // before anything is cut.
   const aiSecrets = createSecretVault();
+  setSecretFinder(aiSecrets.around);
   const scrubAi = aiSecrets.scrub;
   const restoreAi = aiSecrets.restore;
   /** Chat DISPLAY transform: restore, then label any placeholder the

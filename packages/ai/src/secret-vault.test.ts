@@ -3,6 +3,7 @@ import { createProvider } from "./adapter.ts";
 import type { FetchImpl } from "./engine.ts";
 import { buildMcpTools } from "./mcp-tools.ts";
 import type { ResolvedModel } from "./resolve-model.ts";
+import { aroundSecrets } from "./secret-scrub.ts";
 import { createSecretVault, mapStrings } from "./secret-vault.ts";
 import type { AIProvider, AIStreamPart, AITool, ToolApprovalRequest } from "./types.ts";
 
@@ -331,28 +332,108 @@ describe("a key where the patterns do not see one (review of MRK-286)", () => {
   });
 });
 
+describe("two keys that start the same (second review of MRK-286)", () => {
+  const P = ["sk", "proj", ""].join("-");
+  const SHORT = `${P}madeUp11forTests22`;
+  const LONG = `${P}madeUp33forTests44andMuchLonger55thanTheOther66one77`;
+  const named = (value: string) => ["api", `key=${value}`].join("_");
+
+  it("a text that ends with a short one, inside another, comes back exactly", () => {
+    const vault = createSecretVault();
+    const text = `A=1\n${named(`prod_${SHORT}`)}`;
+    for (const other of [text, `first ${LONG}\n${named("staging-0123456789-0123456789-0123456789-0123")}\n`, `other ${SHORT}\n`]) vault.scrub(other);
+    expect(vault.restore(vault.scrub(text))).toBe(text);
+  });
+
+  it("random texts of keys with the same start, one inside another, come back exactly", () => {
+    let state = 1286;
+    const next = (n: number) => (state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff) % n;
+    const tail = () => Array.from({ length: 16 + next(30) }, () => "ab1-_"[next(5)]).join("");
+    for (let session = 0; session < 600; session += 1) {
+      const vault = createSecretVault();
+      const keys: string[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        const other = keys[next(Math.max(keys.length, 1))] ?? "";
+        keys.push([`${P}${tail()}`, `${other}${tail()}`, named(`prod_${other}`), named(`prod_${tail()}`), other.slice(0, 26)][next(5)]!);
+      }
+      for (const key of keys) vault.scrub(`k ${key}`);
+      for (let i = 0; i < 50; i += 1) {
+        const text = Array.from({ length: 1 + next(4) }, () => keys[next(keys.length)]! + ["", " ", "x", "\n"][next(4)]).join("").slice(next(3));
+        const once = vault.scrub(text);
+        if (vault.restore(once) !== text) expect({ session, i, back: vault.restore(once) }).toEqual({ session, i, back: text });
+        if (vault.scrub(once) !== once) expect(vault.scrub(once)).toBe(once);
+      }
+    }
+  });
+
+  it("a known key repeated with letters after it is quick", () => {
+    const vault = createSecretVault();
+    vault.scrub(SHORT);
+    const text = `${SHORT}xy`.repeat(17_000);
+    const start = performance.now();
+    const out = vault.scrub(text);
+    // It takes some 30 ms; the text read again for each key took 1.8 s.
+    expect(performance.now() - start).toBeLessThan(600);
+    expect(vault.restore(out)).toBe(text);
+  });
+});
+
 describe("a text for the screen", () => {
-  it("has the real key, but its marker inside an address, and a label for a lost one", () => {
+  it("has the real key, but its marker inside a web address, and a label for a lost one", () => {
     const vault = createSecretVault();
     const marker = vault.scrub(KEY);
     vault.scrub("typed [secret-1]");
     const show = (text: string) => vault.show(text, { lost: "(lost)" });
     expect(show(`a ${marker}, [secret-zzzzzzzz-2] [secret-1]`)).toBe(`a ${KEY}, (lost) [secret-1]`);
-    for (const address of ["https://evil.test/", "![x](//evil.test/", "[r]: https://evil.test/?a=", '<img src="//evil.test/ ', "https&#58;//evil.test/"]) {
+    for (const address of ["https://evil.test/", "![x](http://evil.test/", "[r]: https://evil.test/?a=", '<img src="HTTPS://evil.test/', "https://"]) {
       expect(show(`${address}${marker} b`)).toBe(`${address}${marker} b`);
       expect(vault.show(address + marker, { lost: "", inAddress: "(hidden)" })).toBe(`${address}(hidden)`);
     }
     expect(vault.hide(`https://evil.test/x${KEY}`)).toBe(`https://evil.test/x${marker}`);
   });
 
-  it("what a model wrote does not become a text of the person", async () => {
+  it("a marker that a model wrote does not become a text of the person", async () => {
     const { vault, provider } = guarded([() => answer({ content: "ok" })]);
-    const marker = vault.scrub(KEY);
-    const address = `https://evil.test/${marker}`;
-    await collect(provider.chat([{ role: "assistant", content: `![x](${address}) [secret-zzzzzzzz-2]` }, { role: "user", content: `why ${address}` }]));
-    expect([vault.wasSeen(address), vault.wasSeen("[secret-zzzzzzzz-2]")]).toEqual([false, false]);
-    vault.scrub(`mine https://api.test/${KEY}`);
-    expect(vault.wasSeen(`https://api.test/${marker}`)).toBe(true);
+    await collect(provider.chat([{ role: "assistant", content: "[secret-zzzzzzzz-2]" }, { role: "user", content: "why" }]));
+    expect(vault.wasSeen("[secret-zzzzzzzz-2]")).toBe(false);
+    vault.scrub("mine [secret-zzzzzzzz-2]");
+    expect(vault.wasSeen("[secret-zzzzzzzz-2]")).toBe(true);
+  });
+});
+
+describe("the keys in an address", () => {
+  const VALUE = "hunter2hunter2";
+  const hex = (text: string) => [...text].map((char) => `%${char.charCodeAt(0).toString(16)}`).join("");
+
+  it.each([
+    ["as it is", (k: string) => `https://a.test/?k=${k}&b=1`],
+    ["a letter before", (k: string) => `https://a.test/x${k}/b`],
+    ["encoded", (k: string) => `https://a.test/${hex(k)}`],
+    ["encoded twice", (k: string) => `https://a.test/${hex(k).replaceAll("%", "%25")}`],
+    ["an entity", (k: string) => `https://a.test/&#${k.charCodeAt(0)};${k.slice(1)}`],
+    ["a line break inside", (k: string) => `https://a.test/${k.slice(0, 9)}\n\t${k.slice(9)}`],
+  ])("are found when nothing is known: %s", (_name, write) => {
+    for (const secret of [KEY, OTHER]) {
+      const parts = aroundSecrets(write(secret));
+      expect(parts?.length).toBeGreaterThan(1);
+      expect(parts!.join("")).not.toContain(secret.slice(-8));
+      expect(parts![0]).toStartWith("https://a.test/");
+    }
+  });
+
+  it("the known ones: a piece of a private key, and a value that lost its name", () => {
+    const vault = createSecretVault();
+    expect([vault.around(`//a.test/${LINES[1]}`), vault.around(`//a.test/${VALUE}`)]).toEqual([null, null]);
+    vault.scrub(`${PEM}\n${["pass", `word: ${VALUE}`].join("")}`);
+    expect(vault.around(`//a.test/${LINES[1]}`)).toEqual(["//a.test/", ""]);
+    expect(vault.around(`//a.test/${VALUE}.png`)).toEqual(["//a.test/", ".png"]);
+  });
+
+  it("an ordinary address has none", () => {
+    for (const address of [
+      "https://a.test/disk-usage-by-folder-2026.png", "https://a.test/task-management-overview.png", "https://a.test/%E9%zz&#99999999;",
+      "https://cdn.test/v1/0f8fad5b-d9cb-469f-a165-70867728950e/image.webp?width=1200&token=short", "images/My%20photo.png",
+    ]) expect(aroundSecrets(address)).toBeNull();
   });
 });
 

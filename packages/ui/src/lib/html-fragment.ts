@@ -1,6 +1,8 @@
 // Converter-output helpers shared by the Preview, the Outline and the app
 // state. Plain TypeScript (no JSX) so non-UI test runners can import it.
 
+import { holdToc } from "./held-address.ts";
+
 const BLOCKED_TAGS = new Set([
   "applet",
   "base",
@@ -56,5 +58,7 @@ export function sanitizeHtmlFragment(input: string): string {
  *  shares its heading extraction instead of maintaining another parser. */
 export function extractTocFromHtml(input: string): HTMLElement | null {
   const doc = new DOMParser().parseFromString(sanitizeHtmlFragment(input), "text/html");
-  return doc.querySelector<HTMLElement>("#toc");
+  const toc = doc.querySelector<HTMLElement>("#toc");
+  if (toc) holdToc(toc);
+  return toc;
 }

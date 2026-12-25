@@ -123,9 +123,8 @@ export interface InProcessToolDeps {
    *  Omitted -> text passes through unchanged. */
   scrubSecretsIn?: (s: string) => string;
   /** Whether a text that the person has (a file that was read, typed words)
-   *  holds this marker-like text, or this address with a secret in it. Omitted
-   *  -> neither is known. */
-  wasSeen?: (text: string) => boolean;
+   *  holds this marker-like text. Omitted -> it is not known. */
+  wasSeen?: (marker: string) => boolean;
   /** Replace the live plan shown in the chat UI (null clears it). Optional:
    *  app__update_plan is offered only when the host provides this. Pure UI
    *  state — the tool runs without approval. */
@@ -161,11 +160,6 @@ export interface InProcessToolDeps {
 function withoutMarks(text: string): string {
   return text.replace(/<\/?mark>/g, "");
 }
-
-/** What can make the drawing of a Mermaid diagram load an address, in any
- *  spelling. `<br>` and `\n`, which labels use, cannot. */
-const MERMAID_LOADS =
-  /https?\s*:|\/\/|\\(?!n)|<(?!br\s*\/?>)|&#?\w+;|#\w+;|@\{|url\(|\bclick\b|%%\{|\bimg\b/i;
 
 const APPLY_MODES: readonly ExcalidrawApplyMode[] = ["replace-selection", "append", "replace-all"];
 const GENERATE_MODES: readonly ExcalidrawGenerateMode[] = ["replace-all", "append"];
@@ -211,32 +205,42 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
 
   /** Restore the texts of a call, in a value of any shape. */
   const restoreIn = <T>(value: T): T => mapStrings(value, restore) as T;
-  /** Why a write is refused, or null. `value` is as the model sent it.
-   *  - A marker that this session cannot restore (it is from an earlier one, or
-   *    the model made it up) never goes to a file.
-   *  - Nor does a secret inside an address: whoever shows the file can load it,
-   *    and with it send the secret out. A text from outside can ask for that.
-   *  What `current`, or another text of the person, already has is theirs. */
-  const refusal = (value: unknown, current = "", loads = true): string | null => {
+  /** By file, where its text sent which secret, also before the last write: a
+   *  link is moved by taking it out and then putting it back. */
+  const hostsOf = new Map<string, Set<string>>();
+  /** Why a write is refused, or null. `sent` is what the model sent, and `before`
+   *  and `after` the real text that the write changes and leaves.
+   *  - A marker that this session cannot restore never goes to a file, unless a
+   *    text of the person has it.
+   *  - Nor does a secret go to a host that `file` did not send it to. */
+  const refusal = (sent: unknown, after = "", before = "", file?: string): string | null => {
+    const markers = new Set<string>();
+    const note = (marker: string) => (markers.add(marker), marker);
+    mapStrings(sent, (text) => replaceMarkers(text, note));
+    for (const marker of markers) {
+      if (restore(marker) !== marker || before.includes(marker) || deps.wasSeen?.(marker)) continue;
+      return (
+        `Nothing was written: ${marker} stands for a secret that is not known any more. ` +
+        "Read the file again to get its current marker, or ask the user for the value."
+      );
+    }
+    const had = (file !== undefined && hostsOf.get(file)) || new Set<string>();
+    if (file !== undefined) hostsOf.set(file, had);
+    replaceMarkers(scrub(before), (marker, host) => {
+      had.add(`${marker} ${host}`);
+      return note(marker);
+    });
     let why: string | null = null;
-    const isTheirs = (text: string): boolean =>
-      current.includes(text) || deps.wasSeen?.(text) === true;
-    mapStrings(value, (text) =>
-      replaceMarkers(text, (marker, address) => {
-        if (restore(marker) === marker) {
-          if (!isTheirs(marker)) {
-            why ??=
-              `Nothing was written: ${marker} stands for a secret that is not known any more. ` +
-              "Read the file again to get its current marker, or ask the user for the value.";
-          }
-        } else if (loads && address !== undefined && !isTheirs(address)) {
-          why ??=
-            `Nothing was written: ${marker} is inside an address, and a secret in an address can be sent out ` +
-            "when the file is shown. Write the address without it, and tell the user where to put the secret.";
-        }
-        return marker;
-      }),
-    );
+    replaceMarkers(scrub(after), (marker, host) => {
+      // A key that the model made up, as an example, is no secret of the person.
+      if (host !== undefined && markers.has(marker) && !had.has(`${marker} ${host}`)) {
+        why ??=
+          `Nothing was written: this puts the secret ${marker} in an address of ${host}, which did not have it here, ` +
+          "and opening the address sends the secret to that host. Write it without the marker, and tell the user " +
+          "to add the secret if they want it there.";
+      }
+      return marker;
+    });
     return why;
   };
 
@@ -409,7 +413,8 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const find = restore(String(a?.find ?? ""));
       const replace = restore(String(a?.replace ?? ""));
       if (!find) return { status: "error", message: "`find` is required." };
-      const lost = refusal(a?.replace, deps.getActiveDoc());
+      const before = restore(deps.getActiveDoc());
+      const lost = refusal(a?.replace, before.replace(find, () => replace), before, deps.getActiveDocPath() ?? "");
       if (lost) return { status: "error", message: lost };
       const status = await deps.proposeEdit({ find, replace });
       return { status };
@@ -463,14 +468,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const mermaid = restore(String(a?.mermaid ?? "")).trim();
       const path = typeof a?.path === "string" ? restore(a.path).trim() : "";
       if (!mermaid) return { ok: false, error: "`mermaid` is required." };
-      // The drawing of a diagram loads the images and the styles in it.
-      const lost =
-        refusal(a?.mermaid) ??
-        refusal(a?.path, "", false) ??
-        (restore(String(a?.mermaid)) !== String(a?.mermaid) && MERMAID_LOADS.test(String(a?.mermaid))
-          ? "Nothing was drawn: a diagram with a secret in it cannot have addresses, images, HTML or styles. " +
-            "Send it without them, or without the secret."
-          : null);
+      const lost = refusal([a?.mermaid, a?.path], mermaid);
       if (lost) return { ok: false, error: lost };
       const mode: ExcalidrawApplyMode = APPLY_MODES.includes(a?.mode as ExcalidrawApplyMode)
         ? (a.mode as ExcalidrawApplyMode)
@@ -622,7 +620,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           root: resolved.root.path,
         };
         const spec = restoreIn(a.spec);
-        const lost = refusal([a.spec, a.path], "", false);
+        const lost = refusal([a.spec, a.path]);
         if (lost) return { ok: false, error: lost };
         const result = await generateDiagram({ spec, mode, target });
         return { ...result, path };
@@ -672,9 +670,9 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if ("error" in parsed) return { status: "error", message: parsed.error };
         // An empty plan means "no plan" — clear the card instead of showing
         // an empty husk.
-        // As in an answer: no secret inside an address.
+        // As in an answer: no secret inside a web address.
         const shown = mapStrings(parsed.items, (text) =>
-          replaceMarkers(text, (marker, address) => (address === undefined ? restore(marker) : marker)),
+          replaceMarkers(text, (marker, host) => (host === undefined ? restore(marker) : marker)),
         ) as PlanToolItem[];
         updatePlan(shown.length === 0 ? null : shown);
         return { status: "ok", itemCount: parsed.items.length };
@@ -819,7 +817,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if (!path) return { status: "error", message: "`path` is required." };
         const resolved = resolvePath(path);
         if ("error" in resolved) return { status: "error", message: resolved.error };
-        const lost = refusal((args as { path?: unknown }).path, "", false);
+        const lost = refusal((args as { path?: unknown }).path);
         if (lost) return { status: "error", message: lost };
         try {
           await fs.createDir(resolved.root.path, resolved.rel);
@@ -854,7 +852,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if ("error" in resolved) return { status: "error", message: resolved.error };
         const content = typeof a?.content === "string" ? restore(a.content) : "";
         // Before the file exists: a refusal leaves nothing behind.
-        const lost = refusal(a?.path, "", false) ?? refusal(a?.content);
+        const lost = refusal([a?.path, a?.content], content);
         if (lost) return { status: "error", message: lost };
         try {
           await fs.createFile(resolved.root.path, resolved.rel);
@@ -950,11 +948,12 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           // Verify and splice against the scrubbed text with the hunks AS
           // SENT, then restore once on write: restore(scrub(x)) === x keeps
           // untouched regions byte-identical and maps placeholder lines back.
-          const lost = refusal(parsed.hunks.map((hunk) => hunk.replace), raw);
-          if (lost) return { status: "error", message: lost };
           const applied = applyLineEdits(raw, parsed.hunks, path);
           if ("error" in applied) return { status: "error", message: applied.error };
-          await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(restore(applied.next), restore(raw)));
+          const next = restore(applied.next);
+          const lost = refusal(parsed.hunks.map((hunk) => hunk.replace), next, restore(raw), read.rel);
+          if (lost) return { status: "error", message: lost };
+          await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, restore(raw)));
           return { path, replacements: parsed.hunks.length, status: "edited", ...edited };
         }
         // find/replace mode is coordinate-free: the bridge scrubs reads for
@@ -974,8 +973,6 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           return { status: "error", message: "`replace` is required in find/replace mode (use \"\" to delete the match explicitly)." };
         }
         const replace = restore(a.replace);
-        const lost = refusal(a.replace, raw);
-        if (lost) return { status: "error", message: lost };
         const occurrences = content.split(find).length - 1;
         if (occurrences === 0) {
           // Instructional no-match (omp-style): point at a near miss when one
@@ -998,6 +995,8 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
             ? content.split(find).join(replace)
             // A function: "$&" in a replacement text is only text.
             : content.replace(find, () => replace);
+        const lost = refusal(a.replace, next, content, read.rel);
+        if (lost) return { status: "error", message: lost };
         await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, original));
         return { path, replacements: a.all === true ? occurrences : 1, status: "edited", ...edited };
       },
