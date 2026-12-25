@@ -2128,7 +2128,9 @@ export function App() {
 
   // ── File open via OS file associations ──────────────────────────────────
   // Handles both cold start (argv) and already-running (single-instance event).
-  async function openFileByAbsolutePath(absolutePath: string, pane?: PaneStore): Promise<void> {
+  // With `draftPane` the file is a draft of that pane that was just saved: it
+  // opens there, as a fixed tab.
+  async function openFileByAbsolutePath(absolutePath: string, draftPane?: PaneStore): Promise<void> {
     // Extract the directory (root) and filename from the absolute path
     const normalized = absolutePath.replace(/\\/g, "/");
     const lastSlash = normalized.lastIndexOf("/");
@@ -2145,7 +2147,9 @@ export function App() {
     // Find the file in the tree and load it (via tab system)
     const entry = state.findEntryByPath(fileName, dirPath);
     if (entry) {
-      await tabActions.openFile(entry, dirPath, false, true, pane);
+      // The split may have closed during the dialog or while the folder was read.
+      const pane = draftPane && state.paneManager.panes().includes(draftPane) ? draftPane : undefined;
+      await tabActions.openFile(entry, dirPath, draftPane !== undefined, true, pane);
     }
   }
 
@@ -3413,7 +3417,6 @@ export function App() {
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
     try {
-      // The split may have closed while the dialog was up.
       const paneIndex = state.paneManager.panes().indexOf(pane);
       if (paneIndex >= 0) {
         state.paneManager.setActivePane(paneIndex);
@@ -3421,7 +3424,7 @@ export function App() {
         flush();
       }
       // Open the real file so editing continues there (becomes the active tab).
-      await openFileByAbsolutePath(dest, paneIndex >= 0 ? pane : undefined);
+      await openFileByAbsolutePath(dest, pane);
       return true;
     } catch (e) {
       console.error("open saved scratch failed:", e);

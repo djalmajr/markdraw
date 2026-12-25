@@ -652,8 +652,10 @@ describe("MediaViewer — change of file in the same pane (MRK-215)", () => {
 
 /**
  * MRK-267: the zoom and the position belong to the tab. The real panes, tabs and
- * viewer; happy-dom has no layout, so a stage is `stageWidth` wide and each page
- * is as tall as its canvas, 16px apart, scrolled by the stage's `scrollTop`.
+ * viewer; happy-dom has no layout, so a stage is `stageWidth` wide and scrolled by
+ * its `scrollTop`, and a page has the size its style asks for, 16px from the next.
+ * As the style sheet says (`max-width: 100%`), no page is wider than its column:
+ * the pages shrink with the stage at once, before the observer hears of it.
  */
 describe("open-media-and-diagram-files: an image and a PDF keep their zoom and place (MRK-267)", () => {
   const PAGE = { width: 600, height: 800 };
@@ -661,6 +663,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
   let resize: () => void = () => {};
   let rendered: number[] = [];
   let pageTotal = 5;
+  let holdPage: (number: number) => Promise<void> | undefined = () => undefined;
   let holdPdf: Promise<void> | null = null;
   let disposeApp: (() => void) | undefined;
 
@@ -670,6 +673,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
     rendered = [];
     pageTotal = 5;
     holdPdf = null;
+    holdPage = () => undefined;
     const watchers = new Set<() => void>();
     resize = () => { for (const watcher of [...watchers]) watcher(); };
     vi.stubGlobal("ResizeObserver", class {
@@ -691,8 +695,12 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
       if (!this.classList.contains("media-pdf-page")) return box(0, 500);
       const pages = [...this.parentElement!.children] as HTMLCanvasElement[];
       const before = pages.slice(0, pages.indexOf(this as HTMLCanvasElement));
-      const top = before.reduce((sum, page) => sum + page.height + 16, 16);
-      return box(top - this.closest(".media-stage")!.scrollTop, (this as HTMLCanvasElement).height);
+      const height = (page: HTMLCanvasElement) => {
+        const [w, h] = (page.style.aspectRatio || `${page.width} / ${page.height}`).split("/").map(Number) as [number, number];
+        return Math.min(Number.parseFloat(page.style.width) || page.width, stageWidth - 32) * (h / w);
+      };
+      const top = before.reduce((sum, page) => sum + height(page) + 16, 16);
+      return box(top - this.closest(".media-stage")!.scrollTop, height(this as HTMLCanvasElement));
     });
     fetchMock.mockImplementation(async (_src: unknown) => {
       await holdPdf;
@@ -700,10 +708,13 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
     });
     openDocument.mockImplementation(() => ({
       numPages: pageTotal,
-      getPage: async (number: number) => ({
-        getViewport: ({ scale }: { scale: number }) => ({ width: PAGE.width * scale, height: PAGE.height * scale }),
-        render: () => { rendered.push(number); return { promise: Promise.resolve(), cancel: () => {} }; },
-      }),
+      getPage: async (number: number) => {
+        await holdPage(number);
+        return {
+          getViewport: ({ scale }: { scale: number }) => ({ width: PAGE.width * scale, height: PAGE.height * scale }),
+          render: () => { rendered.push(number); return { promise: Promise.resolve(), cancel: () => {} }; },
+        };
+      },
     }));
   });
   afterEach(() => {
@@ -720,6 +731,12 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
       await new Promise((resolve) => setTimeout(resolve, 0));
       flush();
     }
+  }
+
+  /** The width stopped changing, and the pages are drawn for it. */
+  async function widthSettles() {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await settle();
   }
 
   function mountPanes(count: 1 | 2 = 1) {
@@ -775,6 +792,23 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         },
         press,
         stage,
+        /** As a person: the browser moves the stage, and tells. */
+        scroll(top: number) {
+          stage().scrollTop = top;
+          stage().dispatchEvent(new Event("scroll"));
+        },
+        /** The tree was read again: same file, another entry. */
+        async treeRead(id: string) {
+          entries.delete(paths.get(id)!);
+          await show(paths.get(id)!);
+        },
+        /** Page at the top of the stage, and how far into it. */
+        place() {
+          const pages = [...container.querySelectorAll("canvas.media-pdf-page")].map((page) => page.getBoundingClientRect());
+          const page = pages.findIndex((box) => box.bottom > 0);
+          if (page < 0) return "past the end";
+          return [page + 1, Math.round((-pages[page]!.top / pages[page]!.height) * 1000) / 1000];
+        },
         drag(x: number, y: number) {
           stage().setPointerCapture = () => {};
           const pointer = (type: string, clientX: number, clientY: number) =>
@@ -825,19 +859,19 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
   it("a PDF comes back with its zoom, at the same place, and draws that page first", async () => {
     const [app] = mountPanes();
     const doc = await app!.open("doc.pdf");
-    app!.press("Zoom in");
+    app!.press("Zoom out");
     await settle();
-    expect(app!.label()).toBe("125%");
-    // Page 3 of 1000px pages starts at 2048: 250px into it.
-    app!.stage().scrollTop = 2298;
+    expect(app!.label()).toBe("75%");
+    // Page 3 of 600px pages starts at 1248: 150px into it.
+    app!.stage().scrollTop = 1398;
     app!.stage().scrollLeft = 33;
 
     await app!.open("photo.png");
     rendered = [];
     await app!.go(doc);
-    expect(app!.label()).toBe("125%");
-    expect(app!.heights()).toEqual([1000, 1000, 1000, 1000, 1000]);
-    expect(app!.stage().scrollTop).toBe(2298);
+    expect(app!.label()).toBe("75%");
+    expect(app!.heights()).toEqual([600, 600, 600, 600, 600]);
+    expect(app!.stage().scrollTop).toBe(1398);
     expect(app!.stage().scrollLeft).toBe(33);
     expect(rendered).toEqual([3, 4, 5, 1, 2]);
   });
@@ -845,9 +879,9 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
   it("a PDF left while it still loads keeps the place it had", async () => {
     const [app] = mountPanes();
     const doc = await app!.open("doc.pdf");
-    app!.press("Zoom in");
+    app!.press("Zoom out");
     await settle();
-    app!.stage().scrollTop = 2298;
+    app!.stage().scrollTop = 1398;
     const photo = await app!.open("photo.png");
 
     const read = Promise.withResolvers<void>();
@@ -858,8 +892,8 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
     read.resolve();
     await settle();
     await app!.go(doc);
-    expect(app!.label()).toBe("125%");
-    expect(app!.stage().scrollTop).toBe(2298);
+    expect(app!.label()).toBe("75%");
+    expect(app!.stage().scrollTop).toBe(1398);
   });
 
   it("a PDF that lost pages meanwhile opens at its last one", async () => {
@@ -911,34 +945,199 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
     expect(app!.label()).toBe("125%");
   });
 
-  it("a fitted PDF follows the width of the window at the same place; a zoomed one keeps its scale", async () => {
+  it("a fitted PDF follows the width of the window at the same place", async () => {
     const [app] = mountPanes();
     await app!.open("doc.pdf");
     expect(app!.label()).toBe("100%");
-    // The top of page 3.
-    app!.stage().scrollTop = 1648;
+    // A quarter into page 4.
+    app!.scroll(16 + 3 * 816 + 200);
+    expect(app!.place()).toEqual([4, 0.25]);
     stageWidth = 332;
+    expect(app!.place()).not.toEqual([4, 0.25]);
     resize();
-    await settle();
+    expect(app!.place()).toEqual([4, 0.25]);
+    await widthSettles();
     expect(app!.label()).toBe("50%");
     expect(app!.heights()).toEqual([400, 400, 400, 400, 400]);
-    expect(app!.stage().scrollTop).toBe(848);
+    expect(app!.place()).toEqual([4, 0.25]);
+  });
 
+  it("a dragged width keeps the place at every step, and draws once, when it stops", async () => {
+    const [app] = mountPanes();
+    await app!.open("doc.pdf");
+    app!.scroll(16 + 3 * 816 + 200);
+    rendered = [];
+    for (const width of [600, 432, 332, 832, 482]) {
+      stageWidth = width;
+      // What the browser tells of the pages that shrank is not the person's.
+      app!.stage().dispatchEvent(new Event("scroll"));
+      resize();
+      app!.stage().dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(app!.place()).toEqual([4, 0.25]);
+      // The pages keep what was drawn, stretched to the new width.
+      expect(app!.heights()).toEqual([800, 800, 800, 800, 800]);
+      expect(app!.stage().querySelector("canvas")!.style.width).toBe(`${width - 32}px`);
+      expect(rendered).toEqual([]);
+      // A browser may round where it scrolls to: that must not add up.
+      app!.scroll(Math.floor(app!.stage().scrollTop));
+    }
+    await widthSettles();
+    expect(app!.label()).toBe("75%");
+    expect(rendered).toEqual([4, 5, 1, 2, 3]);
+    expect(app!.place()).toEqual([4, 0.25]);
+  });
+
+  it("a width that comes back before the pages were drawn leaves them as they were", async () => {
+    const [app] = mountPanes();
+    await app!.open("doc.pdf");
+    app!.scroll(16 + 3 * 816 + 200);
+    rendered = [];
+    for (const width of [332, 632]) {
+      stageWidth = width;
+      resize();
+    }
+    await widthSettles();
+    expect(rendered).toEqual([]);
+    expect(app!.stage().querySelector("canvas")!.style.width).toBe("600px");
+    expect(app!.place()).toEqual([4, 0.25]);
+  });
+
+  it("the person goes on scrolling between two widths", async () => {
+    const [app] = mountPanes();
+    await app!.open("doc.pdf");
+    app!.scroll(16 + 3 * 816 + 200);
+    stageWidth = 332;
+    resize();
+    // Page 2 of 400px pages, half way.
+    app!.scroll(16 + 416 + 200);
+    expect(app!.place()).toEqual([2, 0.5]);
+    stageWidth = 482;
+    resize();
+    await widthSettles();
+    expect(app!.place()).toEqual([2, 0.5]);
+  });
+
+  it("a PDF with zoom keeps its scale and its place when the width changes", async () => {
+    const [app] = mountPanes();
+    const doc = await app!.open("doc.pdf");
     app!.press("Zoom in");
     await settle();
-    expect(app!.label()).toBe("75%");
-    stageWidth = 632;
+    app!.scroll(16 + 3 * 816 + 200);
+    expect(app!.place()).toEqual([4, 0.25]);
+    rendered = [];
+    stageWidth = 332;
     resize();
-    await settle();
-    expect(app!.label()).toBe("75%");
+    await widthSettles();
+    expect(app!.label()).toBe("125%");
+    expect(app!.place()).toEqual([4, 0.25]);
+    expect(rendered).toEqual([]);
 
     app!.press("Fit width");
     await settle();
-    expect(app!.label()).toBe("100%");
-    stageWidth = 332;
-    resize();
-    await settle();
     expect(app!.label()).toBe("50%");
+    stageWidth = 632;
+    resize();
+    // The zoom starts from the size on the screen, drawn or not.
+    app!.press("Zoom out");
+    await widthSettles();
+    expect(app!.label()).toBe("75%");
+    expect(app!.pane.tabs.placeOf(doc).mediaView).toMatchObject({ fit: false, scale: 0.75 });
+  });
+
+  it("a width that changes twice while the PDF is still drawn keeps the place", async () => {
+    const [app] = mountPanes();
+    const doc = await app!.open("doc.pdf");
+    app!.scroll(16 + 3 * 816 + 200);
+    await app!.open("photo.png");
+    const hold = Promise.withResolvers<void>();
+    holdPage = (number) => (number > 2 ? hold.promise : undefined);
+    await app!.go(doc);
+    for (const width of [332, 482]) {
+      stageWidth = width;
+      resize();
+      await settle();
+    }
+    expect(app!.pane.tabs.placeOf(doc).mediaView).toMatchObject({ page: 3, offset: 0.25 });
+    hold.resolve();
+    await widthSettles();
+    expect(app!.label()).toBe("75%");
+    expect(app!.heights()).toEqual([600, 600, 600, 600, 600]);
+    expect(app!.place()).toEqual([4, 0.25]);
+  });
+
+  it("left in the middle of a drag, the tab keeps the place from before it", async () => {
+    const [app] = mountPanes();
+    const doc = await app!.open("doc.pdf");
+    app!.scroll(16 + 3 * 816 + 200);
+    stageWidth = 332;
+    // The observer did not come yet.
+    expect(app!.pane.tabs.placeOf(doc).mediaView).toMatchObject({ page: 3, offset: 0.25 });
+  });
+
+  describe("a PDF that comes back does not move a person who already scrolls (F3)", () => {
+    /** The PDF again, left at page 3, while its pages are still measured. */
+    async function comingBack() {
+      const [app] = mountPanes();
+      const doc = await app!.open("doc.pdf");
+      app!.scroll(16 + 2 * 816 + 200);
+      await app!.open("photo.png");
+      const hold = Promise.withResolvers<void>();
+      holdPage = (number) => (number > 3 ? hold.promise : undefined);
+      await app!.go(doc);
+      expect(app!.heights()).toHaveLength(5);
+      return { app: app!, doc, async measured() { hold.resolve(); await settle(); } };
+    }
+
+    it("a scroll wins, and the tab keeps it", async () => {
+      const { app, doc, measured } = await comingBack();
+      app.scroll(100);
+      await measured();
+      expect(app.stage().scrollTop).toBe(100);
+      expect(app.pane.tabs.placeOf(doc).mediaView).toMatchObject({ page: 0 });
+    });
+
+    it.each([
+      ["wheel", (stage: HTMLElement) => stage.dispatchEvent(new Event("wheel"))],
+      ["touchstart", (stage: HTMLElement) => stage.dispatchEvent(new Event("touchstart"))],
+      ["touchmove", (stage: HTMLElement) => stage.dispatchEvent(new Event("touchmove"))],
+      ["pointerdown", (stage: HTMLElement) => stage.dispatchEvent(new Event("pointerdown"))],
+      ["PageDown", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }))],
+    ] as const)("%s wins too", async (_name, gesture) => {
+      const { app, measured } = await comingBack();
+      gesture(app.stage());
+      await measured();
+      expect(app.stage().scrollTop).toBe(0);
+    });
+
+    it("a scroll the browser made because the pages shrank is not the person's", async () => {
+      const { app, measured } = await comingBack();
+      stageWidth = 332;
+      app.scroll(50);
+      resize();
+      await measured();
+      await widthSettles();
+      expect(app.place()).toEqual([3, 0.25]);
+    });
+
+    it("control: another key, and no gesture, leave the place to the tab", async () => {
+      const { app, measured } = await comingBack();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+      await measured();
+      expect(app.place()).toEqual([3, 0.25]);
+    });
+  });
+
+  it("the tab clicked again after the tree was read keeps what is on the screen (F5)", async () => {
+    const [app] = mountPanes();
+    const photo = await app!.open("photo.png");
+    app!.press("Zoom in");
+    await app!.treeRead(photo);
+    expect(app!.label()).toBe("125%");
+    const doc = await app!.open("doc.pdf");
+    app!.scroll(16 + 2 * 816 + 200);
+    await app!.treeRead(doc);
+    expect(app!.place()).toEqual([3, 0.25]);
   });
 
   it("a PDF left fitted fits the width the window has when it comes back", async () => {
@@ -949,6 +1148,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
     stageWidth = 332;
     await app!.go(doc);
     expect(app!.label()).toBe("50%");
+    // The top of page 3 again.
     expect(app!.stage().scrollTop).toBe(848);
   });
 });

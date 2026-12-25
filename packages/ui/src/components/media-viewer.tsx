@@ -14,6 +14,9 @@ import PdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 8;
 const SCALE_STEP = 0.25;
+/** A fitted PDF is drawn again this long after its width stopped changing. */
+const REFIT_DELAY = 150;
+const SCROLL_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
 
 export interface MediaViewerProps {
   kind: "image" | "pdf";
@@ -182,8 +185,19 @@ function MediaFile(props: {
   let renderTasks: RenderTask[] = [];
 
   // Where the pages must be scrolled to once they have their size; null when
-  // the screen already shows the place.
+  // the screen already shows the place, or when the person scrolls first.
   let pendingPlace: PdfPlace | null = keptPdf ?? null;
+  // The place the screen showed at `stageWidth`. The pages change size with the
+  // stage before anything here hears about it, so by then it is too late to read.
+  let seenPlace: PdfPlace = { page: 0, offset: 0, left: 0 };
+  let stageWidth = 0;
+  // Where the viewer itself scrolled to: another position is the person's.
+  let placedAt = { top: 0, left: 0 };
+  // The scale the pages have on the screen: ahead of the drawn one while the
+  // width changes. Each page keeps its width at 100% and the scale it is shown at.
+  let shownScale = untrack(scale);
+  const pages: { width: number; shownAt: number }[] = [];
+  let refitTimer: ReturnType<typeof setTimeout> | undefined;
 
   function readPlace(): PdfPlace {
     const top = stageRef!.getBoundingClientRect().top;
@@ -201,6 +215,65 @@ function MediaFile(props: {
     if (!stageRef || !rect) return;
     stageRef.scrollTop += rect.top - stageRef.getBoundingClientRect().top + offset * rect.height;
     stageRef.scrollLeft = left;
+    placedAt = { top: stageRef.scrollTop, left: stageRef.scrollLeft };
+  }
+
+  function movedByPerson(): boolean {
+    return Math.abs(stageRef!.scrollTop - placedAt.top) > 1 || Math.abs(stageRef!.scrollLeft - placedAt.left) > 1;
+  }
+
+  function notePlace() {
+    if (!stageRef?.isConnected || stageRef.offsetWidth !== stageWidth || pageCount() === 0) return;
+    seenPlace = readPlace();
+  }
+
+  function onStageScroll() {
+    // The width changed, and the observer comes next: this scroll is its effect.
+    if (!stageRef || stageRef.offsetWidth !== stageWidth) return;
+    if (!movedByPerson()) return;
+    pendingPlace = null;
+    // From here on every position is the person's, this one included.
+    placedAt = { top: Number.NEGATIVE_INFINITY, left: 0 };
+    notePlace();
+  }
+
+  /** The person moves: the place kept for them must not win. */
+  function onStageGesture() {
+    // Without pages there is nothing to scroll yet.
+    if (!pendingPlace || pageCount() === 0) return;
+    pendingPlace = null;
+    notePlace();
+  }
+
+  /** Shows a page at `shownScale`, whatever scale its pixels were drawn at. */
+  function layPage(index: number) {
+    const page = pages[index];
+    const canvas = canvasRefs[index];
+    if (!page || !canvas) return;
+    canvas.style.width = `${page.width * shownScale}px`;
+    page.shownAt = shownScale;
+  }
+
+  /** Gives a page its size on the screen; what is drawn on it stays. */
+  function sizePage(index: number, viewport: { width: number; height: number }, at: number) {
+    const moved = pages[index]?.shownAt !== shownScale;
+    pages[index] = { width: viewport.width / at, shownAt: shownScale };
+    canvasRefs[index]!.style.aspectRatio = `${viewport.width} / ${viewport.height}`;
+    layPage(index);
+    if (moved && !pendingPlace) notePlace();
+  }
+
+  function stretchPages(to: number) {
+    shownScale = to;
+    for (let index = 0; index < pageCount(); index++) layPage(index);
+  }
+
+  /** Draws the PDF at `next`, or puts it back when it already is. */
+  function drawAt(next: number) {
+    clearTimeout(refitTimer);
+    refitTimer = undefined;
+    if (next === scale()) stretchPages(next);
+    else setScale(next);
   }
 
   function readView(): MediaView | undefined {
@@ -208,8 +281,9 @@ function MediaFile(props: {
       return { kind, fit: fit(), scale: imageZoom.scale(), tx: imageZoom.tx(), ty: imageZoom.ty() };
     }
     // Left before its pages were in place: it is still where it was going.
-    const place = pendingPlace ?? (stageRef?.isConnected ? readPlace() : null);
-    return place ? { kind, fit: fit(), scale: scale(), page: place.page, offset: place.offset, left: place.left } : undefined;
+    const live = stageRef?.isConnected && stageRef.offsetWidth === stageWidth && movedByPerson();
+    const { page, offset, left } = pendingPlace ?? (live ? readPlace() : seenPlace);
+    return { kind, fit: fit(), scale: scale(), page, offset, left };
   }
   untrack(() => props.onShown)(readView);
 
@@ -308,23 +382,25 @@ function MediaFile(props: {
         cancelRenders();
         // Let the <For> mount its canvases before we reach for the refs.
         await Promise.resolve();
+        if (gen !== renderGen) return;
         let first = 1;
         if (pendingPlace) {
           // The place is only known with every page at its size, and drawing them
           // takes long: size them all, scroll, and draw from that page on.
+          stretchPages(scale());
           for (let i = 1; i <= count; i++) {
+            if (pages[i - 1]) continue;
             const page = await pdfDoc.getPage(i).catch(() => null);
             if (gen !== renderGen) return;
-            const canvas = canvasRefs[i - 1];
-            if (!page || !canvas) continue;
-            const viewport = page.getViewport({ scale: scale() });
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
+            if (page && canvasRefs[i - 1]) sizePage(i - 1, page.getViewport({ scale: scale() }), scale());
           }
-          first = Math.min(pendingPlace.page + 1, count);
-          scrollToPlace(pendingPlace);
-          pendingPlace = null;
-        }
+          if (pendingPlace) {
+            seenPlace = pendingPlace;
+            pendingPlace = null;
+            scrollToPlace(seenPlace);
+          } else notePlace();
+          first = Math.min(seenPlace.page + 1, count);
+        } else shownScale = scale();
         for (let step = 0; step < count; step++) {
           const i = ((first - 1 + step) % count) + 1;
           if (gen !== renderGen) return;
@@ -336,6 +412,7 @@ function MediaFile(props: {
             const page = await pdfDoc.getPage(i);
             if (gen !== renderGen) return;
             const viewport = page.getViewport({ scale: scale() });
+            sizePage(i - 1, viewport, scale());
             canvas.width = viewport.width;
             canvas.height = viewport.height;
             const task = page.render({ canvasContext: ctx, viewport, canvas });
@@ -349,30 +426,50 @@ function MediaFile(props: {
     },
   );
 
-  // "Fit" stays "fit": the PDF follows the width of its stage, at the same place
-  // of the text. The outer width is compared because a scrollbar that comes and
-  // goes with the new page size changes the inner one, and would never settle.
+  // The place on the screen stays when the width of the stage changes, fitted or
+  // not, and "fit" stays "fit". While the width changes the pages are stretched;
+  // they are drawn once it stops, because drawing clears them. The outer width is
+  // compared because a scrollbar that comes and goes with the new page size
+  // changes the inner one, and would never settle.
   onSettled(() => {
-    if (kind !== "pdf" || !stageRef || typeof ResizeObserver === "undefined") return;
+    if (kind !== "pdf" || !stageRef) return;
     const stage = stageRef;
-    let width = stage.offsetWidth;
-    const observer = new ResizeObserver(() => {
-      if (stage.offsetWidth === width || stage.offsetWidth === 0) return;
-      width = stage.offsetWidth;
-      if (!fit() || pageCount() === 0) return;
-      const next = computeFitScale();
-      if (next === scale()) return;
-      pendingPlace ??= readPlace();
-      setScale(next);
+    stageWidth = stage.offsetWidth;
+    const onKey = (event: KeyboardEvent) => {
+      if (SCROLL_KEYS.includes(event.key)) onStageGesture();
+    };
+    const gestures = ["wheel", "touchstart", "touchmove", "pointerdown"] as const;
+    for (const type of gestures) stage.addEventListener(type, onStageGesture, { passive: true });
+    stage.addEventListener("scroll", onStageScroll, { passive: true });
+    window.addEventListener("keydown", onKey);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      if (stage.offsetWidth === stageWidth) return;
+      stageWidth = stage.offsetWidth;
+      if (pageCount() === 0) return;
+      if (fit()) {
+        const next = computeFitScale();
+        stretchPages(next);
+        clearTimeout(refitTimer);
+        refitTimer = setTimeout(() => {
+          if (next !== scale()) pendingPlace ??= seenPlace;
+          drawAt(next);
+        }, REFIT_DELAY);
+      }
+      // With a place still pending, the pages before it have no size yet.
+      if (!pendingPlace) scrollToPlace(seenPlace);
     });
-    observer.observe(stage);
-    return () => observer.disconnect();
+    observer?.observe(stage);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("keydown", onKey);
+    };
   });
 
   onCleanup(() => {
     left = true;
     if (failed) props.onFailedChange?.(false);
     renderGen++;
+    clearTimeout(refitTimer);
     if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
     cancelRenders();
     releasePdf();
@@ -383,12 +480,12 @@ function MediaFile(props: {
   function zoomIn() {
     setFit(false);
     if (kind === "image") imageZoom.zoomIn();
-    else setScale((s) => clampScale(s + SCALE_STEP));
+    else drawAt(clampScale(shownScale + SCALE_STEP));
   }
   function zoomOut() {
     setFit(false);
     if (kind === "image") imageZoom.zoomOut();
-    else setScale((s) => clampScale(s - SCALE_STEP));
+    else drawAt(clampScale(shownScale - SCALE_STEP));
   }
   function fitView() {
     setFit(true);
@@ -396,7 +493,7 @@ function MediaFile(props: {
       imageZoom.reset();
       return;
     }
-    setScale(computeFitScale());
+    drawAt(computeFitScale());
   }
 
   // Wheel / trackpad-pinch zoom on the image; the first tick leaves fit mode so

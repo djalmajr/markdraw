@@ -131,10 +131,33 @@ describe("close-and-reopen-tab: the place of the text (MRK-261)", () => {
       await expect(fileTabs(screen, LONG.name)).toHaveCount(0);
       await press(screen, "Control+Shift+t");
       await press(screen, "Control+Shift+t");
-      // The last one closed comes first, so the other one ends up on the screen.
-      await expectPlace(tauri, "Preview", LONG, long);
-      await fileTabs(screen, OTHER.name).tap();
+      // OTHER closed first, so it comes back last and ends up on the screen.
       await expectPlace(tauri, "Preview", OTHER, other);
+      await fileTabs(screen, LONG.name).tap();
+      await expectPlace(tauri, "Preview", LONG, long);
+    },
+  );
+
+  test(
+    "close-and-reopen-tab: a tab closed in Preview shows in Edit the last place the person saw there",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await openIn(screen, tauri, LONG, "Edit");
+      await scrollTo(tauri, "Edit", 6_000);
+      // Another tab and back: the tab keeps this first place.
+      await openIn(screen, tauri, OTHER, "Preview");
+      await fileTabs(screen, LONG.name).tap();
+      await expect.poll(async () => (await readView(tauri, "Edit")).tab).toBe(LONG.name);
+      const last = await scrollTo(tauri, "Edit", 2_500);
+      await screen.getByRole("tab", "Preview", { exact: true }).tap();
+      await expect(screen.getByRole("heading", LONG.title)).toBeVisible();
+      await press(screen, "Control+w");
+      await expect(fileTabs(screen, LONG.name)).toHaveCount(0);
+      await press(screen, "Control+Shift+t");
+      await expect(screen.getByRole("heading", LONG.title)).toBeVisible();
+      await screen.getByRole("tab", "Edit", { exact: true }).tap();
+      await expectPlace(tauri, "Edit", LONG, last);
     },
   );
 

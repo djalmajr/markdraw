@@ -71,6 +71,37 @@ const answerSaveDialog = (tauri: TauriFixtures["tauri"], path: string) =>
     })()`,
   );
 
+/** Tab from the tab of the draft to its ×, as the person does. The button is
+ *  transparent until it has the focus, so a locator does not find it. */
+async function focusCloseOf(tauri: TauriFixtures["tauri"], name: string) {
+  await tauri.evalJs(
+    `(() => {
+      const tab = Array.from(document.querySelectorAll('[data-pane-index="1"] .tab-bar-item')).find((el) => el.getAttribute('aria-label') === ${JSON.stringify(name)});
+      tab.focus();
+      return 'ok';
+    })()`,
+  );
+  await tauri.press("Tab");
+  await expect
+    .poll(async () =>
+      JSON.parse(
+        String(
+          await tauri.evalJs(
+            `(() => {
+              const el = document.activeElement;
+              return JSON.stringify({
+                close: el.classList.contains('tab-bar-item-close'),
+                tab: el.closest('.tab-bar-item')?.getAttribute('aria-label') ?? null,
+                opacity: getComputedStyle(el).opacity,
+              });
+            })()`,
+          ),
+        ),
+      ),
+    )
+    .toEqual({ close: true, tab: name, opacity: "1" });
+}
+
 const TEXT = "mrk151 draft of pane two";
 
 /** `notes.md` in pane 1, which is active, and pane 2 with a draft. */
@@ -102,7 +133,8 @@ describe("split-panes: the keyboard in the pane that is not active (MRK-151)", (
       const draft = await openDraftInPaneTwo(screen, tauri);
       const path = join(wsRoot, "saved-draft.md");
       await answerSaveDialog(tauri, path);
-      await fileTabs(screen, draft).getByRole("button", "Close Tab").press("Enter");
+      await focusCloseOf(tauri, draft);
+      await tauri.press("Enter");
       const dialog = screen.getByRole("alertdialog");
       await expect(dialog).toBeVisible();
       await dialog.getByRole("button", "Save", { exact: true }).tap();
@@ -115,6 +147,10 @@ describe("split-panes: the keyboard in the pane that is not active (MRK-151)", (
         ]);
       expect(await settled(async () => (await readPanes(tauri)).map((pane) => pane.tabs))).toEqual([["notes.md"], ["saved-draft.md"]]);
       expect(readFileSync(path, "utf8")).toBe(TEXT);
+
+      // A fixed tab: the next click in the tree leaves it.
+      await screen.getByRole("navigation").getByText("README.md").tap();
+      await expect.poll(async () => (await readPanes(tauri))[1]?.tabs).toEqual(["saved-draft.md", "README.md"]);
     },
   );
 

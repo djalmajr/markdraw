@@ -162,10 +162,13 @@ describe("open-media-and-diagram-files: zoom and position belong to the tab (MRK
       const wide = await pdfDrawn(tauri);
       await scrollPdf(tauri, 4);
       await expect.poll(async () => (await readViewer(tauri)).page).toBe(4);
+      const before = await settled(() => readViewer(tauri));
       await screen.getByRole("button", /split editor/i).tap();
       const percent = (viewer: Viewer) => Number.parseInt(viewer.zoom ?? "", 10);
       await expect.poll(async () => percent(await readViewer(tauri)), { timeout: 20_000 }).toBeLessThan(percent(wide));
-      expect((await settled(() => readViewer(tauri))).page).toBe(4);
+      const narrow = await settled(() => readViewer(tauri));
+      expect(narrow.page).toBe(4);
+      expect(Math.abs(narrow.into - before.into)).toBeLessThanOrEqual(1);
 
       // Pane 2 is the active one after the split.
       await open(screen, tauri, PHOTO, 1);

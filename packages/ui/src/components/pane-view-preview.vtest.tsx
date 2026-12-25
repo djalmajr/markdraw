@@ -292,18 +292,18 @@ describe("PaneView gives a tab its place in the editor once (MRK-261)", () => {
     expect(given()).toBe(0);
   });
 
-  it("a snapshot reads the editor on the screen, and leaves the place of a hidden one alone", async () => {
+  it("a snapshot leaves the place of an editor that was not shown alone, and then takes the last it showed", async () => {
     const { pane, id, setMode } = await mountKept();
-    await setMode("edit");
-    await setMode("preview");
     pane.tabs.snapshotActiveTab();
     flush();
     expect(pane.tabs.getTab(id)).toMatchObject({ editorPlace: KEPT });
     await setMode("edit");
+    const shown = pane.tabs.placeOf(id).editorPlace;
+    expect(shown).toBeDefined();
+    expect(shown).not.toBe(KEPT);
+    await setMode("preview");
     pane.tabs.snapshotActiveTab();
     flush();
-    const { editorPlace } = pane.tabs.placeOf(id);
-    expect(editorPlace).toBeDefined();
-    expect(editorPlace).not.toBe(KEPT);
+    expect(pane.tabs.getTab(id)?.editorPlace).toEqual(shown);
   });
 });

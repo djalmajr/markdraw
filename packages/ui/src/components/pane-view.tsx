@@ -403,14 +403,12 @@ export function PaneView(props: PaneViewProps) {
   createEffect(
     () => pane().tabs.activationVersion?.(),
     () => {
+      placeBeforeMode = null;
       editorPlacePending = true;
       // After the editor took the text of this tab, in this same update.
       queueMicrotask(placeEditor);
     },
   );
-  // A tab shown in Preview gets the place of its editor when that appears.
-  createEffect(editorMode, () => queueMicrotask(placeEditor));
-
   function capturePreviewPlace(tabId: string): TabScrollPositions {
     const content = previewPanelRef?.querySelector<HTMLElement>(".content");
     // In Edit the panel is gone, and what is left of it measures nothing.
@@ -424,20 +422,50 @@ export function PaneView(props: PaneViewProps) {
     return capturePreviewScroll(article, content);
   }
 
+  // What the panels showed when the mode last changed: Edit and Preview each
+  // take the other off the screen, and its place with it.
+  let placeBeforeMode: { tabId: string; place: TabScrollPositions } | null = null;
+
+  /** The place of the tab: from the panels on the screen, and for one that the
+   *  mode took away, the last it showed. */
+  function capturePlace(tabId: string): TabScrollPositions {
+    const editor = editorPlacePending ? null : visibleEditor(tabId);
+    return {
+      ...(placeBeforeMode?.tabId === tabId ? placeBeforeMode.place : undefined),
+      ...capturePreviewPlace(tabId),
+      ...(editor ? { editorPlace: editor.scrollSnapshot() } : undefined),
+    };
+  }
+
+  createEffect(
+    () => {
+      const mode = editorMode();
+      // Read here and not in the effect: the panels still show the mode before.
+      untrack(() => {
+        const tabId = pane().tabs.activeTabId?.();
+        if (tabId) placeBeforeMode = { tabId, place: capturePlace(tabId) };
+      });
+      return mode;
+    },
+    // A tab shown in Preview gets the place of its editor when that appears.
+    () => queueMicrotask(placeEditor),
+  );
+
   pane().tabs.setScrollCapture?.((tabId) => ({
-    ...capturePreviewPlace(tabId),
-    editorPlace: editorPlacePending ? undefined : visibleEditor(tabId)?.scrollSnapshot(),
+    ...capturePlace(tabId),
     mediaView: readMediaView?.(tabId),
   }));
 
   const getTabScrollRestore = () => {
     const tab = pane().tabs.getActiveTab?.();
     if (!tab) return null;
+    // Back from Edit in the same visit: newer than what the tab kept.
+    const seen = placeBeforeMode?.tabId === tab.id ? placeBeforeMode.place : undefined;
     return {
       tabId: tab.id,
       path: tab.filePath,
-      scrollTop: tab.previewScrollTop,
-      anchor: tab.previewScrollAnchor,
+      scrollTop: seen?.previewScrollTop ?? tab.previewScrollTop,
+      anchor: seen?.previewScrollAnchor ?? tab.previewScrollAnchor,
     };
   };
 
