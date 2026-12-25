@@ -857,8 +857,8 @@ describe("the messages that wait (MRK-238)", () => {
     await waitFor(() => expect(a.sent).toHaveLength(1));
     mention("two ", "beta");
     enter();
-    // The chip of the open file stands for its mention too.
-    act(() => fireEvent.click(screen.getByRole("button", { name: "Remove from context" })));
+    // The chip of the open document stands for its mention too.
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Remove beta.md from the message" })));
     stop();
     await settle();
     expect(field().value).toBe("two @beta.md ");

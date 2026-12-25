@@ -38,7 +38,7 @@ import {
   createAiChatStore,
   settleOpenCalls,
 } from "./create-ai-chat-store.ts";
-import type { AiContextItem } from "./ai-context.ts";
+import type { AiContextItem, AiOpenDocument } from "./ai-context.ts";
 import { getAiDraftRegistry } from "./create-ai-drafts.ts";
 
 /** Public, reactive metadata for a chat session (strip + history). */
@@ -109,13 +109,19 @@ export interface AiChatSessionsConfig {
   getTools?: (mode?: AIChatMode) => AITool[] | Promise<AITool[]>;
   maxSteps?: number;
   /** Explicit context preamble injected into the sent message. `items` are the
-   *  ones of that message, of its own conversation. */
+   *  ones of that message, of its own conversation, and so is `document` (see
+   *  `AiChatStoreConfig`). */
   getContext?: (request: {
+    document?: AiContextItem | null;
     history: ChatTurn[];
     items: AiContextItem[];
     mode?: AIChatMode;
     userMessage: string;
   }) => ChatContextResult;
+  /** See `AiChatStoreConfig` (forwarded to every session store). */
+  getOpenDocument?: () => AiOpenDocument | null;
+  documentOnScreen?: (document: AiOpenDocument) => AiContextItem | null;
+  readDocument?: (document: AiOpenDocument) => Promise<AiContextItem>;
   /** Called when any session's assistant turn finalizes (Plan-mode save). */
   onAssistantTurn?: (content: string, mode?: AIChatMode) => void;
   /** See `AiChatStoreConfig` (forwarded to every session store). */
@@ -322,6 +328,9 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           ...(config.getTools ? { getTools: config.getTools } : {}),
           ...(config.maxSteps != null ? { maxSteps: config.maxSteps } : {}),
           ...(config.getContext ? { getContext: config.getContext } : {}),
+          ...(config.getOpenDocument ? { getOpenDocument: config.getOpenDocument } : {}),
+          ...(config.documentOnScreen ? { documentOnScreen: config.documentOnScreen } : {}),
+          ...(config.readDocument ? { readDocument: config.readDocument } : {}),
           ...(config.onAssistantTurn ? { onAssistantTurn: config.onAssistantTurn } : {}),
           ...(config.locateFile ? { locateFile: config.locateFile } : {}),
           ...(config.openFile ? { openFile: config.openFile } : {}),
