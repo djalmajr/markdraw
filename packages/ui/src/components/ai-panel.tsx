@@ -291,6 +291,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           if (first || from !== store) {
             detachComposer();
             detachComposer = draftRegistry.attach(store.sessionId, receiveDraft);
+            // The wait after a double press is for the text that was here.
+            filledAt = -Infinity;
           }
           if (first) {
             if (from === store) {
@@ -493,7 +495,9 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   let joinedCommands: string[] = [];
 
   /** `text` as it is sent. A joined command is a command still, also after the
-   *  person changed its words: it begins a paragraph with the same name. */
+   *  person changed its words: it begins a paragraph with the same name. What
+   *  begins the text is a command by its place, and a new one there takes the
+   *  words up to the next joined command. */
   function expandCommands(text: string, joined: string[]): string {
     if (joined.length === 0) return expandIfSlashCommand(text);
     const nameOf = (command: string): string => /^\S*/.exec(command)![0];
@@ -506,9 +510,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       const as = whole.find(
         (command) => rest.startsWith(command) && /^\s*(\n\n|$)/.test(rest.slice(command.length)),
       );
-      const end = rest.indexOf("\n\n", as?.length ?? 0);
+      const isFirst = out.length === 0;
+      let end = rest.indexOf("\n\n", as?.length ?? 0);
+      if (isFirst && !as && !names.has(nameOf(rest))) {
+        while (end >= 0 && !names.has(nameOf(rest.slice(end + 2)))) end = rest.indexOf("\n\n", end + 1);
+      }
       const part = end < 0 ? rest : rest.slice(0, end);
-      out.push(as || names.has(nameOf(part)) ? expandIfSlashCommand(part) : part);
+      out.push(isFirst || as || names.has(nameOf(part)) ? expandIfSlashCommand(part) : part);
       if (end < 0) break;
       rest = rest.slice(end + 2);
     }

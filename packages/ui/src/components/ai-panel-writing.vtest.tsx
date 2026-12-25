@@ -356,6 +356,22 @@ describe("Enter pressed twice, or kept down (MRK-238)", () => {
     expect(a.sent).toHaveLength(before);
   });
 
+  it.each(["a tab", "the history"])("the wait does not go to another chat, by %s", async (way) => {
+    const a = app();
+    a.mount();
+    const other = a.chats.activeId()!;
+    type("draft of the other");
+    act(() => a.chats.createSession());
+    if (way === "the history") act(() => a.chats.closeSession(other));
+    await answered(a);
+    type("half written");
+    edit();
+    cancelEdit();
+    act(() => (way === "a tab" ? a.chats.activateSession(other) : a.chats.openFromHistory(other)));
+    enter();
+    await waitFor(() => expect(a.asked().at(-1)).toBe("draft of the other"));
+  });
+
   it("who writes and sends at once is not held", async () => {
     const a = app();
     a.mount();
@@ -552,6 +568,39 @@ describe("a command that came back with other texts (MRK-238)", () => {
     const a = await backWith(["/fix a\n\nb"], "my other question");
     expect(field().value).toBe("/fix a\n\nb\n\nmy other question");
     expect(await sentNext(a)).toBe("Fix this\n\na\n\nb\n\nand explain\n\nmy other question");
+  });
+
+  it.each(["at once", "after another tab"])(
+    "another command written over everything is the command that is sent (%s)",
+    async (when) => {
+      const a = await backWith(["two", "/sum the text"]);
+      if (when === "after another tab") {
+        const id = a.chats.activeId()!;
+        act(() => a.chats.createSession());
+        act(() => a.chats.activateSession(id));
+        expect(field().value).toBe("two\n\n/sum the text");
+      }
+      type("/fix this one\n\nand that");
+      expect(await sentNext(a)).toBe("Fix this\n\nthis one\n\nand that\n\nand explain");
+    },
+  );
+
+  it("another command written before everything takes the words up to the one that came back", async () => {
+    const a = await backWith(["two", "/sum the text"]);
+    type(`/fix ${field().value}`);
+    expect(await sentNext(a)).toBe("Fix this\n\ntwo\n\nand explain\n\nSummarize: the text");
+  });
+
+  it("a paragraph taken out of a command does not bring in the next text", async () => {
+    const a = await backWith(["/fix a\n\nb"], "my other question");
+    type("/fix a\n\nmy other question");
+    expect(await sentNext(a)).toBe("Fix this\n\na\n\nand explain\n\nmy other question");
+  });
+
+  it("two of the same name, both changed, stay two", async () => {
+    const a = await backWith(["/sum a", "/sum b"]);
+    type("/sum a!\n\n/sum b!");
+    expect(await sentNext(a)).toBe("Summarize: a!\n\nSummarize: b!");
   });
 
   it("the one being written, and one whose words are changed later, too", async () => {
