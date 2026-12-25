@@ -1319,6 +1319,41 @@ describe("a drawing that would load from an address (MRK-286)", () => {
     }
   });
 
+  it("a copy of a picture that is there already takes its place, also when only the date of use differs", () => {
+    const [first, second] = [createDrawingGuard(), createDrawingGuard()];
+    const used = (lastRetrieved: number) => {
+      const whole = imageOf("https://a.test/mine.png");
+      whole.files = { same: { lastRetrieved, ...picture("same", "https://a.test/mine.png") } };
+      return whole;
+    };
+    try {
+      const copied = first.take(used(1)).scene.elements!;
+      const own = second.take(used(2)).scene;
+      const saved = second.giveBack({ ...own, elements: [...own.elements!, ...copied] });
+      expect((saved.elements as { fileId?: string }[]).map(({ fileId }) => fileId)).toEqual(["same", "same"]);
+      // The one of this drawing stays as it is.
+      expect(saved.files).toEqual(used(2).files);
+    } finally {
+      for (const guard of [first, second]) guard.close();
+    }
+  });
+
+  it("a copied picture with a new id has it inside too, and only then", () => {
+    const [first, second] = [createDrawingGuard(), createDrawingGuard()];
+    try {
+      const copied = first.take(imageOf("https://a.test/mine.png")).scene.elements!;
+      const own = second.take(imageOf("https://b.test/other.png")).scene;
+      const saved = second.giveBack({ ...own, elements: [...own.elements!, ...copied] });
+      const ids = (saved.elements as { fileId: string }[]).map(({ fileId }) => fileId);
+      expect(ids[0]).toBe("same");
+      expect(ids[1]).not.toBe("same");
+      expect(saved.files).toEqual({ same: picture("same", "https://b.test/other.png"), [ids[1]!]: picture(ids[1]!, "https://a.test/mine.png") });
+      expect(first.giveBack({ elements: copied }).files).toEqual({ same: picture("same", "https://a.test/mine.png") });
+    } finally {
+      for (const guard of [first, second]) guard.close();
+    }
+  });
+
   it("what a drawing kept is not forgotten while one that has it is open, and is some time after", () => {
     const big = (n: number) => `${n}:${"x".repeat(1_000_000)}`;
     const open = createDrawingGuard();

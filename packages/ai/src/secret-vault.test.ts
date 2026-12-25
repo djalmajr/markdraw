@@ -433,16 +433,19 @@ describe("the keys in an address", () => {
     const vault = createSecretVault();
     const name = ["to", "ken"].join("");
     for (const value of [VALUE, "lexer.nextToken", "createAccessToken", "++requestCount"]) vault.scrub(`${name} = ${value}`);
-    for (const kind of [{}, { knownOnly: true }]) {
+    for (const kind of [{ hasAddress: true }, {}]) {
       expect(vault.around(`send("${VALUE}")`, kind)?.parts).toEqual(['send("', '")']);
       expect(vault.around(`send("hunter2\\x68unter2")`, kind)?.parts).toEqual(['send("', '")']);
       expect(vault.around(`"a"; ${name} = lexer.nextToken(); // "b"\nconst ${name} = createAccessToken(); ${name} = ++requestCount`, kind)).toBeNull();
       expect(vault.around(`"//a.test/?${name} = lexer.nextToken"`, kind)?.parts).toEqual([`"//a.test/?${name} = `, '"']);
     }
-    // One that reads as code, when the text can have no such code.
-    expect(vault.around("a lexer.nextToken b", { codeNames: true })?.parts).toEqual(["a ", " b"]);
-    // A key that is not known is not looked for when only the known ones count.
-    expect([vault.around(`"${KEY}"`, {}), vault.around(`"${KEY}"`, { knownOnly: true })]).toEqual([{ parts: ['"', '"'], markers: [] }, null]);
+    // In a diagram there is no code.
+    expect(vault.around("a lexer.nextToken b", { diagram: true })?.parts).toEqual(["a ", " b"]);
+    // A key that is not known: in a script it needs an address, in a diagram it does not.
+    const found = { parts: ['"', '"'], markers: [] };
+    expect([{ hasAddress: true }, {}, { diagram: true }].map((kind) => vault.around(`"${KEY}"`, kind))).toEqual([found, null, found]);
+    const bearer = `"Bearer ${"madeUp33forTests44only"}"`;
+    expect([{ hasAddress: true }, { diagram: true, hasAddress: true }, { diagram: true }].map((kind) => vault.around(bearer, kind))).toEqual([found, found, null]);
   });
 
   it("each known one comes with its marker: a key, a value that lost its name, a piece of a private key", () => {

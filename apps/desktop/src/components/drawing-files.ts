@@ -72,6 +72,10 @@ let keptCount = 0;
 
 const sizeOf = (kept: Kept) => [...kept].reduce((size, [code, json]) => size + code.length + json.length, 0);
 
+/** The rest of a picture says when it was used, and can differ for the same one. */
+const isSamePicture = (a: unknown, b: unknown) =>
+  isRecord(a) && isRecord(b) && typeof a.dataURL === "string" ? a.dataURL === b.dataURL : JSON.stringify(a) === JSON.stringify(b);
+
 /** Keeps from the canvas what it would load from an address (MRK-286): a picture
  *  that is not in the file itself, and a generated frame, which is a whole page.
  *  One for each canvas, since it can report an older scene late. A shape can be
@@ -139,9 +143,10 @@ export function createDrawingGuard() {
         const image = find(fileId);
         if (isRecord(image) && typeof image.id === "string") {
           // The id is of another picture here: this one keeps the code as its id.
-          const taken = Object.hasOwn(all, image.id) && JSON.stringify(all[image.id]) !== JSON.stringify(image.picture);
+          if (!Object.hasOwn(all, image.id)) all[image.id] = image.picture;
+          const taken = !isSamePicture(all[image.id], image.picture);
           const id = taken ? String(fileId) : image.id;
-          all[id] = image.picture;
+          if (taken) all[id] = isRecord(image.picture) ? { ...image.picture, id } : image.picture;
           next = { ...next, fileId: id };
         }
         const frame = isRecord(customData) && isRecord(customData.generationData) ? find(customData.generationData.code) : undefined;

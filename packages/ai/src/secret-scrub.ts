@@ -96,16 +96,20 @@ const CODE_NAME = /^(?:\+\+|--)?(?=.*(?:[._]|[a-z][A-Z]))[A-Za-z._]+$/;
 
 /** A web address in a script, for a {@link CODE_NAME} only: in quotes up to the
  *  closing one ({@link withoutEscapes} takes out the escaped ones), or else up to
- *  a space. A `//` before a space is a comment. */
-const PROGRAM_ADDRESS =
-  /(["'`])\s*(?:https?:|[\\/]{2}(?=\S))(?:(?!\1)[^])*|(?:https?:|[(=:]\s*[\\/]{2})\S*/gi;
+ *  a space. A `//` before a space is a comment. Each is searched apart: one with no
+ *  quotes can go over the start of one that has them. */
+const SCRIPT_ADDRESSES = [
+  /(["'`])\s*(?:https?:|[\\/]{2}(?=\S))(?:(?!\1)[^])*/gi,
+  /(?:https?:|[(=:]\s*[\\/]{2})\S*/gi,
+];
 
-/** How to look for the secrets in a program (a script, a diagram). */
+/** The text is a program (a script, a diagram), and not an address. */
 export interface ProgramSearch {
-  /** Only the ones that the app knows, and nothing that only looks like a key. */
-  knownOnly?: boolean;
-  /** Also a value that reads as code ({@link CODE_NAME}) counts wherever it is. */
-  codeNames?: boolean;
+  /** A diagram: each known secret counts, also a value that reads as code
+   *  ({@link CODE_NAME}), and so does each text with the mark of a key. */
+  diagram?: boolean;
+  /** There is a web address in it: what only looks like a key counts too. */
+  hasAddress?: boolean;
 }
 
 /** The secrets of a text. */
@@ -199,8 +203,8 @@ class KnownSecrets {
     return this.#withMarkers(text, longer);
   }
 
-  /** The known secrets of a text with their markers, the pieces of them, and the values alone of
-   *  the ones with a name (`password: …`), which can lose it. A program can build
+  /** The known secrets of a text with their markers, the pieces of them, and the
+   *  values alone of the ones with a name (`password: …`), which can lose it. A program can build
    *  an address in any way, so there a value counts wherever it is. Only in a
    *  script, one that reads as code (`token = lexer.nextToken`) has to be in a
    *  web address. */
@@ -208,7 +212,7 @@ class KnownSecrets {
     const spans = [...this.#spansIn(text), ...this.#pieceSpansIn(text)].map(({ start, end }) => text.slice(start, end));
     let addresses: string | undefined;
     const inAddress = (value: string) =>
-      (addresses ??= (text.match(PROGRAM_ADDRESS) ?? []).join("\n")).includes(value);
+      (addresses ??= SCRIPT_ADDRESSES.flatMap((address) => text.match(address) ?? []).join("\n")).includes(value);
     const found = new Map<string, string | undefined>();
     for (const secret of program ? spans.filter((span) => !/^\w+\s*[:=]/.test(span)) : spans) {
       const place = this.#pieces.get(secret.slice(0, PIECE))?.find(({ secret: whole }) => whole.includes(secret));
@@ -216,7 +220,7 @@ class KnownSecrets {
     }
     for (const [value, marker] of this.#values) {
       if (!text.includes(value)) continue;
-      if (!program || program.codeNames || !CODE_NAME.test(value) || inAddress(value)) found.set(value, marker);
+      if (!program || program.diagram || !CODE_NAME.test(value) || inAddress(value)) found.set(value, marker);
     }
     return found;
   }
@@ -459,7 +463,20 @@ const GLUED_PATTERNS = SECRET_PATTERNS.map(
 );
 
 /** Without the one of a name with a value, which has no mark of a key. */
-const MARKED_PATTERNS = GLUED_PATTERNS.filter(({ source }) => !source.includes("password"));
+const MARKED_PATTERNS = GLUED_PATTERNS.filter(({ source }) => !source.includes("password")).map(
+  // `Task---Step` is a line between two boxes, and no key goes on with a dash.
+  ({ source, flags }) => new RegExp(source.replace(/^sk-/, "sk-(?!-)"), flags),
+);
+
+/** The ones that are a key by themselves. `Bearer` is an ordinary word, and what
+ *  comes after it in a diagram is most often a name (`Bearer YOUR_ACCESS_TOKEN`). */
+const KEY_PATTERNS = MARKED_PATTERNS.filter(({ source }) => !source.startsWith("Bearer"));
+
+function patternsFor(program: ProgramSearch | undefined): readonly RegExp[] {
+  if (!program) return GLUED_PATTERNS;
+  if (program.hasAddress) return MARKED_PATTERNS;
+  return program.diagram ? KEY_PATTERNS : [];
+}
 
 /** `disk-usage-by-folder` has `sk-` and is no key: a key has letters and digits
  *  together. */
@@ -518,13 +535,13 @@ export function aroundSecrets(
   if (program) texts.push(decodeAddress(withoutEscapes(address)));
   for (const text of new Set(texts)) {
     const found = knownSecretsOf(map).in(text, program);
-    if (!program?.knownOnly) replacePatterns(
+    replacePatterns(
       text,
       (match, at) => {
         if (!isOrdinaryName(match, text.charAt(at - 1)) && !found.has(match)) found.set(match, undefined);
         return match;
       },
-      program ? MARKED_PATTERNS : GLUED_PATTERNS,
+      patternsFor(program),
     );
     if (found.size === 0) continue;
     // Longest first: one can be part of another.
