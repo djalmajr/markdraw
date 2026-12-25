@@ -39,8 +39,8 @@ import {
   createAiChatStore,
   settleOpenCalls,
 } from "./create-ai-chat-store.ts";
-import type { AiContextItem, AiOpenDocument } from "./ai-context.ts";
-import { getAiDraftRegistry } from "./create-ai-drafts.ts";
+import type { AiContextItem, AiFollow, AiOpenDocument } from "./ai-context.ts";
+import { followDraft, getAiDraftRegistry } from "./create-ai-drafts.ts";
 
 /** Public, reactive metadata for a chat session (strip + history). */
 export type AiChatSessionMeta = PersistedChatSessionMeta;
@@ -89,6 +89,10 @@ export interface AiChatSessions {
   restoreSession: (id: string) => void;
   deleteSession: (id: string) => void;
 
+  /** A file or a folder was renamed or moved: the messages of every
+   *  conversation follow it, open or not, and the stored ones too. */
+  followMove: (follow: AiFollow) => void;
+
   /** Rebuild from persisted state on boot (instantiates only OPEN sessions).
    *  Returns the live tabs and active id actually rebuilt, so callers need not
    *  re-derive the open/archived rule from the input snapshot. */
@@ -124,6 +128,7 @@ export interface AiChatSessionsConfig {
   documentOnScreen?: (document: AiOpenDocument) => AiContextItem | null;
   readDocument?: (document: AiOpenDocument) => Promise<AiContextItem>;
   documentPlace?: (document: AiOpenDocument) => DocumentPlace;
+  documentMoves?: () => number;
   /** Called when any session's assistant turn finalizes (Plan-mode save). */
   onAssistantTurn?: (content: string, mode?: AIChatMode) => void;
   /** See `AiChatStoreConfig` (forwarded to every session store). */
@@ -235,6 +240,27 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     return { turns: hydrateTurns(messages), sent: same ? kept.map(({ sent }) => sent) : [] };
   }
 
+  /** The chats whose messages changed only by a rename. */
+  const renamedIn = new Set<string>();
+  function followMove(follow: AiFollow): void {
+    const followed = (message: PersistedChatMessage): PersistedChatMessage =>
+      message.context ? { ...message, context: message.context.map(follow) } : message;
+    for (const [id, { store }] of records) if (store.followMove(follow)) renamedIn.add(id);
+    for (const [id, kept] of closedSentWith) {
+      closedSentWith.set(
+        id,
+        kept.map(({ stored, sent }) => ({ stored: followed(stored), sent: sent && followDraft(sent, follow) })),
+      );
+    }
+    if (!hasStorage()) return;
+    for (const { id } of untrack(metas)) {
+      if (records.has(id)) continue;
+      const stored = getChatMessages(id);
+      const isIn = stored.some(({ context }) => context?.some((item) => follow(item) !== item));
+      if (isIn) setChatMessages(id, stored.map(followed));
+    }
+  }
+
   function flushIndex(): void {
     const { index, evictedIds } = enforceSessionCap({ sessions: metas(), activeId: activeId() });
     for (const id of evictedIds) {
@@ -334,6 +360,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           ...(config.documentOnScreen ? { documentOnScreen: config.documentOnScreen } : {}),
           ...(config.readDocument ? { readDocument: config.readDocument } : {}),
           ...(config.documentPlace ? { documentPlace: config.documentPlace } : {}),
+          ...(config.documentMoves ? { documentMoves: config.documentMoves } : {}),
           ...(config.onAssistantTurn ? { onAssistantTurn: config.onAssistantTurn } : {}),
           ...(config.locateFile ? { locateFile: config.locateFile } : {}),
           ...(config.openFile ? { openFile: config.openFile } : {}),
@@ -369,7 +396,10 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           },
           (change) => {
             if (!change) return;
-            patchMeta(id, change.patch);
+            // A rename is no activity of the chat: it keeps its place in the
+            // history.
+            const { lastActiveAt, ...patch } = change.patch;
+            patchMeta(id, renamedIn.delete(id) ? patch : { ...patch, lastActiveAt: lastActiveAt! });
             persistMessages(id, change.msgs);
             schedulePersistIndex();
             bump();
@@ -707,6 +737,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     openFromHistory,
     restoreSession,
     deleteSession,
+    followMove,
     hydrate,
     snapshot,
   };

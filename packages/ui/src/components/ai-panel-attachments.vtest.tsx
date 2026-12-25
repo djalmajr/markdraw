@@ -171,6 +171,14 @@ function app({ held = false } = {}) {
       reply(how);
       await settle();
     },
+    /** The name and the place of each file in the last request of a chat. */
+    sources: (chat = chats.activeId()!) =>
+      [
+        ...sent
+          .filter((request) => request.chat === wireOf(chat))
+          .at(-1)!
+          .content.matchAll(/source="([^"]*)"(?: path="([^"]*)")?/g),
+      ].map(([, name, path]) => `${name} at ${path}`),
     /** The files and words of each request of a chat, in order. */
     requests: (chat = chats.activeId()!) =>
       sent
@@ -1361,7 +1369,7 @@ describe("a message sent while its file is read (MRK-279)", () => {
       act(() => a.state.removeRoot("r"));
       act(() => a.state.rewriteTabPaths("r", "alpha.md", "renamed.md"));
       await a.reads[0]!.fail();
-      expect(says()).toEqual(["Failed to read alpha.md"]);
+      expect(says()).toEqual(["Failed to read renamed.md"]);
       expect(a.requests()).toEqual([]);
     });
   });
@@ -3175,5 +3183,636 @@ describe("the document of a message that has a new name since", () => {
     await asked("mentioned");
     button("Edit and resend");
     expect(pills()).toEqual(["@alpha.md"]);
+  });
+});
+
+describe("the files of the chats follow a rename (MRK-257)", () => {
+  const NEW_ALPHA = "new-alpha-TEXT";
+  const said = (a: ReturnType<typeof app>) => a.chats.activeStore().messages().map(({ content }) => content);
+  /** What the app says when a file or a folder has a new place. */
+  const move = (a: ReturnType<typeof app>, from: string, to: string): void =>
+    act(() => a.state.noteFileMoved(`r/${from}`, `r/${to}`));
+  /** alpha.md, open or not, is other.md. */
+  function rename(a: ReturnType<typeof app>): void {
+    move(a, "alpha.md", "other.md");
+    act(() => a.state.rewriteTabPaths("r", "alpha.md", "other.md"));
+  }
+  /** The files that the messages of the conversation show. */
+  const shownFiles = () =>
+    [...document.querySelectorAll(".ai-message-context-chip")].map((chip) => chip.textContent?.trim());
+  const select = (a: ReturnType<typeof app>, text = "SELECTED-TEXT") =>
+    act(() => a.state.addSelectionToContext({ from: 0, to: 3, text }));
+
+  describe("each place that shows it has the new name", () => {
+    it("the field, the conversation, and the next message", async () => {
+      const a = app();
+      a.tree(ALPHA);
+      a.tree(BETA);
+      send("one");
+      await a.answer();
+      rename(a);
+      expect(chips()).toEqual(["other.md", "beta.md"]);
+      expect(shownFiles()).toEqual(["other.md", "beta.md"]);
+      send("two");
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md", "beta.md at beta.md"]);
+      takeOut("other.md");
+      expect(chips()).toEqual(["beta.md"]);
+    });
+
+    it("a folder with it inside was renamed, and then moved", async () => {
+      const a = app();
+      a.tree({ label: "doc.md", path: "sub/doc.md", rootId: "r" });
+      a.tree({ label: "doc.md", path: "submarine/doc.md", rootId: "r" });
+      send("one");
+      await a.answer();
+      move(a, "sub", "top");
+      move(a, "top", "deep/top");
+      button("Regenerate");
+      await a.answer();
+      expect(a.sources()).toEqual(["doc.md at deep/top/doc.md", "doc.md at submarine/doc.md"]);
+    });
+
+    it("a folder that is attached itself", async () => {
+      const a = app();
+      act(() =>
+        a.state.addFileMention({
+          kind: "folder", label: "docs/", path: "a/docs", rootId: "r", rootPath: "r", absolutePath: "r/a/docs", content: "LIST-TEXT",
+        }),
+      );
+      move(a, "a/docs", "a/notes");
+      expect(chips()).toEqual(["notes/"]);
+      expect(a.state.aiContextItems()).toEqual([
+        { id: "folder:r:a/notes", kind: "folder", label: "notes/", path: "a/notes", rootId: "r", rootPath: "r", absolutePath: "r/a/notes", content: "LIST-TEXT" },
+      ]);
+    });
+
+    it("moved to another open folder", async () => {
+      const a = app();
+      act(() => a.state.addRoot({ collapsed: false, entries: [], id: "q", name: "q" }));
+      act(() =>
+        a.state.addFileMention({ label: "alpha.md", path: "alpha.md", rootId: "r", rootPath: "r", absolutePath: "r/alpha.md", content: "x-TEXT" }),
+      );
+      act(() => a.state.noteFileMoved("r/alpha.md", "q/in/alpha.md"));
+      expect(a.state.aiContextItems()).toEqual([
+        { id: "mention:q:in/alpha.md", kind: "file", label: "alpha.md", path: "in/alpha.md", rootId: "q", rootPath: "q", absolutePath: "q/in/alpha.md", content: "x-TEXT" },
+      ]);
+    });
+
+    it("a message that waits, and its × still takes the file out", async () => {
+      const a = app();
+      send("one");
+      a.tree(ALPHA);
+      mention("two ", "beta");
+      enter();
+      rename(a);
+      move(a, "beta.md", "better.md");
+      await settle();
+      expect(waitingFiles()).toEqual([["other.md", "better.md"]]);
+      button("Remove better.md from the message");
+      await a.answer();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md"]);
+    });
+
+    it("a draft left in another chat", async () => {
+      const a = app();
+      const chat = a.chats.activeId() ?? a.chats.createSession();
+      flush();
+      mention("two ", "alpha");
+      act(() => a.state.newChat());
+      rename(a);
+      act(() => a.chats.activateSession(chat));
+      expect(pills()).toEqual(["@alpha.md"]);
+      enter();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md"]);
+      // It was only of that message.
+      expect(chips()).toEqual([]);
+    });
+
+    it("an edit left in another chat, of a duplicated one: its items still leave with it", async () => {
+      const a = app();
+      a.tree(BETA);
+      a.tree(ALPHA);
+      send("one");
+      await a.answer();
+      act(() => a.state.forkChat(a.chats.activeId()!));
+      const copy = a.chats.activeId()!;
+      button("Edit and resend");
+      act(() => a.state.newChat());
+      rename(a);
+      act(() => a.chats.activateSession(copy));
+      expect(chips()).toEqual(["beta.md", "other.md"]);
+      move(a, "other.md", "third.md");
+      expect(chips()).toEqual(["beta.md", "third.md"]);
+      button("Cancel editing");
+      expect(chips()).toEqual([]);
+    });
+
+    it("a chat that is closed, opened from the history later", async () => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      mention("one ", "beta");
+      enter();
+      await a.answer();
+      const chat = a.chats.activeId()!;
+      act(() => a.state.closeChat(chat));
+      rename(a);
+      move(a, "beta.md", "better.md");
+      a.edit("now-TEXT");
+      act(() => a.chats.openFromHistory(chat));
+      await settle();
+      expect(shownFiles()).toEqual(["other.md", "better.md"]);
+      button("Regenerate");
+      await a.answer();
+      expect(a.requests(chat).at(-1)!.files).toEqual(["now-TEXT", "beta.md-TEXT"]);
+      expect(a.sources(chat)).toEqual(["other.md at other.md", "better.md at better.md"]);
+    });
+
+    it("a rename does not change when a chat was used last", async () => {
+      const a = app();
+      a.tree(ALPHA);
+      send("one");
+      await a.answer();
+      const used = () => a.chats.allSessions().map(({ lastActiveAt }) => lastActiveAt);
+      const before = used();
+      vi.spyOn(Date, "now").mockReturnValue(before[0]! + 60_000);
+      rename(a);
+      expect(shownFiles()).toEqual(["other.md"]);
+      expect(used()).toEqual(before);
+      send("two");
+      await a.answer();
+      expect(used()).toEqual([before[0]! + 60_000]);
+    });
+  });
+
+  describe("the document goes once, with its text of now", () => {
+    const HOWS = ["mentioned", "attached", "both"] as const;
+    async function asked(how: (typeof HOWS)[number]) {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      if (how !== "mentioned") a.tree(ALPHA);
+      if (how === "attached") send("one");
+      else {
+        mention("one ", "alpha");
+        enter();
+      }
+      await a.answer();
+      expect(a.requests()[0]!.files).toEqual(["asked-TEXT"]);
+      return a;
+    }
+    const renameNow = (a: ReturnType<typeof app>): void => {
+      rename(a);
+      a.edit("now-TEXT");
+    };
+    const change = (): void => {
+      type(`${field().value} changed`);
+      enter();
+    };
+
+    it.each(HOWS)("%s: Regenerate, an edit, an edit of it, and a new message", async (how) => {
+      const a = await asked(how);
+      renameNow(a);
+      const goesOnce = async (): Promise<void> => {
+        await a.answer();
+        expect(a.requests().at(-1)!.files).toEqual(["now-TEXT"]);
+        expect(a.sources()).toEqual(["other.md at other.md"]);
+        expect(shownFiles().at(-1)).toBe("other.md");
+      };
+      button("Regenerate");
+      await goesOnce();
+      for (let i = 0; i < 2; i += 1) {
+        button("Edit and resend");
+        expect(chips()).toEqual(["other.md"]);
+        change();
+        await goesOnce();
+      }
+      expect(chips()).toEqual(["other.md"]);
+      send("two");
+      await goesOnce();
+      expect(a.requests()).toHaveLength(5);
+    });
+
+    it.each(HOWS)("%s: renamed while the edit is open", async (how) => {
+      const a = await asked(how);
+      button("Edit and resend");
+      renameNow(a);
+      expect(chips()).toEqual(["other.md"]);
+      change();
+      await a.answer();
+      expect(a.requests()[1]!.files).toEqual(["now-TEXT"]);
+    });
+
+    it.each(HOWS.flatMap((how) => (["before", "during"] as const).map((when) => [how, when] as const)))(
+      "%s, renamed %s the edit: after its × nothing of it goes",
+      async (how, when) => {
+        const a = await asked(how);
+        if (when === "before") renameNow(a);
+        button("Edit and resend");
+        if (when === "during") renameNow(a);
+        takeOut("other.md");
+        expect([chips(), pills()]).toEqual([[], []]);
+        change();
+        await a.answer();
+        expect(a.requests()[1]!.files).toEqual([]);
+      },
+    );
+
+    it.each(HOWS.flatMap((how) => (["before", "after"] as const).map((when) => [how, when] as const)))(
+      "%s, renamed %s the chat was duplicated: Regenerate, an edit, and the ×",
+      async (how, when) => {
+        const a = await asked(how);
+        if (when === "before") renameNow(a);
+        act(() => a.state.forkChat(a.chats.activeId()!));
+        if (when === "after") renameNow(a);
+        button("Regenerate");
+        await a.answer();
+        button("Edit and resend");
+        expect(chips()).toEqual(["other.md"]);
+        change();
+        await a.answer();
+        button("Edit and resend");
+        takeOut("other.md");
+        expect(chips()).toEqual([]);
+        change();
+        await a.answer();
+        expect(a.requests().map(({ files }) => files)).toEqual([["now-TEXT"], ["now-TEXT"], []]);
+      },
+    );
+
+    it("another file mentioned with it goes too (last review, F2)", async () => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      mention("one ", "alpha");
+      mention(field().value, "beta");
+      enter();
+      await a.answer();
+      renameNow(a);
+      button("Edit and resend");
+      expect([chips(), pills()]).toEqual([["other.md"], ["@alpha.md", "@beta.md"]]);
+      change();
+      await a.answer();
+      expect(a.requests()[1]!.files).toEqual(["now-TEXT", "beta.md-TEXT"]);
+    });
+  });
+
+  describe("a text selected in it", () => {
+    it.each(["same chat", "duplicated chat"])("stays, with its lines, in an edit and in Regenerate (%s)", async (where) => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      select(a);
+      await settle();
+      expect(pills()).toEqual(["@alpha.md:1-1"]);
+      enter();
+      await a.answer();
+      if (where === "duplicated chat") act(() => a.state.forkChat(a.chats.activeId()!));
+      rename(a);
+      a.edit("now-TEXT");
+      expect(shownFiles()).toEqual(["other.md", "other.md:1-1"]);
+      const both = ["other.md at other.md", "other.md:1-1 at other.md"];
+      button("Regenerate");
+      await a.answer();
+      expect(a.sources()).toEqual(both);
+      button("Edit and resend");
+      expect([chips(), pills()]).toEqual([["other.md"], ["@alpha.md:1-1"]]);
+      type(`${field().value} changed`);
+      enter();
+      await a.answer();
+      expect(a.requests().at(-1)!.files).toEqual(["now-TEXT", "SELECTED-TEXT"]);
+      expect(a.sources()).toEqual(both);
+      expect(chips()).toEqual(["other.md"]);
+    });
+
+    it("renamed while it is in the field: the document taken out leaves the text", async () => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      select(a);
+      await settle();
+      rename(a);
+      expect([chips(), pills()]).toEqual([["other.md"], ["@alpha.md:1-1"]]);
+      takeOut("other.md");
+      enter();
+      await a.answer();
+      expect(a.requests()[0]!.files).toEqual(["SELECTED-TEXT"]);
+      expect(a.sources()).toEqual(["other.md:1-1 at other.md"]);
+      expect(a.state.aiContextItems()).toEqual([]);
+    });
+
+    it("the same lines of a new file with the old name are another text", async () => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      select(a);
+      await settle();
+      rename(a);
+      a.open("alpha.md", NEW_ALPHA);
+      select(a, "SECOND-TEXT");
+      await settle();
+      enter();
+      await a.answer();
+      expect(a.requests()[0]!.files).toEqual(["alpha-TEXT", "SELECTED-TEXT", "SECOND-TEXT"]);
+      expect(a.sources()).toEqual(["alpha.md at alpha.md", "other.md:1-1 at other.md", "alpha.md:1-1 at alpha.md"]);
+    });
+
+    it("of the rendered page too", async () => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      act(() => a.state.addPreviewSelectionToContext("PAGE-TEXT"));
+      await settle();
+      rename(a);
+      enter();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md", "other.md:sel at other.md"]);
+      expect(shownFiles()).toEqual(["other.md", "other.md:sel"]);
+    });
+
+    it("of a drawing that was renamed while its shapes were read", async () => {
+      const a = app();
+      a.open("flow.excalidraw", "");
+      const read = a.state.beginAiRead({ kind: "selection", label: "flow.excalidraw", path: "flow.excalidraw" });
+      move(a, "flow.excalidraw", "plan.excalidraw");
+      act(() =>
+        read.land({ id: "excalidraw-selection:flow.excalidraw:x", kind: "selection", label: "flow.excalidraw · 1 el", path: "flow.excalidraw", content: "x" }),
+      );
+      expect(a.state.aiContextItems()).toEqual([
+        { id: "excalidraw-selection:plan.excalidraw:x", kind: "selection", label: "plan.excalidraw · 1 el", path: "plan.excalidraw", rootId: "r", content: "x" },
+      ]);
+    });
+
+    it("the reference to it waited for the panel to open", async () => {
+      const a = app();
+      a.show(false);
+      a.open("alpha.md", "asked-TEXT");
+      select(a);
+      rename(a);
+      a.show(true);
+      await settle();
+      expect([chips(), pills()]).toEqual([["other.md"], ["@alpha.md:1-1"]]);
+    });
+  });
+
+  describe("the words of a mention stay, and are of the renamed file", () => {
+    it("in the field", async () => {
+      const a = app();
+      mention("one ", "alpha");
+      rename(a);
+      expect([field().value, pills(), chips()]).toEqual(["one @alpha.md ", ["@alpha.md"], []]);
+      enter();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md"]);
+      expect(a.state.aiContextItems()).toEqual([]);
+    });
+
+    it("in an open edit, and in the sent message", async () => {
+      const a = app();
+      mention("one ", "alpha");
+      enter();
+      await a.answer();
+      button("Edit and resend");
+      rename(a);
+      expect([field().value, pills(), chips()]).toEqual(["one @alpha.md", ["@alpha.md"], []]);
+      expect(said(a)).toEqual(["one @alpha.md", "ok"]);
+      type("one, without it");
+      expect(a.state.aiContextItems()).toEqual([]);
+    });
+  });
+
+  describe("a new file with the old name is another file", () => {
+    it("added from the tree with the renamed one attached: both go", async () => {
+      const a = app();
+      a.tree(ALPHA);
+      rename(a);
+      a.tree(ALPHA, NEW_ALPHA);
+      expect(chips()).toEqual(["other.md", "alpha.md"]);
+      send("one");
+      await a.answer();
+      expect(a.requests()[0]!.files).toEqual(["alpha.md-TEXT", "alpha-TEXT"]);
+      expect(a.sources()).toEqual(["other.md at other.md", "alpha.md at alpha.md"]);
+    });
+
+    it("mentioned next to the mention of the renamed one: two marks, and none stays attached", async () => {
+      const a = app();
+      mention("one ", "alpha");
+      rename(a);
+      mention(field().value, "alpha");
+      expect(pills()).toEqual(["@alpha.md", "@alpha.md-2"]);
+      enter();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md", "alpha.md at alpha.md"]);
+      expect(chips()).toEqual([]);
+    });
+
+    it("mentioned in an edit, it goes in the edit of that edit too (last review, F2)", async () => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      send("one");
+      await a.answer();
+      rename(a);
+      button("Edit and resend");
+      mention("one ", "alpha");
+      enter();
+      await a.answer();
+      button("Edit and resend");
+      expect([chips(), pills()]).toEqual([["other.md"], ["@alpha.md"]]);
+      type(`${field().value} again`);
+      enter();
+      await a.answer();
+      expect(a.requests().at(-1)!.files).toEqual(["asked-TEXT", "alpha.md-TEXT"]);
+    });
+
+    it("the renamed file took the name of one that was attached: it goes once, with its own text", async () => {
+      const a = app();
+      a.tree(ALPHA);
+      a.tree(BETA);
+      move(a, "alpha.md", "beta.md");
+      expect(chips()).toEqual(["beta.md"]);
+      send("one");
+      await a.answer();
+      expect(a.requests()[0]!.files).toEqual(["alpha.md-TEXT"]);
+    });
+
+    it("control: the same name in another open folder does not move", async () => {
+      const a = app();
+      a.tree({ ...ALPHA, rootId: "q" });
+      a.tree(ALPHA);
+      rename(a);
+      expect(chips()).toEqual(["alpha.md", "other.md"]);
+    });
+  });
+
+  describe("a reading in progress", () => {
+    it("of a mention in the field: it comes with the new name", async () => {
+      const a = app({ held: true });
+      mention("one ", "alpha");
+      rename(a);
+      await a.reads[0]!.land();
+      expect([chips(), pills()]).toEqual([[], ["@alpha.md"]]);
+      enter();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md"]);
+    });
+
+    it("of a mention that a message waits for", async () => {
+      const a = app({ held: true });
+      mention("one ", "alpha");
+      enter();
+      rename(a);
+      await settle();
+      expect(waitingFiles()).toEqual([["other.md"]]);
+      await a.reads[0]!.land();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md"]);
+    });
+
+    it("one file came already, and the message waits for another", async () => {
+      const a = app({ held: true });
+      mention("one ", "alpha");
+      mention(field().value, "beta");
+      enter();
+      await a.reads[0]!.land();
+      // Another read, which is not of this message.
+      a.tree(GAMMA);
+      rename(a);
+      await a.reads[1]!.land();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md", "beta.md at beta.md"]);
+    });
+
+    it("of a file added with no chat open", async () => {
+      const a = app({ held: true });
+      act(() => a.state.openSpecial("toc"));
+      act(() => a.state.closeChat(a.chats.activeId()!));
+      expect(a.chats.activeId()).toBeNull();
+      a.tree(ALPHA);
+      rename(a);
+      await a.reads[0]!.land();
+      expect(chips()).toEqual(["other.md"]);
+    });
+
+    it("an edit leaves at the moment of the rename: it still replaces its message", async () => {
+      const a = app({ held: true });
+      a.tree(ALPHA);
+      await a.reads[0]!.land();
+      for (const text of ["zero", "one"]) {
+        send(text);
+        await a.answer();
+      }
+      button("Edit and resend", 1);
+      mention("changed ", "beta");
+      enter();
+      // Nothing is shown between the two.
+      a.state.noteFileMoved("r/alpha.md", "r/other.md");
+      await a.reads[1]!.land();
+      await a.answer();
+      expect(said(a)).toEqual(["zero", "ok", "changed @beta.md", "ok"]);
+      expect(shownFiles()[0]).toBe("other.md");
+    });
+
+    it("of a mention that is sent after the rename: the message waits for it", async () => {
+      const a = app({ held: true });
+      mention("one ", "alpha");
+      rename(a);
+      enter();
+      expect(waitingFiles()).toEqual([["other.md"]]);
+      expect(a.requests()).toEqual([]);
+      await a.reads[0]!.land();
+      await a.answer();
+      expect(a.sources()).toEqual(["other.md at other.md"]);
+    });
+
+    it("it failed before the rename, and the person takes it out: the message goes without it", async () => {
+      const a = app({ held: true });
+      send("one");
+      mention("two ", "alpha");
+      enter();
+      await a.reads[0]!.fail();
+      rename(a);
+      await settle();
+      button("Remove other.md from the message");
+      await a.answer();
+      await a.answer();
+      expect(a.requests()[1]).toEqual({ files: [], words: "two @alpha.md" });
+    });
+
+    it("it failed before the rename: the message waits for the person still", async () => {
+      const a = app({ held: true });
+      send("one");
+      mention("two ", "alpha");
+      enter();
+      await a.reads[0]!.fail();
+      expect(says()).toEqual(["Failed to read alpha.md"]);
+      rename(a);
+      await settle();
+      expect(says()).toEqual(["Failed to read other.md"]);
+      // There again by its new name: the row offers it, and does not send it.
+      a.tree({ label: "other.md", path: "other.md", rootId: "r" });
+      await a.reads[1]!.land();
+      await a.answer();
+      expect(a.requests()).toHaveLength(1);
+      pressSend("Send");
+      await a.answer();
+      expect(a.requests()[1]!.files).toEqual(["other.md-TEXT"]);
+    });
+
+    it("of the document, for an edit: it is read again from its new place, and replaces its message", async () => {
+      const a = app();
+      a.open("alpha.md", "asked-TEXT");
+      send("zero");
+      await a.answer();
+      send("one");
+      await a.answer();
+      a.closeDocuments();
+      a.disk.set("alpha.md", new Promise(() => {}));
+      a.disk.set("other.md", "moved-TEXT");
+      button("Edit and resend", 1);
+      type("one changed");
+      enter();
+      await settle();
+      expect(says()).toEqual(["Reading alpha.md"]);
+      rename(a);
+      await a.answer();
+      expect(a.asked.map(({ path }) => path)).toEqual(["alpha.md", "other.md"]);
+      expect(a.requests().at(-1)).toEqual({ files: ["moved-TEXT"], words: "one changed" });
+      expect(said(a)).toEqual(["zero", "ok", "one changed", "ok"]);
+    });
+  });
+
+  describe("after a restart", () => {
+    it.each(["open", "closed"])("renamed with the chat %s: the document of the message is found", async (chatIs) => {
+      const before = app();
+      before.open("alpha.md", "asked-TEXT");
+      send("one");
+      await before.answer();
+      const chat = before.chats.activeId()!;
+      if (chatIs === "closed") act(() => before.state.closeChat(chat));
+      rename(before);
+      const a = restart(before, chat);
+      a.disk.set("alpha.md", NEW_ALPHA);
+      a.disk.set("other.md", "now-TEXT");
+      act(() => a.chats.openFromHistory(chat));
+      expect(shownFiles()).toEqual(["other.md"]);
+      button("Regenerate");
+      await waitFor(() => expect(a.requests(chat)).toHaveLength(1));
+      expect(a.requests(chat)[0]!.files).toEqual(["now-TEXT"]);
+    });
+
+    it("two files changed names before the chat is opened: each move counts once", async () => {
+      const before = app();
+      before.open("alpha.md", "asked-TEXT");
+      send("one");
+      await before.answer();
+      const chat = before.chats.activeId()!;
+      const a = restart(before, chat);
+      move(a, "alpha.md", "tmp.md");
+      move(a, "beta.md", "alpha.md");
+      move(a, "tmp.md", "beta.md");
+      a.disk.set("alpha.md", "was-beta-TEXT");
+      a.disk.set("beta.md", "was-alpha-TEXT");
+      act(() => a.chats.openFromHistory(chat));
+      button("Regenerate");
+      await waitFor(() => expect(a.requests(chat)).toHaveLength(1));
+      expect(a.requests(chat)[0]!.files).toEqual(["alpha-TEXT"]);
+      expect(a.asked.map(({ path }) => path)).toEqual(["beta.md"]);
+    });
   });
 });

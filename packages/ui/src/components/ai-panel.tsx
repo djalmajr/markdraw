@@ -13,9 +13,10 @@ import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
 import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
-import type { AiChatStore, QueuedMessage } from "../composables/create-ai-chat-store.ts";
-import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
+import type { AiChatStore, ChatTurn, QueuedMessage } from "../composables/create-ai-chat-store.ts";
+import type { AiContextItem, AiFollow, AiInlineReference } from "../composables/ai-context.ts";
 import {
+  followTokens,
   getAiDraftRegistry,
   itemKey,
   joinDrafts,
@@ -299,7 +300,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           firstRun = false;
           if (first || from !== store) {
             detachComposer();
-            detachComposer = draftRegistry.attach(store.sessionId, receiveDraft);
+            detachComposer = draftRegistry.attach(store.sessionId, receiveDraft, followMove);
             // The wait after a double press is for the text that was here.
             filledAt = -Infinity;
           }
@@ -358,27 +359,18 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // them. One attached to the conversation has its chip, which stays. In a
     // duplicated chat nothing is attached, so the other items come as chips.
     const sent = props.store.sentWith(index);
-    // The document has another name since: its chip, with the name of now, stands
-    // for the file that came with the message under the old one.
-    const document = sent?.document;
-    const nameThen = document && (document.named ?? document);
-    const nameNow = document && (props.store.documentPlace?.(document) ?? nameThen);
-    const isDocumentByOldName = (item: AiContextItem): boolean =>
-      !!nameThen && !isSameFile(nameThen, nameNow!) && isSameFile(item, nameThen);
     const attached = draftRegistry.items(props.store.sessionId);
     const refs = new Map<string, TrackedRef>();
     const items: AiContextItem[] = [];
     for (const { ref, token } of sent?.tokens ?? []) {
       const item = findItem(ref, sent!.items);
       if (!item || !hasTokenWithBoundary(content, token)) continue;
-      if (isDocumentByOldName(item)) continue;
       if (attached.some(({ id }) => id === item.id)) continue;
       refs.set(token, ref);
       items.push(item);
     }
     const brought = (sent?.copied ? sent.items : []).filter(
-      (item) =>
-        !items.includes(item) && !attached.some(({ id }) => id === item.id) && !isDocumentByOldName(item),
+      (item) => !items.includes(item) && !attached.some(({ id }) => id === item.id),
     );
     draftRegistry.attachItems(props.store.sessionId, [...brought, ...items]);
     setEditing({ index, original: content, brought, document: sent?.document });
@@ -925,6 +917,16 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     return true;
   }
 
+  /** A file or a folder was renamed or moved: the mentions in the field are of
+   *  it still. The words stay as they were written. */
+  function followMove(follow: AiFollow, attached: readonly AiContextItem[]): void {
+    setInlineRefs((refs) => {
+      const tokens = [...refs].map(([token, ref]) => ({ token, ref }));
+      return new Map(followTokens(tokens, attached, follow).map(({ token, ref }) => [token, ref]));
+    });
+    setEditing((edit) => edit && { ...edit, brought: edit.brought.map(follow) });
+  }
+
   // (The mount restore lives in the switch effect's deferred first run above:
   // a write during the component body is rejected by Solid 2 strict mode —
   // REACTIVE_WRITE_IN_OWNED_SCOPE — and the effect callback is where the
@@ -1283,7 +1285,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     let token = `@${file.label}`;
     const tracked = inlineRefs().get(token);
     if (tracked && !(tracked.kind === "mention" && isSameMentionEntry(tracked.entry, file))) {
-      token = `@${file.rootLabel ? `${file.rootLabel}/` : ""}${file.path}`;
+      const longer = `@${file.rootLabel ? `${file.rootLabel}/` : ""}${file.path}`;
+      token = longer;
+      // The words of a file that was renamed since stay, and can be these.
+      const isTaken = (): boolean => {
+        const other = inlineRefs().get(token);
+        return !!other && !(other.kind === "mention" && isSameMentionEntry(other.entry, file));
+      };
+      for (let n = 2; isTaken(); n += 1) token = `${longer}-${n}`;
     }
     const before = input()
       .slice(0, caret)
@@ -1404,6 +1413,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   const [dragOver, setDragOver] = createSignal(false);
 
+  /** A text selected in a file shows its name with the lines, like its chip: a
+   *  row shows the path when there is one, and that is the whole file. */
+  const rowContext = (context: ChatTurn["context"]): ChatTurn["context"] =>
+    context?.map(({ path, ...item }) =>
+      path === undefined || item.kind === "selection" ? item : { ...item, path },
+    );
+
   const hasConversation = (): boolean =>
     props.store.messages().length > 0 || props.store.streaming();
 
@@ -1464,7 +1480,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               {(msg, i) => (
                 <AiMessage
                   content={displayed(msg.content)}
-                  context={msg.context}
+                  context={rowContext(msg.context)}
                   displayText={props.displayText}
                   role={msg.role}
                   tools={msg.tools}

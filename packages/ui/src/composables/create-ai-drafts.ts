@@ -33,7 +33,7 @@
 // close/archive keep it.
 
 import { createSignal } from "solid-js";
-import type { AiContextItem, AiOpenDocument } from "./ai-context.ts";
+import { followItems, type AiContextItem, type AiFollow, type AiOpenDocument } from "./ai-context.ts";
 import type { AiMentionEntry, TrackedRef } from "../components/ai-panel.tsx";
 
 /** One tracked composer token in parked form: the token's literal text and
@@ -86,6 +86,26 @@ export const itemKey = ({ kind, path, rootId }: AiContextItem): string | null =>
 /** Identity of any token. "item" is not a kind of a mention. */
 export const refKey = (ref: TrackedRef): string =>
   ref.kind === "item" ? `item\n${ref.itemId}` : mentionKey(ref.entry);
+
+/** The tokens after a rename or a move. The words in the text stay as they were
+ *  written. `items`: the ones that they stand for, from before it. */
+export const followTokens = (
+  tokens: readonly AiDraftToken[],
+  items: readonly AiContextItem[],
+  follow: AiFollow,
+): AiDraftToken[] =>
+  tokens.map(({ token, ref }) => {
+    if (ref.kind === "mention") return { token, ref: { ...ref, entry: follow(ref.entry) } };
+    const item = items.find(({ id }) => id === ref.itemId);
+    return { token, ref: { ...ref, itemId: item ? follow(item).id : ref.itemId } };
+  });
+
+/** The items of a text and its tokens after a rename or a move. */
+export const followDraft = <T extends Pick<AiParkedDraft, "items" | "tokens">>(draft: T, follow: AiFollow): T => ({
+  ...draft,
+  tokens: followTokens(draft.tokens, draft.items, follow),
+  items: followItems(draft.items, follow),
+});
 
 /** `text` with each whole `token` written as `next`. */
 function renameToken(text: string, token: string, next: string): string {
@@ -156,6 +176,9 @@ export type AiReadState = "reading" | "ready" | "failed" | "none";
 /** One read of one file, and the mark that ties its result to who asked. */
 export interface AiRead {
   readonly file: AiReadFile;
+  /** The file was renamed or moved: what the host brings of it has the name of
+   *  when it began. */
+  follow(follow: AiFollow): void;
   /** Who gets the result: the conversation, only the message that was sent with
    *  it, or nobody. Not part of `state`: a message can wait for a read whose
    *  result the conversation gets too. */
@@ -180,6 +203,7 @@ export interface AiRead {
 
 /** `attach` gives the result to the conversation. */
 export function createAiRead(file: AiReadFile, attach: (item: AiContextItem) => void = () => {}): AiRead {
+  const asked = file;
   let state: AiReadState = "reading";
   let found: AiContextItem | undefined;
   let ended = false;
@@ -192,8 +216,16 @@ export function createAiRead(file: AiReadFile, attach: (item: AiContextItem) => 
     for (const run of told) run();
   };
   const limit = setTimeout(() => settle("failed"), READ_LIMIT_MS);
+  const follows: AiFollow[] = [];
   const read: AiRead = {
-    file,
+    get file() {
+      return file;
+    },
+    follow(follow) {
+      follows.push(follow);
+      file = follow(file);
+      found &&= follow(found);
+    },
     to: "chat",
     state: () => state,
     item: () => found,
@@ -201,9 +233,16 @@ export function createAiRead(file: AiReadFile, attach: (item: AiContextItem) => 
     onSettled(run) {
       if (state === "reading") watchers.push(run);
     },
-    land(item) {
+    land(brought) {
       if (ended) return false;
       ended = true;
+      // A host can leave the folder out: it is the one that was asked for.
+      const item = follows.reduce(
+        (one, follow) => follow(one),
+        asked.rootId !== undefined && brought.rootId === undefined && brought.path === asked.path
+          ? { ...brought, rootId: asked.rootId }
+          : brought,
+      );
       const attached = read.to === "chat";
       if (attached) attach(item);
       // Too late for a message: it told the person that the file did not come.
@@ -236,6 +275,10 @@ export interface AiMessageFiles {
   reads: AiRead[][];
 }
 
+/** The composer on the screen follows a move. `items`: the ones of its
+ *  conversation, from before it. */
+type ComposerFollow = (follow: AiFollow, items: readonly AiContextItem[]) => void;
+
 export interface AiDraftRegistry {
   /** Park `draft` under `sessionId`, replacing any earlier entry. */
   set(sessionId: string, draft: AiParkedDraft): void;
@@ -257,7 +300,14 @@ export interface AiDraftRegistry {
   /** The composer on the screen for `sessionId`. `receive` answers false when
    *  it cannot take a draft now (an edit has the field). With `edit`, the draft
    *  is that edit of a sent message. Returns the undo. */
-  attach(sessionId: string, receive: (draft: AiParkedDraft, edit?: AiParkedEdit) => boolean): () => void;
+  attach(
+    sessionId: string,
+    receive: (draft: AiParkedDraft, edit?: AiParkedEdit) => boolean,
+    followMove?: ComposerFollow,
+  ): () => void;
+  /** A file or a folder was renamed or moved: what is attached, parked, in the
+   *  field and being read follows it, in every conversation. */
+  followMove(follow: AiFollow): void;
   /** Give back what was written and not sent: into the composer on the screen,
    *  else before the parked draft, with its items. What `reads` still bring is
    *  for the conversation again. True when the composer took it. */
@@ -317,7 +367,10 @@ interface KnownRead {
 export function createAiDraftRegistry(): AiDraftRegistry {
   const entries = new Map<string, AiParkedDraft>();
   const edits = new Map<string, AiParkedEdit>();
-  const composers = new Map<string, (draft: AiParkedDraft, edit?: AiParkedEdit) => boolean>();
+  const composers = new Map<
+    string,
+    { receive: (draft: AiParkedDraft, edit?: AiParkedEdit) => boolean; followMove?: ComposerFollow | undefined }
+  >();
   // Plain data behind one version signal: a send right after an attachment
   // must see it, and a signal shows a write only on the next flush.
   const lists = new Map<string, AiContextItem[]>();
@@ -403,14 +456,28 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       attachItems(sessionId, edit.items);
       return edit;
     },
-    attach(sessionId, receive) {
-      composers.set(sessionId, receive);
+    attach(sessionId, receive, followMove) {
+      const composer = { receive, followMove };
+      composers.set(sessionId, composer);
       return () => {
-        if (composers.get(sessionId) === receive) composers.delete(sessionId);
+        if (composers.get(sessionId) === composer) composers.delete(sessionId);
       };
     },
+    followMove(follow) {
+      for (const [id, composer] of composers) composer.followMove?.(follow, lists.get(id) ?? []);
+      for (const [id, draft] of entries) entries.set(id, followDraft(draft, follow));
+      for (const [id, edit] of edits) {
+        edits.set(id, { ...followDraft(edit, follow), brought: edit.brought.map(follow) });
+      }
+      for (const [id, items] of lists) lists.set(id, followItems(items, follow));
+      for (const known of [...reads.values()].flat()) {
+        known.read.follow(follow);
+        if (known.key !== null) known.key = placeOf(known.read.file);
+      }
+      setVersion((n) => n + 1);
+    },
     giveBack(sessionId, draft, unread = []) {
-      const taken = composers.get(sessionId)?.(draft) ?? false;
+      const taken = composers.get(sessionId)?.receive(draft) ?? false;
       for (const read of unread) if (read.to === "message") read.to = "chat";
       if (taken) {
         // Like its text, before what the field has.
@@ -432,7 +499,7 @@ export function createAiDraftRegistry(): AiDraftRegistry {
         (item) => !own.includes(item) && !attached.some(({ id }) => id === item.id),
       );
       const edit: AiParkedEdit = { ...draft, document, index, original, brought, items: [...brought, ...own] };
-      const receive = composers.get(sessionId);
+      const receive = composers.get(sessionId)?.receive;
       if (receive && !receive(edit, edit)) return false;
       if (!receive) edits.set(sessionId, edit);
       for (const read of unread) if (read.to === "message") read.to = "chat";

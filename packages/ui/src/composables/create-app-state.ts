@@ -23,6 +23,7 @@ import {
   type FilePlace,
   isSameFile,
   buildContextPreamble,
+  createAiFollow,
   dedupeTokenLabel,
 } from "./ai-context.ts";
 import { getChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
@@ -856,7 +857,15 @@ export function createAppState(config: AppStateConfig) {
   }
   /** The file or folder at `from` is now at `to`, both absolute paths. */
   function noteFileMoved(from: string, to: string): void {
-    if (from !== to) addDocumentMove(from, to);
+    if (from === to) return;
+    addDocumentMove(from, to);
+    const follow = createAiFollow((place) => placeAfter(place, { from, to }));
+    const pending = pendingAiInlineReference;
+    const item = pending && aiContextItems().find(({ id }) => id === pending.itemId);
+    if (item) pendingAiInlineReference = { ...pending, itemId: follow(item).id };
+    aiSessions.followMove(follow);
+    aiDrafts.followMove(follow);
+    for (const [read, owner] of readsWithoutChat) if (owner === null) read.follow(follow);
   }
   /** Where `place` is after a move, or undefined when the move is of another. */
   function placeAfter(place: DocumentPlace, { from, to }: (typeof documentMoves)[number]): DocumentPlace | undefined {
@@ -1007,9 +1016,11 @@ export function createAppState(config: AppStateConfig) {
   /** The host begins to read `file` for the chat: the mark that it ends with
    *  the item, or with a failure. For the entry of a mention it is the read
    *  that the mention asked for; else a new one, of the chat on the screen. */
-  function beginAiRead(file: AiReadFile, entry?: object): AiRead {
+  function beginAiRead(wanted: AiReadFile, entry?: object): AiRead {
     const asked = entry && aiDrafts.readOf(entry);
     if (asked) return asked;
+    // A selection is of the document on the screen.
+    const file = wanted.kind === "selection" ? { ...placeOnScreen(), ...wanted } : wanted;
     const id = aiSessions.activeId();
     const draftId = id === null ? undefined : aiSessions.draftIdOf(id);
     if (draftId !== undefined) return aiDrafts.hostRead(draftId, file);
@@ -1114,6 +1125,14 @@ export function createAppState(config: AppStateConfig) {
     | null
   >(null);
 
+  /** Where the document on the screen is, for a text selected in it: with its
+   *  folder the text follows a rename. */
+  function placeOnScreen(): FilePlace {
+    const path = selectedFile()?.path;
+    const rootId = documentRootId(paneManager.activePane());
+    return path === undefined ? {} : { path, ...(rootId !== null ? { rootId } : {}) };
+  }
+
   /** Add an editor selection to the chat as a context chip (labelled
    *  file:lines) and request its inline composer token. */
   function addSelectionToContext(sel: { from: number; to: number; text: string }): void {
@@ -1128,7 +1147,7 @@ export function createAppState(config: AppStateConfig) {
       id,
       kind: "selection",
       label,
-      ...(file ? { path: file.path } : {}),
+      ...placeOnScreen(),
       content: sel.text,
     });
     requestAiInlineReference(id, label);
@@ -1152,6 +1171,7 @@ export function createAppState(config: AppStateConfig) {
       id,
       kind: "selection",
       label,
+      ...placeOnScreen(),
       content: text,
     });
     requestAiInlineReference(id, label);
@@ -1285,6 +1305,7 @@ export function createAppState(config: AppStateConfig) {
     documentOnScreen: chatDocumentOnScreen,
     readDocument: readChatDocument,
     documentPlace: chatDocumentPlace,
+    documentMoves: () => documentMoves.length,
     ...(config.locateChatFile ? { locateFile: config.locateChatFile } : {}),
     ...(config.openChatFile ? { openFile: config.openChatFile } : {}),
     onAssistantTurn: (content, mode) => {
@@ -1773,6 +1794,7 @@ export function createAppState(config: AppStateConfig) {
    */
   function rewriteTabPaths(rootId: string, oldPath: string, newPath: string): void {
     if (!oldPath || oldPath === newPath) return;
+    noteFileMoved(wholePath({ rootId, path: oldPath }), wholePath({ rootId, path: newPath }));
     const prefix = `${oldPath}/`;
     for (const pane of paneManager.panes()) {
       // Snapshot the list: updateTabFile rebuilds it on every rewrite.

@@ -46,10 +46,6 @@ export interface AiOpenDocument {
   moves: number;
   /** Read from a stored message, which can be of an earlier run of the app. */
   stored?: true;
-  /** Its name when an edit of the message was sent, when it had another one
-   *  before. The other files of the message are compared with this name: one
-   *  that has the old name by now is another file. */
-  named?: FilePlace & { label: string };
 }
 
 const ACTIVE_ID_PREFIX = "active:";
@@ -57,9 +53,11 @@ const ACTIVE_ID_PREFIX = "active:";
 export const activeItemId = (path: string): string => `${ACTIVE_ID_PREFIX}${path}`;
 
 /** The document that a message went with, by the names stored with it; null
- *  when none went. */
+ *  when none went. Those names follow each rename (`AiFollow`), so only the
+ *  ones after the `moves` of now are still to come. */
 export function documentOfContext(
   context: readonly (FilePlace & { id?: string; label: string })[] = [],
+  moves = 0,
 ): AiOpenDocument | null {
   const item = context.find(({ id, path }) => path !== undefined && id === activeItemId(path));
   if (!item) return null;
@@ -67,9 +65,81 @@ export function documentOfContext(
     label: item.label,
     path: item.path!,
     ...(item.rootId !== undefined ? { rootId: item.rootId } : {}),
-    moves: 0,
+    moves,
     stored: true,
   };
+}
+
+/** What a chat keeps of a file or a folder: an item, a mention, the snapshot of
+ *  a sent message. */
+interface AiPlaced extends FilePlace {
+  id?: string;
+  label: string;
+  rootPath?: string;
+  absolutePath?: string;
+}
+
+/** One rename or move of a file or a folder, for everything that the chats keep
+ *  of it: the answer has the new id, name and place, or is `file` itself when
+ *  the move is of another. The same object always gets the same answer, so what
+ *  two lists share they share still, and a second pass changes nothing. */
+export type AiFollow = <T extends AiPlaced>(file: T) => T;
+
+/** `placeAfter`: where a place is after the move, or undefined when the move is
+ *  of another. What does not know its folder cannot be told from a file with
+ *  the same path in another one, so it stays as it is. */
+export function createAiFollow(
+  placeAfter: (place: { path: string; rootId: string }) => FilePlace | undefined,
+): AiFollow {
+  const answers = new WeakMap<object, object>();
+  return <T extends AiPlaced>(file: T): T => {
+    const known = answers.get(file);
+    if (known) return known as T;
+    const { path, rootId } = file;
+    const after = path === undefined || rootId === undefined ? undefined : placeAfter({ path, rootId });
+    if (after?.path === undefined || after.rootId === undefined) return file;
+    const now = { path: after.path.replace(/\/$/, ""), rootId: after.rootId };
+    const next: T = {
+      ...file,
+      ...now,
+      label: renamedLabel(file.label, baseName({ path: path!, rootId: rootId! }), baseName(now)),
+      ...(file.id !== undefined ? { id: movedId(file.id, { path: path!, rootId: rootId! }, now) } : {}),
+      ...(file.rootPath !== undefined && rootId !== now.rootId ? { rootPath: now.rootId } : {}),
+      ...(file.absolutePath !== undefined
+        ? { absolutePath: [now.rootId, now.path].filter(Boolean).join("/") }
+        : {}),
+    };
+    answers.set(file, next);
+    answers.set(next, next);
+    return next;
+  };
+}
+
+type KnownPlace = { path: string; rootId: string };
+const baseName = ({ path, rootId }: KnownPlace): string => (path || rootId).split("/").at(-1)!;
+
+/** The name in a label, with what follows it: "docs/", "doc.md:12-20". */
+function renamedLabel(label: string, before: string, after: string): string {
+  const rest = label.slice(before.length);
+  return label.startsWith(before) && /^($|[/: ])/.test(rest) ? after + rest : label;
+}
+
+/** An id has the place after its first ":", so that a new file with the old
+ *  name is another item. */
+function movedId(id: string, before: KnownPlace, now: KnownPlace): string {
+  const at = id.indexOf(":") + 1;
+  const rest = id.slice(at);
+  if (rest === `${before.rootId}:${before.path}`) return `${id.slice(0, at)}${now.rootId}:${now.path}`;
+  if (rest !== before.path && !rest.startsWith(`${before.path}:`)) return id;
+  return id.slice(0, at) + now.path + rest.slice(before.path.length);
+}
+
+/** The items after a move. A file that took the name of another one takes its
+ *  place in the list too: the other one is gone. */
+export function followItems(items: readonly AiContextItem[], follow: AiFollow): AiContextItem[] {
+  const after = items.map(follow);
+  const moved = new Set(after.filter((item, i) => item !== items[i]).map(({ id }) => id));
+  return after.filter((item, i) => item !== items[i] || !moved.has(item.id));
 }
 
 /** A host request for the chat composer to materialize a context item as an
