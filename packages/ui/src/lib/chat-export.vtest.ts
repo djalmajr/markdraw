@@ -31,6 +31,22 @@ describe("formatChatTranscript", () => {
     expect(md).toContain("done");
   });
 
+  it("says that a reply failed and why, with or without a text before", () => {
+    const failed = (content: string, message: string): ChatTurn => ({
+      role: "assistant",
+      content,
+      error: { code: "network", message },
+    });
+    expect(formatChatTranscript("T", [failed("", "offline")])).toBe(
+      "# T\n\n## Assistant\n\n> Response failed.\n> offline\n",
+    );
+    expect(formatChatTranscript("T", [failed("half", "line one\n# line two")])).toBe(
+      "# T\n\n## Assistant\n\nhalf\n\n> Response failed.\n> line one\n> # line two\n",
+    );
+    expect(formatChatTranscript("T", [failed("", "")])).toBe("# T\n\n## Assistant\n\n> Response failed.\n");
+    expect(formatChatTranscript("T", [{ role: "assistant", content: "fine" }])).toBe("# T\n\n## Assistant\n\nfine\n");
+  });
+
   it("falls back to a default title when blank", () => {
     expect(formatChatTranscript("   ", [])).toContain("# Chat");
   });

@@ -1,20 +1,9 @@
-// Bugbash AT5 (ai-attachments-and-context explore triage,
-// 2026-12-16, phase 1 static): Escape after typing an unmatched
-// "/zz" cleared the whole composer. Verdict: app defect. The
-// slash/skill/mention Escape branches in onKeyDown
-// (packages/ui/src/components/ai-panel.tsx) only fire while the
-// list has matches (`slashQuery() !== null &&
-// slashMatches().length`); with zero matches the key falls
-// through to the catch-all Escape branch, which calls
-// cancelEditing() — designed to abandon an edit-and-resend —
-// and that empties the input even when nothing is being edited.
-// The matching-list case is pinned correctly by the unit test
-// "Escape closes the list without touching the composer text"
-// (ai-panel.vtest.tsx); the zero-match case is the gap.
-// Expected failure until Escape outside an edit preserves a
-// plain draft.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Bugbash AT5 (MRK-61): Escape after an unmatched "/zz" cleared the whole
+// composer. The Escape of the "/", "$" and "@" searches only ran while the
+// list had an entry; without one the key reached the branch that abandons an
+// edit, and that empties the text. Now Escape closes the search first, and
+// only an edit in progress is abandoned with its text. Unit proof:
+// packages/ui/src/components/ai-panel-conversation.vtest.tsx.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,17 +49,16 @@ const test = base.extend<{ wsRoot: string }>({
 });
 
 describe("bugbash AT5 composer Escape", () => {
-  test(
-    "Escape with an unmatched '/' query keeps the composer text",
+  for (const text of ["/zz", "$zz-none", "see @zz-none"]) test(
+    `Escape with the unmatched search ${text} keeps the composer text`,
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AT5 app defect: zero-match Escape falls through to cancelEditing, which empties a plain composer draft",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const composer = screen.getByPlaceholder(/ask about|ask anything/i);
-      await composer.fill("/zz");
+      await composer.fill(text);
       await composer.press("Escape");
 
       const value = String(
@@ -78,7 +66,7 @@ describe("bugbash AT5 composer Escape", () => {
           `(() => { const t = document.querySelector('textarea.ai-composer-input'); return t ? t.value : ''; })()`,
         ),
       );
-      expect(value).toBe("/zz");
+      expect(value).toBe(text);
     },
   );
 });

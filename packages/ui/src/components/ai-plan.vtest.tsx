@@ -68,7 +68,7 @@ describe("AiPlan", () => {
       <AiPlan items={ITEMS} onClear={onClear} onToggleItem={() => {}} />
     ));
     const clear = baseElement.querySelector<HTMLButtonElement>(
-      'button[aria-label="Remove from context"]',
+      'button[aria-label="Dismiss plan"]',
     )!;
     expect(clear).toBeTruthy();
     // Outside the collapsible trigger: clicking it must not toggle.
