@@ -10,6 +10,7 @@ import {
   type EditorHistory,
   type EditorHistoryEntry,
 } from "./create-editor-history-store.ts";
+import { createAiChatApprovals } from "./create-ai-chat-approvals.ts";
 import { createAiChatSessions } from "./create-ai-chat-sessions.ts";
 import type { ChatFileLocation, ChatTurn } from "./create-ai-chat-store.ts";
 import { createAiInlineStore } from "./create-ai-inline-store.ts";
@@ -230,20 +231,15 @@ interface AppStateConfig {
   /** Persist a plan produced in Plan mode (the host writes it to
    *  `.markdraw/plans`). Called with the assistant's plan text. */
   onPlanComplete?: (content: string) => void;
-  /** Where the path of a finished chat tool call is on the disk. */
-  locateChatFile?: (path: string, source?: string) => ChatFileLocation | null;
+  /** Where the path of a finished chat tool call is on the disk. `inApp`: the
+   *  call was to a tool of the app itself. */
+  locateChatFile?: (path: string, inApp: boolean) => ChatFileLocation | null;
   /** Open a file that a chat reply created or changed. */
   openChatFile?: (file: ChatFileLocation) => void;
   /** Export a chat transcript (the host shows a Save dialog + writes the file). */
   onExportChat?: (payload: { title: string; markdown: string }) => void;
-  /** Host Accept/Reject gate for prompt-tier tool calls, enforced by the
-   *  engine (ChatOptions.onApprovalRequest) — tools are passed unwrapped. */
-  onToolApprovalRequest?: (req: {
-    args: unknown;
-    signal?: AbortSignal;
-    source?: string;
-    toolName: string;
-  }) => Promise<boolean>;
+  /** Display copy of the arguments of a tool that waits for Accept/Reject. */
+  displayToolArgs?: (args: unknown) => unknown;
 }
 
 export { FontFamilies, FontSizes };
@@ -267,6 +263,8 @@ export interface RightPanelTabModel {
   /** Chat title (empty for specials — the strip derives their label). */
   title: string;
   streaming: boolean;
+  /** A request of this chat waits for the decision of the person. */
+  awaitingDecision: boolean;
   pinned: boolean;
   /** Sort key: special.openedAt or chat.createdAt (pinned float left first). */
   orderKey: number;
@@ -973,10 +971,17 @@ export function createAppState(config: AppStateConfig) {
   // Chat mode: "build" (full tools, auto-run), "ask" (full tools, prompt for
   // every tool call), or "plan" (no tools — produce a plan saved to
   // .markdraw/plans).
-  const [aiMode, setAiModeSig] = createSignal<AIChatMode>(getStoredAiMode());
+  // Each conversation has its own; the last one chosen is for a new one.
+  const [lastAiMode, setLastAiMode] = createSignal<AIChatMode>(getStoredAiMode());
+  function aiMode(): AIChatMode {
+    const id = aiSessions.activeId();
+    return id === null ? lastAiMode() : aiSessions.modeOf(id);
+  }
   function setAiMode(mode: AIChatMode): void {
-    setAiModeSig(mode);
+    setLastAiMode(mode);
     setStoredAiMode(mode);
+    const id = aiSessions.activeId();
+    if (id !== null) aiSessions.setMode(id, mode);
   }
   const PLAN_SYSTEM_PROMPT =
     "You are in PLAN mode. Do NOT call tools or modify any files. Using the " +
@@ -1028,15 +1033,24 @@ export function createAppState(config: AppStateConfig) {
   // string so a chat tab can carry its id: "toc" | "backlinks" | "chat:<id>".
   // Inline actions (DJA-13) and diagram-from-text (DJA-14) keep their own
   // ephemeral store. The provider is injected by the host.
+  const aiApprovals = createAiChatApprovals({
+    isOpen: (id) => aiSessions.storeFor(id) !== undefined,
+    openFolders: () => roots().keys(),
+    ...(config.displayToolArgs ? { displayArgs: config.displayToolArgs } : {}),
+  });
   const aiSessions = createAiChatSessions({
     getProvider: () => config.createAIProvider?.() ?? null,
+    lastMode: () => lastAiMode(),
+    onSessionClosed: aiApprovals.conversationClosed,
+    // `mode` below is the one of the turn, never `aiMode()`: the person can
+    // change it, or look at another chat, while the reply goes on.
     // Plan mode runs tool-less and under a planning system prompt; Build mode
     // exposes the full host tool set over an (empty today) base prompt.
     // Custom instructions (omp#1) merge on top, branching explicitly on
     // instructions.mode so the semantics survive a future base prompt.
-    system: () => {
+    system: (mode) => {
       const instructions = config.getCustomInstructions?.();
-      if (aiMode() === "plan") {
+      if (mode === "plan") {
         // The plan prompt is functional — it encodes the tool-less planning
         // contract — so it is NEVER replaced: instructions append after a
         // blank line regardless of instructions.mode.
@@ -1048,16 +1062,16 @@ export function createAppState(config: AppStateConfig) {
       if (instructions.mode === "replace") return instructions.text;
       return base === undefined ? instructions.text : `${base}\n\n${instructions.text}`;
     },
-    getTools: async () => {
-      if (aiMode() === "plan") return [];
+    getTools: async (mode) => {
+      if (mode === "plan") return [];
       const tools = config.getAITools ? await config.getAITools() : [];
-      if (aiMode() !== "ask") return tools;
+      if (mode === "build") return tools;
       return tools.map((tool) => ({ ...tool, approval: "prompt" as const }));
     },
     ...(config.locateChatFile ? { locateFile: config.locateChatFile } : {}),
     ...(config.openChatFile ? { openFile: config.openChatFile } : {}),
-    onAssistantTurn: (content) => {
-      if (aiMode() === "plan") config.onPlanComplete?.(content);
+    onAssistantTurn: (content, mode) => {
+      if (mode === "plan") config.onPlanComplete?.(content);
     },
     getContext: (request) => {
       // Both the outgoing context and the panel's document count use this one
@@ -1067,7 +1081,7 @@ export function createAppState(config: AppStateConfig) {
       const attachedContext = buildContextPreamble(items);
       const skillContext = config.getSkillContext?.({
         history: request.history,
-        mode: aiMode(),
+        mode: request.mode ?? aiMode(),
         userMessage: request.userMessage,
       });
       const preamble = [skillContext, attachedContext].filter(Boolean).join("\n\n") || undefined;
@@ -1086,14 +1100,10 @@ export function createAppState(config: AppStateConfig) {
         ...(contextItems.length ? { items: contextItems } : {}),
       };
     },
-    // Engine-level approval: Ask mode prompts for every tool call. Build mode
-    // intentionally omits the gate so calls run automatically.
-    ...(config.onToolApprovalRequest
-      ? {
-          onApprovalRequest: (req) =>
-            aiMode() === "ask" ? config.onToolApprovalRequest!(req) : Promise.resolve(true),
-        }
-      : {}),
+    // Engine-level approval: Build runs every call, Ask asks for every call.
+    // Plan has no tools, so nothing should ask in it: refused.
+    onApprovalRequest: async (req, { conversationId, mode }) =>
+      mode === "build" || (mode === "ask" && aiApprovals.request(conversationId, req)),
   });
   // Restore persisted chats (open tabs + active) on boot, while this owner is
   // live so each rebuilt session store nests under it. Detaching only these
@@ -1196,7 +1206,7 @@ export function createAppState(config: AppStateConfig) {
     const out: RightPanelTabModel[] = [];
     for (const kind of SPECIAL_KINDS) {
       const st = specials[kind];
-      if (st.open) out.push({ id: kind, kind, title: "", streaming: false, pinned: st.pinned, orderKey: st.openedAt });
+      if (st.open) out.push({ id: kind, kind, title: "", streaming: false, awaitingDecision: false, pinned: st.pinned, orderKey: st.openedAt });
     }
     for (const s of aiSessions.sessions()) {
       out.push({
@@ -1204,6 +1214,7 @@ export function createAppState(config: AppStateConfig) {
         kind: "chat",
         title: s.title,
         streaming: aiSessions.storeFor(s.id)?.streaming() ?? false,
+        awaitingDecision: aiApprovals.pendingFor(s.id) !== null,
         pinned: s.isPinned ?? false,
         orderKey: s.createdAt,
       });
@@ -1596,6 +1607,7 @@ export function createAppState(config: AppStateConfig) {
   }
 
   function removeRoot(rootId: string) {
+    aiApprovals.folderClosed(rootId);
     setRoots((prev) => {
       const next = new Map(prev);
       next.delete(rootId);
@@ -2324,6 +2336,7 @@ export function createAppState(config: AppStateConfig) {
 
     // AI assistant — multi-chat session manager + encoded right-panel tab
     aiSessions,
+    aiApprovals,
     aiInline,
     aiMode,
     setAiMode,

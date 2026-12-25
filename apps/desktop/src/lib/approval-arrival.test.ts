@@ -69,4 +69,13 @@ describe("frontApprovalOnArrival", () => {
     expect(actions.calls).not.toContain("closeSettings");
     expect(actions.calls).not.toContain("exitReaderMode");
   });
+
+  it("a request of another chat shows the panel, and moves nobody to that chat", () => {
+    const actions = spyActions();
+    frontApprovalOnArrival(
+      { ...pending, settingsOpen: true, readerMode: true, fromAnotherChat: true },
+      actions,
+    );
+    expect(actions.calls).toEqual(["closeSettings", "exitReaderMode", "showPanel"]);
+  });
 });

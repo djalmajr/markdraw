@@ -472,6 +472,7 @@ export async function* withInactivityTimeout<T>(
 export async function* mapFullStream(
   stream: AsyncIterable<FullStreamPart>,
   sourceByName?: Map<string, string | undefined>,
+  inAppNames?: ReadonlySet<string>,
 ): AsyncIterable<AIStreamPart> {
   let usage: { inputTokens?: number; outputTokens?: number } | undefined;
   let toolCalls = 0;
@@ -499,6 +500,7 @@ export async function* mapFullStream(
           toolCallId: part.toolCallId as string,
           toolName: part.toolName as string,
           source: sourceByName?.get(part.toolName as string),
+          ...(inAppNames?.has(part.toolName as string) ? { inApp: true as const } : {}),
           args: part.input,
         };
         break;
@@ -609,6 +611,7 @@ function createProvider(
             toolCallId: call.toolCallId,
             toolName: call.toolName,
             source: sourceByName.get(call.toolName),
+            ...(inAppNames.has(call.toolName) ? { inApp: true as const } : {}),
             args: call.input,
           };
         }
@@ -624,6 +627,12 @@ function createProvider(
     }
     const toolList = chatOpts?.tools ?? [];
     const sourceByName = new Map(toolList.map((t) => [t.name, t.source]));
+    // The last tool of a name is the one that runs (`Object.fromEntries`
+    // below), so it is also the one that says whose the name is.
+    const lastByName = new Map(toolList.map((t) => [t.name, t]));
+    const inAppNames = new Set(
+      [...lastByName.values()].filter((t) => t.inApp === true).map((t) => t.name),
+    );
     // Engine-level human-in-the-loop (DJA F3): when the host supplies
     // `onApprovalRequest`, the engine gates every prompt-tier tool itself via
     // the same pure `withApproval` wrapper hosts used to apply — auto-tier
@@ -778,6 +787,7 @@ function createProvider(
           const mapped = mapFullStream(
             result.stream as AsyncIterable<FullStreamPart>,
             sourceByName,
+            inAppNames,
           );
           for await (const part of withInactivityTimeout(mapped, inactivityMs, () => {
             timedOut = true;
@@ -842,6 +852,7 @@ function createProvider(
             const nudgeMapped = mapFullStream(
               nudgeResult.stream as AsyncIterable<FullStreamPart>,
               sourceByName,
+              inAppNames,
             );
             for await (const part of withInactivityTimeout(nudgeMapped, inactivityMs, () => {
               timedOut = true;

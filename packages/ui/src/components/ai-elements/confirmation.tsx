@@ -99,12 +99,18 @@ export function Confirmation(props: ConfirmationProps) {
     if (state() === "pending" && !answered()) props.onDeny?.()
   })
 
-  const approve = () => {
+  // The second click of a double click lands on the card that took the place of
+  // the one just answered: nobody read that one yet, so it decides nothing.
+  const isRepeatedClick = (event: MouseEvent): boolean => event.detail > 1
+
+  const approve = (event: MouseEvent) => {
+    if (isRepeatedClick(event)) return
     setAnswered(true)
     props.onApprove?.()
   }
 
-  const deny = () => {
+  const deny = (event: MouseEvent) => {
+    if (isRepeatedClick(event)) return
     setAnswered(true)
     props.onDeny?.()
   }

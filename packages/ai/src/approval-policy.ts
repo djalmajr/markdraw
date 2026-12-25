@@ -16,14 +16,14 @@ import type { AITool, ApprovalTier } from "./types.ts";
 /**
  * Resolve the approval tier for a tool. Precedence:
  *   1. an explicit `tool.approval`,
- *   2. in-process app tools (`source === "app"`) auto-run (reads are safe; the
- *      edit tool self-gates),
+ *   2. in-process app tools (`tool.inApp`) auto-run (reads are safe; the edit
+ *      tool self-gates). Never by `source`: a server can be named "app",
  *   3. everything else — notably arbitrary MCP/unknown tools — prompts.
  * The fallback is the safe one (`"prompt"`).
  */
 export function resolveApprovalTier(tool: AITool): ApprovalTier {
   if (tool.approval) return tool.approval;
-  if (tool.source === "app") return "auto";
+  if (tool.inApp === true) return "auto";
   return "prompt";
 }
 

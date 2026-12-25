@@ -642,7 +642,8 @@ describe("ai-sdk engine-level tool approval", () => {
         executed.push(args);
         return "contents";
       },
-      source: "app", // in-process app tool -> auto tier
+      source: "app",
+      inApp: true, // in-process app tool -> auto tier
     };
     const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
       tools: [tool],
@@ -655,6 +656,36 @@ describe("ai-sdk engine-level tool approval", () => {
     expect(executed).toHaveLength(1);
     const result = parts.find((p) => p.type === "tool-result");
     expect(result).toMatchObject({ toolName: "app__read", result: "contents" });
+  });
+
+  it("asks for the tool of a server named \"app\", and marks only the app's own calls", async () => {
+    const run = async (inApp: boolean) => {
+      const { fetchImpl } = createFakeFetch([
+        toolCallResponse("app__read", { path: "a.md" }),
+        completionResponse("done"),
+      ]);
+      let asked = 0;
+      let executed = 0;
+      const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+        tools: [
+          {
+            name: "app__read",
+            inputSchema: { type: "object" },
+            execute: async () => ++executed,
+            source: "app",
+            ...(inApp ? { inApp: true as const } : {}),
+          },
+        ],
+        onApprovalRequest: async () => {
+          asked++;
+          return false;
+        },
+      });
+      const call = parts.find((p) => p.type === "tool-call") as { inApp?: true };
+      return { asked, executed, mark: call.inApp };
+    };
+    expect(await run(false)).toEqual({ asked: 1, executed: 0, mark: undefined });
+    expect(await run(true)).toEqual({ asked: 0, executed: 1, mark: true });
   });
 
   it("does not gate when onApprovalRequest is absent (backward compat: hosts pre-wrap)", async () => {

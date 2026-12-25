@@ -49,7 +49,7 @@ export type AIStreamPart =
   | { type: "source"; id: string; url: string; title?: string }
   | { type: "incomplete"; reason: "empty" | "pending" }
   | { type: "citation"; file: string; line: number }
-  | { type: "tool-call"; toolCallId: string; toolName: string; source?: string; args: unknown }
+  | { type: "tool-call"; toolCallId: string; toolName: string; source?: string; inApp?: true; args: unknown }
   | { type: "tool-result"; toolCallId: string; toolName: string; result: unknown; isError?: boolean }
   | { type: "usage"; inputTokens?: number; outputTokens?: number; toolCalls?: number }
   | { type: "error"; code: AIErrorCode; message: string }
@@ -71,8 +71,13 @@ export interface AITool {
    *  `opts.signal` is the run's abort signal, threaded so a long-running tool
    *  (e.g. an MCP call) can be cancelled when the user stops the turn. */
   execute: (args: unknown, opts?: ToolExecuteOptions) => Promise<unknown>;
-  /** Origin label for the UI (the MCP server id, or `"app"` for in-process). */
+  /** Origin label for the UI (the MCP server id, or `"app"` for in-process).
+   *  Only a name: a server can have any id, `"app"` included. */
   source?: string;
+  /** The tool is code of the app itself. Only that code sets it, never data
+   *  that comes from a server, so what is decided about the app's own tools
+   *  reads this and not `source`. */
+  inApp?: true;
   /** Human-in-the-loop gating. `"auto"` runs without asking; `"prompt"` asks
    *  the user to Accept/Reject before executing. When omitted, the host derives
    *  a default via {@link resolveApprovalTier} (MCP/unknown tools prompt). */

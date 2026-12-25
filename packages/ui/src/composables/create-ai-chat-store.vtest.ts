@@ -1169,13 +1169,13 @@ describe("createAiChatStore — a failure stays with its reply (MRK-236)", () =>
 
   it("records where a changed file is when the call ends, not for a failed call", async () => {
     const call = (id: string, path: string, isError?: boolean): AIStreamPart[] => [
-      { type: "tool-call", toolCallId: id, toolName: "app__create_file", source: "app", args: { path } },
+      { type: "tool-call", toolCallId: id, toolName: "app__create_file", source: "app", inApp: true, args: { path } },
       { type: "tool-result", toolCallId: id, toolName: "app__create_file", result: {}, ...(isError ? { isError } : {}) },
     ];
     const { provider } = scripted([[...call("a", "two/notes.md"), ...call("b", "bad.md", true), { type: "done" }]]);
     const store = createAiChatStore({
       getProvider: () => provider,
-      locateFile: (path, source) => ({ rootPath: `/${source}`, path }),
+      locateFile: (path, inApp) => ({ rootPath: inApp ? "/app" : "/other", path }),
     });
     await store.sendMessage("go");
     flush();
@@ -1186,17 +1186,24 @@ describe("createAiChatStore — a failure stays with its reply (MRK-236)", () =>
   });
 
   it("records the file that the app's tool really edited; another server is not believed", async () => {
-    const edit = (id: string, source: string): AIStreamPart[] => [
-      { type: "tool-call", toolCallId: id, toolName: `${source}__edit_file`, source, args: { path: "ws/doc.md" } },
+    const edit = (id: string, source: string, inApp?: true): AIStreamPart[] => [
+      { type: "tool-call", toolCallId: id, toolName: `${source}__edit_file`, source, inApp, args: { path: "ws/doc.md" } },
       { type: "tool-result", toolCallId: id, toolName: `${source}__edit_file`, result: { status: "edited", editedPath: "doc.md" } },
     ];
-    const { provider } = scripted([[...edit("a", "app"), ...edit("b", "disk"), { type: "done" }]]);
+    const { provider } = scripted([
+      [...edit("a", "app", true), ...edit("b", "disk"), ...edit("c", "app"), { type: "done" }],
+    ]);
     const store = createAiChatStore({
       getProvider: () => provider,
       locateFile: (path) => ({ rootPath: "/ws", path }),
     });
     await store.sendMessage("go");
     flush();
-    expect(store.messages().at(-1)!.tools!.map((t) => t.file?.path)).toEqual(["doc.md", "ws/doc.md"]);
+    expect(store.messages().at(-1)!.tools!.map((t) => t.file?.path)).toEqual([
+      "doc.md",
+      "ws/doc.md",
+      // A server named "app" is another server.
+      "ws/doc.md",
+    ]);
   });
 });

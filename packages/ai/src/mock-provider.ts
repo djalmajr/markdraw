@@ -433,6 +433,7 @@ export function createMockProvider(opts: MockProviderOptions = {}): AIProvider {
         toolCallId,
         toolName: tool.name,
         source: tool.source,
+        ...(tool.inApp ? { inApp: true as const } : {}),
         args: marker.args,
       };
       // Recheck after the yield, before execute, for every approval tier:

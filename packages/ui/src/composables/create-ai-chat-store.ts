@@ -8,7 +8,14 @@
 // streaming buffer, and the message list.
 
 import { createSignal } from "solid-js";
-import type { AIErrorCode, AIMessage, AIProvider, AITool } from "@markdraw/ai/types.ts";
+import type {
+  AIErrorCode,
+  AIMessage,
+  AIProvider,
+  AITool,
+  ToolApprovalRequest,
+} from "@markdraw/ai/types.ts";
+import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
 
 /** One tool invocation surfaced during a turn (MCP server or in-process app
  *  tool). With the non-streaming engine these arrive after the loop resolves,
@@ -16,10 +23,16 @@ import type { AIErrorCode, AIMessage, AIProvider, AITool } from "@markdraw/ai/ty
 export interface ToolActivity {
   toolCallId: string;
   toolName: string;
-  /** Origin server id, or "app" for in-process tools. */
+  /** Origin server id, or "app" for in-process tools. Only a name to show. */
   source?: string;
+  /** Whether the tool is the app's own (see `AITool.inApp`): only `true` is.
+   *  `false` is written down for a server that is named "app"; an older kept
+   *  call says nothing. */
+  inApp?: boolean;
   args?: unknown;
-  status: "running" | "done" | "error";
+  /** `interrupted`: the turn ended (Stop, a closed chat) before the call did,
+   *  so nobody accepted, refused or saw a result of it. */
+  status: "running" | "done" | "error" | "interrupted";
   result?: unknown;
   /** The file this call created or changed, located when the call ended. The
    *  path in `args` alone is not enough later: the same relative path exists
@@ -77,6 +90,8 @@ export interface ChatTurn {
   sources?: ChatTurnSource[];
   /** The engine ended the run without a complete answer. */
   incomplete?: "empty" | "pending";
+  /** The reply was stopped with a tool call still open. */
+  interrupted?: true;
   /** Why this reply failed (assistant turns only). It stays with the reply:
    *  `store.error()` is only the failure of the last send. */
   error?: AiChatError;
@@ -95,6 +110,11 @@ export interface ChatTurn {
 export type AiChatError =
   | { code: AIErrorCode; message: string }
   | { code: "no_provider"; message?: undefined };
+
+/** The calls of a turn that ended: one still open will never end. */
+export function settleOpenCalls(tools: ToolActivity[]): ToolActivity[] {
+  return tools.map((t) => (t.status === "running" ? { ...t, status: "interrupted" as const } : t));
+}
 
 /** A turn that exists only to show a failure: nothing arrived before it. The
  *  model never sees it. */
@@ -176,12 +196,16 @@ export interface AiChatStore {
 export interface AiChatStoreConfig {
   /** Returns the active provider, or null when none is configured. */
   getProvider: () => AIProvider | null;
+  /** The chat mode of this conversation. Read once, when a turn begins: the
+   *  callbacks below get the mode of the turn they serve, and a change during
+   *  a reply is for the next message. */
+  getMode?: () => AIChatMode;
   /** Optional default system prompt applied to every turn. */
-  system?: () => string | undefined;
+  system?: (mode?: AIChatMode) => string | undefined;
   /** Tools the assistant may call this turn (MCP servers + in-process app
    *  tools). Resolved lazily per send so newly-connected MCP servers are
    *  picked up. Errors here are swallowed — the turn proceeds tool-less. */
-  getTools?: () => AITool[] | Promise<AITool[]>;
+  getTools?: (mode?: AIChatMode) => AITool[] | Promise<AITool[]>;
   /** Max tool-calling steps, forwarded to the engine (default 30). */
   maxSteps?: number;
   /** Restored turns to seed history on construction (multi-chat hydration).
@@ -195,23 +219,22 @@ export interface AiChatStoreConfig {
    *  message SENT to the model. The displayed turn stays clean — only the
    *  outgoing copy carries it. Resolved per send so it reflects the current
    *  context chips. */
-  getContext?: (request: { history: ChatTurn[]; userMessage: string }) => ChatContextResult;
+  getContext?: (request: {
+    history: ChatTurn[];
+    mode?: AIChatMode;
+    userMessage: string;
+  }) => ChatContextResult;
   /** Called when an assistant turn finalizes with non-empty text (used by Plan
    *  mode to persist the produced plan). */
-  onAssistantTurn?: (content: string) => void;
+  onAssistantTurn?: (content: string, mode?: AIChatMode) => void;
   /** Where the path of a finished tool call is on the disk, or null when the
-   *  host cannot tell. */
-  locateFile?: (path: string, source?: string) => ChatFileLocation | null;
+   *  host cannot tell. `inApp`: the call was to a tool of the app itself. */
+  locateFile?: (path: string, inApp: boolean) => ChatFileLocation | null;
   /** Host side of `AiChatStore.openFile`. */
   openFile?: (file: ChatFileLocation) => void;
   /** Engine-level Accept/Reject gate for prompt-tier tools, forwarded into
    *  ChatOptions. When set, pass UNWRAPPED tools (the engine enforces). */
-  onApprovalRequest?: (req: {
-    args: unknown;
-    signal?: AbortSignal;
-    source?: string;
-    toolName: string;
-  }) => Promise<boolean>;
+  onApprovalRequest?: (req: ToolApprovalRequest, mode?: AIChatMode) => Promise<boolean>;
 }
 
 function appendTextDelta(current: string, delta: string): string {
@@ -268,9 +291,11 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
   function resolveContext(history: ChatTurn[]): ChatContextResolution {
     const lastIndex = history.length - 1;
+    const mode = config.getMode?.();
     return normalizeContextResult(
       config.getContext?.({
         history,
+        ...(mode ? { mode } : {}),
         userMessage: history[lastIndex]?.content ?? "",
       }),
     );
@@ -392,10 +417,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   function locatedFile(activity: ToolActivity, result: unknown): { file?: ChatFileLocation } {
     const field = (value: unknown, name: string): unknown =>
       typeof value === "object" && value !== null ? (value as Record<string, unknown>)[name] : undefined;
-    const edited = activity.source === "app" ? field(result, "editedPath") : undefined;
+    const edited = activity.inApp ? field(result, "editedPath") : undefined;
     const path = edited ?? field(activity.args, "path");
     if (typeof path !== "string" || !path.trim()) return {};
-    const file = config.locateFile?.(path.trim(), activity.source);
+    const file = config.locateFile?.(path.trim(), activity.inApp === true);
     return file ? { file } : {};
   }
 
@@ -420,6 +445,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     setToolActivity([]);
     setStreaming(true);
     controller = new AbortController();
+    const { signal } = controller;
+    // The whole turn runs in this mode. `resolveContext` read the same one:
+    // nothing is awaited between the send and this line.
+    const mode = config.getMode?.();
     // Per-run telemetry (the `usage` part precedes `done`); attached to the
     // finalized assistant turn in the finally-append below.
     let turnUsage: TurnUsage | undefined;
@@ -439,15 +468,15 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // failure to list tools must not block the chat — proceed tool-less.
     let tools: AITool[] | undefined;
     try {
-      tools = config.getTools ? await config.getTools() : undefined;
+      tools = config.getTools ? await config.getTools(mode) : undefined;
     } catch {
       tools = undefined;
     }
 
     try {
       const stream = provider.chat(aiMessages, {
-        system: opts?.system ?? config.system?.(),
-        signal: controller.signal,
+        system: opts?.system ?? config.system?.(mode),
+        signal,
         sessionId,
         ...(tools && tools.length
           ? {
@@ -456,7 +485,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
               // Engine-level approval gate (F3): tools arrive unwrapped and
               // the engine asks before running prompt-tier ones.
               ...(config.onApprovalRequest
-                ? { onApprovalRequest: config.onApprovalRequest }
+                ? {
+                    onApprovalRequest: (req: ToolApprovalRequest) =>
+                      config.onApprovalRequest!(req, mode),
+                  }
                 : {}),
             }
           : {}),
@@ -490,6 +522,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
               toolCallId: part.toolCallId,
               toolName: part.toolName,
               source: part.source,
+              ...(part.inApp ? { inApp: true } : part.source === "app" ? { inApp: false } : {}),
               args: part.args,
               status: "running",
             },
@@ -500,6 +533,14 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
             (typeof part.result === "object" &&
               part.result !== null &&
               (part.result as { isError?: boolean }).isError === true);
+          // Stop settles an open request as "not approved". Nobody refused it:
+          // the call stays open here and ends with the turn, below.
+          const unanswered =
+            signal.aborted &&
+            typeof part.result === "object" &&
+            part.result !== null &&
+            (part.result as { rejected?: unknown }).rejected === true;
+          if (unanswered) continue;
           setToolActivity((prev) =>
             prev.map((a) =>
               a.toolCallId === part.toolCallId
@@ -536,7 +577,8 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       };
     } finally {
       const finalText = streamingText();
-      const turnTools = toolActivity();
+      const turnTools = settleOpenCalls(toolActivity());
+      const interrupted = signal.aborted && turnTools.some((t) => t.status === "interrupted");
       const finalReasoning = streamingReasoning();
       const finalSources = streamingSources();
       const startedAt = reasoningStartedAt();
@@ -564,13 +606,14 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
               : {}),
             ...(finalSources.length > 0 ? { sources: finalSources } : {}),
             ...(finalIncomplete !== undefined ? { incomplete: finalIncomplete } : {}),
+            ...(interrupted ? { interrupted: true as const } : {}),
             ...(finalError !== undefined ? { error: finalError } : {}),
             ...(turnTools.length ? { tools: turnTools } : {}),
             ...(turnUsage ? { usage: turnUsage } : {}),
           },
         ]);
       }
-      if (finalText.trim().length > 0) config.onAssistantTurn?.(finalText);
+      if (finalText.trim().length > 0) config.onAssistantTurn?.(finalText, mode);
       setStreamingText("");
       setStreamingReasoning("");
       setStreamingSources([]);
@@ -621,12 +664,12 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   }
 
   function systemPrompt(): string | undefined {
-    return config.system?.();
+    return config.system?.(config.getMode?.());
   }
 
   async function listTools(): Promise<AITool[]> {
     try {
-      return config.getTools ? await config.getTools() : [];
+      return config.getTools ? await config.getTools(config.getMode?.()) : [];
     } catch {
       return [];
     }

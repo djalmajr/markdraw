@@ -28,6 +28,8 @@ export interface TerminalCommand {
   /** The approval gate turned this call down: it renders as a muted
    *  declined line and never shows output, even if one is passed. */
   rejected?: boolean
+  /** The turn ended before the command did: a muted line, without output. */
+  interrupted?: boolean
   /** Exit code once the command finished; `null`/`undefined` while running. */
   exitCode?: number | null
   running?: boolean
@@ -39,6 +41,7 @@ export interface TerminalLabels {
   running: string
   failedToRun: string
   rejected: string
+  interrupted: string
   exitedWithCode: string
 }
 
@@ -47,6 +50,7 @@ const defaultLabels: TerminalLabels = {
   running: "Running",
   failedToRun: "Failed to run",
   rejected: "Rejected",
+  interrupted: "Interrupted",
   exitedWithCode: "exited with code",
 }
 
@@ -62,6 +66,9 @@ function commandTitle(
 ): { title: string; status: "running" | "error" | "pending" | undefined } {
   if (entry.rejected) {
     return { title: `${labels.rejected} ${entry.command}`, status: "pending" }
+  }
+  if (entry.interrupted) {
+    return { title: `${labels.interrupted} ${entry.command}`, status: "pending" }
   }
   if (entry.running) {
     return { title: `${labels.running} ${entry.command}`, status: "running" }
@@ -92,7 +99,9 @@ function CommandRow(props: {
   const title = (): { title: string; status: "running" | "error" | "pending" | undefined } =>
     commandTitle(props.entry, props.labels)
   const body = (): string | undefined =>
-    props.entry.rejected ? undefined : (props.entry.errorText ?? props.entry.output)
+    props.entry.rejected || props.entry.interrupted
+      ? undefined
+      : (props.entry.errorText ?? props.entry.output)
   const hasBody = (): boolean => (body()?.length ?? 0) > 0
   const [userOpen, setUserOpen] = createSignal<boolean | undefined>(undefined)
   const open = (): boolean =>
