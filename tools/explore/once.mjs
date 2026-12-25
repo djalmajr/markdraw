@@ -3,7 +3,8 @@
 // explore.mjs starts it. Its exit code is what the record says of the run:
 //   0  the exploration finished, and every step of the journey happened. The
 //      step limit counts as an end when every step has its proof, except the
-//      variations: the explorer went on with them until its last step
+//      variations and the steps in `skip`: the explorer went on with variations
+//      until its last step
 //   1  the explorer did not finish
 //   2  the journey cannot be explored, or the run is not measured
 //   3  the explorer said "finished", and a step did not happen

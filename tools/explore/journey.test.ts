@@ -136,6 +136,15 @@ describe("the policy", () => {
     for (const text of ["do not open other folders", "do not quit or close the app window", "Never open a file dialog or a message of the system", "Never install an update", "type an API key", "do not export or save files outside the workspace"]) expect(policy.toLowerCase()).toContain(text.toLowerCase());
   });
 
+  test("names what is known after the rules, and keeps the defects with a card out of it", () => {
+    const [rules, known, ...rest] = policyOf(read("")).split(" Known, do not report: ");
+    expect(rest).toEqual([]);
+    expect(rules).toEndWith("If a step needs any of these, stop and report it as blocked instead of doing it.");
+    expect(known).toContain("in a dropdown menu and in the theme list your arrow keys may do nothing");
+    // MRK-201: the arrow keys of a person fail there too, so the run must report it.
+    expect(known).not.toMatch(/\btabs?\b|radio|chat mode/i);
+  });
+
   test("says where the run starts", () => {
     expect(policyOf(read("start: recents\n"))).toContain("no folder open and one throwaway workspace folder in the Recent list");
     expect(startOf(read("start: recents\n"))).toContain("No folder is open.");

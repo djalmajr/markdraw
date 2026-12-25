@@ -231,7 +231,7 @@ describe("explore.mjs", () => {
       "refused: export-pdf cannot be explored: it needs the save dialog of the system",
       "refused: open-folder-first-run cannot be explored: it needs the folder dialog of the system",
       "refused: settings-connect-provider cannot be explored: it needs the key of a real provider",
-      "refused: mcp-external-client-approval cannot be explored: it needs a second program: an MCP client connected to the app",
+      "refused: mcp-external-client-approval cannot be explored: no MCP tool asks for an approval yet, so the request never shows",
       "refused: there is no journey nope in docs/ux/flows",
     ]);
   });

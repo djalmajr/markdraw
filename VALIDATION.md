@@ -54,7 +54,12 @@ A missing precondition makes the affected item BLOCKED, never PASS.
 5. e2e (required, user-facing desktop or site changes): the e2e command for
    the affected target; bugbash `fail:` tests may fail while open.
 6. e2e explore (changed journeys): one explore run per affected journey,
-   triaged in the card.
+   triaged in the card. It never blocks a merge or a release: it runs in
+   parallel, and its findings become cards. A journey still waiting is
+   NOT RUN in the release record, never PASS, and stays in the queue
+   (`explorations recorded` in `node tools/coverage/coverage.mjs report`);
+   the ones never explored go first. A journey with `blocked` in its header
+   cannot be explored, so it is not in the queue.
 7. Tear (UI race/state changes): `cd packages/ui-races && bun run test:tear`
    exits 0.
 8. Release smoke (required before merge): the CI "Release smoke" job green.
