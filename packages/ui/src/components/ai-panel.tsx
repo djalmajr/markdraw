@@ -1446,6 +1446,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   // streaming messages alike; http(s) goes to the OS browser, document links
   // go through workspace navigation, and odd schemes stay inert.
   function onMessagesClick(e: MouseEvent): void {
+    if (e.button === 2) return;
     const link = (e.target as Element | null)?.closest?.("a[href]");
     if (!link) return;
     e.preventDefault();
@@ -1473,7 +1474,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     <div class="ai-panel style-mira">
       <div class="ai-messages-wrap">
         <MessageScroller controller={scrollerController} class="h-full min-h-0">
-          <MessageScrollerViewport onClick={onMessagesClick}>
+          <MessageScrollerViewport onClick={onMessagesClick} onAuxClick={onMessagesClick}>
             <MessageScrollerContent class="gap-2.5 p-3">
           <Show when={hasConversation()} fallback={<AiEmptyState documentCount={documentCount} mentionFiles={props.mentionFiles} store={props.store} onOpenSettings={props.onOpenSettings} onSuggestion={fillComposer} />}>
             <For each={props.store.messages()}>

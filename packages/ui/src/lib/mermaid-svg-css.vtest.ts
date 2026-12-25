@@ -142,7 +142,10 @@ describe("prepareMermaidSvg", () => {
 
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("class", a.className);
-    expect(svgWithMermaidStyles(svg, registry)).toContain(`<style>${a.css}</style>`);
+    const [style, copy] = svgWithMermaidStyles(svg, registry);
+    expect(style!.outerHTML).toBe(`<style>${a.css}</style>`);
+    expect(copy!.outerHTML).toBe(svg.outerHTML);
+    expect(copy).not.toBe(svg);
     registry.dispose();
     expect(host.querySelectorAll("style")).toHaveLength(0);
   });

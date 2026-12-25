@@ -1,6 +1,7 @@
 // The texts of the interface follow the language of the app (MRK-93, MRK-92).
 // Each case mounts the real component, opens what a person can leave open
 // (a menu, a palette, a tooltip) and changes the language twice and back.
+import "../lib/happy-dom-nodes.ts";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
@@ -558,7 +559,7 @@ describe("document area", () => {
   });
 
   it.each([
-    ["diagram", () => <DiagramViewer svg="<svg viewBox='0 0 1 1'></svg>" onClose={noop} />, ["Diagram viewer", "Visualizador de diagramas", "Visor de diagramas"]],
+    ["diagram", () => <DiagramViewer svg={[document.createElementNS("http://www.w3.org/2000/svg", "svg")]} onClose={noop} />, ["Diagram viewer", "Visualizador de diagramas", "Visor de diagramas"]],
     ["image", () => <ImageLightbox src="a.png" onClose={noop} />, ["Image viewer", "Visualizador de imagens", "Visor de imágenes"]],
   ] as [string, () => JSX.Element, [string, string, string]][])("the %s viewer", (_name, View, texts) => {
     render(() => <View />);
