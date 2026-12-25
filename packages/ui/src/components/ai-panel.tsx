@@ -358,20 +358,27 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // them. One attached to the conversation has its chip, which stays. In a
     // duplicated chat nothing is attached, so the other items come as chips.
     const sent = props.store.sentWith(index);
+    // The document has another name since: its chip, with the name of now, stands
+    // for the file that came with the message under the old one.
+    const document = sent?.document;
+    const nameThen = document && (document.named ?? document);
+    const nameNow = document && (props.store.documentPlace?.(document) ?? nameThen);
+    const isDocumentByOldName = (item: AiContextItem): boolean =>
+      !!nameThen && !isSameFile(nameThen, nameNow!) && isSameFile(item, nameThen);
     const attached = draftRegistry.items(props.store.sessionId);
     const refs = new Map<string, TrackedRef>();
     const items: AiContextItem[] = [];
     for (const { ref, token } of sent?.tokens ?? []) {
       const item = findItem(ref, sent!.items);
       if (!item || !hasTokenWithBoundary(content, token)) continue;
-      // The chip of the document stands for a mention of it, whatever its name is now.
-      if (sent!.document && isSameFile(item, sent!.document.named ?? sent!.document)) continue;
+      if (isDocumentByOldName(item)) continue;
       if (attached.some(({ id }) => id === item.id)) continue;
       refs.set(token, ref);
       items.push(item);
     }
     const brought = (sent?.copied ? sent.items : []).filter(
-      (item) => !items.includes(item) && !attached.some(({ id }) => id === item.id),
+      (item) =>
+        !items.includes(item) && !attached.some(({ id }) => id === item.id) && !isDocumentByOldName(item),
     );
     draftRegistry.attachItems(props.store.sessionId, [...brought, ...items]);
     setEditing({ index, original: content, brought, document: sent?.document });

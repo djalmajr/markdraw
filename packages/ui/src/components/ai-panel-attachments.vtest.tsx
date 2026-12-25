@@ -3105,39 +3105,75 @@ describe("the row said that it failed, and nothing moved the queue (MRK-287)", (
 });
 
 describe("the document of a message that has a new name since", () => {
-  describe.each(["mentioned", "attached"])("the document was also %s in it, then renamed", (how) => {
-    it.each(["Regenerate", "Edit and resend"])("%s: it goes once, with its text of now", async (what) => {
-      const a = app();
-      a.open("alpha.md", "asked-TEXT");
-      if (how === "mentioned") { mention("one ", "alpha"); enter(); }
-      else { a.tree(ALPHA); send("one"); }
-      await a.answer();
-      expect(a.requests()[0]!.files).toEqual(["asked-TEXT"]);
-      act(() => a.state.noteFileMoved("r/alpha.md", "r/other.md"));
-      act(() => a.state.rewriteTabPaths("r", "alpha.md", "other.md"));
-      a.edit("now-TEXT");
-      button(what);
-      if (what !== "Regenerate") { type(`${field().value} changed`); enter(); }
-      await a.answer();
-      expect(a.requests()[1]!.files).toEqual(["now-TEXT"]);
-    });
-  });
-
-  it("mentioned in its message, renamed, and taken out of the edit by its ×: nothing of it goes", async () => {
+  async function asked(how: "mentioned" | "attached") {
     const a = app();
     a.open("alpha.md", "asked-TEXT");
-    mention("one ", "alpha");
-    enter();
+    if (how === "mentioned") {
+      mention("one ", "alpha");
+      enter();
+    } else {
+      a.tree(ALPHA);
+      send("one");
+    }
     await a.answer();
+    expect(a.requests()[0]!.files).toEqual(["asked-TEXT"]);
+    return a;
+  }
+  function rename(a: ReturnType<typeof app>): void {
     act(() => a.state.noteFileMoved("r/alpha.md", "r/other.md"));
     act(() => a.state.rewriteTabPaths("r", "alpha.md", "other.md"));
     a.edit("now-TEXT");
-    button("Edit and resend");
-    expect(chips()).toEqual(["other.md"]);
-    takeOut("other.md");
+  }
+  function sendTheEdit(): void {
     type(`${field().value} changed`);
     enter();
+  }
+
+  it.each(["mentioned", "attached"] as const)("also %s in it: Regenerate sends it once", async (how) => {
+    const a = await asked(how);
+    rename(a);
+    button("Regenerate");
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual(["now-TEXT"]);
+  });
+
+  it("also mentioned in it: an edit, and an edit of that edit, send it once", async () => {
+    const a = await asked("mentioned");
+    rename(a);
+    for (const turn of [1, 2]) {
+      button("Edit and resend");
+      expect(chips()).toEqual(["other.md"]);
+      sendTheEdit();
+      await a.answer();
+      expect(a.requests()[turn]!.files).toEqual(["now-TEXT"]);
+    }
+  });
+
+  it("taken out of the edit by its ×: nothing of it goes", async () => {
+    const a = await asked("mentioned");
+    rename(a);
+    button("Edit and resend");
+    takeOut("other.md");
+    sendTheEdit();
     await a.answer();
     expect(a.requests()[1]!.files).toEqual([]);
+  });
+
+  it.each(["mentioned", "attached"] as const)("also %s in it, in a duplicated chat: one chip, and it goes once", async (how) => {
+    const a = await asked(how);
+    const chat = a.chats.activeId()!;
+    rename(a);
+    act(() => a.state.forkChat(chat));
+    button("Edit and resend");
+    expect(chips()).toEqual(["other.md"]);
+    sendTheEdit();
+    await a.answer();
+    expect(a.requests().at(-1)!.files).toEqual(["now-TEXT"]);
+  });
+
+  it("control: with the same name, the mention comes back marked", async () => {
+    await asked("mentioned");
+    button("Edit and resend");
+    expect(pills()).toEqual(["@alpha.md"]);
   });
 });

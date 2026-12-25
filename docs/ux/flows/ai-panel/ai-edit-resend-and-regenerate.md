@@ -35,7 +35,7 @@ steps:
 Corrigir uma pergunta enviada ou pedir outra resposta.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. **Passar o mouse sobre a própria mensagem e clicar em "Edit and resend"** → o composer entra no modo de edição, com um chip cujo × cancela. O chip diz quantas mensagens depois dela serão substituídas ("3 messages after it will be replaced"); na última mensagem, não diz nada. As menções da mensagem voltam com o texto, com os arquivos.
+1. **Passar o mouse sobre a própria mensagem e clicar em "Edit and resend"** → o composer entra no modo de edição, com um chip cujo × cancela. O chip diz quantas mensagens depois dela serão substituídas ("3 messages after it will be replaced"); na última mensagem, não diz nada. As menções da mensagem voltam com o texto, com os arquivos. Se o documento da mensagem foi renomeado depois, a menção com o nome antigo volta só como texto: quem representa o documento é o chip, com o nome de agora.
 2. **Alterar o texto e pressionar Enter** → o turno é reenviado a partir dali, e o rascunho que estava no campo antes da edição volta, com as menções e os anexos.
 3. **Na mensagem do assistente, clicar em "Regenerate"** → a resposta é gerada de novo, com os anexos que a mensagem tinha ao ser enviada, e não com os que foram anexados depois. O documento também é o da mensagem (passo 8).
 4. Variação: numa resposta incompleta, o mesmo "Regenerate" aparece inline; **"Copy" vira "Copied"** ao copiar; cancelar a edição com o × (ou Escape) devolve o rascunho anterior, com as menções, os anexos e o cursor.

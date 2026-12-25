@@ -648,14 +648,9 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     const reads = onScreen?.content.trim()
       ? files.reads.filter(([read]) => !isSame(read!.file, nameOf(document!)))
       : files.reads;
-    // A file that came with the message and was its document, under the name of
-    // then: the document goes in its place, with its text of now.
-    const before = replaces && sentWithOf(replaces.turn);
-    const isOldCopy = (item: AiContextItem): boolean =>
-      !!own && !!before?.document && before.items.includes(item) && isSame(item, nameOf(before.document));
     return {
       text,
-      items: files.items.filter((item) => !isOldCopy(item)),
+      items: files.items,
       reads,
       ...(document !== undefined ? { document } : {}),
       ...(opts ? { opts } : {}),
