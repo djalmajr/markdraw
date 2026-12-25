@@ -252,12 +252,22 @@ export interface AiDraftRegistry {
    *  and the answer is undefined: `take` gives both. */
   takeEdit(sessionId: string, stillThere: (edit: AiParkedEdit) => boolean): AiParkedEdit | undefined;
   /** The composer on the screen for `sessionId`. `receive` answers false when
-   *  it cannot take a draft now (an edit has the field). Returns the undo. */
-  attach(sessionId: string, receive: (draft: AiParkedDraft) => boolean): () => void;
+   *  it cannot take a draft now (an edit has the field). With `edit`, the draft
+   *  is that edit of a sent message. Returns the undo. */
+  attach(sessionId: string, receive: (draft: AiParkedDraft, edit?: AiParkedEdit) => boolean): () => void;
   /** Give back what was written and not sent: into the composer on the screen,
    *  else before the parked draft, with its items. What `reads` still bring is
    *  for the conversation again. True when the composer took it. */
   giveBack(sessionId: string, draft: AiParkedDraft, reads?: readonly AiRead[]): boolean;
+
+  /** Give back an edit that was sent and did not leave, as the edit it was.
+   *  `sent` has all the items of the message; `copied`: it is of a duplicated
+   *  chat (`SentWith`). False when another edit has the place. */
+  giveBackEdit(
+    sessionId: string,
+    sent: AiParkedDraft & Pick<AiParkedEdit, "index" | "original"> & { copied?: true },
+    reads: readonly AiRead[],
+  ): boolean;
 
   /** The items attached to a conversation: what its next message takes.
    *  Reactive. */
@@ -283,6 +293,8 @@ export interface AiDraftRegistry {
   /** The host reads something that no mention asked for. A selection goes with
    *  one message, as its word in the text; a file stays attached. */
   hostRead(sessionId: string, file: AiReadFile): AiRead;
+  /** A read that began with no chat is of this one from here on. */
+  adoptRead(sessionId: string, read: AiRead): void;
   /** The last read of the mention failed, and nothing else reads it. */
   mentionFailed(sessionId: string, entry: AiMentionEntry): boolean;
   /** The mention was taken out: what is still being read for it is not
@@ -302,7 +314,7 @@ interface KnownRead {
 export function createAiDraftRegistry(): AiDraftRegistry {
   const entries = new Map<string, AiParkedDraft>();
   const edits = new Map<string, AiParkedEdit>();
-  const composers = new Map<string, (draft: AiParkedDraft) => boolean>();
+  const composers = new Map<string, (draft: AiParkedDraft, edit?: AiParkedEdit) => boolean>();
   // Plain data behind one version signal: a send right after an attachment
   // must see it, and a signal shows a write only on the next flush.
   const lists = new Map<string, AiContextItem[]>();
@@ -331,14 +343,16 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       setItems(sessionId, list.map((one) => (one.id === item.id ? { ...one } : one)));
     } else attachItems(sessionId, [item]);
   };
-  const begin = (sessionId: string, file: AiReadFile, key: string | null, mention: boolean): AiRead => {
-    const read = createAiRead(file, (item) => attachItem(sessionId, item));
+  const know = (sessionId: string, read: AiRead, key: string | null, mention: boolean): AiRead => {
     const kept = (reads.get(sessionId) ?? []).filter(
       (known) => !known.read.ended() || (known.mention && known.read.state() === "failed" && !(mention && known.key === key)),
     );
     reads.set(sessionId, [...kept, { read, key, mention }]);
     return read;
   };
+  const begin = (sessionId: string, file: AiReadFile, key: string | null, mention: boolean): AiRead =>
+    know(sessionId, createAiRead(file, (item) => attachItem(sessionId, item)), key, mention);
+  const placeOf = (file: AiReadFile): string | null => itemKey({ id: "", content: "", ...file });
   const mentionReads = (sessionId: string, key: string | null): AiRead[] =>
     (reads.get(sessionId) ?? []).flatMap((known) => (known.mention && known.key === key ? [known.read] : []));
   const prepend = (sessionId: string, draft: AiParkedDraft): void => {
@@ -402,6 +416,24 @@ export function createAiDraftRegistry(): AiDraftRegistry {
         setItems(sessionId, [...back, ...behind]);
       } else prepend(sessionId, draft);
       return taken;
+    },
+    giveBackEdit(sessionId, { copied, index, original, ...draft }, unread) {
+      if (edits.has(sessionId)) return false;
+      const attached = lists.get(sessionId) ?? [];
+      const own = draft.items.filter((item) =>
+        draft.tokens.some(({ ref }) => (ref.kind === "item" ? ref.itemId === item.id : mentionKey(ref.entry) === itemKey(item))),
+      );
+      // What is attached to the conversation has its chip there. In a copy the
+      // other items came with the message.
+      const brought = copied
+        ? draft.items.filter((item) => !own.includes(item) && !attached.some(({ id }) => id === item.id))
+        : [];
+      const edit: AiParkedEdit = { ...draft, index, original, brought, items: [...brought, ...own] };
+      const receive = composers.get(sessionId);
+      if (receive && !receive(edit, edit)) return false;
+      if (!receive) edits.set(sessionId, edit);
+      for (const read of unread) if (read.to === "message") read.to = "chat";
+      return true;
     },
     items(sessionId) {
       version();
@@ -470,7 +502,10 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       else read.release();
     },
     readOf: (entry) => readByEntry.get(entry),
-    hostRead: (sessionId, file) => begin(sessionId, file, itemKey({ id: "", content: "", ...file }), false),
+    hostRead: (sessionId, file) => begin(sessionId, file, placeOf(file), false),
+    adoptRead(sessionId, read) {
+      know(sessionId, read, placeOf(read.file), false);
+    },
     mentionFailed(sessionId, entry) {
       const states = mentionReads(sessionId, mentionKey(entry)).flatMap((read) =>
         read.to === "chat" ? [read.state()] : [],

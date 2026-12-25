@@ -371,6 +371,8 @@
   "ai_queued": "Na fila",
   "ai_queued_cancel": "Cancelar mensagem na fila",
   "ai_queued_file_remove": "Remover {name} da mensagem",
+  "ai_queued_reading": "Lendo {names}",
+  "ai_queued_read_failed": "Falha ao ler {names}",
   "ai_queued_send_anyway": "Enviar mesmo assim",
   "ai_plan_dismiss": "Dispensar plano",
   "ai_provider_none": "Sem provedor",

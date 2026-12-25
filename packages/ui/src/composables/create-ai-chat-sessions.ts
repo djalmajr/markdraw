@@ -373,6 +373,13 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           },
         );
 
+        createEffect(
+          () => store.failedDocumentIsBack(),
+          (isBack) => {
+            if (isBack) store.takeDocumentsBack();
+          },
+        );
+
         return { store, dispose };
       });
     return rootOwner ? runWithOwner(rootOwner, make)! : make();

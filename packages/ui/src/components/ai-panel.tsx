@@ -873,9 +873,22 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   /** What was written and not sent (Stop with messages in the queue, a send
    *  that failed) goes before what the field has now. With an edit in the
-   *  field it is for the draft behind it: false, and the registry keeps it. */
-  function receiveDraft(draft: AiParkedDraft): boolean {
+   *  field it is for the draft behind it: false, and the registry keeps it. An
+   *  edit that did not leave takes the field, and what it has goes behind. */
+  function receiveDraft(draft: AiParkedDraft, edit?: AiParkedEdit): boolean {
     if (!textarea?.isConnected || untrack(editing)) return false;
+    if (edit) {
+      untrack(() => {
+        // What came back just before it is in the field only then.
+        flush();
+        parkDraft(outgoingStore);
+        draftRegistry.setEdit(outgoingStore.sessionId, edit);
+        placeCaret(restoreDraft(outgoingStore));
+      });
+      closeLists();
+      filledAt = performance.now();
+      return true;
+    }
     const joined = joinDrafts(draft, untrack(currentDraft));
     setInput(joined.text);
     setInlineRefs(
@@ -1849,17 +1862,19 @@ function QueuedRow(props: { message: QueuedMessage; store: AiChatStore; onLeft: 
   const failed = createMemo(() => namesOf("failed"));
   const reading = createMemo(() => namesOf("reading"));
 
-  /** Runs `change`, and keeps the focus of the keyboard in the row: on the
-   *  control that took the place of the pressed one, else on the last. */
+  /** Runs `change`, and gives the focus of the keyboard a place that does no
+   *  harm: the file that took the place of the pressed one, else "Send anyway",
+   *  else the field. Never the button that throws the message away. */
   function keepingFocus(change: () => void): void {
-    const controls = (): HTMLElement[] =>
-      row?.isConnected ? [...row.querySelectorAll<HTMLElement>("button")] : [];
-    const at = controls().findIndex((control) => control === document.activeElement);
+    const all = (selector: string): HTMLElement[] =>
+      row?.isConnected ? [...row.querySelectorAll<HTMLElement>(selector)] : [];
+    const isHere = row?.contains(document.activeElement) ?? false;
+    const at = Math.max(0, all(".ai-queued-file button").findIndex((one) => one === document.activeElement));
     change();
     flush();
-    if (at < 0) return;
-    const left = controls();
-    const next = left[Math.min(at, left.length - 1)];
+    if (!isHere) return;
+    const files = all(".ai-queued-file button");
+    const next = files[Math.min(at, files.length - 1)] ?? all(".ai-queued-send")[0];
     if (next) next.focus();
     else props.onLeft();
   }
@@ -1902,7 +1917,7 @@ function QueuedRow(props: { message: QueuedMessage; store: AiChatStore; onLeft: 
       </Show>
       <Show when={failed()}>
         <span class="ai-queued-state ai-queued-state-failed" role="alert">
-          {(useLocale(), m.ai_message_step_read_file_failed({ target: ` ${failed()}` }))}
+          {(useLocale(), m.ai_queued_read_failed({ names: failed() }))}
         </span>
         <button
           type="button"
@@ -1914,7 +1929,7 @@ function QueuedRow(props: { message: QueuedMessage; store: AiChatStore; onLeft: 
       </Show>
       <Show when={!failed() && reading()}>
         <span class="ai-queued-state" role="status">
-          {(useLocale(), m.ai_message_step_read_file_running({ target: ` ${reading()}` }))}
+          {(useLocale(), m.ai_queued_reading({ names: reading() }))}
         </span>
       </Show>
     </div>

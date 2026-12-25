@@ -223,6 +223,11 @@ export interface AiChatStore {
   /** The same, without a guess from the items attached now: what a chat that is
    *  closed keeps. */
   recordedSentWith(index: number): SentWith | undefined;
+  /** A waiting message says that its document could not be read, and the
+   *  document is on the screen again. Reactive. */
+  failedDocumentIsBack(): boolean;
+  /** The messages of `failedDocumentIsBack` take it, and leave. */
+  takeDocumentsBack(): void;
   /** Edit a PAST user turn and re-run from it: truncates the history to the
    *  turns before `index`, pushes the edited text as the new user turn and
    *  streams a fresh reply — everything after the edited turn is dropped.
@@ -476,12 +481,38 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     if (getAiDraftRegistry().giveBack(sessionId, drafts.reduce(joinDrafts), reads)) return "returned";
   }
 
-  /** Empty the queue without sending, and give its text back. */
+  /** Give an edit back as the edit it was. False when it can only be a draft:
+   *  the message it is of is gone, or another edit has the place. */
+  function giveBackEdit(message: OutgoingMessage): boolean {
+    const { replaces } = message;
+    const index = replaces ? messages().indexOf(replaces.turn) : -1;
+    if (!replaces || index < 0) return false;
+    return getAiDraftRegistry().giveBackEdit(
+      sessionId,
+      {
+        text: message.text,
+        tokens: [],
+        ...message.opts?.draft,
+        items: itemsOf(message),
+        index,
+        original: replaces.turn.content,
+        ...(replaces.copied ? { copied: true } : {}),
+      },
+      message.reads.flat(),
+    );
+  }
+
+  /** Empty the queue without sending, and give its text back: an edit last, so
+   *  that the drafts are behind it. */
   function giveBackWaiting(): void {
     const unsent = waiting;
     if (unsent.length === 0) return;
     setWaiting([]);
-    const outcome = giveBack(unsent);
+    const isEdit = ({ replaces }: OutgoingMessage): boolean => replaces !== undefined;
+    let outcome = giveBack(unsent.filter((message) => !isEdit(message)));
+    for (const message of unsent.filter(isEdit)) {
+      outcome = giveBackEdit(message) ? "returned" : giveBack([message]);
+    }
     for (const message of unsent) message.settle(outcome);
   }
 
@@ -512,9 +543,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     content: string,
     sent: SentWith,
     document?: AiContextItem | null,
+    items = sent.items,
   ): { context: ChatContextResolution; history: ChatTurn[] } {
     const draft: ChatTurn[] = [...base, { role: "user", content }];
-    const context = resolveContext(draft, sent.items, document);
+    const context = resolveContext(draft, items, document);
     const userTurn: ChatTurn = {
       role: "user",
       content,
@@ -629,8 +661,14 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       tokens: message.opts?.draft?.tokens ?? [],
       ...(message.replaces?.copied ? { copied: true } : {}),
     };
+    const document = documentOf(message);
+    // The same file attached is the document, also when it has another name
+    // since: only the text of now goes.
+    const others = document?.content.trim()
+      ? sent.items.filter((item) => !isSame(item, message.document!))
+      : sent.items;
     try {
-      return appendUserTurn(base, message.text, sent, documentOf(message));
+      return appendUserTurn(base, message.text, sent, document, others);
     } catch (e) {
       return { failure: { code: "unknown", message: e instanceof Error ? e.message : String(e) } };
     }
@@ -981,6 +1019,22 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     void drainQueue();
   }
 
+  const hasDocumentBack = ({ document, documentRead }: OutgoingMessage): boolean =>
+    !!document && documentRead?.state() === "failed" && !!config.documentOnScreen?.(document);
+
+  function failedDocumentIsBack(): boolean {
+    // Read for the tracking: `waiting` is plain.
+    queued();
+    return waiting.some(hasDocumentBack);
+  }
+
+  function takeDocumentsBack(): void {
+    for (const message of waiting.filter(hasDocumentBack)) {
+      delete message.documentRead;
+      waitingChanged(message);
+    }
+  }
+
   function removeQueuedFiles(id: number, chosen: (file: QueuedFile) => boolean): void {
     const message = waiting.find((one) => one.id === id);
     const files = message ? filesOf(message).filter(chosen) : [];
@@ -1082,6 +1136,8 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     cancelQueued,
     removeQueuedFile,
     sendQueuedWithoutFailed,
+    failedDocumentIsBack,
+    takeDocumentsBack,
     sentWith: (index) => {
       const turn = messages()[index];
       return turn?.role === "user" ? sentWithOf(turn) : undefined;

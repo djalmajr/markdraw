@@ -468,10 +468,12 @@ export function App() {
     locateChatFile: (path, inApp) => chatFiles.locate(path, inApp),
     openChatFile: (file) => { void chatFiles.open(file); },
     // The open document of a message that waited, when it was closed since.
-    readChatDocument: async ({ path, rootId }) => {
-      const rootPath = rootId === undefined ? undefined : rootPaths().get(rootId);
-      if (!rootPath) throw new Error("the folder is closed");
-      return scrubAi(await readFileContent(`${rootPath}/${path}`));
+    // Its folder can be open by another path: the root id IS the absolute path.
+    readChatDocument: async ({ path, rootId, saved }) => {
+      const file = `${rootId}/${path}`;
+      const isInside = (root: string) => file.startsWith(root.endsWith("/") ? root : `${root}/`);
+      if (!saved && !Array.from(rootPaths().values()).some(isInside)) throw new Error("the folder is closed");
+      return scrubAi(await readFileContent(file));
     },
     // Chat tab "Export" → native Save As, defaulting to .markdraw/chats.
     onExportChat: handleExportChat,
@@ -2489,7 +2491,6 @@ export function App() {
     if (!api) return false;
     const file = state.paneManager.activePane().selectedFile();
     if (!file) return false;
-    const chat = state.aiSessions.activeId();
     const read = state.beginAiRead({ kind: "selection", label: file.name, path: file.path });
     const item = excalidrawSelectionToContext(await api.getScene().catch(() => null), file);
     if (!item) {
@@ -2500,7 +2501,7 @@ export function App() {
     // A message sent meanwhile took it: the next one gets no reference.
     if (!read.land({ ...item, content: scrubAi(item.content) })) return true;
     // The person went to another chat meanwhile: its field gets no reference.
-    if (chat !== null && state.aiSessions.activeId() !== chat) return true;
+    if (!state.aiContextItems().some(({ id }) => id === item.id)) return true;
     // Inline composer token: the chip label ("name · N el") reads poorly as a
     // token, so the reference uses the short "<file>:sel" form instead.
     state.requestAiInlineReference(
@@ -3479,6 +3480,7 @@ export function App() {
   async function saveScratchAs(content: string, defaultName: string, pane: PaneStore, tab: TabState): Promise<boolean> {
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
+    state.noteDraftSaved(tab, dest); // the chat messages that wait with the draft follow it
     try {
       const paneIndex = state.paneManager.panes().indexOf(pane);
       if (paneIndex >= 0) {

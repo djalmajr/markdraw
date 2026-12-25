@@ -247,6 +247,37 @@ describe("MRK-254 the attached files of a message", () => {
     },
   );
 
+  // MRK-279, review 1: a file added with no chat open was of no chat.
+  test(
+    "a file added with no chat open goes with the message of the chat that opens",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await record(tauri);
+      await tauri.evalJs(
+        `(() => { const more = document.querySelector('.rp-strip .rp-icon-btn[aria-label="More options"]'); if (!(more instanceof HTMLElement)) throw new Error('strip menu button not found'); more.click(); return 'opened'; })()`,
+      );
+      await screen.getByRole("menuitem", /outline/i).tap();
+      const chats = async () =>
+        Number(await tauri.evalJs(`document.querySelectorAll('[data-rp-tab^="chat:"]').length`));
+      const outlineShown = async () =>
+        (await tauri.evalJs(
+          `(() => { const pane = document.querySelector('[data-pane="toc"]'); return !!pane && pane.hidden === false; })()`,
+        )) === true;
+      await expect.poll(outlineShown).toBe(true);
+      await tauri.evalJs(
+        `(() => { const close = document.querySelector('[data-rp-tab^="chat:"] .rp-tab-close'); if (!(close instanceof HTMLElement)) throw new Error('close button of the chat not found'); close.click(); return 'closed'; })()`,
+      );
+      await expect.poll(chats).toBe(0);
+
+      await addFromTree(screen, tauri, "notes.md");
+      await expect.poll(chats).toBe(1);
+      await send(screen, "about the file");
+      await expect.poll(() => filesOf(tauri, "about the file")).toEqual(["notes.md"]);
+      await expect.poll(async () => (await seen(tauri)).chips).toEqual(["notes.md"]);
+    },
+  );
+
   // MRK-281: the row of a waiting message shows its files, each with its ×.
   test(
     "a file leaves a waiting message by the × of its row, and not by the × of the field",
