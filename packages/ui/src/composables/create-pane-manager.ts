@@ -330,6 +330,8 @@ function mergeKeptTabs(target: PaneStore, source: PaneStore): void {
   const own = target.keptClosed();
   const tabs = [...(own?.tabs ?? [])];
   for (const tab of moved.tabs) {
+    // Open for good in the survivor, it is one of its ordinary tabs from now on.
+    if (target.tabs.findTabByFile(tab.filePath, tab.rootId)?.isPinned) continue;
     if (!tabs.some(({ rootId, filePath }) => rootId === tab.rootId && filePath === tab.filePath)) tabs.push(tab);
   }
   target.keepClosed({ tabs, activeTabId: own?.activeTabId ?? moved.activeTabId });

@@ -2277,6 +2277,24 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(activeTabId()).toBe(first.id);
     }, APP_TIMEOUT);
 
+    // The saved tab of the right pane is opened for good in the left one before.
+    it.each([["safe", true], ["usual", false]])("a tab closed after the split of a %s page closed does not come back", async (_page, safe) => {
+      if (!safe) delete mark.__MARKDRAW_SAFE_OPENING__;
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+      setTabSession({ tabs: [first], activeTabId: first.id }, sessionKey);
+      setTabSession({ tabs: [second], activeTabId: second.id }, rightKey);
+      await mountApp();
+      row("beta.md").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await settleApp();
+      document.querySelector<HTMLElement>('[aria-label="Split editor"]')!.click();
+      await settleApp();
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      document.querySelector<HTMLElement>(`[data-tab-id="${second.id}"] .tab-bar-item-close`)!.click();
+      await settleApp();
+      await nextPage();
+      expect(tabIds()).toEqual([first.id]);
+    }, APP_TIMEOUT);
+
     it("a file renamed there comes back with its new name", async () => {
       setTabSession({ tabs: [first, second], activeTabId: second.id }, sessionKey);
       await mountApp();
@@ -2308,10 +2326,11 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(tabIds()).toEqual([second.id]);
     }, APP_TIMEOUT);
 
-    it("a tab dragged to a new split is only there at the next start", async () => {
+    // One click opens a temporary tab, which the move fixes.
+    it.each(["click", "dblclick"])("a tab opened with a %s and dragged to a new split is only there at the next start", async (gesture) => {
       setTabSession({ tabs: [first, second], activeTabId: first.id }, sessionKey);
       await mountApp();
-      row("beta.md").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      row("beta.md").dispatchEvent(new MouseEvent(gesture, { bubbles: true }));
       await settleApp();
       (window as unknown as { __DEV__: { moveTab: (id: string, pane: number) => void } }).__DEV__.moveTab(second.id, 0);
       await settleApp();
