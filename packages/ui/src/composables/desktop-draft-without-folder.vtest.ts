@@ -416,7 +416,9 @@ describe("a draft when the last folder closes (MRK-276)", () => {
     await focusPane(0);
     await closeWorkspace();
     expect(screen()).toEqual([{ pane: 0, ...START }, { pane: 1, tabs: ["[Draft.md]"], shows: "text: typed" }]);
-    await ctrl("t", true);
+    // Each pane has its own history; more times than it has closed tabs.
+    await focusPane(1);
+    for (let i = 0; i < 4; i++) await ctrl("t", true);
     expect(screen().flatMap(({ tabs }) => tabs).filter((name) => name.includes("New Tab"))).toEqual([]);
   }, TIMEOUT);
 
