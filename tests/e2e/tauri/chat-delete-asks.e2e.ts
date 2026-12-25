@@ -99,11 +99,11 @@ async function threeChats(screen: Screen, tauri: Tauri): Promise<void> {
   await press(tauri, [], "Search chats…");
 }
 
-/** Opens the menu of a chat of the history and chooses "Delete". */
-async function deleteInHistory(screen: Screen, name: string): Promise<void> {
-  await screen.getByRole("button", `More options: ${name}`).tap();
-  await screen.getByRole("menu").getByRole("menuitem", "Delete").tap();
-}
+/** The button of a chat in the history, by its whole name. */
+const inHistory = (screen: Screen, name: string) =>
+  screen.getByRole("dialog", "Chat history").getByRole("button", name);
+const chooseDelete = (screen: Screen) =>
+  screen.getByRole("menu").getByRole("menuitem", "Delete").tap();
 
 const ALL = { Today: ["Gamma report", "Beta report", "Alpha report"] };
 const TEXT = "“Beta report” and its messages will be deleted. This cannot be undone.";
@@ -117,7 +117,8 @@ describe("MRK-241 Delete of a chat asks first", () => {
       await threeChats(screen, tauri);
       const question = screen.getByRole("alertdialog");
 
-      await deleteInHistory(screen, "Beta report");
+      await inHistory(screen, "Beta report").secondaryTap();
+      await chooseDelete(screen);
       await expect(question.getByText("Delete chat")).toBeVisible();
       await expect(question.getByText(TEXT)).toBeVisible();
       expect((await settled(() => seen(tauri))).groups).toEqual(ALL);
@@ -132,13 +133,22 @@ describe("MRK-241 Delete of a chat asks first", () => {
       };
       expect(await row()).toEqual({ groups: ALL, menu: false, chat: "Beta report" });
 
-      await deleteInHistory(screen, "Beta report");
-      await expect(question).toBeVisible();
+      // The row has the focus, which shows its button as the pointer does: the
+      // engine points at an element but turns on no `:hover`.
+      await inHistory(screen, "More options: Beta report").tap();
+      await chooseDelete(screen);
+      await expect(question.getByText(TEXT)).toBeVisible();
       await tauri.press("Escape");
       await expect(question).toBeHidden();
       expect(await row()).toEqual({ groups: ALL, menu: false, chat: "Beta report" });
 
-      await deleteInHistory(screen, "Beta report");
+      // With the menu of another row open, one right click is enough. Alpha is
+      // below, so its menu does not cover Beta.
+      await inHistory(screen, "Alpha report").secondaryTap();
+      await expect(screen.getByRole("menu")).toBeVisible();
+      await inHistory(screen, "Beta report").secondaryTap();
+      await chooseDelete(screen);
+      await expect(question.getByText(TEXT)).toBeVisible();
       await question.getByRole("button", "Delete").tap();
       await expect(question).toBeHidden();
       expect(await settled(() => seen(tauri))).toMatchObject({

@@ -1339,16 +1339,7 @@ export function createAppState(config: AppStateConfig) {
   function chatHasContent(id: string): boolean {
     if (aiSessions.hasMessages(id)) return true;
     const draftId = aiSessions.draftIdOf(id);
-    const draft = draftId === undefined ? undefined : aiDrafts.take(draftId);
-    if (draftId === undefined || !draft) return false;
-    // The registry has no way to look only: the draft goes back, and so does
-    // its context, which `take` gave to the chat on the screen.
-    const attached = aiContextItems();
-    aiDrafts.set(draftId, draft);
-    for (const { id: item } of draft.items) {
-      if (!attached.some((other) => other.id === item)) removeAiContext(item);
-    }
-    return draft.text.trim() !== "" || draft.tokens.length > 0;
+    return draftId !== undefined && aiDrafts.has(draftId);
   }
   /** Permanently delete a chat and reconcile the active tab. */
   function deleteChat(id: string): void {

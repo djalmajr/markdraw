@@ -230,6 +230,12 @@ export function ChatHistoryMenu(props: ChatHistoryMenuProps): JSX.Element {
       search?.focus();
       return;
     }
+    // The key of an accent, or of an input method: what it writes comes after,
+    // to the field that has the focus then.
+    if (e.key === "Dead" || e.key === "Process" || e.keyCode === 229) {
+      search?.focus();
+      return;
+    }
     // Not every web engine sends `contextmenu` for the keys of a menu.
     const menuKey = e.shiftKey ? e.key === "F10" : e.key === "ContextMenu" || e.key === "ArrowRight";
     if (menuKey) {
@@ -300,7 +306,7 @@ export function ChatHistoryMenu(props: ChatHistoryMenuProps): JSX.Element {
             onKeyDown={onSearchKeyDown}
           />
         </div>
-        <DropdownMenu open={menuOpen()} onOpenChange={onMenuOpenChange} onPayloadChange={setMenuId}>
+        <DropdownMenu onOpenChange={onMenuOpenChange} onPayloadChange={setMenuId}>
           <div class="rp-history-list" ref={(el) => (list = el)}>
             <For each={groups()} keyed={(group) => group.id}>
               {(group) => (

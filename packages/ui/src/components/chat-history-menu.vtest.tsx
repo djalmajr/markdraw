@@ -320,6 +320,20 @@ describe("the history of the app", () => {
     expect(focused()).toBe(next);
   });
 
+  it("the menu opened again after a command gives the focus to its own row", async () => {
+    await app();
+    await press("ArrowDown", "ArrowDown", "ArrowRight");
+    await choose("Archive");
+    expect(focused()).toBe("Gamma");
+    for (const [name, up] of [["Epsilon", 0], ["Beta", 2]] as const) {
+      await press("End", ...Array<string>(up).fill("ArrowUp"));
+      expect(focused()).toBe(name);
+      await press("ArrowRight", "Escape");
+      await waitFor(() => expect(rowMenu()).toBeNull());
+      expect(focused()).toBe(name);
+    }
+  });
+
   it("the only chat archived: the focus is on the row that the app puts there", async () => {
     await app();
     for (const name of ["Beta", "Gamma", "Delta", "Epsilon"]) {
@@ -563,6 +577,19 @@ describe("the history of the app", () => {
       expect(ids(state)).toEqual(["now", "beta", "delta", "epsilon"]);
     });
 
+    it("a chat whose stored messages cannot be read asks, closed and open", async () => {
+      localStorage.setItem("markdraw-ai-chat-msgs-gamma", "{broken");
+      localStorage.setItem("markdraw-ai-chat-msgs-now", "{broken");
+      const state = await app();
+      await deleteFromHistory("Gamma");
+      expect(question()!.textContent).toContain("“Gamma” and its messages will be deleted.");
+      await answer("Cancel");
+      await deleteFromTab("now");
+      expect(question()!.textContent).toContain("“Now” and its messages will be deleted.");
+      await answer("Cancel");
+      expect(ids(state)).toEqual(ALL);
+    });
+
     it("text written and not sent is something to lose, on the screen and behind another chat", async () => {
       const state = await talked();
       state.newChat();
@@ -718,6 +745,31 @@ describe("the list by the keyboard", () => {
     expect(props.onActivate).not.toHaveBeenCalled();
   });
 
+  it("the first right click on another row opens the menu of that one", async () => {
+    const { props } = await mount();
+    const rightClick = async (name: string) => {
+      const row = screen.getByRole("button", { name });
+      // Linux and macOS send all of it at once.
+      fireEvent.pointerDown(row, { button: 2, buttons: 2, pointerType: "mouse" });
+      if (fireEvent.mouseDown(row, { button: 2, buttons: 2 })) row.focus();
+      fireEvent.contextMenu(row, { button: 2, buttons: 2 });
+      fireEvent.pointerUp(row, { button: 2, pointerType: "mouse" });
+      await settle();
+    };
+    await rightClick("Beta");
+    expect(rowMenu()).not.toBeNull();
+    await rightClick("Gamma");
+    expect(screen.getByRole("menuitem", { name: "Restore" })).not.toBeNull();
+    await press("Escape");
+    await waitFor(() => expect(rowMenu()).toBeNull());
+    expect(focused()).toBe("Gamma");
+    await rightClick("Gamma");
+    await rightClick("Beta");
+    await choose("Delete");
+    expect(props.onDelete).toHaveBeenCalledExactlyOnceWith("b");
+    expect(props.onActivate).not.toHaveBeenCalled();
+  });
+
   it("letters typed on a row go to the search", async () => {
     await mount();
     await press("ArrowDown", "g");
@@ -726,10 +778,28 @@ describe("the list by the keyboard", () => {
     expect(shown()).toEqual({ Archived: ["Gamma"] });
   });
 
+  // What the key writes comes from the web engine, which happy-dom has not.
+  it.each([
+    ["a dead key", { key: "Dead" }],
+    ["a dead key with Shift", { key: "Dead", shiftKey: true }],
+    ["an input method", { key: "Process" }],
+    ["an input method that hides the key", { key: "Unidentified", keyCode: 229 }],
+  ])("%s on a row gives the focus to the search and is not prevented", async (_name, key) => {
+    await mount();
+    await press("ArrowDown");
+    expect(fireEvent.keyDown(document.activeElement!, key)).toBe(true);
+    await settle();
+    expect(focused()).toBe("Search chats…");
+    expect(search().value).toBe("");
+  });
+
   it("a shortcut on a row is not a letter", async () => {
     await mount();
     await press("ArrowDown");
-    fireEvent.keyDown(document.activeElement!, { key: "k", ctrlKey: true });
+    for (const held of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      fireEvent.keyDown(document.activeElement!, { key: "k", ...held });
+      flush();
+    }
     await settle();
     expect(focused()).toBe("Alpha");
     expect(search().value).toBe("");

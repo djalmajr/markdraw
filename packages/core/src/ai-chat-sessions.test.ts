@@ -16,6 +16,7 @@ import {
   getChatMessages,
   getChatSessionsIndex,
   groupChatSessions,
+  hasStoredChatMessages,
   isQuotaError,
   searchChatSessions,
   setChatMessages,
@@ -465,6 +466,22 @@ describe("groupChatSessions", () => {
     const g = groupChatSessions(input, now);
     expect(g.today.map((s) => s.id)).toEqual(["new", "old"]);
     expect(JSON.stringify(input)).toBe(snapshot); // pure
+  });
+});
+
+describe("hasStoredChatMessages", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("is true also for what cannot be read, and false for an empty list", () => {
+    expect(hasStoredChatMessages("a")).toBe(false);
+    setChatMessages("a", [{ role: "user", content: "hi" }]);
+    expect(hasStoredChatMessages("a")).toBe(true);
+    expect(hasStoredChatMessages("b")).toBe(false);
+    localStorage.setItem("markdraw-ai-chat-msgs-a", "{broken");
+    expect(getChatMessages("a")).toEqual([]);
+    expect(hasStoredChatMessages("a")).toBe(true);
+    setChatMessages("a", []);
+    expect(hasStoredChatMessages("a")).toBe(false);
   });
 });
 

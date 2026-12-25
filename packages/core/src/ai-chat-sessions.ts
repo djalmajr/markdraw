@@ -374,6 +374,12 @@ function getChatMessages(sessionId: string): PersistedChatMessage[] {
     .filter((m): m is PersistedChatMessage => m !== null);
 }
 
+/** Whether something is stored for a session, also when it cannot be read:
+ *  `getChatMessages` answers `[]` for that too. */
+function hasStoredChatMessages(sessionId: string): boolean {
+  return localStorage.getItem(messagesKey(sessionId)) !== null;
+}
+
 function setChatMessages(sessionId: string, messages: PersistedChatMessage[]): void {
   if (messages.length === 0) {
     localStorage.removeItem(messagesKey(sessionId));
@@ -463,6 +469,7 @@ export {
   getChatMessages,
   getChatSessionsIndex,
   groupChatSessions,
+  hasStoredChatMessages,
   isQuotaError,
   searchChatSessions,
   setChatMessages,
