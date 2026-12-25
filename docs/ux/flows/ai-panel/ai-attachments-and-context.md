@@ -14,6 +14,8 @@ coverage:
   - `packages/ui/src/components/ai-panel.vtest.tsx:1304-2291`
   - `packages/ui/src/components/ai-panel-conversation.vtest.tsx`
   - `packages/ui/src/components/ai-panel-writing.vtest.tsx`
+  - `packages/ui/src/components/ai-panel-attachments.vtest.tsx`
+  - `tests/e2e/tauri/chat-attachments-per-message.e2e.ts`
   - `tests/e2e/tauri/bugbash/context-usage-ignores-attachments.e2e.ts`
 files:
   - packages/ui/src/components/ai-panel.tsx
@@ -46,7 +48,8 @@ Dar ao chat exatamente o contexto certo.
 4. **Soltar um arquivo sobre o composer** → um chip é adicionado (as regras de aceite do arrastar ainda não foram totalmente conferidas).
 5. **Clicar no × do chip** ("Remove from context") → o item é desanexado; apagar o token `@` do texto remove o item correspondente. Um arquivo aberto e também mencionado tem um chip só: depois do ×, ele não é enviado, e o texto digitado fica. Um desenho anexado é enviado também quando é o arquivo aberto.
 6. No anel de contexto ("{percent}% context"), **abrir o popover** → a distribuição mostra "System prompt", "Tool definitions", "Attached context", "Conversation" e "Total (estimated)". O total é o do botão, e muda na hora com um anexo, uma menção, o modo, um servidor, o modelo ou o chat. Com um modelo de assinatura, as ferramentas são 0: elas não vão no pedido.
-7. Variações: rótulos gêmeos são deduplicados com sufixo numérico; enviar durante o streaming enfileira a mensagem com o selo "Queued" e um × para cancelar; outras enviadas depois esperam atrás dela, cada uma com o seu; os chips só se desanexam depois que o envio resolve.
+7. Variações: rótulos gêmeos são deduplicados com sufixo numérico; enviar durante o streaming enfileira a mensagem com o selo "Queued" e um × para cancelar; outras enviadas depois esperam atrás dela, cada uma com o seu; a mensagem leva os itens que tinha ao ser enviada, também enquanto espera, e o que se anexa depois é da próxima. A menção sai junto com a mensagem; o arquivo anexado pela árvore continua no chat.
+8. Variação: **anexar um arquivo e ir para outro chat** → os chips e o "Context usage" são os do chat na tela, e um chat novo começa sem anexos. Ao voltar (outra aba, "Outline", painel escondido, histórico), os anexos continuam lá; excluir o chat os descarta. Um arquivo que ainda estava sendo lido vai para o chat em que foi escolhido.
 
 ## Resultado esperado
-Menções, seleção, comandos e skills entram como chips de contexto, na ordem textual, e saem só quando o envio termina. O arrastar-e-soltar sobre o composer é a parte ainda não confirmada.
+Menções, seleção, comandos e skills entram como chips de contexto, na ordem textual, e vão só com a mensagem e o chat para os quais foram anexados. O arrastar-e-soltar sobre o composer é a parte ainda não confirmada.
