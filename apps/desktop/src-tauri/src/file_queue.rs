@@ -78,7 +78,7 @@ impl Kind {
     fn of(command: &str) -> Self {
         match command {
             "write_file" | "ai_write_config" => Self::Save,
-            "copy_path" => Self::Copy,
+            "copy_path" | "save_file_copy" => Self::Copy,
             "rename_file" | "move_path" | "trash_path" => Self::Removal,
             _ => Self::Creation,
         }
@@ -475,6 +475,7 @@ fn arguments(command: &str) -> Option<&'static [(&'static str, Option<&'static s
             ("srcRoot", Some("fromRelative")),
             ("dstRoot", Some("toRelative")),
         ],
+        "save_file_copy" => &[("root", Some("relativePath")), ("target", None)],
         "move_path" => &[
             ("srcRoot", Some("srcRelative")),
             ("dstRoot", Some("dstRelative")),
@@ -558,7 +559,7 @@ mod tests {
         ipc::{CallbackFn, InvokeResponse},
         test::{mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY},
         webview::InvokeRequest,
-        WebviewWindow, WebviewWindowBuilder,
+        Manager, WebviewWindow, WebviewWindowBuilder,
     };
     use tempfile::tempdir;
 
@@ -587,6 +588,7 @@ mod tests {
     impl Page {
         fn new() -> Self {
             let app = mock_builder()
+                .manage(Arc::new(crate::mcp_server::Registry::default()))
                 .invoke_handler(in_order(tauri::generate_handler![
                     crate::write_file,
                     crate::rename_file,
@@ -595,6 +597,7 @@ mod tests {
                     crate::create_dir,
                     crate::copy_path,
                     crate::move_path,
+                    crate::save_file_copy,
                     crate::ai_keychain::ai_write_config
                 ]))
                 .build(mock_context(noop_assets()))
@@ -1281,6 +1284,46 @@ mod tests {
         saved.get().unwrap();
         assert_eq!(read(&settings), "new");
         assert_eq!(read(&home.join("other.json")), "new");
+    }
+
+    #[test]
+    fn a_file_copied_to_a_chosen_place_waits_for_both_files() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let (paper, target) = (root.join("paper.pdf"), root.join("copy.pdf"));
+        fs::write(&paper, "old").unwrap();
+        let page = Page::new();
+        page._app
+            .state::<Arc<crate::mcp_server::Registry>>()
+            .replace(vec![crate::mcp_server::RootInput {
+                name: "root".into(),
+                path: root.into(),
+            }])
+            .unwrap();
+        let copy = || {
+            page.call(
+                "save_file_copy",
+                json!({ "root": root, "relativePath": "paper.pdf", "target": target }),
+            )
+        };
+        let held = hold(&paper);
+        let saved = page.save(&paper, "new");
+        let copied = copy();
+        assert!(!copied.arrived());
+        drop(held);
+        saved.get().unwrap();
+        copied.get().unwrap();
+        assert_eq!(read(&target), "new");
+
+        let held = hold(&target);
+        let saved = page.save(&target, "of a save before");
+        let copied = copy();
+        // Time for a copy that would not wait.
+        page.save(&root.join("other.md"), "x").get().unwrap();
+        drop(held);
+        saved.get().unwrap();
+        copied.get().unwrap();
+        assert_eq!(read(&target), "new");
     }
 
     #[test]

@@ -240,7 +240,6 @@ const STILL_OPEN: Record<string, string[]> = {
     "Check for Updates...",
     "File",
     "Open Folder...",
-    "Export PDF",
     "Close Tab",
     "Edit",
     "Find",
