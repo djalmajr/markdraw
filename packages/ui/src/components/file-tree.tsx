@@ -13,6 +13,7 @@ import {
   type FileTreeExpansion,
 } from "../composables/create-file-tree-expansion.ts";
 import { findEntryInTree } from "../composables/create-app-state.ts";
+import { MenuCheckboxItem } from "@ui-sdk/solid/menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,7 +21,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
-import { Switch, SwitchControl, SwitchThumb } from "./ui/switch.tsx";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -205,21 +205,25 @@ function isTrashKey(e: KeyboardEvent): boolean {
   return e.key === "Delete" && !isMac && !e.shiftKey && !e.altKey;
 }
 
-/** A setting in the menu of options. The switch takes the click on it from the
- *  item around it, so both change the setting. The focus stays on the item,
- *  which answers to the keys: a press does not give it to the switch. */
+/** A setting in the menu of options. The item is the control: it answers to the
+ *  mouse and the keys, and says whether it is on. The switch is only drawn. */
 function TreeOption(props: { label: string; checked: boolean; onToggle: () => void }) {
+  const id = createUniqueId();
   return (
-    <DropdownMenuItem closeOnSelect={false} onSelect={() => props.onToggle()}>
+    <MenuCheckboxItem
+      value={id}
+      checked={props.checked}
+      class="group relative flex cursor-default select-none items-center gap-1.5 rounded-sm px-2 py-1 text-xs outline-none transition-colors focus:bg-accent focus:text-accent-foreground data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+      onCheckedChange={() => props.onToggle()}
+    >
       <span class="flex-1">{props.label}</span>
-      <span class="contents" onMouseDown={(e) => e.preventDefault()}>
-        <Switch checked={props.checked} class="file-tree-switch" onChange={() => props.onToggle()}>
-          <SwitchControl class="h-4 w-7">
-            <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
-          </SwitchControl>
-        </Switch>
+      <span
+        aria-hidden="true"
+        class="file-tree-switch inline-flex h-4 w-7 shrink-0 items-center rounded-[2px] border border-input bg-input p-[1px] transition-colors group-data-[checked]:border-primary group-data-[checked]:bg-primary"
+      >
+        <span class="block size-3 rounded-[2px] bg-background transition-transform group-data-[checked]:translate-x-3" />
       </span>
-    </DropdownMenuItem>
+    </MenuCheckboxItem>
   );
 }
 

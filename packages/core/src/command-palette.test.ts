@@ -117,6 +117,47 @@ describe("filterCommands", () => {
   });
 });
 
+describe("filterCommands — the group by the name the host shows (MRK-233)", () => {
+  const SHOWN: Record<Command["group"], string> = {
+    File: "Arquivo", View: "Visualização", AI: "IA", Theme: "Tema", Workspace: "Workspace", Help: "Ajuda", Language: "Idioma",
+  };
+  const list: Command[] = [
+    cmd("save", "File", "Salvar"),
+    cmd("side", "View", "Barra lateral"),
+    cmd("find", "Workspace", "Buscar nos arquivos"),
+    cmd("keys", "Help", "Atalhos"),
+  ];
+  const ids = (query: string, commands = list) => filterCommands(query, commands, [], (group) => SHOWN[group]).map((c) => c.id);
+
+  it.each(["visualização", "visualizacao", "VISUALIZAÇÃO", "visualizac\u0327a\u0303o"])("finds it by %s", (query) => {
+    expect(ids(query)).toEqual(["side"]);
+  });
+
+  it("finds it by the identifier too", () => {
+    expect(ids("view")).toEqual(["side"]);
+    expect(ids("help")).toEqual(["keys"]);
+  });
+
+  it("puts a title before a group, and lists a command once when both names of its group match", () => {
+    expect(ids("arquivo")).toEqual(["find", "save"]);
+    expect(ids("workspace")).toEqual(["find"]);
+  });
+
+  it("keeps accents in the search by title", () => {
+    expect(ids("sessao", [cmd("s", "AI", "Nova sessão")])).toEqual([]);
+    expect(ids("sessão", [cmd("s", "AI", "Nova sessão")])).toEqual(["s"]);
+  });
+
+  it("an accent alone matches no group", () => {
+    expect(ids("\u0301")).toEqual([]);
+  });
+
+  it("without the names of the host, only the identifier is searched", () => {
+    expect(filterCommands("visualização", list)).toEqual([]);
+    expect(filterCommands("view", list).map((c) => c.id)).toEqual(["side"]);
+  });
+});
+
 describe("filterCommands — MRU recents", () => {
   it("empty query prepends recent ids in MRU order, then the rest grouped/alpha", () => {
     // Mutation captured: dropping the recents prepend collapses the

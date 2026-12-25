@@ -1,8 +1,8 @@
 // Bugbash F11 (edit-save-document explore triage, 2026-12-16), MRK-79: a tap on
 // the switch next to "Show Hidden" / "Show All Folders" in Tree options did
-// nothing; only the row label toggled. The switch takes the click from the menu
-// item around it, and had no handler of its own. It changes the setting now,
-// and the item still does it for a click on the label and for the keys
+// nothing; only the row label toggled. Since MRK-270 the item is the control (a
+// menuitemcheckbox) and the switch is only drawn, hidden from screen readers, so
+// this spec clicks what the page has at the middle of the drawing
 // (packages/ui/src/components/file-tree.tsx, TreeOption).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -49,6 +49,10 @@ const test = base.extend<{ wsRoot: string }>({
   },
 });
 
+/** Clicks what is under the pointer at the middle of the switch drawn in an option. */
+const clickDrawing = (label: string) =>
+  `(() => { const item = Array.from(document.querySelectorAll('[role="menuitemcheckbox"]')).find((el) => el.textContent.trim() === ${JSON.stringify(label)}); const box = item.querySelector('.file-tree-switch').getBoundingClientRect(); const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2); if (!item.contains(hit)) throw new Error('the switch is covered'); hit.click(); return 'clicked'; })()`;
+
 describe("bugbash F11 Tree options switches", () => {
   test(
     "the switches themselves toggle their setting (Show Hidden, Show All Folders)",
@@ -56,23 +60,20 @@ describe("bugbash F11 Tree options switches", () => {
       platforms: ["tauri"],
       tags: ["bugbash"],
     },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", /tree options/i).tap();
 
-      for (const label of [/show hidden/i, /show all folders/i]) {
-        const rowSwitch = screen
-          .getByRole("menuitem")
-          .filter({ hasText: label })
-          .getByRole("switch");
-        await expect(rowSwitch).toBeChecked({ checked: true });
-        await rowSwitch.tap();
-        await expect(rowSwitch).toBeChecked({ checked: false });
+      for (const label of ["Show Hidden", "Show All Folders"]) {
+        const option = screen.getByRole("menuitemcheckbox", { name: label });
+        await expect(option).toBeChecked({ checked: true });
+        await tauri.evalJs(clickDrawing(label));
+        await expect(option).toBeChecked({ checked: false });
         // Once: a second change would put it back.
-        expect(await settled(() => rowSwitch.isChecked())).toBe(false);
+        expect(await settled(() => option.isChecked())).toBe(false);
         // The label puts it back for the next row.
-        await screen.getByRole("menuitem").filter({ hasText: label }).tap();
-        await expect(rowSwitch).toBeChecked({ checked: true });
+        await option.tap();
+        await expect(option).toBeChecked({ checked: true });
       }
     },
   );

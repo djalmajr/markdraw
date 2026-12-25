@@ -88,11 +88,17 @@ export function recordCommandUse(
   s.setItem(RECENT_COMMANDS_STORAGE_KEY, JSON.stringify(next));
 }
 
+/** Text without case or accents. */
+function fold(text: string): string {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
 /**
  * Returns the visible commands for the given query, ordered by:
  *   1. exact title prefix match (case-insensitive)
  *   2. substring match in title
- *   3. substring match in group name
+ *   3. substring match in the group: the name the screen shows, accents
+ *      ignored, or its identifier
  *   4. group rank, then title alphabetical
  *
  * Mutation-survival contracts (locked in by `command-palette.test.ts`):
@@ -108,11 +114,15 @@ export function recordCommandUse(
  * pulled to the top (most-recent first) and the rest follow grouped
  * alphabetically. Recents that no longer match a visible command (e.g.
  * gated by `when()`) are silently skipped.
+ *
+ * `groupTitle` gives the name the host shows for a group; without it only the
+ * identifier is searched.
  */
 export function filterCommands(
   query: string,
   commands: readonly Command[],
   recentIds: readonly string[] = [],
+  groupTitle?: (group: CommandGroup) => string,
 ): Command[] {
   const visible = commands.filter((c) => !c.when || c.when());
 
@@ -138,12 +148,16 @@ export function filterCommands(
   }
 
   const q = query.toLowerCase();
+  // Empty for a query of accents alone, which must not match every group.
+  const folded = fold(query);
+  const matchesGroup = (group: CommandGroup) =>
+    group.toLowerCase().includes(q)
+    || (folded !== "" && groupTitle !== undefined && fold(groupTitle(group)).includes(folded));
   type Scored = { command: Command; tier: number; titleIdx: number };
   const scored: Scored[] = [];
 
   for (const command of visible) {
     const title = command.title.toLowerCase();
-    const group = command.group.toLowerCase();
     const titleIdx = title.indexOf(q);
     if (titleIdx === 0) {
       scored.push({ command, tier: 0, titleIdx });
@@ -153,7 +167,7 @@ export function filterCommands(
       scored.push({ command, tier: 1, titleIdx });
       continue;
     }
-    if (group.includes(q)) {
+    if (matchesGroup(command.group)) {
       scored.push({ command, tier: 2, titleIdx: 0 });
     }
   }
