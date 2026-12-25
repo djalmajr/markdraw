@@ -116,6 +116,7 @@ export function installE2eWebMock(): void {
         servedOnce(cmd);
         return null;
       }
+      case "files_sent_to_open":
       case "get_startup_args": {
         servedOnce(cmd);
         return [];

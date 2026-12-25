@@ -2199,22 +2199,30 @@ describe("the mounted app restores the saved session at startup", () => {
     expect(getOpenRoots()).toEqual([{ id: workspace, path: workspace }]);
   }, APP_TIMEOUT);
 
-  // MRK-166: the process of the page ended too many times (page_ends.rs), so the
-  // address asks for a page without the saved tabs.
+  // MRK-166: the process of the page ended too many times, so `page_ends.rs` asks
+  // for a page without the saved tabs.
   describe("the page opens without the tabs that may end it", () => {
     const first = persistedTab(workspace, "alpha.md");
     const second = persistedTab(workspace, "beta.md");
     const right = persistedTab(otherRoot, "beta.md");
     const rightKey = "markdraw-tab-session-pane-1";
     const session = (key: string) => JSON.parse(localStorage.getItem(key)!);
-    const address = location.href;
     const notices = () => document.querySelector('[aria-label="Notifications"]')?.textContent ?? "";
+    const mark = globalThis as { __MARKDRAW_SAFE_OPENING__?: boolean };
+    const row = (name: string) => Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
+      .find((element) => element.textContent === name)!;
+    /** The next start of the app, or a page that comes back, with its tabs. */
+    const nextPage = async (options: Parameters<typeof mountApp>[0] = {}) => {
+      await vi.advanceTimersByTimeAsync(501);
+      cleanup();
+      await mountApp(options);
+    };
 
     beforeEach(() => {
       setOpenRoots([workspace, otherRoot].map((path) => ({ id: path, path })));
-      history.replaceState(null, "", "/?kept=1&safe-opening=1");
+      mark.__MARKDRAW_SAFE_OPENING__ = true;
     });
-    afterEach(() => history.replaceState(null, "", address));
+    afterEach(() => { delete mark.__MARKDRAW_SAFE_OPENING__; });
 
     it("opens the folders and no file, says which files were open, and keeps them for the next start", async () => {
       localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
@@ -2235,7 +2243,7 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(session(rightKey)).toMatchObject({ tabs: [{ id: right.id }], activeTabId: right.id });
 
       // Only this page: the mark is gone, and the next one has the tabs.
-      expect(location.search).toBe("?kept=1");
+      expect(mark.__MARKDRAW_SAFE_OPENING__).toBeUndefined();
       cleanup();
       await mountApp();
       expect(tabIds()).toEqual([first.id, second.id, right.id]);
@@ -2252,6 +2260,166 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(session(sessionKey).activeTabId).toBe(second.id);
       expect(session(sessionKey).tabs.map(({ id }: { id: string }) => id).sort()).toEqual([first.id, second.id]);
     }, APP_TIMEOUT);
+
+    // The usual page is the control: its tabs were open, and move with the split.
+    it.each([["safe", true], ["usual", false]])("closing the split of a %s page keeps the tabs of both panes, in order", async (_page, safe) => {
+      if (!safe) delete mark.__MARKDRAW_SAFE_OPENING__;
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+      setTabSession({ tabs: [second, first], activeTabId: first.id }, sessionKey);
+      setTabSession({ tabs: [right, first], activeTabId: right.id }, rightKey);
+      await mountApp();
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(2);
+      document.querySelector<HTMLElement>('[aria-label="Split editor"]')!.click();
+      await settleApp();
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      await nextPage();
+      expect(tabIds()).toEqual([second.id, first.id, right.id]);
+      expect(activeTabId()).toBe(first.id);
+    }, APP_TIMEOUT);
+
+    it("a file renamed there comes back with its new name", async () => {
+      setTabSession({ tabs: [first, second], activeTabId: second.id }, sessionKey);
+      await mountApp();
+      row("beta.md").closest(".tree-item")!.dispatchEvent(new Event("tree-rename"));
+      await settleApp();
+      const label = document.querySelector<HTMLElement>(".tree-name-editing")!;
+      label.textContent = "renamed.md";
+      label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await settleApp();
+      expect(calls("rename_file")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(501);
+      const renamed = { ...persistedTab(workspace, "renamed.md") };
+      expect(session(sessionKey)).toEqual({ tabs: [first, renamed], activeTabId: renamed.id });
+    }, APP_TIMEOUT);
+
+    it("a file that was only looked at stays saved, and one opened for good and closed does not", async () => {
+      setTabSession({ tabs: [first, second], activeTabId: first.id }, sessionKey);
+      await mountApp();
+      row("beta.md").click();
+      await settleApp();
+      row("alpha.md").click();
+      await settleApp();
+      expect(tabIds()).toEqual([first.id]);
+      row("alpha.md").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await settleApp();
+      document.querySelector<HTMLElement>(`[data-tab-id="${first.id}"] .tab-bar-item-close`)!.click();
+      await settleApp();
+      await nextPage();
+      expect(tabIds()).toEqual([second.id]);
+    }, APP_TIMEOUT);
+
+    it("a tab dragged to a new split is only there at the next start", async () => {
+      setTabSession({ tabs: [first, second], activeTabId: first.id }, sessionKey);
+      await mountApp();
+      row("beta.md").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await settleApp();
+      (window as unknown as { __DEV__: { moveTab: (id: string, pane: number) => void } }).__DEV__.moveTab(second.id, 0);
+      await settleApp();
+      await vi.advanceTimersByTimeAsync(501);
+      expect(session(sessionKey).tabs.map(({ id }: { id: string }) => id)).toEqual([first.id]);
+      expect(session(rightKey).tabs.map(({ id }: { id: string }) => id)).toEqual([second.id]);
+    }, APP_TIMEOUT);
+
+    it("keeps the folders of the saved tabs when there is no list of folders", async () => {
+      localStorage.removeItem("markdraw-open-roots-v1");
+      setTabSession({ tabs: [first, right], activeTabId: first.id }, sessionKey);
+      await mountApp();
+      expect(JSON.parse(localStorage.getItem("markdraw-pending-tab-roots-v1")!)).toEqual([workspace, otherRoot]);
+    }, APP_TIMEOUT);
+
+    // The Rust side (files_to_open.rs), which outlives the pages.
+    describe("a file asked for from outside the app", () => {
+      const alphaPath = `${workspace}/alpha.md`;
+      function outside(args: string[], sent: string[] = []) {
+        let startup = args;
+        let waiting = sent.map((path) => ({ path, tried: false }));
+        const answer: AppAnswer = (command, { path }) => {
+          if (command === "get_startup_args") return Promise.resolve(startup);
+          if (command === "files_sent_to_open") {
+            const now = waiting;
+            waiting = waiting.map((file) => ({ ...file, tried: true }));
+            return Promise.resolve(now);
+          }
+          if (command === "file_opened") {
+            if (startup.includes(path as string)) startup = [];
+            waiting = waiting.filter((file) => file.path !== path);
+            return Promise.resolve(null);
+          }
+          return undefined;
+        };
+        return { answer };
+      }
+      beforeEach(() => {
+        delete mark.__MARKDRAW_SAFE_OPENING__;
+        setTabSession({ tabs: [second], activeTabId: second.id }, sessionKey);
+        // A file is open once its text is converted.
+        workerAnswers = true;
+      });
+      afterEach(() => { workerAnswers = false; });
+
+      it("the one of the command line does not come back once it was closed", async () => {
+        const rust = outside(["--flag", alphaPath]);
+        await mountApp(rust);
+        expect(activeTabId()).toBe(first.id);
+        await vi.advanceTimersByTimeAsync(1001);
+        document.querySelector<HTMLElement>(`[data-tab-id="${first.id}"] .tab-bar-item-close`)!.click();
+        await settleApp();
+        await nextPage(rust);
+        expect(tabIds()).toEqual([second.id]);
+        expect(activeTabId()).toBe(second.id);
+      }, APP_TIMEOUT);
+
+      it("one whose page ended before its tab was saved opens in the next page", async () => {
+        const rust = outside([alphaPath]);
+        await mountApp(rust);
+        expect(activeTabId()).toBe(first.id);
+        await vi.advanceTimersByTimeAsync(400);
+        cleanup();
+        setTabSession({ tabs: [second], activeTabId: second.id }, sessionKey);
+        await mountApp(rust);
+        expect(activeTabId()).toBe(first.id);
+      }, APP_TIMEOUT);
+
+      it.each([["usual", false], ["safe", true]])("one sent while the page was dead opens in the %s page that comes back", async (_page, safe) => {
+        mark.__MARKDRAW_SAFE_OPENING__ = safe;
+        const rust = outside([], [alphaPath]);
+        await mountApp(rust);
+        expect(activeTabId()).toBe(first.id);
+        await vi.advanceTimersByTimeAsync(1001);
+        expect(calls("file_opened")).toEqual([{ path: alphaPath }]);
+      }, APP_TIMEOUT);
+
+      it("one that an earlier page tried is only named by the safe page, once", async () => {
+        const elsewhere = "/elsewhere/other.md";
+        const rust = outside(["/elsewhere/start.md"], [elsewhere, alphaPath]);
+        // An earlier page got them, and ended.
+        await rust.answer("files_sent_to_open", {});
+        mark.__MARKDRAW_SAFE_OPENING__ = true;
+        await mountApp(rust);
+        expect(tabIds()).toEqual([]);
+        expect(notices()).toContain("the cause: beta.md, /elsewhere/start.md, /elsewhere/other.md, /workspace/alpha.md. Open");
+        await vi.advanceTimersByTimeAsync(1001);
+        await nextPage(rust);
+        expect(tabIds()).toEqual([second.id]);
+      }, APP_TIMEOUT);
+
+      it("one that a second start sends opens at once, and no later page opens it", async () => {
+        const handlers: ((message: unknown) => void)[] = [];
+        const rust = outside([]);
+        await mountApp({ ...rust, transformCallback: (callback) => handlers.push(callback) - 1 });
+        const listener = calls("plugin:event|listen").find(({ event }) => event === "open-file") as { handler: number };
+        // As Rust does: it keeps the file, and tells the page.
+        const sent = outside([], [alphaPath]);
+        handlers[listener.handler]!({ event: "open-file", id: 1, payload: alphaPath });
+        await settleApp();
+        expect(activeTabId()).toBe(first.id);
+        await vi.advanceTimersByTimeAsync(1001);
+        const told = calls("file_opened");
+        expect(told).toEqual([{ path: alphaPath }]);
+        await sent.answer("file_opened", told[0]!);
+        expect(await sent.answer("files_sent_to_open", {})).toEqual([]);
+      }, APP_TIMEOUT);
+    });
 
     it("names no file when none was open", async () => {
       await mountApp();

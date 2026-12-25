@@ -15,6 +15,7 @@ import { findEntryInTree, type AppState } from "@markdraw/ui/composables/create-
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
 import { copyPath, createDir, createFile, movePath, openDirectory, readFileContent, readTree, renameFile, trashPath, writeFile } from "./fs.ts";
+import { keepMovedTabsClosed } from "./safe-opening.ts";
 import { joinRelative, nextAvailableName, withDefaultExtension } from "./fs-paths.ts";
 import {
   fileKey,
@@ -1529,7 +1530,17 @@ export function createFolder(deps: FolderDeps) {
       setTrashed([path], null);
       setTrashed([to + path.slice(from.length)], how);
     }
+    const placeAfter = (tab: { rootId: string; filePath: string }) => {
+      const relocation = tab.filePath && relocations.find((each) => each.rootId === tab.rootId
+        && (!each.from || tab.filePath === each.from || tab.filePath.startsWith(`${each.from}/`)));
+      if (!relocation) return undefined;
+      const path = relocation.from
+        ? relocation.to + tab.filePath.slice(relocation.from.length)
+        : `${relocation.to}/${tab.filePath}`;
+      return { newRootId: relocation.newRootId, path };
+    };
     for (const pane of state.paneManager.panes()) {
+      keepMovedTabsClosed(pane, placeAfter);
       const tabs = pane.tabs.tabs();
       const activeId = pane.tabs.activeTabId();
       const active = tabs.find((tab) => tab.id === activeId);
@@ -1538,13 +1549,9 @@ export function createFolder(deps: FolderDeps) {
       // one in the background, while the active one would take its place.
       const ordered = active ? [active, ...tabs.filter((tab) => tab.id !== activeId)] : tabs;
       for (const tab of ordered) {
-        const relocation = tab.filePath && relocations.find((each) => each.rootId === tab.rootId
-          && (!each.from || tab.filePath === each.from || tab.filePath.startsWith(`${each.from}/`)));
-        if (!relocation) continue;
-        const { newRootId } = relocation;
-        const path = relocation.from
-          ? relocation.to + tab.filePath.slice(relocation.from.length)
-          : `${relocation.to}/${tab.filePath}`;
+        const place = placeAfter(tab);
+        if (!place) continue;
+        const { newRootId, path } = place;
         // MRK-170: a drawing or image that takes a text name has no text yet.
         // Its empty buffer would pass for the file and the first character
         // typed would replace it, so the tab reads the file as if just opened.

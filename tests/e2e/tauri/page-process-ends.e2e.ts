@@ -92,9 +92,13 @@ const pageProcesses = (app: number): number[] =>
     return found?.name === "WebKitWebProces" && found.parent === app;
   });
 
+const historyLength = async (tauri: Tauri): Promise<number> =>
+  Number(await tauri.evalJs("(() => history.length)()"));
+
 /** Ends the page and waits for the next one, which has no mark. */
 async function endPage(tauri: Tauri): Promise<void> {
   await tauri.evalJs("window.__mrk166OldPage = true; 'marked'");
+  const entries = await historyLength(tauri);
   const pages = pageProcesses(appProcess());
   expect(pages).toHaveLength(1);
   // As a crash for WebKit, and with no core dump.
@@ -113,6 +117,8 @@ async function endPage(tauri: Tauri): Promise<void> {
       { timeout: 45_000 },
     )
     .toBe(true);
+  // With an entry of the dead page, the Back button of a mouse loads the app.
+  expect(await historyLength(tauri)).toBe(entries);
 }
 
 const savedTabs = async (tauri: Tauri): Promise<string[]> =>
