@@ -581,6 +581,26 @@ describe("app__edit_file line-anchored edits", () => {
     expect(calls.at(-1)).toEqual({ op: "writeFileAbs", args: ["/ws/doc.md", "l1\r\nL2\r\nl3"] });
   });
 
+  for (const [mode, args] of [
+    ["edits", { edits: [{ endLine: 3, expectedText: "c", replace: "C\nnew", startLine: 3 }] }],
+    ["find", { find: "c\nd", replace: "C\nnew\nd" }],
+  ] as const) {
+    it(`${mode}: a file with mixed line ends keeps the ones of the lines it did not change (MRK-239)`, async () => {
+      const { calls, deps, files } = depsWithFsSpy();
+      files.set("doc.md", "a\nb\r\nc\r\nd\ne\r\n");
+      const res = await toolByName(deps, "app__edit_file").execute({ ...args, path: "doc.md" });
+      expect(res).toEqual({ path: "doc.md", replacements: 1, status: "edited" });
+      expect(calls.at(-1)).toEqual({ op: "writeFileAbs", args: ["/ws/doc.md", "a\nb\r\nC\r\nnew\r\nd\ne\r\n"] });
+    });
+  }
+
+  it("find: a replacement text with $ is written as it is", async () => {
+    const { calls, deps, files } = depsWithFsSpy();
+    files.set("doc.md", "price\n");
+    await toolByName(deps, "app__edit_file").execute({ find: "price", path: "doc.md", replace: "$& and $1" });
+    expect(calls.at(-1)).toEqual({ op: "writeFileAbs", args: ["/ws/doc.md", "$& and $1\n"] });
+  });
+
   it("ignores find/replace when edits is present", async () => {
     const { calls, deps, files } = depsWithFsSpy();
     files.set("doc.md", "a\nb");

@@ -24,8 +24,22 @@ installLocalStorageMock();
 let writeFileCalls: Array<{ path: string; content: string }> = [];
 let writeHook: ((path: string, content: string) => Promise<void>) | undefined;
 let failWrite = false;
+// What the disk has by path. A file that is not here has the last saved text of
+// its tab, which the harness knows; no test before MRK-198 changed it outside.
+let onDisk: (path: string) => string;
+let heldBack: string[] = [];
+const disk = {
+  // Imported late: it must get the fs of this file.
+  read: async (path: string) => (await import("./file-on-disk.ts")).readFileOnDisk(path),
+  isOurs: () => false,
+  wrote: () => {},
+  holdBack: (path: string) => { heldBack.push(path); },
+  settled: async () => {},
+  asking: () => () => {},
+};
 
 mock.module("./fs.ts", () => ({
+  readFileContent: async (path: string) => onDisk(path),
   writeFile: (path: string, content: string) => {
     writeFileCalls.push({ path, content });
     if (writeHook) return writeHook(path, content);
@@ -58,6 +72,8 @@ beforeEach(() => {
   writeFileCalls = [];
   writeHook = undefined;
   failWrite = false;
+  heldBack = [];
+  onDisk = () => { throw new Error("No such file or directory (os error 2)"); };
   localStorage.clear();
 });
 
@@ -87,6 +103,7 @@ function tabGestureHarness(
   let choiceIndex = 0;
   const pane = paneManager.panes()[opts.paneIndex ?? 0]!;
   const gesture: UnsavedCloseGesture = {
+    disk,
     panes: () => paneManager.panes(),
     scanPanes: () => (opts.scanAllPanes ? paneManager.panes() : [pane]),
     inSnapshot: (tab) => snapshotIds.has(tab.id),
@@ -249,8 +266,8 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     writeHook = () => write.promise;
 
     const running = runUnsavedCloseGesture(h.gesture);
-    await Promise.resolve();
-    await Promise.resolve();
+    // The disk is read before the write (MRK-198).
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
 
     // The write is pending: nothing closed yet (order, not final state).
     expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
@@ -264,6 +281,37 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     expect(writeFileCalls).toHaveLength(1);
     expect(h.closeCalls).toEqual([{ discard: false }]);
     expect(pane.tabs.getTab(dirty)).toBeUndefined();
+  });
+
+  it("a file somebody else changed is not written: it is held, reported, and nothing closes (MRK-198)", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const dirty = dirtyActiveTab(pane, alpha);
+    const h = tabGestureHarness(paneManager, [dirty], ["confirm"]);
+    onDisk = () => "the text of somebody else";
+
+    expect(await runUnsavedCloseGesture(h.gesture)).toBe("abort");
+
+    expect(writeFileCalls).toEqual([]);
+    expect(heldBack).toEqual(["/notes/alpha.md"]);
+    expect(h.failures.map(({ error }) => (error as Error).message)).toEqual(["The file was changed by someone else after the last save"]);
+    expect(h.closeCalls).toEqual([]);
+    expect(pane.editorContent()).toBe("edited alpha.md");
+  });
+
+  it("a file with the last saved text is written with its own line ends (MRK-239)", async () => {
+    const paneManager = setupPaneManager();
+    const pane = paneManager.activePane();
+    const dirty = dirtyActiveTab(pane, alpha);
+    pane.setSavedContent("one\ntwo\n");
+    pane.setEditorContent("one\n2\n");
+    const h = tabGestureHarness(paneManager, [dirty], ["confirm"]);
+    onDisk = () => "one\r\ntwo\r\n";
+
+    expect(await runUnsavedCloseGesture(h.gesture)).toBe("proceed");
+
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "one\r\n2\r\n" }]);
+    expect(heldBack).toEqual([]);
   });
 
   it("a failed write keeps the tab open, reports the file and closes nothing", async () => {
@@ -294,6 +342,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     const promptCalls: Array<readonly UnsavedTab[]> = [];
     const closeCalls: Array<{ discard: boolean }> = [];
     const gesture: UnsavedCloseGesture = {
+      disk,
       panes: () => paneManager.panes(),
       scanPanes: () => [pane],
       inSnapshot: (tab) => tab.id === dirty,
@@ -441,6 +490,7 @@ describe("MRK-131 — the shared unsaved-close gesture", () => {
     // Workspace shape: the snapshot is the ROOT, the scan reads every pane.
     const promptCalls: Array<readonly UnsavedTab[]> = [];
     const gesture: UnsavedCloseGesture = {
+      disk,
       panes: () => paneManager.panes(),
       scanPanes: () => paneManager.panes(),
       inSnapshot: (tab) => tab.rootId === "/notes",
@@ -635,6 +685,7 @@ function paneGestureHarness(
   const scratchClosed: TabState[] = [];
   const gate = Promise.withResolvers<"confirm" | "deny" | "cancel">();
   const opts: PaneTabsCloseOptions = {
+    disk,
     panes: () => paneManager.panes(),
     originPane,
     tabIds,

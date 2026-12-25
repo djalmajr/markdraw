@@ -955,6 +955,18 @@
   "guide_shot_image_viewer_caption": "Visualizador de imagem com zoom e deslocamento",
   "guide_shot_excalidraw_caption": "Edição nativa no Excalidraw",
   "ai_plan_done_count": "{done} de {total} concluídos",
+  "save_trashed": "“{name}” foi para a Lixeira. O que você digita não está sendo salvo.",
+  "save_trashed_again": "Salvar de novo",
   "save_slow": "“{name}” ainda está sendo salvo. O disco está demorando mais do que o normal.",
-  "save_failed_changed": "O arquivo foi alterado em outro lugar depois do último salvamento."
+  "save_failed_changed": "O arquivo foi alterado em outro lugar depois do último salvamento.",
+  "save_changed_keep": "Manter o meu texto",
+  "save_changed_use_disk": "Usar o do disco",
+  "save_changed_drop_title": "Descartar o texto não salvo?",
+  "save_changed_drop_description": "“{name}” tem um texto que não foi salvo, e não será possível recuperá-lo depois.",
+  "save_changed_drop_confirm": "Descartar o texto",
+  "save_changed_drawing_kept": "Seu desenho continua aqui.",
+  "save_changed_drawing_keep": "Manter o meu",
+  "save_changed_drawing_drop_title": "Descartar o que você desenhou?",
+  "save_changed_drawing_drop_description": "“{name}” tem alterações que não foram salvas, e não será possível recuperá-las depois.",
+  "save_changed_drawing_drop_confirm": "Descartar as alterações"
 }

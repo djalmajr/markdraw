@@ -72,6 +72,7 @@ const noticeTexts = async (tauri: Tauri) =>
   ))) as string[];
 
 const REFUSED = "“notes.md” could not be saved. The file or its folder is read-only, or you do not have permission to write there. Your text is still here.";
+const CHANGED = "“notes.md” could not be saved. The file was changed somewhere else after the last save. Your text is still here.";
 
 describe("edit-save-document: a save that fails (MRK-219)", () => {
   test(
@@ -158,8 +159,9 @@ describe("edit-save-document: a save that fails (MRK-219)", () => {
       const saved = (await panes())[1]!.text!;
       await expect.poll(() => readFileSync(folder.doc, "utf8"), { timeout: 10_000 }).toBe(saved);
       // Longer than the delay of both watchers.
+      // The other text is on the disk now: the older one says so and replaces nothing.
       expect(await settled(panes, { quietMs: 2_000 })).toEqual([
-        { text: refused, notice: REFUSED },
+        { text: refused, notice: CHANGED },
         { text: saved, notice: null },
       ]);
     },

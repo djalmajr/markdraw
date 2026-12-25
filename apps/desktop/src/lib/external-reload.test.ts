@@ -20,15 +20,27 @@ describe("decideExternalReload", () => {
   });
 
   it("adopts the disk when it already holds the buffer, clearing the dirty mark", () => {
-    // Mutation captured: treating this as "keep-local" leaves the buffer
+    // Mutation captured: treating this as "hold" leaves the buffer
     // marked unsaved although the file on disk is identical.
     expect(decideExternalReload({ disk: "ab", saved: "a", current: "ab" })).toBe("reload");
   });
 
-  it("keeps unsaved edits over an external change", () => {
+  it("holds unsaved edits against an external change (MRK-198)", () => {
     // Mutation captured: preferring the disk here discards what the user is
-    // typing whenever another program touches the file.
-    expect(decideExternalReload({ disk: "x", saved: "a", current: "ab" })).toBe("keep-local");
+    // typing whenever another program touches the file; "rerender" lets the next
+    // save write over the change.
+    expect(decideExternalReload({ disk: "x", saved: "a", current: "ab" })).toBe("hold");
+  });
+
+  it.each([
+    ["the disk has a third text", { disk: "y", saved: "x", current: "ab", held: { before: "a" } }, "hold"],
+    ["the text of somebody else is still there", { disk: "x", saved: "x", current: "ab", held: { before: "a" } }, "hold"],
+    ["the last saved text is there again", { disk: "a", saved: "x", current: "ab", held: { before: "a" } }, "release"],
+    ["the disk has the text of the tab", { disk: "ab", saved: "x", current: "ab", held: { before: "a" } }, "reload"],
+    ["the last saved text is not known", { disk: "a", saved: "x", current: "ab", held: {} }, "hold"],
+    ["the old text of somebody else is on the screen, and the disk has a newer one", { disk: "y", saved: "x", current: "x", held: { before: "a" } }, "hold"],
+  ] as const)("held: %s", (_name, state, expected) => {
+    expect(decideExternalReload(state)).toBe(expected);
   });
 });
 

@@ -2,7 +2,7 @@
 // belong to one conversation. On the mounted AppShell, with the real app state
 // and the scripted mock provider, which runs the tools through the same gate as
 // the engine. The approval slot is wired as in apps/desktop/src/app.tsx.
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createRoot, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { switchLocale } from "@markdraw/i18n/solid";
@@ -715,6 +715,10 @@ describe.each([
   ["buffered, the default", false],
   ["streaming", true],
 ])("on the real engine, %s", (_, streaming) => {
+  // The engine loads the library of the provider at its first request, and on a
+  // busy computer that alone takes longer than a `waitFor`.
+  beforeAll(() => engine(streaming, []).complete("hi"), 60_000);
+
   /** The card of this file, and the row that runs behind it. */
   const nextCard = (path: string) =>
     waitFor(() => {

@@ -1,6 +1,6 @@
 // MRK-136 #2 — Ctrl+S must persist a dirty tab and clear its unsaved
-// marker. The edit is made through the real editor, then Preview cancels
-// the pending autosave before the explicit save. The disk oracle is the
+// marker. The edit is made through the real editor, over a file that is
+// read-only until the explicit save: the autosave cannot take its place. The disk oracle is the
 // fixture read before typing plus the token typed by the test.
 import { cpSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { lockFile } from "../support/lock-file.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -76,14 +77,17 @@ describe("bugbash MRK-136 #2 Ctrl+S saves a dirty tab", () => {
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" });
       await expect(editor).toBeVisible();
-      await editor.pressSequentially(TOKEN);
-      // Changing the mode re-runs the autosave effect and cancels its pending
-      // write, making the subsequent explicit save deterministic.
-      await screen.getByRole("tab", "Preview").tap();
-      await expect
-        .poll(() => tauri.evalJs(tabDirty("notes.md")), { timeout: 10_000 })
-        .toBe(true);
-      expect(readFileSync(notesPath, "utf8")).toBe(originalNotes);
+      const unlock = lockFile(notesPath);
+      try {
+        await editor.pressSequentially(TOKEN);
+        await screen.getByRole("tab", "Preview").tap();
+        await expect
+          .poll(() => tauri.evalJs(tabDirty("notes.md")), { timeout: 10_000 })
+          .toBe(true);
+        expect(readFileSync(notesPath, "utf8")).toBe(originalNotes);
+      } finally {
+        unlock();
+      }
 
       try {
         await nav.press("Control+s");

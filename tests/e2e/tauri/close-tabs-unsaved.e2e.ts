@@ -3,16 +3,15 @@
 // "Close Others", "Close to the Right" and "Close All" used to call the tab
 // store directly (tab-bar.tsx → create-tab-store.ts closeOtherTabs /
 // closeTabsToRight / closeAllTabs) and drop tabs with unsaved text without
-// asking. A tab is easily left unsaved: autosave (file-autosave.ts) writes
-// only the ACTIVE tab ~1 s after typing and cancels the pending write on a
-// tab switch, so a tab edited and left within that second stays dirty. The
+// asking. A tab is unsaved for a second after the last key, and for as long as
+// the disk refuses its text. The
 // gesture now runs through the app (app.tsx runUnsavedTabsClose over the
 // shared close-unsaved-tabs.ts rules): with a dirty tab it asks with the
 // MRK-108 dialog — Save and close / Discard / Cancel.
 //
-// Making the tab deterministically dirty (the MRK-108 e2e's trick, extended):
-// type one character in notes.md, tap Preview right away — the mode change
-// re-runs the autosave effect, which cancels the pending timer — then pin the
+// Making the tab deterministically dirty: the file is read-only
+// (support/lock-file.ts), so the autosave cannot write the character typed in
+// notes.md. Then tap Preview and pin the
 // notes.md tab (a double-tap on it) so the next tree click opens guide.adoc
 // in a NEW tab instead of recycling the preview slot (the tab that holds the
 // edit). The switch flushes the buffer into the notes.md record
@@ -29,6 +28,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { autosaveGaveUp, pickItem, typeAndAsk } from "./support/ask-while-typing.ts";
+import { lockFile, staysUnwritten } from "./support/lock-file.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const test = baseTest as unknown as TestAPI<
@@ -87,6 +88,19 @@ async function openTabMenuAndPick(
   await screen.getByRole("menuitem", label).tap();
 }
 
+/** Page code: "Close All" in the menu of the notes.md tab. */
+const CLOSE_ALL = `
+  document.querySelector('.tab-bar-item[aria-label="notes.md"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+  ${pickItem("Close All")}`;
+
+/** Shows notes.md in Edit, over a file that is still locked. */
+async function backToNotes(tauri: TauriFixtures["tauri"], screen: TestFixtures["screen"]): Promise<void> {
+  await tauri.evalJs(`document.querySelector('div.tab-bar-item[aria-label="notes.md"]').click(); 'activated'`);
+  await waitForDom(tauri, `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"]') !== null`, "the notes.md tab active");
+  await screen.getByRole("tab", "Edit").tap();
+  await autosaveGaveUp(tauri);
+}
+
 /** The unsaved marker of one tab: the dirty dot the bar renders for a tab
  *  whose buffer differs from its last saved content (tab-bar.tsx). */
 const dirtyMarkerOf = (name: string) =>
@@ -130,6 +144,7 @@ describe("close tabs unsaved (MRK-131)", () => {
         `e2e-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
       );
       cpSync(SAMPLE, wsRoot, { recursive: true });
+      const unlock = lockFile(join(wsRoot, "notes.md"));
       // The baseline the whole test hinges on: nothing here may be written.
       const originalNotes = readFileSync(join(wsRoot, "notes.md"), "utf8");
       const originalGuide = readFileSync(join(wsRoot, "guide.adoc"), "utf8");
@@ -152,8 +167,7 @@ describe("close tabs unsaved (MRK-131)", () => {
           .getByRole("textbox")
           .filter({ hasText: "Sample notes" });
         await editor.pressSequentially("x");
-        // The mode change cancels the pending autosave write (1s debounce),
-        // so the edit stays unsaved with no timing race.
+        // The file is read-only, so the edit stays unsaved with no timing race.
         await screen.getByRole("tab", "Preview").tap();
         // Pin the notes.md tab so the next tree click opens guide.adoc in a
         // NEW tab instead of recycling the preview slot that holds the edit.
@@ -197,16 +211,18 @@ describe("close tabs unsaved (MRK-131)", () => {
           `[...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].some((el) => el.textContent === 'notes.md') && [...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].some((el) => el.textContent === 'guide.adoc')`,
           "both tabs still open after Cancel",
         );
-        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
 
         // ── Repeat and Discard: both tabs close without saving ───────
-        await openTabMenuAndPick(tauri, screen, "notes.md", /close all/i);
+        await backToNotes(tauri, screen);
+        unlock();
+        await typeAndAsk(tauri, CLOSE_ALL);
         await waitForDom(
           tauri,
           `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('notes.md')`,
           "the unsaved-tabs confirmation again",
         );
         const discardDialog = screen.getByRole("alertdialog");
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
         await discardDialog.getByRole("button", /discard/i).tap();
 
         // Discard closes the whole snapshot: no tab remains, the dialog is
@@ -222,9 +238,10 @@ describe("close tabs unsaved (MRK-131)", () => {
           `!document.querySelector('[role="alertdialog"]')`,
           "the confirmation dialog closed after Discard",
         );
-        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
         expect(readFileSync(join(wsRoot, "guide.adoc"), "utf8")).toBe(originalGuide);
       } finally {
+        unlock();
         rmSync(wsRoot, { recursive: true, force: true });
       }
     },
@@ -241,6 +258,7 @@ describe("close tabs unsaved (MRK-131)", () => {
         `e2e-gate-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
       );
       cpSync(SAMPLE, wsRoot, { recursive: true });
+      const unlock = lockFile(join(wsRoot, "notes.md"));
       const originalNotes = readFileSync(join(wsRoot, "notes.md"), "utf8");
       try {
         await app.clearState();
@@ -252,7 +270,7 @@ describe("close tabs unsaved (MRK-131)", () => {
         );
 
         // The same deterministic-dirty setup as the test above: type in
-        // notes.md, tap Preview (cancels the pending autosave), pin the
+        // a read-only notes.md, tap Preview, pin the
         // notes.md tab, open guide.adoc in a new tab — so the Close All
         // dialog lists the unsaved notes.md.
         const nav = screen.getByRole("navigation");
@@ -273,7 +291,9 @@ describe("close tabs unsaved (MRK-131)", () => {
         );
         expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
 
-        await openTabMenuAndPick(tauri, screen, "notes.md", /close all/i);
+        await backToNotes(tauri, screen);
+        unlock();
+        await typeAndAsk(tauri, CLOSE_ALL);
         await waitForDom(
           tauri,
           `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('notes.md')`,
@@ -305,6 +325,9 @@ describe("close tabs unsaved (MRK-131)", () => {
           "the dialog is still open",
         );
 
+        // Locked again: after Cancel the autosave goes on.
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
+        lockFile(join(wsRoot, "notes.md"));
         // Cancel keeps both tabs — and still one pane.
         await dialog.getByRole("button", /cancel/i).tap();
         await waitForDom(
@@ -317,8 +340,8 @@ describe("close tabs unsaved (MRK-131)", () => {
           `document.querySelectorAll('.pane-view').length === 1`,
           "still a single pane after Cancel",
         );
-        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
       } finally {
+        unlock();
         rmSync(wsRoot, { recursive: true, force: true });
       }
     },
@@ -344,6 +367,7 @@ describe("close one tab unsaved (MRK-134)", () => {
         `e2e-single-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
       );
       cpSync(SAMPLE, wsRoot, { recursive: true });
+      const unlock = lockFile(join(wsRoot, "notes.md"));
       // The baseline the whole test hinges on: nothing may be written until
       // the user picks Save and close.
       const originalNotes = readFileSync(join(wsRoot, "notes.md"), "utf8");
@@ -365,8 +389,7 @@ describe("close one tab unsaved (MRK-134)", () => {
           .getByRole("textbox")
           .filter({ hasText: "Sample notes" });
         await editor.pressSequentially("x");
-        // The mode change cancels the pending autosave write (1s debounce),
-        // so the edit stays unsaved with no timing race.
+        // The file is read-only, so the edit stays unsaved with no timing race.
         await screen.getByRole("tab", "Preview").tap();
         // The ACTIVE tab's marker reads the tab record, which catches up
         // with the live buffer only on a tab switch (pane-view.tsx
@@ -406,8 +429,11 @@ describe("close one tab unsaved (MRK-134)", () => {
         // until hovered, so the button is not in the accessibility tree:
         // click the active notes.md tab's own close button in the DOM (its
         // production onClick → onCloseTab → handleCloseTab).
-        await tauri.evalJs(
-          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click(); 'clicked'`,
+        await backToNotes(tauri, screen);
+        unlock();
+        await typeAndAsk(
+          tauri,
+          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click();`,
         );
 
         await waitForDom(
@@ -424,6 +450,7 @@ describe("close one tab unsaved (MRK-134)", () => {
         await expect(dialog.getByRole("button", /cancel/i)).toBeVisible();
 
         // ── Save and close: the write lands, then the tab closes ───────
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
         await dialog.getByRole("button", /save and close/i).tap();
 
         await waitForDom(
@@ -436,8 +463,8 @@ describe("close one tab unsaved (MRK-134)", () => {
           `!document.querySelector('[role="alertdialog"]')`,
           "the confirmation dialog closed after Save and close",
         );
-        // The file on disk holds the typed character: exactly one character
-        // more than the baseline, one more "x" than the baseline (the
+        // The file on disk holds the two typed characters, "x" and the "y" of
+        // typeAndAsk, and nothing else more than the baseline (the
         // write is async — poll readFileSync, never a fixed sleep).
         const deadline = Date.now() + 10_000;
         let saved = "";
@@ -447,9 +474,10 @@ describe("close one tab unsaved (MRK-134)", () => {
           await new Promise((r) => setTimeout(r, 100));
         }
         expect(saved).not.toBe(originalNotes);
-        expect(saved.length).toBe(originalNotes.length + 1);
-        expect(countOf(saved, "x")).toBe(countOf(originalNotes, "x") + 1);
+        expect(saved.length).toBe(originalNotes.length + 2);
+        for (const typed of ["x", "y"]) expect(countOf(saved, typed)).toBe(countOf(originalNotes, typed) + 1);
       } finally {
+        unlock();
         rmSync(wsRoot, { recursive: true, force: true });
       }
     },

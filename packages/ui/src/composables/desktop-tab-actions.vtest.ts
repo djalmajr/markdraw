@@ -60,7 +60,13 @@ beforeEach(() => {
     if (command === "read_dir") return [alpha, beta];
     if (command === "plugin:event|listen") return 1;
   });
-  vi.stubGlobal("__TAURI_INTERNALS__", { invoke, transformCallback: () => 1 });
+  // The backend never answers a read with nothing: a file no test wrote is not there.
+  const backend = async (command: string, args: Record<string, unknown>) => {
+    const answer = await invoke(command, args);
+    if (command === "read_file" && answer === undefined && /\.\w+$/.test(String(args.path))) throw "No such file or directory (os error 2)";
+    return answer;
+  };
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: backend, transformCallback: () => 1 });
   vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", { unregisterListener: vi.fn() });
 });
 
@@ -272,9 +278,10 @@ describe("watcher recovery and rename regressions", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(calls("write_file").map((args) => args.content)).not.toContain("Stale unsaved");
     expect(calls("write_file").every((args) => args.path === `${other}/sub/alpha.md`)).toBe(true);
-    // The tab of the moved file still shows what the move put on disk.
+    // The tab of the moved file saved its own text, although the draft is shown (MRK-250).
+    expect(calls("write_file").map((args) => args.content)).toEqual(["Source unsaved"]);
     const file = pane.tabs.findTabByFile(moved.path, other)!;
-    expect(file).toMatchObject({ savedContent: "Source saved", needsLoad: false });
+    expect(file).toMatchObject({ savedContent: "Source unsaved", needsLoad: false });
   });
 
   it("drops a clean displaced destination tab instead of keeping an obsolete buffer", async () => {
@@ -827,7 +834,9 @@ describe("superseded tree reads and the pending tab identity", () => {
       await f.switchBack();
       await vi.advanceTimersByTimeAsync(1100);
       expect(f.observed()).toMatchObject({
-        selected: f.after.path, root: workspace, buffer: "Unsaved", reads: [],
+        selected: f.after.path, root: workspace, buffer: "Unsaved",
+        // The save reads the file it is about to replace, by its new name (MRK-198).
+        reads: [{ path: `${workspace}/${f.after.path}` }],
         writes: [{ path: `${workspace}/${f.after.path}`, content: "Unsaved" }],
       });
     } finally { await f.newerArrives(); }
@@ -1277,9 +1286,13 @@ describe("reopening a closed tab whose id a live tab now holds", () => {
     await actions.activateTab(pane, sibling);
     flush();
     expect(disk.get(target)).toBe("Source edited");
-    expect(calls("write_file")).toMatchObject([{ path: target, content: "Source edited" }]);
+    // The sibling was left with unsaved text, which is saved too (MRK-250).
+    expect(calls("write_file")).toMatchObject([
+      { path: `${workspace}/beta.md`, content: "Sibling unsaved" },
+      { path: target, content: "Source edited" },
+    ]);
     expect(pane.editorContent()).toBe("Sibling unsaved");
-    expect(pane.savedContent()).toBe("Sibling saved");
+    expect(pane.savedContent()).toBe("Sibling unsaved");
   });
 
   it("does not even ask the resolver about a closed tab without unsaved edits", async () => {
@@ -3280,8 +3293,8 @@ describe("the mounted app restores the saved session at startup", () => {
       }, APP_TIMEOUT);
     });
 
-    // A pane or tab left less than a second after the last key keeps its text in
-    // memory only, for as long as the app runs. The disk may move on meanwhile.
+    // The text is saved a second after the last key, wherever the person is then
+    // (MRK-250). The disk may move on before that.
     describe("with text typed over an older version of the file", () => {
       const NEWER = "newer, from another program";
       const leaves: Record<string, () => Promise<void>> = {
@@ -3305,7 +3318,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await mount();
         type(0, "old ");
         await leaves[left]!();
-        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.advanceTimersByTimeAsync(100);
         expect(disk.get(NOTES)).toBe("alpha");
         await changes[change]!();
         const before = disk.get(NOTES);
@@ -3314,18 +3327,22 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(dialogs(FILES)).toHaveLength(1);
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
         await press(FILES, "Cancel");
-        await vi.advanceTimersByTimeAsync(3_000);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(log).toEqual(["show", "focus"]);
+        await vi.advanceTimersByTimeAsync(2_500);
+        // The person stays, and the text gets its second again: a file that
+        // another program deleted is made again, as by any save.
+        if (change === "deleted by another program") {
+          expect([log, disk.get(NOTES)]).toEqual([["show", "focus", `write ${NOTES}`], "old alpha"]);
+          return;
+        }
         expect(log).toEqual(["show", "focus"]);
         expect([disk.has(NOTES), disk.get(NOTES)]).toEqual([before !== undefined, before]);
         if (left === "in the tab that was left") {
           document.querySelector<HTMLElement>(`[data-pane-index="0"] [data-tab-id="${persistedTab(workspace, "alpha.md").id}"] .tab-bar-item`)!.click();
           await settleApp();
         }
-        // The app shows no editor for an open document whose file is gone; the
-        // second question below proves that its text is still in the tab.
-        if (left === "in the pane that was left" || change !== "deleted by another program") {
-          expect(editorOf(0).state.doc.toString()).toBe("old alpha");
-        }
+        expect(editorOf(0).state.doc.toString()).toBe("old alpha");
 
         await leave("tray");
         await press(FILES, "Quit");
@@ -3386,9 +3403,50 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(disk.has(NOTES)).toBe(false);
       }, APP_TIMEOUT);
 
+      it.each([["Discard", []], ["Cancel", ["typed alpha"]]] as const)(
+        "the tab closes and the question stays open longer than the autosave: %s",
+        async (answer, texts) => {
+          await mount();
+          type(0, "typed ");
+          document.querySelector<HTMLElement>('[data-pane-index="0"] .tab-bar-item-active .tab-bar-item-close')!.click();
+          await settleApp();
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect(dialogs("alpha.md")).toHaveLength(1);
+          expect(calls("write_file")).toEqual([]);
+          await press("alpha.md", answer);
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect(calls("write_file").map(({ content }) => content)).toEqual(texts);
+        }, APP_TIMEOUT);
+
+      it.each([["with text that is not saved", "typed ", true], ["with nothing unsaved", "", false]])(
+        "the file of the active document goes to the Trash %s",
+        async (_what, text, stays) => {
+          await mount();
+          if (text) type(0, text);
+          const row = Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
+            .find((el) => el.textContent === "alpha.md")!.closest<HTMLElement>(".tree-item")!;
+          row.dispatchEvent(new Event("tree-trash"));
+          await settleApp();
+          await press("alpha.md", "Move to Trash");
+          await treeEvent(NOTES);
+          await vi.advanceTimersByTimeAsync(3_000);
+          await settleApp();
+          expect([disk.has(NOTES), calls("write_file")]).toEqual([false, []]);
+          expect(tabIds().includes(persistedTab(workspace, "alpha.md").id)).toBe(stays);
+          const notice = document.querySelector<HTMLElement>('[data-pane-index="0"] [data-slot="pane-notice"]');
+          expect(notice?.querySelector("p")!.textContent ?? null).toBe(
+            stays ? "“alpha.md” was moved to the Trash. What you type is not being saved." : null);
+          if (!stays) return;
+          expect(editorOf(0).state.doc.toString()).toBe("typed alpha");
+          Array.from(notice!.querySelectorAll("button")).find((el) => el.textContent === "Save it again")!.click();
+          await settleApp();
+          expect(disk.get(NOTES)).toBe("typed alpha");
+          expect(document.querySelector('[data-pane-index="0"] [data-slot="pane-notice"]')).toBeNull();
+        }, APP_TIMEOUT);
+
       // No screen turns auto-refresh off yet: the state does.
       it("asks with auto-refresh off too", async () => {
-        const { state, paneManager, loader } = fixture();
+        const { state, paneManager, loader, folder } = fixture();
         const pane = paneManager.activePane();
         openDocument(pane, alpha, "alpha");
         pane.setEditorContent("old alpha");
@@ -3400,7 +3458,7 @@ describe("the mounted app restores the saved session at startup", () => {
         const exit = vi.fn(async () => {});
         const { quit } = createQuit({
           panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
-          scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId,
+          scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
           ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit,
         });
         await quit();
@@ -3446,9 +3504,15 @@ describe("the mounted app restores the saved session at startup", () => {
         await vi.advanceTimersByTimeAsync(5_000);
         expect(calls("write_file")).toEqual([]);
         expect(editorOf(0).state.doc.toString()).toBe("old alpha");
-        // Control: the autosave goes on with the next key.
+        // The next key does not replace the newer file either: the notice asks (MRK-198).
         type(0, "more ");
         await vi.advanceTimersByTimeAsync(1_500);
+        expect(calls("write_file")).toEqual([]);
+        expect(disk.get(NOTES)).toBe(NEWER);
+        const keep = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="pane-notice"] button'))
+          .find((button) => button.textContent === "Keep my text")!;
+        keep.click();
+        await vi.advanceTimersByTimeAsync(100);
         expect(calls("write_file").map(({ content }) => content)).toEqual(["more old alpha"]);
       }, APP_TIMEOUT);
 
@@ -3473,6 +3537,25 @@ describe("the mounted app restores the saved session at startup", () => {
         disk.set(NOTES, "same alpha");
         await leave("tray");
         expect(log).toEqual(["exit 0"]);
+      }, APP_TIMEOUT);
+    });
+
+    describe("the look for an update at the start", () => {
+      const checks = () => calls("plugin:updater|check").length;
+
+      it.each([[true, 0], [false, 1]])("development or test build %s: %s look, and the command looks", async (dev, looks) => {
+        vi.stubEnv("DEV", dev);
+        // Not `mount`: a development build has no icon in the tray to wait for.
+        await mountApp({ answer: answerSystem });
+        await vi.advanceTimersByTimeAsync(10_000);
+        await settleApp();
+        expect(checks()).toBe(looks);
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        await settleApp();
+        Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => /check for updates/i.test(el.textContent ?? ""))!
+          .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+        await settleApp();
+        expect(checks()).toBe(looks + 1);
       }, APP_TIMEOUT);
     });
 
@@ -3528,9 +3611,12 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
       await press(FILES, "Cancel");
       reading.resolve();
-      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(800);
       expect(disk.get(NOTES)).toBe("alpha");
       expect(log).toEqual(["show", "focus"]);
+      // The person stays: the autosave writes it, in its own time.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(log).toEqual(["show", "focus", `write ${NOTES}`]);
     }, APP_TIMEOUT);
 
     it("writes what the person types during a write, and quits once for two Quits", async () => {
@@ -4015,7 +4101,7 @@ describe("the mounted app restores the saved session at startup", () => {
     }, APP_TIMEOUT);
 
     it("does not write the text of a pane that shows another file than its tab", async () => {
-      const { state, paneManager } = fixture();
+      const { state, paneManager, folder } = fixture();
       const pane = paneManager.activePane();
       openDocument(pane, alpha, "alpha");
       pane.setEditorContent("typed alpha");
@@ -4025,7 +4111,7 @@ describe("the mounted app restores the saved session at startup", () => {
       const ask = vi.fn(async (_losses: Losses) => false);
       const { quit } = createQuit({
         panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
-        scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId,
+        scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
         ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit: async () => {},
       });
       await quit();

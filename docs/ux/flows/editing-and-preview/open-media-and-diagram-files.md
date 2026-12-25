@@ -14,6 +14,8 @@ coverage:
   - `tests/e2e/tauri/save-leaves-media.e2e.ts`
   - `tests/e2e/tauri/unreadable-drawing.e2e.ts`
   - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
+  - `packages/ui/src/components/drawing-notice.vtest.tsx`
+  - `tests/e2e/tauri/changed-on-disk.e2e.ts`
 files:
   - packages/ui/src/components/media-viewer.tsx
   - packages/ui/src/components/html-preview.tsx
@@ -21,6 +23,7 @@ files:
   - packages/ui/src/composables/create-pan-zoom.ts
   - apps/desktop/src/components/excalidraw-frame.tsx
   - apps/desktop/src/components/drawing-files.ts
+  - apps/desktop/src/components/drawing-notice.ts
   - apps/desktop/src/lib/media-asset.ts
   - packages/ui/src/lib/media-notice.ts
   - packages/ui/src/components/preview.tsx
@@ -39,6 +42,9 @@ Conferir os recursos que moram ao lado das notas.
 7. Variação: **com uma imagem, um PDF ou um desenho aberto, pressionar `Ctrl+S`** (na paleta de comandos: "Save") → nada muda na tela, e o arquivo continua no disco como estava. O desenho se salva sozinho logo depois de cada alteração, e `Ctrl+S` logo após desenhar mantém o que foi desenhado.
 8. Variação: **abrir um `.excalidraw` que não pode ser lido ou cujo conteúdo não é um desenho** → um aviso ocupa o lugar do editor, com o motivo, e o arquivo continua no disco como estava. Depois de corrigido, o arquivo abre ao ser aberto de novo. Um `.excalidraw` vazio não é erro: abre como desenho em branco.
 9. Variação: **desenhar e, logo em seguida, renomear ou mover o arquivo pela árvore, ou fechar a janela com a opção de sair do app ao fechar** → fica um só arquivo, com o último traço. Um desenho apagado pela árvore não volta.
+10. Variação: **desenhar depois que outro programa mudou o arquivo do desenho aberto** → o traço não é gravado por cima. Uma faixa sobre o desenho oferece "Keep mine", "Use the one on disk" e "Save a copy…". "Keep mine" grava o desenho da tela, com os traços feitos depois da faixa. "Use the one on disk" sempre pergunta antes, porque os traços não voltam; se o arquivo não abre como desenho, o app diz o motivo e mantém o da tela. A faixa some sozinha quando o arquivo volta a ter o desenho anterior.
+   - Com a faixa na tela, fechar a aba, fechar a pasta ou sair do app pergunta antes.
+   - Conhecido: um desenho aberto e sem traços novos não mostra sozinho a mudança feita por fora; ela aparece ao abrir o arquivo de novo.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

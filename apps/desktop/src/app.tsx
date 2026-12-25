@@ -157,7 +157,7 @@ import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
 import { FileWatcher } from "./lib/watcher.ts";
-import { createFileLoader } from "./lib/file-loader.ts";
+import { createFileLoader, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
@@ -167,7 +167,7 @@ import {
   scratchHasContent,
   type UnsavedTab,
 } from "./lib/close-unsaved-tabs.ts";
-import { createFileAutosave } from "./lib/file-autosave.ts";
+import { createFileAutosave, type AutosaveTarget } from "./lib/file-autosave.ts";
 import { createOwnWrites } from "./lib/external-reload.ts";
 import { createTabActions } from "./lib/tab-actions.ts";
 import {
@@ -177,7 +177,8 @@ import {
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
-import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
+import { createDrawingNotices } from "./components/drawing-notice.ts";
+import { outsideChange, writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
 import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
@@ -228,7 +229,7 @@ import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
-import { createSaveFailures, saveDraft, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
+import { createSaveFailures, openCopiesWhere, saveDraft, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -432,7 +433,7 @@ export function App() {
     paneManager: createPaneManager({
       onTabSelected: (pane, tab) => { void tabActions.selectTab(pane, tab); },
     }),
-    documentNotice: (pane) => saveFailures.noticeOf(pane),
+    documentNotice: (pane) => saveFailures.noticeOf(pane) ?? drawingNoticeOf(pane),
     applyTheme,
     convertAdoc,
     convertMarkdown,
@@ -1702,6 +1703,7 @@ export function App() {
     void refreshWatchedFiles(eventPaths, "focused");
   });
   async function refreshWatchedFiles(eventPaths: readonly string[], source: "focused" | "recursive") {
+    drawingFiles.changedOnDisk(pathMatcher(eventPaths).matches);
     try {
       await loader.handleWatcherChange(eventPaths, source, (pane, tabId, changedElsewhere) => {
         if (changedElsewhere && state.paneManager.activePane() === pane) reindexActiveFile();
@@ -1714,7 +1716,10 @@ export function App() {
   }
 
   // Create modules: loader -> navigation -> folder -> dnd
-  const loader = createFileLoader({ rootPaths, state, watcher, ownWrites });
+  const loader = createFileLoader({
+    rootPaths, state, watcher, ownWrites, lookAtDisk: (path) => { void folder.lookAtDisk(path); },
+    reading: (path) => folder.reading(path),
+  });
 
   const navigation = createNavigation({
     loadFileContent: loader.loadFileContent,
@@ -1787,10 +1792,23 @@ export function App() {
     tell: (title) => showToast({ title, variant: "error", duration: 8000 }),
     platform: navigator.platform,
   };
+  const drawingNoticeOf = createDrawingNotices({
+    rootPathOf: (rootId) => rootPaths().get(rootId),
+    confirmDrop: (name) => confirm({
+      title: m.save_changed_drawing_drop_title(),
+      description: m.save_changed_drawing_drop_description({ name }),
+      confirmLabel: m.save_changed_drawing_drop_confirm(),
+      variant: "destructive",
+    }),
+    saveAs: saveAsDeps,
+  });
   const saveFailures: SaveFailures = createSaveFailures({
     panes: () => state.paneManager.panes(),
     rootPathOf: (rootId) => rootPaths().get(rootId),
     saveTab: (tab) => folder.saveTab(tab),
+    keepText: (tab) => folder.keepText(tab),
+    useDiskText: (tab) => folder.useDiskText(tab),
+    isInTrash: (tab) => folder.isInTrash(tab),
     saveAs: saveAsDeps,
   });
 
@@ -1800,6 +1818,12 @@ export function App() {
     state,
     watcher,
     saveFailures,
+    confirmDropText: (name) => confirm({
+      title: m.save_changed_drop_title(),
+      description: m.save_changed_drop_description({ name }),
+      confirmLabel: m.save_changed_drop_confirm(),
+      variant: "destructive",
+    }),
     // MRK-108 round 2: the request flow's gesture closes the snapshot roots'
     // tabs in every current pane itself, synchronously with its final scan
     // (folder.ts closeSnapshotRootTabs). This hook sweeps a DIRECT close's
@@ -1942,11 +1966,11 @@ export function App() {
     };
   });
 
-  const autosave = async () => { if (leaving.mayAutosave()) await folder.handleEditorSave(); };
-  createFileAutosave(state, autosave, reindexActiveFile, {
+  const autosave = async (target: AutosaveTarget) => { if (leaving.mayAutosave(target)) await folder.handleEditorSave(target); };
+  createFileAutosave(state, autosave, reindexTab, {
     writes: ownWrites,
     rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
-  });
+  }, (target) => !leaving.mayAutosave(target) || folder.keepsFromAutosave(target));
   onCleanup(() => { void watcher.destroy(); });
 
   // Hyprland: the toolbar and the welcome screen move the window only once
@@ -1973,6 +1997,7 @@ export function App() {
     scratchHasContent: paneScratchHasContent,
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
+    disk: folder.documentDisk,
     ask: (losses) => confirm({ ...quitQuestion(losses), variant: "destructive" }),
     isDialogOpen: isConfirmOpen,
     showWindow,
@@ -2193,8 +2218,10 @@ export function App() {
 
   // Check for app updates a few seconds after boot — silent so any network
   // hiccup or "you're up to date" doesn't interrupt the user. The manual
-  // menu item still surfaces feedback.
+  // menu item still surfaces feedback. Not in a development or test build: it is
+  // older than the last release, and the offer would cover the screen.
   onSettled(() => {
+    if (import.meta.env.DEV) return;
     const updateTimer = window.setTimeout(() => {
       void checkForAppUpdates(true);
     }, 3000);
@@ -2364,7 +2391,8 @@ export function App() {
   // persistently-failing file alerts once per session, not on every write.
   const excalidrawSaveErrorsAlerted = new Set<string>();
   function handleExcalidrawSaveError(filePath: string, message: string): void {
-    if (excalidrawSaveErrorsAlerted.has(filePath)) return;
+    // Not after "Keep mine", which is an answer the person waits for.
+    if (excalidrawSaveErrorsAlerted.has(filePath) && !drawingFiles.isHeld(filePath)) return;
     excalidrawSaveErrorsAlerted.add(filePath);
     void confirm(drawingSaveFailure(filePath, message));
   }
@@ -2541,6 +2569,8 @@ export function App() {
     // reads it from memory, and it stays there until the new content is written.
     // Then saves of the (possibly open) target stay suppressed until the reload.
     await drawingFiles.saveFile(target.absPath);
+    const refusal = await outsideChange(target, mode);
+    if (refusal) return { ok: false, error: refusal };
     setExcalidrawSavesSuppressed([target.absPath], true);
     const written = await writeGeneratedDrawing(
       target,
@@ -2717,6 +2747,14 @@ export function App() {
     if (indexingTier() === "off") return;
     const target = savedFileIndexTarget(state.paneManager.activePane(), rootPaths());
     if (target) void workspaceIndexer.reindexFile(target.root, target.path);
+  }
+
+  /** After an autosave, whose tab may be in the background. */
+  function reindexTab({ pane, tabId }: AutosaveTarget): void {
+    if (indexingTier() === "off") return;
+    const tab = pane.tabs.getTab(tabId);
+    const root = tab && rootPaths().get(tab.rootId);
+    if (root && isSupportedFile(tab.filePath)) void workspaceIndexer.reindexFile(root, tab.filePath);
   }
 
   // ── Tab session restore ──────────────────────────────────────────────────
@@ -3519,10 +3557,9 @@ export function App() {
 
   // ── MRK-131: unsaved tabs on the tab bar's bulk close ─────────────────
   // Close Others / Close to the Right / Close All used to call the tab store
-  // directly and drop dirty tabs without asking — easy to hit, because
-  // autosave writes only the ACTIVE tab ~1s after typing and cancels the
-  // pending write on a tab switch (file-autosave.ts), so a tab edited and
-  // left within that second stays dirty. They now go through
+  // directly and drop dirty tabs without asking: a tab is dirty for a second
+  // after the last key, and for as long as the disk refuses its text or has the
+  // one of somebody else. They now go through
   // runUnsavedTabsClose: the gesture snapshots the tab ids the action closes
   // in that pane at the gesture start and — when any of them is unsaved —
   // asks with the MRK-108 dialog. The save rules are the SHARED ones
@@ -3569,6 +3606,7 @@ export function App() {
       extraUnsaved: scratchSceneHasContent,
       onScratchClosed: (tab) => { scratchScenes.delete(tab.filePath); },
       reopenHistory,
+      disk: folder.documentDisk,
       confirm: confirmUnsavedTabsClose,
       reportSaveFailure: (error, tab) => {
         // The tab whose write failed stays open; name the file so the user
@@ -4027,7 +4065,9 @@ export function App() {
               ),
             }));
           await drawings.delete(entry, rootId);
-          tabActions.closeTabs(pane, tabsToClose.map((tab) => tab.id));
+          // Text that is not in the Trash stays, with its notice.
+          const unsaved = openCopiesWhere([pane], (tab) => tabsToClose.some(({ id }) => id === tab.id)).filter((copy) => copy.unsaved);
+          tabActions.closeTabs(pane, tabsToClose.map((tab) => tab.id).filter((id) => !unsaved.some((copy) => copy.tab.id === id)));
           for (const other of drawingsElsewhere) {
             if (other.tabs.length > 0) tabActions.closeTabs(other.pane, other.tabs.map((tab) => tab.id));
           }

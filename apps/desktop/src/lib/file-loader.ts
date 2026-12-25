@@ -13,6 +13,8 @@ import {
   readFilesRelative,
 } from "./fs.ts";
 import type { FileWatcher } from "./watcher.ts";
+import { documentText } from "./file-line-ends.ts";
+import { normalizeLineEnds } from "@markdraw/core/line-ends.ts";
 import { decideExternalReload, eventIsOnly, hashContent, type OwnWrites } from "./external-reload.ts";
 
 interface FileLoaderDeps {
@@ -22,6 +24,12 @@ interface FileLoaderDeps {
   /** What the autosave just wrote: a watcher event that is only the echo of
    *  that write does not convert the document again. */
   ownWrites?: OwnWrites;
+  /** The file at this absolute path changed, and a tab has unsaved text of it:
+   *  the save compares them, and tells the person (folder.ts). */
+  lookAtDisk?: (path: string) => void;
+  /** Tells that a read of a document starts; the function it returns takes the
+   *  text that was read (folder.ts). */
+  reading?: (path: string) => (text: string) => void;
 }
 
 interface LoadOptions {
@@ -51,8 +59,24 @@ function normalizeEventPath(path: string): string {
   return path.replaceAll("\\", "/").replace(/\/+$/, "");
 }
 
+const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+
+/** Whether an event with these paths names `path`, or a folder above it. */
+export function pathMatcher(paths: readonly string[]) {
+  // The focused watcher and the recursive workspace watcher use the same
+  // normalized event paths, including on Windows.
+  const changed = new Set(paths.map(normalizeEventPath));
+  const matches = (path: string) => {
+    for (let current = normalizeEventPath(path); current; current = parentOf(current)) {
+      if (changed.has(current)) return true;
+    }
+    return false;
+  };
+  return { changed, matches };
+}
+
 export function createFileLoader(deps: FileLoaderDeps) {
-  const { rootPaths, state, watcher, ownWrites } = deps;
+  const { rootPaths, state, watcher, ownWrites, lookAtDisk, reading } = deps;
   // Watcher refreshes can overlap (a slow conversion outlives the next
   // watcher event); only the newest refresh of a pane may apply its result,
   // or an older disk version would win. Per pane: a refresh of another pane's
@@ -167,19 +191,28 @@ export function createFileLoader(deps: FileLoaderDeps) {
     void watcher.stop();
   }
 
-  async function markDiskChanges(paths: readonly string[], focusedWatcher = false): Promise<WatcherRefresh[]> {
-    // The focused watcher and the recursive workspace watcher use the same
-    // normalized event paths, including on Windows.
-    const changed = new Set(paths.map(normalizeEventPath));
-    const parent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
-    const matches = (path: string) => {
-      let current = normalizeEventPath(path);
-      while (current) {
-        if (changed.has(current)) return true;
-        current = parent(current);
+  /** The files of an event that have unsaved text in a tab, shown or not. An
+   *  event without paths may be about the focused document. */
+  function changedWithText(paths: readonly string[]): Set<string> {
+    const { matches } = pathMatcher(paths);
+    const files = new Set<string>();
+    for (const pane of state.paneManager.panes()) {
+      const activeId = pane.tabs.activeTabId();
+      for (const tab of pane.tabs.tabs()) {
+        const root = rootPaths().get(tab.rootId);
+        if (!root || !tab.filePath || tab.needsLoad) continue;
+        const shown = tab.id === activeId;
+        const unsaved = shown ? pane.editorContent() !== pane.savedContent() : tab.editorContent !== tab.savedContent;
+        const path = `${root}/${tab.filePath}`;
+        const named = paths.length > 0 ? matches(path) : shown && pane === state.paneManager.activePane();
+        if ((unsaved || tab.held) && named) files.add(path);
       }
-      return false;
-    };
+    }
+    return files;
+  }
+
+  async function markDiskChanges(paths: readonly string[], focusedWatcher = false): Promise<WatcherRefresh[]> {
+    const { changed, matches } = pathMatcher(paths);
     const change = Symbol();
     const roots = rootPaths();
     const echoes = new Map<string, string>();
@@ -199,7 +232,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
         // same path might be an external write even if an earlier one was ours.
         await Promise.all(Array.from(absolutePaths, async ([normalized, absolute]) => {
           try {
-            const content = await readFileContent(absolute);
+            const content = normalizeLineEnds(await readFileContent(absolute));
             if (await ownWrites.matches(absolute, await hashContent(content))) echoes.set(normalized, content);
           } catch {
             // A file that disappeared or could not be read still needs invalidation.
@@ -223,7 +256,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
         if (!fileHit && !includeHit && !(changed.size === 0 && isFocusedTab)) continue;
         const active = pane.tabs.activeTabId() === tab.id;
         const echo = echoes.get(absolute);
-        if (!includeHit && echo !== undefined && !matches(parent(absolute))) {
+        if (!includeHit && echo !== undefined && !matches(parentOf(absolute))) {
           const saved = active ? pane.savedContent() : tab.savedContent;
           const buffer = active ? pane.editorContent() : tab.editorContent;
           // Another pane may still have a clean preview of an older revision.
@@ -245,6 +278,8 @@ export function createFileLoader(deps: FileLoaderDeps) {
     source: "focused" | "recursive",
     onRefreshed?: (pane: PaneStore, tabId: string | undefined, changedElsewhere: boolean) => void,
   ) {
+    // Also without the automatic refresh: this only protects the text.
+    if (lookAtDisk) for (const path of changedWithText(eventPaths)) lookAtDisk(path);
     const refreshes = await markDiskChanges(eventPaths, source === "focused");
     if (!state.autoRefresh()) return;
     await Promise.all(refreshes.map(async ({ pane, tab, fileHit, diskChange }) => {
@@ -260,7 +295,8 @@ export function createFileLoader(deps: FileLoaderDeps) {
         || (tab && (tab.filePath !== file.path || tab.rootId !== rootId))) return;
 
       // An include-only event can rerender the live buffer. If the document
-      // itself changed, keep the invalidation mark and leave local edits alone.
+      // itself changed, keep the invalidation mark and leave local edits alone:
+      // `lookAtDisk` tells the person.
       if (fileHit && pane.editorContent() !== pane.savedContent()) return;
 
       const changedElsewhere = await refreshFromDisk(file, rootId ?? undefined, eventPaths, diskChange, pane);
@@ -475,7 +511,9 @@ export function createFileLoader(deps: FileLoaderDeps) {
       for (let attempt = 0; attempt < 3 && !settled; attempt++) {
         const before = writeState();
         try {
-          content = await readFileContent(absolutePath);
+          const found = reading?.(absolutePath);
+          content = documentText(absolutePath, await readFileContent(absolutePath));
+          found?.(content);
         } catch (readErr) {
           if (failureStale() || keepLocalText()) return;
           // The buffer may have become dirty while the watcher read was in flight.
@@ -512,7 +550,11 @@ export function createFileLoader(deps: FileLoaderDeps) {
           saved: targetPane.savedContent(),
           current: bufferAtRead,
         });
-        if (decision === "keep-local") return;
+        // Nothing replaces the text of the person, and no save replaces the disk.
+        if (decision === "hold") {
+          lookAtDisk?.(absolutePath);
+          return;
+        }
         if (decision === "rerender") {
           // The event is only the echo of our own autosave: the preview was
           // converted from this very text when it was typed. Converting again

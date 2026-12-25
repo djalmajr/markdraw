@@ -1,11 +1,27 @@
 // The write of a diagram the assistant generated into a `.excalidraw` file.
 import { composeBelow } from "@markdraw/diagram/compose.ts";
 import { sceneToFile } from "@markdraw/diagram/scene.ts";
-import { parseDrawing } from "./drawing-files.ts";
+import { drawingFiles, parseDrawing } from "./drawing-files.ts";
 
 export interface GeneratedDrawing {
   appState?: Record<string, unknown>;
   elements: unknown[];
+}
+
+/** Why nothing may be generated into the file now: it has a change of somebody
+ *  else that the person has not seen, or not chosen about (MRK-198). `append`
+ *  keeps what the file has by itself. */
+export async function outsideChange(
+  target: { absPath: string; rel: string },
+  mode: "replace-all" | "append",
+): Promise<string | null> {
+  if (drawingFiles.isHeld(target.absPath)) {
+    return `${target.rel} was changed outside the app, and the user has not chosen which version to keep. Nothing was written.`;
+  }
+  if (mode === "replace-all" && (await drawingFiles.hasUnseenText(target.absPath))) {
+    return `${target.rel} was changed outside the app. Nothing was written, and the canvas now shows the change. Call again to replace it.`;
+  }
+  return null;
 }
 
 /** Writes `drawing` into the file, created when it is missing: in place of what

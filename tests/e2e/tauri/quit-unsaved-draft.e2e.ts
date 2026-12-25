@@ -249,8 +249,8 @@ describe("quit with an unsaved draft (MRK-150)", () => {
         .poll(async () => (await readPanes(tauri))[0]?.editor ?? "", { timeout: 10_000 })
         .toContain("Sample notes");
 
-      // In one script: the autosave writes a second after the last key, and does
-      // not work in Preview, so the text stays in memory only.
+      // The autosave writes a second after the last key, also in Preview: the
+      // other program writes right after it, before anything else is asked.
       await tauri.evalJs(
         `const content = document.querySelector('[data-pane-index="0"] .cm-content');
         const preview = Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => (tab.getAttribute('aria-label') ?? tab.textContent).trim() === 'Preview');
@@ -261,11 +261,11 @@ describe("quit with an unsaved draft (MRK-150)", () => {
         preview.click();
         'typed'`,
       );
+      expect(readFileSync(file, "utf8")).toBe(before);
+      writeFileSync(file, newer);
       await expect
         .poll(async () => (await readPanes(tauri))[0]?.editor, { timeout: 10_000 })
         .toBe(null);
-      expect(readFileSync(file, "utf8")).toBe(before);
-      writeFileSync(file, newer);
 
       await askToClose(tauri);
       const dialog = screen.getByRole("alertdialog");

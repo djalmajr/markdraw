@@ -12,7 +12,7 @@ import {
   ViewPlugin,
   WidgetType,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyField, historyKeymap, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, isolateHistory, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { languages as knownLanguages } from "@codemirror/language-data";
 import {
@@ -58,6 +58,10 @@ import {
  */
 const externalContentSwap = Annotation.define<true>();
 
+/** Marks an edit the host made for the person (`replaceDocument`): it is an edit,
+ *  but nobody typed in this pane. */
+const hostEdit = Annotation.define<true>();
+
 /** The state fields `EditorState.toJSON`/`fromJSON` carry across a document
  *  save/restore (MRK-126): the undo history travels with the document it was
  *  recorded on — a history is only valid against that document, so text,
@@ -102,7 +106,8 @@ interface EditorProps {
   scrollToLineVersion?: number;
   undoTrigger: number;
   wrapText: boolean;
-  onChange: (value: string) => void;
+  /** `byHost`: the host replaced the text (`EditorApi.replaceDocument`). */
+  onChange: (value: string, byHost?: boolean) => void;
   onHistoryStateChange: (historyState: { canRedo: boolean; canUndo: boolean }) => void;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
@@ -162,6 +167,11 @@ export interface EditorApi {
    *  tab's history lives in the live view until a key change or an unmount
    *  saves it, and a save under a dead key would be refused. */
   flushHistory(expectedKey: string): void;
+  /** Whether the view is on the page and holds the document of this tab. */
+  holdsDocument(key: string): boolean;
+  /** Give the document another text as ONE edit: Undo brings the old one back,
+   *  and `onChange` tells the host. */
+  replaceDocument(text: string): void;
 }
 
 class VisibleWhitespaceWidget extends WidgetType {
@@ -504,7 +514,9 @@ export function Editor(props: EditorProps) {
             t.annotation(externalContentSwap),
           );
           if (!isExternalSwap) {
-            props.onChange(update.state.doc.toString());
+            const text = update.state.doc.toString();
+            if (update.transactions.some((t) => t.annotation(hostEdit))) props.onChange(text, true);
+            else props.onChange(text);
           }
           // CodeMirror forbids dispatching another update inside its listener.
           // Defer the search refresh and read the latest query once it runs.
@@ -631,6 +643,25 @@ export function Editor(props: EditorProps) {
         // Only the document the view actually holds — a save never goes
         // under a key whose document the view does not hold (stage 1).
         if (installedKey === expectedKey) saveLiveHistory();
+      },
+      holdsDocument: (key) => view !== undefined && installedKey === key,
+      replaceDocument: (text) => {
+        if (!view) return;
+        const old = view.state.doc.toString();
+        // Only what differs, so the caret and the scroll stay in the rest.
+        const shortest = Math.min(old.length, text.length);
+        let from = 0;
+        while (from < shortest && old[from] === text[from]) from += 1;
+        let tail = 0;
+        while (tail < shortest - from && old[old.length - 1 - tail] === text[text.length - 1 - tail]) tail += 1;
+        if (from + tail === old.length && old.length === text.length) return;
+        view.dispatch({
+          changes: { from, to: old.length - tail, insert: text.slice(from, text.length - tail) },
+          // Not joined with what was typed before it, nor with what comes after.
+          annotations: [isolateHistory.of("full"), hostEdit.of(true)],
+          // A pending AI diff belongs to the text that leaves.
+          effects: clearAiDiffs.of(null),
+        });
       },
       proposeDiff: (find, replace) =>
         view

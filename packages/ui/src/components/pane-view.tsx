@@ -667,7 +667,7 @@ export function PaneView(props: PaneViewProps) {
                 setPreviewSyncTargetRatio(ratio);
                 setPreviewSyncTargetVersion((value) => value + 1);
               }}
-              onChange={(content) => {
+              onChange={(content, byHost) => {
                 // Activating keeps the shell's active-pane state in step
                 // with where the user typed. The edit itself is routed by
                 // pane below, NOT by the active pane: this activation
@@ -675,7 +675,9 @@ export function PaneView(props: PaneViewProps) {
                 // leaves DOM focus in the other pane's editor (MRK-102) —
                 // so debouncedConvert must receive THIS pane, not read
                 // activePane() in the same dispatch.
-                props.onActivate?.();
+                // A choice made in the other pane changes this text too, and the
+                // person stays where they are.
+                if (!byHost) props.onActivate?.();
                 const entry = pane().selectedFile();
                 // VSCode parity: the first keystroke promotes the
                 // active preview tab to a pinned tab so it's no

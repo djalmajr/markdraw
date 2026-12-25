@@ -1,12 +1,14 @@
 // MRK-136 #5 — switching tabs must not erase the unsaved markers of a
 // buffer that is still dirty. The tree marker is .tree-dirty, rendered by
-// file-tree-item.tsx; the tab marker is .tab-bar-item-dirty.
+// file-tree-item.tsx; the tab marker is .tab-bar-item-dirty. The file is
+// read-only, so the autosave does not make the buffer clean.
 import { cpSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { lockFile } from "../support/lock-file.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -83,37 +85,42 @@ describe("bugbash MRK-136 #5 dirty markers survive a tab switch", () => {
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" });
       await expect(editor).toBeVisible();
-      await editor.pressSequentially(TOKEN);
-      await expect
-        .poll(
-          () =>
-            tauri.evalJs(
-              `(() => { const cm = document.querySelector('.cm-content'); return cm ? cm.textContent : ''; })()`,
-            ),
-          { timeout: 10_000 },
-        )
-        .toContain(TOKEN);
-      await screen.getByRole("tab", "Preview").tap();
-      await expect
-        .poll(() => tauri.evalJs(tabDirty("notes.md")), { timeout: 10_000 })
-        .toBe(true);
-      expect(readFileSync(notesPath, "utf8")).toBe(originalNotes);
+      const unlock = lockFile(notesPath);
+      try {
+        await editor.pressSequentially(TOKEN);
+        await expect
+          .poll(
+            () =>
+              tauri.evalJs(
+                `(() => { const cm = document.querySelector('.cm-content'); return cm ? cm.textContent : ''; })()`,
+              ),
+            { timeout: 10_000 },
+          )
+          .toContain(TOKEN);
+        await screen.getByRole("tab", "Preview").tap();
+        await expect
+          .poll(() => tauri.evalJs(tabDirty("notes.md")), { timeout: 10_000 })
+          .toBe(true);
+        expect(readFileSync(notesPath, "utf8")).toBe(originalNotes);
 
-      // Pin notes.md so opening guide.adoc switches to a different tab while
-      // leaving the edited buffer in place.
-      await pinTab(tauri, "notes.md");
-      await nav.getByText("guide.adoc").tap();
-      await expect(
-        screen.getByRole("heading", "Sample guide"),
-      ).toBeVisible();
+        // Pin notes.md so opening guide.adoc switches to a different tab while
+        // leaving the edited buffer in place.
+        await pinTab(tauri, "notes.md");
+        await nav.getByText("guide.adoc").tap();
+        await expect(
+          screen.getByRole("heading", "Sample guide"),
+        ).toBeVisible();
 
-      await expect
-        .poll(() => tauri.evalJs(tabDirty("notes.md")), { timeout: 10_000 })
-        .toBe(true);
-      await expect
-        .poll(() => tauri.evalJs(treeDirty("notes.md")), { timeout: 10_000 })
-        .toBe(true);
-      expect(readFileSync(notesPath, "utf8")).toBe(originalNotes);
+        await expect
+          .poll(() => tauri.evalJs(tabDirty("notes.md")), { timeout: 10_000 })
+          .toBe(true);
+        await expect
+          .poll(() => tauri.evalJs(treeDirty("notes.md")), { timeout: 10_000 })
+          .toBe(true);
+        expect(readFileSync(notesPath, "utf8")).toBe(originalNotes);
+      } finally {
+        unlock();
+      }
     },
   );
 });
