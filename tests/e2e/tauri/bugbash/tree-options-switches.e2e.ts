@@ -1,24 +1,16 @@
-// Bugbash F11 (edit-save-document explore triage, 2026-12-16, phase 1
-// static): tapping the switch next to "Show Hidden" / "Show All
-// Folders" in Tree options did nothing (3 attempts each); only the row
-// label toggled. Verdict: app defect. Each row is a DropdownMenuItem
-// whose onSelect toggles the setting
-// (packages/ui/src/components/file-tree.tsx, Tree options items), but
-// the nested ui-sdk Switch is rendered controlled (`checked` only, no
-// `onChange`) and its press handler preventDefaults
-// (packages/ui/node_modules/@ui-sdk/core/dist/foundation/forms/
-// toggle-control.js), so a real click on the switch itself neither
-// bubbles a select to the menu item nor flips the controlled value.
-// Expected failure until the switch is wired (onChange) or clicks on
-// it reach the item.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Bugbash F11 (edit-save-document explore triage, 2026-12-16), MRK-79: a tap on
+// the switch next to "Show Hidden" / "Show All Folders" in Tree options did
+// nothing; only the row label toggled. The switch takes the click from the menu
+// item around it, and had no handler of its own. It changes the setting now,
+// and the item still does it for a click on the label and for the keys
+// (packages/ui/src/components/file-tree.tsx, TreeOption).
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -63,7 +55,6 @@ describe("bugbash F11 Tree options switches", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F11 app defect: Tree options switches are dead controls; only the row label toggles",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -77,8 +68,9 @@ describe("bugbash F11 Tree options switches", () => {
         await expect(rowSwitch).toBeChecked({ checked: true });
         await rowSwitch.tap();
         await expect(rowSwitch).toBeChecked({ checked: false });
-        // Restore for the next row (label tap is the known workaround;
-        // the assertion above is on the switch tap itself).
+        // Once: a second change would put it back.
+        expect(await settled(() => rowSwitch.isChecked())).toBe(false);
+        // The label puts it back for the next row.
         await screen.getByRole("menuitem").filter({ hasText: label }).tap();
         await expect(rowSwitch).toBeChecked({ checked: true });
       }

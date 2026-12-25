@@ -19,6 +19,10 @@ coverage:
   - `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:190`
   - `tests/e2e/tauri/close-workspace-unsaved-tabs.e2e.ts:445`
   - `packages/ui/src/composables/document-root.vtest.ts`
+  - `packages/ui/src/components/file-tree-commands.vtest.tsx:186`
+  - `packages/ui/src/components/file-tree-commands.vtest.tsx:321`
+  - `tests/e2e/tauri/bugbash/expand-all.e2e.ts:55`
+  - `tests/e2e/tauri/bugbash/tree-options-switches.e2e.ts:54`
 files:
   - packages/ui/src/components/file-tree.tsx
   - packages/ui/src/components/file-tree-item.tsx
@@ -48,6 +52,8 @@ Ler vários documentos num mesmo workspace.
 8. Variação: **com um documento ou desenho aberto, abrir outra pasta que tem um arquivo de mesmo nome e continuar editando** → a edição é salva na pasta do documento, o arquivo da outra pasta não muda, e a barra de status mostra a pasta do documento.
 9. Variação: **fechar essa outra pasta pelo menu "Workspace actions" → "Close Workspace"** → o documento aberto continua na tela com o próprio texto, e a árvore volta a selecionar a pasta dele.
 10. Variação: **com um arquivo aberto de cada pasta, clicar com o botão direito na área livre da árvore, escolher "Close All Workspaces", confirmar em "Close All" e pressionar `Ctrl+S` logo em seguida** → as pastas e as abas fecham, o painel fica vazio, e os dois arquivos continuam com o próprio texto no disco.
+11. Variação: **escolher "Expand All" em "Workspace actions"** → todas as pastas desse workspace abrem, em todos os níveis, e só então o item vira "Collapse All"; as pastas dos outros workspaces não mudam. **Fechar uma pasta** → o item volta a "Expand All". **Escolher "Collapse All"** → todas fecham.
+12. Variação: em **"Tree options", clicar no switch de uma opção** ("Show Hidden", "Show All Folders", "Show All Files", "Respect .gitignore") → a opção muda uma vez, igual ao clique no texto, e o menu continua aberto.
 
 ## Resultado esperado
 Cada arquivo renderiza na sua aba, mesmo quando vários são abertos em sequência rápida, e pertence sempre à própria pasta, qualquer que seja a pasta selecionada na árvore; o filtro estreita e restaura a árvore.

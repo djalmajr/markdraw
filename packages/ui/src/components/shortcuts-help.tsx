@@ -8,6 +8,7 @@ import {
   type ShortcutDescriptor,
   type ShortcutGroup,
 } from "@markdraw/core/keyboard-shortcuts.ts";
+import { FIXED_SHORTCUTS } from "@markdraw/core/keybindings.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { fieldUnder } from "./palette-focus.tsx";
@@ -27,6 +28,14 @@ export const GROUP_TITLE_KEYS: Record<ShortcutGroup, string> = {
   Help: "shortcuts_section_help",
 };
 
+/** A key of the tree. Settings lists the catalog only: it cannot change there. */
+const TREE_SHORTCUTS = FIXED_SHORTCUTS
+  .filter((s) => s.id === "tree.moveToTrash")
+  .map((s): ShortcutDescriptor => ({ ...s, group: "File" }));
+
+/** The caps the menu of a row shows for the same keys. */
+const KEY_CAPS: Record<string, string> = { Backspace: "⌫", Delete: "Del" };
+
 export interface ShortcutsHelpProps {
   open: boolean;
   /** Override the auto-detected platform. Test-only; production callers
@@ -41,7 +50,7 @@ export function ShortcutsHelp(props: ShortcutsHelpProps) {
     return detectPlatform(typeof navigator === "undefined" ? "" : navigator.platform);
   });
 
-  const grouped = createMemo(() => groupShortcuts(SHORTCUTS));
+  const grouped = createMemo(() => groupShortcuts([...SHORTCUTS, ...TREE_SHORTCUTS]));
 
   function handleBackdropClick(event: MouseEvent & { currentTarget: Element }) {
     if (event.target !== event.currentTarget) return;
@@ -115,7 +124,7 @@ function Row(props: { shortcut: ShortcutDescriptor; platform: Platform }) {
               <Show when={index() > 0}>
                 <span class="shortcuts-help-key-sep">+</span>
               </Show>
-              <kbd class="shortcuts-help-key">{token}</kbd>
+              <kbd class="shortcuts-help-key">{KEY_CAPS[token] ?? token}</kbd>
             </>
           )}
         </For>
