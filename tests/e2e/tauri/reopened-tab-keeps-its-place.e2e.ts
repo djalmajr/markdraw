@@ -86,8 +86,10 @@ const scrollTo = async (tauri: TauriFixtures["tauri"], mode: Mode, top: number):
 
 const openIn = async (screen: Screen, tauri: TauriFixtures["tauri"], file: typeof LONG, mode: Mode) => {
   await screen.getByRole("navigation").getByText(file.name).doubleTap();
-  await expect(screen.getByRole("heading", file.title)).toBeVisible();
-  if (mode === "Edit") await screen.getByRole("tab", "Edit", { exact: true }).tap();
+  await expect.poll(async () => (await readView(tauri, mode)).tab, { timeout: 15_000 }).toBe(file.name);
+  // The mode of the tab before stays, so both are chosen.
+  await expect(screen.getByRole("tab", mode, { exact: true })).toBeEnabled();
+  await screen.getByRole("tab", mode, { exact: true }).tap();
   await expect.poll(async () => (await readView(tauri, mode)).first).toBe(1);
 };
 

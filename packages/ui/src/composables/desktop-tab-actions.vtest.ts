@@ -2213,6 +2213,22 @@ describe("the mounted app restores the saved session at startup", () => {
     expect(calls("mcp_set_roots").at(-1)).toEqual({ roots: [{ path: workspace, name: "workspace" }] });
   }, APP_TIMEOUT);
 
+  it("opens a command-line file of a subfolder inside the open workspace, also one newer than its tree", async () => {
+    setOpenRoots([{ id: workspace, path: workspace }]);
+    let reads = 0;
+    const docs = (names: string[]): FSEntry => ({
+      kind: "directory", name: "docs", path: "docs",
+      children: names.map((name) => ({ kind: "file", name, path: `docs/${name}` })),
+    });
+    await mountApp({
+      args: [`${workspace}/docs/new.md`],
+      answer: (command, args) => command === "read_dir" && args.path === workspace
+        ? Promise.resolve([alpha, docs(reads++ === 0 ? [] : ["new.md"])]) : undefined,
+    });
+    expect(tabIds()).toEqual([`${workspace}::docs/new.md`]);
+    expect(calls("mcp_set_roots").at(-1)).toEqual({ roots: [{ path: workspace, name: "workspace" }] });
+  }, APP_TIMEOUT);
+
   it("starts empty when nothing was saved, and survives a folder that vanished", async () => {
     setOpenRoots([{ id: "/gone", path: "/gone" }]);
     await mountApp();
@@ -2235,6 +2251,7 @@ describe("the mounted app restores the saved session at startup", () => {
   const storedLayout = () => JSON.parse(localStorage.getItem(layoutKey)!);
   const editorIn = (index: number) =>
     EditorView.findFromDOM(document.querySelector<HTMLElement>(`[data-pane-index="${index}"] .cm-editor`)!)!;
+  const editorTextIn = (index: number) => editorIn(index).state.doc.toString();
   const dialog = () => document.querySelector('[role="alertdialog"]');
 
   async function press(target: HTMLElement, button: number) {
@@ -2413,15 +2430,42 @@ describe("the mounted app restores the saved session at startup", () => {
 
     const savedId = `${workspace}::draft.md`;
 
+    // The disk: a file is there once it is written, and in the tree of the app
+    // once the app reads the folder again. No watcher tells of it here.
+    let onDisk: Map<string, string>;
+    const listing = (folder: string): FSEntry[] => {
+      const entries: FSEntry[] = [];
+      for (const path of onDisk.keys()) {
+        if (!path.startsWith(`${folder}/`)) continue;
+        let level = entries;
+        const names = path.slice(folder.length + 1).split("/");
+        names.forEach((name, index) => {
+          const inside = names.slice(0, index + 1).join("/");
+          if (index === names.length - 1) return void level.push({ kind: "file", name, path: inside });
+          let directory = level.find((entry) => entry.path === inside);
+          if (!directory) level.push(directory = { kind: "directory", name, path: inside, children: [] });
+          level = directory.children!;
+        });
+      }
+      return entries;
+    };
+    const saveTo = (path: string): AppAnswer => (command) => command === "save_file_dialog" ? Promise.resolve(path) : undefined;
+    const openFolders = () => Array.from(document.querySelectorAll(".tree-item[data-root-id]"), (el) => el.getAttribute("data-root-id"))
+      .filter((id, index, all) => all.indexOf(id) === index);
+
     /** Closes a typed draft of pane `owner` by its ×, with the other pane active:
      *  the question of the close is on the screen. `first` answers a command
      *  before the defaults do. */
     async function closeDraftOfPane(owner: 0 | 1, first?: AppAnswer) {
+      onDisk = new Map([workspace, otherRoot].flatMap((root) => ["alpha.md", "beta.md"].map((name) => [`${root}/${name}`, "# content"])));
       const answer: AppAnswer = (command, args) => {
         const answered = first?.(command, args);
         if (answered) return answered;
+        const path = String(args.path);
         if (command === "save_file_dialog") return Promise.resolve(`${workspace}/draft.md`);
-        if (command === "read_dir" && args.path === workspace) return Promise.resolve([alpha, beta, { kind: "file", name: "draft.md", path: "draft.md" }]);
+        if (command === "read_dir") return Promise.resolve(listing(path));
+        if (command === "write_file") onDisk.set(path, String(args.content));
+        if (command === "read_file" && onDisk.has(path)) return Promise.resolve(onDisk.get(path));
       };
       const other = owner === 1 ? 0 : 1;
       await mountSplit(["alpha.md"], ["beta.md"], owner, answer);
@@ -2505,18 +2549,118 @@ describe("the mounted app restores the saved session at startup", () => {
     it("the other pane keeps the folder it had selected in the tree (F5)", async () => {
       // Both folders have a beta.md: the marked row tells which one is selected.
       setOpenRoots([workspace, otherRoot].map((path) => ({ id: path, path })));
-      await closeDraftOfPane(1, (command, args) => {
-        if (command === "save_file_dialog") return Promise.resolve(`${otherRoot}/draft.md`);
-        if (command === "read_dir" && args.path === otherRoot) {
-          return Promise.resolve([alpha, beta, { kind: "file", name: "draft.md", path: "draft.md" }]);
-        }
-      });
+      await closeDraftOfPane(1, saveTo(`${otherRoot}/draft.md`));
       await answer("Save");
       await loadedApp();
       expect(tabIn(1, `${otherRoot}::draft.md`)).not.toBeNull();
       await press(document.querySelector<HTMLElement>('[data-pane-index="0"]')!, 0);
       const marked = document.querySelector<HTMLElement>(".tree-item.focused");
       expect([marked?.dataset.path, marked?.dataset.rootId]).toEqual(["alpha.md", workspace]);
+    }, APP_TIMEOUT);
+
+    it("a draft saved in a subfolder of an open workspace opens inside that workspace", async () => {
+      await closeDraftOfPane(1, saveTo(`${workspace}/docs/deep/draft.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${workspace}::docs/deep/draft.md`]);
+      expect(editorTextIn(1)).toBe("only in memory");
+      expect(openFolders()).toEqual([workspace]);
+    }, APP_TIMEOUT);
+
+    it("with a workspace inside another, it opens in the inner one", async () => {
+      const inner = `${workspace}/docs`;
+      setOpenRoots([workspace, inner].map((path) => ({ id: path, path })));
+      await closeDraftOfPane(1, saveTo(`${inner}/draft.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${inner}::draft.md`]);
+    }, APP_TIMEOUT);
+
+    it("a folder whose name only starts like the workspace is another one", async () => {
+      await closeDraftOfPane(1, saveTo(`${workspace}-more/draft.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${workspace}-more::draft.md`]);
+      expect(openFolders()).toEqual([workspace, `${workspace}-more`]);
+    }, APP_TIMEOUT);
+
+    it("a subfolder the workspace does not list opens on its own, as before", async () => {
+      const ignored = `${workspace}/ignored`;
+      await closeDraftOfPane(1, (command, args) => {
+        if (command === "save_file_dialog") return Promise.resolve(`${ignored}/draft.md`);
+        if (command === "read_dir" && args.path === workspace) return Promise.resolve([alpha, beta]);
+      });
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${ignored}::draft.md`]);
+    }, APP_TIMEOUT);
+
+    it("saved over a file that is open, the tab shows the text that was saved", async () => {
+      const { before } = await closeDraftOfPane(1, saveTo(`${workspace}/beta.md`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual(before);
+      expect(editorTextIn(1)).toBe("only in memory");
+    }, APP_TIMEOUT);
+
+    it("a drawing opens too", async () => {
+      await closeDraftOfPane(1, saveTo(`${workspace}/draft.excalidraw`));
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([betaId, `${workspace}::draft.excalidraw`]);
+    }, APP_TIMEOUT);
+
+    describe("the draft stays on the screen when the saved file does not open", () => {
+      async function expectDraftStays(first: AppAnswer) {
+        const { before, draftId } = await closeDraftOfPane(1, first);
+        await answer("Save");
+        await loadedApp();
+        expect(paneTabs(1)).toEqual([...before, draftId]);
+        expect(tabIn(1, draftId).className).toContain("tab-bar-item-active");
+        expect(editorTextIn(1)).toBe("only in memory");
+      }
+
+      it("a type the app does not show", async () => {
+        await expectDraftStays(saveTo(`${workspace}/draft.txt`));
+        expect(onDisk.get(`${workspace}/draft.txt`)).toBe("only in memory");
+      }, APP_TIMEOUT);
+
+      it("a file the workspace does not list, such as a hidden one", async () => {
+        await expectDraftStays((command, args) => {
+          if (command === "save_file_dialog") return Promise.resolve(`${workspace}/.draft.md`);
+          if (command === "read_dir" && args.path === workspace) return Promise.resolve([alpha, beta]);
+        });
+      }, APP_TIMEOUT);
+
+      it("a folder that cannot be opened", async () => {
+        await expectDraftStays((command, args) => {
+          if (command === "save_file_dialog") return Promise.resolve(`${otherRoot}/draft.md`);
+          if (command === "read_dir" && args.path === otherRoot) return Promise.reject("Permission denied (os error 13)");
+        });
+      }, APP_TIMEOUT);
+
+      it("a file that cannot be read back", async () => {
+        await expectDraftStays((command, args) => {
+          if (command === "save_file_dialog") return Promise.resolve(`${workspace}/draft.md`);
+          if (command === "read_file" && args.path === `${workspace}/draft.md`) return Promise.reject("Input/output error (os error 5)");
+        });
+      }, APP_TIMEOUT);
+    });
+
+    it("saved over an open file that cannot be read back, the draft stays on the screen beside it", async () => {
+      let saved = false;
+      const { before, draftId } = await closeDraftOfPane(1, (command, args) => {
+        if (command === "save_file_dialog") {
+          saved = true;
+          return Promise.resolve(`${workspace}/beta.md`);
+        }
+        if (saved && command === "read_file" && args.path === `${workspace}/beta.md`) return Promise.reject("Input/output error (os error 5)");
+      });
+      await answer("Save");
+      await loadedApp();
+      expect(paneTabs(1)).toEqual([...before, draftId]);
+      expect(tabIn(1, draftId).className).toContain("tab-bar-item-active");
+      expect(editorTextIn(1)).toBe("only in memory");
     }, APP_TIMEOUT);
 
     it("a cancelled save dialog moves nothing", async () => {

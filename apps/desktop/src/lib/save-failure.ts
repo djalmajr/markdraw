@@ -538,15 +538,16 @@ export async function saveTextAs(deps: SaveAsDeps, text: string, defaultName: st
 export interface SaveDraftDeps {
   panes: () => readonly PaneStore[];
   textOf: (pane: PaneStore, tab: TabState) => string;
-  /** Writes the text where the person chooses; false when nothing was written. */
+  /** Writes the text where the person chooses and opens that file; false when
+   *  nothing was written or the file did not open. */
   saveAs: (text: string, defaultName: string) => Promise<boolean>;
   /** The draft is on the disk as it is. */
   close: (pane: PaneStore, tab: TabState) => void;
 }
 
-/** Saves a draft as a file and closes its tab. The dialog and the write take
- *  time: a draft that changed meanwhile, or that is not in that pane any more,
- *  stays open. */
+/** Saves a draft as a file and closes its tab, once the file took its place.
+ *  The dialog and the write take time: a draft that changed meanwhile, or that is
+ *  not in that pane any more, stays open. */
 export async function saveDraft(deps: SaveDraftDeps, pane: PaneStore, tab: TabState): Promise<void> {
   const text = deps.textOf(pane, tab);
   if (!(await deps.saveAs(text, tab.fileName))) return;

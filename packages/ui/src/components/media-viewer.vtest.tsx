@@ -659,6 +659,8 @@ describe("MediaViewer — change of file in the same pane (MRK-215)", () => {
  */
 describe("open-media-and-diagram-files: an image and a PDF keep their zoom and place (MRK-267)", () => {
   const PAGE = { width: 600, height: 800 };
+  /** Size of a page at 100%. */
+  let pageSize: (number: number) => { width: number; height: number } = () => PAGE;
   let stageWidth = 632;
   let resize: () => void = () => {};
   let rendered: number[] = [];
@@ -672,6 +674,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
     stageWidth = 632;
     rendered = [];
     pageTotal = 5;
+    pageSize = () => PAGE;
     holdPdf = null;
     holdPage = () => undefined;
     const watchers = new Set<() => void>();
@@ -689,6 +692,16 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
       });
     }
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as never);
+    // The end of the stage, for who asks if it was reached.
+    const pagesOf = (stage: Element) => [...stage.querySelectorAll("canvas.media-pdf-page")];
+    const nativeHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!.get!;
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      if (!isStage(this) || pagesOf(this).length === 0) return nativeHeight.call(this);
+      return pagesOf(this).at(-1)!.getBoundingClientRect().bottom + this.scrollTop + 16;
+    });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return isStage(this) ? 500 : 0;
+    });
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       const box = (top: number, height: number) =>
         ({ top, height, bottom: top + height, left: 0, right: stageWidth, width: stageWidth, x: 0, y: top }) as DOMRect;
@@ -711,7 +724,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
       getPage: async (number: number) => {
         await holdPage(number);
         return {
-          getViewport: ({ scale }: { scale: number }) => ({ width: PAGE.width * scale, height: PAGE.height * scale }),
+          getViewport: ({ scale }: { scale: number }) => ({ width: pageSize(number).width * scale, height: pageSize(number).height * scale }),
           render: () => { rendered.push(number); return { promise: Promise.resolve(), cancel: () => {} }; },
         };
       },
@@ -1001,6 +1014,117 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
     expect(rendered).toEqual([]);
     expect(app!.stage().querySelector("canvas")!.style.width).toBe("600px");
     expect(app!.place()).toEqual([4, 0.25]);
+  });
+
+  describe("a scroll whose event did not arrive yet is the person's too", () => {
+    /** Page 2, a quarter into it, and a scroll of 860px that nobody told of. */
+    async function scrolled() {
+      const [app] = mountPanes();
+      await app!.open("doc.pdf");
+      app!.scroll(16 + 816 + 200);
+      expect(app!.place()).toEqual([2, 0.25]);
+      return app!;
+    }
+
+    it("before the pages are drawn for the new width", async () => {
+      const app = await scrolled();
+      stageWidth = 332;
+      resize();
+      // Page 4 of 400px pages, half way: the timer comes before the event.
+      app.stage().scrollTop = 16 + 3 * 416 + 200;
+      await widthSettles();
+      expect(app.label()).toBe("50%");
+      expect(app.place()).toEqual([4, 0.5]);
+    });
+
+    it("in the same frame as another width", async () => {
+      const app = await scrolled();
+      // One page and 16px down, plus a quarter of a page: page 3, half way.
+      app.stage().scrollTop += 816 + 200;
+      stageWidth = 532;
+      app.stage().dispatchEvent(new Event("scroll"));
+      resize();
+      expect(app.place()).toEqual([3, 0.5]);
+      // And back up, half of this 666px page and half of the one above.
+      app.stage().scrollTop -= 333 + 16 + 333;
+      stageWidth = 632;
+      resize();
+      expect(app.place()).toEqual([2, 0.5]);
+      await widthSettles();
+      expect(app.place()).toEqual([2, 0.5]);
+    });
+
+    it("control: a stage that the browser stopped at its new end goes back to the place", async () => {
+      const app = await scrolled();
+      app.scroll(16 + 3 * 816 + 200);
+      stageWidth = 332;
+      app.stage().scrollTop = app.stage().scrollHeight - 500;
+      resize();
+      expect(app.place()).toEqual([4, 0.25]);
+    });
+  });
+
+  describe("a drawn page is shown at the size of its pixels", () => {
+    const A4 = { width: 595.28, height: 841.89 };
+    const A4_ON_ITS_SIDE = { width: 841.89, height: 595.28 };
+    const sizes = (app: { stage: () => HTMLElement }) =>
+      [...app.stage().querySelectorAll<HTMLCanvasElement>("canvas.media-pdf-page")].map((page) => {
+        const [width, height] = page.style.aspectRatio.split("/").map(Number);
+        return { pixels: [page.width, page.height], shown: [Number.parseFloat(page.style.width), height], ratioOf: width };
+      });
+    const expectSharp = (app: { stage: () => HTMLElement }, first: [number, number]) => {
+      const all = sizes(app);
+      expect(all).toHaveLength(5);
+      expect(all[0]!.pixels).toEqual(first);
+      for (const { pixels, shown, ratioOf } of all) {
+        expect(shown).toEqual(pixels);
+        expect(ratioOf).toBe(pixels[0]);
+      }
+    };
+    beforeEach(() => { pageSize = (number) => (number === 3 ? A4_ON_ITS_SIDE : A4); });
+
+    it("opened, zoomed, with another width, and back in its tab", async () => {
+      const [app] = mountPanes();
+      stageWidth = 872;
+      const doc = await app!.open("doc.pdf");
+      expectSharp(app!, [840, 1187]);
+      app!.press("Zoom out");
+      await settle();
+      expectSharp(app!, [691, 977]);
+      app!.press("Fit width");
+      await settle();
+      // 366px: 595.28 at the scale for it comes out as 365.99999999999994.
+      stageWidth = 398;
+      resize();
+      await widthSettles();
+      expectSharp(app!, [366, 517]);
+      app!.scroll(900);
+      const place = app!.place();
+      await app!.open("photo.png");
+      await app!.go(doc);
+      expectSharp(app!, [366, 517]);
+      expect(app!.place()).toEqual(place);
+    });
+
+    it("a page drawn while another width arrives is stretched, and then drawn for it", async () => {
+      const [app] = mountPanes();
+      stageWidth = 872;
+      const hold = Promise.withResolvers<void>();
+      holdPage = (number) => (number > 1 ? hold.promise : undefined);
+      await app!.open("doc.pdf");
+      stageWidth = 700;
+      resize();
+      holdPage = () => undefined;
+      hold.resolve();
+      await settle();
+      const [first, second] = sizes(app!);
+      for (const page of [first!, second!]) {
+        expect(page.pixels).toEqual([840, 1187]);
+        expect(page.shown).toEqual([668, 944]);
+      }
+      await widthSettles();
+      expectSharp(app!, [668, 944]);
+    });
   });
 
   it("the person goes on scrolling between two widths", async () => {

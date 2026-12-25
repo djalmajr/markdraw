@@ -14,6 +14,8 @@ import PdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 8;
 const SCALE_STEP = 0.25;
+/** Both sides of `.media-stage`. */
+const STAGE_PADDING = 32;
 /** A fitted PDF is drawn again this long after its width stopped changing. */
 const REFIT_DELAY = 150;
 const SCROLL_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
@@ -57,6 +59,13 @@ interface MediaSource {
   kind: MediaViewerProps["kind"];
   src: string | null;
   loadBlob: (() => Promise<Blob>) | null;
+}
+
+/** The whole pixels of a page `length` long. A canvas has no fraction of one, and
+ *  a page shown at another size than its pixels is blurred. The margin is for
+ *  products such as 839.9999999, which are 840. */
+function wholePixels(length: number): number {
+  return Math.floor(length + 1e-6);
 }
 
 function clampScale(n: number): number {
@@ -191,12 +200,13 @@ function MediaFile(props: {
   // stage before anything here hears about it, so by then it is too late to read.
   let seenPlace: PdfPlace = { page: 0, offset: 0, left: 0 };
   let stageWidth = 0;
-  // Where the viewer itself scrolled to: another position is the person's.
-  let placedAt = { top: 0, left: 0 };
+  // The scroll of the stage when it showed `seenPlace`, and the width its pages
+  // could take: another position is the person's.
+  let seenAt = { top: 0, left: 0, room: 0 };
   // The scale the pages have on the screen: ahead of the drawn one while the
-  // width changes. Each page keeps its width at 100% and the scale it is shown at.
+  // width changes. Each page keeps its size at 100% and the scale it is shown at.
   let shownScale = untrack(scale);
-  const pages: { width: number; shownAt: number }[] = [];
+  const pages: { width: number; height: number; shownAt: number }[] = [];
   let refitTimer: ReturnType<typeof setTimeout> | undefined;
 
   function readPlace(): PdfPlace {
@@ -215,26 +225,53 @@ function MediaFile(props: {
     if (!stageRef || !rect) return;
     stageRef.scrollTop += rect.top - stageRef.getBoundingClientRect().top + offset * rect.height;
     stageRef.scrollLeft = left;
-    placedAt = { top: stageRef.scrollTop, left: stageRef.scrollLeft };
+    noteScroll();
+  }
+
+  function noteScroll() {
+    seenAt = { top: stageRef!.scrollTop, left: stageRef!.scrollLeft, room: stageRef!.clientWidth - STAGE_PADDING };
   }
 
   function movedByPerson(): boolean {
-    return Math.abs(stageRef!.scrollTop - placedAt.top) > 1 || Math.abs(stageRef!.scrollLeft - placedAt.left) > 1;
+    return Math.abs(stageRef!.scrollTop - seenAt.top) > 1 || Math.abs(stageRef!.scrollLeft - seenAt.left) > 1;
   }
 
   function notePlace() {
     if (!stageRef?.isConnected || stageRef.offsetWidth !== stageWidth || pageCount() === 0) return;
     seenPlace = readPlace();
+    noteScroll();
   }
 
+  /** Takes in where the person scrolled to. Its event comes up to a frame later,
+   *  so whoever is about to put a place back asks first. */
   function onStageScroll() {
-    // The width changed, and the observer comes next: this scroll is its effect.
+    // The width changed, and the observer comes next: it knows what to do.
     if (!stageRef || stageRef.offsetWidth !== stageWidth) return;
     if (!movedByPerson()) return;
     pendingPlace = null;
-    // From here on every position is the person's, this one included.
-    placedAt = { top: Number.NEGATIVE_INFINITY, left: 0 };
     notePlace();
+  }
+
+  /** The same when the width changed too, in the same frame: the pages have their
+   *  new size already, so the place comes from how far the stage scrolled and the
+   *  size the pages had. */
+  function followScrollBeforeWidth(stage: HTMLElement) {
+    if (pendingPlace || !movedByPerson()) return;
+    // The browser moves a stage that is past its new end; that is not the person.
+    if (stage.scrollTop >= stage.scrollHeight - stage.clientHeight - 1) return;
+    const count = pageCount();
+    if (pages.filter(Boolean).length < count) return;
+    const [first, second] = canvasRefs.map((canvas) => canvas?.getBoundingClientRect());
+    const gap = first && second ? second.top - first.bottom : 0;
+    const heightOf = (index: number) => {
+      const { width, height } = shownSize(index);
+      return height * Math.min(1, seenAt.room / width);
+    };
+    let { page } = seenPlace;
+    let into = seenPlace.offset * heightOf(page) + stage.scrollTop - seenAt.top;
+    while (page < count - 1 && into >= heightOf(page)) into -= heightOf(page++) + gap;
+    while (page > 0 && into < -gap) into += heightOf(--page) + gap;
+    seenPlace = { page, offset: into / heightOf(page), left: stage.scrollLeft };
   }
 
   /** The person moves: the place kept for them must not win. */
@@ -245,20 +282,27 @@ function MediaFile(props: {
     notePlace();
   }
 
+  /** The size of a page at `shownScale`: the pixels it has once drawn there. */
+  function shownSize(index: number) {
+    const { width, height } = pages[index]!;
+    return { width: wholePixels(width * shownScale), height: wholePixels(height * shownScale) };
+  }
+
   /** Shows a page at `shownScale`, whatever scale its pixels were drawn at. */
   function layPage(index: number) {
     const page = pages[index];
     const canvas = canvasRefs[index];
     if (!page || !canvas) return;
-    canvas.style.width = `${page.width * shownScale}px`;
+    const { width, height } = shownSize(index);
+    canvas.style.width = `${width}px`;
+    canvas.style.aspectRatio = `${width} / ${height}`;
     page.shownAt = shownScale;
   }
 
   /** Gives a page its size on the screen; what is drawn on it stays. */
   function sizePage(index: number, viewport: { width: number; height: number }, at: number) {
     const moved = pages[index]?.shownAt !== shownScale;
-    pages[index] = { width: viewport.width / at, shownAt: shownScale };
-    canvasRefs[index]!.style.aspectRatio = `${viewport.width} / ${viewport.height}`;
+    pages[index] = { width: viewport.width / at, height: viewport.height / at, shownAt: shownScale };
     layPage(index);
     if (moved && !pendingPlace) notePlace();
   }
@@ -308,7 +352,7 @@ function MediaFile(props: {
   // to 1 before the stage is measured or the doc's base width is known.
   function computeFitScale(): number {
     if (stageRef && basePageWidth) {
-      const avail = stageRef.clientWidth - 32;
+      const avail = stageRef.clientWidth - STAGE_PADDING;
       if (avail > 0) return clampScale(avail / basePageWidth);
     }
     return 1;
@@ -394,6 +438,7 @@ function MediaFile(props: {
             if (gen !== renderGen) return;
             if (page && canvasRefs[i - 1]) sizePage(i - 1, page.getViewport({ scale: scale() }), scale());
           }
+          onStageScroll();
           if (pendingPlace) {
             seenPlace = pendingPlace;
             pendingPlace = null;
@@ -413,8 +458,8 @@ function MediaFile(props: {
             if (gen !== renderGen) return;
             const viewport = page.getViewport({ scale: scale() });
             sizePage(i - 1, viewport, scale());
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
+            canvas.width = wholePixels(viewport.width);
+            canvas.height = wholePixels(viewport.height);
             const task = page.render({ canvasContext: ctx, viewport, canvas });
             renderTasks.push(task);
             await task.promise;
@@ -444,6 +489,7 @@ function MediaFile(props: {
     window.addEventListener("keydown", onKey);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
       if (stage.offsetWidth === stageWidth) return;
+      if (pageCount() > 0) followScrollBeforeWidth(stage);
       stageWidth = stage.offsetWidth;
       if (pageCount() === 0) return;
       if (fit()) {
@@ -456,7 +502,8 @@ function MediaFile(props: {
         }, REFIT_DELAY);
       }
       // With a place still pending, the pages before it have no size yet.
-      if (!pendingPlace) scrollToPlace(seenPlace);
+      if (pendingPlace) noteScroll();
+      else scrollToPlace(seenPlace);
     });
     observer?.observe(stage);
     return () => {
