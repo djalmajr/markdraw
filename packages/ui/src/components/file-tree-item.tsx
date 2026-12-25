@@ -23,6 +23,7 @@ import IconSparkles from "~icons/lucide/sparkles";
 import IconFilePlus from "~icons/lucide/file-plus";
 import IconFolderPlus from "~icons/lucide/folder-plus";
 import { PointerSensor } from "@dnd-kit/dom";
+import { createMenuController } from "@ui-sdk/core/menu";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, NameRefusalNote } from "./file-tree-name-field.tsx";
@@ -418,12 +419,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
     },
   );
 
-  /** False for what happens in the open menu of the row: it is outside the row
-   *  in the page, but its events come up here through the components. */
-  const isOnRow = (e: Event): boolean => !!itemRef?.contains(e.target as Node);
-
-  function handleClick(e: MouseEvent) {
-    if (isEditing() || !isOnRow(e)) return;
+  function handleClick() {
+    if (isEditing()) return;
     if (isDirectory()) {
       // A folder row click selects/focuses the folder (so keyboard actions
       // like ⌘V target it) — it does NOT expand. Expansion is the chevron's
@@ -442,8 +439,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
     setExpanded(!expanded());
   }
 
-  function handleDoubleClick(e: MouseEvent) {
-    if (isEditing() || !isOnRow(e)) return;
+  function handleDoubleClick() {
+    if (isEditing()) return;
     if (isDirectory()) {
       setExpanded(!expanded());
       return;
@@ -452,7 +449,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
   }
 
   function handleMouseDown(e: MouseEvent) {
-    if (e.button === 1 && !isDirectory() && isOnRow(e)) {
+    if (e.button === 1 && !isDirectory()) {
       e.preventDefault();
       props.onOpenInNewTab?.(props.entry);
     }
@@ -766,6 +763,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
   /** The command chosen in the menu opens a name field, which takes the focus.
    *  The menu can close before the request of the field is there to read. */
   let opensField = false;
+  const moreMenu = createMenuController();
   function onMenuOpenChange(open: boolean): void {
     if (open) opensField = false;
   }
@@ -867,36 +865,15 @@ export function FileTreeItem(props: FileTreeItemProps) {
             <span class="tree-dirty">*</span>
           </Show>
           <Show when={!isEditing() && menuEnabled()}>
-            <DropdownMenu onOpenChange={onMenuOpenChange}>
-              <DropdownMenuTrigger
-                as="button"
-                class="tree-item-more focus-visible:!opacity-100"
-                aria-label={(useLocale(), m.ai_more_options())}
-                onClick={(e: MouseEvent) => e.stopPropagation()}
-              >
-                <IconEllipsisVertical width={14} height={14} />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent class="min-w-48" finalFocus={focusAfterMenu}>
-                <For each={menuEntries()}>
-                  {(entry) => (
-                    <>
-                      <Show when={entry.separatorBefore}><DropdownMenuSeparator /></Show>
-                      <DropdownMenuItem class={entry.itemClass} onSelect={entry.onSelect}>
-                        <span class="flex items-center gap-2">{entry.icon} {(useLocale(), entry.label())}</span>
-                        <Show when={entry.shortcut !== undefined}>
-                          <Show
-                            when={typeof entry.shortcut === "string"}
-                            fallback={<span class="menu-shortcut-kbd ml-auto">{entry.shortcut}</span>}
-                          >
-                            <kbd class="menu-shortcut-kbd ml-auto">{entry.shortcut as string}</kbd>
-                          </Show>
-                        </Show>
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                </For>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <DropdownMenuTrigger
+              as="button"
+              controller={moreMenu}
+              class="tree-item-more focus-visible:!opacity-100 aria-expanded:!opacity-100"
+              aria-label={(useLocale(), m.ai_more_options())}
+              onClick={(e: MouseEvent) => e.stopPropagation()}
+            >
+              <IconEllipsisVertical width={14} height={14} />
+            </DropdownMenuTrigger>
           </Show>
         </ContextMenuTrigger>
         {/*
@@ -934,6 +911,32 @@ export function FileTreeItem(props: FileTreeItemProps) {
           </ContextMenuContent>
         </Show>
       </ContextMenu>
+      {/* Outside the row: a popup renders where it is written, and its clicks,
+          presses and drags would act on the element around it (MRK-46). */}
+      <Show when={!isEditing() && menuEnabled()}>
+        <DropdownMenu controller={moreMenu} onOpenChange={onMenuOpenChange}>
+          <DropdownMenuContent class="min-w-48" finalFocus={focusAfterMenu}>
+            <For each={menuEntries()}>
+              {(entry) => (
+                <>
+                  <Show when={entry.separatorBefore}><DropdownMenuSeparator /></Show>
+                  <DropdownMenuItem class={entry.itemClass} onSelect={entry.onSelect}>
+                    <span class="flex items-center gap-2">{entry.icon} {(useLocale(), entry.label())}</span>
+                    <Show when={entry.shortcut !== undefined}>
+                      <Show
+                        when={typeof entry.shortcut === "string"}
+                        fallback={<span class="menu-shortcut-kbd ml-auto">{entry.shortcut}</span>}
+                      >
+                        <kbd class="menu-shortcut-kbd ml-auto">{entry.shortcut as string}</kbd>
+                      </Show>
+                    </Show>
+                  </DropdownMenuItem>
+                </>
+              )}
+            </For>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </Show>
       <Show when={editRequest()} keyed>
         {(request) => (
           <NameRefusalNote field={nameFieldOf(request)} id={refusalId} indent={indent()} />

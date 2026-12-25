@@ -1,4 +1,5 @@
 import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, untrack } from "solid-js";
+import { createMenuController } from "@ui-sdk/core/menu";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -617,6 +618,7 @@ export function FileTree(props: FileTreeProps) {
      *  the command opens a name field or closes the workspace. */
     let opensField = false;
     let closes = false;
+    const actionsMenu = createMenuController();
     function focusAfterMenu(): HTMLElement | "none" {
       const nav = navRef?.closest<HTMLElement>("nav.file-tree");
       if (opensField || !nav) return "none";
@@ -658,16 +660,14 @@ export function FileTree(props: FileTreeProps) {
             draggable.ref(el);
             droppable.ref(el);
           }}
-          onClick={(e) => {
-            // The menu of the workspace is outside its row in the page.
-            if (!e.currentTarget.contains(e.target as Node)) return;
+          onClick={() => {
             if (Date.now() < suppressRootClickUntil) return;
             // Match child folders: a row click selects the root (so ⌘V targets
             // its top level); expand/collapse is the chevron's (or dbl-click's)
             // job.
             selectNode("", rootId);
           }}
-          onDblClick={(e) => { if (e.currentTarget.contains(e.target as Node)) toggleRoot(); }}
+          onDblClick={() => toggleRoot()}
         >
           <div class="workspace-root-main">
             <Show when={canReorderRoots()}>
@@ -703,128 +703,130 @@ export function FileTree(props: FileTreeProps) {
             </span>
             <span class="workspace-root-name">{propsRoot.root().name}</span>
           </div>
-          <div class="workspace-root-actions">
-            <DropdownMenu onOpenChange={(open: boolean) => { if (open) opensField = closes = false; }}>
-              <DropdownMenuTrigger
-                as="button"
-                class="workspace-root-btn"
-                aria-label={(useLocale(), m.tree_workspace_actions())}
-                title={(useLocale(), m.tree_workspace_actions())}
-                onClick={(e: MouseEvent) => e.stopPropagation()}
-              >
-                <IconEllipsisVertical width={14} height={14} />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent class="min-w-48" finalFocus={focusAfterMenu}>
-                <Show when={props.onCreate}>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => {
-                      opensField = true;
-                      if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
-                      app.setCreatingAt({ parentPath: "", rootId, kind: "file" });
-                    }}
-                  >
-                    <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {(useLocale(), m.tree_new_file())}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => {
-                      opensField = true;
-                      if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
-                      app.setCreatingAt({ parentPath: "", rootId, kind: "folder" });
-                    }}
-                  >
-                    <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {(useLocale(), m.tree_new_folder())}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                </Show>
-                <Show when={(() => {
-                  const c = app.moveClipboard();
-                  if (!c) return false;
-                  if (c.mode === "copy") return !!props.onCopy;
-                  // Cut to this root's top makes sense unless it is already a
-                  // top-level entry of THIS same root (a no-op).
-                  return props.onMove && (c.rootId !== rootId || c.entry.path.includes("/"));
-                })()}>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => {
-                      const c = app.moveClipboard();
-                      if (!c) return;
-                      app.setMoveClipboard(null);
-                      const handler = c.mode === "cut" ? props.onMove : props.onCopy;
-                      void Promise.resolve(handler?.(c.entry, "", c.rootId, rootId)).catch(() => {});
-                    }}
-                  >
-                    <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {(useLocale(), m.tree_paste())}</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                </Show>
-                <Show when={props.onAddToChat}>
-                  {/* The whole workspace as a chat context chip — the host
-                      builds a subtree listing for the pseudo-entry (path ""). */}
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() =>
-                      props.onAddToChat?.(
-                        { kind: "directory", name: propsRoot.root().name, path: "" },
-                        rootId,
-                      )
-                    }
-                  >
-                    <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {(useLocale(), m.ai_add_to_chat())}</span>
-                  </DropdownMenuItem>
-                </Show>
-                <DropdownMenuItem
-                  class="gap-2"
-                  onSelect={() => {
-                    if (nextRootBulkAction() === "expand") {
-                      if (isRootCollapsed()) props.onToggleRootCollapsed?.(rootId);
-                      triggerRootExpandAll();
-                    } else {
-                      triggerRootCollapseAll();
-                    }
-                  }}
-                >
-                  <span class="flex items-center gap-2">
-                    <Show when={nextRootBulkAction() === "expand"} fallback={<CollapseIcon width={14} height={14} />}>
-                      <ExpandIcon width={14} height={14} />
-                    </Show>
-                    {(useLocale(), nextRootBulkAction() === "expand" ? m.tree_expand_all() : m.tree_collapse_all())}
-                  </span>
-                </DropdownMenuItem>
-                <Show when={props.onRevealInFileManager}>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => props.onRevealInFileManager!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
-                  >
-                    <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {(useLocale(), m.tree_reveal_file_manager())}</span>
-                  </DropdownMenuItem>
-                </Show>
-                <Show when={props.onCopyPath}>
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => props.onCopyPath!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
-                  >
-                    <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {(useLocale(), m.tree_copy_path())}</span>
-                  </DropdownMenuItem>
-                </Show>
-                <Show when={props.onCloseRoot}>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    class="gap-2"
-                    onSelect={() => {
-                      closes = true;
-                      props.onCloseRoot!(rootId);
-                    }}
-                  >
-                    <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_workspace())}</span>
-                  </DropdownMenuItem>
-                </Show>
-              </DropdownMenuContent>
-            </DropdownMenu>
+          <div class="workspace-root-actions has-[[aria-expanded=true]]:!pointer-events-auto has-[[aria-expanded=true]]:!opacity-100">
+            <DropdownMenuTrigger
+              as="button"
+              controller={actionsMenu}
+              class="workspace-root-btn"
+              aria-label={(useLocale(), m.tree_workspace_actions())}
+              title={(useLocale(), m.tree_workspace_actions())}
+              onClick={(e: MouseEvent) => e.stopPropagation()}
+            >
+              <IconEllipsisVertical width={14} height={14} />
+            </DropdownMenuTrigger>
           </div>
         </div>
+        {/* Outside the header, as the menu of a row is outside the row (MRK-46). */}
+        <DropdownMenu controller={actionsMenu} onOpenChange={(open: boolean) => { if (open) opensField = closes = false; }}>
+          <DropdownMenuContent class="min-w-48" finalFocus={focusAfterMenu}>
+            <Show when={props.onCreate}>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => {
+                  opensField = true;
+                  if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
+                  app.setCreatingAt({ parentPath: "", rootId, kind: "file" });
+                }}
+              >
+                <span class="flex items-center gap-2"><IconFilePlus width={14} height={14} /> {(useLocale(), m.tree_new_file())}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => {
+                  opensField = true;
+                  if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
+                  app.setCreatingAt({ parentPath: "", rootId, kind: "folder" });
+                }}
+              >
+                <span class="flex items-center gap-2"><IconFolderPlus width={14} height={14} /> {(useLocale(), m.tree_new_folder())}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </Show>
+            <Show when={(() => {
+              const c = app.moveClipboard();
+              if (!c) return false;
+              if (c.mode === "copy") return !!props.onCopy;
+              // Cut to this root's top makes sense unless it is already a
+              // top-level entry of THIS same root (a no-op).
+              return props.onMove && (c.rootId !== rootId || c.entry.path.includes("/"));
+            })()}>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => {
+                  const c = app.moveClipboard();
+                  if (!c) return;
+                  app.setMoveClipboard(null);
+                  const handler = c.mode === "cut" ? props.onMove : props.onCopy;
+                  void Promise.resolve(handler?.(c.entry, "", c.rootId, rootId)).catch(() => {});
+                }}
+              >
+                <span class="flex items-center gap-2"><IconClipboardPaste width={14} height={14} /> {(useLocale(), m.tree_paste())}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </Show>
+            <Show when={props.onAddToChat}>
+              {/* The whole workspace as a chat context chip — the host
+                  builds a subtree listing for the pseudo-entry (path ""). */}
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() =>
+                  props.onAddToChat?.(
+                    { kind: "directory", name: propsRoot.root().name, path: "" },
+                    rootId,
+                  )
+                }
+              >
+                <span class="flex items-center gap-2"><IconSparkles width={14} height={14} /> {(useLocale(), m.ai_add_to_chat())}</span>
+              </DropdownMenuItem>
+            </Show>
+            <DropdownMenuItem
+              class="gap-2"
+              onSelect={() => {
+                if (nextRootBulkAction() === "expand") {
+                  if (isRootCollapsed()) props.onToggleRootCollapsed?.(rootId);
+                  triggerRootExpandAll();
+                } else {
+                  triggerRootCollapseAll();
+                }
+              }}
+            >
+              <span class="flex items-center gap-2">
+                <Show when={nextRootBulkAction() === "expand"} fallback={<CollapseIcon width={14} height={14} />}>
+                  <ExpandIcon width={14} height={14} />
+                </Show>
+                {(useLocale(), nextRootBulkAction() === "expand" ? m.tree_expand_all() : m.tree_collapse_all())}
+              </span>
+            </DropdownMenuItem>
+            <Show when={props.onRevealInFileManager}>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => props.onRevealInFileManager!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
+              >
+                <span class="flex items-center gap-2"><IconFolderOpen width={14} height={14} /> {(useLocale(), m.tree_reveal_file_manager())}</span>
+              </DropdownMenuItem>
+            </Show>
+            <Show when={props.onCopyPath}>
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => props.onCopyPath!({ name: propsRoot.root().name, kind: "directory", path: "" }, rootId)}
+              >
+                <span class="flex items-center gap-2"><IconClipboard width={14} height={14} /> {(useLocale(), m.tree_copy_path())}</span>
+              </DropdownMenuItem>
+            </Show>
+            <Show when={props.onCloseRoot}>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                class="gap-2"
+                onSelect={() => {
+                  closes = true;
+                  props.onCloseRoot!(rootId);
+                }}
+              >
+                <span class="flex items-center gap-2"><IconFolderX width={14} height={14} /> {(useLocale(), m.tree_close_workspace())}</span>
+              </DropdownMenuItem>
+            </Show>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Show when={!propsRoot.root().collapsed}>
           <Show when={createRequest()} keyed>
             {(request) => <NewEntryRow request={request} indent={24} onCreate={props.onCreate} />}

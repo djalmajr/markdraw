@@ -77,6 +77,24 @@ const SINGLE_ROOT: WorkspaceRoot[] = [
   ]),
 ];
 
+/** happy-dom has no `showPopover`, and ui-sdk then moves every popup to the end
+ *  of the body. With it, as in the app, a popup stays where it is written. */
+function keepPopupsInPlace(): () => void {
+  const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+  proto.showPopover = proto.hidePopover = () => {};
+  return () => {
+    delete proto.showPopover;
+    delete proto.hidePopover;
+  };
+}
+
+/** The button of a menu is made again when its menu is ready, one turn after the
+ *  tree is on the page: ask for it only then. */
+async function menusReady(): Promise<void> {
+  await Promise.resolve();
+  flush();
+}
+
 describe("FileTree", () => {
   it("reveals a selected descendant without untracked-read warnings and names row menus", () => {
     const warn = vi.spyOn(console, "warn");
@@ -462,7 +480,7 @@ describe("FileTree", () => {
       expect(onAddToChat.mock.calls[1]![0]).toMatchObject({ kind: "directory", path: "notes/deep" });
     });
 
-    it("offers 'Add to chat' in the workspace-root menu with a path:'' pseudo-entry", () => {
+    it("offers 'Add to chat' in the workspace-root menu with a path:'' pseudo-entry", async () => {
       const onAddToChat = vi.fn();
       const { container } = render(() => (
         <AppProvider state={makeAppStub()}>
@@ -475,6 +493,7 @@ describe("FileTree", () => {
           />
         </AppProvider>
       ));
+      await menusReady();
       const trigger = container.querySelector<HTMLElement>(".workspace-root-btn");
       expect(trigger).not.toBeNull();
       fireEvent.pointerDown(trigger!, { button: 0, pointerType: "mouse" });
@@ -799,6 +818,35 @@ describe("FileTree", () => {
       expect(tree.opened()).toEqual(["r1:README.md", "r1:todo.md"]);
       expect(tree.overlay()).toBeNull();
       expect(tree.onMove).not.toHaveBeenCalled();
+    });
+
+    // MRK-46: a drag starts on the row, and not on what is in its menu.
+    it.each([
+      ["the menu of a row", () => screen.getByRole("menuitem", { name: /^Cut/ })],
+      ["the menu of the workspace", () => screen.getByRole("menuitem", { name: /^(Collapse|Expand) all/i })],
+      ["the row", () => document.querySelector<HTMLElement>('.tree-item[data-path="README.md"] .tree-name')!],
+    ] as const)("a drag from %s", async (from, find) => {
+      restore.push(keepPopupsInPlace());
+      const tree = mountTree();
+      await settle();
+      if (from !== "the row") {
+        const button = from === "the menu of a row"
+          ? tree.row("README.md").querySelector<HTMLElement>(".tree-item-more")!
+          : document.querySelector<HTMLElement>(".workspace-root-btn")!;
+        fireEvent.click(button, { detail: 1 });
+        flush();
+        await screen.findByRole("menu");
+      }
+      const mouse = { button: 0, buttons: 1, isPrimary: true, pointerId: 1, pointerType: "mouse" };
+      fireEvent.pointerDown(find(), { ...mouse, clientX: 10, clientY: 10 });
+      for (const y of [30, 60]) {
+        fireEvent.pointerMove(document, { ...mouse, clientX: 10, clientY: y });
+        await settle();
+      }
+      flush();
+      expect(tree.overlay()).toBe(from === "the row" ? "README.md" : null);
+      fireEvent.pointerUp(document, { ...mouse, clientX: 10, clientY: 60 });
+      await settle();
     });
 
     // MRK-191: the same keys, on the row of a folder.
@@ -2299,7 +2347,14 @@ describe("FileTree controls by keyboard (MRK-201)", () => {
 
 describe("FileTree after the menu of a row (MRK-201)", () => {
   let restore = () => {};
-  beforeEach(() => { restore = mockVisibleOffsetParent(); });
+  beforeEach(() => {
+    const layout = mockVisibleOffsetParent();
+    const popups = keepPopupsInPlace();
+    restore = () => {
+      popups();
+      layout();
+    };
+  });
   afterEach(() => {
     cleanup();
     restore();
@@ -2350,7 +2405,9 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
     nav.addEventListener("focus", told);
     return told;
   };
-  async function openMenu(button: HTMLElement): Promise<void> {
+  async function openMenu(find: () => HTMLElement): Promise<void> {
+    await menusReady();
+    const button = find();
     button.focus();
     fireEvent.click(button, { detail: 0 });
     flush();
@@ -2375,7 +2432,7 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
   it.each(["mouse", "keyboard"] as const)("Copy then Ctrl+V pastes, and the arrows go on from the row: %s", async (how) => {
     const { current, more, nav, onCopy } = mount();
     expect(current()).toBe("a.md");
-    await openMenu(more("b.md"));
+    await openMenu(() => more("b.md"));
     choose[how]("Copy");
     await waitFor(() => expect(document.activeElement).toBe(nav));
     expect(current()).toBe("b.md");
@@ -2387,7 +2444,7 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
 
   it("Cut then Ctrl+V on a folder moves the entry", async () => {
     const { more, nav, onMove, current } = mount();
-    await openMenu(more("b.md"));
+    await openMenu(() => more("b.md"));
     choose.keyboard("Cut");
     await waitFor(() => expect(document.activeElement).toBe(nav));
     press("End");
@@ -2398,7 +2455,7 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
 
   it("Escape goes to the tree, on the row of the menu", async () => {
     const { current, more, nav } = mount();
-    await openMenu(more("c.md"));
+    await openMenu(() => more("c.md"));
     press("Escape");
     await waitFor(() => expect(document.activeElement).toBe(nav));
     expect(current()).toBe("c.md");
@@ -2417,7 +2474,7 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
 
   it("the menu of the workspace goes to the tree, on the workspace", async () => {
     const { current, nav } = mount();
-    await openMenu(screen.getByRole("button", { name: "Workspace actions" }));
+    await openMenu(() => screen.getByRole("button", { name: "Workspace actions" }));
     press("Escape");
     await waitFor(() => expect(document.activeElement).toBe(nav));
     expect(current()).toBeUndefined();
@@ -2428,7 +2485,7 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
     let finish = () => {};
     const onRename = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
     const { more, nav, row } = mount({ onRename });
-    await openMenu(more("b.md"));
+    await openMenu(() => more("b.md"));
     const passed = focusOf(nav);
     choose.keyboard("Rename");
     const name = () => row("b.md").querySelector<HTMLElement>(".tree-name")!;
@@ -2447,7 +2504,7 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
 
   it.each(["the row", "the workspace"])("New File keeps the focus in its field: menu of %s", async (menu) => {
     const { more, nav } = mount();
-    await openMenu(menu === "the row" ? more("b.md") : screen.getByRole("button", { name: "Workspace actions" }));
+    await openMenu(() => menu === "the row" ? more("b.md") : screen.getByRole("button", { name: "Workspace actions" }));
     const passed = focusOf(nav);
     choose.keyboard("New File");
     const field = await waitFor(() => {
@@ -2462,11 +2519,11 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
 
   it("a name given up does not keep the next menu from going to the tree", async () => {
     const { current, more, nav, row } = mount();
-    await openMenu(more("b.md"));
+    await openMenu(() => more("b.md"));
     choose.keyboard("Rename");
     await waitFor(() => expect(document.activeElement).toBe(row("b.md").querySelector(".tree-name")));
     press("Escape");
-    await openMenu(more("b.md"));
+    await openMenu(() => more("b.md"));
     press("Escape");
     await waitFor(() => expect(document.activeElement).toBe(nav));
     expect(current()).toBe("b.md");
@@ -2485,7 +2542,7 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
 
   it("a row deleted with its menu open leaves the focus on the tree", async () => {
     const { more, nav, setEntries } = mount();
-    await openMenu(more("b.md"));
+    await openMenu(() => more("b.md"));
     item("Copy").focus();
     setEntries(LIST.filter((e) => e.path !== "b.md"));
     flush();
@@ -2497,7 +2554,7 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
     const { more, nav, setEntries, setShowAllFiles, current } = mount();
     setEntries([...LIST, file("data.bin")]);
     flush();
-    await openMenu(more("data.bin"));
+    await openMenu(() => more("data.bin"));
     item("Copy").focus();
     setShowAllFiles(false);
     flush();
@@ -2508,40 +2565,84 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
     expect(current()).toBe("a.md");
   });
 
-  it.each(["mouse", "keyboard"] as const)("a command of the menu does not reach the row: %s", async (how) => {
-    const calls: string[] = [];
-    const told = (name: string) => (entry: FSEntry) => void calls.push(`${name} ${entry.path}`);
-    const { more, row } = mount({
-      onSelect: told("open"),
-      onDoubleClickFile: told("pin"),
-      onOpenInNewTab: told("tab"),
-      onAddToChat: told("chat"),
-      onDelete: told("trash"),
-    });
-    for (const [name, call] of [
-      ["Copy", null], ["Cut", null], ["Open in New Tab", "tab b.md"], ["Add to chat", "chat b.md"], ["Move to Trash", "trash b.md"],
-    ] as const) {
-      calls.length = 0;
-      await openMenu(more("b.md"));
-      const target = item(name);
-      fireEvent.mouseDown(target, { button: 1 });
-      fireEvent.dblClick(target);
+  /** Opens one of the two menus of a row, and says where it is in the page. */
+  async function openFrom(which: "button" | "right click", tree: ReturnType<typeof mount>, path: string) {
+    if (which === "button") await openMenu(() => tree.more(path));
+    else {
+      await menusReady();
+      fireEvent.contextMenu(tree.row(path), { button: 2 });
       flush();
-      expect(calls, name).toEqual([]);
-      choose[how](name);
-      expect(calls, name).toEqual(call ? [call] : []);
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     }
-    // The row itself still opens the file.
-    fireEvent.click(row("b.md").querySelector(".tree-name")!);
-    fireEvent.dblClick(row("b.md"));
-    flush();
-    expect(calls).toEqual([`trash b.md`, "open b.md", "pin b.md"]);
+    const menu = await screen.findByRole("menu");
+    // In the page of the app the menu is in the tree, and not in the row.
+    expect(tree.nav.contains(menu)).toBe(true);
+    expect(tree.row(path).contains(menu)).toBe(false);
+    return menu;
+  }
+
+  describe.each(["button", "right click"] as const)("the menu of the %s", (which) => {
+    it.each(["mouse", "keyboard"] as const)("a command does not reach the row: %s", async (how) => {
+      const calls: string[] = [];
+      const told = (name: string) => (entry: FSEntry) => void calls.push(`${name} ${entry.path}`);
+      const tree = mount({
+        onSelect: told("open"),
+        onDoubleClickFile: told("pin"),
+        onOpenInNewTab: told("tab"),
+        onAddToChat: told("chat"),
+        onDelete: told("trash"),
+      });
+      for (const [name, call] of [
+        ["Copy", null], ["Cut", null], ["Open in New Tab", "tab b.md"], ["Add to chat", "chat b.md"], ["Move to Trash", "trash b.md"],
+      ] as const) {
+        calls.length = 0;
+        const menu = await openFrom(which, tree, "b.md");
+        const target = item(name);
+        fireEvent.mouseDown(target, { button: 1 });
+        fireEvent.dblClick(target);
+        fireEvent.contextMenu(target, { button: 2 });
+        flush();
+        expect(calls, name).toEqual([]);
+        // The right click inside it opens no other menu.
+        expect(screen.getAllByRole("menu"), name).toEqual([menu]);
+        choose[how](name);
+        expect(calls, name).toEqual(call ? [call] : []);
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      }
+      // The row itself still opens the file.
+      fireEvent.click(tree.row("b.md").querySelector(".tree-name")!);
+      fireEvent.dblClick(tree.row("b.md"));
+      flush();
+      expect(calls).toEqual([`trash b.md`, "open b.md", "pin b.md"]);
+    });
+
+    it("its keys stay in it: the arrows, Home and End do not move the mark of the tree", async () => {
+      const tree = mount();
+      await openFrom(which, tree, "b.md");
+      const before = tree.current();
+      for (const key of ["ArrowDown", "ArrowUp", "End", "Home", "x"]) press(key);
+      expect(tree.current()).toBe(before);
+      expect(screen.getAllByRole("menu")).toHaveLength(1);
+    });
+
+    it.each(["Escape", "a press outside"])("%s closes it and opens nothing", async (how) => {
+      const onSelect = vi.fn();
+      const tree = mount({ onSelect });
+      await openFrom(which, tree, "b.md");
+      if (how === "Escape") press("Escape");
+      else {
+        const outside = tree.row("c.md");
+        fireEvent.pointerDown(outside, { button: 0, pointerType: "mouse" });
+        fireEvent.pointerUp(outside, { button: 0, pointerType: "mouse" });
+        flush();
+      }
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(onSelect).not.toHaveBeenCalled();
+    });
   });
 
   it("a deleted row does not become the current one", async () => {
     const { current, more, nav, setEntries } = mount();
-    await openMenu(more("b.md"));
+    await openMenu(() => more("b.md"));
     setEntries(LIST.filter((e) => e.path !== "b.md"));
     flush();
     await waitFor(() => expect(document.activeElement).toBe(nav));
@@ -2553,7 +2654,14 @@ describe("FileTree after the menu of a row (MRK-201)", () => {
 
 describe("FileTree when a workspace closes (MRK-201)", () => {
   let restore = () => {};
-  beforeEach(() => { restore = mockVisibleOffsetParent(); });
+  beforeEach(() => {
+    const layout = mockVisibleOffsetParent();
+    const popups = keepPopupsInPlace();
+    restore = () => {
+      popups();
+      layout();
+    };
+  });
   afterEach(() => {
     cleanup();
     restore();
@@ -2594,6 +2702,7 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     };
   }
   async function openMenu() {
+    await menusReady();
     const button = screen.getAllByRole("button", { name: "Workspace actions" })[1]!;
     button.focus();
     fireEvent.click(button, { detail: 0 });
@@ -2644,10 +2753,17 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     goesOn(tree);
   });
 
-  it("a double click in the menu does not fold the workspace", async () => {
+  it("a click or a double click in the menu does not select or fold the workspace", async () => {
     const tree = two();
-    fireEvent.dblClick(await openMenu());
+    const close = await openMenu();
+    const header = screen.getByText("two").closest(".workspace-root-header")!;
+    expect(tree.nav.contains(close)).toBe(true);
+    expect(header.contains(close)).toBe(false);
+    // The edge of the menu, where no command is.
+    fireEvent.click(screen.getByRole("menu"), { detail: 1 });
+    fireEvent.dblClick(close);
     flush();
+    expect(document.querySelector(".workspace-root-active")).toBeNull();
     expect(tree.onToggleRootCollapsed).not.toHaveBeenCalled();
     fireEvent.dblClick(screen.getByText("two"));
     expect(tree.onToggleRootCollapsed.mock.calls).toEqual([["r2"]]);

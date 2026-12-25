@@ -211,7 +211,7 @@ describe("the controls of the window by the keyboard", () => {
   test(
     "the help shows the recorded keys, and F11 is refused",
     { platforms: ["tauri"] },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
       const nav = screen.getByRole("navigation");
       await nav.press("Control+,");
@@ -232,7 +232,12 @@ describe("the controls of the window by the keyboard", () => {
       await expect(dialog).toBeHidden();
       await nav.press("Control+/");
       const help = screen.getByRole("dialog", "Keyboard shortcuts");
-      await expect(help.getByRole("listitem").filter({ hasText: /Open AI chat[\s\S]*J/ })).toBeVisible();
+      await expect(help).toBeVisible();
+      await expect
+        .poll(async () => String(await tauri.evalJs(
+          `Array.from(document.querySelectorAll('.shortcuts-help-row')).filter((row) => row.querySelector('.shortcuts-help-desc').textContent.trim() === 'Open AI chat').map((row) => row.querySelector('.shortcuts-help-keys').textContent.trim()).join(' | ')`,
+        )), { timeout: 10_000 })
+        .toBe("Ctrl+J");
     },
   );
 });
