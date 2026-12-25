@@ -1,32 +1,14 @@
-// Bugbash CP-13 + CP-14 (command-palette-run explore triage,
-// 2026-12-16, phase 1 static): CP-13 — Chat history search never
-// matched: "new", "New", "new chat", "NEW CHAT" all hid the two
-// listed "New chat" entries; CP-14 — a no-match query showed "No
-// chats yet" although chats exist. Verdict: app defect (one
-// dialog, two facets). CP-13: untitled sessions carry title ""
-// (createSession in
-// packages/ui/src/composables/create-ai-chat-sessions.ts:350;
-// auto-title only after the first user message at :264), the menu
-// displays them via the "New chat" fallback
-// (packages/ui/src/components/chat-history-menu.tsx:63 `s.title ||
-// props.defaultTitle`), but searchChatSessions filters the RAW
-// title (packages/core/src/ai-chat-sessions.ts:390, filter at
-// :396) — "" never contains "new", so displayed text is
-// unsearchable. CP-14: the empty paragraph is unconditional on
-// the filtered grouping (chat-history-menu.tsx:150-151), reusing
-// the genuinely-empty "No chats yet" for no-match searches.
-// Expected failure until search matches the displayed label
-// (fallback title included) and no-match gets its own message.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators; the
-// history list is read via DOM because the strip tab shares the
-// "New chat" name).
+// Bugbash CP-13 + CP-14 (command-palette-run explore triage, 2026-12-16), fixed
+// in MRK-58 and MRK-59: "new" in "Search chats…" hid the listed "New chat"
+// entries, and a search without a match said "No chats yet". The history list
+// is read by the DOM because the tab of the chat has the same name.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -73,7 +55,6 @@ describe("bugbash CP-13/CP-14 chat history search", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "CP-13 app defect: searchChatSessions filters the raw persisted title ('' for untitled sessions, ai-chat-sessions.ts:396) while the menu displays the 'New chat' fallback (chat-history-menu.tsx:63), so displayed text never matches",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -86,16 +67,15 @@ describe("bugbash CP-13/CP-14 chat history search", () => {
 
       await search.fill("new");
       // Correct behaviour: the displayed label is searchable.
-      expect(String(await tauri.evalJs(HISTORY_TEXT_JS))).toContain("New chat");
+      expect(await settled(async () => String(await tauri.evalJs(HISTORY_TEXT_JS)))).toContain("New chat");
     },
   );
 
   test(
-    "a no-match query says no matching chats, not 'No chats yet'",
+    "a no-match query says that no chat matches, not 'No chats yet'",
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "CP-14 app defect (copy, low): the filtered-empty state reuses ai_history_empty 'No chats yet' (chat-history-menu.tsx:150-151) even when chats exist but none match",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -104,7 +84,7 @@ describe("bugbash CP-13/CP-14 chat history search", () => {
       await expect(search).toBeVisible();
 
       await search.fill("zzz-none");
-      await expect(screen.getByText(/no matching/i)).toBeVisible();
+      await expect(screen.getByText("No chat matches your search.")).toBeVisible();
     },
   );
 });

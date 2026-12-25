@@ -17,7 +17,7 @@ import { Toolbar } from "./toolbar.tsx";
 import { FileTree } from "./file-tree.tsx";
 import { EmptyState } from "./empty-state.tsx";
 import { Toaster } from "./ui/toast.tsx";
-import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { ConfirmDialog, confirm } from "./confirm-dialog.tsx";
 import { AboutDialog } from "./about-dialog.tsx";
 import { PaneView, fromPaneDropDndId } from "./pane-view.tsx";
 import { PaneSplitter } from "./pane-splitter.tsx";
@@ -630,6 +630,27 @@ export function AppShell(props: AppShellProps) {
     return entries;
   });
 
+  /** "Delete" of a chat, from its tab and from the history: it asks first,
+   *  unless there is nothing to lose. */
+  async function askDeleteChat(id: string): Promise<void> {
+    const find = () => s.aiSessions.allSessions().find((chat) => chat.id === id);
+    const chat = find();
+    if (!chat) return;
+    const field = s.aiSessions.activeId() === id
+      ? document.querySelector<HTMLTextAreaElement>(".ai-panel .ai-composer-input")
+      : null;
+    if (s.chatHasContent(id) || field?.value.trim()) {
+      const confirmed = await confirm({
+        title: m.ai_chat_delete_title(),
+        description: m.ai_chat_delete_description({ title: chat.title || m.ai_chat_default_title() }),
+        confirmLabel: m.ai_chat_delete(),
+        variant: "destructive",
+      });
+      if (!confirmed || !find()) return;
+    }
+    s.deleteChat(id);
+  }
+
   /** Focus the chat composer only once NO Kobalte menu remains mounted.
    *  Kobalte keeps the menu (focus containment included) through its exit
    *  animation, so focusing from — or shortly after — a menu item's onSelect
@@ -707,7 +728,7 @@ export function AppShell(props: AppShellProps) {
       onRenameChat={s.renameChat}
       onExportChat={s.exportChat}
       onArchiveChat={s.archiveChat}
-      onDeleteChat={s.deleteChat}
+      onDeleteChat={(id) => void askDeleteChat(id)}
       onOpenSpecial={s.openSpecial}
       historySlot={
         <ChatHistoryMenu
@@ -717,7 +738,7 @@ export function AppShell(props: AppShellProps) {
           onActivate={s.openChatFromHistory}
           onArchive={s.archiveChat}
           onRestore={s.openChatFromHistory}
-          onDelete={s.deleteChat}
+          onDelete={askDeleteChat}
           onForkSession={s.forkChat}
         />
       }

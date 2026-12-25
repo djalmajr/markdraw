@@ -88,7 +88,7 @@ Cobertura existente por jornada, conforme o relatório de descoberta aprovado. `
 | `ai-attachments-and-context` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:398`, `packages/ui/src/components/ai-panel.vtest.tsx:422`, `packages/ui/src/components/ai-panel.vtest.tsx:1304-2291` |
 | `ai-inline-selection-actions` | partial | `apps/desktop/src/lib/selection-shortcut.test.ts`, `packages/ui/src/composables/create-ai-inline-store.vtest.ts` |
 | `ai-model-and-mode-selection` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:349`, `packages/ui/src/components/ai-panel.vtest.tsx:365`, `packages/ui/src/components/ai-elements/model-selector.vtest.tsx` |
-| `ai-history-threads` | partial | `packages/ui/src/components/chat-history-menu.vtest.tsx:51-119`, `packages/core/src/ai-chat-sessions.test.ts` |
+| `ai-history-threads` | partial | `packages/ui/src/components/chat-history-menu.vtest.tsx`, `packages/core/src/ai-chat-sessions.test.ts` |
 | `ai-empty-states` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:148` |
 | `ai-plan-mode` | yes | `packages/ui/src/components/ai-plan.vtest.tsx`, `apps/desktop/src/lib/ai-artifacts.test.ts` |
 | `mcp-add-stdio-server` | yes | `apps/desktop/e2e/specs/mcp.webview.test.ts:62-132`, `packages/ui/src/components/settings-dialog.vtest.tsx`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47` |
