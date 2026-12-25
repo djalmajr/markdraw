@@ -177,6 +177,8 @@ function makeState(paneManager: ReturnType<typeof createPaneManager>): AppState 
     showHiddenEntries: () => false,
     respectGitignore: () => true,
     pushRecentFolder: () => {},
+    handleRecentFilesMoved: () => {},
+    handleRecentFilesTrashed: () => {},
     addRoot: () => {},
     removeRoot: () => {},
     updateRootEntries: () => {},

@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { IndexedFile } from "@markdraw/core/file-index.ts";
 import { fuzzyFilter, type RankedResult } from "@markdraw/core/fuzzy.ts";
 import * as m from "@markdraw/i18n";
@@ -10,8 +10,11 @@ export interface QuickOpenProps {
   files: readonly IndexedFile[];
   /** Set of `${rootId}::${path}` keys; the caller passes the recents map
    *  built from `getRecentFiles()` so recently-opened files surface ahead
-   *  of equal-quality matches. */
+   *  of equal-quality matches, in the order of the set. */
   recents?: ReadonlySet<string>;
+  /** No folder is open, so there is no file to look for. */
+  noFolder?: boolean;
+  onOpenFolder?: () => void;
   onSelect: (file: IndexedFile) => void;
   onClose: () => void;
 }
@@ -19,13 +22,20 @@ export interface QuickOpenProps {
 const VISIBLE_LIMIT = 50;
 
 export function QuickOpen(props: QuickOpenProps) {
+  // The ranker puts the recent files first, but keeps the order it receives.
+  const files = createMemo<readonly IndexedFile[]>(() => {
+    const rank = new Map([...(props.recents ?? [])].map((key, index) => [key, index]));
+    if (rank.size === 0) return props.files;
+    const rankOf = (file: IndexedFile) => rank.get(`${file.rootId}::${file.path}`) ?? rank.size;
+    return [...props.files].sort((a, b) => rankOf(a) - rankOf(b));
+  });
   return (
     <Palette<RankedResult>
       open={props.open}
       items={
         // Wrap the file list as ranked results so the filter and the row
         // renderer share the same shape (with name/path positions).
-        props.files.map<RankedResult>((file) => ({
+        files().map<RankedResult>((file) => ({
           file,
           score: 0,
           namePositions: [],
@@ -33,7 +43,7 @@ export function QuickOpen(props: QuickOpenProps) {
         }))
       }
       filter={(query) =>
-        fuzzyFilter(query, props.files, {
+        fuzzyFilter(query, files(), {
           recents: props.recents,
           limit: VISIBLE_LIMIT,
         })
@@ -42,6 +52,9 @@ export function QuickOpen(props: QuickOpenProps) {
       placeholder={(useLocale(), m.find_placeholder())}
       ariaLabel={(useLocale(), m.find_placeholder())}
       emptyItemsMessage={(useLocale(), m.quick_open_empty())}
+      notice={props.noFolder
+        ? { text: (useLocale(), m.search_needs_folder()), onOpenFolder: props.onOpenFolder }
+        : undefined}
       emptyResultsMessage={(useLocale(), m.find_in_files_no_results())}
       renderRow={(result) => <Row result={result} />}
       onSelect={(result) => props.onSelect(result.file)}

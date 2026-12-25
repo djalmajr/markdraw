@@ -9,6 +9,9 @@ import { Palette } from "./palette.tsx";
 export interface WorkspaceSymbolPaletteProps {
   open: boolean;
   symbols: readonly WorkspaceSymbol[];
+  /** No folder is open, so there is no document to look in. */
+  noFolder?: boolean;
+  onOpenFolder?: () => void;
   onSelect: (symbol: WorkspaceSymbol) => void;
   onClose: () => void;
 }
@@ -30,6 +33,9 @@ export function WorkspaceSymbolPalette(props: WorkspaceSymbolPaletteProps) {
       placeholder={(useLocale(), m.find_workspace_heading_placeholder())}
       ariaLabel={(useLocale(), m.find_workspace_heading_placeholder())}
       emptyItemsMessage={(useLocale(), m.workspace_symbols_empty())}
+      notice={props.noFolder
+        ? { text: (useLocale(), m.search_needs_folder()), onOpenFolder: props.onOpenFolder }
+        : undefined}
       emptyResultsMessage={(useLocale(), m.symbol_palette_no_results())}
       renderRow={(s) => <Row symbol={s} />}
       onSelect={props.onSelect}

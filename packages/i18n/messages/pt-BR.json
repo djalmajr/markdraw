@@ -244,6 +244,8 @@
   "palette_empty": "Nada para mostrar",
   "command_palette_empty": "Nenhum comando disponível",
   "command_palette_no_results": "Nenhum comando correspondente",
+  "search_needs_folder": "Abra uma pasta para buscar nos arquivos dela.",
+  "symbols_need_document": "Abra um documento para ver os símbolos dele.",
   "quick_open_empty": "Nenhum arquivo no workspace",
   "symbol_palette_empty": "Nenhum título neste documento",
   "symbol_palette_no_results": "Nenhum título correspondente",

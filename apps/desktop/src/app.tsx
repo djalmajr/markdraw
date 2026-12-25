@@ -3,7 +3,7 @@ import { createConverter } from "@markdraw/core/converter.ts";
 import ConvertWorker from "@markdraw/core/convert-worker.ts?worker";
 import type { IndexedFile } from "@markdraw/core/file-index.ts";
 import type { Command } from "@markdraw/core/command-palette.ts";
-import { getRecentFiles, type RecentFile } from "@markdraw/core/recent-files.ts";
+import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { makeTabId, type TabState } from "@markdraw/core/tabs.ts";
 import { getVersion } from "@tauri-apps/api/app";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -1249,7 +1249,7 @@ export function App() {
     if (!api) {
       return Promise.resolve("No active editor is available to apply the edit.");
     }
-    return Promise.resolve(api.proposeDiff(edit.find, edit.replace).message);
+    return Promise.resolve(state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)).message);
   }
 
   async function refreshMcpStatuses(): Promise<void> {
@@ -1677,7 +1677,6 @@ export function App() {
   // Quick Open (Cmd/Ctrl+P) overlay visibility — owned here so the keyboard
   // handler can toggle it without round-tripping through AppShell.
   const [quickOpenVisible, setQuickOpenVisible] = createSignal(false);
-  const [recentFilesVersion, setRecentFilesVersion] = createSignal(0);
   // Shortcuts help (Cmd/Ctrl+/ + toolbar menu item) — same pattern.
   const [shortcutsHelpVisible, setShortcutsHelpVisible] = createSignal(false);
   const [aboutOpen, setAboutOpen] = createSignal(false);
@@ -2590,7 +2589,7 @@ export function App() {
           { created, opened, path: target.absPath },
         );
       }
-      await handleLoadFileWithTab(entry, rootId);
+      await tabActions.openForAssistant(entry, rootId);
       opened = true;
     }
     const api = await waitForExcalidrawFrame(target.absPath);
@@ -2677,7 +2676,7 @@ export function App() {
           file: { created, opened, path: target.absPath },
         };
       }
-      await handleLoadFileWithTab(entry, target.root);
+      await tabActions.openForAssistant(entry, target.root);
       opened = true;
     }
     bumpExcalidrawReload(target.absPath);
@@ -2690,24 +2689,25 @@ export function App() {
   }
 
   async function handleOpenRecentFile(recentFile: RecentFile) {
+    // The tab stays temporary, so the list is told here, before any wait.
+    state.pushRecentFile({
+      entry: { kind: "file", name: recentFile.name, path: recentFile.path },
+      rootName: recentFile.rootName,
+      rootPath: recentFile.rootPath,
+    });
     const opened = await folder.openFolderPath(recentFile.rootPath);
     if (!opened) {
-      state.handleRemoveRecentFile(recentFile.path, recentFile.rootPath);
+      state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       state.handleRemoveRecentFolder(recentFile.rootPath);
       return;
     }
 
     const entry = state.findEntryByPath(recentFile.path, recentFile.rootPath);
     if (!entry || entry.kind !== "file") {
-      state.handleRemoveRecentFile(recentFile.path, recentFile.rootPath);
+      state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       return;
     }
 
-    state.pushRecentFile({
-      entry,
-      rootName: state.rootName(),
-      rootPath: recentFile.rootPath,
-    });
     await handleLoadFileWithTab(entry, recentFile.rootPath);
   }
 
@@ -3130,22 +3130,15 @@ export function App() {
   // the fuzzy ranker can boost recently-opened files. In desktop the rootId
   // equals the absolute root path (set by `folder.openFolderPath`), so the
   // keys map 1:1 with `RecentFile.{rootPath, path}`.
-  const quickOpenRecents = createMemo<ReadonlySet<string>>(() => {
-    recentFilesVersion(); // bump key forces re-read after a Quick Open pick
-    return new Set(getRecentFiles().map((f) => `${f.rootPath}::${f.path}`));
-  });
+  const quickOpenRecents = createMemo<ReadonlySet<string>>(
+    () => new Set(state.recentFiles().map((f) => `${f.rootPath}::${f.path}`)),
+  );
 
   async function handleQuickOpenSelect(file: IndexedFile) {
     setQuickOpenVisible(false);
     const entry = state.findEntryByPath(file.path, file.rootId);
     if (!entry || entry.kind !== "file") return;
 
-    state.pushRecentFile({
-      entry,
-      rootName: file.rootName,
-      rootPath: file.rootId,
-    });
-    setRecentFilesVersion((v) => v + 1);
     await handleOpenInNewTab(entry, file.rootId);
   }
 
@@ -3428,7 +3421,6 @@ export function App() {
         title: m.command_workspace_symbols(),
         shortcut: commandKeys("nav.workspaceSymbols"),
         run: () => {
-          if (rootPaths().size === 0) return;
           setWorkspaceSymbolPaletteVisible(true);
         },
       },
@@ -3892,7 +3884,8 @@ export function App() {
         },
         "tab.reopen": (ev) => {
           ev.preventDefault();
-          tabStore().reopenClosedTab();
+          const reopened = tabStore().reopenClosedTab();
+          if (reopened?.isPinned) state.handleFileKept(reopened.rootId, reopened.filePath);
         },
         "tab.next": (ev) => {
           ev.preventDefault();
@@ -3906,7 +3899,6 @@ export function App() {
           // preventDefault even on an empty workspace so the webview's native
           // print dialog (Ctrl+P) never leaks through.
           ev.preventDefault();
-          if (rootPaths().size === 0) return;
           openOnly("quick");
         },
         "nav.commandPalette": (ev) => {
@@ -3915,17 +3907,14 @@ export function App() {
         },
         "nav.goToSymbol": (ev) => {
           ev.preventDefault();
-          if (!state.selectedFile()) return;
           openOnly("symbol");
         },
         "nav.workspaceSymbols": (ev) => {
           ev.preventDefault();
-          if (rootPaths().size === 0) return;
           openOnly("wsymbol");
         },
         "nav.findInFiles": (ev) => {
           ev.preventDefault();
-          if (rootPaths().size === 0) return;
           openOnly("find");
         },
         "help.shortcuts": (ev) => {
@@ -4226,7 +4215,7 @@ export function App() {
       resolveFileSrc={resolveFileSrc}
       resolveFileBlob={resolveFileBlob}
       htmlPreviewHost={htmlPreviewHost}
-      renderExcalidraw={(file, rootId) => {
+      renderExcalidraw={(file, rootId, events) => {
         // Scratch (in-memory): no disk file. The frame runs in ephemeral mode —
         // seeded from and reporting back to the host-held scene. `file.path` (the
         // scratch:// sentinel) is the scene's key.
@@ -4254,6 +4243,9 @@ export function App() {
                 reloadToken={excalidrawReloadTokens().get(path()) ?? 0}
                 onFrameApi={registerExcalidrawFrame}
                 onSaveError={handleExcalidrawSaveError}
+                onEdit={events.onEdit}
+                onOpened={events.onOpened}
+                onOpenFailed={events.onOpenFailed}
               />
             )}
           </Show>
