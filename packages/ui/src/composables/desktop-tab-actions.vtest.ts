@@ -4036,6 +4036,88 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(recents()).toEqual([]);
       }, APP_TIMEOUT);
 
+      it.each([
+        ["whose folder does not open", { name: "lost.md", path: "lost.md", rootName: "gone", rootPath: "/gone" }],
+        ["that is not in its folder any more", { name: "lost.md", path: "lost.md", rootName: "workspace", rootPath: workspace }],
+      ])("a file of the list of recents %s leaves the list", async (_what, lost) => {
+        const kept = { name: "alpha.md", path: "alpha.md", rootName: "workspace", rootPath: workspace };
+        localStorage.setItem("markdraw-recent-files-v2", JSON.stringify([kept, lost]));
+        await mountApp({ answer: (command, args) => (
+          (args as { path?: string } | undefined)?.path?.startsWith("/gone") ? Promise.reject(missing) : answer(command, args)) });
+        Array.from(document.querySelectorAll<HTMLElement>(".recent-item-main")).find((el) => el.textContent?.includes("lost.md"))!.click();
+        await loadedApp();
+        expect([tabIds(), JSON.parse(localStorage.getItem("markdraw-recent-files-v2")!)]).toEqual([[], [kept]]);
+      }, APP_TIMEOUT);
+
+      describe("a folder that went to the Trash", () => {
+        const openInFolder = async (path: string) => {
+          files.set(`${workspace}/sub2/deep.md`, "# content");
+          await openApp();
+          await doubleClick("alpha.md");
+          item(path.split("/")[0]!).dispatchEvent(new Event("tree-expand"));
+          await loadedApp();
+          await click(path);
+          expect([tabIds(), recents()]).toEqual([[alphaId, `${workspace}::${path}`], ["alpha.md"]]);
+        };
+        const trashFolder = async () => {
+          await trash("sub");
+          expect([files.has(`${workspace}/sub/deep.md`), files.has(`${workspace}/sub2/deep.md`)]).toEqual([false, true]);
+        };
+
+        it("keeps out a file that was in it, also when the person goes on typing in its tab", async () => {
+          await openInFolder("sub/deep.md");
+          Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
+          await loadedApp();
+          // The disk does not take the text, so the tab stays when the file goes.
+          writes = Promise.reject("No space left on device (os error 28)");
+          writes.catch(() => {});
+          editorIn(0).dispatch({ changes: { from: 0, insert: "typed " } });
+          await loadedApp();
+          expect(recents()).toEqual(["sub/deep.md", "alpha.md"]);
+          await trashFolder();
+          expect([tabIds(), recents()]).toEqual([[alphaId, `${workspace}::sub/deep.md`], ["alpha.md"]]);
+          editorIn(0).dispatch({ changes: { from: 0, insert: "more " } });
+          await settleApp();
+          expect(editorIn(0).state.doc.toString()).toContain("more typed");
+          expect(recents()).toEqual(["alpha.md"]);
+        }, APP_TIMEOUT);
+
+        it("says nothing of a file in a folder whose name only starts like it", async () => {
+          await openInFolder("sub2/deep.md");
+          await trashFolder();
+          await barDoubleClick("sub2/deep.md");
+          expect(recents()).toEqual(["sub2/deep.md", "alpha.md"]);
+        }, APP_TIMEOUT);
+      });
+
+      it("typing in a file writes the list once, and not at all when the file is already first", async () => {
+        await openApp();
+        for (const path of [file, "alpha.md"]) await doubleClick(path);
+        await showAgain();
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
+        await loadedApp();
+        const storage = localStorage;
+        let writes = 0;
+        vi.stubGlobal("localStorage", new Proxy(storage, {
+          get: (target, name) => name === "setItem"
+            ? (key: string, value: string) => { if (key === "markdraw-recent-files-v2") writes += 1; target.setItem(key, value); }
+            : typeof Reflect.get(target, name) === "function" ? Reflect.get(target, name).bind(target) : Reflect.get(target, name),
+        }));
+        onTestFinished(() => { vi.stubGlobal("localStorage", storage); });
+        const typeLetters = async () => {
+          for (let letter = 0; letter < 20; letter += 1) {
+            editorIn(0).dispatch({ changes: { from: 0, insert: "a" } });
+            await settleApp();
+          }
+        };
+        expect(recents()).toEqual(["alpha.md", file]);
+        await typeLetters();
+        expect([writes, recents()]).toEqual([1, [file, "alpha.md"]]);
+        await typeLetters();
+        expect([writes, recents()]).toEqual([1, [file, "alpha.md"]]);
+        expect(editorIn(0).state.doc.toString()).toContain("a".repeat(40));
+      }, APP_TIMEOUT);
+
       it("what the person takes out of the list stays out until it is asked for again", async () => {
         await openApp();
         for (const path of ["alpha.md", file, "gamma.md"]) await doubleClick(path);
