@@ -36,6 +36,7 @@ import {
   createAiChatStore,
   settleOpenCalls,
 } from "./create-ai-chat-store.ts";
+import type { AiContextItem } from "./ai-context.ts";
 import { getAiDraftRegistry } from "./create-ai-drafts.ts";
 
 /** Public, reactive metadata for a chat session (strip + history). */
@@ -105,10 +106,11 @@ export interface AiChatSessionsConfig {
   system?: (mode?: AIChatMode) => string | undefined;
   getTools?: (mode?: AIChatMode) => AITool[] | Promise<AITool[]>;
   maxSteps?: number;
-  /** Explicit context preamble injected into the sent message (shared across
-   *  sessions — reflects the current composer context chips). */
+  /** Explicit context preamble injected into the sent message. `items` are the
+   *  ones of that message, of its own conversation. */
   getContext?: (request: {
     history: ChatTurn[];
+    items: AiContextItem[];
     mode?: AIChatMode;
     userMessage: string;
   }) => ChatContextResult;

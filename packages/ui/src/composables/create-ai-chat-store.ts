@@ -17,6 +17,7 @@ import type {
   ToolApprovalRequest,
 } from "@markdraw/ai/types.ts";
 import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
+import type { AiContextItem } from "./ai-context.ts";
 import { getAiDraftRegistry, joinDrafts, type AiParkedDraft } from "./create-ai-drafts.ts";
 
 /** One tool invocation surfaced during a turn (MCP server or in-process app
@@ -181,14 +182,21 @@ export interface AiChatStore {
   queued: () => QueuedMessage[];
   /** Drop one waiting message without sending it. */
   cancelQueued(id: number): void;
+  /** The person took a file out of the context: the waiting messages go
+   *  without it, and its mention is plain words in them. */
+  withdrawQueued(matches: (file: { kind?: string; path?: string; rootId?: string }) => boolean): void;
+  /** The mentions of the user turn at `index`, with their items, as it was
+   *  sent. Undefined for a turn that this store did not send. */
+  sentMentions(index: number): Pick<AiParkedDraft, "items" | "tokens"> | undefined;
   /** Edit a PAST user turn and re-run from it: truncates the history to the
    *  turns before `index`, pushes the edited text as the new user turn and
    *  streams a fresh reply — everything after the edited turn is dropped.
    *  No-op while streaming, when `index` isn't a user turn, or when the text
    *  is blank. */
   editAndResend(index: number, text: string, opts?: SendOptions): Promise<SendOutcome>;
-  /** Re-run the trailing user turn: drops the last assistant reply (when one is
-   *  trailing) and streams a fresh one in its place. No-op while streaming or
+  /** Re-run the trailing user turn, with the items it was sent with: drops the
+   *  last assistant reply (when one is trailing) and streams a fresh one in its
+   *  place. No-op while streaming or
    *  when there is no trailing conversation to retry. */
   retryLast(): Promise<void>;
   /** Send a user message and stream the reply. While a turn streams the text
@@ -249,10 +257,11 @@ export interface AiChatStoreConfig {
   sessionId?: string;
   /** Explicit context preamble (attached files/selections) injected into the
    *  message SENT to the model. The displayed turn stays clean — only the
-   *  outgoing copy carries it. Resolved per send so it reflects the current
-   *  context chips. */
+   *  outgoing copy carries it. Resolved when the message leaves; `items` are
+   *  the ones it had when the person sent it. */
   getContext?: (request: {
     history: ChatTurn[];
+    items: AiContextItem[];
     mode?: AIChatMode;
     userMessage: string;
   }) => ChatContextResult;
@@ -277,7 +286,7 @@ function appendTextDelta(current: string, delta: string): string {
 }
 
 interface RunTurnOptions {
-  context?: ChatContextResolution;
+  context: ChatContextResolution;
   system?: string;
 }
 
@@ -303,11 +312,13 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   const [queued, setQueued] = createSignal<QueuedMessage[]>([]);
   let controller: AbortController | null = null;
   const sessionId = config.sessionId || crypto.randomUUID();
-  // A send made while a turn streams must NOT settle at queue time: callers
-  // (the composer's mention consumption) release the message's context on
-  // settlement, and the context preamble is only read when the queued turn
-  // actually RUNS. This list is the queue; the signal above shows it.
+  // What each user turn was sent with. In memory only, like the attached items.
+  const sentWith = new WeakMap<ChatTurn, Pick<AiParkedDraft, "items" | "tokens">>();
+  // A send made while a turn streams must NOT settle at queue time: it did not
+  // run yet. This list is the queue; the signal above shows it.
   let waiting: (QueuedMessage & {
+    /** The attached items, as they were when the person sent it. */
+    items: AiContextItem[];
     opts?: SendOptions;
     /** Why it could not be made. It keeps its place, and comes back with the
      *  others of its kind when the rest was sent. */
@@ -333,7 +344,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     if (unsent.length === 0) return;
     setWaiting([]);
     const outcome = giveBack(
-      unsent.map(({ opts, text }) => opts?.draft ?? { text, tokens: [], items: [] }),
+      unsent.map(({ items, opts, text }) => ({ text, tokens: [], ...opts?.draft, items })),
     );
     for (const message of unsent) message.settle(outcome);
   }
@@ -342,12 +353,13 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     return config.getProvider() !== null;
   }
 
-  function resolveContext(history: ChatTurn[]): ChatContextResolution {
+  function resolveContext(history: ChatTurn[], items: AiContextItem[]): ChatContextResolution {
     const lastIndex = history.length - 1;
     const mode = config.getMode?.();
     return normalizeContextResult(
       config.getContext?.({
         history,
+        items,
         ...(mode ? { mode } : {}),
         userMessage: history[lastIndex]?.content ?? "",
       }),
@@ -357,14 +369,17 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   function appendUserTurn(
     base: ChatTurn[],
     content: string,
+    items: AiContextItem[],
+    opts?: SendOptions,
   ): { context: ChatContextResolution; history: ChatTurn[] } {
     const draft: ChatTurn[] = [...base, { role: "user", content }];
-    const context = resolveContext(draft);
+    const context = resolveContext(draft, items);
     const userTurn: ChatTurn = {
       role: "user",
       content,
       ...(context.items && context.items.length ? { context: context.items } : {}),
     };
+    sentWith.set(userTurn, { items, tokens: opts?.draft?.tokens ?? [] });
     return { context, history: [...base, userTurn] };
   }
 
@@ -381,7 +396,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         giveBackWaiting();
         return;
       }
-      const turn = makeTurn(messages(), next.text);
+      const turn = makeTurn(messages(), next.text, next.items, next.opts);
       if ("failure" in turn) {
         waiting = waiting.map((m) => (m === next ? { ...m, failure: turn.failure } : m));
         continue;
@@ -401,10 +416,12 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   function makeTurn(
     base: ChatTurn[],
     text: string,
+    items: AiContextItem[],
+    opts?: SendOptions,
   ): ReturnType<typeof appendUserTurn> | { failure: AiChatError } {
     if (!providerReady()) return { failure: { code: "no_provider" } };
     try {
-      return appendUserTurn(base, text);
+      return appendUserTurn(base, text, items, opts);
     } catch (e) {
       return { failure: { code: "unknown", message: e instanceof Error ? e.message : String(e) } };
     }
@@ -419,13 +436,30 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     });
   }
 
+  /** What a message takes from its conversation, at the moment it is sent. */
+  function attachedItems(opts?: SendOptions): AiContextItem[] {
+    return getAiDraftRegistry().itemsForMessage(sessionId, opts?.draft?.tokens);
+  }
+
+  /** The items a turn of the conversation was sent with. A turn of a store
+   *  that is gone (a chat opened from the history) only left their ids: the
+   *  ones still attached go, and never one that it did not have. */
+  function itemsOf(turn: ChatTurn): AiContextItem[] {
+    const ids = new Set(turn.context?.map(({ id }) => id));
+    return (
+      sentWith.get(turn)?.items ??
+      getAiDraftRegistry().items(sessionId).filter(({ id }) => ids.has(id))
+    );
+  }
+
   /** Send now, then what waits. When it cannot be made, nothing changes in the
    *  conversation, and what the person wrote comes back. */
   async function sendNow(base: ChatTurn[], text: string, opts?: SendOptions): Promise<SendOutcome> {
-    const turn = makeTurn(base, text);
+    const items = attachedItems(opts);
+    const turn = makeTurn(base, text, items, opts);
     if ("failure" in turn) {
       setError(turn.failure);
-      return giveBack(opts?.draft ? [opts.draft] : []);
+      return giveBack(opts?.draft ? [{ ...opts.draft, items }] : []);
     }
     await sendTurn(turn, opts);
     await drainQueue();
@@ -443,7 +477,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         lastQueuedId += 1;
         setWaiting([
           ...waiting,
-          { id: lastQueuedId, text: trimmed, settle, ...(opts ? { opts } : {}) },
+          { id: lastQueuedId, text: trimmed, items: attachedItems(opts), settle, ...(opts ? { opts } : {}) },
         ]);
       });
     }
@@ -466,10 +500,12 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     if (turns.length === 0) return;
     const history = turns.at(-1)?.role === "assistant" ? turns.slice(0, -1) : [...turns];
     // Without a trailing user turn there is nothing to re-ask.
-    if (history.at(-1)?.role !== "user") return;
+    const asked = history.at(-1);
+    if (asked?.role !== "user") return;
+    const context = resolveContext(history, itemsOf(asked));
     setError(null);
     setMessages(history);
-    await runTurn(history);
+    await runTurn(history, { context });
     await drainQueue();
   }
 
@@ -508,7 +544,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
    *  turn being answered): provider resolution, the streaming buffer, tool
    *  activity, and the finally-append of the consolidated reply. Shared by
    *  sendTurn and retryLast. */
-  async function runTurn(history: ChatTurn[], opts?: RunTurnOptions): Promise<void> {
+  async function runTurn(history: ChatTurn[], opts: RunTurnOptions): Promise<void> {
     const provider = config.getProvider();
     if (!provider) {
       setError({ code: "no_provider" });
@@ -536,7 +572,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // Inject the explicit context (attached files/selections) into the latest
     // user message that's SENT to the model — the stored/displayed turn above
     // stays clean so the chat doesn't show the raw context dump.
-    const context = opts?.context ?? resolveContext(history);
+    const { context } = opts;
     const sent = history.filter(isForTheModel);
     const lastIndex = sent.length - 1;
     const aiMessages: AIMessage[] = sent.map((t, i) => ({
@@ -555,7 +591,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
     try {
       const stream = provider.chat(aiMessages, {
-        system: opts?.system ?? config.system?.(mode),
+        system: opts.system ?? config.system?.(mode),
         signal,
         sessionId,
         ...(tools && tools.length
@@ -722,6 +758,34 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     dropped.settle();
   }
 
+  function withdrawQueued(
+    matches: (file: { kind?: string; path?: string; rootId?: string }) => boolean,
+  ): void {
+    setWaiting(
+      waiting.map((message) => {
+        const draft = message.opts?.draft;
+        // The same list: another file of the message can still arrive in it.
+        message.items.splice(0, Infinity, ...message.items.filter((item) => !matches(item)));
+        return {
+          ...message,
+          ...(draft
+            ? {
+                opts: {
+                  ...message.opts,
+                  draft: {
+                    ...draft,
+                    tokens: draft.tokens.filter(({ ref }) => ref.kind !== "mention" || !matches(ref.entry)),
+                  },
+                },
+              }
+            : {}),
+        };
+      }),
+    );
+    // Also the ones that did not arrive yet.
+    getAiDraftRegistry().withdrawMentions(sessionId, matches);
+  }
+
   function clear(): void {
     cancel();
     setMessages([]);
@@ -752,7 +816,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
   function requestSize(userMessage: string): { context: number; conversation: number } {
     const context =
-      resolveContext([...messages(), { role: "user", content: userMessage }]).preamble ?? "";
+      resolveContext(
+        [...messages(), { role: "user", content: userMessage }],
+        getAiDraftRegistry().items(sessionId),
+      ).preamble ?? "";
     const request: AIMessage[] = [
       ...messages().filter(isForTheModel).map(({ role, content }) => ({ role, content })),
       { role: "user", content: context },
@@ -788,6 +855,11 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     providerReady,
     queued,
     cancelQueued,
+    withdrawQueued,
+    sentMentions: (index) => {
+      const turn = messages()[index];
+      return turn && sentWith.get(turn);
+    },
     editAndResend,
     retryLast,
     sendMessage,

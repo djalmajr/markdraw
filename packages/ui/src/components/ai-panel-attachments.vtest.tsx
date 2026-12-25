@@ -1,0 +1,637 @@
+// MRK-254: an attached file goes only with the message, and the conversation,
+// it was attached for. Everything here goes through the real app state and the
+// mounted panel, and reads the request that the provider received.
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createRoot, createSignal, flush, Show } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import type { AIMessage, AIProvider } from "@markdraw/ai/types.ts";
+import { createAppState, type ThemeMode } from "../composables/create-app-state.ts";
+import { AiPanel, type AiMentionEntry } from "./ai-panel.tsx";
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  flush();
+});
+
+const act = (run: () => unknown): void => {
+  run();
+  flush();
+};
+const settle = async (): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  flush();
+};
+
+const entry = (name: string): AiMentionEntry => ({ label: `${name}.md`, path: `${name}.md`, rootId: "r" });
+const FILES = ["alpha", "beta", "gamma"].map(entry);
+const [ALPHA, BETA, GAMMA] = FILES as [AiMentionEntry, AiMentionEntry, AiMentionEntry];
+
+interface Read {
+  file: AiMentionEntry;
+  chat: string | null;
+  land: (text?: string) => Promise<void>;
+  fail: () => Promise<void>;
+}
+
+/** The app state with its panel. `held`: the files of the mentions are read
+ *  only when the test says so, as the desktop app reads them from the disk. */
+function app({ held = false } = {}) {
+  const sent: { chat: string; content: string }[] = [];
+  const replies = new Map<string, (how: "ends" | "fails") => void>();
+  const provider: AIProvider = {
+    async *chat(messages: AIMessage[], opts) {
+      const chat = opts!.sessionId!;
+      sent.push({ chat, content: messages.at(-1)!.content });
+      const how = await new Promise<string>((resolve) => {
+        // Stop can come before the request leaves.
+        if (opts?.signal?.aborted) resolve("stopped");
+        replies.set(chat, resolve);
+        opts?.signal?.addEventListener("abort", () => resolve("stopped"));
+      });
+      if (how === "stopped") yield { type: "error", code: "aborted", message: "aborted" };
+      else if (how === "fails") yield { type: "error", code: "network", message: "offline" };
+      else {
+        yield { type: "text-delta", text: "ok" };
+        yield { type: "done" };
+      }
+    },
+    complete: async () => "",
+    embed: async () => [],
+  };
+  const { state, dispose } = createRoot((dispose) => ({
+    dispose,
+    state: createAppState({
+      applyTheme: vi.fn(),
+      convertAdoc: vi.fn(async () => ({ html: "", frontmatter: null })),
+      convertMarkdown: vi.fn(async () => ({ html: "", frontmatter: null })),
+      getStoredTheme: () => "system" as ThemeMode,
+      createAIProvider: () => provider,
+    }),
+  }));
+  flush();
+  onTestFinished(dispose);
+  const chats = state.aiSessions;
+  const reads: Read[] = [];
+  /** "Add to chat" of the tree and "@": the file is for the chat that was on
+   *  the screen when the person asked. */
+  const attach = (file: AiMentionEntry, text = `${file.label}-TEXT`): Promise<void> => {
+    const chat = chats.activeId();
+    const land = (content = text) =>
+      state.addFileMention({ content, label: file.label, path: file.path, rootId: file.rootId }, chat);
+    if (!held) {
+      land();
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const end = async (run: () => void) => {
+        run();
+        await settle();
+      };
+      reads.push({
+        file,
+        chat,
+        land: (content) => end(() => (land(content), resolve())),
+        fail: () => end(() => reject(new Error("unreadable"))),
+      });
+    });
+  };
+  const [shown, setShown] = createSignal(true);
+  render(() => (
+    <Show when={shown()}>
+      <AiPanel
+        store={chats.activeStore()}
+        activeFileContext={state.activeFileContext()}
+        contextItems={state.aiContextItems()}
+        sentContextItems={state.sentContextItems}
+        contextLimit={1000}
+        inlineReferenceHost={state.aiInlineReferenceHost}
+        mentionFiles={FILES}
+        onMention={(file) => attach(file)}
+        onRemoveContext={state.removeAiContext}
+        onReorderContext={state.reorderAiContext}
+        onDismissActiveFile={state.dismissActiveFileContext}
+      />
+    </Show>
+  ));
+  flush();
+  const wireOf = (chat: string) => chats.draftIdOf(chat)!;
+  return {
+    state,
+    chats,
+    reads,
+    tree: (file: AiMentionEntry, text?: string) => act(() => void attach(file, text).catch(() => {})),
+    show: (on: boolean) => act(() => setShown(on)),
+    /** Ends the reply in course of a chat (the one on the screen). */
+    answer: async (chat = chats.activeId()!, how: "ends" | "fails" = "ends") => {
+      await waitFor(() => expect(replies.has(wireOf(chat))).toBe(true));
+      const reply = replies.get(wireOf(chat))!;
+      replies.delete(wireOf(chat));
+      reply(how);
+      await settle();
+    },
+    /** The files and words of each request of a chat, in order. */
+    requests: (chat = chats.activeId()!) =>
+      sent
+        .filter((request) => request.chat === wireOf(chat))
+        .map(({ content }) => ({
+          files: content.match(/[\w.]+-TEXT/g) ?? [],
+          words: content.split("</context>\n\n").at(-1),
+        })),
+  };
+}
+
+const field = (): HTMLTextAreaElement => document.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+const chips = () => [...document.querySelectorAll(".ai-context-chip-label")].map((chip) => chip.textContent);
+const pills = () => [...document.querySelectorAll(".ai-inline-mention")].map((pill) => pill.textContent);
+const queue = () => [...document.querySelectorAll(".ai-queued-text")].map((row) => row.textContent);
+const usage = () => screen.getByRole("button", { name: "Context usage" }).textContent;
+const button = (name: string, n = 0) => act(() => fireEvent.click(screen.getAllByRole("button", { name })[n]!));
+
+function type(value: string): void {
+  field().value = value;
+  field().setSelectionRange(value.length, value.length);
+  act(() => fireEvent.input(field()));
+}
+/** Types `before`, then picks "@name" in the list. */
+function mention(before: string, name: string): void {
+  type(`${before}@${name}`);
+  act(() => fireEvent.mouseDown(document.querySelector(".ai-mention-item")!));
+}
+const enter = () => act(() => fireEvent.keyDown(field(), { key: "Enter" }));
+const later = (): void => {
+  const now = performance.now() + 501;
+  vi.spyOn(performance, "now").mockReturnValue(now);
+};
+function send(text: string): void {
+  type(text);
+  enter();
+}
+/** Takes the chip of an attached file out, by its label. */
+function takeOut(label: string): void {
+  const chip = [...document.querySelectorAll(".ai-context-chip")].find((el) => el.textContent === label)!;
+  act(() => fireEvent.click(chip.querySelector("button")!));
+}
+
+describe("a message takes the items it had when it was sent", () => {
+  it("two messages wait, each with its file, and each goes with its own", async () => {
+    const a = app();
+    send("one");
+    a.tree(ALPHA);
+    send("two");
+    takeOut("alpha.md");
+    a.tree(BETA);
+    send("three");
+    takeOut("beta.md");
+    a.tree(GAMMA);
+    await a.answer();
+    await a.answer();
+    await a.answer();
+    expect(a.requests()).toEqual([
+      { files: [], words: "one" },
+      { files: ["alpha.md-TEXT"], words: "two" },
+      { files: ["beta.md-TEXT"], words: "three" },
+    ]);
+    // What stays attached is what is attached now.
+    expect(chips()).toEqual(["gamma.md"]);
+  });
+
+  it("the same with mentions, and the next message takes none of them", async () => {
+    const a = app();
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    mention("three ", "beta");
+    enter();
+    const empty = usage();
+    send("four");
+    for (let i = 0; i < 4; i++) await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([[], ["alpha.md-TEXT"], ["beta.md-TEXT"], []]);
+    expect(empty).toBe("0% context");
+    expect(chips()).toEqual([]);
+  });
+
+  it("a file from the tree stays attached after the send, as before", async () => {
+    const a = app();
+    a.tree(ALPHA);
+    send("one");
+    await a.answer();
+    send("two");
+    await settle();
+    expect(a.requests().map(({ files }) => files)).toEqual([["alpha.md-TEXT"], ["alpha.md-TEXT"]]);
+  });
+
+  it("a folder closed, or a file renamed, while the message waits changes nothing in it", async () => {
+    const a = app();
+    send("one");
+    a.tree(ALPHA);
+    send("two");
+    act(() => a.state.removeRoot("r"));
+    a.tree({ ...ALPHA, label: "renamed.md", path: "renamed.md" });
+    await a.answer();
+    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT"], words: "two" });
+  });
+
+  it("the open document is read when the message leaves, as before", async () => {
+    const a = app();
+    const open = (name: string) =>
+      act(() => {
+        const pane = a.state.paneManager.activePane();
+        pane.setSelectedFile({ name, path: name, kind: "file" });
+        pane.setSelectedRootId("r");
+        pane.setEditorContent(`${name}-TEXT`);
+      });
+    open("first.md");
+    send("one");
+    a.tree(ALPHA);
+    send("two");
+    open("second.md");
+    await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([
+      ["first.md-TEXT"],
+      ["second.md-TEXT", "alpha.md-TEXT"],
+    ]);
+  });
+});
+
+describe("what was not sent keeps its text, mentions and items together", () => {
+  it("Stop gives back the files that each message had, also one taken out since", async () => {
+    const a = app();
+    send("one");
+    a.tree(ALPHA);
+    mention("two ", "beta");
+    enter();
+    takeOut("alpha.md");
+    a.tree(GAMMA);
+    button("Stop");
+    await settle();
+    expect(field().value).toBe("two @beta.md ");
+    expect(pills()).toEqual(["@beta.md"]);
+    expect(chips()).toEqual(["alpha.md", "gamma.md"]);
+    later();
+    enter();
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files.sort()).toEqual(["alpha.md-TEXT", "beta.md-TEXT", "gamma.md-TEXT"]);
+  });
+
+  it("the × of the queue takes the message out with its mention, and leaves the others", async () => {
+    const a = app();
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    mention("three ", "beta");
+    enter();
+    button("Cancel queued message");
+    expect(queue()).toEqual(["three @beta.md"]);
+    await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([[], ["beta.md-TEXT"]]);
+    expect(chips()).toEqual([]);
+    expect(a.state.aiContextItems()).toEqual([]);
+  });
+
+  it("a chat closed with a message that waits gets the text and its files back from the history", async () => {
+    const a = app();
+    const first = a.chats.activeId()!;
+    send("one");
+    a.tree(ALPHA);
+    mention("two ", "beta");
+    enter();
+    takeOut("alpha.md");
+    act(() => a.chats.createSession());
+    act(() => a.chats.closeSession(first));
+    expect(a.state.aiContextItems()).toEqual([]);
+    act(() => a.chats.openFromHistory(first));
+    expect(field().value).toBe("two @beta.md ");
+    expect(pills()).toEqual(["@beta.md"]);
+    expect(chips()).toEqual(["alpha.md"]);
+  });
+});
+
+describe("Regenerate, and Edit and resend", () => {
+  it.each(["ends", "fails"] as const)(
+    "a reply that %s: Regenerate sends the files of the message, not the ones attached since",
+    async (how) => {
+      const a = app();
+      a.tree(ALPHA);
+      mention("one ", "beta");
+      enter();
+      await a.answer(undefined, how);
+      takeOut("alpha.md");
+      a.tree(GAMMA);
+      button("Regenerate");
+      await waitFor(() => expect(a.requests()).toHaveLength(2));
+      expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT", "beta.md-TEXT"], words: "one @beta.md" });
+      expect(chips()).toEqual(["gamma.md"]);
+    },
+  );
+
+  it("Regenerate in a chat opened from the history sends no file that the message did not have", async () => {
+    const a = app();
+    const first = a.chats.activeId()!;
+    a.tree(ALPHA);
+    send("one");
+    await a.answer();
+    a.tree(BETA);
+    act(() => a.chats.closeSession(first));
+    act(() => a.chats.openFromHistory(first));
+    expect(chips()).toEqual(["alpha.md", "beta.md"]);
+    button("Regenerate");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["alpha.md-TEXT"]);
+  });
+
+  it("Edit brings the mentions of the message with its text, and the × takes them out again", async () => {
+    const a = app();
+    mention("one ", "alpha");
+    enter();
+    await a.answer();
+    mention("draft ", "beta");
+    button("Edit and resend");
+    expect(field().value).toBe("one @alpha.md");
+    expect(pills()).toEqual(["@alpha.md"]);
+    button("Cancel editing");
+    expect(pills()).toEqual(["@beta.md"]);
+    expect(a.state.aiContextItems().map(({ path }) => path)).toEqual(["beta.md"]);
+
+    button("Edit and resend");
+    type("one @alpha.md changed");
+    enter();
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT"], words: "one @alpha.md changed" });
+    expect(field().value).toBe("draft @beta.md ");
+    expect(a.state.aiContextItems().map(({ path }) => path)).toEqual(["beta.md"]);
+  });
+
+  it("Edit of a message whose file is also attached now leaves its chip alone", async () => {
+    const a = app();
+    mention("one ", "alpha");
+    enter();
+    await a.answer();
+    a.tree(ALPHA);
+    button("Edit and resend");
+    button("Cancel editing");
+    expect(chips()).toEqual(["alpha.md"]);
+  });
+});
+
+describe("the items belong to their conversation", () => {
+  it("chips, usage and request change with the conversation; a new one has none", async () => {
+    const a = app();
+    const first = a.chats.activeId()!;
+    a.tree(ALPHA, `alpha.md-TEXT${"x".repeat(1600)}`);
+    const full = usage();
+    expect(Number.parseInt(full!)).toBeGreaterThan(40);
+    act(() => a.state.newChat());
+    const second = a.chats.activeId()!;
+    expect(chips()).toEqual([]);
+    expect(usage()).toBe("0% context");
+    expect(a.state.sentContextItems()).toEqual([]);
+    a.tree(BETA);
+    send("in the second");
+    await settle();
+    expect(a.requests(second)).toEqual([{ files: ["beta.md-TEXT"], words: "in the second" }]);
+    act(() => a.chats.activateSession(first));
+    expect(chips()).toEqual(["alpha.md"]);
+    expect(usage()).toBe(full);
+    // Counted for the chat that asks, whichever is on the screen.
+    expect(a.chats.storeFor(second)!.requestSize("hi").context).toBeLessThan(400);
+    send("in the first");
+    await settle();
+    expect(a.requests(first)).toEqual([{ files: ["alpha.md-TEXT"], words: "in the first" }]);
+  });
+
+  it.each<[string, (a: ReturnType<typeof app>, chat: string) => void]>([
+    ["another tab", (a, chat) => {
+      act(() => a.state.newChat());
+      act(() => a.chats.activateSession(chat));
+    }],
+    ["the panel hidden, or the Outline tab", (a) => {
+      a.show(false);
+      a.show(true);
+    }],
+    ["closed, and opened from the history", (a, chat) => {
+      act(() => a.state.closeChat(chat));
+      expect(chips()).toEqual([]);
+      act(() => a.state.openChatFromHistory(chat));
+    }],
+  ])("%s keeps them", async (_way, leave) => {
+    const a = app();
+    const chat = a.chats.activeId()!;
+    a.tree(ALPHA);
+    act(() => a.state.addSelectionToContext({ from: 0, to: 3, text: "SELECTED-TEXT" }));
+    leave(a, chat);
+    expect(chips()).toEqual(["alpha.md"]);
+    expect(pills()).toHaveLength(1);
+    enter();
+    await settle();
+    expect(a.requests(chat)[0]!.files).toEqual(["alpha.md-TEXT", "SELECTED-TEXT"]);
+  });
+
+  it("a deleted one drops them, and a file still being read for it goes nowhere", async () => {
+    const a = app({ held: true });
+    const chat = a.chats.activeId()!;
+    const wire = a.chats.draftIdOf(chat)!;
+    a.tree(ALPHA);
+    await a.reads[0]!.land();
+    expect(a.state.aiDrafts.items(wire)).toHaveLength(1);
+    a.tree(BETA);
+    act(() => a.state.deleteChat(chat));
+    expect(a.state.aiDrafts.items(wire)).toEqual([]);
+    await a.reads[1]!.land();
+    expect(a.state.aiDrafts.items(wire)).toEqual([]);
+    expect(chips()).toEqual([]);
+  });
+
+  it("the next message of the queue goes with its own files while another chat is on the screen", async () => {
+    const a = app();
+    const first = a.chats.activeId()!;
+    send("one");
+    a.tree(ALPHA);
+    send("two");
+    act(() => a.state.newChat());
+    a.tree(BETA);
+    await a.answer(first);
+    expect(a.requests(first)[1]).toEqual({ files: ["alpha.md-TEXT"], words: "two" });
+  });
+
+  it("two chats that answer at the same time, with the same file as each one had it", async () => {
+    const a = app();
+    const first = a.chats.activeId()!;
+    send("one");
+    a.tree(ALPHA, "old-TEXT");
+    send("two");
+    act(() => a.state.newChat());
+    const second = a.chats.activeId()!;
+    send("uno");
+    a.tree(ALPHA, "new-TEXT");
+    send("dos");
+    await a.answer(second);
+    await a.answer(first);
+    expect(a.requests(first).map(({ files }) => files)).toEqual([[], ["old-TEXT"]]);
+    expect(a.requests(second).map(({ files }) => files)).toEqual([[], ["new-TEXT"]]);
+  });
+
+  it("a selection goes to the chat of the screen, and with none to the one that opens for it", async () => {
+    const a = app();
+    act(() => a.state.openSpecial("toc"));
+    act(() => a.chats.closeSession(a.chats.activeId()!));
+    expect(a.chats.activeId()).toBeNull();
+    act(() => a.state.setSelectionPopover({ from: 0, to: 3, text: "SELECTED-TEXT", left: 0, bottom: 0 }));
+    act(() => a.state.addSelectionContextFromPopover());
+    expect(a.chats.sessions()).toHaveLength(1);
+    expect(a.state.aiActiveTab()).toBe(`chat:${a.chats.activeId()}`);
+    expect(pills()).toHaveLength(1);
+    enter();
+    await settle();
+    expect(a.requests()[0]!.files).toEqual(["SELECTED-TEXT"]);
+  });
+});
+
+describe("a file that is still being read", () => {
+  it("goes with the message that waits, and not with the next one", async () => {
+    const a = app({ held: true });
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    await a.reads[0]!.land();
+    expect(chips()).toEqual([]);
+    send("three");
+    await a.answer();
+    await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([[], ["alpha.md-TEXT"], []]);
+  });
+
+  it("each of two messages with the same file gets it, and nothing is left attached", async () => {
+    const a = app({ held: true });
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    mention("three ", "alpha");
+    enter();
+    await a.reads[0]!.land();
+    await a.reads[1]!.land();
+    await a.answer();
+    await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([[], ["alpha.md-TEXT"], ["alpha.md-TEXT"]]);
+    expect(a.state.aiContextItems()).toEqual([]);
+  });
+
+  it("mentioned again before it arrived, then sent: the second arrival is not attached", async () => {
+    const a = app({ held: true });
+    mention("", "alpha");
+    type("");
+    mention("one ", "alpha");
+    enter();
+    await a.reads[0]!.land();
+    await a.reads[1]!.land();
+    expect(chips()).toEqual([]);
+    expect(a.state.aiContextItems()).toEqual([]);
+  });
+
+  it("mentioned twice and taken out after the first arrival: the second is not attached", async () => {
+    const a = app({ held: true });
+    mention("", "alpha");
+    type("");
+    mention("", "alpha");
+    await a.reads[0]!.land();
+    expect(a.state.aiContextItems()).toHaveLength(1);
+    type("words");
+    expect(a.state.aiContextItems()).toEqual([]);
+    await a.reads[1]!.land();
+    expect(a.state.aiContextItems()).toEqual([]);
+    expect(chips()).toEqual([]);
+  });
+
+  it("goes to the chat it was chosen in, also when another is on the screen", async () => {
+    const a = app({ held: true });
+    const first = a.chats.activeId()!;
+    a.tree(ALPHA);
+    act(() => a.state.newChat());
+    await a.reads[0]!.land();
+    expect(chips()).toEqual([]);
+    send("in the second");
+    await settle();
+    expect(a.requests()[0]!.files).toEqual([]);
+    act(() => a.chats.activateSession(first));
+    expect(chips()).toEqual(["alpha.md"]);
+  });
+
+  it("taken out of the text, and the chat left: it is not there on return", async () => {
+    const a = app({ held: true });
+    const first = a.chats.activeId()!;
+    mention("", "alpha");
+    type("words");
+    act(() => a.state.newChat());
+    await a.reads[0]!.land();
+    act(() => a.chats.activateSession(first));
+    expect(chips()).toEqual([]);
+    enter();
+    await settle();
+    expect(a.requests()[0]).toEqual({ files: [], words: "words" });
+  });
+
+  it("a read that fails for a message leaves nothing that takes the file added later", async () => {
+    const a = app({ held: true });
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    await a.reads[0]!.fail();
+    a.tree(ALPHA);
+    await a.reads[1]!.land();
+    expect(chips()).toEqual(["alpha.md"]);
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual([]);
+  });
+
+  it("Stop gives the message back, and the file arrives in the field with it", async () => {
+    const a = app({ held: true });
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    button("Stop");
+    await settle();
+    await a.reads[0]!.land();
+    expect(pills()).toEqual(["@alpha.md"]);
+    later();
+    enter();
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["alpha.md-TEXT"]);
+  });
+
+  it("closed with the message in the queue: the file is read again for the text that comes back", async () => {
+    const a = app({ held: true });
+    const first = a.chats.activeId()!;
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    act(() => a.state.newChat());
+    act(() => a.chats.closeSession(first));
+    await a.reads[0]!.land();
+    act(() => a.chats.openFromHistory(first));
+    expect(pills()).toEqual(["@alpha.md"]);
+    expect(a.reads).toHaveLength(2);
+    await a.reads[1]!.land();
+    enter();
+    await waitFor(() => expect(a.requests(first)).toHaveLength(2));
+    expect(a.requests(first)[1]!.files).toEqual(["alpha.md-TEXT"]);
+  });
+
+  it("the open file taken out of the context leaves the other files of the messages that wait", async () => {
+    const a = app({ held: true });
+    act(() => {
+      const pane = a.state.paneManager.activePane();
+      pane.setSelectedFile({ name: "beta.md", path: "beta.md", kind: "file" });
+      pane.setSelectedRootId("r");
+    });
+    send("one");
+    mention("two ", "alpha");
+    mention(field().value, "beta");
+    enter();
+    await a.reads[1]!.land();
+    takeOut("beta.md");
+    await a.reads[0]!.land();
+    await a.answer();
+    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT"], words: "two @alpha.md @beta.md" });
+  });
+});

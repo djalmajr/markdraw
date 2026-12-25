@@ -38,25 +38,18 @@ describe("createAiDraftRegistry", () => {
     expect(() => registry.drop("nope")).not.toThrow();
   });
 
-  it("take() re-attaches the parked items through the host wiring, in order", () => {
-    const addContextItem = vi.fn();
-    const registry = createAiDraftRegistry({ addContextItem });
+  it("take() attaches the parked items to the conversation again, in order", () => {
+    const registry = createAiDraftRegistry();
     const second: AiContextItem = { ...ITEM, id: "selection:doc.md:2", label: "doc.md:8-9" };
     registry.set("s1", { text: "t", tokens: [], items: [ITEM, second] });
     const taken = registry.take("s1");
     expect(taken?.items).toEqual([ITEM, second]);
-    expect(addContextItem.mock.calls).toEqual([[ITEM], [second]]);
-  });
-
-  it("a bare registry (no host wiring) still parks and returns the draft", () => {
-    const registry = createAiDraftRegistry();
-    registry.set("s1", { text: "t", tokens: [], items: [ITEM] });
-    expect(registry.take("s1")?.items).toEqual([ITEM]);
+    expect(registry.items("s1")).toEqual([ITEM, second]);
+    expect(registry.items("s2")).toEqual([]);
   });
 
   it("has() tells that text or a token is parked, and takes nothing", () => {
-    const addContextItem = vi.fn();
-    const registry = createAiDraftRegistry({ addContextItem });
+    const registry = createAiDraftRegistry();
     const token = { token: "@sel", ref: { kind: "item" as const, itemId: ITEM.id } };
     expect(registry.has("s1")).toBe(false);
     registry.set("s1", draft("  "));
@@ -64,7 +57,7 @@ describe("createAiDraftRegistry", () => {
     registry.set("s1", { text: "", tokens: [token], items: [ITEM] });
     expect(registry.has("s1")).toBe(true);
     expect(registry.has("s2")).toBe(false);
-    expect(addContextItem).not.toHaveBeenCalled();
+    expect(registry.items("s1")).toEqual([]);
     expect(registry.take("s1")).toEqual({ text: "", tokens: [token], items: [ITEM] });
     registry.set("s1", draft("written"));
     expect(registry.has("s1")).toBe(true);
@@ -140,7 +133,7 @@ describe("edits, and what comes back unsent (MRK-238)", () => {
 
 describe("the app-level draft registry (install/get/reset)", () => {
   it("getAiDraftRegistry() returns the installed registry until reset", () => {
-    const wired = installAiDraftRegistry({ addContextItem: vi.fn() });
+    const wired = installAiDraftRegistry();
     expect(getAiDraftRegistry()).toBe(wired);
     wired.set("s1", draft("x"));
     // A later install replaces it (createAppState creates it once per app
