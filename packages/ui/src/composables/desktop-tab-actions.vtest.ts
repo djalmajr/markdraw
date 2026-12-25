@@ -3854,7 +3854,7 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(disk.get(NOTES)).toBe("typed alpha");
     }, APP_TIMEOUT);
 
-    it("asks about two unsaved texts of one file when neither is the active document", async () => {
+    it("writes the last one typed of two unsaved texts of one file when neither is the active document, and asks about the other", async () => {
       await mount("alpha.md");
       type(0, "left ");
       await focusPane(1);
@@ -3864,8 +3864,8 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
       await press(FILES, "Quit");
       await vi.advanceTimersByTimeAsync(3_000);
-      expect(log).toEqual(["show", "focus", "exit 0"]);
-      expect(disk.get(NOTES)).toBe("alpha");
+      expect(log).toEqual([`write ${NOTES}`, "show", "focus", "exit 0"]);
+      expect(disk.get(NOTES)).toBe("right alpha");
     }, APP_TIMEOUT);
 
     it("writes once a file whose two panes hold the same unsaved text", async () => {
@@ -3965,7 +3965,7 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(disk.get(NOTES)).toBe("right alpha");
     }, APP_TIMEOUT);
 
-    it("does not write the active text over the one the other pane saved after it", async () => {
+    it("does not write the active text over the one the other pane saved after it: the last one typed is written", async () => {
       await mountEditing("alpha.md");
       type(0, "old ");
       await focusPane(1);
@@ -3977,7 +3977,28 @@ describe("the mounted app restores the saved session at startup", () => {
       await leave("tray");
       await vi.advanceTimersByTimeAsync(300);
       expect(dialogs(FILES)).toHaveLength(1);
-      expect(disk.get(NOTES)).toBe("new alpha");
+      expect(log.filter((entry) => entry.startsWith("write "))).toEqual([`write ${NOTES}`, `write ${NOTES}`]);
+      expect(disk.get(NOTES)).toBe("more new alpha");
+    }, APP_TIMEOUT);
+
+    it("the split closes while a save of its tab runs, and more was typed: it is all saved, with no notice", async () => {
+      await mountEditing("beta.md");
+      await focusPane(1);
+      const slow = Promise.withResolvers<void>();
+      held.set("write_file", slow.promise);
+      type(1, "first ");
+      await vi.advanceTimersByTimeAsync(1_100);
+      held.delete("write_file");
+      type(1, "more ");
+      await settleApp();
+      Array.from(document.querySelectorAll<HTMLElement>("button")).find((el) => /split editor/i.test(el.getAttribute("aria-label") ?? el.title))!.click();
+      await settleApp();
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      slow.resolve();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await showTab(0, "beta.md");
+      expect(disk.get(OTHER)).toBe("more first beta");
+      expect(document.querySelector('[data-slot="pane-notice"]')).toBeNull();
     }, APP_TIMEOUT);
 
     it("after Cancelar the autosave still works for the other files", async () => {

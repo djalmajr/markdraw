@@ -11,14 +11,16 @@ coverage:
   - `packages/ui/src/components/editor.vtest.tsx:59`
   - `packages/ui/src/components/editor.vtest.tsx:66`
   - `packages/ui/src/components/editor.vtest.tsx:101`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:313`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:2537`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:3445`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:4130`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:314`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:2544`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:3452`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:4138`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:4719`
   - `tests/e2e/tauri/save-failure-notice.e2e.ts:76`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts:82`
   - `tests/e2e/tauri/autosave-wherever-the-person-goes.e2e.ts`
   - `tests/e2e/tauri/typing-after-the-trash.e2e.ts`
+  - `tests/e2e/tauri/newest-text-of-two-panes.e2e.ts`
 files:
   - packages/ui/src/components/editor.tsx
   - packages/ui/src/components/editor-toolbar.tsx
@@ -58,7 +60,7 @@ Corrigir um trecho de uma nota e manter a correção.
    - Os desenhos (`.excalidraw`) seguem a mesma regra: veja `open-media-and-diagram-files`. Um arquivo excluído por fora é criado de novo pelo próximo salvamento, se a aba ainda o mostra.
 8. Variação: um arquivo com fins de linha do Windows (`\r\n`). **Mudar uma letra e salvar** → só aquela linha muda no disco. Desfazer tudo tira o ponto de não salvo.
 9. Variação: **digitar e, antes de um segundo, clicar no outro painel, trocar de aba, abrir outro arquivo ou ir para "Preview"** → o texto é salvo no tempo normal, no arquivo dele, e o ponto de não salvo some da aba dele. O painel em segundo plano segue a mesma regra do item 7: não grava por cima de uma mudança feita por fora, e a faixa espera ali.
-   - Com o mesmo arquivo nos dois painéis e um texto diferente em cada um, só o que está em uso, ou o último editado, é salvo sozinho. Quando ele é salvo, a faixa do item 7 aparece no outro, e a pessoa escolhe. Se o texto em uso é desfeito ou descartado, o outro é salvo sozinho. Uma cópia sem edições, só mais antiga, não segura nada.
+   - Com o mesmo arquivo nos dois painéis e um texto diferente em cada um, só o último em que a pessoa digitou é salvo sozinho. Clicar no outro painel, trocar de aba ou ir para "Preview" não é digitar: nunca faz o texto mais antigo ser gravado. Quando o mais novo é salvo, a faixa do item 7 aparece no outro, e a pessoa escolhe. Digitar de novo no mais antigo depois disso também não grava por cima: a faixa fica. `Ctrl+S` antes de qualquer um ser salvo grava o texto daquele painel, porque é um pedido; o texto não salvo do outro continua na tela dele, com a faixa. Depois que o mais novo foi salvo, `Ctrl+S` no mais antigo não grava: a faixa aparece na hora. "Save and close" e a saída também não gravam por cima dele. Ao sair com os dois textos ainda não salvos, o app grava o último em que a pessoa digitou, também se ela está no outro painel, e a pergunta fala do que ficou. Um painel que já mostra a faixa não segura o outro: dá para juntar os dois textos à mão, alternando entre eles, e o texto do painel sem a faixa continua a ser salvo. O mesmo vale para duas abas de um painel. Se o texto mais novo é desfeito ou descartado, o outro é salvo sozinho. Uma cópia sem edições, só mais antiga, não segura nada.
    - **Fechar a aba, várias abas ou a pasta, ou sair, com o texto ainda não salvo** → enquanto a pergunta está aberta, nada é gravado. "Discard" nunca grava; depois de "Cancel" o texto volta a ter um segundo; "Save and close" grava uma vez.
 10. Variação: **mover o arquivo para a lixeira na árvore e continuar a digitar nele (no outro painel), ou movê-lo antes de o texto ser salvo** → o arquivo não volta sozinho. Uma faixa diz que ele foi para a lixeira e que o que a pessoa digita não está sendo salvo, com "Save it again" e "Save a copy…".
    - **Clicar em "Save it again"** → o arquivo é criado de novo no lugar, com o texto da tela, a faixa some e a aba volta a salvar sozinha.

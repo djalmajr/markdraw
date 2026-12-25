@@ -37,7 +37,8 @@ export async function readFileOnDisk(path: string, read = readFileContent): Prom
 export interface DocumentDisk {
   /** Reads the file, and learns from it whether our last text is still there. */
   read: (path: string) => Promise<FileOnDisk>;
-  /** `disk` is what the app itself left in the file. */
+  /** `disk` is what the app saved from a tab that has more text now: only then may
+   *  a close replace it. What another tab saved is not (MRK-256). */
   isOurs: (path: string, disk: string) => boolean;
   /** The app wrote `text`. */
   wrote: (path: string, text: string) => void;
