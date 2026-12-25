@@ -531,6 +531,27 @@ describe("two panes with no folder (MRK-276)", () => {
     expect(screen()).toEqual([{ pane: 0, tabs: expect.arrayContaining(["[Draft.md]"]), shows: "text: typed" }]);
   }, TIMEOUT);
 
+  it("closing the split over an empty tab of pane 1 shows the draft of pane 2, also with a draft behind that tab", async () => {
+    await mountWithDraft(1, "Markdown", "second");
+    await focusPane(0);
+    await newDraft(0, "first");
+    await closeWorkspace();
+    await ctrl("t");
+    expect(screen().map(({ shows }) => shows)).toEqual(["start screen", "text: second"]);
+    await ctrl("\\");
+    expect(screen().map(({ shows }) => shows)).toEqual(["text: second"]);
+  }, TIMEOUT);
+
+  it("closing the split over a file tab of the closed folder brought back in pane 1 shows the draft", async () => {
+    await mountWithDraft(1);
+    await closeWorkspace();
+    await focusPane(0);
+    await ctrl("t", true);
+    expect(screen()[0]!.tabs).toEqual(["[alpha.md]"]);
+    await ctrl("\\");
+    expect(screen()).toEqual([{ pane: 0, tabs: expect.arrayContaining(["[Draft.md]"]), shows: "text: typed" }]);
+  }, TIMEOUT);
+
   it("a New Tab alone in pane 2 is no document: one start screen", async () => {
     await mountWithDraft(1, "Markdown", "");
     await closeWorkspace();

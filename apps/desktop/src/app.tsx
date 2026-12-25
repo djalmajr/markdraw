@@ -3799,7 +3799,10 @@ export function App() {
             if (!right || !holdsDocument(right)) return;
             ev.preventDefault();
             const shown = [right.tabs.getActiveTab(), ...right.tabs.tabs()].find((tab) => tab?.filePath);
-            const leftIsEmpty = !holdsDocument(state.paneManager.panes()[0]!);
+            // What pane 1 shows, not what it holds: a draft there can be behind an
+            // empty tab too.
+            const left = state.paneManager.panes()[0]!.tabs.getActiveTab();
+            const leftIsEmpty = !left?.filePath || left.needsLoad;
             state.paneManager.collapseRightPane();
             flush();
             const moved = shown && tabStore().findTabByFile(shown.filePath, shown.rootId);
