@@ -12,7 +12,8 @@ import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { Palette } from "./palette.tsx";
 
-/** `Command.group` is an identifier (it also orders the rows); this is its text. */
+/** `Command.group` is an identifier (it also orders the rows); this is its text,
+ *  shown in the row and searched with the query. */
 const GROUP_TITLES: Record<CommandGroup, () => string> = {
   File: m.shortcuts_section_file,
   View: m.command_group_view,
@@ -41,7 +42,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     <Palette<Command>
       open={props.open}
       items={props.commands}
-      filter={(query, items) => filterCommands(query, items, getRecentCommandIds())}
+      filter={(query, items) => filterCommands(query, items, getRecentCommandIds(), (group) => (useLocale(), GROUP_TITLES[group]()))}
       getKey={(c) => c.id}
       placeholder={(useLocale(), m.find_command_placeholder())}
       ariaLabel={(useLocale(), m.find_command_placeholder())}

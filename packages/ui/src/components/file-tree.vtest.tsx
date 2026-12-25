@@ -2322,7 +2322,7 @@ describe("FileTree controls by keyboard (MRK-201)", () => {
     button.focus();
     fireEvent.click(button, { detail: 0 });
     flush();
-    const item = await screen.findByRole("menuitem");
+    const item = await screen.findByRole("menuitemcheckbox");
     item.focus();
     press(item, "Enter");
     press(item, " ");

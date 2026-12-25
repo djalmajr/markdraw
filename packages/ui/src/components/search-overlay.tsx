@@ -372,7 +372,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
       />
       <button
         class={["search-option-btn", { "search-option-btn-active": options().ignoreCase }]}
-        
+        aria-pressed={options().ignoreCase ? "true" : "false"}
         aria-label={(useLocale(), m.search_ignore_case())}
         title={(useLocale(), m.search_ignore_case())}
         onClick={toggleIgnoreCase}
@@ -381,7 +381,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
       </button>
       <button
         class={["search-option-btn", { "search-option-btn-active": options().ignoreDiacritics }]}
-        
+        aria-pressed={options().ignoreDiacritics ? "true" : "false"}
         aria-label={(useLocale(), m.search_ignore_accents())}
         title={(useLocale(), m.search_ignore_accents())}
         onClick={toggleIgnoreDiacritics}
