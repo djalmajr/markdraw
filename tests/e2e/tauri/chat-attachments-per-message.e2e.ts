@@ -70,7 +70,8 @@ async function received(tauri: Tauri): Promise<{ words: string; files: string[];
     String(await tauri.evalJs(`JSON.stringify(window.__received)`)),
   ) as string[];
   return requests.map((text) => ({
-    words: text.split("</context>\n\n").at(-1)!.trim(),
+    // The skills of this computer come first too, also with no file attached.
+    words: text.split(/(?:<\/context>|\[\/Agent skills\])\n\n/).at(-1)!.trim(),
     files: Array.from(text.matchAll(/<context kind="file" source="([^"]+)"/g), (match) => match[1]!),
     text,
   }));
