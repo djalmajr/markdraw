@@ -16,6 +16,10 @@ coverage:
   - `packages/ui/src/components/ai-panel-writing.vtest.tsx`
   - `packages/ui/src/components/ai-panel-attachments.vtest.tsx`
   - `tests/e2e/tauri/chat-attachments-per-message.e2e.ts`
+  - `packages/ai/src/secret-vault.test.ts`
+  - `apps/desktop/src/lib/ai-secrets.test.ts`
+  - `packages/ui/src/composables/desktop-ai-secrets.vtest.ts`
+  - `tests/e2e/tauri/ai-secrets-stay-home.e2e.ts`
   - `tests/e2e/tauri/bugbash/context-usage-ignores-attachments.e2e.ts`
 files:
   - packages/ui/src/components/ai-panel.tsx
@@ -23,6 +27,8 @@ files:
   - packages/ui/src/composables/ai-context.ts
   - packages/ui/src/composables/create-ai-drafts.ts
   - packages/ai/src/slash-commands.ts
+  - packages/ai/src/secret-scrub.ts
+  - packages/ai/src/secret-vault.ts
   - apps/desktop/src/lib/ai-commands.ts
   - apps/desktop/src/lib/skill-discovery.ts
   - apps/desktop/src/lib/selection-shortcut.ts
@@ -50,6 +56,23 @@ Dar ao chat exatamente o contexto certo.
 6. No anel de contexto ("{percent}% context"), **abrir o popover** → a distribuição mostra "System prompt", "Tool definitions", "Attached context", "Conversation" e "Total (estimated)". O total é o do botão, e muda na hora com um anexo, uma menção, o modo, um servidor, o modelo ou o chat. Com um modelo de assinatura, as ferramentas são 0: elas não vão no pedido.
 7. Variações: rótulos gêmeos são deduplicados com sufixo numérico; enviar durante o streaming enfileira a mensagem com o selo "Queued" e um × para cancelar; outras enviadas depois esperam atrás dela, cada uma com o seu; a mensagem leva os itens que tinha ao ser enviada, também enquanto espera, e o que se anexa depois é da próxima. A menção sai junto com a mensagem; o arquivo anexado pela árvore continua no chat.
 8. Variação: **anexar um arquivo e ir para outro chat** → os chips e o "Context usage" são os do chat na tela, e um chat novo começa sem anexos. Ao voltar (outra aba, "Outline", painel escondido, histórico), os anexos continuam lá; excluir o chat os descarta. Um arquivo que ainda estava sendo lido vai para o chat em que foi escolhido.
+9. Variação: **enviar uma mensagem com um documento aberto que tem uma chave** → a chave não vai no pedido: no lugar dela vai um marcador. A conversa mostra o texto real, sem nenhum aviso. Quando o assistente altera o documento, a chave continua no arquivo, igual.
+
+## Senhas e chaves
+Antes de cada pedido, o aplicativo troca as senhas e chaves que reconhece por um marcador (`[secret-…]`) e põe o valor real de volta quando o assistente escreve num arquivo. A troca vale para todo texto que vai ao provedor de IA: o documento aberto (também o que não foi salvo), a mensagem, o histórico, as instruções, as skills, os nomes de arquivos, os resultados das ferramentas e os textos do índice de busca.
+
+O que é reconhecido, e só isto:
+- chaves que começam com `sk-`, `ghp_` (e `gho_`, `ghu_`, `ghs_`, `ghr_`), `xox…-`, `AIza` ou `AKIA`;
+- `Bearer` seguido de um token;
+- um bloco de chave privada (`BEGIN … PRIVATE KEY`);
+- `api_key`, `secret`, `token` ou `password` seguido de `:` ou `=` e de um valor de 12 caracteres ou mais, sem espaço.
+
+O que não é:
+- Qualquer outra senha ou chave vai como está: uma senha curta ou com símbolos, um nome entre aspas (`"password": "…"`), uma senha dentro de um endereço (`https://nome:senha@…`), um JWT sozinho.
+- Um provedor que é um programa do computador (Claude Code, Codex, Grok, Antigravity) recebe o pedido com os marcadores, mas é um programa: ele pode ler os arquivos por conta própria, e o que ele lê não passa por esta troca.
+- Um servidor MCP recebe o marcador, nunca o valor real, e o cartão de aprovação mostra o que será enviado. Se o servidor grava arquivos, é o marcador que ele grava.
+
+Os valores ficam só na memória. Depois de reiniciar o aplicativo, um marcador de uma conversa antiga aparece como "[expired secret]", e o assistente não consegue gravá-lo num arquivo.
 
 ## Resultado esperado
 Menções, seleção, comandos e skills entram como chips de contexto, na ordem textual, e vão só com a mensagem e o chat para os quais foram anexados. O arrastar-e-soltar sobre o composer é a parte ainda não confirmada.

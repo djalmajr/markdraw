@@ -20,6 +20,7 @@ coverage:
   - `packages/ui/src/composables/create-ai-chat-files.vtest.ts`
   - `packages/ui/src/components/ai-conversation-scope.vtest.tsx`
   - `tests/e2e/tauri/chat-approval-scope.e2e.ts`
+  - `packages/ui/src/composables/desktop-ai-secrets.vtest.ts`
 files:
   - packages/ui/src/components/ai-message.tsx
   - packages/ui/src/components/ai-tool-approval.tsx
@@ -34,6 +35,7 @@ files:
   - apps/desktop/src/lib/ai-tools.ts
   - apps/desktop/src/lib/approval-arrival.ts
   - packages/ai/src/approval-policy.ts
+  - packages/ai/src/secret-vault.ts
   - packages/ai/src/mock-provider.ts
 start: workspace
 allows: [ai-mock]
@@ -56,6 +58,7 @@ Deixar o assistente ler o workspace mantendo o controle sobre as ações.
 7. Com um cartão aberto, **abrir outro chat** (aba, "New chat" ou histórico) → o outro chat não mostra o cartão, e a aba de quem pediu mostra a marca "Waiting for your decision". Voltar a ela mostra o cartão de novo. Dois chats podem pedir ao mesmo tempo: cada um mostra o seu, e responder um não mexe no outro.
 8. No cartão ("Source") e no chat exportado, uma ferramenta do aplicativo diz "Markdraw". Na linha da ferramenta ela não diz a origem. A de um servidor MCP diz o id dele nos três lugares, também quando o id é "app".
 9. Com um cartão aberto, **fechar o chat**, ou **fechar uma pasta que estava aberta quando ele pediu** → é uma recusa: nada é executado. Esconder o painel não é resposta: o cartão está lá quando o painel abre.
+10. No cartão, uma senha ou chave que o aplicativo reconhece aparece como será usada: numa ferramenta do aplicativo, o valor real, que é o que vai para o arquivo; na de um servidor MCP, o marcador `[secret-…]`, que é o que o servidor recebe.
 
 ## Resultado esperado
 A atividade de cada ferramenta fica visível e a aprovação decide exatamente uma vez, seja aceitando, seja negando.

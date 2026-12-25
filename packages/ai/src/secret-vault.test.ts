@@ -1,0 +1,277 @@
+import { describe, expect, it } from "bun:test";
+import { createProvider } from "./adapter.ts";
+import type { FetchImpl } from "./engine.ts";
+import { buildMcpTools } from "./mcp-tools.ts";
+import type { ResolvedModel } from "./resolve-model.ts";
+import { createSecretVault, mapStrings } from "./secret-vault.ts";
+import type { AIProvider, AIStreamPart, AITool, ToolApprovalRequest } from "./types.ts";
+
+/** Made up here, so that no key-shaped text is in the file. */
+const KEY = ["sk", "madeUp00", "forTests11", "only22"].join("-");
+const OTHER = ["ghp", "madeUp33forTests44only55x"].join("_");
+const LINES = ["MIIfake0", "Bfake1Qq", "Zfake2Ww"].map((start) => start.repeat(8));
+const PEM = [`-----BEGIN ${"PRIVATE"} KEY-----`, ...LINES, `-----END ${"PRIVATE"} KEY-----`].join("\n");
+const MARKER = /\[secret-[a-z0-9]{8}-\d+\]/;
+
+function model(): ResolvedModel {
+  return {
+    id: "p/m",
+    modelId: "m",
+    providerId: "p",
+    provider: { kind: "openai-compatible", name: "p", options: { baseURL: "http://test.local/v1" }, models: { m: { name: "m" } } },
+    model: { name: "m" },
+  };
+}
+
+const answer = (message: Record<string, unknown>, finish = "stop") => ({
+  id: "1", object: "chat.completion", created: 0, model: "m",
+  choices: [{ index: 0, message: { role: "assistant", ...message }, finish_reason: finish }],
+  usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+});
+const callOf = (name: string, args: unknown) =>
+  answer({ content: null, tool_calls: [{ id: "c1", type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
+
+/** The real engine behind the gate; `bodies` are the requests that leave. */
+function guarded(answers: ((bodies: string[]) => unknown)[]) {
+  const bodies: string[] = [];
+  const impl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    bodies.push(String(init?.body));
+    const input = (JSON.parse(String(init?.body)) as { input?: string[] }).input;
+    const payload = String(url).endsWith("/embeddings")
+      ? { data: input!.map((_, index) => ({ index, embedding: [1] })), usage: { prompt_tokens: 1 } }
+      : answers[Math.min(bodies.length, answers.length) - 1]!(bodies);
+    return new Response(JSON.stringify(payload), { headers: { "content-type": "application/json" } });
+  };
+  const vault = createSecretVault();
+  const provider = vault.guard(createProvider("ai-sdk", model(), async () => "k", { fetch: impl as FetchImpl }));
+  return { bodies, vault, provider };
+}
+
+async function collect(parts: AsyncIterable<AIStreamPart>): Promise<AIStreamPart[]> {
+  const out: AIStreamPart[] = [];
+  for await (const part of parts) out.push(part);
+  return out;
+}
+
+const tool = (execute: AITool["execute"], more: Partial<AITool> = {}): AITool => ({
+  name: "t", inputSchema: { type: "object", properties: {} }, execute, ...more,
+});
+
+describe("what leaves for a chat provider", () => {
+  it("has no key: the system text, any role, and one marker for one key", async () => {
+    const { bodies, provider } = guarded([() => answer({ content: "ok" })]);
+    await collect(provider.chat(
+      [
+        { role: "system", content: `rule ${KEY}` },
+        { role: "user", content: `old ${KEY}` },
+        { role: "assistant", content: `said ${KEY}` },
+        { role: "user", content: `new ${KEY} and ${OTHER}` },
+      ],
+      { system: `system ${KEY}` },
+    ));
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toContain(KEY);
+    expect(bodies[0]).not.toContain(OTHER);
+    const marker = MARKER.exec(bodies[0]!)![0];
+    for (const word of ["system", "rule", "old", "said", "new"]) expect(bodies[0]).toContain(`${word} ${marker}`);
+  });
+
+  it("has no key in the result of an MCP server that the loop adds", async () => {
+    const { bodies, provider } = guarded([() => callOf("srv__read", {}), () => answer({ content: "done" })]);
+    const tools = await buildMcpTools({
+      listTools: async () => [{ server: "srv", name: "read", description: `use ${KEY}`, inputSchema: { type: "object", properties: { a: { type: "string", description: OTHER } } } }],
+      callTool: async () => ({ content: [{ type: "text", text: `found ${KEY}\n${PEM}` }], [OTHER]: 1 }),
+    });
+    const parts = await collect(provider.chat([{ role: "user", content: "go" }], { tools }));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toMatch(/found \[secret-/);
+    for (const secret of [KEY, OTHER, ...LINES]) expect(bodies.join()).not.toContain(secret);
+    // Nor in what the app keeps of the call.
+    expect(JSON.stringify(parts)).not.toContain(KEY);
+  });
+
+  it("has no key in the message of a tool that failed", async () => {
+    const { bodies, provider } = guarded([() => callOf("t", {}), () => answer({ content: "done" })]);
+    const failing = tool(async () => { throw new Error(`refused ${KEY}`); });
+    await collect(provider.chat([{ role: "user", content: "go" }], { tools: [failing] }));
+    expect(bodies[1]).toMatch(/refused \[secret-/);
+    expect(bodies[1]).not.toContain(KEY);
+  });
+
+  it("has no key in a one-shot request", async () => {
+    const { bodies, provider } = guarded([() => answer({ content: "ok" })]);
+    await provider.complete(`ask ${KEY}`, { system: `sys ${OTHER}` });
+    expect(bodies[0]).toMatch(/ask \[secret-/);
+    expect(bodies[0]).toMatch(/sys \[secret-/);
+    expect(bodies[0]).not.toContain(KEY);
+    expect(bodies[0]).not.toContain(OTHER);
+  });
+
+  it("a piece of a private key goes out as a marker also before the whole one", async () => {
+    const { bodies, vault, provider } = guarded([() => answer({ content: "ok" })]);
+    const early = `see ${LINES[1]}`;
+    await collect(provider.chat([{ role: "user", content: early }, { role: "user", content: PEM }]));
+    expect(bodies[0]).not.toContain(LINES[1]!);
+    expect(vault.restore(vault.scrub(early))).toBe(early);
+  });
+
+  it("a text with no secret, and the data of an image, leave as they are", async () => {
+    const seen: unknown[] = [];
+    const vault = createSecretVault();
+    const inner: AIProvider = {
+      async *chat(messages, options) {
+        seen.push(messages, options?.system, options?.tools?.[0]?.inputSchema, await options?.tools?.[0]?.execute({}));
+        yield { type: "done" };
+      },
+      complete: async () => "",
+      embed: async (text) => { seen.push(text); return []; },
+      ignoresTools: true,
+      keepsWholeHistory: true,
+    };
+    // A key-shaped run inside the data of an image is not text.
+    const image = { content: [{ type: "image", mimeType: "image/png", data: ["AK", "IA0123456789ABCDEF"].join("") }], at: new Date(0) };
+    const messages = [{ role: "user" as const, content: "# Título\r\n\t`let x = 1` [secret-abc-1] [secret-1]\n" }];
+    const own = tool(async () => image);
+    const provider = vault.guard(inner);
+    await collect(provider.chat(messages, { system: "be brief", tools: [own] }));
+    await provider.embed(["one", "two"]);
+    expect(seen).toEqual([messages, "be brief", own.inputSchema, image, ["one", "two"]]);
+    expect(seen[3]).toBe(image);
+    expect(provider).toMatchObject({ ignoresTools: true, keepsWholeHistory: true });
+  });
+});
+
+describe("what leaves for an embeddings provider", () => {
+  const inputs = (body: string) => (JSON.parse(body) as { input: string[] }).input;
+
+  it("a query and the chunks have no key, one vector for each chunk", async () => {
+    const { bodies, provider } = guarded([]);
+    expect(await provider.embed(`find ${KEY}`)).toHaveLength(1);
+    expect(await provider.embed([`a ${KEY}`, "b"])).toHaveLength(2);
+    expect(inputs(bodies[0]!)[0]).toMatch(/^find \[secret-/);
+    expect(inputs(bodies[1]!)).toEqual([inputs(bodies[0]!)[0]!.replace("find", "a"), "b"]);
+  });
+
+  it("a private key cut between chunks leaves in none of them", async () => {
+    const { bodies, provider } = guarded([]);
+    const [a, b, c] = LINES;
+    const chunks = [`Guide\nbefore\n-----BEGIN PRIVATE KEY-----\n${a}`, `Guide\n${b}`, `Guide\n${c}\n-----END PRIVATE KEY-----\nafter`, "last"];
+    expect(await provider.embed(chunks)).toHaveLength(4);
+    const sent = inputs(bodies[0]!);
+    for (const line of LINES) expect(sent.join("\n")).not.toContain(line);
+    expect(sent[0]).toMatch(/^Guide\nbefore\n\[secret-/);
+    expect(sent[2]).toMatch(/\]\nafter$/);
+    expect(sent[3]).toBe("last");
+  });
+
+  it("a text about private keys that closes none is left alone", async () => {
+    const { bodies, provider } = guarded([]);
+    const chunks = ["a file starts with -----BEGIN PRIVATE KEY-----", "and that is all"];
+    await provider.embed(chunks);
+    expect(inputs(bodies[0]!)).toEqual(chunks);
+  });
+});
+
+describe("the marker", () => {
+  it("the treatment twice gives the same text, and one restore gives all back", () => {
+    const vault = createSecretVault();
+    // A key inside a private key block, which is itself a secret.
+    const text = `a ${KEY}\n-----BEGIN PRIVATE KEY-----\nComment: ${OTHER}\n${LINES[0]}\n-----END PRIVATE KEY-----\ntoken = ${"abcdef123456"}`;
+    const once = vault.scrub(text);
+    expect(once).not.toContain(KEY);
+    expect(vault.scrub(once)).toBe(once);
+    expect(vault.scrub(text)).toBe(once);
+    expect(vault.restore(once)).toBe(text);
+  });
+
+  it("a long text that opens many private keys and closes none is quick, and stays", () => {
+    const open = "-----BEGIN PRIVATE KEY-----\n".repeat(20_000);
+    const text = `${PEM}\n${open}`;
+    const vault = createSecretVault();
+    const start = performance.now();
+    const out = vault.scrub(text);
+    // It took seconds: the text was read again for each opening.
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(out.endsWith(`]\n${open}`)).toBe(true);
+    expect(vault.restore(out)).toBe(text);
+  });
+
+  it("the one a person wrote never becomes the secret of another text", () => {
+    const vault = createSecretVault();
+    vault.scrub(`x ${KEY}`);
+    for (const typed of ["[secret-abc-1]", "[secret-1]", "[secret-abcdefgh-1]"]) {
+      expect(vault.restore(vault.scrub(typed))).toBe(typed);
+    }
+  });
+
+  /** The answer of a provider that sends these parts. */
+  async function streamed(parts: AIStreamPart[]) {
+    const vault = createSecretVault();
+    const provider = vault.guard({
+      async *chat() { yield* parts; },
+      complete: async () => "",
+      embed: async () => [],
+    });
+    return collect(provider.chat([]));
+  }
+
+  it("is never cut between two pieces of an answer", async () => {
+    const text = "key [secret-ab12cd34-12] end [s";
+    for (let size = 1; size <= 9; size += 1) {
+      const pieces = text.match(new RegExp(`.{1,${size}}`, "g"))!;
+      const got = await streamed([
+        ...pieces.map((piece): AIStreamPart => ({ type: "reasoning-delta", text: piece })),
+        ...pieces.map((piece): AIStreamPart => ({ type: "text-delta", text: piece })),
+        { type: "done" },
+      ]);
+      expect(got.at(-1)).toEqual({ type: "done" });
+      for (const type of ["reasoning-delta", "text-delta"]) {
+        const texts = got.flatMap((part) => (part.type === type ? [(part as { text: string }).text] : []));
+        expect(texts.join("")).toBe(text);
+        expect(texts.filter((piece) => piece.includes("[secret-ab12cd34-12]"))).toHaveLength(1);
+      }
+    }
+  });
+
+  it("an answer that ends with a bracket still ends with it", async () => {
+    expect(await streamed([{ type: "text-delta", text: "list [" }])).toEqual([
+      { type: "text-delta", text: "list " }, { type: "text-delta", text: "[" },
+    ]);
+  });
+});
+
+describe("the arguments of a call", () => {
+  /** Runs one call whose arguments have the marker; what the card shows. */
+  async function asked(own: boolean) {
+    const received: unknown[] = [];
+    const cards: unknown[] = [];
+    const run = guarded([
+      (bodies) => callOf("t", { text: `use ${MARKER.exec(bodies[0]!)![0]}`, deep: [{ n: 1 }] }),
+      () => answer({ content: "done" }),
+    ]);
+    const one = tool(async (args) => { received.push(args); return "ok"; }, { approval: "prompt", ...(own ? { inApp: true as const } : { source: "srv" }) });
+    await collect(run.provider.chat([{ role: "user", content: `key ${KEY}` }], {
+      tools: [one],
+      onApprovalRequest: async (req: ToolApprovalRequest) => { cards.push(run.vault.approvalArgs(req.args)); return true; },
+    }));
+    return { received, cards, marker: MARKER.exec(run.bodies[0]!)![0] };
+  }
+
+  it("an outside server gets the marker, and the card shows just that", async () => {
+    const { received, cards, marker } = await asked(false);
+    expect(received).toEqual([{ text: `use ${marker}`, deep: [{ n: 1 }] }]);
+    expect(cards).toEqual(received);
+  });
+
+  it("the card of a tool of the app shows the real value, which it writes", async () => {
+    expect((await asked(true)).cards).toEqual([{ text: `use ${KEY}`, deep: [{ n: 1 }] }]);
+  });
+});
+
+it("mapStrings goes through a cycle and an object of a class once", () => {
+  const cycle: Record<string, unknown> = { a: "x" };
+  cycle.self = cycle;
+  expect((mapStrings(cycle, (s) => `${s}!`) as Record<string, unknown>).a).toBe("x!");
+  class Reply { text = "x"; }
+  expect(mapStrings(new Reply(), (s) => `${s}!`)).toEqual({ text: "x!" });
+});

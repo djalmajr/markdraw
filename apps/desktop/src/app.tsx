@@ -36,11 +36,8 @@ import {
 } from "@markdraw/ai/models-dev.ts";
 import { resolveCredential } from "@markdraw/ai/resolve-credential.ts";
 import { createProvider as createAiProvider } from "@markdraw/ai/adapter.ts";
-import {
-  replaceUnrestoredPlaceholders,
-  restoreSecrets,
-  scrubSecrets,
-} from "@markdraw/ai/secret-scrub.ts";
+import { replaceUnrestoredPlaceholders } from "@markdraw/ai/secret-scrub.ts";
+import { createSecretVault } from "@markdraw/ai/secret-vault.ts";
 import { withBuiltins } from "@markdraw/ai/builtin-providers.ts";
 import { isCliProviderKind } from "@markdraw/ai/cli-providers.ts";
 import { createCliHost, probeCliSubscription } from "./lib/cli-agent.ts";
@@ -276,13 +273,15 @@ export function App() {
   // OpenCode has no first-class provider, so its discovery rides this toggle.
   const [importOpenCode, setImportOpenCode] = createSignal(getImportOpenCodeMcps());
 
-  // Deterministic secret scrubbing (omp#5), session-scoped: one map per app
-  // run keeps `[secret-<nonce>-N]` placeholders stable across every outbound
-  // scrub (file reads, active doc, context chips) so inbound tool args and the
-  // chat display can restore the real values.
-  const aiSecretMap = new Map<string, string>();
-  const scrubAi = (text: string): string => scrubSecrets(text, aiSecretMap).text;
-  const restoreAi = (text: string): string => restoreSecrets(text, aiSecretMap);
+  // Secret scrubbing, session-scoped: one vault per app run keeps the
+  // `[secret-<nonce>-N]` placeholders stable, so inbound tool args and the chat
+  // display can restore the real values. `aiSecrets.guard` is the gate: every
+  // provider is built inside it, so whatever text goes to one is scrubbed.
+  // The scrubs at the places that read a file stay: they see all of its text,
+  // before anything is cut.
+  const aiSecrets = createSecretVault();
+  const scrubAi = aiSecrets.scrub;
+  const restoreAi = aiSecrets.restore;
   /** Chat DISPLAY transform: restore, then label any placeholder the
    *  session-scoped map can no longer resolve (rehydrated chats from a
    *  previous run) as an expired secret instead of rendering it raw. Tool-args
@@ -290,28 +289,6 @@ export function App() {
    *  its find-match (fail-safe), not silently morph into a label. */
   const displayAi = (text: string): string =>
     replaceUnrestoredPlaceholders(restoreAi(text), m.ai_secret_expired());
-
-  /** Display copy of the args of a tool that waits for Accept/Reject, with
-   *  scrubbed secrets restored (Confirmation renders the copy whole).
-   *  Cyclic structures pass through untouched for Confirmation to label. */
-  function approvalDisplayArgs(args: unknown, seen = new WeakSet<object>()): unknown {
-    if (typeof args === "string") return restoreAi(args);
-    if (Array.isArray(args)) {
-      if (seen.has(args)) return args;
-      seen.add(args);
-      return args.map((value) => approvalDisplayArgs(value, seen));
-    }
-    if (args !== null && typeof args === "object") {
-      if (seen.has(args)) return args;
-      seen.add(args);
-      const restored: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(args as Record<string, unknown>)) {
-        restored[key] = approvalDisplayArgs(value, seen);
-      }
-      return restored;
-    }
-    return args;
-  }
 
   /** Engine options read fresh per provider build: provider HTTP always goes
    *  through the Rust transport (`providerHttpFetch` — the Tauri HTTP plugin
@@ -353,14 +330,14 @@ export function App() {
     const config = aiConfig();
     const modelId = getStoredAiModel();
     const resolved = modelId ? resolveModel(config, modelId) : null;
-    if (!resolved) return import.meta.env.DEV ? createMockProvider() : null;
+    if (!resolved) return import.meta.env.DEV ? aiSecrets.guard(createMockProvider()) : null;
     // If the user put the key in ai.json (config), use it directly and skip the
     // keychain — avoids touching the OS keychain when it isn't the source.
     const hasConfigKey = !!resolved.provider.options?.apiKey;
     const engineId = isCliProviderKind(resolved.provider.kind)
       ? resolved.provider.kind
       : getStoredAiEngine();
-    return createAiProvider(
+    const provider = createAiProvider(
       engineId,
       resolved,
       () =>
@@ -377,6 +354,7 @@ export function App() {
       // CLI subscription providers use cli_agent.rs instead (cliHost).
       buildEngineOptions(resolved.provider.kind),
     );
+    return aiSecrets.guard(provider);
   }
 
   /** Build an embedder for the "Complete" index from the separately-selected
@@ -405,7 +383,7 @@ export function App() {
     );
     return {
       meta: { provider: resolved.providerId, model: resolved.modelId, dim },
-      embed: (texts) => provider.embed(texts),
+      embed: aiSecrets.guard(provider).embed,
     };
   }
 
@@ -459,13 +437,13 @@ export function App() {
         : { mode: "append" as const, text: note };
     },
     getSkillContext: (request) =>
-      buildSkillContextForPrompt(discoveredSkills(), request.userMessage),
+      buildSkillContextForPrompt(discoveredSkills(), request.userMessage, { scrub: scrubAi }),
     // What the approval card shows of the arguments of a tool.
-    displayToolArgs: (args) => approvalDisplayArgs(args),
+    displayToolArgs: aiSecrets.approvalArgs,
     // Plan mode persists each produced plan under the workspace's .markdraw/plans.
     onPlanComplete: handlePlanComplete,
     // The rows of the files that a reply created or changed.
-    locateChatFile: (path, inApp) => chatFiles.locate(path, inApp),
+    locateChatFile: (path, inApp) => chatFiles.locate(restoreAi(path), inApp),
     openChatFile: (file) => { void chatFiles.open(file); },
     // Chat tab "Export" → native Save As, defaulting to .markdraw/chats.
     onExportChat: handleExportChat,
@@ -1201,7 +1179,7 @@ export function App() {
     }
     try {
       const path = await savePlanArtifact(
-        { restoreSecrets: restoreAi, writeFile },
+        { restoreSecrets: displayAi, writeFile },
         root,
         content,
       );
@@ -1220,7 +1198,7 @@ export function App() {
     try {
       const path = await exportChatArtifact(
         {
-          restoreSecrets: restoreAi,
+          restoreSecrets: displayAi,
           saveFileDialog: (defaultDir, defaultName) =>
             invoke<string | null>("save_file_dialog", { defaultDir, defaultName }),
           writeFile,

@@ -1,0 +1,314 @@
+// MRK-286 — no password or key of the person goes to the AI provider.
+//
+// The real `App`, mounted. Only the system is simulated, and the provider: the
+// one of development builds is replaced by one that keeps the request it gets.
+// What is read is that request, and the disk.
+import { createComponent, flush } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { EditorView } from "@codemirror/view";
+import { withApproval } from "@markdraw/ai/approval-policy.ts";
+import type { AIMessage, AIProvider, AIStreamPart, ChatOptions } from "@markdraw/ai/types.ts";
+import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
+import type { FSEntry } from "@markdraw/core/types.ts";
+
+const ROOT = "/one";
+const TIMEOUT = 60_000;
+const MISSING = "No such file or directory (os error 2)";
+/** Made up here, one for each place, so that no key-shaped text is in the file. */
+const key = (place: string) => ["sk", "madeUp00", place, "forTests11"].join("-");
+const MARKER = /\[secret-[a-z0-9]{8}-\d+\]/;
+
+document.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
+
+interface Sent { messages: AIMessage[]; options?: ChatOptions }
+const provider = vi.hoisted(() => ({
+  sent: [] as unknown[],
+  reply: undefined as undefined | ((request: never) => AsyncIterable<unknown>),
+}));
+const sent = provider.sent as Sent[];
+/** How the provider answers; it says "ok" when a test sets nothing. */
+function reply(script: (request: Sent) => AsyncIterable<AIStreamPart>) {
+  provider.reply = script as never;
+}
+vi.mock("@markdraw/ai/mock-provider.ts", () => ({
+  createMockProvider: (): AIProvider => ({
+    async *chat(messages, options) {
+      const request = { messages, ...(options ? { options } : {}) };
+      provider.sent.push(request);
+      if (provider.reply) yield* provider.reply(request as never) as AsyncIterable<AIStreamPart>;
+      else yield { type: "text-delta", text: "ok" };
+      yield { type: "done" };
+    },
+    complete: async () => "",
+    embed: async () => [],
+  }),
+}));
+
+const invoke = vi.fn<(command: string, args: Record<string, unknown>) => Promise<unknown>>();
+let disk: Map<string, string>;
+let skills: unknown[];
+let mcpAnswer: unknown;
+let unmount: (() => void) | undefined;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  sent.length = 0;
+  provider.reply = undefined;
+  skills = [];
+  mcpAnswer = "ok";
+  const callbacks: unknown[] = [];
+  disk = new Map([[`${ROOT}/alpha.md`, `# alpha\nkey: ${key("saved")}\nend`]]);
+  invoke.mockImplementation(async (command, args) => {
+    const path = args?.path as string;
+    const inside = () => [...disk.keys()].filter((file) => file.startsWith(`${path}/`));
+    switch (command) {
+      case "read_dir":
+        if (inside().length === 0) throw MISSING;
+        return [...new Set(inside().map((file) => file.slice(path.length + 1).split("/")[0]!))].map((name): FSEntry =>
+          disk.has(`${path}/${name}`) ? { kind: "file", name, path: name } : { kind: "dir", name, path: name } as FSEntry);
+      case "read_file":
+        if (disk.has(path)) return disk.get(path);
+        throw MISSING;
+      case "read_file_relative":
+        if (disk.has(`${args.root}/${args.relativePath}`)) return disk.get(`${args.root}/${args.relativePath}`);
+        throw MISSING;
+      case "write_file": disk.set(path, args.content as string); return;
+      case "create_file": disk.set(`${args.root}/${args.relative}`, ""); return;
+      case "skills_discover": return skills;
+      case "ai_mcp_list_tools": return [{ server: "srv", name: "look", inputSchema: { type: "object", properties: {} } }];
+      case "ai_mcp_call_tool": return mcpAnswer;
+      case "get_startup_args":
+      case "ai_mcp_list_servers":
+      case "mcp_discover": return [];
+      case "plugin:event|listen": return 1;
+      case "plugin:window|is_visible": return true;
+    }
+  });
+  vi.stubGlobal("__TAURI_INTERNALS__", {
+    invoke, transformCallback: (callback: unknown) => callbacks.push(callback),
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+  });
+  vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", { unregisterListener: vi.fn() });
+  vi.stubGlobal("Worker", class {
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    postMessage({ id }: { id: number }) {
+      queueMicrotask(() => this.onmessage?.({ data: { id, html: "<p>content</p>", error: null } }));
+    }
+    terminate() {}
+    addEventListener() {}
+    removeEventListener() {}
+  });
+});
+
+afterEach(async () => {
+  try {
+    unmount?.();
+    cleanup();
+    await settle(3);
+    vi.clearAllTimers();
+  } finally {
+    unmount = undefined;
+    localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    invoke.mockReset();
+    vi.restoreAllMocks();
+  }
+});
+
+async function settle(rounds = 12) {
+  for (let i = 0; i < rounds; i++) {
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+  }
+}
+async function wait(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  await settle();
+}
+
+async function mount(open: string | null = "alpha.md", mode = "build") {
+  localStorage.setItem("markdraw-ai-mode", mode);
+  setOpenRoots([{ id: ROOT, path: ROOT }]);
+  if (open) {
+    const tab = { id: `${ROOT}::${open}`, filePath: open, rootId: ROOT, fileName: open, isPinned: true, editorMode: "edit" as const };
+    setTabSession({ tabs: [tab], activeTabId: tab.id }, "markdraw-tab-session-pane-0");
+  }
+  const { App } = await import("../../../../apps/desktop/src/app.tsx");
+  unmount = render(() => createComponent(App, {})).unmount;
+  await settle();
+  await wait(400);
+}
+
+const editor = () => EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+function type(text: string) {
+  const view = editor();
+  view.dispatch({ changes: { from: view.state.doc.length, insert: text } });
+  flush();
+}
+const composer = () => document.querySelector<HTMLTextAreaElement>(".ai-composer-input")!;
+async function say(text: string) {
+  fireEvent.input(composer(), { target: { value: text } });
+  await settle();
+  fireEvent.keyDown(composer(), { key: "Enter" });
+  await wait(50);
+}
+/** Everything of a request that is text. */
+const textOf = (request: Sent | undefined) =>
+  [request?.options?.system ?? "", ...(request?.messages ?? []).map(({ content }) => content)].join("\n");
+
+/** The request has the text around the key, a marker in its place, and no key. */
+function expectHidden(request: Sent | undefined, before: string, place: string) {
+  const text = textOf(request);
+  const at = text.indexOf(before);
+  expect(at, `"${before}" is in the request`).toBeGreaterThan(-1);
+  expect(text.slice(at + before.length)).toMatch(new RegExp(`^${MARKER.source}`));
+  expect(text).not.toContain(key(place));
+}
+
+it("the open document: its saved text, and what is not saved yet", async () => {
+  await mount();
+  await say("hello");
+  expectHidden(sent[0], "key: ", "saved");
+
+  type(`\nunsaved: ${key("unsaved")}`);
+  await say("again");
+  expectHidden(sent[1], "unsaved: ", "unsaved");
+  // The same key has the same marker in the whole session.
+  const marker = (request: Sent) => /key: (\S+)/.exec(textOf(request))![1];
+  expect(marker(sent[1]!)).toBe(marker(sent[0]!));
+}, TIMEOUT);
+
+it("a draft", async () => {
+  await mount(null);
+  document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "p", ctrlKey: true, shiftKey: true }));
+  await settle();
+  const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => el.textContent?.includes("New Scratch: Markdown"))!;
+  option.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+  await settle();
+  type(`draft: ${key("draft")}`);
+  await say("hello");
+  expectHidden(sent[0], "draft: ", "draft");
+}, TIMEOUT);
+
+it("the typed message, on the screen as it was typed; the history; and Regenerate", async () => {
+  await mount();
+  await say(`typed: ${key("typed")}`);
+  expectHidden(sent[0], "typed: ", "typed");
+  expect(document.querySelector(".ai-panel")!.textContent).toContain(key("typed"));
+
+  await say("next");
+  expect(sent[1]!.messages).toHaveLength(3);
+  expect(sent[1]!.messages[0]!.content).toMatch(/^typed: \[secret-/);
+  expectHidden(sent[1], "typed: ", "typed");
+
+  type(`\nlater: ${key("later")}`);
+  fireEvent.click(document.querySelector<HTMLElement>('.ai-panel button[aria-label="Regenerate"]')!);
+  await wait(50);
+  expect(sent).toHaveLength(3);
+  expectHidden(sent[2], "later: ", "later");
+}, TIMEOUT);
+
+it("a slash command of the person, their instructions and a skill, also one cut in the middle of a key", async () => {
+  disk.set(`${ROOT}/.markdraw/commands/mine.md`, `command: ${key("command")} $ARGUMENTS`);
+  disk.set(`${ROOT}/.markdraw/instructions.md`, `instructions: ${key("instructions")}`);
+  const block = [`-----BEGIN ${"PRIVATE"} KEY-----`, ...Array.from({ length: 40 }, (_, i) => `fakeLine${i}x`.padEnd(64, "Q7")), `-----END ${"PRIVATE"} KEY-----`].join("\n");
+  skills = [{
+    name: "deploying", description: "", tool: "claude", scope: "global", sourcePath: "/s/SKILL.md",
+    // The skill text is cut at 12 000: inside the block, which then has no end.
+    content: `in the skill: ${key("skill")}\n${"word ".repeat(2_100)}\n${block}`,
+  }];
+  await mount();
+  await say("/mine deploying");
+  expectHidden(sent[0], "command: ", "command");
+  expectHidden(sent[0], "instructions: ", "instructions");
+  expectHidden(sent[0], "in the skill: ", "skill");
+  expect(textOf(sent[0])).not.toContain("fakeLine0x");
+}, TIMEOUT);
+
+it("a plan: the request, and the file it is saved in", async () => {
+  reply(async function* ({ messages }) {
+    yield { type: "text-delta", text: `Use ${MARKER.exec(messages.at(-1)!.content)![0]} and [secret-zzzzzzzz-9]` };
+  });
+  await mount("alpha.md", "plan");
+  await say("plan it");
+  expectHidden(sent[0], "key: ", "saved");
+  const [plan] = [...disk].filter(([path]) => path.includes("/.markdraw/plans/"));
+  expect(plan![1]).toBe(`Use ${key("saved")} and [expired secret]`);
+}, TIMEOUT);
+
+it("the names of files, and the paths the tools take back", async () => {
+  const name = `${key("name")}.md`;
+  disk.set(`${ROOT}/${name}`, "inside");
+  disk.set(`${ROOT}/${key("other")}.md`, "the other text");
+  disk.set(`${ROOT}/${key("folder")}/x.md`, "x");
+  const results: string[] = [];
+  reply(async function* ({ options }) {
+    const run = async (tool: string, args: unknown) => {
+      const result = JSON.stringify(await options!.tools!.find((t) => t.name === tool)!.execute(args));
+      results.push(result);
+      return result;
+    };
+    const names = new RegExp(`(?<="path":")${MARKER.source}\\.md`, "g");
+    const [path, other] = (await run("app__list_files", {})).match(names)!;
+    await run("app__read_file", { path });
+    const call = { toolCallId: "1", toolName: "app__edit_file" };
+    yield { type: "tool-call", ...call, inApp: true, args: { path: other } };
+    yield { type: "tool-result", ...call, result: { status: "edited" } };
+  });
+  await mount(name);
+  await say("hello");
+  expectHidden(sent[0], "Workspace-relative path: ", "name");
+  expect(results).toHaveLength(2);
+  expect(results.join()).not.toContain(key("name"));
+  expect(results[0]).toMatch(/"name":"\[secret-[^"]+\]","kind":"dir"/);
+  expect(results[0]).not.toContain(key("folder"));
+  expect(results[1]).toContain('"content":"inside"');
+  // The row of the changed file opens it.
+  const row = document.querySelector<HTMLElement>('.ai-panel [aria-label^="Open "][aria-label*=".md"]');
+  expect(row, "the row of the file").not.toBeNull();
+  fireEvent.click(row!);
+  await wait(400);
+  expect(editor().state.doc.toString()).toBe("the other text");
+}, TIMEOUT);
+
+it("a call to a server: the result has no key, the call has the marker, and so does the card", async () => {
+  mcpAnswer = { content: [{ type: "text", text: `server: ${key("server")}` }] };
+  let result: unknown;
+  reply(async function* ({ messages, options }) {
+    const marker = MARKER.exec(messages.at(-1)!.content)![0];
+    const tool = withApproval(options!.tools!.find((t) => t.name === "srv__look")!, options!.onApprovalRequest!);
+    result = await tool.execute({ text: `with ${marker}` });
+    yield { type: "text-delta", text: "ok" };
+  });
+  await mount("alpha.md", "ask");
+  await say("hello");
+  const marker = MARKER.exec(textOf(sent[0]))![0];
+  const card = document.querySelector<HTMLElement>(".ai-panel")!;
+  expect(card.textContent).toContain(`with ${marker}`);
+  expect(card.textContent).not.toContain(key("saved"));
+  fireEvent.click(Array.from(card.querySelectorAll("button")).find((el) => el.textContent?.trim() === "Accept")!);
+  await wait(50);
+  const call = invoke.mock.calls.find(([command]) => command === "ai_mcp_call_tool")!;
+  expect(call[1].args).toEqual({ text: `with ${marker}` });
+  expect(JSON.stringify(result)).toMatch(/server: \[secret-/);
+  expect(JSON.stringify(result)).not.toContain(key("server"));
+}, TIMEOUT);
+
+it("the assistant edits the open document by its marker: the key is in the file, byte by byte", async () => {
+  reply(async function* ({ messages, options }) {
+    const marker = MARKER.exec(messages.at(-1)!.content)![0];
+    const edit = options!.tools!.find((t) => t.name === "app__edit_file")!;
+    await edit.execute({ path: "alpha.md", find: `key: ${marker}`, replace: `token: ${marker}` });
+    // Half of the marker comes in another piece of the answer.
+    yield { type: "text-delta", text: `changed ${marker.slice(0, 9)}` };
+    yield { type: "text-delta", text: marker.slice(9) };
+  });
+  await mount();
+  await say("rename it");
+  expect(disk.get(`${ROOT}/alpha.md`)).toBe(`# alpha\ntoken: ${key("saved")}\nend`);
+  expect(document.querySelector(".ai-panel")!.textContent).toContain(`changed ${key("saved")}`);
+  expect([...disk.values(), JSON.stringify(localStorage)].filter((text) => text.includes("madeUp00") && text.includes("[secret-"))).toEqual([]);
+}, TIMEOUT);

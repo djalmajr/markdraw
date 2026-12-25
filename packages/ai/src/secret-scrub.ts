@@ -39,6 +39,10 @@ const NONCE_KEY = "\u0000nonce";
 const NONCE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const NONCE_LENGTH = 8;
 
+/** Lower bound 6 keeps leniency toward shorter historical nonces; the upper
+ *  bound tracks NONCE_LENGTH so a future bump can't silently stop matching. */
+const PLACEHOLDER_SHAPE = new RegExp(`\\[secret-(?:[a-z0-9]{6,${NONCE_LENGTH}}-)?\\d+\\]`, "g");
+
 /** Read the map's nonce, generating and persisting one on first use. The
  *  slight modulo bias is fine — the nonce guards against accidental collision
  *  and fabrication, not against a cryptographic attacker. */
@@ -50,6 +54,19 @@ function mapNonce(map: Map<string, string>): string {
   for (const byte of bytes) nonce += NONCE_ALPHABET[byte % NONCE_ALPHABET.length];
   map.set(NONCE_KEY, nonce);
   return nonce;
+}
+
+const PEM_OPEN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
+const PEM_CLOSE = /-----END [A-Z ]*PRIVATE KEY-----/;
+
+/** A marker (left alone), or a run long enough to be a piece of a key. */
+const MARKER_OR_RUN = /\[secret-[a-z0-9-]+\]|[A-Za-z0-9+/=_-]{16,}/g;
+
+/** A secret whose pieces are recognizable by themselves: a private key block,
+ *  or a key with no name before it. The value of `token = …` is not one: it can
+ *  be an ordinary word or path that other texts have too. */
+function isRecognizableInPieces(secret: string): boolean {
+  return secret.startsWith("-----BEGIN ") || !/[\s:=]/.test(secret);
 }
 
 export interface ScrubResult {
@@ -72,20 +89,64 @@ export function scrubSecrets(text: string, map: Map<string, string> = new Map())
     bySecret.set(secret, placeholder);
     count += 1;
   }
+  const placeholderOf = (match: string): string => {
+    // A private key block can hold a match of an earlier pattern. The map keeps
+    // the real text, so that one restore gives all of it back.
+    const secret = match.includes("[secret-") ? restoreSecrets(match, map) : match;
+    const existing = bySecret.get(secret);
+    if (existing) return existing;
+    count += 1;
+    // Nonce derived lazily, so a secret-free scrub leaves the map empty.
+    const placeholder = `[secret-${mapNonce(map)}-${count}]`;
+    map.set(placeholder, secret);
+    bySecret.set(secret, placeholder);
+    return placeholder;
+  };
 
   for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, (match) => {
-      const existing = bySecret.get(match);
-      if (existing) return existing;
-      count += 1;
-      // Nonce derived lazily, so a secret-free scrub leaves the map empty.
-      const placeholder = `[secret-${mapNonce(map)}-${count}]`;
-      map.set(placeholder, match);
-      bySecret.set(match, placeholder);
-      return placeholder;
-    });
+    // A private key block that nothing closes makes its pattern read the rest of
+    // the text again for each opening: only the text that has a close is read.
+    const close = pattern.source.startsWith("-----BEGIN")
+      ? [...out.matchAll(new RegExp(PEM_CLOSE, "g"))].at(-1)
+      : undefined;
+    if (pattern.source.startsWith("-----BEGIN") && !close) continue;
+    const end = close ? close.index + close[0].length : out.length;
+    out = out.slice(0, end).replace(pattern, placeholderOf) + out.slice(end);
+  }
+
+  // A piece of a key already seen (one line of a private key in a search
+  // result, a key cut by an excerpt) matches no pattern by itself.
+  const whole = [...bySecret.keys()].filter(isRecognizableInPieces);
+  if (whole.length > 0) {
+    out = out.replace(MARKER_OR_RUN, (run) =>
+      !run.startsWith("[") && /\d/.test(run) && whole.some((secret) => secret.includes(run))
+        ? placeholderOf(run)
+        : run,
+    );
   }
   return { map, text: out };
+}
+
+/** {@link scrubSecrets} for texts that are parts of one source, in order (the
+ *  chunks of a file): a private key block cut between them is taken out of each
+ *  part. Always returns as many texts as it got. */
+export function scrubSecretParts(texts: readonly string[], map: Map<string, string>): string[] {
+  const out = texts.map((text) => scrubSecrets(text, map).text);
+  for (let first = 0; first < out.length; first += 1) {
+    const from = [...out[first]!.matchAll(PEM_OPEN)].at(-1)?.index;
+    if (from === undefined) continue;
+    // A whole block is a marker by now: this one is closed in a later part.
+    const last = out.findIndex((text, i) => i > first && PEM_CLOSE.test(text));
+    if (last < 0) break;
+    const close = PEM_CLOSE.exec(out[last]!)!;
+    const to = close.index + close[0].length;
+    const pieces = [out[first]!.slice(from), ...out.slice(first + 1, last), out[last]!.slice(0, to)];
+    const marker = scrubSecrets(pieces.join("\n"), map).text;
+    out[first] = out[first]!.slice(0, from) + marker;
+    for (let i = first + 1; i < last; i += 1) out[i] = marker;
+    out[last] = marker + out[last]!.slice(to);
+  }
+  return out;
 }
 
 /** Put the original secrets back into model output before display, so the
@@ -108,8 +169,11 @@ export function restoreSecrets(text: string, map: Map<string, string>): string {
  *  Tool-args restore must NOT use this — there a stale placeholder has to
  *  keep failing its find-match (fail-safe), not silently morph. */
 export function replaceUnrestoredPlaceholders(text: string, label: string): string {
-  // Lower bound 6 keeps leniency toward shorter historical nonces; the upper
-  // bound tracks NONCE_LENGTH so a future bump can't silently stop matching.
-  const pattern = new RegExp(`\\[secret-(?:[a-z0-9]{6,${NONCE_LENGTH}}-)?\\d+\\]`, "g");
-  return text.replace(pattern, label);
+  return text.replace(PLACEHOLDER_SHAPE, label);
+}
+
+/** The placeholder-shaped tokens of a text. After a restore, these are the ones
+ *  that this session cannot turn into the real value. */
+export function unrestoredPlaceholders(text: string): string[] {
+  return text.match(PLACEHOLDER_SHAPE) ?? [];
 }
