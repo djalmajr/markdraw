@@ -11,6 +11,8 @@ import type {
   ExcalidrawWriteInput,
   ExcalidrawWriteResult,
 } from "../components/excalidraw-frame.tsx";
+import { replaceMarkers } from "@markdraw/ai/secret-scrub.ts";
+import { mapStrings } from "@markdraw/ai/secret-vault.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
 import { normalizeLineEnds, restoreLineEnds } from "@markdraw/core/line-ends.ts";
 
@@ -117,8 +119,12 @@ export interface InProcessToolDeps {
   restoreSecretsIn?: (s: string) => string;
   /** Scrub secrets out of outbound text the fs bridge does NOT cover (search
    *  result lines, the Excalidraw scene outline) before it reaches the model.
+   *  It remembers the secrets it saw: a piece of one is taken out later too.
    *  Omitted -> text passes through unchanged. */
   scrubSecretsIn?: (s: string) => string;
+  /** Whether a text that the person has (a file that was read, typed words)
+   *  holds this marker-like text. Omitted -> it is not known. */
+  wasSeen?: (marker: string) => boolean;
   /** Replace the live plan shown in the chat UI (null clears it). Optional:
    *  app__update_plan is offered only when the host provides this. Pure UI
    *  state — the tool runs without approval. */
@@ -148,6 +154,11 @@ export interface InProcessToolDeps {
   /** Embed a query string for Full semantic search. Resolves null when no
    *  embedding provider is available (caller degrades to keyword search). */
   embedQuery?: (query: string) => Promise<number[] | null>;
+}
+
+/** A snippet of the index without the tags around the words it found. */
+function withoutMarks(text: string): string {
+  return text.replace(/<\/?mark>/g, "");
 }
 
 const APPLY_MODES: readonly ExcalidrawApplyMode[] = ["replace-selection", "append", "replace-all"];
@@ -192,6 +203,47 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
   // bridge: search hit lines and the Excalidraw outline.
   const scrub = (s: string): string => deps.scrubSecretsIn?.(s) ?? s;
 
+  /** Restore the texts of a call, in a value of any shape. */
+  const restoreIn = <T>(value: T): T => mapStrings(value, restore) as T;
+  /** By file, where its text sent which secret, also before the last write: a
+   *  link is moved by taking it out and then putting it back. */
+  const hostsOf = new Map<string, Set<string>>();
+  /** Why a write is refused, or null. `sent` is what the model sent, and `before`
+   *  and `after` the real text that the write changes and leaves.
+   *  - A marker that this session cannot restore never goes to a file, unless a
+   *    text of the person has it.
+   *  - Nor does a secret go to a host that `file` did not send it to. */
+  const refusal = (sent: unknown, after = "", before = "", file?: string): string | null => {
+    const markers = new Set<string>();
+    const note = (marker: string) => (markers.add(marker), marker);
+    mapStrings(sent, (text) => replaceMarkers(text, note));
+    for (const marker of markers) {
+      if (restore(marker) !== marker || before.includes(marker) || deps.wasSeen?.(marker)) continue;
+      return (
+        `Nothing was written: ${marker} stands for a secret that is not known any more. ` +
+        "Read the file again to get its current marker, or ask the user for the value."
+      );
+    }
+    const had = (file !== undefined && hostsOf.get(file)) || new Set<string>();
+    if (file !== undefined) hostsOf.set(file, had);
+    replaceMarkers(scrub(before), (marker, host) => {
+      had.add(`${marker} ${host}`);
+      return note(marker);
+    });
+    let why: string | null = null;
+    replaceMarkers(scrub(after), (marker, host) => {
+      // A key that the model made up, as an example, is no secret of the person.
+      if (host !== undefined && markers.has(marker) && !had.has(`${marker} ${host}`)) {
+        why ??=
+          `Nothing was written: this puts the secret ${marker} in an address of ${host}, which did not have it here, ` +
+          "and opening the address sends the secret to that host. Write it without the marker, and tell the user " +
+          "to add the secret if they want it there.";
+      }
+      return marker;
+    });
+    return why;
+  };
+
   const readActiveDoc: AITool = {
     name: "app__read_active_doc",
     source: APP,
@@ -215,6 +267,32 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     },
   };
 
+  /** The hits as the model gets them. A hit is a piece of a file, so it can hold
+   *  a piece of a key that no pattern knows (a line of a private key). The
+   *  bridge scrubs all of a file that it reads, and from then on its pieces are
+   *  known too. */
+  const scrubHits = async (
+    hits: { root: string; rel: string; path: string; line: number; text: string }[],
+  ): Promise<{ path: string; line: number; text: string }[]> => {
+    const files = new Map(
+      hits
+        .filter((hit) => deps.scrubSecretsIn && /[A-Za-z0-9+/=_-]{16,}/.test(withoutMarks(hit.text)))
+        .map((hit) => [`${hit.root}/${hit.rel}`, hit]),
+    );
+    await Promise.all(
+      [...files.values()].map((hit) =>
+        // Not there any more: the text of the hit is scrubbed as it is.
+        deps.fs?.readFileRelative(hit.root, hit.rel).catch(() => null),
+      ),
+    );
+    return hits.map(({ path, line, text }) => {
+      // The index puts tags around the words it found, also inside a key.
+      const plain = withoutMarks(text);
+      const clean = scrub(plain);
+      return { path, line, text: clean === plain ? text : clean };
+    });
+  };
+
   const searchWorkspace: AITool = {
     name: "app__search_workspace",
     source: APP,
@@ -230,7 +308,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       additionalProperties: false,
     },
     execute: async (args) => {
-      const query = String((args as { query?: unknown })?.query ?? "").trim();
+      const query = restore(String((args as { query?: unknown })?.query ?? "")).trim();
       if (!query) return { matches: [], note: "empty query" };
       const roots = rootNamesFor(deps.getWorkspaceRoots());
       if (roots.length === 0) return { matches: [], note: "no workspace open" };
@@ -249,9 +327,11 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
               () => [],
             );
             return hits.map((h) => ({
+              root: root.path,
+              rel: h.path,
               path: roots.length > 1 ? `${root.name}/${h.path}` : h.path,
               line: h.line,
-              text: scrub(h.text),
+              text: h.text,
             }));
           }),
         );
@@ -260,7 +340,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         // through to grep so search keeps working before the first index pass.
         if (merged.length > 0) {
           return {
-            matches: merged.slice(0, SEARCH_RESULT_CAP),
+            matches: await scrubHits(merged.slice(0, SEARCH_RESULT_CAP)),
             truncated: merged.length > SEARCH_RESULT_CAP,
             mode: indexTier,
           };
@@ -273,15 +353,17 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         roots.map(async (root) => {
           const matches = await invoke<FileMatch[]>("find_in_files", { root: root.path, query });
           return matches.map((m) => ({
+            root: root.path,
+            rel: m.path,
             path: roots.length > 1 ? `${root.name}/${m.path}` : m.path,
             line: m.line_number,
-            text: scrub(m.line_text),
+            text: m.line_text,
           }));
         }),
       );
       const merged = perRoot.flat();
       return {
-        matches: merged.slice(0, SEARCH_RESULT_CAP),
+        matches: await scrubHits(merged.slice(0, SEARCH_RESULT_CAP)),
         truncated: merged.length > SEARCH_RESULT_CAP,
       };
     },
@@ -331,6 +413,9 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const find = restore(String(a?.find ?? ""));
       const replace = restore(String(a?.replace ?? ""));
       if (!find) return { status: "error", message: "`find` is required." };
+      const before = restore(deps.getActiveDoc());
+      const lost = refusal(a?.replace, before.replace(find, () => replace), before, deps.getActiveDocPath() ?? "");
+      if (lost) return { status: "error", message: lost };
       const status = await deps.proposeEdit({ find, replace });
       return { status };
     },
@@ -381,11 +466,13 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     execute: async (args) => {
       const a = args as { mermaid?: unknown; mode?: unknown; path?: unknown };
       const mermaid = restore(String(a?.mermaid ?? "")).trim();
+      const path = typeof a?.path === "string" ? restore(a.path).trim() : "";
       if (!mermaid) return { ok: false, error: "`mermaid` is required." };
+      const lost = refusal([a?.mermaid, a?.path], mermaid);
+      if (lost) return { ok: false, error: lost };
       const mode: ExcalidrawApplyMode = APPLY_MODES.includes(a?.mode as ExcalidrawApplyMode)
         ? (a.mode as ExcalidrawApplyMode)
         : "append";
-      const path = typeof a?.path === "string" ? a.path.trim() : "";
       if (!path) return deps.applyExcalidrawMermaid({ mermaid, mode });
       if (!path.toLowerCase().endsWith(".excalidraw")) {
         return {
@@ -517,7 +604,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       execute: async (args) => {
         const a = isRecord(args) ? args : {};
         if (!isRecord(a.spec)) return { ok: false, error: "`spec` (a DiagramSpec object) is required." };
-        const path = typeof a.path === "string" ? a.path.trim() : "";
+        const path = typeof a.path === "string" ? restore(a.path).trim() : "";
         if (!path) return { ok: false, error: "`path` is required." };
         if (!path.toLowerCase().endsWith(".excalidraw")) {
           return { ok: false, error: `\`path\` must point at a .excalidraw file (got '${path}').` };
@@ -532,7 +619,10 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           rel: resolved.rel,
           root: resolved.root.path,
         };
-        const result = await generateDiagram({ spec: a.spec, mode, target });
+        const spec = restoreIn(a.spec);
+        const lost = refusal([a.spec, a.path]);
+        if (lost) return { ok: false, error: lost };
+        const result = await generateDiagram({ spec, mode, target });
         return { ...result, path };
       },
     };
@@ -580,7 +670,11 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if ("error" in parsed) return { status: "error", message: parsed.error };
         // An empty plan means "no plan" — clear the card instead of showing
         // an empty husk.
-        updatePlan(parsed.items.length === 0 ? null : parsed.items);
+        // As in an answer: no secret inside a web address.
+        const shown = mapStrings(parsed.items, (text) =>
+          replaceMarkers(text, (marker, host) => (host === undefined ? restore(marker) : marker)),
+        ) as PlanToolItem[];
+        updatePlan(shown.length === 0 ? null : shown);
         return { status: "ok", itemCount: parsed.items.length };
       },
     };
@@ -650,7 +744,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       },
       execute: async (args) => {
         const a = isRecord(args) ? args : {};
-        const path = typeof a.path === "string" ? a.path.trim() : "";
+        const path = typeof a.path === "string" ? restore(a.path).trim() : "";
         if (!path) return { status: "error", message: "`path` is required." };
         const resolved = resolvePath(path);
         if ("error" in resolved) return { status: "error", message: resolved.error };
@@ -719,10 +813,12 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         additionalProperties: false,
       },
       execute: async (args) => {
-        const path = String((args as { path?: unknown })?.path ?? "").trim();
+        const path = restore(String((args as { path?: unknown })?.path ?? "")).trim();
         if (!path) return { status: "error", message: "`path` is required." };
         const resolved = resolvePath(path);
         if ("error" in resolved) return { status: "error", message: resolved.error };
+        const lost = refusal((args as { path?: unknown }).path);
+        if (lost) return { status: "error", message: lost };
         try {
           await fs.createDir(resolved.root.path, resolved.rel);
           return { status: "created", path };
@@ -750,16 +846,19 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       },
       execute: async (args) => {
         const a = args as { content?: unknown; path?: unknown };
-        const path = String(a?.path ?? "").trim();
+        const path = restore(String(a?.path ?? "")).trim();
         if (!path) return { status: "error", message: "`path` is required." };
         const resolved = resolvePath(path);
         if ("error" in resolved) return { status: "error", message: resolved.error };
+        const content = typeof a?.content === "string" ? restore(a.content) : "";
+        // Before the file exists: a refusal leaves nothing behind.
+        const lost = refusal([a?.path, a?.content], content);
+        if (lost) return { status: "error", message: lost };
         try {
           await fs.createFile(resolved.root.path, resolved.rel);
         } catch (err) {
           return { status: "error", message: creationErrorMessage(err, path) };
         }
-        const content = typeof a?.content === "string" ? restore(a.content) : "";
         if (content) {
           // create_file validated the path against the root; writing through
           // the joined absolute path reuses that vetted location.
@@ -822,7 +921,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       },
       execute: async (args) => {
         const a = isRecord(args) ? args : {};
-        const path = typeof a.path === "string" ? a.path.trim() : "";
+        const path = typeof a.path === "string" ? restore(a.path).trim() : "";
         if (!path) return { status: "error", message: "`path` is required." };
         const resolved = resolvePath(path);
         if ("error" in resolved) return { status: "error", message: resolved.error };
@@ -851,7 +950,10 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           // untouched regions byte-identical and maps placeholder lines back.
           const applied = applyLineEdits(raw, parsed.hunks, path);
           if ("error" in applied) return { status: "error", message: applied.error };
-          await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(restore(applied.next), restore(raw)));
+          const next = restore(applied.next);
+          const lost = refusal(parsed.hunks.map((hunk) => hunk.replace), next, restore(raw), read.rel);
+          if (lost) return { status: "error", message: lost };
+          await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, restore(raw)));
           return { path, replacements: parsed.hunks.length, status: "edited", ...edited };
         }
         // find/replace mode is coordinate-free: the bridge scrubs reads for
@@ -893,6 +995,8 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
             ? content.split(find).join(replace)
             // A function: "$&" in a replacement text is only text.
             : content.replace(find, () => replace);
+        const lost = refusal(a.replace, next, content, read.rel);
+        if (lost) return { status: "error", message: lost };
         await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, original));
         return { path, replacements: a.all === true ? occurrences : 1, status: "edited", ...edited };
       },
@@ -901,8 +1005,25 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     tools.push(readFile, createFolder, createFile, editFile);
   }
 
+  /** The tool, saying the path of its call as the model sent it. The real one
+   *  can have a secret in it, glued to letters that the model chose. */
+  const sayingThePathSent = (tool: AITool): AITool => ({
+    ...tool,
+    execute: async (args, opts) => {
+      const sent = isRecord(args) && typeof args.path === "string" ? args.path.trim() : "";
+      const real = restore(sent);
+      const say = <T>(value: T): T =>
+        (real === sent ? value : mapStrings(value, (text) => text.split(real).join(sent))) as T;
+      try {
+        return say(await tool.execute(args, opts));
+      } catch (error) {
+        throw error instanceof Error ? new Error(say(error.message)) : say(error);
+      }
+    },
+  });
+
   // The mark that says these are the app's own (see `AITool.inApp`).
-  return tools.map((tool) => ({ ...tool, inApp: true as const }));
+  return tools.map((tool) => ({ ...sayingThePathSent(tool), inApp: true as const }));
 }
 
 /** The tools of one chat turn. A server can be named "app" and offer a tool of
