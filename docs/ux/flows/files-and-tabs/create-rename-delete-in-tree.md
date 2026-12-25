@@ -16,10 +16,10 @@ coverage:
   - `packages/ui/src/components/create-entry-place.vtest.tsx:208`
   - `packages/ui/src/components/file-tree-name-field.vtest.tsx:147`
   - `tests/e2e/tauri/refused-name-stays-in-field.e2e.ts:100`
-  - `packages/ui/src/components/file-tree-commands.vtest.tsx:373`
-  - `packages/ui/src/components/file-tree-commands.vtest.tsx:425`
-  - `packages/ui/src/components/file-tree-commands.vtest.tsx:486`
-  - `packages/ui/src/components/file-tree-commands.vtest.tsx:648`
+  - `packages/ui/src/components/file-tree-commands.vtest.tsx:379`
+  - `packages/ui/src/components/file-tree-commands.vtest.tsx:431`
+  - `packages/ui/src/components/file-tree-commands.vtest.tsx:492`
+  - `packages/ui/src/components/file-tree-commands.vtest.tsx:704`
   - `tests/e2e/tauri/tree-keyboard.e2e.ts:62`
 files:
   - packages/ui/src/components/file-tree.tsx

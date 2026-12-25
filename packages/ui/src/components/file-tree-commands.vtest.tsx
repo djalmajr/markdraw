@@ -298,6 +298,12 @@ describe("Expand All and Collapse All (MRK-48)", () => {
     expect(tree.folders("one")).toEqual({});
     await run(tree, "Expand All");
     expect(tree.folders("one")).toEqual(ALL_OPEN);
+    // Closed again, with its folders still open inside: none is on the screen.
+    tree.state.toggleRootCollapsed("one");
+    flush();
+    expect(await label(tree)).toBe("Expand All");
+    await run(tree, "Expand All");
+    expect(tree.folders("one")).toEqual(ALL_OPEN);
   });
 
   it("opens a tree of 1000 files", async () => {
@@ -643,6 +649,56 @@ describe("the focus after a name field (MRK-184)", () => {
     await settle();
     expectOn(tree, "partials/late.md");
   });
+
+  it("the row leaves before the disk answers, and the person goes elsewhere: the focus stays there", async () => {
+    const tree = mount();
+    const gate = Promise.withResolvers<void>();
+    tree.host.answer = () => gate.promise;
+    await rename(tree, "notes.md");
+    type("late.md");
+    press("Enter");
+    // The new name is on the disk, and in the tree, before the answer.
+    tree.disk.get("one")!.delete("notes.md");
+    tree.disk.get("one")!.add("late.md");
+    tree.refresh("one");
+    await settle();
+    expect(tree.row("notes.md")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    tree.editor.focus();
+    gate.resolve();
+    await settle();
+    expect(tree.state.editingPath()).toBeNull();
+    expect(document.activeElement).toBe(tree.editor);
+  });
+
+  it("confirmed because the window lost the focus: the tree has it when the person comes back", async () => {
+    const tree = mount();
+    tree.click("diagramas");
+    await rename(tree, "notes.md");
+    type("back.md");
+    // The window sends a blur, and the name is still the active element.
+    fireEvent.blur(document.activeElement!);
+    expect(document.activeElement).toBe(tree.row("notes.md").querySelector(".tree-name"));
+    await settle();
+    expect(tree.row("notes.md")).toBeNull();
+    expectOn(tree, "back.md");
+  });
+
+  it.each([
+    ["rename", "zebra.md", "zebra.md"],
+    ["create", "sub/today.md", "sub/today.md"],
+  ])("the new row comes into view: %s", async (what, name, path) => {
+    const tree = mount();
+    if (what === "rename") await rename(tree, "notes.md");
+    else await create(tree, "", "file");
+    const seen: unknown[] = [];
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement, how) {
+      if (this.isConnected) seen.push([this.dataset.path, how]);
+    });
+    type(name);
+    await enter();
+    expect(seen).toEqual([[path, { block: "nearest" }]]);
+  });
 });
 
 describe("the open folders when a folder gets a new path", () => {
@@ -722,5 +778,26 @@ describe("the open folders when a folder gets a new path", () => {
     expect(tree.folders("two")).toEqual({
       docs: "false", target: "true", "target/docs": "true", "target/docs/in": "true", "target/docs/off": "false",
     });
+  });
+
+  it.each(["the menu", "Ctrl+V"])("pasted at the top of another workspace, by %s on its header, it stays open", async (how) => {
+    const tree = mount({}, { one: ["up/docs/in/a.md", "up/docs/off/b.md", "z.md"], two: ["z.md"] });
+    for (const path of ["up", "up/docs", "up/docs/in"]) tree.chevron(path);
+    tree.click("up/docs");
+    tree.nav.focus();
+    press("x", { ctrlKey: true });
+    if (how === "Ctrl+V") {
+      fireEvent.click(tree.block("two").querySelector(".workspace-root-header")!);
+      flush();
+      press("v", { ctrlKey: true });
+    } else {
+      fireEvent.click(tree.block("two").querySelector(".workspace-root-btn")!, { detail: 1 });
+      flush();
+      await screen.findByRole("menu");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Paste" }), { detail: 1 });
+    }
+    await settle();
+    expect(tree.folders("one")).toEqual({});
+    expect(tree.folders("two")).toEqual({ docs: "true", "docs/in": "true", "docs/off": "false" });
   });
 });

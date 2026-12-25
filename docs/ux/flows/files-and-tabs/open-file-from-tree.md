@@ -20,7 +20,7 @@ coverage:
   - `tests/e2e/tauri/close-workspace-unsaved-tabs.e2e.ts:445`
   - `packages/ui/src/composables/document-root.vtest.ts`
   - `packages/ui/src/components/file-tree-commands.vtest.tsx:186`
-  - `packages/ui/src/components/file-tree-commands.vtest.tsx:315`
+  - `packages/ui/src/components/file-tree-commands.vtest.tsx:321`
   - `tests/e2e/tauri/bugbash/expand-all.e2e.ts:55`
   - `tests/e2e/tauri/bugbash/tree-options-switches.e2e.ts:54`
 files:

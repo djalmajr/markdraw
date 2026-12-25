@@ -118,13 +118,14 @@ describe("bugbash F4 Expand All", () => {
       await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
       // From the click to the page with every row laid out, and its next task.
       const took = Number(await tauri.evalJs(
-        `const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => /expand all/i.test(el.textContent)); const start = performance.now(); item.click(); await new Promise((done) => setTimeout(done, 0)); document.querySelector('.file-tree-list').getBoundingClientRect(); await new Promise((done) => setTimeout(done, 0)); String(performance.now() - start)`,
+        `(async () => { const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => /expand all/i.test(el.textContent)); const start = performance.now(); item.click(); await new Promise((done) => setTimeout(done, 0)); document.querySelector('.file-tree-list').getBoundingClientRect(); await new Promise((done) => setTimeout(done, 0)); return String(performance.now() - start); })()`,
       ));
       console.log(`Expand All, 1000 files: ${Math.round(took)} ms`);
       const shown = async () => JSON.parse(String(await tauri.evalJs(
         `(() => { const root = ${block}; return JSON.stringify([root.querySelectorAll('.tree-item.directory[data-expanded="true"]').length, root.querySelectorAll('.tree-item.directory').length, root.querySelectorAll('.tree-item.file').length]); })()`,
       )));
       expect(await settled(shown)).toEqual([60, 60, 1000]);
+      expect(took).toBeGreaterThan(0);
       expect(took).toBeLessThan(5_000);
     },
   );

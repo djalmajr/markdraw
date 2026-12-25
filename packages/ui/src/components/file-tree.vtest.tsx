@@ -710,7 +710,7 @@ describe("FileTree", () => {
       makeRoot("r2", "second", [file("other.md")]),
     ];
     /** The lines of the tree from top to bottom, ROW px each. */
-    const LINES = ["vault", "notes", "README.md", "todo.md", "second", "other.md"];
+    const LINES = ["vault", "notes", "README.md", "todo.md", "second", "other.md", "archive"];
     const ROW = 20;
     let restore: (() => void)[] = [];
 
@@ -1026,6 +1026,41 @@ describe("FileTree", () => {
         { name: "README.md", path: "README.md", kind: "file" }, "notes", "r1", "r1",
       );
       await waitFor(() => expect(tree.status()).toBe("README.md dropped on notes."));
+    });
+
+    it("an open folder dragged onto another stays open, and the one inside it stays closed", async () => {
+      const notes = (parent: string) =>
+        dir("notes", [dir("in", [file("a.md", `${parent}notes/in/a.md`)], `${parent}notes/in`)], `${parent}notes`);
+      const [roots, setRoots] = createSignal([makeRoot("r1", "vault", [notes(""), dir("archive", [])])]);
+      const expansion = createFileTreeExpansion();
+      expansion.expandPaths("r1", ["notes"]);
+      const tree = mountTree({ roots: () => roots(), expansion });
+      // The host moves the folder, and reads the tree again.
+      tree.onMove.mockImplementation(async () => {
+        setRoots([makeRoot("r1", "vault", [dir("archive", [notes("archive/")])])]);
+        flush();
+      });
+      await settle();
+      const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 20 };
+      const center = (path: string) => tree.row(path).getBoundingClientRect().top + ROW / 2;
+      const from = center("notes");
+      const to = center("archive");
+      fireEvent.pointerDown(tree.row("notes"), { ...pointer, buttons: 1, clientY: from });
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: from + 8 });
+      await waitFor(() => expect(tree.overlay()).toBe("notes"));
+      fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: to });
+      await settle();
+      fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: to });
+      await waitFor(() => expect(tree.onMove).toHaveBeenCalledTimes(1));
+      expect(tree.onMove).toHaveBeenCalledWith({ name: "notes", path: "notes", kind: "directory" }, "archive", "r1", "r1");
+      await settle();
+      const open = ["notes", "archive/notes", "archive/notes/in"].filter((path) => expansion.isPathExpanded("r1", path));
+      expect(open).toEqual(["archive/notes"]);
+      fireEvent.click(tree.row("archive").querySelector(".tree-chevron")!);
+      flush();
+      expect(tree.row("archive/notes").dataset.expanded).toBe("true");
+      expect(tree.row("archive/notes/in").dataset.expanded).toBe("false");
     });
 
     it("the reorder handle of an open folder keeps its keyboard drag, and its keys stay there", async () => {
