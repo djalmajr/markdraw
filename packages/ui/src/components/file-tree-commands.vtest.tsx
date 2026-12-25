@@ -3,7 +3,7 @@
 // the real app state; the host is the double, and answers as the desktop does:
 // it changes the disk and gives the workspace new entries.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { toast } from "@ui-sdk/solid/toast";
 import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
@@ -333,7 +333,7 @@ describe("the switches of Tree options (MRK-79)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tree options" }), { detail: 1 });
     flush();
     await screen.findByRole("menu");
-    const item = (name: string) => screen.getAllByRole("menuitem").find((el) => el.textContent!.trim() === name)!;
+    const item = (name: string) => screen.getByRole("menuitemcheckbox", { name });
     /** The options asked to change, one name for each time. */
     const asked = () => OPTIONS.flatMap(([name, handler]) => handlers[handler]!.mock.calls.map(() => name));
     return { asked, item };
@@ -351,13 +351,13 @@ describe("the switches of Tree options (MRK-79)", () => {
   }
 
   it.each(OPTIONS.flatMap(([name]) => [[name, true], [name, false]] as const))(
-    "%s, when it is %s, changes once with a click on the switch, its thumb or the label", async (name, before) => {
+    "%s, when it is %s, changes once with a click on the switch, its thumb or the label, and says so", async (name, before) => {
       const { asked, item } = await open(before);
-      const control = item(name).querySelector<HTMLElement>('[role="switch"]')!;
-      expect(control.getAttribute("aria-checked")).toBe(String(before));
+      expect(item(name).getAttribute("aria-checked")).toBe(String(before));
+      const control = item(name).querySelector<HTMLElement>(".file-tree-switch")!;
       pressMouse(control);
       expect(asked()).toEqual([name]);
-      pressMouse(control.querySelector("span span")!);
+      pressMouse(control.querySelector("span")!);
       expect(asked()).toEqual([name, name]);
       pressMouse(item(name).querySelector("span")!);
       expect(asked()).toEqual([name, name, name]);
@@ -366,13 +366,43 @@ describe("the switches of Tree options (MRK-79)", () => {
 
   it("after a click on the switch, Space and Enter change it once each", async () => {
     const { asked, item } = await open(false);
-    pressMouse(item("Show Hidden").querySelector('[role="switch"]')!);
+    pressMouse(item("Show Hidden").querySelector(".file-tree-switch")!);
     for (const key of [" ", "Enter"]) {
       press(key);
       fireEvent.keyUp(document.activeElement!, { key });
       flush();
     }
     expect(asked()).toEqual(["Show Hidden", "Show Hidden", "Show Hidden"]);
+    expect(screen.getByRole("menu")).not.toBeNull();
+  });
+
+  it("the switch is only drawn: no control and no name without a state for a screen reader", async () => {
+    const { item } = await open(true);
+    const menu = screen.getByRole("menu");
+    expect(menu.querySelector('[role="switch"], button, input')).toBeNull();
+    expect(item("Show Hidden").querySelector(".file-tree-switch")!.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(screen.queryAllByRole("menuitem")).toEqual([]);
+    expect(screen.getAllByRole("menuitemcheckbox").map((el) => el.textContent!.trim())).toEqual(OPTIONS.map(([name]) => name));
+  });
+
+  it("an open menu says the new state of the option, and only of that one, after each change", async () => {
+    const [hidden, setHidden] = createSignal(false);
+    mount({
+      onToggleShowAllDirs: () => {},
+      onToggleShowHiddenEntries: () => setHidden((on) => !on),
+      showAllDirs: false,
+      get showHiddenEntries() { return hidden(); },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Tree options" }), { detail: 1 });
+    flush();
+    await screen.findByRole("menu");
+    const said = () => ["Show Hidden", "Show All Folders"].map((name) =>
+      screen.getByRole("menuitemcheckbox", { name }).getAttribute("aria-checked"));
+    expect(said()).toEqual(["false", "false"]);
+    pressMouse(screen.getByRole("menuitemcheckbox", { name: "Show Hidden" }).querySelector(".file-tree-switch")!);
+    expect(said()).toEqual(["true", "false"]);
+    press(" ");
+    expect(said()).toEqual(["false", "false"]);
   });
 });
 

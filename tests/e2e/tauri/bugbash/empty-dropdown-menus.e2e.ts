@@ -98,7 +98,7 @@ describe("bugbash OR-7/OR-8 dropdown menus expose their items", () => {
     async ({ screen, wsRoot }) => {
       void wsRoot;
       await screen.getByRole("button", { name: /tree options/i }).tap();
-      await expect(screen.getByRole("menuitem", { name: /Show Hidden/ })).toBeVisible();
+      await expect(screen.getByRole("menuitemcheckbox", { name: /Show Hidden/ })).toBeVisible();
     },
   );
 });

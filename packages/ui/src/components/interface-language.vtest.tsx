@@ -342,6 +342,9 @@ describe("file tree", () => {
       ["Show All Folders", "Mostrar todas as pastas", "Mostrar todas las carpetas"],
       ["Show All Files", "Mostrar todos os arquivos", "Mostrar todos los archivos"],
     ]);
+    speak("pt-BR");
+    expect(screen.getByRole("menuitemcheckbox", { name: "Mostrar ocultos" })).not.toBeNull();
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Show Hidden" })).toBeNull();
   });
 
   it("the open menu of a workspace", async () => {
@@ -407,6 +410,29 @@ describe("palettes", () => {
     };
     expect(type("salv")).toEqual(["Salvar"]);
     expect(type("save")).toEqual([]);
+  });
+
+  it("finds a command by its group in the language of the screen, with the palette open while it changes", () => {
+    render(() => (
+      <CommandPalette open platform="other" onClose={noop} commands={[command("s", "File"), command("v", "View"), command("h", "Help")]} />
+    ));
+    const rows = () => screen.queryAllByRole("option").map((o) => o.getAttribute("data-palette-key"));
+    const type = (value: string) => {
+      fireEvent.input(screen.getByRole("combobox"), { target: { value } });
+      flush();
+      return rows();
+    };
+    expect(type("arquivo")).toEqual([]);
+    speak("pt-BR");
+    expect(rows()).toEqual(["s"]);
+    speak("es");
+    expect(rows()).toEqual([]);
+    expect(type("archivo")).toEqual(["s"]);
+    speak("pt-BR");
+    expect(type("visualização")).toEqual(["v"]);
+    expect(type("visualizacao")).toEqual(["v"]);
+    expect(type("view")).toEqual(["v"]);
+    expect(type("file")).toEqual(["s"]);
   });
 
   it.each([

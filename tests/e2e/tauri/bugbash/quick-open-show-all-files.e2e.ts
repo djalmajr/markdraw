@@ -85,8 +85,7 @@ describe("bugbash QO4 Quick Open vs Show All Files off", () => {
 
       // Setup (discriminating in both regimes): expand media so
       // a sample.* child row is listed, then switch "Show All
-      // Files" off via its menuitem row (the switch control
-      // itself is F11's dead-control defect) and assert the
+      // Files" off via its menu row and assert the
       // CHILD row hides. The media folder row itself may stay
       // visible as an empty row — showAllDirs defaults on and
       // the walk admits a directory when showAllDirs ||
@@ -99,7 +98,7 @@ describe("bugbash QO4 Quick Open vs Show All Files off", () => {
       const treeOptions = screen.getByRole("button", /tree options/i);
       await treeOptions.tap();
       await screen
-        .getByRole("menuitem")
+        .getByRole("menuitemcheckbox")
         .filter({ hasText: /show all files/i })
         .tap();
       await treeOptions.tap();
