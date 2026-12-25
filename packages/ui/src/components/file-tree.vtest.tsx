@@ -1479,6 +1479,28 @@ describe("FileTree inline rename with the same name in two folders", () => {
     expect(tree.editing()).toEqual([]);
   });
 
+  it("the window loses the focus with an unchanged name: the edit ends, and the arrows move in the tree", async () => {
+    const tree = mountTwoFolders();
+    startRename.F2(tree, tree.row("inner", "README.md"));
+    await settle();
+    const name = tree.row("inner", "README.md").querySelector<HTMLElement>(".tree-name")!;
+    // Another window comes to the front: the name gets a `blur` and stays the
+    // active element of the page. There is no second window here, so the test
+    // sends the event. A browser would then move the focus to `body`, when the
+    // name stops being editable; happy-dom leaves it on the name.
+    expect(document.activeElement).toBe(name);
+    fireEvent.blur(name);
+    await settle();
+    expect(tree.editing()).toEqual([]);
+    expect(tree.onRename).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(tree.nav);
+
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    flush();
+    const marked = [...tree.container.querySelectorAll<HTMLElement>(".tree-item.focused")];
+    expect(marked.map((el) => `${el.dataset.rootId}:${el.dataset.path}`)).toEqual(["inner:docs"]);
+  });
+
   it.each([
     { left: true, where: "stays where the person went" },
     { left: false, where: "goes to the tree when it was in the name" },

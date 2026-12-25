@@ -411,7 +411,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
       if (!request || nameFieldOf(request).busy()) return;
       keepDraft(request);
       nameFieldOf(request).leave();
-      closeRename(request);
+      closeRename();
     },
   );
 
@@ -694,9 +694,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
   }
 
   /** The tree takes the focus only from the name: the person can be elsewhere
-   *  by the time a refused or slow rename ends. */
-  function closeRename(request: EditRequest) {
-    const inName = nameFieldOf(request).focused && document.activeElement === nameRef;
+   *  by the time a refused or slow rename ends. The page tells it, not the last
+   *  `blur`: a window that loses the focus sends one and keeps the name active. */
+  function closeRename() {
+    const inName = document.activeElement === nameRef;
     app.setEditingPath(null);
     if (inName) focusNav();
   }
@@ -715,7 +716,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     void field.submit(next, () => onRename(entry, rootId, next)).then((renamed) => {
       // By the time a slow rename ends, another row can be in edit mode: that
       // edit is not this one's to close.
-      if (renamed && app.editingPath() === request) closeRename(request);
+      if (renamed && app.editingPath() === request) closeRename();
     });
   }
 
@@ -723,7 +724,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     const request = editRequest();
     if (!request) return;
     nameFieldOf(request).cancel();
-    closeRename(request);
+    closeRename();
   }
 
   function handleNameKeyDown(e: KeyboardEvent) {
