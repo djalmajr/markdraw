@@ -756,7 +756,10 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
     await settle();
   }
 
+  /** What the host does when the app asks it to print. */
+  let printPage: () => void | Promise<void> = () => {};
   function mountPanes(count: 1 | 2 = 1) {
+    printPage = () => {};
     const { state, dispose } = createRoot((dispose) => ({
       dispose,
       state: createAppState({
@@ -765,6 +768,7 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
         applyTheme: () => {},
         convertAdoc: async () => { throw new Error("unexpected"); },
         convertMarkdown: async () => { throw new Error("unexpected"); },
+        printPage: () => printPage(),
       }),
     }));
     disposeApp = dispose;
@@ -793,6 +797,9 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
       const stage = () => container.querySelector<HTMLElement>(".media-stage")!;
       return {
         pane,
+        exportPdf: () => state.handleExportPdf(),
+        /** What the viewer says that it is doing. */
+        says: () => container.querySelector('.media-toolbar [role="status"]')?.textContent ?? null,
         async open(name: string) {
           const id = pane.tabs.openTab({ kind: "file", name, path: name }, "r1");
           paths.set(id, name);
@@ -1606,6 +1613,363 @@ describe("open-media-and-diagram-files: an image and a PDF keep their zoom and p
       expect(page.width * page.height > limit * 0.99 || Math.max(page.width, page.height) === 16384).toBe(true);
       expect(page.width / page.height).toBeCloseTo(size.width / size.height, 2);
       expect(rendered.at(-1)).toBe(1);
+    });
+
+    describe("export-pdf: an open PDF goes to the paper whole", () => {
+      /** An A4 page with 200 pixels for each inch. */
+      const ON_PAPER = [1654, 2339];
+      let printed: { sizes: number[][]; says: string | null }[] = [];
+      const sizes = (app: App) => pagesOf(app).map((page) => [page.width, page.height]);
+      const tell = (type: "beforeprint" | "afterprint") => { window.dispatchEvent(new Event(type)); flush(); };
+      const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); flush(); };
+      /** Long after a print that ended, or never began. */
+      const LONG_AFTER = 10_000;
+      const looks = (app: App) => ({ place: app.place(), left: app.stage().scrollLeft, zoom: app.label(), sizes: sizes(app), shown: pagesOf(app).map((page) => page.style.width) });
+
+      /** The file open on the screen, and time in the hands of the test. */
+      async function opened(name = "doc.pdf") {
+        const [app] = mountPanes();
+        await app!.open(name);
+        app!.scroll(1500);
+        await settle();
+        printed = [];
+        printPage = () => { printed.push({ sizes: sizes(app!), says: app!.says() }); };
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        return app!;
+      }
+      afterEach(() => { vi.useRealTimers(); });
+
+      it("every page is drawn when the print is asked, and the far ones go after it ended", async () => {
+        pageTotal = 9;
+        const app = await opened();
+        const before = looks(app);
+        expect(alive(app)).toEqual([1, 2, 3]);
+        const exported = app.exportPdf();
+        await pass(1);
+        await exported;
+        expect(printed).toEqual([{ sizes: Array(9).fill(ON_PAPER), says: null }]);
+        // The call returned, and the engine prints for as long as it needs.
+        await pass(500);
+        tell("beforeprint");
+        await pass(LONG_AFTER);
+        expect(sizes(app)).toEqual(Array(9).fill(ON_PAPER));
+        tell("afterprint");
+        await pass(LONG_AFTER);
+        expect(looks(app)).toEqual(before);
+        // What pdf.js kept of each page is let go too.
+        expect(new Set(cleaned)).toEqual(new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]));
+      });
+
+      it("an engine that prints before its call returns, twice, has the pages to the end", async () => {
+        const app = await opened();
+        const before = looks(app);
+        const returned = Promise.withResolvers<void>();
+        printPage = () => { tell("beforeprint"); return returned.promise; };
+        const exported = app.exportPdf();
+        await pass(1);
+        returned.resolve();
+        await pass(LONG_AFTER);
+        await exported;
+        expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
+        // The preview, and then the paper.
+        tell("afterprint");
+        await pass(100);
+        tell("beforeprint");
+        await pass(LONG_AFTER);
+        expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
+        tell("afterprint");
+        await pass(LONG_AFTER);
+        expect(looks(app)).toEqual(before);
+      });
+
+      it("a print that was cancelled lets the pages go", async () => {
+        const app = await opened();
+        const before = looks(app);
+        void app.exportPdf();
+        await pass(1);
+        expect(printed).toHaveLength(1);
+        await pass(LONG_AFTER);
+        expect(looks(app)).toEqual(before);
+      });
+
+      it("a print that failed lets the pages go at once, and the next one works", async () => {
+        const app = await opened();
+        const before = looks(app);
+        printPage = () => Promise.reject(new Error("no printer"));
+        const failed = expect(app.exportPdf()).rejects.toThrow("no printer");
+        await pass(1);
+        await failed;
+        expect(looks(app)).toEqual(before);
+        printPage = () => { printed.push({ sizes: sizes(app), says: null }); };
+        await Promise.all([app.exportPdf(), pass(1)]);
+        expect(printed[0]!.sizes).toEqual(Array(5).fill(ON_PAPER));
+      });
+
+      it("a print asked while the last one goes on keeps the pages of both", async () => {
+        const app = await opened();
+        await Promise.all([app.exportPdf(), pass(1)]);
+        tell("beforeprint");
+        rendered = [];
+        await Promise.all([app.exportPdf(), pass(1)]);
+        expect(printed).toHaveLength(2);
+        expect(rendered).toEqual([]);
+        await pass(LONG_AFTER);
+        expect(sizes(app)).toEqual(Array(5).fill(ON_PAPER));
+        tell("afterprint");
+        await pass(LONG_AFTER);
+        expect(alive(app)).toEqual([1, 2, 3]);
+      });
+
+      it("200 pages share 768 MB, and none is blank", async () => {
+        pageTotal = 200;
+        const app = await opened();
+        await Promise.all([app.exportPdf(), pass(1)]);
+        const pixels = printed[0]!.sizes.map(([width, height]) => width! * height!);
+        const bytes = pixels.reduce((sum, page) => sum + page * 4, 0);
+        expect(bytes).toBeLessThanOrEqual(768 * 2 ** 20);
+        expect(bytes).toBeGreaterThan(760 * 2 ** 20);
+        expect(printed[0]!.sizes).toEqual(Array(200).fill([843, 1193]));
+        await pass(LONG_AFTER);
+        expect(alive(app)).toEqual([1, 2, 3]);
+      });
+
+      it("with a zoom, and on any screen, the pages have the pixels of the paper", async () => {
+        density = 2;
+        const app = await opened();
+        for (let press = 0; press < 6; press++) app.press("Zoom in");
+        await pass(1);
+        app.stage().scrollLeft = 300;
+        app.scroll(2000);
+        await pass(1);
+        const before = looks(app);
+        await Promise.all([app.exportPdf(), pass(1)]);
+        expect(printed[0]!.sizes).toEqual(Array(5).fill(ON_PAPER));
+        await pass(LONG_AFTER);
+        expect(looks(app)).toEqual(before);
+      });
+
+      it("a small page and a long one have what the paper takes and a canvas can have", async () => {
+        const small = { width: 300, height: 400 };
+        const long = { width: 200, height: 14000 };
+        pageSize = (number) => (number === 2 ? small : number === 3 ? long : A4);
+        const app = await opened();
+        await Promise.all([app.exportPdf(), pass(1)]);
+        expect(printed[0]!.sizes).toEqual([ON_PAPER, [1654, 2205], [234, 16384], ON_PAPER, ON_PAPER]);
+      });
+
+      it("the print waits for every page, says so, and a second click does nothing", async () => {
+        holdDrawing = true;
+        const app = await opened();
+        expect(app.says()).toBeNull();
+        void app.exportPdf();
+        void app.exportPdf();
+        for (let page = 0; page < 5; page++) {
+          await pass(1);
+          expect(app.says()).toBe("Loading…");
+          expect(printed).toEqual([]);
+          drawings.at(-1)!.finish();
+        }
+        await pass(1);
+        expect(printed).toHaveLength(1);
+        expect(printed[0]!.says).toBeNull();
+        await pass(LONG_AFTER);
+        expect(printed).toHaveLength(1);
+      });
+
+      it("a zoom and a scroll during the drawing change the view, and not the paper", async () => {
+        holdDrawing = true;
+        pageTotal = 8;
+        const app = await opened();
+        void app.exportPdf();
+        await pass(1);
+        app.press("Zoom in");
+        await pass(1);
+        app.scroll(9000);
+        await pass(1);
+        // The page that was being drawn for the paper goes on.
+        const onPaper = drawings.at(-1)!;
+        expect(onPaper.cancelled).toBe(false);
+        const place = app.place();
+        holdDrawing = false;
+        onPaper.finish();
+        await pass(1);
+        expect(printed[0]!.sizes).toEqual(Array(8).fill(ON_PAPER));
+        await pass(LONG_AFTER);
+        expect(app.label()).toBe("169%");
+        expect(app.place()).toEqual(place);
+        expectSharp(app);
+        expect(alive(app).length).toBeLessThan(4);
+      });
+
+      it("asked while the file opens, it waits for the size of every page", async () => {
+        const [app] = mountPanes();
+        const hold = Promise.withResolvers<void>();
+        const read = Promise.withResolvers<void>();
+        holdPdf = read.promise;
+        holdPage = (number) => (number === 4 ? hold.promise : undefined);
+        await app!.open("doc.pdf");
+        const seen: number[][][] = [];
+        printPage = () => { seen.push(sizes(app!)); };
+        const exported = app!.exportPdf();
+        await settle();
+        read.resolve();
+        await settle();
+        expect(pagesOf(app!)).toHaveLength(5);
+        expect(seen).toEqual([]);
+        hold.resolve();
+        await settle();
+        await exported;
+        expect(seen).toEqual([Array(5).fill(ON_PAPER)]);
+      });
+
+      it.each([
+        ["another tab", async (app: App) => { await app.open("photo.png"); }],
+        ["another PDF", async (app: App) => { await app.open("other.pdf"); }],
+      ])("%s during the drawing ends the export, and the next one works", async (_name, leave) => {
+        holdDrawing = true;
+        const [app] = mountPanes();
+        const asked = vi.fn();
+        printPage = asked;
+        await app!.open("doc.pdf");
+        const exported = app!.exportPdf();
+        await settle();
+        const old = pagesOf(app!);
+        holdDrawing = false;
+        await leave(app!);
+        await exported;
+        expect(asked).not.toHaveBeenCalled();
+        expect(old.map((page) => page.width)).toEqual(Array(5).fill(0));
+        expect(app!.says()).toBeNull();
+        await app!.exportPdf();
+        expect(asked).toHaveBeenCalledTimes(1);
+      });
+
+      it("a file left while a page is still read ends the export", async () => {
+        const [app] = mountPanes();
+        const asked = vi.fn();
+        printPage = asked;
+        await app!.open("doc.pdf");
+        holdPage = () => new Promise(() => {});
+        const exported = app!.exportPdf();
+        await settle();
+        await app!.open("photo.png");
+        await exported;
+        expect(asked).not.toHaveBeenCalled();
+      });
+
+      it("a PDF opened in the other pane during the drawing ends the export", async () => {
+        const [one, two] = mountPanes(2);
+        await one!.open("one.pdf");
+        const asked = vi.fn();
+        printPage = asked;
+        const hold = Promise.withResolvers<void>();
+        holdPage = (number) => (number === 5 ? hold.promise : undefined);
+        const exported = one!.exportPdf();
+        await settle();
+        holdPage = () => undefined;
+        await two!.open("two.pdf");
+        hold.resolve();
+        await exported;
+        expect(asked).not.toHaveBeenCalled();
+      });
+
+      it("a second click while the dialog is open does not ask for another print", async () => {
+        const [app] = mountPanes();
+        const dialog = Promise.withResolvers<void>();
+        const asked = vi.fn(() => dialog.promise);
+        printPage = asked;
+        await app!.open("photo.png");
+        const exported = app!.exportPdf();
+        await settle();
+        await app!.exportPdf();
+        expect(asked).toHaveBeenCalledTimes(1);
+        dialog.resolve();
+        await exported;
+        await app!.exportPdf();
+        expect(asked).toHaveBeenCalledTimes(2);
+      });
+
+      it("a page that cannot be drawn is blank, and the others are printed", async () => {
+        holdPage = (number) => (number === 4 ? Promise.reject(new Error("broken page")) : undefined);
+        const app = await opened();
+        await Promise.all([app.exportPdf(), pass(1)]);
+        expect(printed[0]!.sizes).toEqual([ON_PAPER, ON_PAPER, ON_PAPER, [0, 0], ON_PAPER]);
+      });
+
+      it("a file that cannot be opened, and an image, do not hold the print", async () => {
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+        const [app] = mountPanes();
+        const asked = vi.fn();
+        printPage = asked;
+        openDocument.mockImplementationOnce(() => { throw new Error("bad pdf"); });
+        await app!.open("bad.pdf");
+        await app!.exportPdf();
+        expect(asked).toHaveBeenCalledTimes(1);
+        await app!.open("photo.png");
+        await app!.exportPdf();
+        expect(asked).toHaveBeenCalledTimes(2);
+        error.mockRestore();
+      });
+
+      it("two panes go to the paper together, and share its limit", async () => {
+        pageTotal = 60;
+        const [one, two] = mountPanes(2);
+        await one!.open("one.pdf");
+        await two!.open("two.pdf");
+        const seen: number[] = [];
+        printPage = () => { seen.push(...[one!, two!].map((app) => pixelsAlive(app) * 4), alive(one!).length, alive(two!).length); };
+        await one!.exportPdf();
+        expect(seen.slice(2)).toEqual([60, 60]);
+        expect(seen[0]! + seen[1]!).toBeLessThanOrEqual(768 * 2 ** 20);
+        expect(seen[0]! + seen[1]!).toBeGreaterThan(760 * 2 ** 20);
+      });
+
+      it("a pane that was drawn and shows another file before the other one is ready ends the export", async () => {
+        const [one, two] = mountPanes(2);
+        pageTotal = 2;
+        await one!.open("one.pdf");
+        pageTotal = 5;
+        await two!.open("two.pdf");
+        const asked = vi.fn();
+        printPage = asked;
+        const hold = Promise.withResolvers<void>();
+        holdPage = (number) => (number === 5 ? hold.promise : undefined);
+        const exported = one!.exportPdf();
+        await settle();
+        expect([one!, two!].map((app) => [alive(app).length, app.says()])).toEqual([[2, null], [4, "Loading…"]]);
+        await one!.open("photo.png");
+        hold.resolve();
+        await exported;
+        await settle();
+        expect(asked).not.toHaveBeenCalled();
+        expect(alive(two!).length).toBeLessThan(5);
+      });
+
+      it("the scroll that the layout of the paper takes comes back after the print", async () => {
+        const app = await opened();
+        app.scroll(2700);
+        const place = app.place();
+        tell("beforeprint");
+        app.scroll(0);
+        await pass(1);
+        tell("afterprint");
+        expect(app.place()).toEqual(place);
+        // And the scroll of the person counts again.
+        await pass(1);
+        expect(alive(app)).not.toContain(5);
+        app.scroll(5000);
+        await pass(1);
+        expect(alive(app)).toContain(5);
+      });
+
+      it("the style sheet fits a page to the paper", async () => {
+        const { readFileSync } = await import("node:fs");
+        const css = readFileSync("src/styles/index.css", "utf8");
+        const print = css.slice(css.indexOf("@media print {"), css.indexOf("\n}\n", css.indexOf("@media print {")));
+        const rule = (name: string) => print.match(new RegExp(`\\n  \\.${name} \\{([^}]*)\\}`))![1]!;
+        expect(rule("media-pdf-page")).toMatch(/max-width: 100%;/);
+        expect(rule("media-pdf-doc")).toMatch(/flex-shrink: 1;/);
+      });
     });
   });
 

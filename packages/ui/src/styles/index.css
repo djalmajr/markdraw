@@ -4861,6 +4861,15 @@ kbd.shortcuts-help-key {
     overflow: visible !important;
     transform: none !important;
   }
+
+  /* A page of a PDF with a zoom is wider than the paper. */
+  .media-pdf-doc {
+    flex-shrink: 1;
+  }
+
+  .media-pdf-page {
+    max-width: 100%;
+  }
 }
 
 /* === Scrollbar (standard + webkit) === */

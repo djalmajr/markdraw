@@ -28,6 +28,11 @@ const REACH = 1;
  *  one of the biggest square canvas of WebKit and Chromium (2^28 pixels). */
 const MAX_CANVAS_PIXELS = 2 ** 25;
 const MAX_CANVAS_SIDE = 16384;
+/** The pixels across a page drawn for paper: 200 for each inch of an A4 sheet. */
+const PAPER_WIDTH = 1654;
+/** The most pixels all the pages take together while they are printed, 768 MB:
+ *  52 A4 pages have the whole `PAPER_WIDTH`, and 200 have half of it. */
+const MAX_PAPER_PIXELS = 3 * 2 ** 26;
 const SCROLL_KEYS = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
 
 export interface MediaViewerProps {
@@ -49,9 +54,24 @@ export interface MediaViewerProps {
   /** Receives, once, what reads the zoom and position on the screen now. It
    *  answers nothing for a tab the viewer does not show. */
   onViewReader?: (read: MediaViewReader) => void;
+  /** Receives, once, what draws the whole file for paper. Answers what takes it
+   *  back, which the viewer calls when it goes. */
+  onPagesForPaper?: (draw: DrawForPaper) => () => void;
   /** True when the file on the screen could not be read or displayed, and
    *  false once the viewer leaves a file that had failed. */
   onFailedChange?: (failed: boolean) => void;
+}
+
+/** Draws every page of the file, near the view or not, with this `share` of the
+ *  pixels that one print may take. Answers null when the file was left before the
+ *  end. */
+export type DrawForPaper = (share: number) => Promise<PagesForPaper | null>;
+
+export interface PagesForPaper {
+  /** False once the viewer shows another file, or none. */
+  stillThere: () => boolean;
+  /** Back to the pages near the view, once every print let go. To be called once. */
+  letGo: () => void;
 }
 
 export type MediaViewReader = (tabId: string) => MediaView | undefined;
@@ -127,9 +147,11 @@ export function MediaViewer(props: MediaViewerProps) {
     src: props.src,
     loadBlob: props.src ? null : (props.loadBlob ?? null),
   }));
-  let shown: { tabId: string | null; read: () => MediaView | undefined } | undefined;
+  let shown: { tabId: string | null; read: () => MediaView | undefined; drawForPaper: DrawForPaper } | undefined;
   const readView: MediaViewReader = (id) => (shown?.tabId === id ? untrack(shown.read) : undefined);
   untrack(() => props.onViewReader)?.(readView);
+  const takeBack = untrack(() => props.onPagesForPaper)?.(async (share) => (await shown?.drawForPaper(share)) ?? null);
+  onCleanup(() => takeBack?.());
   return (
     <Show when={source()} keyed>
       {(current: MediaSource) => (
@@ -138,7 +160,7 @@ export function MediaViewer(props: MediaViewerProps) {
           // The same tab again (its file is tried again): what is on the screen
           // is newer than what the tab kept.
           view={(current.tabId !== null ? readView(current.tabId) : undefined) ?? props.view}
-          onShown={(read) => { shown = { tabId: current.tabId, read }; }}
+          onShown={(file) => { shown = { tabId: current.tabId, ...file }; }}
           fileName={props.fileName}
           onFailedChange={props.onFailedChange}
         />
@@ -150,7 +172,7 @@ export function MediaViewer(props: MediaViewerProps) {
 function MediaFile(props: {
   source: MediaSource;
   view?: MediaView;
-  onShown: (read: () => MediaView | undefined) => void;
+  onShown: (file: { read: () => MediaView | undefined; drawForPaper: DrawForPaper }) => void;
   fileName: string;
   onFailedChange?: (failed: boolean) => void;
 }) {
@@ -202,6 +224,7 @@ function MediaFile(props: {
           if (left) return;
           console.error("[MediaViewer] failed to read file:", (e as { code?: string })?.code ?? "error");
           reportFailure();
+          opened();
         })
         .finally(() => {
           if (!left) setBlobLoading(false);
@@ -222,6 +245,19 @@ function MediaFile(props: {
   /** The page that is being drawn. One at a time: pdf.js shares its worker. */
   let drawing: { index: number; width: number; task: RenderTask; cancelled: boolean } | null = null;
   let drawingPages = false;
+  /** The scale of each page for paper, while the file is printed. */
+  let paper: number[] | null = null;
+  /** How many prints need it: one can be asked while the last still goes on. */
+  let prints = 0;
+  /** Tells who waits for the paper that every page was drawn, or the file left. */
+  let paperDrawn: () => void = () => {};
+  /** The page has the layout of the paper, which takes the scroll of the stage. */
+  let printing = false;
+  const [drawingPaper, setDrawingPaper] = createSignal(false);
+  /** Every page has its size, or the file will show none. */
+  let opened: () => void = () => {};
+  const opening = new Promise<void>((resolve) => { opened = resolve; });
+  if (kind === "image" || (!src && !loadBlob)) opened();
 
   // Where the pages must be scrolled to once they have their size; null when
   // the screen already shows the place, or when the person scrolls first.
@@ -288,6 +324,8 @@ function MediaFile(props: {
   /** Takes in where the person scrolled to. Its event comes up to a frame later,
    *  so whoever is about to put a place back asks first. */
   function onStageScroll() {
+    // On paper the stage has no scroll, and says so.
+    if (printing) return;
     // The width changed, and the observer comes next: it knows what to do.
     if (!stageRef || stageRef.offsetWidth !== stageWidth) return;
     if (!movedByPerson()) return;
@@ -331,12 +369,46 @@ function MediaFile(props: {
   /** The pixels a page is drawn with: those of the screen, up to the limit. */
   function canvasPixels(index: number) {
     const { width, height } = pages[index]!;
-    const by = Math.min(
-      screenPixels(index, drawn).scale,
-      MAX_CANVAS_SIDE / Math.max(width, height),
-      Math.sqrt(MAX_CANVAS_PIXELS / (width * height)),
-    );
+    const by = paper?.[index] ?? canvasScale(index, screenPixels(index, drawn).scale);
     return { width: wholePixels(width * by), height: wholePixels(height * by), scale: by };
+  }
+
+  /** `wanted`, or the most a canvas can have. */
+  function canvasScale(index: number, wanted: number): number {
+    const { width, height } = pages[index]!;
+    return Math.min(wanted, MAX_CANVAS_SIDE / Math.max(width, height), Math.sqrt(MAX_CANVAS_PIXELS / (width * height)));
+  }
+
+  /** The scale of each page for paper: the same number of pixels across, and fewer
+   *  for all of them when together they are too many. */
+  function paperScales(share: number): number[] {
+    const scales = pages.map(({ width }, index) => canvasScale(index, PAPER_WIDTH / width));
+    const pixels = pages.reduce((sum, { width, height }, index) => sum + width * height * scales[index]! ** 2, 0);
+    const less = Math.min(1, Math.sqrt((MAX_PAPER_PIXELS * share) / pixels));
+    return scales.map((scale) => scale * less);
+  }
+
+  async function drawForPaper(share: number): Promise<PagesForPaper | null> {
+    setDrawingPaper(true);
+    await opening;
+    if (!left && pages.length > 0) {
+      paper ??= paperScales(share);
+      await new Promise<void>((resolve) => {
+        paperDrawn = resolve;
+        updatePages();
+      });
+    }
+    if (left) return null;
+    prints++;
+    setDrawingPaper(false);
+    return {
+      stillThere: () => !left,
+      letGo: () => {
+        if (--prints > 0) return;
+        paper = null;
+        updatePages();
+      },
+    };
   }
 
   /** Gives a page its size on the screen, whatever is drawn on it. */
@@ -408,10 +480,14 @@ function MediaFile(props: {
     drawShown();
   }
 
-  /** The pages to be drawn: from the one at the top of the view down, and then
-   *  the ones before it. */
+  /** The pages to be drawn, which for paper are all: from the one at the top of
+   *  the view down, and then the ones before it. */
   function pagesInReach(): number[] {
     if (!stageRef || pendingPlace) return [];
+    if (paper) {
+      const all = pages.map((_, index) => index);
+      return [...all.slice(seenPlace.page), ...all.slice(0, seenPlace.page)];
+    }
     const { top, bottom } = stageRef.getBoundingClientRect();
     const reach = stageRef.clientHeight * REACH;
     const inReach: number[] = [];
@@ -457,6 +533,7 @@ function MediaFile(props: {
     const next = () => pagesInReach().find((index) => pages[index]!.drawnWidth !== canvasPixels(index).width);
     for (let index = next(); index !== undefined && !left; index = next()) await drawPage(index);
     drawingPages = false;
+    if (paper) paperDrawn();
   }
 
   async function drawPage(index: number): Promise<void> {
@@ -477,6 +554,8 @@ function MediaFile(props: {
       const task = proxy.render({ canvasContext, viewport: proxy.getViewport({ scale }), canvas });
       drawing = { index, width, task, cancelled: false };
       await task.promise;
+      // Of a whole file at once, what pdf.js keeps to draw it again is too much.
+      if (paper) proxy.cleanup();
     } catch {
       // A page that failed stays empty; a cancelled one is drawn again below.
       if (!drawing) page.drawnWidth = canvasPixels(index).width;
@@ -513,7 +592,7 @@ function MediaFile(props: {
     const { page, offset, left } = pendingPlace ?? (live ? readPlace() : seenPlace);
     return { kind, fit: fit(), scale: drawn.scale, page, offset, left };
   }
-  untrack(() => props.onShown)(readView);
+  untrack(() => props.onShown)({ read: readView, drawForPaper });
 
   function releasePdf() {
     void pdfLoadingTask?.destroy();
@@ -572,6 +651,7 @@ function MediaFile(props: {
       console.error("[MediaViewer] failed to load PDF:", (e as Error)?.message ?? e);
       setPdfError((e as Error)?.message ?? String(e));
       reportFailure();
+      opened();
     } finally {
       if (!left) setPdfLoading(false);
     }
@@ -605,6 +685,7 @@ function MediaFile(props: {
       scrollToPlace(seenPlace);
     }
     updatePages();
+    opened();
   }
 
   // The place on the screen stays when the width of the stage changes, fitted or
@@ -655,7 +736,20 @@ function MediaFile(props: {
       drawShown();
     };
     watchScreen();
+    const onBeforePrint = () => {
+      onStageScroll();
+      printing = true;
+    };
+    const onAfterPrint = () => {
+      printing = false;
+      if (!pendingPlace && pages.length > 0) scrollToPlace(seenPlace);
+      updatePages();
+    };
+    window.addEventListener("beforeprint", onBeforePrint);
+    window.addEventListener("afterprint", onAfterPrint);
     return () => {
+      window.removeEventListener("beforeprint", onBeforePrint);
+      window.removeEventListener("afterprint", onAfterPrint);
       screen?.removeEventListener("change", onScreenChange);
       observer?.disconnect();
       window.removeEventListener("keydown", onKey);
@@ -671,6 +765,8 @@ function MediaFile(props: {
     // The pixels go now, not when the engine collects the canvases.
     pages.forEach((page, index) => { if (page.drawnWidth !== null) letGo(index); });
     releasePdf();
+    opened();
+    paperDrawn();
   });
 
   // Zoom dispatches to the right engine: images use the pan-zoom hook
@@ -731,6 +827,9 @@ function MediaFile(props: {
           </span>
         </Show>
         <div class="media-toolbar-spacer" />
+        <Show when={drawingPaper()}>
+          <span class="media-page-value" role="status">{(useLocale(), m.media_loading())}</span>
+        </Show>
         <ZoomControls
           scale={displayScale()}
           label={(useLocale(), zoomLabel())}
