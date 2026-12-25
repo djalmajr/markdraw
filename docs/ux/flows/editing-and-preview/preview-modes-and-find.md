@@ -34,6 +34,7 @@ Ler com conforto e localizar um trecho num documento longo.
 5. **Pressionar `Ctrl+F` na prévia** → a busca destaca as ocorrências no documento renderizado.
 6. Variação: no modo somente prévia, a barra do editor some.
 7. Variação: na barra de busca do editor ou da prévia, **clicar em "Ignore case" ou "Ignore accents"** → a opção muda, as ocorrências são refeitas, e o leitor de tela diz se ela está ligada. As duas começam ligadas.
+8. Variação: **clicar num link do documento**, também num mapa de imagem ou num desenho SVG → um endereço da web abre no navegador do sistema, um documento abre no app, e a janela nunca sai do app. Um link sem endereço não faz nada, e um formulário do documento não envia nada.
 
 ## Resultado esperado
 Os modos alternam sem perder conteúdo nem posição; a busca destaca os termos nos dois painéis.

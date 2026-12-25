@@ -1,3 +1,4 @@
+import "../lib/happy-dom-nodes.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSignal, flush, untrack } from "solid-js";
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
@@ -16,7 +17,10 @@ const diagramCtl = vi.hoisted(() => ({
     kroki: null as ((value: string) => void) | null,
   },
   started: { mermaid: [] as string[], kroki: [] as string[] },
+  /** What a renderer that fails says. */
+  message: "it failed",
   reset() {
+    this.message = "it failed";
     this.mode.mermaid = "resolve";
     this.mode.kroki = "resolve";
     this.pending.mermaid = null;
@@ -32,7 +36,7 @@ vi.mock(import("../lib/mermaid-frame.ts"), async (original) => ({
   renderInFrame: (id: string) => {
     diagramCtl.started.mermaid.push(id);
     if (diagramCtl.mode.mermaid === "reject") {
-      return Promise.reject(new Error("mermaid failed"));
+      return Promise.reject(new Error(diagramCtl.message));
     }
     if (diagramCtl.mode.mermaid === "pending") {
       return new Promise<{ svg: string }>((resolve) => {
@@ -47,7 +51,7 @@ vi.mock("@markdraw/core/kroki.ts", () => ({
   renderKroki: (_type: string, source: string) => {
     diagramCtl.started.kroki.push(source);
     if (diagramCtl.mode.kroki === "reject") {
-      return Promise.reject(new Error("kroki failed"));
+      return Promise.reject(new Error(diagramCtl.message));
     }
     if (diagramCtl.mode.kroki === "pending") {
       return new Promise<string>((resolve) => {
@@ -73,6 +77,8 @@ import { Preview, setupTocScrollTracking } from "./preview.tsx";
 import { mermaidCache } from "../lib/mermaid-cache.ts";
 
 afterEach(() => mermaidCache.clear());
+import { DiagramViewer } from "./diagram-viewer.tsx";
+import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, svgWithMermaidStyles } from "../lib/mermaid-svg-css.ts";
 import { PaneView } from "./pane-view.tsx";
 import { FrontmatterPanel } from "./frontmatter-panel.tsx";
 import { ImageLightbox } from "./image-lightbox.tsx";
@@ -1458,6 +1464,45 @@ describe("setupTocScrollTracking — stale active cleanup (split→unsplit desyn
   });
 });
 
+describe("Preview — the error of a diagram is text, whatever it says", () => {
+  const MARKUP = '<img src="x" onerror="run()"><b>bold</b> &amp; &lt;i&gt;';
+  const escape = (text: string) => {
+    const holder = document.createElement("div");
+    holder.textContent = text;
+    return holder.innerHTML.replaceAll('"', "&quot;");
+  };
+  const CASES = [
+    ["the type of a Kroki block", "kroki", MARKUP, "it failed", "A -> B"],
+    ["the message of the service", "kroki", "plantuml", MARKUP, "A -> B"],
+    ["the source of a Kroki block", "kroki", "plantuml", "it failed", MARKUP],
+    ["the message of Mermaid", "mermaid", "", MARKUP, "graph TD"],
+    ["the source of a Mermaid block", "mermaid", "", "it failed", MARKUP],
+  ] as const;
+  for (const [name, engine, type, message, source] of CASES) {
+    it(name, async () => {
+      diagramCtl.reset();
+      diagramCtl.mode[engine] = "reject";
+      diagramCtl.message = message;
+      try {
+        const html = `<div class="${engine}" data-type="${escape(type)}">${escape(source)}</div>`;
+        const { container } = render(() => <Preview {...withDefaults({ html })} />);
+        const error = await waitFor(() => {
+          const found = container.querySelector(".mermaid-error");
+          expect(found).not.toBeNull();
+          return found!;
+        }, { timeout: 2000 });
+        const title = engine === "kroki" ? `Kroki error (${type})` : "Mermaid error";
+        expect(error.textContent).toBe(`${title}: ${message}\n\n${source}`);
+        expect(error.children).toHaveLength(0);
+        expect(container.querySelector("[onerror]")).toBeNull();
+      } finally {
+        diagramCtl.reset();
+        cleanup();
+      }
+    });
+  }
+});
+
 describe("Preview — a Kroki diagram still on its way", () => {
   it("says so in the language of the screen, and the drawn diagram is not touched", async () => {
     diagramCtl.reset();
@@ -1482,5 +1527,243 @@ describe("Preview — a Kroki diagram still on its way", () => {
       diagramCtl.reset();
       cleanup();
     }
+  });
+});
+
+describe("Preview — a document stays inside the preview", () => {
+  const mount = async (html: string, props: Record<string, unknown> = {}) => {
+    const onOpenExternal = vi.fn();
+    const onNavigate = vi.fn();
+    const { container } = render(() => <Preview {...withDefaults({ html, onNavigate })} onOpenExternal={onOpenExternal} {...props} />);
+    const article = container.querySelector("article")!;
+    await waitFor(() => expect(article.childNodes.length).toBeGreaterThan(0));
+    return { article, onOpenExternal, onNavigate };
+  };
+  const send = (el: Element, type = "click", button = 0) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button });
+    el.dispatchEvent(event);
+    return event;
+  };
+  const drawn = (selector: string) => waitFor(() => {
+    const found = document.querySelector(selector);
+    expect(found).not.toBeNull();
+    return found!;
+  }, { timeout: 2000 });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    diagramCtl.reset();
+    cleanup();
+  });
+
+  /** How often a text with `word` was read as markup. */
+  const watchReadings = (word: string) => {
+    const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
+    const write = vi.spyOn(Element.prototype, "innerHTML", "set");
+    return () => [parse, write].map((spy) => spy.mock.calls.filter(([text]) => String(text).includes(word)).length);
+  };
+
+  it("shows the nodes of the document that were cleaned, not a text of them", async () => {
+    const readings = watchReadings("wordofthedocument");
+    const { article } = await mount("<p>wordofthedocument</p>");
+    expect(article.textContent).toBe("wordofthedocument");
+    expect(readings()).toEqual([1, 0]);
+  });
+
+  it("shows the nodes of the answer of Kroki that were cleaned, not a text of them", async () => {
+    diagramCtl.mode.kroki = "pending";
+    await mount('<div class="kroki" data-type="plantuml">A -> B</div>');
+    await waitFor(() => expect(diagramCtl.pending.kroki).not.toBeNull());
+    const readings = watchReadings("wordoftheanswer");
+    diagramCtl.pending.kroki!('<svg viewBox="0 0 10 400"><text onclick="x()">wordoftheanswer</text></svg>');
+    const text = await drawn(".kroki svg text");
+    expect(text.outerHTML).toBe("<text>wordoftheanswer</text>");
+    expect(readings()).toEqual([1, 0]);
+  });
+
+  it("shows the cleaned nodes of a drawing of Mermaid, not a text of them", async () => {
+    diagramCtl.mode.mermaid = "pending";
+    await mount('<div class="mermaid">graph TD; A-->B</div>');
+    await waitFor(() => expect(diagramCtl.pending.mermaid).not.toBeNull());
+    const write = vi.spyOn(Element.prototype, "innerHTML", "set");
+    diagramCtl.pending.mermaid!({ svg: '<svg id="d1" viewBox="0 0 10 400"><text onclick="x()">wordofthedrawing</text></svg>' });
+    const text = await drawn(".mermaid[data-processed] svg text");
+    expect(text.outerHTML).toBe("<text>wordofthedrawing</text>");
+    expect(write.mock.calls.filter(([markup]) => String(markup).includes("wordofthedrawing"))).toEqual([]);
+  });
+
+  it("shows the styles of a diagram in the viewer as text", async () => {
+    const css = '.mermaid-css-1 text::before { content: "</b>"; }';
+    const registry = new MermaidStyleRegistry(document.createElement("div"));
+    registry.add(`${MERMAID_CSS_CLASS_PREFIX}1`, css);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", `${MERMAID_CSS_CLASS_PREFIX}1`);
+    svg.append("drawn");
+    const write = vi.spyOn(Element.prototype, "innerHTML", "set");
+    render(() => <DiagramViewer svg={svgWithMermaidStyles(svg, registry)} onClose={() => {}} />);
+    const style = await drawn(".diagram-viewer-transform style");
+    expect(style.textContent).toBe(css);
+    expect(write.mock.calls.filter(([markup]) => String(markup).includes("::before"))).toEqual([]);
+    const viewer = style.parentElement!;
+    expect(Array.from(viewer.children, (el) => el.localName)).toEqual(["style", "svg"]);
+    expect(viewer.querySelector("svg")!.textContent).toBe("drawn");
+    // The viewer has a copy: the diagram of the document stays in its place.
+    expect(viewer.contains(svg)).toBe(false);
+  });
+
+  const WEB = "https://example.com/a";
+  const LINKS: [string, string][] = [
+    ["a link", `<a class="k" href="${WEB}">x</a>`],
+    ["a link with a target", `<a class="k" target="_top" href="${WEB}">x</a>`],
+    ["an area of an image map", `<map name="m"><area class="k" href="${WEB}"></map>`],
+    ["a link of an SVG", `<svg><a href="${WEB}"><text class="k">x</text></a></svg>`],
+    ["a link of an SVG in the old form", `<svg><a xlink:href="${WEB}"><text class="k">x</text></a></svg>`],
+  ];
+  it.each(LINKS)("%s opens in the browser of the system", async (_name, html) => {
+    const { article, onOpenExternal } = await mount(html);
+    const link = article.querySelector(".k")!;
+    expect(send(link).defaultPrevented).toBe(true);
+    expect(onOpenExternal.mock.calls).toEqual([[WEB]]);
+    expect(send(link, "auxclick", 1).defaultPrevented).toBe(true);
+    expect(onOpenExternal.mock.calls).toEqual([[WEB], [WEB]]);
+    // The right button opens a menu, not the link.
+    send(link, "auxclick", 2);
+    expect(onOpenExternal).toHaveBeenCalledTimes(2);
+  });
+
+  it("an area and an SVG link to a document open it in the app", async () => {
+    const { article, onNavigate } = await mount('<map><area href="one.md"></map><svg><a xlink:href="two.md"><text>x</text></a></svg>');
+    send(article.querySelector("area")!);
+    send(article.querySelector("text")!);
+    expect(onNavigate.mock.calls.map(([path]) => path)).toEqual(["one.md", "two.md"]);
+  });
+
+  it("an element of MathML with an address is a link too", async () => {
+    const { article, onOpenExternal } = await mount("<p>x</p>");
+    const row = document.createElementNS("http://www.w3.org/1998/Math/MathML", "mrow");
+    row.setAttribute("href", WEB);
+    article.append(row);
+    expect(send(row).defaultPrevented).toBe(true);
+    expect(onOpenExternal.mock.calls).toEqual([[WEB]]);
+  });
+
+  it.each([
+    ["no address", "<a>x</a>"],
+    ["an empty address", '<a href="">x</a>'],
+    ["an address that was taken out", '<a href="javascript:x()">x</a>'],
+  ])("a link with %s does nothing", async (_name, html) => {
+    const { article, onOpenExternal, onNavigate } = await mount(html);
+    expect(send(article.querySelector("a")!).defaultPrevented).toBe(true);
+    expect(onOpenExternal).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("the link of a click comes from the event, not from the element", async () => {
+    const { article, onOpenExternal } = await mount(`<a href="${WEB}"><b>x</b></a>`);
+    const inner = article.querySelector("b")!;
+    Object.defineProperty(inner, "parentElement", { value: null });
+    expect(send(inner).defaultPrevented).toBe(true);
+    expect(onOpenExternal.mock.calls).toEqual([[WEB]]);
+  });
+
+  it.each(["title", "body", "name"])("a link to a heading with the id %s goes to it", async (id) => {
+    const onUnresolvedFragment = vi.fn();
+    const { article } = await mount(`<a href="#${id}">x</a><h1 id="${id}">h</h1>`, { onUnresolvedFragment });
+    expect(send(article.querySelector("a")!).defaultPrevented).toBe(true);
+    expect(onUnresolvedFragment).not.toHaveBeenCalled();
+    expect(article.querySelector("h1")!.id).toBe(id);
+  });
+
+  it("a click on what is no link is left alone", async () => {
+    const { article } = await mount("<details><summary>x</summary>y</details>");
+    expect(send(article.querySelector("summary")!).defaultPrevented).toBe(false);
+  });
+
+  it("a link opens once, also in the next tab and back", async () => {
+    const page = (name: string) => `<p>${name}</p><a href="${WEB}">x</a>`;
+    const [tab, setTab] = createSignal({ id: "one", version: 1 });
+    const onOpenExternal = vi.fn();
+    const { container } = render(() => (
+      <Preview
+        {...withDefaults()}
+        html={page(tab().id)}
+        currentTabId={tab().id}
+        currentFilePath={`${tab().id}.md`}
+        tabActivationVersion={tab().version}
+        cacheTabs={[{ id: "one" }, { id: "two" }]}
+        onOpenExternal={onOpenExternal}
+      />
+    ));
+    const check = async (name: string, times: number) => {
+      const article = await waitFor(() => {
+        const found = container.querySelector("article")!;
+        expect(found.querySelector("p")?.textContent).toBe(name);
+        return found;
+      });
+      expect(send(article.querySelector("a")!).defaultPrevented).toBe(true);
+      expect(onOpenExternal).toHaveBeenCalledTimes(times);
+      return article;
+    };
+    const first = await check("one", 1);
+    setTab({ id: "two", version: 2 });
+    flush();
+    expect(await check("two", 2)).not.toBe(first);
+    setTab({ id: "one", version: 3 });
+    flush();
+    expect(await check("one", 3)).toBe(first);
+  });
+
+  it("the outline has the links of a document too", async () => {
+    const tocContainer = document.createElement("div");
+    document.body.append(tocContainer);
+    try {
+      const { onOpenExternal } = await mount(
+        `<div id="toc"><a href="#h">H</a><a class="k" href="${WEB}">x</a></div><h1 id="h">H</h1>`,
+        { tocContainer },
+      );
+      await waitFor(() => expect(tocContainer.querySelector("#toc")).not.toBeNull());
+      expect(send(tocContainer.querySelector(".k")!).defaultPrevented).toBe(true);
+      expect(onOpenExternal.mock.calls).toEqual([[WEB]]);
+      // The browser goes to the heading, as before.
+      expect(send(tocContainer.querySelector("a")!).defaultPrevented).toBe(false);
+    } finally {
+      tocContainer.remove();
+    }
+  });
+
+  it("a second outline of a document has them too, when the panel comes to this preview", async () => {
+    const [tocContainer, setTocContainer] = createSignal<HTMLElement | undefined>(undefined);
+    const onOpenExternal = vi.fn();
+    const { container } = render(() => (
+      <Preview
+        {...withDefaults({ html: `<div id="toc"></div><div id="toc"><a href="${WEB}">x</a></div><p>text</p>` })}
+        tocContainer={tocContainer()}
+        onOpenExternal={onOpenExternal}
+      />
+    ));
+    await waitFor(() => expect(container.querySelectorAll("article #toc")).toHaveLength(1));
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    try {
+      setTocContainer(panel);
+      flush();
+      expect(send(panel.querySelector("a")!).defaultPrevented).toBe(true);
+      expect(onOpenExternal.mock.calls).toEqual([[WEB]]);
+    } finally {
+      panel.remove();
+    }
+  });
+
+  it("a link of a diagram in the viewer opens in the browser of the system", async () => {
+    diagramCtl.mode.kroki = "pending";
+    const { onOpenExternal } = await mount('<div class="kroki" data-type="plantuml">A -> B</div>');
+    await waitFor(() => expect(diagramCtl.pending.kroki).not.toBeNull());
+    diagramCtl.pending.kroki!(`<svg viewBox="0 0 10 400"><a xlink:href="${WEB}"><text>x</text></a></svg>`);
+    send(await drawn(".kroki[data-processed] svg"));
+    const text = await drawn(".diagram-viewer-transform text");
+    expect(onOpenExternal).not.toHaveBeenCalled();
+    expect(send(text).defaultPrevented).toBe(true);
+    expect(send(text, "auxclick", 1).defaultPrevented).toBe(true);
+    expect(onOpenExternal.mock.calls).toEqual([[WEB], [WEB]]);
   });
 });
