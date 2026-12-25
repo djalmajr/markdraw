@@ -31,7 +31,7 @@ Abrir um arquivo sem caçar na árvore.
 2. **Digitar `guide`** → a lista filtra para os arquivos correspondentes.
 3. **Pressionar Enter** → o arquivo abre e a paleta fecha.
 4. Ao reabrir, **conferir que a consulta e a linha anteriores persistem**; **clicar no ×** → a consulta limpa e a lista completa volta.
-5. Variação: termo sem correspondência mostra "No matches"; **Esc fecha sem abrir nada**.
+5. Variação: termo sem correspondência mostra "No matches"; **Esc fecha sem abrir nada** e o foco volta para onde estava (o filtro da árvore, por exemplo, de onde `Ctrl+P` também abre). Clicar fora faz o mesmo; se o clique cai num campo de texto, o foco vai para ele.
 
 ## Resultado esperado
 O arquivo correspondente abre a partir do nome digitado.

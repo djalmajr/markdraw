@@ -3,7 +3,7 @@
 // overrides. Pure + DOM-free (the event is passed in as a plain shape) so it
 // stays unit-testable and `core` keeps no platform/DOM coupling.
 
-import { SHORTCUTS, type Platform } from "./keyboard-shortcuts.ts";
+import { SHORTCUTS, type Platform, type ShortcutDescriptor } from "./keyboard-shortcuts.ts";
 
 const STORAGE_KEY = "markdraw-keybindings";
 
@@ -47,7 +47,7 @@ export function parseBinding(keys: readonly string[]): ParsedBinding {
     else if (CTRL_TOKENS.has(token) || CTRL_TOKENS.has(t)) ctrl = true;
     else if (SHIFT_TOKENS.has(token) || SHIFT_TOKENS.has(t)) shift = true;
     else if (ALT_TOKENS.has(token) || ALT_TOKENS.has(t)) alt = true;
-    else key = t;
+    else key = t === "space" ? " " : t;
   }
   return { meta, ctrl, shift, alt, key };
 }
@@ -149,7 +149,117 @@ export function effectiveKeys(
 ): readonly string[] {
   const override = overrides[id];
   if (override) return platform === "mac" ? override.mac : override.other;
-  const def = SHORTCUTS.find((s) => s.id === id);
+  const def = SHORTCUTS.find((s) => s.id === id) ?? FIXED_SHORTCUTS.find((s) => s.id === id);
   if (!def) return [];
   return platform === "mac" ? def.keys.mac : def.keys.other;
+}
+
+// ── Conflicts ───────────────────────────────────────────────────────────────
+
+/** A key of the native menu that is the same on every system but for ⌘/Ctrl. */
+const menuKeys = (key: string) => ({ mac: ["⌘", key], other: ["Ctrl", key] });
+
+/** Combinations the app answers to outside the remappable catalog: the native
+ *  menu (`apps/desktop/src/lib/menu.ts`), which takes its keys before the page
+ *  sees them, Save, the new entries of the tree and the second key of the
+ *  reader mode. No other command can take them. */
+export const FIXED_SHORTCUTS: readonly (Pick<ShortcutDescriptor, "id" | "descriptionKey" | "keys"> & {
+  /** The command of the catalog that these keys run too. */
+  alsoRuns?: string;
+  /** The menu shows the item disabled on Linux, and GTK gives its key to the page. */
+  freeOnLinux?: boolean;
+})[] = [
+  ...SHORTCUTS.filter((s) => s.id === "file.openFolder" || s.id === "file.save"),
+  { id: "tree.newFile", descriptionKey: "tree_new_file", keys: { mac: ["⌘", "N"], other: ["Ctrl", "N"] } },
+  {
+    id: "tree.newFolder",
+    descriptionKey: "tree_new_folder",
+    keys: { mac: ["⌘", "⇧", "N"], other: ["Ctrl", "Shift", "N"] },
+  },
+  {
+    id: "view.toggleReaderMode.F11",
+    descriptionKey: "shortcut_view_reader_mode",
+    keys: { mac: ["F11"], other: ["F11"] },
+    alsoRuns: "view.toggleReaderMode",
+  },
+  { id: "menu.closeTab", descriptionKey: "shortcut_tab_close", keys: menuKeys("W"), alsoRuns: "tab.close" },
+  { id: "menu.find", descriptionKey: "preview_find", keys: menuKeys("F") },
+  { id: "menu.undo", descriptionKey: "editor_undo", keys: menuKeys("Z") },
+  { id: "menu.redo", descriptionKey: "editor_redo", keys: { mac: ["⌘", "⇧", "Z"], other: ["Ctrl", "Y"] } },
+  { id: "menu.cut", descriptionKey: "tree_cut", keys: menuKeys("X") },
+  { id: "menu.copy", descriptionKey: "tree_copy", keys: menuKeys("C") },
+  { id: "menu.paste", descriptionKey: "tree_paste", keys: menuKeys("V") },
+  { id: "menu.selectAll", descriptionKey: "shortcut_menu_select_all", keys: menuKeys("A") },
+  { id: "menu.hide", descriptionKey: "shortcut_menu_hide", keys: menuKeys("H"), freeOnLinux: true },
+  {
+    id: "menu.hideOthers",
+    descriptionKey: "shortcut_menu_hide_others",
+    keys: { mac: ["⌘", "⌥", "H"], other: ["Ctrl", "Alt", "H"] },
+    freeOnLinux: true,
+  },
+  // On macOS "Close Window" shares ⌘W with "Close Tab".
+  {
+    id: "menu.closeWindow",
+    descriptionKey: "shortcut_menu_close_window",
+    keys: { mac: [], other: ["Alt", "F4"] },
+    freeOnLinux: true,
+  },
+  { id: "menu.quit", descriptionKey: "quit_confirm", keys: { mac: ["⌘", "Q"], other: [] } },
+];
+
+export interface KeybindingConflict {
+  id: string;
+  descriptionKey: string;
+  /** The command cannot lose its keys. */
+  fixed: boolean;
+}
+
+function sameBinding(a: readonly string[], b: readonly string[]): boolean {
+  const x = parseBinding(a);
+  const y = parseBinding(b);
+  return x.key !== "" && x.key === y.key
+    && x.meta === y.meta && x.ctrl === y.ctrl && x.shift === y.shift && x.alt === y.alt;
+}
+
+/** The other commands that answer to `keys`. Pass the recorded `event` too: on
+ *  some layouts one key press matches two different tokens. */
+export function keybindingConflicts(
+  id: string,
+  keys: readonly string[],
+  platform: Platform,
+  event?: KeyEventLike,
+): KeybindingConflict[] {
+  const overrides = getStoredKeybindings();
+  const fixedIds = new Set(FIXED_SHORTCUTS.map((s) => s.id));
+  const onLinux = typeof navigator !== "undefined" && /Linux/.test(navigator.platform);
+  const uses = (other: readonly string[]) =>
+    sameBinding(keys, other) || (!!event && matchBinding(event, other));
+  return [
+    ...FIXED_SHORTCUTS.filter((s) => s.alsoRuns !== id && !(onLinux && s.freeOnLinux) && uses(platform === "mac" ? s.keys.mac : s.keys.other)),
+    ...SHORTCUTS.filter((s) => !fixedIds.has(s.id) && uses(effectiveKeys(s.id, platform, overrides))),
+  ]
+    .filter((s) => s.id !== id)
+    .map((s) => ({ id: s.id, descriptionKey: s.descriptionKey, fixed: fixedIds.has(s.id) }));
+}
+
+/** The commands that leave `id` without an answer to its own keys, stored by an
+ *  older version: a fixed one, or one that comes before it in the catalog. */
+export function deadKeybinding(id: string, platform: Platform): KeybindingConflict[] {
+  const keys = effectiveKeys(id, platform);
+  const own = FIXED_SHORTCUTS.some(
+    (s) => s.alsoRuns === id && sameBinding(keys, platform === "mac" ? s.keys.mac : s.keys.other),
+  );
+  if (own) return [];
+  const usedBy = keybindingConflicts(id, keys, platform);
+  const before = SHORTCUTS.slice(0, SHORTCUTS.findIndex((s) => s.id === id));
+  return usedBy.some((c) => c.fixed || before.some((s) => s.id === c.id)) ? usedBy : [];
+}
+
+/** Leave a command without keys on this platform; the other one keeps its. */
+export function clearKeybinding(id: string, platform: Platform): void {
+  const overrides = getStoredKeybindings();
+  setStoredKeybinding(id, {
+    mac: platform === "mac" ? [] : [...effectiveKeys(id, "mac", overrides)],
+    other: platform === "other" ? [] : [...effectiveKeys(id, "other", overrides)],
+  });
 }

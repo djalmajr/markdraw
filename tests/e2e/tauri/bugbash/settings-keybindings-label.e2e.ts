@@ -13,8 +13,7 @@
 // without a shortcut (Go back, toggles, Undo) correctly have no
 // row. Expected failure until the keybindings entry uses the
 // menu's label for the command.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// Fixed by MRK-201/90/91/94: the mark is gone.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,7 +64,6 @@ describe("bugbash TB8 settings keybindings label", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "TB8 app defect (low): the same Ctrl+, command is 'Settings' in the toolbar Menu but 'Open Settings' in the Keybindings tab (two i18n keys, one command)",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
@@ -77,6 +75,7 @@ describe("bugbash TB8 settings keybindings label", () => {
       await screen.getByRole("tab", /keybindings/i).tap();
       // Correct behaviour: the entry carries the Menu's label for
       // the command, so the divergent "Open Settings" row is gone.
+      await expect(screen.getByRole("button", "Settings Ctrl+,")).toBeVisible();
       await expect(screen.getByText("Open Settings")).toBeHidden();
     },
   );

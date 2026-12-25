@@ -8,6 +8,7 @@ import {
   AlertDialogDescription,
   AlertDialogTitle,
 } from "./ui/alert-dialog.tsx";
+import { createDialogReturn } from "./palette-focus.tsx";
 
 export interface AboutDialogProps {
   open: boolean;
@@ -25,6 +26,8 @@ export interface AboutDialogProps {
  * `<UpdateAvailableDialog>` so the two dialogs feel consistent.
  */
 export function AboutDialog(props: AboutDialogProps) {
+  const returnFocus = createDialogReturn(() => props.open);
+
   return (
     <AlertDialog
       open={props.open}
@@ -39,7 +42,7 @@ export function AboutDialog(props: AboutDialogProps) {
        * button uses `absolute`, which still anchors to the fixed
        * dialog because there is no other positioned ancestor inside.
        */}
-      <AlertDialogContent class="flex max-h-[80vh] w-full max-w-md flex-col gap-0 overflow-hidden p-6">
+      <AlertDialogContent finalFocus={returnFocus} class="flex max-h-[80vh] w-full max-w-md flex-col gap-0 overflow-hidden p-6">
         <button
           aria-label={(useLocale(), m.about_close())}
           class="absolute right-3 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-muted-foreground ring-inset hover:bg-accent hover:text-foreground focus:outline-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"

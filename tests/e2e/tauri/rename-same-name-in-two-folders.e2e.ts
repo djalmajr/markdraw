@@ -114,7 +114,8 @@ describe("create-rename-delete-in-tree: two open folders with the same file name
       // The folders stay in the order they were opened in.
       await names.nth(1).tap();
       await expect(screen.getByRole("heading", "Readme of the second folder")).toBeVisible();
-      await names.nth(1).press("F2");
+      // The click left the focus in the tree: a name in it takes no key.
+      await tree.press("F2");
       expect((await settled(() => rows(tauri))).editing).toEqual(["folder-two/README.md"]);
 
       // The filter of the tree is a textbox too: the row is the one with the name.

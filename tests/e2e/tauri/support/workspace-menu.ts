@@ -4,13 +4,11 @@ import type { TauriFixtures } from "e2e-tauri";
 /**
  * Opens the "Workspace actions" menu of the only folder in the tree.
  *
- * `.workspace-root-actions` holds both the button and its menu, and rests at
- * opacity 0 until the header is hovered or focused
+ * `.workspace-root-actions` holds the button, and rests at opacity 0 until the header is hovered or focused
  * (`packages/ui/src/styles/index.css`). The engine's pointer is made of events,
  * which never match `:hover`, and `:focus-within` matches nothing while the
  * window is not in front. So this sets what the `:hover` rule sets, and the rest
- * goes through the button a person clicks. Only the button needs it: the open
- * menu is a popover, which the engine reads whatever the opacity around it.
+ * goes through the button a person clicks. The menu is outside it.
  */
 export async function openWorkspaceMenu(
   screen: Screen,

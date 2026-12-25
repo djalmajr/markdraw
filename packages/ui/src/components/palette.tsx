@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { createPaletteFocus } from "./palette-focus.tsx";
 
 export interface PaletteProps<T> {
   open: boolean;
@@ -48,6 +49,19 @@ export function Palette<T>(props: PaletteProps<T>) {
     if (!props.open) return [];
     return props.filter(query(), props.items);
   });
+
+  const focus = createPaletteFocus(() => props.open);
+
+  function clear(): void {
+    setQuery("");
+    setActiveIndex(0);
+    inputRef?.focus();
+  }
+
+  function choose(item: T): void {
+    focus.leave();
+    props.onSelect(item);
+  }
 
   // Persist query + selection across open/close cycles. The user can
   // dismiss the palette (Esc, click outside, pick) and come back to
@@ -125,14 +139,16 @@ export function Palette<T>(props: PaletteProps<T>) {
       case "Enter": {
         event.preventDefault();
         const picked = filtered()[activeIndex()];
-        if (picked !== undefined) props.onSelect(picked);
+        if (picked !== undefined) choose(picked);
         break;
       }
     }
   }
 
-  function handleBackdropClick(event: MouseEvent) {
-    if (event.target === event.currentTarget) props.onClose();
+  function handleBackdropClick(event: MouseEvent & { currentTarget: Element }) {
+    if (event.target !== event.currentTarget) return;
+    focus.pressedOutside(event);
+    props.onClose();
   }
 
   // A document-level Esc capture covers the case where focus has drifted
@@ -178,10 +194,9 @@ export function Palette<T>(props: PaletteProps<T>) {
                     // Mousedown so the input doesn't lose focus before
                     // the click handler runs.
                     event.preventDefault();
-                    setQuery("");
-                    setActiveIndex(0);
-                    inputRef?.focus();
+                    clear();
                   }}
+                  onClick={clear}
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
                     <line x1="6" y1="6" x2="18" y2="18" />
@@ -220,7 +235,7 @@ export function Palette<T>(props: PaletteProps<T>) {
                         // Mousedown so we pick before the input loses focus
                         // and any blur handlers fire.
                         event.preventDefault();
-                        props.onSelect(item);
+                        choose(item);
                       }}
                       onMouseEnter={() => setActiveIndex(index())}
                     >
