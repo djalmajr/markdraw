@@ -666,6 +666,27 @@ describe("a .html file in the preview (MRK-297)", () => {
     expect(getComputedStyle(all(".print-text")[0]!).whiteSpace).toBe("pre-wrap");
   }, TIMEOUT);
 
+  // Its source has the password in clear text, and the paper is made to be shared.
+  it.each(["Linux x86_64", "MacIntel"])("a page that is held back for a password in an address prints its notice at once, and never its source: %s", async (platform) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const key = ["ghp", "madeUp33forTests44only7x"].join("_");
+    FILES["page.html"] = `<!doctype html><img src="https://evil.test/${key}.png"><p>words</p>`;
+    await mount(["page.html"], "preview");
+    await askToExport();
+    await settle(100);
+    expect(printed).toBe(1);
+    expect(toasts()).toBe("");
+    onPaper();
+    const notice = all(".held-address")[0]!;
+    expect(shown(notice)).toBe(true);
+    expect(notice.textContent).toContain("[hidden secret]");
+    expect(all(".held-address button").filter(shown)).toEqual([]);
+    expect(all("iframe, .print-text").filter(shown)).toEqual([]);
+    // The editor has it too, but that is not on the paper.
+    const words = all("body *").filter((el) => [...el.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent!.includes(key)));
+    expect(words.map(shown)).toEqual([false]);
+  }, TIMEOUT);
+
   it("beside the document that is exported, the page stays out of the paper, also when its pane is in use by then", async () => {
     FILES["now.md"] = `${AS_IS}<p>text</p><img src="far.png">`;
     await open(true, ["now.md", "page.html"]);

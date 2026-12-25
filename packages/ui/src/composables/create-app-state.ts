@@ -2119,9 +2119,11 @@ export function createAppState(config: AppStateConfig) {
 
   const paneElement = (pane: PaneStore) =>
     document.querySelector<HTMLElement>(`[data-pane-index="${paneManager.panes().indexOf(pane)}"]`);
-  /** The pane shows a `.html` file as a page, in a frame of its own. */
+  /** The pane shows a `.html` file as a page, in a frame of its own. With an address
+   *  held back there is no page: its notice is printed, as the one of a document. */
   const showsPage = (pane: PaneStore) =>
-    fileKind(pane.selectedFile()?.name ?? "") === "html" && effectivePaneEditorMode(pane) !== "edit";
+    fileKind(pane.selectedFile()?.name ?? "") === "html" && effectivePaneEditorMode(pane) !== "edit"
+    && !paneElement(pane)?.querySelector(".html-preview-held");
 
   /** What the paper would not have if `panes` were printed now. */
   function pendingOnPaper(panes: PaneStore[]): Set<Pending> {
