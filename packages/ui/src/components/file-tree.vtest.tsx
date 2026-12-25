@@ -2178,3 +2178,333 @@ describe("FileTree inline rename while a document is open", () => {
     }
   });
 });
+
+describe("FileTree controls by keyboard (MRK-201)", () => {
+  function tree(props: Record<string, unknown> = {}) {
+    const onSelect = vi.fn();
+    const onWindowKey = vi.fn();
+    const view = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree
+          roots={SINGLE_ROOT}
+          selectedPath="README.md"
+          selectedRootId="r1"
+          onSelect={onSelect}
+          onToggleShowAllFiles={() => {}}
+          {...props}
+        />
+      </AppProvider>
+    ));
+    const listen = (e: Event) => onWindowKey((e as KeyboardEvent).key);
+    window.addEventListener("keydown", listen);
+    stop = () => window.removeEventListener("keydown", listen);
+    onSelect.mockClear();
+    const filter = view.container.querySelector(".file-tree-search") as HTMLInputElement;
+    return { ...view, filter, onSelect, onWindowKey, nav: view.container.querySelector("nav") as HTMLElement };
+  }
+  let stop = () => {};
+  let restore = () => {};
+  beforeEach(() => { restore = mockVisibleOffsetParent(); });
+  afterEach(() => {
+    stop();
+    restore();
+  });
+  /** False when something took the key from the control. */
+  const press = (target: Element, key: string, init: KeyboardEventInit = {}) => {
+    const kept = fireEvent.keyDown(target, { key, ...init });
+    flush();
+    return kept;
+  };
+
+  it("Enter and Space on a button act on the button, not on the row", () => {
+    const { container, filter, onSelect, nav } = tree();
+    fireEvent.input(filter, { target: { value: "md" } });
+    flush();
+    const row = container.querySelector('[data-path="README.md"] .tree-item-more')!;
+    for (const button of [screen.getByRole("button", { name: "Tree options" }), screen.getByRole("button", { name: "Clear filter" }), row]) {
+      for (const key of ["Enter", " "]) expect(press(button, key), key).toBe(true);
+    }
+    expect(onSelect).not.toHaveBeenCalled();
+    press(nav, "Enter");
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it("Enter and Space in the menu of options change the option and open no file; Escape goes back", async () => {
+    const onToggleShowAllFiles = vi.fn();
+    const { onSelect } = tree({ onToggleShowAllFiles });
+    const button = screen.getByRole("button", { name: "Tree options" });
+    button.focus();
+    fireEvent.click(button, { detail: 0 });
+    flush();
+    const item = await screen.findByRole("menuitem");
+    item.focus();
+    press(item, "Enter");
+    press(item, " ");
+    fireEvent.keyUp(item, { key: " " });
+    flush();
+    expect(onToggleShowAllFiles).toHaveBeenCalledTimes(2);
+    expect(onSelect).not.toHaveBeenCalled();
+    press(item, "Escape");
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("Tab reaches the buttons, and Clear filter leaves the focus in the field", () => {
+    const { container, filter } = tree();
+    fireEvent.input(filter, { target: { value: "md" } });
+    flush();
+    const clear = screen.getByRole("button", { name: "Clear filter" });
+    for (const button of [clear, screen.getByRole("button", { name: "Tree options" }), container.querySelector<HTMLElement>(".tree-item-more")!]) {
+      expect(button.tabIndex).toBe(0);
+    }
+    clear.focus();
+    fireEvent.click(clear, { detail: 0 });
+    flush();
+    expect(filter.value).toBe("");
+    expect(document.activeElement).toBe(filter);
+  });
+
+  it("the shortcuts of the app leave the filter, with text in it too", () => {
+    const { filter, onWindowKey, onSelect } = tree();
+    fireEvent.input(filter, { target: { value: "md" } });
+    flush();
+    for (const [key, init] of [
+      ["P", { ctrlKey: true, shiftKey: true }], ["p", { ctrlKey: true }], ["s", { ctrlKey: true }],
+      ["p", { metaKey: true }], ["Tab", { ctrlKey: true }], ["o", { ctrlKey: true, altKey: true }], ["F11", {}],
+    ] as const) {
+      press(filter, key, init);
+      expect(onWindowKey, key).toHaveBeenLastCalledWith(key);
+    }
+    expect(onWindowKey).toHaveBeenCalledTimes(7);
+    expect(filter.value).toBe("md");
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("the keys of text stay in the filter and do not move the tree", () => {
+    const { container, filter, onWindowKey, onSelect } = tree();
+    const focused = () => container.querySelector(".tree-item.focused")?.getAttribute("data-path");
+    const before = focused();
+    for (const [key, init] of [
+      ["a", { ctrlKey: true }], ["z", { ctrlKey: true }], ["Z", { ctrlKey: true, shiftKey: true }], ["c", { ctrlKey: true }],
+      ["v", { metaKey: true }], ["x", { ctrlKey: true }], ["ArrowUp", {}], ["ArrowLeft", { ctrlKey: true }], ["Home", {}],
+      ["End", {}], ["Enter", {}], [" ", {}], ["r", {}],
+    ] as const) {
+      expect(press(filter, key, init), key).toBe(true);
+    }
+    expect(onWindowKey).not.toHaveBeenCalled();
+    expect(focused()).toBe(before);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+});
+
+describe("FileTree after the menu of a row (MRK-201)", () => {
+  let restore = () => {};
+  beforeEach(() => { restore = mockVisibleOffsetParent(); });
+  afterEach(() => {
+    cleanup();
+    restore();
+  });
+
+  const LIST = [file("a.md"), file("b.md"), file("c.md"), dir("notes", [file("n.md", "notes/n.md")])];
+
+  function mount(props: Record<string, unknown> = {}) {
+    const [entries, setEntries] = createSignal(LIST);
+    const [showAllFiles, setShowAllFiles] = createSignal(true);
+    const onCopy = vi.fn();
+    const onMove = vi.fn();
+    const onDelete = vi.fn(async () => {});
+    const view = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <button type="button">Elsewhere</button>
+        <FileTree
+          roots={[makeRoot("r1", "vault", entries())]}
+          selectedPath="a.md"
+          selectedRootId="r1"
+          showAllFiles={showAllFiles()}
+          onSelect={() => {}}
+          onCreate={() => {}}
+          onRename={async () => {}}
+          onCopy={onCopy}
+          onMove={onMove}
+          onDelete={onDelete}
+          {...props}
+        />
+      </AppProvider>
+    ));
+    flush();
+    const row = (path: string) => view.container.querySelector<HTMLElement>(`.tree-item[data-path="${path}"]`)!;
+    return {
+      onCopy, onDelete, onMove, row, setEntries, setShowAllFiles,
+      nav: view.container.querySelector("nav") as HTMLElement,
+      current: () => view.container.querySelector<HTMLElement>(".tree-item.focused")?.dataset.path,
+      more: (path: string) => row(path).querySelector<HTMLElement>(".tree-item-more")!,
+    };
+  }
+  const press = (key: string, init: KeyboardEventInit = {}) => {
+    fireEvent.keyDown(document.activeElement!, { key, ...init });
+    flush();
+  };
+  /** Told when the tree takes the focus, even for a moment. */
+  const focusOf = (nav: HTMLElement) => {
+    const told = vi.fn();
+    nav.addEventListener("focus", told);
+    return told;
+  };
+  async function openMenu(button: HTMLElement): Promise<void> {
+    button.focus();
+    fireEvent.click(button, { detail: 0 });
+    flush();
+    await screen.findByRole("menu");
+  }
+  const item = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`^${name}(?! Path)\\b`, "i") });
+  const choose = {
+    mouse(name: string) {
+      const target = item(name);
+      target.focus();
+      fireEvent.pointerDown(target, { button: 0, pointerType: "mouse" });
+      fireEvent.pointerUp(target, { button: 0, pointerType: "mouse" });
+      fireEvent.click(target, { detail: 1 });
+      flush();
+    },
+    keyboard(name: string) {
+      item(name).focus();
+      press("Enter");
+    },
+  };
+
+  it.each(["mouse", "keyboard"] as const)("Copy then Ctrl+V pastes, and the arrows go on from the row: %s", async (how) => {
+    const { current, more, nav, onCopy } = mount();
+    expect(current()).toBe("a.md");
+    await openMenu(more("b.md"));
+    choose[how]("Copy");
+    await waitFor(() => expect(document.activeElement).toBe(nav));
+    expect(current()).toBe("b.md");
+    press("v", { ctrlKey: true });
+    expect(onCopy.mock.calls.map(([entry, target]) => [entry.path, target])).toEqual([["b.md", ""]]);
+    press("ArrowDown");
+    expect(current()).toBe("c.md");
+  });
+
+  it("Cut then Ctrl+V on a folder moves the entry", async () => {
+    const { more, nav, onMove, current } = mount();
+    await openMenu(more("b.md"));
+    choose.keyboard("Cut");
+    await waitFor(() => expect(document.activeElement).toBe(nav));
+    press("End");
+    expect(current()).toBe("notes");
+    press("v", { ctrlKey: true });
+    expect(onMove.mock.calls.map(([entry, target]) => [entry.path, target])).toEqual([["b.md", "notes"]]);
+  });
+
+  it("Escape goes to the tree, on the row of the menu", async () => {
+    const { current, more, nav } = mount();
+    await openMenu(more("c.md"));
+    press("Escape");
+    await waitFor(() => expect(document.activeElement).toBe(nav));
+    expect(current()).toBe("c.md");
+  });
+
+  it("the menu of the right button does the same", async () => {
+    const { current, nav, row } = mount();
+    nav.focus();
+    fireEvent.contextMenu(row("b.md"));
+    flush();
+    await screen.findByRole("menu");
+    choose.keyboard("Copy");
+    await waitFor(() => expect(document.activeElement).toBe(nav));
+    expect(current()).toBe("b.md");
+  });
+
+  it("the menu of the workspace goes to the tree, on the workspace", async () => {
+    const { current, nav } = mount();
+    await openMenu(screen.getByRole("button", { name: "Workspace actions" }));
+    press("Escape");
+    await waitFor(() => expect(document.activeElement).toBe(nav));
+    expect(current()).toBeUndefined();
+    expect(document.querySelector(".workspace-root-active")).not.toBeNull();
+  });
+
+  it("Rename keeps the focus in the name, and the tree has it when a slow rename ends", async () => {
+    let finish = () => {};
+    const onRename = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const { more, nav, row } = mount({ onRename });
+    await openMenu(more("b.md"));
+    const passed = focusOf(nav);
+    choose.keyboard("Rename");
+    const name = () => row("b.md").querySelector<HTMLElement>(".tree-name")!;
+    await waitFor(() => expect(document.activeElement).toBe(name()));
+    // The menu ends its exit animation after the field is open.
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(name());
+    expect(passed).not.toHaveBeenCalled();
+    name().textContent = "z.md";
+    fireEvent.input(name());
+    press("Enter");
+    expect(onRename).toHaveBeenCalledTimes(1);
+    finish();
+    await waitFor(() => expect(document.activeElement).toBe(nav));
+  });
+
+  it.each(["the row", "the workspace"])("New File keeps the focus in its field: menu of %s", async (menu) => {
+    const { more, nav } = mount();
+    await openMenu(menu === "the row" ? more("b.md") : screen.getByRole("button", { name: "Workspace actions" }));
+    const passed = focusOf(nav);
+    choose.keyboard("New File");
+    const field = await waitFor(() => {
+      const input = document.querySelector<HTMLElement>(".tree-create-input");
+      expect(input).not.toBeNull();
+      return input!;
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(field);
+    expect(passed).not.toHaveBeenCalled();
+  });
+
+  it("a name given up does not keep the next menu from going to the tree", async () => {
+    const { current, more, nav, row } = mount();
+    await openMenu(more("b.md"));
+    choose.keyboard("Rename");
+    await waitFor(() => expect(document.activeElement).toBe(row("b.md").querySelector(".tree-name")));
+    press("Escape");
+    await openMenu(more("b.md"));
+    press("Escape");
+    await waitFor(() => expect(document.activeElement).toBe(nav));
+    expect(current()).toBe("b.md");
+  });
+
+  it("Rename from the menu of the right button keeps the focus in the name", async () => {
+    const { nav, row } = mount();
+    nav.focus();
+    fireEvent.contextMenu(row("b.md"));
+    flush();
+    await screen.findByRole("menu");
+    choose.keyboard("Rename");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(row("b.md").querySelector(".tree-name"));
+  });
+
+  it("a row deleted with its menu open leaves the focus on the tree", async () => {
+    const { more, nav, setEntries } = mount();
+    await openMenu(more("b.md"));
+    item("Copy").focus();
+    setEntries(LIST.filter((e) => e.path !== "b.md"));
+    flush();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(nav);
+  });
+
+  it("a row filtered out with its menu open leaves the focus on the tree when it closes", async () => {
+    const { more, nav, setEntries, setShowAllFiles, current } = mount();
+    setEntries([...LIST, file("data.bin")]);
+    flush();
+    await openMenu(more("data.bin"));
+    item("Copy").focus();
+    setShowAllFiles(false);
+    flush();
+    press("Escape");
+    await waitFor(() => expect(document.activeElement).toBe(nav));
+    // The row is not on the screen: the arrows start from the top.
+    press("ArrowDown");
+    expect(current()).toBe("a.md");
+  });
+});

@@ -25,7 +25,7 @@ import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.
 import { createSessionRestore, documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { exportChatArtifact, savePlanArtifact } from "./lib/ai-artifacts.ts";
 import { createMockProvider } from "@markdraw/ai/mock-provider.ts";
-import type { AIConfig, MCPServerConfig } from "@markdraw/ai/config-schema.ts";
+import type { AIConfig, MCPServerConfig, UserAIConfig } from "@markdraw/ai/config-schema.ts";
 import type { AIProvider, AITool } from "@markdraw/ai/types.ts";
 import { createApprovalGate } from "@markdraw/ai/approval-policy.ts";
 import { resolveModel } from "@markdraw/ai/resolve-model.ts";
@@ -225,6 +225,8 @@ const RELEASES_INDEX_URL =
   "https://github.com/djalmajr/markdraw/releases";
 import { UpdateAvailableDialog } from "@markdraw/ui/components/update-available-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
+import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
+import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
 import { createSaveFailures, saveDraft, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
@@ -1439,9 +1441,11 @@ export function App() {
    *  no longer applied — which decides the connection effect. */
   async function persistMcpServers(
     change: McpServerChange,
+    refuses: (user: UserAIConfig) => boolean = () => false,
   ): Promise<MCPServerConfig | undefined> {
     let server: MCPServerConfig | undefined;
     await mutateUserAIConfig((user) => {
+      if (refuses(user)) return null;
       const result = applyMcpServerChange(user, change);
       if (result === null) return null;
       server = result.server;
@@ -1461,23 +1465,32 @@ export function App() {
     return true;
   }
 
-  async function saveMcpServer(input: McpServerInput): Promise<void> {
+  async function saveMcpServer({ isNew, ...input }: McpServerInput & { isNew?: boolean }): Promise<void> {
     let server: MCPServerConfig | undefined;
+    let idTaken = false;
     try {
       // A edição preserva os cabeçalhos já gravados dentro da fila, e não a
       // partir do `aiConfig()` que a UI tinha ao abrir o formulário.
-      server = await persistMcpServers({ kind: "upsert", input });
+      server = await persistMcpServers({ kind: "upsert", input }, (user) => {
+        // The file can have a server that the list on the screen does not.
+        idTaken = !!isNew && (user.mcp ?? []).some((s) => s.id === input.id);
+        return idTaken;
+      });
     } catch (e) {
       if (!reportAiConfigWriteFailure(e)) throw e;
       return;
     }
-    if (server) {
-      try {
-        if (server.enabled !== false) await connectMcpServer(server);
-        else await disconnectMcpServer(server.id);
-      } catch (e) {
-        console.warn(`[mcp] connect failed for "${server.id}":`, e);
-      }
+    if (idTaken) throw MCP_ID_TAKEN;
+    // The form waits for the write, not for the connection.
+    if (server) void connectSavedMcpServer(server);
+  }
+
+  async function connectSavedMcpServer(server: MCPServerConfig): Promise<void> {
+    try {
+      if (server.enabled !== false) await connectMcpServer(server);
+      else await disconnectMcpServer(server.id);
+    } catch (e) {
+      console.warn(`[mcp] connect failed for "${server.id}":`, e);
     }
     await refreshMcpStatuses();
   }
@@ -3042,14 +3055,14 @@ export function App() {
         id: "file.openFolder",
         group: "File",
         title: m.command_open_folder(),
-        shortcut: { mac: ["⌘", "O"], other: ["Ctrl", "O"] },
+        shortcut: commandKeys("file.openFolder"),
         run: () => folder.handleOpenFolder(),
       },
       {
         id: "file.newFile",
         group: "File",
         title: m.command_new_file(),
-        shortcut: { mac: ["⌘", "N"], other: ["Ctrl", "N"] },
+        shortcut: commandKeys("tree.newFile"),
         when: () => hasRoot,
         run: () => startInlineCreate("file"),
       },
@@ -3057,7 +3070,7 @@ export function App() {
         id: "file.newFolder",
         group: "File",
         title: m.command_new_folder(),
-        shortcut: { mac: ["⌘", "⇧", "N"], other: ["Ctrl", "Shift", "N"] },
+        shortcut: commandKeys("tree.newFolder"),
         when: () => hasRoot,
         run: () => startInlineCreate("folder"),
       },
@@ -3150,7 +3163,7 @@ export function App() {
         id: "nav.goToSymbol",
         group: "Workspace",
         title: m.command_go_to_symbol(),
-        shortcut: { mac: ["⌘", "⇧", "O"], other: ["Ctrl", "Shift", "O"] },
+        shortcut: commandKeys("nav.goToSymbol"),
         when: () => hasFile,
         run: () => {
           setSymbolPaletteVisible(true);
@@ -3160,7 +3173,7 @@ export function App() {
         id: "nav.findInFiles",
         group: "Workspace",
         title: m.command_find_in_files(),
-        shortcut: { mac: ["⌘", "⇧", "F"], other: ["Ctrl", "Shift", "F"] },
+        shortcut: commandKeys("nav.findInFiles"),
         when: () => hasRoot,
         run: () => {
           setFindInFilesVisible(true);
@@ -3170,7 +3183,7 @@ export function App() {
         id: "view.splitEditor",
         group: "View",
         title: m.command_split_editor(),
-        shortcut: { mac: ["⌘", "\\"], other: ["Ctrl", "\\"] },
+        shortcut: commandKeys("view.splitEditor"),
         when: () => hasRoot && state.paneManager.panes().length < 2,
         run: () => {
           state.paneManager.splitFromActive();
@@ -3180,7 +3193,7 @@ export function App() {
         id: "view.focusFirstPane",
         group: "View",
         title: m.command_focus_first_pane(),
-        shortcut: { mac: ["⌘", "1"], other: ["Ctrl", "1"] },
+        shortcut: commandKeys("view.focusFirstPane"),
         when: () => state.paneManager.panes().length > 1,
         run: () => {
           state.paneManager.setActivePane(0);
@@ -3190,7 +3203,7 @@ export function App() {
         id: "view.focusSecondPane",
         group: "View",
         title: m.command_focus_second_pane(),
-        shortcut: { mac: ["⌘", "2"], other: ["Ctrl", "2"] },
+        shortcut: commandKeys("view.focusSecondPane"),
         when: () => state.paneManager.panes().length > 1,
         run: () => {
           state.paneManager.setActivePane(1);
@@ -3200,7 +3213,7 @@ export function App() {
         id: "file.save",
         group: "File",
         title: (useLocale(), m.command_save()),
-        shortcut: { mac: ["⌘", "S"], other: ["Ctrl", "S"] },
+        shortcut: commandKeys("file.save"),
         run: () => saveActiveDocument(),
       },
       {
@@ -3231,7 +3244,7 @@ export function App() {
         id: "tab.close",
         group: "File",
         title: (useLocale(), m.command_close_tab()),
-        shortcut: { mac: ["⌘", "W"], other: ["Ctrl", "W"] },
+        shortcut: commandKeys("tab.close"),
         run: () => {
           const activeTab = tabStore().activeTabId();
           if (activeTab) void handleCloseTab(activeTab);
@@ -3241,12 +3254,14 @@ export function App() {
         id: "ai.openChat",
         group: "AI",
         title: (useLocale(), m.command_focus_ai_chat()),
+        shortcut: commandKeys("ai.openChat"),
         run: () => state.focusAiComposer(),
       },
       {
         id: "ai.inlineAction",
         group: "AI",
         title: (useLocale(), m.command_add_selection_to_chat()),
+        shortcut: commandKeys("ai.inlineAction"),
         run: () => {
           // Run from the palette, which has no keystroke origin: use the
           // surface that had the focus when it opened (see
@@ -3263,7 +3278,7 @@ export function App() {
         id: "help.shortcuts",
         group: "Help",
         title: m.command_show_keyboard_shortcuts(),
-        shortcut: { mac: ["⌘", "/"], other: ["Ctrl", "/"] },
+        shortcut: commandKeys("help.shortcuts"),
         run: () => {
           setShortcutsHelpVisible(true);
         },
@@ -3290,21 +3305,21 @@ export function App() {
         id: "help.settings",
         group: "Help",
         title: m.command_settings(),
-        shortcut: { mac: ["⌘", ","], other: ["Ctrl", ","] },
+        shortcut: commandKeys("app.settings"),
         run: () => { setSettingsOpen(true); },
       },
       {
         id: "view.toggleReaderMode",
         group: "View",
         title: m.command_toggle_reader_mode(),
-        shortcut: { mac: ["⌘", "."], other: ["Ctrl", "."] },
+        shortcut: commandKeys("view.toggleReaderMode"),
         run: () => state.setReaderMode((v) => !v),
       },
       {
         id: "navigate.workspaceSymbols",
         group: "Workspace",
         title: m.command_workspace_symbols(),
-        shortcut: { mac: ["⌘", "⌥", "O"], other: ["Ctrl", "Alt", "O"] },
+        shortcut: commandKeys("nav.workspaceSymbols"),
         run: () => {
           if (rootPaths().size === 0) return;
           setWorkspaceSymbolPaletteVisible(true);

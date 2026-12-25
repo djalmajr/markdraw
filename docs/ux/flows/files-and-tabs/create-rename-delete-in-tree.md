@@ -34,7 +34,7 @@ Criar e organizar arquivos sem sair do aplicativo.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. No menu de ações do workspace ("Workspace actions"), **clicar em "New File"** → campo inline com o placeholder "name.md"; **digitar `idea.md` e pressionar Enter** → o arquivo é criado e aberto.
-2. No menu ⋯ da linha, **clicar em "Rename"** → renomeação inline do arquivo.
+2. No menu ⋯ da linha, **clicar em "Rename"** → renomeação inline do arquivo. Depois de outro comando desse menu, ou de Esc nele, o foco vai para a árvore com essa linha como atual: "Copy" e depois `Ctrl+V` cola.
 3. No menu da linha, **clicar em "Move to Trash"** → após confirmar, a entrada sai da árvore.
 4. **Clicar em "New Folder"** → cria uma pasta pelo mesmo campo inline. Em "New File" e "New Folder", **digitar um caminho como `notes/today.md`** → as pastas que faltam são criadas, e o arquivo novo aparece na árvore e abre.
 5. Variação: **`Ctrl+N` cria arquivo e `Ctrl+Shift+N` cria pasta**; nome vazio cancela; **Esc cancela** a criação inline, sem mensagem.

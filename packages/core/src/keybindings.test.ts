@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import {
   type KeyEventLike,
+  clearKeybinding,
   effectiveKeys,
   formatBinding,
   getStoredKeybindings,
+  keybindingConflicts,
   matchBinding,
   parseBinding,
   resetStoredKeybinding,
@@ -105,5 +107,67 @@ describe("persistence + effectiveKeys", () => {
 
   it("returns [] for an unknown shortcut id", () => {
     expect(effectiveKeys("does.not.exist", "mac")).toEqual([]);
+  });
+});
+
+describe("conflicts", () => {
+  beforeEach(() => {
+    installLocalStorageMock();
+    localStorage.clear();
+  });
+  const ids = (...args: Parameters<typeof keybindingConflicts>) =>
+    keybindingConflicts(...args).map((c) => `${c.id}${c.fixed ? " fixed" : ""}`);
+
+  it("names the other command, never the command itself", () => {
+    expect(ids("help.shortcuts", ["Ctrl", "L"], "other")).toEqual(["ai.openChat"]);
+    expect(ids("ai.openChat", ["Ctrl", "L"], "other")).toEqual([]);
+    expect(ids("ai.openChat", ["Ctrl", "J"], "other")).toEqual([]);
+  });
+
+  it("compares every modifier", () => {
+    expect(ids("ai.openChat", ["Ctrl", "Shift", "P"], "other")).toEqual(["nav.commandPalette"]);
+    expect(ids("ai.openChat", ["Ctrl", "P"], "other")).toEqual(["nav.quickOpen"]);
+    expect(ids("ai.openChat", ["Ctrl", "Alt", "P"], "other")).toEqual([]);
+    expect(ids("ai.openChat", ["⌃", "P"], "mac")).toEqual([]);
+  });
+
+  it("marks what cannot change hands", () => {
+    expect(ids("ai.openChat", ["Ctrl", "S"], "other")).toEqual(["file.save fixed"]);
+    expect(ids("ai.openChat", ["⌘", "O"], "mac")).toEqual(["file.openFolder fixed"]);
+    expect(ids("ai.openChat", ["Ctrl", "N"], "other")).toEqual(["tree.newFile fixed"]);
+    expect(ids("ai.openChat", ["Ctrl", "Shift", "N"], "other")).toEqual(["tree.newFolder fixed"]);
+  });
+
+  it("F11 is the second key of the reader mode, and only that command can take it", () => {
+    expect(ids("ai.openChat", ["F11"], "other")).toEqual(["view.toggleReaderMode.F11 fixed"]);
+    expect(ids("ai.openChat", ["F11"], "mac")).toEqual(["view.toggleReaderMode.F11 fixed"]);
+    expect(ids("view.toggleReaderMode", ["F11"], "other")).toEqual([]);
+    expect(ids("ai.openChat", ["Shift", "F11"], "other")).toEqual([]);
+    expect(ids("ai.openChat", ["Ctrl", "."], "other")).toEqual(["view.toggleReaderMode"]);
+  });
+
+  it("finds the command that answers to the same key press by another token", () => {
+    setStoredKeybinding("tab.new", { mac: ["⌘", ";"], other: ["Ctrl", ";"] });
+    // ABNT2: the key next to the right Shift types ";" and is `Slash`.
+    const press = ev({ ctrlKey: true, key: ";", code: "Slash" });
+    expect(ids("ai.openChat", ["Ctrl", "/"], "other", press)).toEqual(["tab.new", "help.shortcuts"]);
+    expect(ids("ai.openChat", ["Ctrl", "/"], "other")).toEqual(["help.shortcuts"]);
+  });
+
+  it("clears the keys of one platform only", () => {
+    clearKeybinding("ai.openChat", "other");
+    expect(effectiveKeys("ai.openChat", "other")).toEqual([]);
+    expect(effectiveKeys("ai.openChat", "mac")).toEqual(["⌘", "L"]);
+    expect(ids("help.shortcuts", ["Ctrl", "L"], "other")).toEqual([]);
+  });
+
+  it("two commands without keys do not conflict", () => {
+    clearKeybinding("ai.openChat", "other");
+    expect(ids("help.shortcuts", [], "other")).toEqual([]);
+  });
+
+  it("a recorded Space answers to the space bar", () => {
+    expect(matchBinding(ev({ ctrlKey: true, key: " ", code: "Space" }), ["Ctrl", "Space"])).toBe(true);
+    expect(matchBinding(ev({ ctrlKey: true, key: "s", code: "KeyS" }), ["Ctrl", "Space"])).toBe(false);
   });
 });

@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import IconX from "~icons/lucide/x";
 import IconSearch from "~icons/lucide/search";
 import IconTrash from "~icons/lucide/trash-2";
+import IconCheck from "~icons/lucide/check";
 import IconArrowLeft from "~icons/lucide/arrow-left";
 import IconChevronRight from "~icons/lucide/chevron-right";
 import IconPlus from "~icons/lucide/plus";
@@ -23,13 +24,17 @@ import {
   detectPlatform,
   groupShortcuts,
   type Platform,
+  type ShortcutDescriptor,
 } from "@markdraw/core/keyboard-shortcuts.ts";
 import {
-  effectiveKeys,
+  clearKeybinding,
   formatBinding,
   getStoredKeybindings,
+  keybindingConflicts,
   resetStoredKeybinding,
   setStoredKeybinding,
+  type KeybindingConflict,
+  type KeybindingOverride,
 } from "@markdraw/core/keybindings.ts";
 import { FontFamilies, FontSizes } from "@markdraw/core/font-prefs.ts";
 import {
@@ -47,13 +52,16 @@ import {
   SelectValue,
 } from "./ui/select.tsx";
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/solid/field";
+import { Radio, RadioGroup } from "@ui-sdk/solid/radio";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import {
   Switch as ToggleSwitch,
   SwitchControl,
   SwitchThumb,
 } from "./ui/switch.tsx";
 import { GROUP_TITLE_KEYS } from "./shortcuts-help.tsx";
-import { TierCard } from "./settings/tier-card.tsx";
+import { createDialogReturn } from "./palette-focus.tsx";
+import { keybindingsChanged, keysInForce } from "./palette-keys.tsx";
 import {
   ModelPicker,
   modelCacheFreshnessLabel,
@@ -167,7 +175,13 @@ export interface SaveMcpServerInput {
   /** HTTP transport only: custom headers (e.g. an Authorization token). */
   headers?: Record<string, string>;
   enabled: boolean;
+  /** The form added a server: an id that exists is refused, not replaced. */
+  isNew?: boolean;
 }
+
+/** What `onSaveMcpServer` rejects with when it wrote nothing because a new
+ *  server has the id of one that exists. */
+export const MCP_ID_TAKEN = "id-taken";
 
 export type IndexingTier = "off" | "lite" | "full";
 
@@ -393,6 +407,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
   const [section, setSection] = createSignal<SettingsSection>(
     props.initialSection ?? getStoredSettingsSection(),
   );
+  const returnFocus = createDialogReturn(() => props.open);
   const ids = createUniqueId();
   // MRK-89: the build commit for the About section (constant per build).
   const buildCommit = injectedBuildCommit();
@@ -402,7 +417,7 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
 
   return (
     <AlertDialog open={props.open} onOpenChange={(o) => !o && props.onClose()}>
-      <AlertDialogContent class="flex h-[540px] max-h-[90vh] min-h-0 w-full max-w-[720px] flex-col gap-0 overflow-hidden p-0 shadow-none sm:rounded-[2px]">
+      <AlertDialogContent finalFocus={returnFocus} class="flex h-[540px] max-h-[90vh] min-h-0 w-full max-w-[720px] flex-col gap-0 overflow-hidden p-0 shadow-none sm:rounded-[2px]">
         <button
           type="button"
           aria-label={(useLocale(), label("about_close"))}
@@ -419,29 +434,31 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
             {(useLocale(), label("settings_title"))}
           </AlertDialogDescription>
         </div>
-        <div class="flex min-h-0 flex-1">
-          <nav class="settings-nav" role="tablist">
+        <Tabs
+          class="flex min-h-0 flex-1"
+          orientation="vertical"
+          value={section()}
+          onValueChange={(value) => {
+            const next = parseStoredSettingsSection(value);
+            setSection(next);
+            // MRK-86: remember the choice so the next open lands here.
+            setStoredSettingsSection(next);
+          }}
+        >
+          <TabsList class="settings-nav" aria-label={(useLocale(), label("settings_title"))}>
             <For each={NAV}>
               {(item) => (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={section() === item.id ? "true" : "false"}
+                <TabsTab
+                  value={item.id}
                   class={["settings-nav-item", { "settings-nav-item-active": section() === item.id }]}
-                  
-                  onClick={() => {
-                    setSection(item.id);
-                    // MRK-86: remember the choice so the next open lands here.
-                    setStoredSettingsSection(item.id);
-                  }}
                 >
                   {item.icon()}
                   <span>{(useLocale(), navLabel(item.key))}</span>
-                </button>
+                </TabsTab>
               )}
             </For>
-          </nav>
-          <div class="settings-content">
+          </TabsList>
+          <TabsPanel value={section()} class="settings-content">
             <Switch>
               <Match when={section() === "ai"}>
                 <AiSection {...props} />
@@ -647,8 +664,8 @@ export function SettingsDialog(props: SettingsDialogProps): JSX.Element {
                 </Show>
               </Match>
             </Switch>
-          </div>
-        </div>
+          </TabsPanel>
+        </Tabs>
       </AlertDialogContent>
     </AlertDialog>
   );
@@ -1433,6 +1450,8 @@ function McpServerCard(props: {
   server: SettingsMcpServer;
   /** Names the card for assistive technology; no other card has it. */
   title: string;
+  /** Another card has the same name: the id tells them apart. */
+  showId: boolean;
   onRemove: () => void;
   onToggle: (enabled: boolean) => void;
   onAuthorize: () => void | Promise<void>;
@@ -1496,6 +1515,9 @@ function McpServerCard(props: {
         </span>
         <div class="settings-mcp-card-info">
           <span id={nameId} class="settings-mcp-card-name">{props.server.name || props.server.id}</span>
+          <Show when={props.showId}>
+            <span class="settings-mcp-cmd">{(useLocale(), label("settings_mcp_id"))}: {props.server.id}</span>
+          </Show>
           <span class="settings-mcp-cmd" title={subtitle()}>{subtitle()}</span>
         </div>
         <Show when={!discovered()}>
@@ -1588,12 +1610,15 @@ function McpServerCard(props: {
   );
 }
 
+function sharesMcpName(server: SettingsMcpServer, all: readonly SettingsMcpServer[]): boolean {
+  const name = server.name || server.id;
+  return all.some((other) => other.id !== server.id && (other.name || other.id) === name);
+}
+
 /** The name of a server, with its id when another server has the same name. */
 function mcpServerTitle(server: SettingsMcpServer, all: readonly SettingsMcpServer[]): string {
   const name = server.name || server.id;
-  return all.some((other) => other.id !== server.id && (other.name || other.id) === name)
-    ? `${name} (${server.id})`
-    : name;
+  return sharesMcpName(server, all) ? `${name} (${server.id})` : name;
 }
 
 type McpGroupKey = "connected" | "available" | "disabled";
@@ -1709,7 +1734,19 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
       .filter((g) => g.servers.length > 0);
   });
 
+  /** The id the host refused: a server the list on the screen did not have. */
+  const [refusedId, setRefusedId] = createSignal<string | null>(null);
+  // While a new server is written, its own id shows up in the list.
+  const [savingServer, setSavingServer] = createSignal(false);
+  const idTaken = (): boolean => {
+    const wanted = id().trim();
+    return editingId() === null && !savingServer() && wanted !== "" && (
+      wanted === refusedId() || (props.mcpServers ?? []).some((s) => s.id === wanted)
+    );
+  };
+
   function resetForm(): void {
+    setRefusedId(null);
     setEditingId(null);
     setId("");
     setName("");
@@ -1759,9 +1796,9 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
     return out;
   }
 
-  function save(): void {
+  async function save(): Promise<void> {
     const trimmedId = id().trim();
-    if (!trimmedId) return;
+    if (!trimmedId || idTaken() || savingServer()) return;
     const trimmedName = name().trim();
     const t = transport();
     const editing = editingId() !== null;
@@ -1778,6 +1815,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
     const server: SaveMcpServerInput = {
       id: trimmedId,
       enabled,
+      ...(editing ? {} : { isNew: true }),
       transport: t,
       ...(trimmedName ? { name: trimmedName } : {}),
       ...(t === "stdio"
@@ -1793,7 +1831,19 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
             ...(editing || Object.keys(headerMap).length ? { headers: headerMap } : {}),
           }),
     };
-    void props.onSaveMcpServer?.(server);
+    try {
+      const saved = props.onSaveMcpServer?.(server);
+      if (saved) {
+        setSavingServer(true);
+        await saved;
+      }
+    } catch (e) {
+      if (e !== MCP_ID_TAKEN) throw e;
+      setRefusedId(trimmedId);
+      return;
+    } finally {
+      setSavingServer(false);
+    }
     resetForm();
     setView("list");
   }
@@ -1843,6 +1893,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
                           <McpServerCard
                             server={server}
                             title={mcpServerTitle(server, props.mcpServers ?? [])}
+                            showId={sharesMcpName(server, props.mcpServers ?? [])}
                             onRemove={() => void props.onRemoveMcpServer?.(server.id)}
                             onToggle={(checked) => void props.onToggleMcpServer?.(server.id, checked)}
                             onAuthorize={() => props.onAuthorizeMcpServer?.(server.id)}
@@ -1900,9 +1951,16 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
         class="ai-composer-input settings-input"
         autocomplete="off"
         readonly={editingId() !== null}
+        aria-invalid={idTaken() ? "true" : undefined}
+        aria-describedby={idTaken() ? `${ids}-id-taken` : undefined}
         value={id()}
         onInput={(e) => setId(e.currentTarget.value)}
       />
+      <Show when={idTaken()}>
+        <p id={`${ids}-id-taken`} role="alert" class="ai-error">
+          {(useLocale(), m.settings_mcp_id_taken())}
+        </p>
+      </Show>
 
       <label id={`${ids}-name`} class="settings-label">{(useLocale(), label("settings_mcp_name"))}</label>
       <input aria-labelledby={`${ids}-name`}
@@ -1975,9 +2033,11 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
           size="sm"
           disabled={
             !id().trim() ||
+            idTaken() ||
+            savingServer() ||
             (transport() === "stdio" ? !command().trim() : !url().trim())
           }
-          onClick={save}
+          onClick={() => void save()}
         >
           {(useLocale(), label(editingId() ? "settings_mcp_save" : "settings_mcp_add"))}
         </Button>
@@ -1985,6 +2045,45 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
         </Match>
       </Switch>
     </div>
+  );
+}
+
+function TierCard(props: {
+  value: IndexingTier;
+  title: string;
+  description: string;
+  badge?: string;
+  selected: boolean;
+  disabled?: boolean;
+  /** Why the tier is unavailable. */
+  note?: string;
+}): JSX.Element {
+  const ids = createUniqueId();
+  return (
+    <Radio
+      value={props.value}
+      disabled={props.disabled}
+      aria-labelledby={`${ids}-title`}
+      aria-describedby={props.note ? `${ids}-desc ${ids}-note` : `${ids}-desc`}
+      class={["settings-tier-card focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring", {
+        "settings-tier-card-selected": props.selected,
+        "settings-tier-card-disabled": props.disabled,
+      }]}
+    >
+      <div class="settings-tier-head">
+        <span id={`${ids}-title`} class="settings-tier-title">{props.title}</span>
+        <Show when={props.badge}>
+          <span class="settings-tier-badge">{props.badge}</span>
+        </Show>
+        <Show when={props.selected}>
+          <IconCheck width={14} height={14} class="settings-tier-check" />
+        </Show>
+      </div>
+      <p id={`${ids}-desc`} class="settings-tier-desc">{props.description}</p>
+      <Show when={props.note}>
+        <p id={`${ids}-note`} class="settings-tier-note">{props.note}</p>
+      </Show>
+    </Radio>
   );
 }
 
@@ -2004,21 +2103,36 @@ function IndexingSection(props: SettingsDialogProps): JSX.Element {
   return (
     <div class="settings-section">
       <h3 id={`${ids}-title`} class="settings-h3">{(useLocale(), label("settings_indexing_title"))}</h3>
-      <div class="settings-tiers" role="radiogroup" aria-labelledby={`${ids}-title`}>
+      <RadioGroup
+        class="settings-tiers"
+        aria-labelledby={`${ids}-title`}
+        value={props.indexingTier}
+        onValueChange={(value) => value && props.onTierChange(value as IndexingTier)}
+        onKeyDown={(e: KeyboardEvent & { currentTarget: HTMLElement }) => {
+          // The radio group of ui-sdk moves with the arrows only.
+          if ((e.key !== "Home" && e.key !== "End") || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+          e.preventDefault();
+          const radios = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]:not([data-disabled])')];
+          const target = e.key === "Home" ? radios[0] : radios[radios.length - 1];
+          target?.focus();
+          target?.click();
+        }}
+      >
         <TierCard
+          value="off"
           title={(useLocale(), label("settings_indexing_off_title"))}
           description={(useLocale(), label("settings_indexing_off_desc"))}
           selected={props.indexingTier === "off"}
-          onSelect={() => props.onTierChange("off")}
         />
         <TierCard
+          value="lite"
           title={(useLocale(), label("settings_indexing_lite_title"))}
           description={(useLocale(), label("settings_indexing_lite_desc"))}
           badge={(useLocale(), label("settings_indexing_default_badge"))}
           selected={props.indexingTier === "lite"}
-          onSelect={() => props.onTierChange("lite")}
         />
         <TierCard
+          value="full"
           title={(useLocale(), label("settings_indexing_full_title"))}
           description={(useLocale(), label("settings_indexing_full_desc"))}
           selected={props.indexingTier === "full"}
@@ -2028,9 +2142,8 @@ function IndexingSection(props: SettingsDialogProps): JSX.Element {
               ? (useLocale(), label("settings_indexing_full_requires_embed"))
               : undefined
           }
-          onSelect={() => props.onTierChange("full")}
         />
-      </div>
+      </RadioGroup>
       <Show when={props.onSelectEmbeddingModel}>
         <div class="settings-field">
           <label id={`${ids}-embedding`} class="settings-label">
@@ -2102,40 +2215,96 @@ function keyToken(e: KeyboardEvent): string {
   return e.key.length === 1 ? e.key.toUpperCase() : e.key;
 }
 
+interface PendingKeybinding {
+  id: string;
+  /** `null` goes back to the default. */
+  keys: KeybindingOverride | null;
+  usedBy: KeybindingConflict[];
+}
+
 function KeybindingsSection(props: { platform: Platform }): JSX.Element {
   const ids = createUniqueId();
-  const [version, setVersion] = createSignal(0);
   const [recordingId, setRecordingId] = createSignal<string | null>(null);
   const grouped = groupShortcuts(SHORTCUTS.filter((s) => !NON_REMAPPABLE.has(s.id)));
 
+  /** A change that waits for an answer; nothing of it is stored yet. */
+  const [pending, setPending] = createSignal<PendingKeybinding | null>(null);
+  let stopRecording = (): void => {};
+  onCleanup(() => stopRecording());
+
+  /** The button just pressed can leave the page: stay on the row. */
+  const focusRow = (id: string) => document.getElementById(`${ids}-${id}-keys`)?.focus();
+
+  function apply(change: PendingKeybinding): void {
+    for (const loser of change.usedBy) clearKeybinding(loser.id, props.platform);
+    if (change.keys) setStoredKeybinding(change.id, change.keys);
+    else resetStoredKeybinding(change.id);
+    setPending(null);
+    keybindingsChanged();
+    focusRow(change.id);
+  }
+
+  function request(id: string, keys: KeybindingOverride | null, wanted: KeybindingOverride, event?: KeyboardEvent): void {
+    const usedBy = keybindingConflicts(id, wanted[props.platform], props.platform, event);
+    const change = { id, keys, usedBy };
+    if (usedBy.length > 0) setPending(change);
+    else apply(change);
+  }
+
+  function reset(s: ShortcutDescriptor): void {
+    request(s.id, null, { mac: [...s.keys.mac], other: [...s.keys.other] });
+  }
+
+  /** Combinations stored twice by an older version: only the first command of
+   *  the catalog answers, and the others say why they do not. */
+  const storedConflict = (id: string): PendingKeybinding | null => {
+    const keys = { mac: [...keysInForce(id, "mac")], other: [...keysInForce(id, "other")] };
+    const usedBy = keybindingConflicts(id, keys[props.platform], props.platform);
+    const before = SHORTCUTS.slice(0, SHORTCUTS.findIndex((s) => s.id === id));
+    return usedBy.some((c) => before.some((s) => s.id === c.id)) ? { id, keys, usedBy } : null;
+  };
+  const conflictOf = (id: string): PendingKeybinding | null => {
+    const change = pending();
+    return change?.id === id ? change : storedConflict(id);
+  };
+
   function startRecording(id: string): void {
+    stopRecording();
+    setPending(null);
     setRecordingId(id);
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopImmediatePropagation();
+      // The key that pressed the button can still be down.
+      if (e.repeat) return;
       if (e.key === "Escape") {
         stop();
         return;
       }
       if (e.key === "Meta" || e.key === "Control" || e.key === "Shift" || e.key === "Alt") return;
       const keys = eventToKeys(e);
-      if (keys) {
-        setStoredKeybinding(id, keys);
-        setVersion((v) => v + 1);
-      }
+      if (keys) request(id, keys, keys, e);
       stop();
     };
     function stop(): void {
       window.removeEventListener("keydown", onKey, true);
+      stopRecording = () => {};
       setRecordingId(null);
     }
+    stopRecording = stop;
     // Capture phase + stopImmediatePropagation so the global shortcut dispatcher
     // doesn't also fire while the user is recording a chord.
     window.addEventListener("keydown", onKey, true);
-    onCleanup(() => window.removeEventListener("keydown", onKey, true));
   }
 
-  const isOverridden = (id: string): boolean => (version(), !!getStoredKeybindings()[id]);
+  function conflictText(conflict: PendingKeybinding): string {
+    const command = [...new Set(conflict.usedBy.map((c) => label(c.descriptionKey)))].join(", ");
+    return conflict.usedBy.some((c) => c.fixed)
+      ? m.settings_kb_used_by_fixed({ command })
+      : m.settings_kb_used_by({ command });
+  }
+
+  const isOverridden = (id: string): boolean => (keysInForce(id, props.platform), !!getStoredKeybindings()[id]);
 
   return (
     <div class="settings-section">
@@ -2147,6 +2316,7 @@ function KeybindingsSection(props: { platform: Platform }): JSX.Element {
             <div class="settings-kb-group-title">{(useLocale(), label(GROUP_TITLE_KEYS[group]))}</div>
             <For each={items}>
               {(s) => (
+                <>
                 <div class="settings-kb-row">
                   <span id={`${ids}-${s.id}`} class="settings-kb-desc">{(useLocale(), label(s.descriptionKey))}</span>
                   <Show when={isOverridden(s.id)}>
@@ -2155,10 +2325,7 @@ function KeybindingsSection(props: { platform: Platform }): JSX.Element {
                       id={`${ids}-${s.id}-reset`}
                       aria-labelledby={`${ids}-${s.id}-reset ${ids}-${s.id}`}
                       class="settings-kb-reset"
-                      onClick={() => {
-                        resetStoredKeybinding(s.id);
-                        setVersion((v) => v + 1);
-                      }}
+                      onClick={() => reset(s)}
                       title={(useLocale(), m.settings_kb_reset())}
                       aria-label={(useLocale(), m.settings_kb_reset())}
                     >
@@ -2176,12 +2343,44 @@ function KeybindingsSection(props: { platform: Platform }): JSX.Element {
                   >
                     <Show
                       when={recordingId() === s.id}
-                      fallback={(version(), formatBinding(effectiveKeys(s.id, props.platform), props.platform)) || "—"}
+                      fallback={formatBinding(keysInForce(s.id, props.platform), props.platform) || "—"}
                     >
                       {(useLocale(), m.settings_kb_recording())}
                     </Show>
                   </button>
                 </div>
+                <Show when={recordingId() !== s.id && conflictOf(s.id)}>
+                  {(conflict) => (
+                    <div class="settings-kb-row">
+                      <span role="alert" class="ai-error flex-1">{(useLocale(), conflictText(conflict()))}</span>
+                      <Show when={!conflict().usedBy.some((c) => c.fixed)}>
+                        <Button
+                          size="sm"
+                          id={`${ids}-${s.id}-use`}
+                          aria-labelledby={`${ids}-${s.id}-use ${ids}-${s.id}`}
+                          onClick={() => apply(conflict())}
+                        >
+                          {(useLocale(), m.settings_kb_use_here())}
+                        </Button>
+                      </Show>
+                      <Show when={pending()?.id === s.id}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          id={`${ids}-${s.id}-cancel`}
+                          aria-labelledby={`${ids}-${s.id}-cancel ${ids}-${s.id}`}
+                          onClick={() => {
+                            setPending(null);
+                            focusRow(s.id);
+                          }}
+                        >
+                          {(useLocale(), m.dialog_cancel())}
+                        </Button>
+                      </Show>
+                    </div>
+                  )}
+                </Show>
+                </>
               )}
             </For>
           </div>

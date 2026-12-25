@@ -49,6 +49,23 @@ export interface ExpandAction {
   version: number;
 }
 
+const TEXT_EDITING_KEYS = new Set([
+  "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp", "Backspace", "Delete", "End", "Home", "Insert",
+]);
+const TEXT_EDITING_LETTERS = new Set(["a", "c", "v", "x", "y", "z"]);
+const TEXT_EDITING_SHIFT_LETTERS = new Set(["v", "z"]);
+
+/** A key a text field uses itself: what is typed, and the keys that move in,
+ *  select, copy or undo text. Every other combination is the app's. */
+function isTextFieldKey(e: KeyboardEvent): boolean {
+  if (TEXT_EDITING_KEYS.has(e.key)) return true;
+  if (e.metaKey || e.ctrlKey) {
+    const letters = e.shiftKey ? TEXT_EDITING_SHIFT_LETTERS : TEXT_EDITING_LETTERS;
+    return !e.altKey && letters.has(e.key.toLowerCase());
+  }
+  return !e.altKey && !/^F\d+$/.test(e.key);
+}
+
 interface FileTreeProps {
   roots: WorkspaceRoot[];
   selectedPath: string | null;
@@ -191,6 +208,7 @@ export function FileTree(props: FileTreeProps) {
   const app = useApp();
   const [filterText, setFilterText] = createSignal("");
   const isFiltering = () => filterText().length > 0;
+  let filterRef: HTMLInputElement | undefined;
   // The single "active" tree node — a file OR a folder. Drives the `.selected`
   // highlight and keyboard target alike, so a folder selects exactly like a
   // file (and can be selected with no file open). Synced from the open file
@@ -404,10 +422,6 @@ export function FileTree(props: FileTreeProps) {
 
   const canReorderRoots = createMemo(() => !!props.onReorderRoots && props.roots.length > 1);
 
-  function keepFocusOnCreateRow(event: Event): void {
-    if (app.creatingAt()) event.preventDefault();
-  }
-
   // ── Root drag-and-drop reordering ──────────────────────────────────────
 
   function handleProviderDragStart(event: any) {
@@ -599,6 +613,16 @@ export function FileTree(props: FileTreeProps) {
       });
     }
 
+    /** As in the menu of a row: the tree goes on from this workspace, unless
+     *  the command opens a name field. */
+    let opensField = false;
+    function focusAfterMenu(): HTMLElement | "none" {
+      const nav = navRef?.closest<HTMLElement>("nav.file-tree");
+      if (opensField || !nav) return "none";
+      selectNode("", rootId);
+      return nav;
+    }
+
     /** The new entry asked for at the top of this workspace. */
     const createRequest = () => {
       const target = app.creatingAt();
@@ -677,7 +701,7 @@ export function FileTree(props: FileTreeProps) {
             <span class="workspace-root-name">{propsRoot.root().name}</span>
           </div>
           <div class="workspace-root-actions">
-            <DropdownMenu>
+            <DropdownMenu onOpenChange={(open: boolean) => { if (open) opensField = false; }}>
               <DropdownMenuTrigger
                 as="button"
                 class="workspace-root-btn"
@@ -687,11 +711,12 @@ export function FileTree(props: FileTreeProps) {
               >
                 <IconEllipsisVertical width={14} height={14} />
               </DropdownMenuTrigger>
-              <DropdownMenuContent class="min-w-48" onCloseAutoFocus={keepFocusOnCreateRow}>
+              <DropdownMenuContent class="min-w-48" finalFocus={focusAfterMenu}>
                 <Show when={props.onCreate}>
                   <DropdownMenuItem
                     class="gap-2"
                     onSelect={() => {
+                      opensField = true;
                       if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
                       app.setCreatingAt({ parentPath: "", rootId, kind: "file" });
                     }}
@@ -701,6 +726,7 @@ export function FileTree(props: FileTreeProps) {
                   <DropdownMenuItem
                     class="gap-2"
                     onSelect={() => {
+                      opensField = true;
                       if (propsRoot.root().collapsed) props.onToggleRootCollapsed?.(rootId);
                       app.setCreatingAt({ parentPath: "", rootId, kind: "folder" });
                     }}
@@ -886,7 +912,16 @@ export function FileTree(props: FileTreeProps) {
     }
   }
 
+  /** The keys of the tree belong to the tree and its rows. A control inside it
+   *  (the filter, a button, an open menu) answers to its own keys. */
+  function isTreeKey(e: KeyboardEvent): boolean {
+    const target = e.target as HTMLElement;
+    return target === e.currentTarget || target.matches(".tree-item, .workspace-root-header");
+  }
+
   function handleKeyDown(e: KeyboardEvent) {
+    if (!isTreeKey(e)) return;
+
     // Escape clears a pending Cut (move clipboard) — mirrors the file
     // manager convention where Esc abandons a queued cut/copy.
     if (e.key === "Escape" && app.moveClipboard()) {
@@ -1087,21 +1122,25 @@ export function FileTree(props: FileTreeProps) {
             placeholder={(useLocale(), m.tree_filter_files())}
             type="text"
             value={filterText()}
+            ref={filterRef}
             onInput={(e) => setFilterText(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 setFilterText("");
                 e.currentTarget.blur();
               }
-              e.stopPropagation();
+              if (isTextFieldKey(e)) e.stopPropagation();
             }}
           />
           <Show when={filterText()}>
             <button
               class="file-tree-search-clear"
               aria-label={(useLocale(), m.tree_filter_clear())}
-              tabindex={-1}
-              onClick={() => setFilterText("")}
+              onClick={() => {
+                setFilterText("");
+                // The button leaves the page with the text.
+                filterRef?.focus();
+              }}
             >
               <IconX width={12} height={12} />
             </button>
@@ -1113,7 +1152,6 @@ export function FileTree(props: FileTreeProps) {
             class="file-tree-levels"
             aria-label={(useLocale(), m.tree_options())}
             title={(useLocale(), m.tree_options())}
-            tabindex={-1}
           >
             <IconSlidersHorizontal width={16} height={16} />
           </DropdownMenuTrigger>

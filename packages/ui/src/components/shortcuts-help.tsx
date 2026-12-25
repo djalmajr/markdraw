@@ -4,13 +4,13 @@ import {
   SHORTCUTS,
   detectPlatform,
   groupShortcuts,
-  shortcutKeys,
   type Platform,
   type ShortcutDescriptor,
   type ShortcutGroup,
 } from "@markdraw/core/keyboard-shortcuts.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { keysInForce } from "./palette-keys.tsx";
 
 const messages = m as unknown as Record<string, () => string>;
 
@@ -33,8 +33,6 @@ export interface ShortcutsHelpProps {
   platform?: Platform;
   onClose: () => void;
 }
-
-const GROUP_ORDER: ShortcutGroup[] = ["File", "Tabs", "Navigation", "Help"];
 
 export function ShortcutsHelp(props: ShortcutsHelpProps) {
   const platform = createMemo<Platform>(() => {
@@ -77,20 +75,18 @@ export function ShortcutsHelp(props: ShortcutsHelpProps) {
               </span>
             </div>
             <div class="shortcuts-help-body">
-              <For each={GROUP_ORDER}>
+              <For each={[...grouped().keys()]}>
                 {(groupName) => (
-                  <Show when={(grouped().get(groupName)?.length ?? 0) > 0}>
-                    <section class="shortcuts-help-group">
-                      <h3 class="shortcuts-help-group-title">
-                        {(useLocale(), resolveMessage(GROUP_TITLE_KEYS[groupName]))}
-                      </h3>
-                      <ul class="shortcuts-help-list">
-                        <For each={grouped().get(groupName) ?? []}>
-                          {(shortcut) => <Row shortcut={shortcut} platform={platform()} />}
-                        </For>
-                      </ul>
-                    </section>
-                  </Show>
+                  <section class="shortcuts-help-group">
+                    <h3 class="shortcuts-help-group-title">
+                      {(useLocale(), resolveMessage(GROUP_TITLE_KEYS[groupName]))}
+                    </h3>
+                    <ul class="shortcuts-help-list">
+                      <For each={grouped().get(groupName) ?? []}>
+                        {(shortcut) => <Row shortcut={shortcut} platform={platform()} />}
+                      </For>
+                    </ul>
+                  </section>
                 )}
               </For>
             </div>
@@ -108,7 +104,7 @@ function Row(props: { shortcut: ShortcutDescriptor; platform: Platform }) {
         {(useLocale(), resolveMessage(props.shortcut.descriptionKey))}
       </span>
       <span class="shortcuts-help-keys">
-        <For each={shortcutKeys(props.shortcut, props.platform)}>
+        <For each={keysInForce(props.shortcut.id, props.platform)}>
           {(token, index) => (
             <>
               <Show when={index() > 0}>

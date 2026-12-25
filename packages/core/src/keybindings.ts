@@ -3,7 +3,7 @@
 // overrides. Pure + DOM-free (the event is passed in as a plain shape) so it
 // stays unit-testable and `core` keeps no platform/DOM coupling.
 
-import { SHORTCUTS, type Platform } from "./keyboard-shortcuts.ts";
+import { SHORTCUTS, type Platform, type ShortcutDescriptor } from "./keyboard-shortcuts.ts";
 
 const STORAGE_KEY = "markdraw-keybindings";
 
@@ -47,7 +47,7 @@ export function parseBinding(keys: readonly string[]): ParsedBinding {
     else if (CTRL_TOKENS.has(token) || CTRL_TOKENS.has(t)) ctrl = true;
     else if (SHIFT_TOKENS.has(token) || SHIFT_TOKENS.has(t)) shift = true;
     else if (ALT_TOKENS.has(token) || ALT_TOKENS.has(t)) alt = true;
-    else key = t;
+    else key = t === "space" ? " " : t;
   }
   return { meta, ctrl, shift, alt, key };
 }
@@ -149,7 +149,74 @@ export function effectiveKeys(
 ): readonly string[] {
   const override = overrides[id];
   if (override) return platform === "mac" ? override.mac : override.other;
-  const def = SHORTCUTS.find((s) => s.id === id);
+  const def = SHORTCUTS.find((s) => s.id === id) ?? FIXED_SHORTCUTS.find((s) => s.id === id);
   if (!def) return [];
   return platform === "mac" ? def.keys.mac : def.keys.other;
+}
+
+// ── Conflicts ───────────────────────────────────────────────────────────────
+
+/** Combinations the app answers to outside the remappable catalog: the menu of
+ *  the system (Open Folder), Save, the new entries of the tree and the second
+ *  key of the reader mode. No other command can take them. */
+export const FIXED_SHORTCUTS: readonly (Pick<ShortcutDescriptor, "id" | "descriptionKey" | "keys"> & {
+  /** The command of the catalog that these keys run too. */
+  alsoRuns?: string;
+})[] = [
+  ...SHORTCUTS.filter((s) => s.id === "file.openFolder" || s.id === "file.save"),
+  { id: "tree.newFile", descriptionKey: "tree_new_file", keys: { mac: ["⌘", "N"], other: ["Ctrl", "N"] } },
+  {
+    id: "tree.newFolder",
+    descriptionKey: "tree_new_folder",
+    keys: { mac: ["⌘", "⇧", "N"], other: ["Ctrl", "Shift", "N"] },
+  },
+  {
+    id: "view.toggleReaderMode.F11",
+    descriptionKey: "shortcut_view_reader_mode",
+    keys: { mac: ["F11"], other: ["F11"] },
+    alsoRuns: "view.toggleReaderMode",
+  },
+];
+
+export interface KeybindingConflict {
+  id: string;
+  descriptionKey: string;
+  /** The command cannot lose its keys. */
+  fixed: boolean;
+}
+
+function sameBinding(a: readonly string[], b: readonly string[]): boolean {
+  const x = parseBinding(a);
+  const y = parseBinding(b);
+  return x.key !== "" && x.key === y.key
+    && x.meta === y.meta && x.ctrl === y.ctrl && x.shift === y.shift && x.alt === y.alt;
+}
+
+/** The other commands that answer to `keys`. Pass the recorded `event` too: on
+ *  some layouts one key press matches two different tokens. */
+export function keybindingConflicts(
+  id: string,
+  keys: readonly string[],
+  platform: Platform,
+  event?: KeyEventLike,
+): KeybindingConflict[] {
+  const overrides = getStoredKeybindings();
+  const fixedIds = new Set(FIXED_SHORTCUTS.map((s) => s.id));
+  const uses = (other: readonly string[]) =>
+    sameBinding(keys, other) || (!!event && matchBinding(event, other));
+  return [
+    ...FIXED_SHORTCUTS.filter((s) => s.alsoRuns !== id && uses(platform === "mac" ? s.keys.mac : s.keys.other)),
+    ...SHORTCUTS.filter((s) => !fixedIds.has(s.id) && uses(effectiveKeys(s.id, platform, overrides))),
+  ]
+    .filter((s) => s.id !== id)
+    .map((s) => ({ id: s.id, descriptionKey: s.descriptionKey, fixed: fixedIds.has(s.id) }));
+}
+
+/** Leave a command without keys on this platform; the other one keeps its. */
+export function clearKeybinding(id: string, platform: Platform): void {
+  const overrides = getStoredKeybindings();
+  setStoredKeybinding(id, {
+    mac: platform === "mac" ? [] : [...effectiveKeys(id, "mac", overrides)],
+    other: platform === "other" ? [] : [...effectiveKeys(id, "other", overrides)],
+  });
 }

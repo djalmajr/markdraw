@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal, onSettled, createEffect } from "so
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { createPaletteFocus } from "./palette-focus.tsx";
 
 export interface FileMatch {
   path: string;
@@ -46,6 +47,23 @@ export function FindInFiles(props: FindInFilesProps) {
   let inputRef: HTMLInputElement | undefined;
   let searchToken = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const focus = createPaletteFocus(() => props.open);
+
+  function clear(): void {
+    setQuery("");
+    setResults([]);
+    setActiveIndex(0);
+    setError(null);
+    inputRef?.focus();
+  }
+
+  function choose(match: FileMatch): void {
+    const root = props.rootId;
+    if (!root) return;
+    focus.leave();
+    props.onSelect({ rootId: root, path: match.path, line: match.line_number });
+  }
 
   // Group results by file path while preserving the order matches arrived
   // in. The Rust walker is depth-first, so the natural ordering is stable.
@@ -174,10 +192,7 @@ export function FindInFiles(props: FindInFilesProps) {
       case "Enter": {
         event.preventDefault();
         const picked = results()[activeIndex()];
-        const root = props.rootId;
-        if (picked && root) {
-          props.onSelect({ rootId: root, path: picked.path, line: picked.line_number });
-        }
+        if (picked) choose(picked);
         break;
       }
     }
@@ -225,12 +240,9 @@ export function FindInFiles(props: FindInFilesProps) {
                       // Mousedown so the input doesn't lose focus before
                       // the click handler runs.
                       event.preventDefault();
-                      setQuery("");
-                      setResults([]);
-                      setActiveIndex(0);
-                      setError(null);
-                      inputRef?.focus();
+                      clear();
                     }}
+                    onClick={clear}
                   >
                     {/* Plain SVG so we don't pull a new icon dep. */}
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -258,7 +270,7 @@ export function FindInFiles(props: FindInFilesProps) {
                 <Show when={!searching() && !error() && query().length > 0}>
                   {results().length === 0
                     ? (useLocale(), m.find_in_files_no_results())
-                    : (useLocale(), m.find_in_files_results_summary({ count: String(results().length), fileCount: String(grouped().length) }))}
+                    : (useLocale(), summary(results().length, grouped().length))}
                 </Show>
               </div>
               <ul class="find-in-files-results" role="listbox">
@@ -279,13 +291,7 @@ export function FindInFiles(props: FindInFilesProps) {
                                 
                                 onMouseDown={(event) => {
                                   event.preventDefault();
-                                  const root = props.rootId;
-                                  if (!root) return;
-                                  props.onSelect({
-                                    rootId: root,
-                                    path: match.path,
-                                    line: match.line_number,
-                                  });
+                                  choose(match);
                                 }}
                                 onMouseEnter={() => setActiveIndex(idx())}
                               >
@@ -308,6 +314,12 @@ export function FindInFiles(props: FindInFilesProps) {
       </Portal>
     </Show>
   );
+}
+
+function summary(count: number, fileCount: number): string {
+  if (count === 1) return m.find_in_files_results_summary_one();
+  if (fileCount === 1) return m.find_in_files_results_summary_one_file({ count: String(count) });
+  return m.find_in_files_results_summary({ count: String(count), fileCount: String(fileCount) });
 }
 
 function renderSnippet(match: FileMatch) {
