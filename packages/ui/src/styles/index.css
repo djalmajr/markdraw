@@ -1994,27 +1994,41 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   text-transform: uppercase;
   color: hsl(var(--muted-foreground));
 }
+.rp-history-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .rp-history-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
+  padding-right: 8px;
   border-radius: 5px;
   font-size: 12px;
   color: hsl(var(--foreground));
-  cursor: pointer;
 }
-.rp-history-row:hover {
+.rp-history-row:hover,
+.rp-history-row:focus-within {
   background: hsl(var(--bg-hover));
 }
 .rp-history-row-active {
   background: hsl(var(--bg-selected));
 }
-.rp-history-row-title {
+.rp-history-row-open {
   flex: 1;
+  min-width: 0;
+  padding: 5px 0 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
 }
 .rp-history-row-menu {
   display: inline-flex;
@@ -2029,13 +2043,19 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   cursor: pointer;
   opacity: 0;
 }
-.rp-history-row:hover .rp-history-row-menu {
+.rp-history-row:hover .rp-history-row-menu,
+.rp-history-row:focus-within .rp-history-row-menu {
   opacity: 0.7;
 }
-.rp-history-row-menu:hover {
+.rp-history-row .rp-history-row-menu:is(:hover, :focus-visible, [aria-expanded="true"]) {
   opacity: 1;
   color: hsl(var(--foreground));
   background: hsl(var(--bg-hover));
+}
+.rp-history-row-open:focus-visible,
+.rp-history-row-menu:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
 }
 .rp-history-delete {
   color: hsl(var(--destructive));

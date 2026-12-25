@@ -54,6 +54,25 @@ describe("createAiDraftRegistry", () => {
     expect(registry.take("s1")?.items).toEqual([ITEM]);
   });
 
+  it("has() tells that text or a token is parked, and takes nothing", () => {
+    const addContextItem = vi.fn();
+    const registry = createAiDraftRegistry({ addContextItem });
+    const token = { token: "@sel", ref: { kind: "item" as const, itemId: ITEM.id } };
+    expect(registry.has("s1")).toBe(false);
+    registry.set("s1", draft("  "));
+    expect(registry.has("s1")).toBe(false);
+    registry.set("s1", { text: "", tokens: [token], items: [ITEM] });
+    expect(registry.has("s1")).toBe(true);
+    expect(registry.has("s2")).toBe(false);
+    expect(addContextItem).not.toHaveBeenCalled();
+    expect(registry.take("s1")).toEqual({ text: "", tokens: [token], items: [ITEM] });
+    registry.set("s1", draft("written"));
+    expect(registry.has("s1")).toBe(true);
+    registry.drop("s1");
+    registry.setEdit("s1", { ...draft("edited"), index: 0, original: "q" });
+    expect(registry.has("s1")).toBe(true);
+  });
+
   it("set() replaces an earlier entry for the same session", () => {
     const registry = createAiDraftRegistry();
     registry.set("s1", draft("old"));

@@ -16,6 +16,7 @@ import {
   getChatMessages,
   getChatSessionsIndex,
   groupChatSessions,
+  hasStoredChatMessages,
   isQuotaError,
   searchChatSessions,
   setChatMessages,
@@ -468,20 +469,45 @@ describe("groupChatSessions", () => {
   });
 });
 
+describe("hasStoredChatMessages", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("is true also for what cannot be read, and false for an empty list", () => {
+    expect(hasStoredChatMessages("a")).toBe(false);
+    setChatMessages("a", [{ role: "user", content: "hi" }]);
+    expect(hasStoredChatMessages("a")).toBe(true);
+    expect(hasStoredChatMessages("b")).toBe(false);
+    localStorage.setItem("markdraw-ai-chat-msgs-a", "{broken");
+    expect(getChatMessages("a")).toEqual([]);
+    expect(hasStoredChatMessages("a")).toBe(true);
+    setChatMessages("a", []);
+    expect(hasStoredChatMessages("a")).toBe(false);
+  });
+});
+
 describe("searchChatSessions", () => {
   const sessions = [meta({ id: "1", title: "Project status" }), meta({ id: "2", title: "Review section" })];
+  const titleOf = (s: PersistedChatSessionMeta) => s.title;
 
   it("matches title case-insensitively", () => {
-    expect(searchChatSessions(sessions, "PROJECT").map((s) => s.id)).toEqual(["1"]);
+    expect(searchChatSessions(sessions, "PROJECT", titleOf).map((s) => s.id)).toEqual(["1"]);
+  });
+
+  it("compares the name that the caller shows, not the stored title", () => {
+    const untitled = [meta({ id: "u", title: "" }), ...sessions];
+    const shown = (s: PersistedChatSessionMeta) => s.title || "Nova conversa";
+    expect(searchChatSessions(untitled, "nova CONV", shown).map((s) => s.id)).toEqual(["u"]);
+    expect(searchChatSessions(untitled, "project", shown).map((s) => s.id)).toEqual(["1"]);
+    expect(searchChatSessions(untitled, "new chat", shown)).toEqual([]);
   });
 
   it("returns all for an empty/whitespace query", () => {
-    expect(searchChatSessions(sessions, "  ")).toHaveLength(2);
+    expect(searchChatSessions(sessions, "  ", titleOf)).toHaveLength(2);
   });
 
   it("returns [] when nothing matches and does not mutate the input", () => {
     const snapshot = JSON.stringify(sessions);
-    expect(searchChatSessions(sessions, "zzz")).toEqual([]);
+    expect(searchChatSessions(sessions, "zzz", titleOf)).toEqual([]);
     expect(JSON.stringify(sessions)).toBe(snapshot);
   });
 });

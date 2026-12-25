@@ -374,6 +374,12 @@ function getChatMessages(sessionId: string): PersistedChatMessage[] {
     .filter((m): m is PersistedChatMessage => m !== null);
 }
 
+/** Whether something is stored for a session, also when it cannot be read:
+ *  `getChatMessages` answers `[]` for that too. */
+function hasStoredChatMessages(sessionId: string): boolean {
+  return localStorage.getItem(messagesKey(sessionId)) !== null;
+}
+
 function setChatMessages(sessionId: string, messages: PersistedChatMessage[]): void {
   if (messages.length === 0) {
     localStorage.removeItem(messagesKey(sessionId));
@@ -428,15 +434,17 @@ function groupChatSessions(sessions: PersistedChatSessionMeta[], now: number): G
   return out;
 }
 
-/** Case-insensitive title substring filter. Empty/whitespace query returns all.
- *  Pure — does not mutate the input. */
+/** Case-insensitive substring filter by the name on the screen, which the caller
+ *  gives: a chat without a title shows a default one in the language of the app.
+ *  Empty/whitespace query returns all. Pure — does not mutate the input. */
 function searchChatSessions(
   sessions: PersistedChatSessionMeta[],
   query: string,
+  nameOf: (session: PersistedChatSessionMeta) => string,
 ): PersistedChatSessionMeta[] {
   const q = query.trim().toLowerCase();
   if (!q) return sessions;
-  return sessions.filter((s) => s.title.toLowerCase().includes(q));
+  return sessions.filter((s) => nameOf(s).toLowerCase().includes(q));
 }
 
 export {
@@ -461,6 +469,7 @@ export {
   getChatMessages,
   getChatSessionsIndex,
   groupChatSessions,
+  hasStoredChatMessages,
   isQuotaError,
   searchChatSessions,
   setChatMessages,
