@@ -813,7 +813,7 @@ export function createFolder(deps: FolderDeps) {
           .then((disk) => ({ disk }), (error: unknown) => ({ error }));
         // The person typed, or the tab was renamed, during the read.
         const now = copyOf(state.paneManager.panes(), live, text);
-        if (now?.held && "disk" in found && found.disk === text) {
+        if (now?.held && now.saved === copy.saved && "disk" in found && found.disk === text) {
           release(now, text);
           return "saved";
         }
@@ -834,7 +834,7 @@ export function createFolder(deps: FolderDeps) {
     // A read that failed says nothing about the disk: only the notice changes.
     if ("disk" in found) {
       markSaved(copy, found.disk);
-      copy.pane.tabs.updateTabContent(copy.tab.id, { held: true });
+      if (!copy.held) copy.pane.tabs.updateTabContent(copy.tab.id, { held: true });
       // What we left there is not there any more.
       forgetDoubts(copy);
     }
@@ -921,7 +921,7 @@ export function createFolder(deps: FolderDeps) {
 
   /** The ones of a tab, and of the tabs that are gone. */
   function forgetDoubts({ pane, tab }: OpenCopy): void {
-    for (const doubt of doubts) if (isTab(doubt, pane, tab.id) || isGone(doubt)) doubts.delete(doubt);
+    for (const doubt of doubts) if (isTab(doubt, pane, tab.id) || (isGone(doubt) && isSameFile(doubt, refOf({ pane, tab })))) doubts.delete(doubt);
   }
 
   const isOurs = (disk: string, ref: TabRef, doubt?: Doubt) =>

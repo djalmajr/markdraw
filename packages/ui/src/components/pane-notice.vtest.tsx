@@ -2076,6 +2076,106 @@ describe("a held tab: the disk has the text of somebody else (MRK-186)", () => {
     });
   }
 
+  for (const typed of ["", " more"]) {
+    it(`left alone for a minute with ${typed ? "typed" : "undone"} text, it is read once at most`, async () => {
+      const app = await held();
+      const reads = () => invoke.mock.calls.filter(([command]) => command === "read_file").length;
+      const before = reads();
+      if (typed) await type(typed);
+      await settle(15_000);
+      expect(reads()).toBe(before + 1);
+      expect([disk.get(NOTES), unsavedTexts(app), noticeText()]).toEqual(["outside", [`notes${typed}`], CHANGED()]);
+    });
+  }
+
+  /** Save, with a read that has the text of the disk at this moment and answers
+   *  when the test says so. The later reads answer at once. */
+  async function saveWithSlowRead(app: App) {
+    const answer = Promise.withResolvers<void>();
+    const real = invoke.getMockImplementation()!;
+    let slow = true;
+    invoke.mockImplementation(async (command, args) => {
+      const wait = command === "read_file" && slow;
+      if (wait) slow = false;
+      const result = await real(command, args);
+      if (wait) await answer.promise;
+      return result;
+    });
+    void app.folder.handleEditorSave();
+    await settle();
+    expect(slow).toBe(false);
+    return async () => { answer.resolve(); await settle(); };
+  }
+
+  it("an older read that had its text answers after a newer one: it stays held", async () => {
+    const app = await held();
+    disk.set(NOTES, "notes");
+    const answerOld = await saveWithSlowRead(app);
+    disk.set(NOTES, "outside again");
+    await app.folder.handleEditorSave();
+    await answerOld();
+    await type(" more");
+    await autosave();
+    expect([disk.get(NOTES), unsavedTexts(app), noticeText()]).toEqual(["outside again", ["notes more"], CHANGED()]);
+  });
+
+  it("another held tab takes its name during the read: that one stays held", async () => {
+    const app = await mountApp();
+    await open(app, doc);
+    await hold(app, `${ROOT}/doc.md`);
+    disk.set(`${ROOT}/doc.md`, "doc outside");
+    await type(" mine");
+    await autosave();
+    const pane = app.manager.activePane();
+    const id = pane.tabs.activeTabId()!;
+    await open(app, notes);
+    await hold(app);
+    disk.set(NOTES, "notes");
+    const answerOld = await saveWithSlowRead(app);
+    await showTab(app, pane, id);
+    disk.delete(NOTES);
+    await done(app.folder.handleRename(doc, ROOT, "notes.md"));
+    await answerOld();
+    await type("?");
+    await autosave();
+    expect([disk.get(NOTES), pane.editorContent(), noticeText()]).toEqual(["doc outside", "doc mine?", CHANGED()]);
+  });
+
+  it("more typing during a read that had its text: it is held no more", async () => {
+    const app = await held();
+    disk.set(NOTES, "notes");
+    const answer = await saveWithSlowRead(app);
+    await type(" more");
+    await answer();
+    await autosave();
+    expect([disk.get(NOTES), unsavedTexts(app), noticeText()]).toEqual(["notes more", [], null]);
+  });
+
+  it("not held yet, undone during a save and moved, and the save of another file fails: Save still looks at the disk first", async () => {
+    const app = await mountApp();
+    await open(app, doc);
+    await open(app, notes);
+    const answers = slowDisk();
+    await type("!");
+    void app.folder.handleEditorSave();
+    await setText("notes", 0);
+    answers[0]!(null);
+    await settle();
+    app.actions.moveTab(app.manager.activePane().tabs.activeTabId()!, 0);
+    await settle(20);
+    await focusPane(app, 0);
+    refuse = (path) => (path.endsWith("/doc.md") ? DENIED : null);
+    await type("!", 0);
+    await app.folder.handleEditorSave();
+    await settle();
+    expect(noticeText(0)).toBe(deniedText("doc.md"));
+    disk.set(NOTES, "outside");
+    await focusPane(app, 1);
+    await app.folder.handleEditorSave();
+    await settle();
+    expect([disk.get(NOTES), app.manager.panes()[1]!.editorContent(), noticeText(1)]).toEqual(["outside", "notes", CHANGED()]);
+  });
+
   it("another tab saves the text of the held one: it is held no more", async () => {
     const app = await held();
     await bothPanes(app);
