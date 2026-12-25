@@ -527,8 +527,9 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     // the store carries; a closed session has no record, but its wire id
     // outlives the close.
     const wireId = records.get(id)?.store.sessionId ?? wireIds.get(id);
-    if (wireId) getAiDraftRegistry().drop(wireId);
+    // The teardown gives back what waited in the queue, so it comes first.
     teardown(id, false);
+    if (wireId) getAiDraftRegistry().drop(wireId);
     clearTimeout(msgTimers.get(id));
     msgTimers.delete(id);
     wireIds.delete(id);

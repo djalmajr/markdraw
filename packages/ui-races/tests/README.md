@@ -643,17 +643,29 @@ like the panel race test).
 
 # Tear: chat-steering-queue
 
-Model test for the **real** chat store's one-slot steering queue
-(`packages/ui/src/composables/create-ai-chat-store.ts`): a send that lands
-while a turn streams queues into the slot and auto-sends when the turn
-settles; the sender's promise settles when its turn runs or the slot dies
-(Stop, the queued bar's ×, replacement, clear), never at queue time; a newer
-steering send displaces (and settles) the pending one. Local host
-(`host({...})`, no browser): the store over `ControlledProvider`, a test
-double whose stream chunks, completion (`done`), failure (`error`) and abort
-are actions of the search. The project's `createMockProvider` is timer-driven
-(chunk delays), so it cannot make chunks/completions actions; the double is
-named as such in the test.
+Model test for the queue of the **real** AI chat (MRK-238): two conversations
+of the real sessions manager (`create-ai-chat-sessions.ts`), their real stores
+(`create-ai-chat-store.ts`) and the real draft registry
+(`create-ai-drafts.ts`), all in `packages/ui/src/composables/`. A message sent
+while a reply is in course waits, and every message that waits has exactly one
+end: it is sent once, in order; or its text is given back to the person (Stop,
+the conversation closed or archived, the provider gone, its context
+unreadable); or the person removes it with its ×. Its sender settles once, when that happens.
+
+Local host (`host({...})`, no browser). Doubles, named as such in the test:
+
+- `ControlledProvider`: the chunks, the end (`done`), the failure (`error`) and
+  the abort of a reply are actions of the search. The project's
+  `createMockProvider` is timer-driven, so it cannot do that.
+- The list of tools, which answers when the search says. `runTurn` awaits it
+  before the request, so a Stop, an × or a new send can land there.
+- The composer on the screen: a receiver attached to the registry, as `AiPanel`
+  attaches its own. The text given back to a conversation that is not on the
+  screen is parked by the registry, and the model takes it after each step.
+
+Not in the model: the page, an open edit, the files of the mentions, and a
+deleted conversation. The first three are in
+`packages/ui/src/components/ai-panel-writing.vtest.tsx`.
 
 The gate runs the test under `--conditions browser` — the Solid build the
 app ships (the app's Vite/Vitest configs resolve Solid with
@@ -663,56 +675,54 @@ build, whose synchronous writes model a different runtime than the one the
 store ships in.
 
 The test id is
-`chat-steering-queue: queued sends run at most once, die with Stop/clear, settle exactly once`.
+`chat-steering-queue: a message that waits is sent once in order, or given back, or removed`.
 
 Actions per step — **one action per step, one task each**. The app runtime
 delivers every user action as its own DOM event handler — one task (Enter /
 send-button click → `submit()` → `sendMessage`, Stop button → `cancel()`,
-the queued bar's × → `cancelQueued()`) — and the browser drains microtasks
-between event-handler tasks; that drain is where Solid's browser build
-commits staged signal writes. The host's `settle` drains those microtasks
+the × of a waiting message → `cancelQueued(id)`) — and the browser drains
+microtasks between event-handler tasks; that drain is where Solid's browser
+build commits staged signal writes. The host's `settle` drains those microtasks
 after every act, so each act and the checks after it see the state the app's
 next handler would see. A same-tick round (tear's `concurrency` ≥ 2) would
-deliver two acts with no microtask between them — an interleaving the app
-cannot produce, and under the browser build it made the model read the first
-act's not-yet-flushed writes as absent (the step-2 `settle-needs-a-reason`
-failure that produced was a model artifact, not a store defect — fixed
-2026-12-16). Actions: **send** (idle or streaming), **stream a chunk**,
-**finish the turn**, **fail the turn**, **Stop** (`cancel`), **clear**,
-**remove the queued message** (`cancelQueued`, the queued bar's ×).
+deliver two acts with no microtask between them, which the app cannot do.
+Actions, each for one conversation: **send**, **Stop** (`cancel`), **clear**,
+**remove** (one waiting message, by its id), **tools** (the list arrives),
+**chunk**, **finish**, **fail**, **show**, **close**, **archive**, **open**; and
+**provider** (gone, or back) and **context** (unreadable, or readable). The person acts on the conversation on the
+screen; a reply goes on in any of them, also after it was closed.
 
-Invariants asserted in `check` after every settled step, all named:
+Invariants asserted in `check` after every step, all named:
 
-- `delivered-once` — a message reaches the provider at most once (queued-once;
-  `drainQueue` running twice delivers the slot's message twice).
-- `stop-means-stop` — a message killed by Stop/clear/× never reaches the
-  provider.
-- `displaced-never-delivered` — a message displaced by a newer steering send
-  never runs (one-slot).
-- `settled-unique`, `slot-alive-unsettled`, `slot-dies-settles`,
-  `settle-needs-a-reason` — every sender settles exactly once: when its turn
-  ran and ended, or when its slot died; never at queue time, never while the
-  slot is alive, never without a reason. `settled-unique` counts settlement
-  events per sender and — through a Promise wrapper that counts resolver
-  calls per sender promise — a settle resolver called twice: a native promise
-  swallows the second call, so the promise itself can never reveal one (the
-  test tracks the deferred sender promise by construction order: a queued
-  send constructs exactly one tracked promise, an idle send none).
-- `pending-send-alive` (liveness) — a queued record that is not killed, not
-  displaced and not settled must be backed by a live turn: once no turn
-  streams, no such record may remain — its message was delivered (the
-  auto-send ran) or its sender settled. Without it, a store that drops the
-  drain or the settle leaves a sender pending forever, invisible to checks
-  that only constrain records already in a terminal state.
-- `reach-send-while-streaming`, `reach-stop-with-full-slot`,
-  `reach-replacement`, `reach-queued-delivered` — reachability: no run passes
-  vacuously. The first steps are **guided** (offer only the action that closes
-  the next gap: a send while streaming, a replacement, a Stop with a full
-  slot, a queued message delivered after its turn completed); once the
-  counters are hit — within 7 single-act rounds (two sends close
-  sendsWhileStreaming, one closes replacements, one closes stopsWithFullSlot,
-  three close queuedDelivered) — the rest of the run explores all actions
-  freely.
+- `one-fate` — sent, given back and removed add up to at most one, and a message
+  that still waits has none of them.
+- `never-lost` — a message with none of them waits, or its reply waits for the
+  tools.
+- `in-order` — the messages sent, waiting and given back keep the order they
+  were written in, in each conversation.
+- `own-conversation` — a message is sent by, and given back to, the conversation
+  it was written in.
+- `stop-gives-back` — Stop, clear, close and archive leave nothing waiting and
+  give back exactly what waited.
+- `others-unmoved` — an act on one conversation changes no queue of the other.
+- `waits-behind-a-reply` (liveness) — messages wait only behind a reply in
+  course.
+- `settled-once`, `settled-early`, `settled-late` — a sender settles exactly
+  once: not before its message has its end, and not after. A Promise wrapper
+  counts the calls of the resolver, because a native promise swallows a second
+  one.
+- `returned-is-on-screen` — the sender hears "returned" when, and only when, the
+  composer on the screen took the text.
+- `sender-promise-found` — a send that waits builds exactly one promise during
+  its call, and the resolver of that promise runs once when the sender settles.
+  It is how the wrapper finds the promise, so a store that builds another one
+  fails here and is not judged by the wrong promise.
+- `reach-*` — every run begins with a fixed list of acts (`GUIDE`) that goes
+  through each case: sent after another, after a failure and off the screen,
+  removed from the middle; Stop, the provider gone and the context unreadable
+  with two waiting; closed
+  and archived with one waiting, given back off the screen. The other 40 steps
+  are free.
 
 ## Run the gate
 
@@ -721,10 +731,8 @@ bash packages/ui-races/tests/gate-chat-steering-queue.sh
 ```
 
 25 runs under `--conditions browser`, same policy as `gate.sh`; no pinned
-token — the search found no failure on the real store on either Solid build
-(2026-12-16: 25/25 under `--conditions browser` and 25/25 on the server
-build, with the liveness and reachability assertions in place, ~11 ms/run;
-the local host needs no browser and no Vite build).
+token — the search found no failure on the real code (2026-12-25: 300/300
+runs, 24900 steps; the gate takes about 4 s on this machine).
 Long search, when wanted:
 
 ```sh
@@ -733,30 +741,38 @@ bunx tear test tests/chat-steering-queue.tear.ts --runs 200 --conditions browser
 
 ## Negative controls (proving the gate bites)
 
-One plant per invariant, each in a throwaway copy (`soho mutation-copy`,
-never in the working tree) against
-`packages/ui/src/composables/create-ai-chat-store.ts`, then
-`bunx tear test tests/chat-steering-queue.tear.ts --runs 25 --conditions browser`
-from the copy's `packages/ui-races` — each must go red with the named
-assertion (re-verified under the browser build 2026-12-16: all seven plants
-killed):
+One plant per invariant, each in a throwaway copy (`soho mutation-copy`, never
+in the working tree), then this gate from the copy: each must go red with the
+named assertion, and with no other (verified 2026-12-25, all killed). The file
+is `create-ai-chat-store.ts` when none is named.
 
-| Plant (in the copy) | Invariant | Assertion that fires |
-|---|---|---|
-| `drainQueue`: drop `setQueued(null)` (slot runs twice) | queued-once | `delivered-once` (also `displaced-never-delivered`) |
-| `cancel()`: drop `setQueued(null)` (Stop keeps the slot) | stop-means-stop | `stop-means-stop` |
-| `sendMessage` streaming branch: drop `settleQueuedSlot()` (displaced sender never settles) | settle-exactly-once | `slot-dies-settles` |
-| `sendMessage` streaming branch: `if (queued() === null) setQueued(trimmed)` (first-wins, no displacement) | one-slot | `slot-alive-unsettled` (also `displaced-never-delivered`) |
-| `drainQueue`: drop `settle?.()` in `finally` (queued sender never settles) | liveness | `pending-send-alive` |
-| `sendMessage`: drop `await drainQueue()` after the first `runTurn` (queued messages never auto-send) | liveness / auto-send | `pending-send-alive` (also `reach-queued-delivered`) |
-| `drainQueue`: call `settle?.()` twice in `finally` (settle resolver called twice) | settle-exactly-once | `settled-unique` (resolver-call count) |
+| Plant (in the copy) | Assertion that fires |
+|---|---|
+| `drainQueue`: a second turn of the same message after its sender settled | `one-fate` |
+| `giveBackWaiting`: drop `setWaiting([])` (given back and also sent) | `one-fate` |
+| `drainQueue`: empty the queue when the reply failed | `never-lost` |
+| `sendMessage`: drop `...waiting` (the last one wins, the old queue) | `never-lost` |
+| `drainQueue`: empty the queue, and give nothing back, when the provider is gone | `never-lost` |
+| `drainQueue`: take the last one first | `in-order` |
+| `drainQueue`: give each message that cannot be made back by itself | `in-order` |
+| `giveBack` of `create-ai-drafts.ts`: use the first composer, whatever its conversation | `own-conversation` |
+| `cancel()`: drop `giveBackWaiting()` | `stop-gives-back` |
+| `closeSession` of `create-ai-chat-sessions.ts`: cancel every store | `others-unmoved` |
+| `sendMessage`: drop `await drainQueue()` | `waits-behind-a-reply` |
+| `drainQueue`: settle twice | `settled-once` |
+| `sendMessage`: settle when the message begins to wait | `settled-early` |
+| `drainQueue`: drop the settle | `settled-late` |
+| `giveBack`: never answer "returned" | `returned-is-on-screen` |
+| `sendMessage`: build another promise before the sender's | `sender-promise-found` |
+| In the model, `GUIDE` without its × | `reach-removedBetweenOthers` |
 
 Release the copy with `soho copies release <copy>` when done.
 
 ## Files
 
-- `chat-steering-queue.tear.ts` — the chat steering-queue model test (real store, local host).
-- `gate-chat-steering-queue.sh` — fast gate for the steering queue: 25 runs.
+- `chat-steering-queue.tear.ts` — the model test of the chat queue (real
+  sessions, stores and drafts; local host).
+- `gate-chat-steering-queue.sh` — its fast gate: 25 runs.
 
 ## Tear: duplicate-tab-ids (MRK-68)
 

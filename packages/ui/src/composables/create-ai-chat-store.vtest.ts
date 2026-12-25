@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { flush } from "solid-js";
 import type { AIMessage, AIProvider, AIStreamPart } from "@markdraw/ai/types.ts";
 import { createAiChatStore } from "./create-ai-chat-store.ts";
+import { getAiDraftRegistry, resetAiDraftRegistry } from "./create-ai-drafts.ts";
+
+beforeEach(() => resetAiDraftRegistry());
 
 /** A controllable provider that replays a fixed list of stream parts. */
 function stubProvider(parts: AIStreamPart[]): AIProvider {
@@ -125,7 +128,7 @@ describe("createAiChatStore", () => {
       steeredSettled = true;
     });
     flush();
-    expect(store.queued()).toBe("second");
+    expect(store.queued().map((q) => q.text)).toEqual(["second"]);
     // The steering sender must NOT settle at queue time — callers release the
     // message's context (mention chips) on settlement, and the context
     // preamble is only read when the queued turn actually runs.
@@ -135,7 +138,7 @@ describe("createAiChatStore", () => {
     await pending;
     flush();
     // The queue drained into a full second turn after the first settled.
-    expect(store.queued()).toBeNull();
+    expect(store.queued()).toEqual([]);
     await steered;
     expect(steeredSettled).toBe(true);
     expect(store.messages().map((t) => t.role)).toEqual([
@@ -153,9 +156,9 @@ describe("createAiChatStore", () => {
     flush();
     const dropped = store.sendMessage("queued-then-dropped");
     flush();
-    store.cancelQueued();
+    store.cancelQueued(store.queued()[0]!.id);
     flush();
-    expect(store.queued()).toBeNull();
+    expect(store.queued()).toEqual([]);
     // The dropped sender's promise settles on cancellation — its turn will
     // never run, and an unsettled promise would leak the caller's cleanup.
     await dropped;
@@ -166,35 +169,118 @@ describe("createAiChatStore", () => {
     flush();
     const stopped = store.sendMessage("queued-then-stopped");
     flush();
-    expect(store.queued()).toBe("queued-then-stopped");
+    expect(store.queued().map((q) => q.text)).toEqual(["queued-then-stopped"]);
     store.cancel(); // Stop aborts the turn AND the queue
     flush();
     await stopped;
     await second;
     flush();
-    expect(store.queued()).toBeNull();
+    expect(store.queued()).toEqual([]);
   });
 
-  it("steering: a replacement send settles the displaced sender; only the replacement runs", async () => {
+  it("steering: messages sent while others wait all run, in order, one turn each; one leaves without the others", async () => {
     const store = createAiChatStore({ getProvider: () => pausingProvider() });
-    const pending = store.sendMessage("first");
+    const settled: string[] = [];
+    const send = (text: string) => store.sendMessage(text).then(() => settled.push(text));
+    const first = send("first");
     flush();
-    const displaced = store.sendMessage("will-be-replaced");
+    const others = ["two", "dropped", "three"].map(send);
     flush();
-    // One slot: the newer steering send displaces (and settles) the older one.
-    const kept = store.sendMessage("replacement");
+    expect(store.queued().map((q) => q.text)).toEqual(["two", "dropped", "three"]);
+    store.cancelQueued(store.queued()[1]!.id);
     flush();
-    expect(store.queued()).toBe("replacement");
-    await displaced;
-    await pending;
-    await kept;
-    expect(store.messages().map((t) => t.role)).toEqual([
-      "user",
-      "assistant",
-      "user",
-      "assistant",
+    expect(store.queued().map((q) => q.text)).toEqual(["two", "three"]);
+    await Promise.all([first, ...others]);
+    flush();
+    expect(store.queued()).toEqual([]);
+    expect(store.messages().map((t) => `${t.role}: ${t.content}`)).toEqual([
+      "user: first",
+      "assistant: partial",
+      "user: two",
+      "assistant: partial",
+      "user: three",
+      "assistant: partial",
     ]);
-    expect(store.messages()[2]).toEqual({ role: "user", content: "replacement" });
+    // The dropped one settles at once, a waiting one after its own turn.
+    expect(settled.indexOf("dropped")).toBe(0);
+    expect(settled.indexOf("two")).toBeLessThan(settled.indexOf("three"));
+  });
+
+  describe("a waiting message that cannot be sent (MRK-238)", () => {
+    const given = () => getAiDraftRegistry().take("s1")?.text;
+
+    it("a failure in the reply of one, and one whose context cannot be read, do not take the ones behind", async () => {
+      const asked: string[] = [];
+      const store = createAiChatStore({
+        sessionId: "s1",
+        getContext: ({ userMessage }) => {
+          if (userMessage === "unreadable") throw new Error("no context");
+          return undefined;
+        },
+        getProvider: () => ({
+          ...stubProvider([]),
+          async *chat(messages) {
+            const text = messages.at(-1)!.content;
+            asked.push(text);
+            await Promise.resolve();
+            if (text === "fails") yield { type: "error", code: "network", message: "offline" };
+            else yield { type: "done" };
+          },
+        }),
+      });
+      const first = store.sendMessage("first");
+      flush();
+      const others = ["fails", "unreadable", "last"].map((text) =>
+        store.sendMessage(text, { draft: { text: `${text} as typed`, tokens: [], items: [] } }),
+      );
+      await Promise.all([first, ...others]);
+      flush();
+      expect(asked).toEqual(["first", "fails", "last"]);
+      expect(store.messages().filter((t) => t.role === "user").map((t) => t.content)).toEqual([
+        "first",
+        "fails",
+        "last",
+      ]);
+      expect(given()).toBe("unreadable as typed");
+    });
+
+    it("two whose context cannot be read come back in the order they were written, after the rest was sent", async () => {
+      let reading = true;
+      const store = createAiChatStore({
+        sessionId: "s1",
+        getContext: ({ userMessage }) => {
+          if (!reading && userMessage.startsWith("bad")) throw new Error("no context");
+          return undefined;
+        },
+        getProvider: () => pausingProvider(),
+      });
+      const first = store.sendMessage("first");
+      flush();
+      const others = ["bad two", "good", "bad four"].map((text) => store.sendMessage(text));
+      reading = false;
+      await first;
+      await Promise.all(others);
+      flush();
+      expect(given()).toBe("bad two\n\nbad four");
+      expect(store.queued()).toEqual([]);
+      expect(store.messages().filter((t) => t.role === "user").map((t) => t.content)).toEqual(["first", "good"]);
+      expect(store.error()).toEqual({ code: "unknown", message: "no context" });
+    });
+
+    it("with the provider gone, all come back in their order and none is sent", async () => {
+      let provider: AIProvider | null = pausingProvider();
+      const store = createAiChatStore({ sessionId: "s1", getProvider: () => provider });
+      const first = store.sendMessage("first");
+      flush();
+      const others = [store.sendMessage("two"), store.sendMessage("three")];
+      provider = null;
+      await Promise.all([first, ...others]);
+      flush();
+      expect(store.error()).toEqual({ code: "no_provider" });
+      expect(store.queued()).toEqual([]);
+      expect(store.messages()).toHaveLength(2);
+      expect(given()).toBe("two\n\nthree");
+    });
   });
 
   it("clear() resets history and error", async () => {
@@ -689,7 +775,7 @@ describe("createAiChatStore — reasoning, sources, incomplete", () => {
     flush();
     const steered = store.sendMessage("second");
     flush();
-    expect(store.queued()).toBe("second");
+    expect(store.queued().map((q) => q.text)).toEqual(["second"]);
     release();
     await first;
     await steered;

@@ -4,6 +4,7 @@ import {
   createAiDraftRegistry,
   getAiDraftRegistry,
   installAiDraftRegistry,
+  joinDrafts,
   resetAiDraftRegistry,
   type AiParkedDraft,
 } from "./create-ai-drafts.ts";
@@ -58,6 +59,63 @@ describe("createAiDraftRegistry", () => {
     registry.set("s1", draft("old"));
     registry.set("s1", draft("new"));
     expect(registry.take("s1")?.text).toBe("new");
+  });
+});
+
+describe("edits, and what comes back unsent (MRK-238)", () => {
+  const EDIT = { ...draft("edited"), index: 2, original: "q" };
+
+  it("an edit and the draft behind it are kept apart, per conversation, and dropped together", () => {
+    const registry = createAiDraftRegistry();
+    registry.set("s1", draft("behind"));
+    registry.setEdit("s1", EDIT);
+    expect(registry.takeEdit("s2", () => true)).toBeUndefined();
+    expect(registry.takeEdit("s1", () => true)).toEqual(EDIT);
+    expect(registry.take("s1")?.text).toBe("behind");
+    registry.set("s1", draft("behind"));
+    registry.setEdit("s1", EDIT);
+    registry.drop("s1");
+    expect(registry.takeEdit("s1", () => true)).toBeUndefined();
+    expect(registry.take("s1")).toBeUndefined();
+  });
+
+  it("an edit whose message is gone goes before the draft behind it", () => {
+    const registry = createAiDraftRegistry();
+    registry.set("s1", draft("behind"));
+    registry.setEdit("s1", EDIT);
+    expect(registry.takeEdit("s1", () => false)).toBeUndefined();
+    expect(registry.take("s1")?.text).toBe("edited\n\nbehind");
+  });
+
+  it("gives back to the composer on the screen, else before the parked draft", () => {
+    const registry = createAiDraftRegistry();
+    const receive = vi.fn(() => true);
+    const detach = registry.attach("s1", receive);
+    expect(registry.giveBack("s1", draft("one"))).toBe(true);
+    expect(receive.mock.calls).toEqual([[draft("one")]]);
+    expect(registry.take("s1")).toBeUndefined();
+    // The newer composer of the same chat stays when the older one leaves.
+    registry.attach("s1", () => false);
+    detach();
+    registry.set("s1", draft("behind"));
+    expect(registry.giveBack("s1", draft("two"))).toBe(false);
+    expect(registry.take("s1")?.text).toBe("two\n\nbehind");
+  });
+
+  it("joins without an empty side, and names apart the same word for two things", () => {
+    expect(joinDrafts(draft("a"), draft("  ")).text).toBe("a");
+    expect(joinDrafts(draft(""), { ...draft("b"), caret: [1, 1] })).toMatchObject({ text: "b", caret: [1, 1] });
+    const word = (itemId: string) => [{ token: "@x", ref: { kind: "item" as const, itemId } }];
+    const joined = joinDrafts(
+      { text: "@x and @xy", tokens: word("1"), items: [] },
+      { text: "@x", tokens: word("2"), items: [] },
+    );
+    expect(joined.text).toBe("@x-2 and @xy\n\n@x");
+    expect(joined.tokens).toEqual([...word("2"), { token: "@x-2", ref: { kind: "item", itemId: "1" } }]);
+    expect(joinDrafts({ text: "@x", tokens: word("1"), items: [] }, { text: "@x", tokens: word("1"), items: [] })).toMatchObject({
+      text: "@x\n\n@x",
+      tokens: word("1"),
+    });
   });
 });
 

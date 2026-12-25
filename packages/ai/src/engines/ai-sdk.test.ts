@@ -3,7 +3,6 @@ import {
   DEFAULT_MAX_STEPS,
   FINAL_STEP_INSTRUCTION,
   FINAL_STEP_VIOLATION_MESSAGE,
-  MAX_CONTEXT_MESSAGES,
   STREAM_INACTIVITY_MESSAGE,
   STREAM_INACTIVITY_MS,
   TOOL_RESULT_MAX_CHARS,
@@ -16,7 +15,7 @@ import {
   toSourcePart,
   withInactivityTimeout,
 } from "./ai-sdk.ts";
-import { DIGEST_HEADER } from "../compaction.ts";
+import { DIGEST_HEADER, MAX_CONTEXT_MESSAGES } from "../compaction.ts";
 import { NUDGE_INSTRUCTION } from "../completion.ts";
 import { DEFAULT_TOOL_CALL_LIMIT, TOOL_LIMIT_INSTRUCTION } from "../tool-limits.ts";
 import type { AIEngineOptions, FetchImpl } from "../engine.ts";
@@ -788,6 +787,35 @@ describe("ai-sdk engine completion nudge (buffered)", () => {
     expect(parts.at(-1)?.type).toBe("done");
   });
 
+  it("the buffered nudge carries no assistant message without text and without a call (MRK-252)", async () => {
+    const thoughtOnly = completionResponse("");
+    thoughtOnly.choices = [
+      {
+        index: 0,
+        finish_reason: "stop",
+        message: { role: "assistant", content: "", reasoning_content: "only a thought" },
+      },
+    ];
+    const { fetchImpl, requests } = createFakeFetch([
+      toolCallResponse("app__read", {}),
+      thoughtOnly,
+      completionResponse("It is sunny."),
+    ]);
+    const parts = await chatThrough(fetchImpl, [{ role: "user", content: "go" }], {
+      tools: [readToolFixture],
+    });
+    expect(requests).toHaveLength(3);
+    // The call and its result still go; the thought alone does not.
+    expect(requests[2].messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
+    expect(JSON.stringify(requests[2].messages[2])).toContain("app__read");
+    // The screen still gets the thought, the call and the answer.
+    expect(
+      parts.filter((p) => p.type === "reasoning-delta").map((p) => (p as { text: string }).text).join(""),
+    ).toBe("only a thought");
+    expect(parts.filter((p) => p.type === "tool-call" || p.type === "tool-result")).toHaveLength(2);
+    expect(textOf(parts)).toBe("It is sunny.");
+  });
+
   it("does not mutate the main call's message list when seeding the buffered nudge", async () => {
     // Spy on the SDK entry the engine imports lazily, capturing the exact
     // array the main call received: seeding the nudge must spread it, not
@@ -1408,6 +1436,27 @@ describe("ai-sdk engine streaming completion nudge and inactivity", () => {
     expect(mainMessages).not.toContain("contents");
     expect(textOf(parts)).toContain("It is sunny in Recife.");
     expect(parts.at(-1)?.type).toBe("done");
+  });
+
+  it("the streaming nudge carries no assistant message without text and without a call (MRK-252)", async () => {
+    const { provider, requests } = streamingProvider([
+      sseToolBody("call_1"),
+      sseChunk({ role: "assistant", reasoning_content: "only a thought" }, null) +
+        sseChunk({}, "stop") +
+        "data: [DONE]\n\n",
+      sseTextBody("It is sunny."),
+    ]);
+    const parts = await collect(
+      provider.chat([{ role: "user", content: "go" }], { tools: [readToolFixture] }),
+    );
+    expect(requests).toHaveLength(3);
+    expect(requests[2].messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
+    expect(JSON.stringify(requests[2].messages[2])).toContain("app__read");
+    expect(
+      parts.filter((p) => p.type === "reasoning-delta").map((p) => (p as { text: string }).text).join(""),
+    ).toBe("only a thought");
+    expect(parts.filter((p) => p.type === "tool-call" || p.type === "tool-result")).toHaveLength(2);
+    expect(textOf(parts)).toBe("It is sunny.");
   });
 
   it("does not mutate the main call's message list when seeding the streaming nudge", async () => {

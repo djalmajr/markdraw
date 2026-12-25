@@ -155,6 +155,11 @@ export interface AIProvider {
   complete(prompt: string, opts?: CompleteOptions): Promise<string>;
   /** Text embeddings. M1 adapters may throw `NotSupportedError` — RAG is M2. */
   embed(text: string | string[]): Promise<number[][]>;
+  /** `chat` sends no tools to the model, whatever the options say. */
+  ignoresTools?: true;
+  /** `chat` sends every message. Absent: a long history is cut first (see
+   *  compaction.ts). */
+  keepsWholeHistory?: true;
 }
 
 /** Thrown by `embed()` (and any other M2-only capability) on providers that

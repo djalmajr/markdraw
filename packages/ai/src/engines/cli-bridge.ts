@@ -8,7 +8,7 @@ import type {
   CliStreamEvent,
   CredentialResolver,
 } from "../engine.ts";
-import type { CliProviderKind } from "../cli-providers.ts";
+import { CLI_REQUEST, type CliProviderKind } from "../cli-providers.ts";
 import type { ResolvedModel } from "../resolve-model.ts";
 import type {
   AIMessage,
@@ -231,7 +231,7 @@ function createCliProvider(
     throw new NotSupportedError("embed");
   }
 
-  return { chat, complete, embed };
+  return { chat, complete, embed, ...CLI_REQUEST };
 }
 
 export const claudeCliEngine: AIEngine = {

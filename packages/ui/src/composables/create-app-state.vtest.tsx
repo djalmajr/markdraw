@@ -1034,8 +1034,8 @@ describe("AppState — AI multi-chat tab routing", () => {
 
 describe("AppState — getContext sends each document once (MRK-105 F1 dedupe)", () => {
   // The panel's document count (ai-panel.tsx documentCount) and the sent
-  // context must agree: getContext drops an explicit file that duplicates the
-  // active document by path (dedupeActivePath). These drive the real send
+  // context must agree: getContext drops an explicit file that is the active
+  // document, when that one is sent (dedupeActivePath). These drive the real send
   // path — the provider captures the messages, the user turn carries the
   // resolved context items — so a dedupe regression fails here, not only in
   // the panel count.
