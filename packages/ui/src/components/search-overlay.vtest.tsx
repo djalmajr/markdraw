@@ -12,6 +12,26 @@ function host(): HTMLDivElement {
 }
 
 describe("SearchOverlay", () => {
+  it.each([
+    ["Ignore case", "Ignore accents", { ignoreCase: false, ignoreDiacritics: true }],
+    ["Ignore accents", "Ignore case", { ignoreCase: true, ignoreDiacritics: false }],
+  ])("%s says whether it is on, and what it says is what the search does (MRK-222)", (name, other, off) => {
+    const onSearchChange = vi.fn();
+    const view = render(() => <SearchOverlay visible onSearchChange={onSearchChange} onClose={() => {}} />);
+    const said = (label: string) => view.getByRole("button", { name: label }).getAttribute("aria-pressed");
+    const press = () => {
+      fireEvent.click(view.getByRole("button", { name }));
+      flush();
+    };
+    expect([said(name), said(other)]).toEqual(["true", "true"]);
+    press();
+    expect([said(name), said(other)]).toEqual(["false", "true"]);
+    expect(onSearchChange).toHaveBeenLastCalledWith("", off);
+    press();
+    expect([said(name), said(other)]).toEqual(["true", "true"]);
+    expect(onSearchChange).toHaveBeenLastCalledWith("", { ignoreCase: true, ignoreDiacritics: true });
+  });
+
   it("ports into a host that changes after mount, and back inline when removed", () => {
     const first = host();
     const second = host();

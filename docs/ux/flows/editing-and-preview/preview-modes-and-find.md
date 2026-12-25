@@ -33,6 +33,7 @@ Ler com conforto e localizar um trecho num documento longo.
 4. **Pressionar `Ctrl+F` no editor** ("Find in editor") e digitar um termo → as ocorrências são destacadas.
 5. **Pressionar `Ctrl+F` na prévia** → a busca destaca as ocorrências no documento renderizado.
 6. Variação: no modo somente prévia, a barra do editor some.
+7. Variação: na barra de busca do editor ou da prévia, **clicar em "Ignore case" ou "Ignore accents"** → a opção muda, as ocorrências são refeitas, e o leitor de tela diz se ela está ligada. As duas começam ligadas.
 
 ## Resultado esperado
 Os modos alternam sem perder conteúdo nem posição; a busca destaca os termos nos dois painéis.

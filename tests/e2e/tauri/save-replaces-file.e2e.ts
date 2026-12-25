@@ -125,7 +125,9 @@ describe("edit-save-document: a save replaces the file in one step (MRK-204)", (
     "edit-save-document: calls made in a row take effect in the order the page made them",
     { platforms: ["tauri"] },
     async ({ tauri, folder }) => {
-      const result = JSON.parse(String(await tauri.evalJs(`(async () => {
+      // The 50 rounds go on in the page, and the test asks for the answer: on a
+      // busy disk they take longer than one command may wait.
+      expect(await tauri.evalJs(`(() => { window.__savesInARow = null; void (async () => {
         const { invoke } = window.__TAURI__.core;
         const root = ${JSON.stringify(folder.real)};
         const wrong = [];
@@ -142,9 +144,9 @@ describe("edit-save-document: a save replaces the file in one step (MRK-204)", (
           const text = await invoke('read_file', { path: root + '/' + to });
           if (text !== round + '-7') wrong.push(round + ': ' + text.slice(0, 8));
         }
-        return JSON.stringify(wrong);
-      })()`))) as string[];
-      expect(result).toEqual([]);
+        return wrong;
+      })().then((wrong) => { window.__savesInARow = JSON.stringify(wrong); }, (error) => { window.__savesInARow = 'failed: ' + error; }); return 'started'; })()`)).toBe("started");
+      await expect.poll(() => tauri.evalJs(`(() => window.__savesInARow)()`), { timeout: 30_000 }).toBe("[]");
       const names = readdirSync(folder.real);
       expect(names.filter((name) => name.startsWith("order-"))).toEqual([]);
       expect(names.filter((name) => name.startsWith("moved-"))).toHaveLength(50);
