@@ -836,6 +836,8 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           };
         }
         const raw = read.content;
+        // The prefix fallback edited another path than the one asked for.
+        const edited = read.rel === resolved.rel ? {} : { editedPath: read.rel };
         if (a.edits !== undefined) {
           const parsed = parseLineEdits(a.edits);
           if ("error" in parsed) return { status: "error", message: parsed.error };
@@ -849,7 +851,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           const applied = applyLineEdits(raw, parsed.hunks, path);
           if ("error" in applied) return { status: "error", message: applied.error };
           await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restore(applied.next));
-          return { path, replacements: parsed.hunks.length, status: "edited" };
+          return { path, replacements: parsed.hunks.length, status: "edited", ...edited };
         }
         // find/replace mode is coordinate-free: the bridge scrubs reads for
         // the model's benefit, so restore its strings and match against the
@@ -887,7 +889,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
             ? content.split(find).join(replace)
             : content.replace(find, replace);
         await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, next);
-        return { path, replacements: a.all === true ? occurrences : 1, status: "edited" };
+        return { path, replacements: a.all === true ? occurrences : 1, status: "edited", ...edited };
       },
     };
 

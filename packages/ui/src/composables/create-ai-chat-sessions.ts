@@ -26,8 +26,10 @@ import {
   toPersistedTool,
 } from "@markdraw/core/ai-chat-sessions.ts";
 import {
+  type AiChatError,
   type AiChatStore,
   type ChatContextResult,
+  type ChatFileLocation,
   type ChatTurn,
   createAiChatStore,
 } from "./create-ai-chat-store.ts";
@@ -89,6 +91,9 @@ export interface AiChatSessionsConfig {
   getContext?: (request: { history: ChatTurn[]; userMessage: string }) => ChatContextResult;
   /** Called when any session's assistant turn finalizes (Plan-mode save). */
   onAssistantTurn?: (content: string) => void;
+  /** See `AiChatStoreConfig` (forwarded to every session store). */
+  locateFile?: (path: string, source?: string) => ChatFileLocation | null;
+  openFile?: (file: ChatFileLocation) => void;
   /** Title generation from the first user message; injected for purity/testing. */
   deriveTitle?: (firstUserMessage: string) => string;
   /** Engine-level Accept/Reject gate, forwarded to every session store. */
@@ -194,6 +199,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       ...(t.reasoningMs !== undefined ? { reasoningMs: t.reasoningMs } : {}),
       ...(t.sources && t.sources.length ? { sources: t.sources.map((s) => ({ ...s })) } : {}),
       ...(t.incomplete ? { incomplete: t.incomplete } : {}),
+      ...(t.error ? { error: { ...t.error } } : {}),
     }));
   }
 
@@ -251,6 +257,8 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           ...(config.maxSteps != null ? { maxSteps: config.maxSteps } : {}),
           ...(config.getContext ? { getContext: config.getContext } : {}),
           ...(config.onAssistantTurn ? { onAssistantTurn: config.onAssistantTurn } : {}),
+          ...(config.locateFile ? { locateFile: config.locateFile } : {}),
+          ...(config.openFile ? { openFile: config.openFile } : {}),
           ...(config.onApprovalRequest ? { onApprovalRequest: config.onApprovalRequest } : {}),
           sessionId: wireIdFor(id),
           initialMessages: initial,
@@ -311,6 +319,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
                 status: t.status,
                 ...(t.argsJson != null ? { args: parse(t.argsJson) } : {}),
                 ...(t.resultJson != null ? { result: parse(t.resultJson) } : {}),
+                ...(t.file ? { file: t.file } : {}),
               })),
             }
           : {}),
@@ -319,6 +328,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
         ...(m.reasoningMs !== undefined ? { reasoningMs: m.reasoningMs } : {}),
         ...(m.sources && m.sources.length ? { sources: m.sources.map((s) => ({ ...s })) } : {}),
         ...(m.incomplete ? { incomplete: m.incomplete } : {}),
+        ...(m.error ? { error: { ...m.error } as AiChatError } : {}),
       };
     });
   }

@@ -29,6 +29,12 @@ export type FileTreeFileStatus = "added" | "modified" | "deleted"
 export type FileTreeEntry = {
   path: string
   status?: FileTreeFileStatus
+  /** A folder that the turn created: shown with its status, nothing to open. */
+  folder?: boolean
+  /** A file with nothing to open: shown as text, not as a button. */
+  inert?: boolean
+  /** Called when this row is chosen, besides `FileTreeProps.onSelect`. */
+  onSelect?: () => void
 }
 
 export type FileTreeLabels = {
@@ -36,6 +42,9 @@ export type FileTreeLabels = {
   added: string
   modified: string
   deleted: string
+  /** Accessible name of a file row. Without it the row is named by its
+   *  status and its name, equal for two files of the same name. */
+  file?: (path: string, status?: string) => string
 }
 
 export type FileTreeProps = {
@@ -61,6 +70,9 @@ type FileNode =
       name: string
       path: string
       status?: FileTreeFileStatus
+      folder?: boolean
+      inert?: boolean
+      onSelect?: () => void
     }
   | { type: "folder"; name: string; path: string; children: FileNode[] }
 
@@ -82,6 +94,7 @@ export function buildFileTree(
     const normalized =
       typeof entry === "string" ? entry : entry.path
     const status = typeof entry === "string" ? undefined : entry.status
+    const extra = typeof entry === "string" ? undefined : entry
     const parts = normalized
       .replace(/\\/g, "/")
       .split("/")
@@ -107,6 +120,9 @@ export function buildFileTree(
       name: parts[parts.length - 1]!,
       path: parts.join("/"),
       status,
+      ...(extra?.folder ? { folder: true } : {}),
+      ...(extra?.inert ? { inert: true } : {}),
+      ...(extra?.onSelect ? { onSelect: extra.onSelect } : {}),
     }
     folderFor(parts, parts.length - 1).push(file)
   }
@@ -133,6 +149,22 @@ const statusDotClass: Record<FileTreeFileStatus, string> = {
   added: "bg-success",
   modified: "bg-warning",
   deleted: "bg-destructive",
+}
+
+function StatusMark(props: { status?: FileTreeFileStatus; labels: FileTreeLabels }) {
+  return (
+    <Show when={props.status}>
+      {(status) => (
+        <>
+          <span
+            aria-hidden="true"
+            class={cn("size-1.5 shrink-0 rounded-full", statusDotClass[status()])}
+          />
+          <span class="sr-only">{props.labels[status()]}</span>
+        </>
+      )}
+    </Show>
+  )
 }
 
 function FileTreeNode(props: {
@@ -183,10 +215,23 @@ function FileTreeNode(props: {
               </div>
             </CollapsibleContent>
           </Collapsible>
+        ) : current.folder || current.inert ? (
+          <div
+            data-status={current.status}
+            class="flex h-6 w-full items-center justify-start gap-1 px-2 text-xs [&_svg]:size-3"
+          >
+            {current.folder ? <IconFolder /> : <IconFile />}
+            <StatusMark status={current.status} labels={props.labels} />
+            {current.name}
+          </div>
         ) : (
           <Button
             variant="ghost"
             size="sm"
+            aria-label={props.labels.file?.(
+              current.path,
+              current.status && props.labels[current.status],
+            )}
             data-status={current.status}
             class={cn("w-full justify-start font-normal", {
               "bg-accent text-accent-foreground":
@@ -195,26 +240,16 @@ function FileTreeNode(props: {
             aria-current={
               props.selectedPath() === current.path ? "true" : undefined
             }
-            onClick={() => props.onSelect(current.path)}
+            onClick={() => {
+              props.onSelect(current.path)
+              current.onSelect?.()
+            }}
           >
             <span aria-hidden="true" class="flex">
               <IconFile />
             </span>
             <StatusIcon status={current.status} />
-            <Show when={current.status}>
-              {(status) => (
-                <>
-                  <span
-                    aria-hidden="true"
-                    class={cn(
-                      "size-1.5 shrink-0 rounded-full",
-                      statusDotClass[status()],
-                    )}
-                  />
-                  <span class="sr-only">{props.labels[status()]}</span>
-                </>
-              )}
-            </Show>
+            <StatusMark status={current.status} labels={props.labels} />
             {current.name}
           </Button>
         )
