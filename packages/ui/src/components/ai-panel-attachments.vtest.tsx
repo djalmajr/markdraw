@@ -201,6 +201,16 @@ const waitingFiles = () =>
     [...row.querySelectorAll(".ai-queued-file-label")].map((file) => file.textContent),
   );
 const says = () => [...document.querySelectorAll(".ai-queued-state")].map((state) => state.textContent);
+/** The button of the row, by its word: the field has a "Send" of its own. */
+const sendButtons = () => [...document.querySelectorAll<HTMLElement>(".ai-queued-send")];
+function pressSend(word: string): void {
+  const [first] = sendButtons();
+  expect(first?.textContent).toBe(word);
+  first!.focus();
+  act(() => fireEvent.click(first!));
+}
+const fileStates = () =>
+  [...document.querySelectorAll(".ai-queued-file")].map((file) => /ai-queued-file-(\w+)/.exec(file.className)![1]);
 const usage = () => screen.getByRole("button", { name: "Context usage" }).textContent;
 const button = (name: string, n = 0) => act(() => fireEvent.click(screen.getAllByRole("button", { name })[n]!));
 
@@ -1031,9 +1041,13 @@ describe("a file that is still being read", () => {
     a.tree(ALPHA);
     await a.reads[1]!.land();
     expect(chips()).toEqual(["alpha.md"]);
-    button("Send anyway");
+    // The message has it too, once the person sends it.
     await a.answer();
-    expect(a.requests()[1]!.files).toEqual([]);
+    expect(a.requests()).toHaveLength(1);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["alpha.md-TEXT"]);
+    expect(chips()).toEqual(["alpha.md"]);
   });
 
   it("Stop gives the message back, and the file arrives in the field with it", async () => {
@@ -2058,7 +2072,7 @@ describe("an edit that waited and did not leave (review 1, F4)", () => {
   });
 });
 
-describe("a document that failed and is open again (review 1, F5)", () => {
+describe("a message that said it failed never leaves without the person (review 2, F1)", () => {
   async function failed() {
     const a = app();
     a.open("doc.md", "v1-TEXT");
@@ -2068,35 +2082,241 @@ describe("a document that failed and is open again (review 1, F5)", () => {
     await a.answer();
     await settle();
     expect(says()).toEqual(["Failed to read doc.md"]);
+    expect(sendButtons().map((one) => one.textContent)).toEqual(["Send anyway"]);
     return a;
   }
-
-  it("the message leaves by itself, with the text of the screen", async () => {
-    const a = await failed();
-    a.open("private.md", "private-TEXT");
+  const isHeld = async (a: ReturnType<typeof app>, chat?: string) => {
     await settle();
-    expect(a.requests()).toHaveLength(1);
+    expect(a.requests(chat)).toHaveLength(1);
+  };
+
+  it("its document open again: the row says ready and Send, and one press sends the text of then", async () => {
+    const a = await failed();
+    send("three");
+    a.open("private.md", "private-TEXT");
+    await isHeld(a);
+    expect(says()).toEqual(["Failed to read doc.md"]);
     a.open("doc.md", "back-TEXT");
-    await waitFor(() => expect(a.requests()).toHaveLength(2));
-    expect(a.requests()[1]).toEqual({ files: ["back-TEXT"], words: "two" });
-    expect(queue()).toEqual([]);
+    await isHeld(a);
+    expect(says()).toEqual([]);
+    expect(fileStates()[0]).toBe("ready");
+    expect(queue()).toEqual(["two", "three"]);
+    // Changed since, by the person or on the disk.
+    a.edit("newer-TEXT");
+    pressSend("Send");
+    await a.answer();
+    await a.answer();
+    expect(a.requests().slice(1)).toEqual([
+      { files: ["newer-TEXT"], words: "two" },
+      { files: [], words: "three" },
+    ]);
   });
 
-  it("behind another chat too, and only when its text was read", async () => {
+  it("the words of the button are the ones of the field, in each language", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    onTestFinished(() => act(() => switchLocale("en")));
+    const words = (["en", "pt-BR", "es"] as const).map((locale) => {
+      act(() => switchLocale(locale));
+      return sendButtons()[0]!.textContent;
+    });
+    expect(words).toEqual(["Send", "Enviar", "Enviar"]);
+  });
+
+  it("opened, and closed again before the press: it says that it failed again", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    expect(says()).toEqual([]);
+    a.closeDocuments();
+    await isHeld(a);
+    expect(says()).toEqual(["Failed to read doc.md"]);
+    expect(fileStates()).toEqual(["failed"]);
+    pressSend("Send anyway");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: [], words: "two" });
+  });
+
+  it("opened empty, or not read yet: it is not ready", async () => {
+    const a = await failed();
+    const pane = a.state.paneManager.activePane();
+    a.open("doc.md", "");
+    await isHeld(a);
+    expect(says()).toEqual(["Failed to read doc.md"]);
+    expect(fileStates()).toEqual(["failed"]);
+    a.edit("typed-TEXT");
+    expect(fileStates()).toEqual(["ready"]);
+    act(() => {
+      pane.setLoading(true);
+      pane.setSavedContent("typed-TEXT");
+    });
+    expect(fileStates()).toEqual(["failed"]);
+  });
+
+  it("opened again and renamed: the press sends it, with its new name", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    act(() => a.state.rewriteTabPaths("r", "doc.md", "renamed.md"));
+    await isHeld(a);
+    expect(fileStates()).toEqual(["ready"]);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["back-TEXT"]);
+  });
+
+  it("closed after the press, while a reply runs: the disk is read again", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    button("Regenerate");
+    pressSend("Send");
+    a.closeDocuments();
+    a.disk.set("doc.md", "disk-TEXT");
+    await a.answer();
+    await waitFor(() => expect(a.requests()).toHaveLength(3));
+    expect(a.requests()[2]).toEqual({ files: ["disk-TEXT"], words: "two" });
+  });
+
+  it("behind another chat it stays there, and the person sends it", async () => {
     const a = await failed();
     const chat = a.chats.activeId()!;
     act(() => a.state.newChat());
-    const pane = a.state.paneManager.activePane();
-    act(() => pane.setLoading(true));
-    a.open("doc.md", "");
-    await settle();
-    expect(a.requests(chat)).toHaveLength(1);
-    act(() => {
-      pane.setEditorContent("back-TEXT");
-      pane.setSavedContent("back-TEXT");
-      pane.setLoading(false);
-    });
+    a.open("doc.md", "back-TEXT");
+    await isHeld(a, chat);
+    act(() => a.chats.activateSession(chat));
+    pressSend("Send");
     await waitFor(() => expect(a.requests(chat)).toHaveLength(2));
     expect(a.requests(chat)[1]!.files).toEqual(["back-TEXT"]);
+  });
+
+  it("two messages that failed with the same document: each one waits for its own press", async () => {
+    const a = app({ held: true });
+    a.open("alpha.md", "");
+    mention("one ", "alpha");
+    enter();
+    mention("two ", "alpha");
+    enter();
+    await a.reads[0]!.fail();
+    await a.reads[1]!.fail();
+    expect(says()).toEqual(["Failed to read alpha.md", "Failed to read alpha.md"]);
+    a.edit("back-TEXT");
+    expect(says()).toEqual([]);
+    expect(sendButtons()).toHaveLength(2);
+    await settle();
+    expect(a.requests()).toEqual([]);
+    pressSend("Send");
+    await a.answer();
+    await settle();
+    expect(a.requests()).toEqual([{ files: ["back-TEXT"], words: "one @alpha.md" }]);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: ["back-TEXT"], words: "two @alpha.md" });
+  });
+
+  it("a file read again for the conversation is ready for the message, until it is taken out", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    await a.reads[0]!.fail();
+    a.tree(ALPHA);
+    await a.reads[1]!.land("again-TEXT");
+    expect(fileStates()).toEqual(["ready"]);
+    takeOut("alpha.md");
+    expect(says()).toEqual(["Failed to read alpha.md"]);
+    a.tree(ALPHA);
+    await a.reads[2]!.land("third-TEXT");
+    await settle();
+    expect(a.requests()).toEqual([]);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["third-TEXT"], words: "one @alpha.md" }]));
+  });
+
+  it("a document attached again, and not open, goes with the press", async () => {
+    const a = await failed();
+    a.tree({ label: "doc.md", path: "doc.md", rootId: "r" }, "attached-TEXT");
+    await isHeld(a);
+    expect(fileStates()).toEqual(["ready"]);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: ["attached-TEXT"], words: "two" });
+  });
+
+  it("one file is back and one is not: the press sends the first, and says so by its words", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    mention(field().value, "beta");
+    enter();
+    await a.reads[0]!.fail();
+    await a.reads[1]!.fail();
+    a.tree(ALPHA);
+    await a.reads[2]!.land("again-TEXT");
+    expect(says()).toEqual(["Failed to read beta.md"]);
+    pressSend("Send anyway");
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["again-TEXT"], words: "one @alpha.md @beta.md" }]));
+  });
+
+  it("the × of the only file that failed is an answer too: the message leaves without it", async () => {
+    const a = await failed();
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Remove doc.md from the message" })));
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: [], words: "two" });
+  });
+});
+
+describe("the other points of review 2", () => {
+  it("F2: after Send anyway the focus is in the field, also when a file is read still", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    mention(field().value, "beta");
+    enter();
+    await a.reads[0]!.fail();
+    pressSend("Send anyway");
+    expect(waitingFiles()).toEqual([["beta.md"]]);
+    expect(document.activeElement).toBe(field());
+    await a.reads[1]!.land();
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["beta.md-TEXT"]);
+  });
+
+  it("F3: an edit that comes back has the file that was taken out of the field meanwhile", async () => {
+    const a = app({ held: true });
+    const chat = a.chats.activeId()!;
+    send("one");
+    await a.answer();
+    a.tree(BETA);
+    await a.reads[0]!.land();
+    button("Edit and resend");
+    mention("other ", "alpha");
+    enter();
+    takeOut("beta.md");
+    expect(waitingFiles()).toEqual([["beta.md", "alpha.md"]]);
+    act(() => a.state.closeChat(chat));
+    act(() => a.state.openChatFromHistory(chat));
+    expect(document.querySelector(".ai-editing-bar")).not.toBeNull();
+    expect(chips()).toEqual(["beta.md"]);
+    for (const read of a.reads.slice(1)) await read.land();
+    later();
+    enter();
+    await waitFor(() => expect(a.requests(chat)).toHaveLength(2));
+    expect(a.requests(chat)[1]!.files.sort()).toEqual(["alpha.md-TEXT", "beta.md-TEXT"]);
+    // It came for the edit, and leaves with it.
+    expect(chips()).toEqual([]);
+  });
+
+  it("F4: a read that failed with no chat open is not of the next chat, also when it ends late", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const a = app({ held: true });
+    act(() => a.state.openSpecial("toc"));
+    act(() => a.state.closeChat(a.chats.activeId()!));
+    a.tree(ALPHA);
+    await vi.advanceTimersByTimeAsync(10_100);
+    act(() => a.state.focusAiComposer());
+    send("unrelated");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(queue()).toEqual([]);
+    expect(a.requests()).toEqual([{ files: [], words: "unrelated" }]);
+    const landed = a.reads[0]!.land();
+    await vi.advanceTimersByTimeAsync(10);
+    await landed;
+    expect(chips()).toEqual([]);
   });
 });

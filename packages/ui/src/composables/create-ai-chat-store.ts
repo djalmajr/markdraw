@@ -164,6 +164,9 @@ export interface QueuedMessage {
   text: string;
   /** What goes with it, the document that was open first. */
   files: QueuedFile[];
+  /** It said that a file could not be read. It waits for the person since then
+   *  (`sendQueued`), also when the file is there again. */
+  held: boolean;
 }
 
 /** What a user turn was sent with: its attached items and its mentions. */
@@ -216,18 +219,14 @@ export interface AiChatStore {
   /** One waiting message goes without one of its files (`QueuedFile.key`), and
    *  the mention of it is plain words in the message. */
   removeQueuedFile(id: number, key: string): void;
-  /** A waiting message goes without the files that could not be read. */
-  sendQueuedWithoutFailed(id: number): void;
+  /** The person sends a message that is held: without the files that could not
+   *  be read, and with the ones that are there again, as they are now. */
+  sendQueued(id: number): void;
   /** What the user turn at `index` was sent with. */
   sentWith(index: number): SentWith | undefined;
   /** The same, without a guess from the items attached now: what a chat that is
    *  closed keeps. */
   recordedSentWith(index: number): SentWith | undefined;
-  /** A waiting message says that its document could not be read, and the
-   *  document is on the screen again. Reactive. */
-  failedDocumentIsBack(): boolean;
-  /** The messages of `failedDocumentIsBack` take it, and leave. */
-  takeDocumentsBack(): void;
   /** Edit a PAST user turn and re-run from it: truncates the history to the
    *  turns before `index`, pushes the edited text as the new user turn and
    *  streams a fresh reply — everything after the edited turn is dropped.
@@ -356,6 +355,9 @@ interface WaitingMessage extends OutgoingMessage {
   /** Why it could not be made. It keeps its place, and comes back with the
    *  others of its kind when the rest was sent. */
   failure?: AiChatError;
+  /** The files (`QueuedFile.key`) that it said could not be read, and that the
+   *  person did not answer for. */
+  unread: Set<string>;
   settle: (outcome: SendOutcome) => void;
 }
 
@@ -385,8 +387,9 @@ const isSame = (a: AnyFile, b: AnyFile): boolean =>
 const DOCUMENT_KEY = "document";
 
 /** The files of a message, each once: the open document stands for the same
- *  file attached or mentioned, like its chip does. */
-function filesOf(message: OutgoingMessage): QueuedFile[] {
+ *  file attached or mentioned, like its chip does. `isBack`: a file whose read
+ *  failed is there again. */
+function filesOf(message: OutgoingMessage, isBack: (file: AnyFile) => boolean): QueuedFile[] {
   const { document } = message;
   const files: QueuedFile[] = [];
   const add = (key: string, file: AnyFile & Pick<QueuedFile, "kind" | "label">, state: AiReadState): void => {
@@ -396,7 +399,7 @@ function filesOf(message: OutgoingMessage): QueuedFile[] {
       key,
       kind,
       label,
-      state,
+      state: state === "failed" && isBack(key === DOCUMENT_KEY ? document! : file) ? "ready" : state,
       ...(path !== undefined ? { path } : {}),
       ...(rootId !== undefined ? { rootId } : {}),
     });
@@ -439,7 +442,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   let turnError: AiChatError | undefined;
   const [streaming, setStreaming] = createSignal(false);
   const [error, setError] = createSignal<AiChatError | null>(null);
-  const [queued, setQueued] = createSignal<QueuedMessage[]>([]);
+  const [shown, setShown] = createSignal<readonly WaitingMessage[]>([]);
   let controller: AbortController | null = null;
   const sessionId = config.sessionId || crypto.randomUUID();
   // What each user turn was sent with. In memory only, like the attached items.
@@ -457,7 +460,38 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
   function setWaiting(next: WaitingMessage[]): void {
     waiting = next;
-    setQueued(next.map((message) => ({ id: message.id, text: message.text, files: filesOf(message) })));
+    for (const message of next) {
+      const { document } = message;
+      // Said only when it is so: the document can be open again by now.
+      const isOpen = (file: AnyFile): boolean => file === document && textOnScreen(document) !== undefined;
+      for (const { key, state } of filesOf(message, isOpen)) if (state === "failed") message.unread.add(key);
+    }
+    setShown([...next]);
+  }
+
+  /** The rows follow the screen: a file that failed can be there again, and be
+   *  gone once more. */
+  function queued(): QueuedMessage[] {
+    return shown().map((message) => ({
+      id: message.id,
+      text: message.text,
+      files: filesOf(message, (file) => foundAgain(message, file) !== undefined),
+      held: message.unread.size > 0,
+    }));
+  }
+
+  /** The document as it is on the screen, when it has a text. */
+  function textOnScreen(document: AiOpenDocument): AiContextItem | undefined {
+    const item = config.documentOnScreen?.(document);
+    return item?.content.trim() ? item : undefined;
+  }
+
+  /** A file of a message whose read failed, as the person has it now: the
+   *  document open again, or the file attached to the conversation by a new
+   *  read. An empty one is not there. */
+  function foundAgain({ document }: OutgoingMessage, file: AnyFile): AiContextItem | undefined {
+    const open = document && isSame(file, document) ? textOnScreen(document) : undefined;
+    return open ?? getAiDraftRegistry().items(sessionId).find((item) => isSame(item, file) && item.content.trim() !== "");
   }
 
   /** Something of a waiting message changed: its row shows it, and it goes when
@@ -496,7 +530,6 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         items: itemsOf(message),
         index,
         original: replaces.turn.content,
-        ...(replaces.copied ? { copied: true } : {}),
       },
       message.reads.flat(),
     );
@@ -619,7 +652,8 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         giveBackWaiting();
         return;
       }
-      if (!isReady(next, () => readDocumentOf(next))) return;
+      // After a failure it is for the person to send it.
+      if (next.unread.size > 0 || !isReady(next, () => readDocumentOf(next))) return;
       const base = baseOf(next);
       if (!base) {
         // The message it is an edit of is gone: the text stays, as a draft.
@@ -718,7 +752,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   function enqueue(message: OutgoingMessage): Promise<SendOutcome> {
     return new Promise<SendOutcome>((settle) => {
       lastQueuedId += 1;
-      const queuedMessage: WaitingMessage = { ...message, id: lastQueuedId, settle };
+      const queuedMessage: WaitingMessage = { ...message, id: lastQueuedId, unread: new Set(), settle };
       for (const read of message.reads.flat()) read.onSettled(() => waitingChanged(queuedMessage));
       setWaiting(message.replaces ? [queuedMessage, ...waiting] : [...waiting, queuedMessage]);
       void drainQueue();
@@ -1019,26 +1053,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     void drainQueue();
   }
 
-  const hasDocumentBack = ({ document, documentRead }: OutgoingMessage): boolean =>
-    !!document && documentRead?.state() === "failed" && !!config.documentOnScreen?.(document);
-
-  function failedDocumentIsBack(): boolean {
-    // Read for the tracking: `waiting` is plain.
-    queued();
-    return waiting.some(hasDocumentBack);
-  }
-
-  function takeDocumentsBack(): void {
-    for (const message of waiting.filter(hasDocumentBack)) {
-      delete message.documentRead;
-      waitingChanged(message);
-    }
-  }
-
-  function removeQueuedFiles(id: number, chosen: (file: QueuedFile) => boolean): void {
-    const message = waiting.find((one) => one.id === id);
-    const files = message ? filesOf(message).filter(chosen) : [];
-    if (!message || files.length === 0) return;
+  /** Takes the files with these keys out of the message. */
+  function removeFiles(message: WaitingMessage, keys: ReadonlySet<string>): void {
+    const files = filesOf(message, () => false).filter(({ key }) => keys.has(key));
+    for (const { key } of files) message.unread.delete(key);
     const isGone = (file: AnyFile, key?: string): boolean =>
       files.some((gone) => gone.key === key || isSame(gone, file));
     if (message.document && isGone(message.document, DOCUMENT_KEY)) {
@@ -1054,15 +1072,36 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       );
       message.opts = { ...message.opts, draft: { ...draft, tokens } };
     }
-    waitingChanged(message);
   }
 
   function removeQueuedFile(id: number, key: string): void {
-    removeQueuedFiles(id, (file) => file.key === key);
+    const message = waiting.find((one) => one.id === id);
+    if (!message) return;
+    removeFiles(message, new Set([key]));
+    waitingChanged(message);
   }
 
-  function sendQueuedWithoutFailed(id: number): void {
-    removeQueuedFiles(id, (file) => file.state === "failed");
+  function sendQueued(id: number): void {
+    const message = waiting.find((one) => one.id === id);
+    if (!message) return;
+    const { document } = message;
+    message.reads = message.reads.filter((group) => {
+      const item = stateOf(group) === "failed" ? foundAgain(message, group[0]!.file) : undefined;
+      if (item && !(document && isSame(item, document))) message.items = [...message.items, item];
+      return !item;
+    });
+    if (document && message.documentRead?.state() === "failed") {
+      const item = foundAgain(message, document);
+      if (item) delete message.documentRead;
+      if (item && !textOnScreen(document)) {
+        message.documentRead = createAiRead({ ...document, kind: "file" });
+        message.documentRead.land(item);
+      }
+    }
+    const failed = filesOf(message, () => false).filter(({ state }) => state === "failed");
+    removeFiles(message, new Set(failed.map(({ key }) => key)));
+    message.unread.clear();
+    waitingChanged(message);
   }
 
   function clear(): void {
@@ -1135,9 +1174,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     queued,
     cancelQueued,
     removeQueuedFile,
-    sendQueuedWithoutFailed,
-    failedDocumentIsBack,
-    takeDocumentsBack,
+    sendQueued,
     sentWith: (index) => {
       const turn = messages()[index];
       return turn?.role === "user" ? sentWithOf(turn) : undefined;

@@ -1864,7 +1864,7 @@ function QueuedRow(props: { message: QueuedMessage; store: AiChatStore; onLeft: 
 
   /** Runs `change`, and gives the focus of the keyboard a place that does no
    *  harm: the file that took the place of the pressed one, else "Send anyway",
-   *  else the field. Never the button that throws the message away. */
+   *  or "Send", else the field. Never the button that throws the message away. */
   function keepingFocus(change: () => void): void {
     const all = (selector: string): HTMLElement[] =>
       row?.isConnected ? [...row.querySelectorAll<HTMLElement>(selector)] : [];
@@ -1877,6 +1877,14 @@ function QueuedRow(props: { message: QueuedMessage; store: AiChatStore; onLeft: 
     const next = files[Math.min(at, files.length - 1)] ?? all(".ai-queued-send")[0];
     if (next) next.focus();
     else props.onLeft();
+  }
+
+  /** The field is next, also when the row stays: a second Enter there does
+   *  nothing, and on a control of the row it would take a file out. */
+  function send(): void {
+    props.store.sendQueued(props.message.id);
+    flush();
+    props.onLeft();
   }
 
   return (
@@ -1919,12 +1927,10 @@ function QueuedRow(props: { message: QueuedMessage; store: AiChatStore; onLeft: 
         <span class="ai-queued-state ai-queued-state-failed" role="alert">
           {(useLocale(), m.ai_queued_read_failed({ names: failed() }))}
         </span>
-        <button
-          type="button"
-          class="ai-queued-send"
-          onClick={() => keepingFocus(() => props.store.sendQueuedWithoutFailed(props.message.id))}
-        >
-          {(useLocale(), m.ai_queued_send_anyway())}
+      </Show>
+      <Show when={failed() || (props.message.held && !reading())}>
+        <button type="button" class="ai-queued-send" onClick={send}>
+          {(useLocale(), failed() ? m.ai_queued_send_anyway() : m.ai_composer_send())}
         </button>
       </Show>
       <Show when={!failed() && reading()}>

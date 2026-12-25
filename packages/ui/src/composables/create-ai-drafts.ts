@@ -261,11 +261,11 @@ export interface AiDraftRegistry {
   giveBack(sessionId: string, draft: AiParkedDraft, reads?: readonly AiRead[]): boolean;
 
   /** Give back an edit that was sent and did not leave, as the edit it was.
-   *  `sent` has all the items of the message; `copied`: it is of a duplicated
-   *  chat (`SentWith`). False when another edit has the place. */
+   *  `sent` has all the items of the message. False when another edit has the
+   *  place. */
   giveBackEdit(
     sessionId: string,
-    sent: AiParkedDraft & Pick<AiParkedEdit, "index" | "original"> & { copied?: true },
+    sent: AiParkedDraft & Pick<AiParkedEdit, "index" | "original">,
     reads: readonly AiRead[],
   ): boolean;
 
@@ -417,17 +417,17 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       } else prepend(sessionId, draft);
       return taken;
     },
-    giveBackEdit(sessionId, { copied, index, original, ...draft }, unread) {
+    giveBackEdit(sessionId, { index, original, ...draft }, unread) {
       if (edits.has(sessionId)) return false;
       const attached = lists.get(sessionId) ?? [];
       const own = draft.items.filter((item) =>
         draft.tokens.some(({ ref }) => (ref.kind === "item" ? ref.itemId === item.id : mentionKey(ref.entry) === itemKey(item))),
       );
-      // What is attached to the conversation has its chip there. In a copy the
-      // other items came with the message.
-      const brought = copied
-        ? draft.items.filter((item) => !own.includes(item) && !attached.some(({ id }) => id === item.id))
-        : [];
+      // What is attached to the conversation has its chip there. The rest came
+      // with the message: taken out of the field since, or never in a copy.
+      const brought = draft.items.filter(
+        (item) => !own.includes(item) && !attached.some(({ id }) => id === item.id),
+      );
       const edit: AiParkedEdit = { ...draft, index, original, brought, items: [...brought, ...own] };
       const receive = composers.get(sessionId);
       if (receive && !receive(edit, edit)) return false;

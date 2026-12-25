@@ -6,7 +6,7 @@
 // and in the Ask mode a request of a tool holds the reply. What is checked is
 // the text that this mock received, see `record`.
 // Unit proof: packages/ui/src/components/ai-panel-attachments.vtest.tsx.
-import { cpSync, rmSync } from "node:fs";
+import { cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -244,6 +244,52 @@ describe("MRK-254 the attached files of a message", () => {
       const request = (await received(tauri)).find(({ words }) => words === "about the first")!;
       expect(request.text).toContain("A short markdown file used by the desktop E2E harness.");
       expect(request.text).not.toContain("A short AsciiDoc file used by the desktop E2E harness.");
+    },
+  );
+
+  // MRK-279, review 2: opening a file only to read it sent the message.
+  test(
+    "a message whose document was gone waits for the person, also when the document is open again",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      await record(tauri);
+      await openFromTree(screen, tauri, "notes.md");
+      await holdReply(screen, tauri);
+      await send(screen, "about the gone one");
+      await expect.poll(() => waitingFiles(tauri)).toEqual([["notes.md"]]);
+      await openFromTree(screen, tauri, "guide.adoc");
+      const row = async () =>
+        JSON.parse(
+          String(
+            await tauri.evalJs(`(() => {
+              const row = document.querySelector('.ai-panel .ai-queued-bar');
+              const text = (selector) => row?.querySelector(selector)?.textContent.trim() ?? null;
+              return JSON.stringify({ says: text('.ai-queued-state'), button: text('.ai-queued-send') });
+            })()`),
+          ),
+        ) as { says: string | null; button: string | null };
+      const inTree = async () =>
+        (await tauri.evalJs(
+          `Array.from(document.querySelectorAll('.tree-item .tree-name')).some((el) => el.textContent.trim() === 'notes.md')`,
+        )) === true;
+
+      rmSync(join(wsRoot, "notes.md"));
+      await expect.poll(inTree, { timeout: 15_000 }).toBe(false);
+      await screen.getByRole("button", "Reject").tap();
+      await expect.poll(row).toEqual({ says: "Failed to read notes.md", button: "Send anyway" });
+
+      writeFileSync(join(wsRoot, "notes.md"), "# Back\n\nThe text that came back.\n");
+      await expect.poll(inTree, { timeout: 15_000 }).toBe(true);
+      await openFromTree(screen, tauri, "notes.md");
+      await expect.poll(row).toEqual({ says: null, button: "Send" });
+      expect(await settled(() => filesOf(tauri, "about the gone one"))).toBeUndefined();
+
+      await tauri.evalJs(
+        `(() => { const button = document.querySelector('.ai-panel .ai-queued-bar .ai-queued-send'); if (!(button instanceof HTMLElement)) throw new Error('send button of the row not found'); button.click(); return 'sent'; })()`,
+      );
+      await expect.poll(() => filesOf(tauri, "about the gone one")).toEqual(["notes.md"]);
+      const request = (await received(tauri)).find(({ words }) => words === "about the gone one")!;
+      expect(request.text).toContain("The text that came back.");
     },
   );
 

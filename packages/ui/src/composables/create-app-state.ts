@@ -975,7 +975,11 @@ export function createAppState(config: AppStateConfig) {
   function adoptReads(chat: string): void {
     const draftId = aiSessions.draftIdOf(chat);
     for (const [read, owner] of readsWithoutChat) {
-      if (read.ended()) readsWithoutChat.delete(read);
+      if (owner === null && read.state() !== "reading") {
+        // It ended, or it failed by its time: this chat is not opened for it.
+        read.to = "nowhere";
+        readsWithoutChat.delete(read);
+      } else if (read.ended()) readsWithoutChat.delete(read);
       else if (owner === null && draftId !== undefined) {
         readsWithoutChat.set(read, draftId);
         aiDrafts.adoptRead(draftId, read);
