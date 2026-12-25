@@ -67,10 +67,18 @@ O que é reconhecido, e só isto:
 - um bloco de chave privada (`BEGIN … PRIVATE KEY`);
 - `api_key`, `secret`, `token` ou `password` seguido de `:` ou `=` e de um valor de 12 caracteres ou mais, sem espaço.
 
+Uma chave que já foi vista é reconhecida em qualquer lugar, também colada a letras, e uma nova também depois de um `\n` escrito, como num texto JSON.
+
 O que não é:
 - Qualquer outra senha ou chave vai como está: uma senha curta ou com símbolos, um nome entre aspas (`"password": "…"`), uma senha dentro de um endereço (`https://nome:senha@…`), um JWT sozinho.
 - Um provedor que é um programa do computador (Claude Code, Codex, Grok, Antigravity) recebe o pedido com os marcadores, mas é um programa: ele pode ler os arquivos por conta própria, e o que ele lê não passa por esta troca.
 - Um servidor MCP recebe o marcador, nunca o valor real, e o cartão de aprovação mostra o que será enviado. Se o servidor grava arquivos, é o marcador que ele grava.
+
+Um endereço numa resposta, num raciocínio ou num plano pode ter sido pedido por um texto de fora, para levar uma chave embora. Por isso:
+- Dentro de um endereço, o chat mostra e abre o marcador, nunca o valor real. No resto do texto, mostra o valor real.
+- O chat não carrega sozinho uma imagem de outro lugar: mostra o texto dela e o endereço, como um link.
+- O assistente não grava uma chave dentro de um endereço num documento, nem num diagrama Mermaid que carrega algo: a ferramenta recusa e diz por quê. Um endereço com uma chave que já estava num texto da pessoa pode ser editado e copiado.
+- Num plano salvo ou num chat exportado, a chave dentro de um endereço vira "[hidden secret]".
 
 Os valores ficam só na memória. Depois de reiniciar o aplicativo, um marcador de uma conversa antiga aparece como "[expired secret]", e o assistente não consegue gravá-lo num arquivo.
 

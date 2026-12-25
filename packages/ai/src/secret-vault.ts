@@ -10,6 +10,8 @@
 // logs or throws them.
 
 import {
+  hideKnownSecrets,
+  replaceMarkers,
   restoreSecrets,
   scrubSecretParts,
   scrubSecrets,
@@ -24,10 +26,21 @@ import type {
 } from "./types.ts";
 
 export interface SecretVault {
-  /** Take the secrets out: the same secret has the same marker all session. */
+  /** Take the secrets out: the same secret has the same marker all session.
+   *  For a text that the person has: a file, a selection, typed words. */
   scrub: (text: string) => string;
   /** Put the secrets back. A marker of another session stays as it is. */
   restore: (text: string) => string;
+  /** Whether a text that the person has holds this, by itself: something that
+   *  only looks like a marker, or an address with a secret in it. */
+  wasSeen: (text: string) => boolean;
+  /** The text for the screen, or for a file made of an answer. A secret comes
+   *  back, except inside an address: the text of a model can use one to send the
+   *  secret out. There it is `inAddress`, or the marker. A marker of another
+   *  session is `lost`. */
+  show: (text: string, labels: { lost: string; inAddress?: string }) => string;
+  /** An address with the known secrets as markers. */
+  hide: (address: string) => string;
   /** The provider, with every text that goes to it scrubbed. */
   guard: (provider: AIProvider) => AIProvider;
   /** The arguments of a call as the approval card shows them: what will really
@@ -130,7 +143,25 @@ export function createSecretVault(): SecretVault {
   /** Arguments that waited for a decision and belong to a tool of the app. */
   const ownArgs = new WeakSet<object>();
 
+  const seen = new Set<string>();
+
   const scrub = (text: string): string => scrubSecrets(text, map).text;
+  /** Scrubs a text of the person and remembers what in it is theirs. */
+  function read(text: string): string {
+    const out = scrub(text);
+    // What came with a marker is not known to be theirs: a model can write one.
+    const written = new Set<string>();
+    replaceMarkers(text, (marker) => {
+      if (!map.has(marker)) seen.add(marker);
+      written.add(marker);
+      return marker;
+    });
+    replaceMarkers(out, (marker, address) => {
+      if (address !== undefined && !written.has(marker)) seen.add(address);
+      return marker;
+    });
+    return out;
+  }
   const restore = (text: string): string => restoreSecrets(text, map);
   const scrubResult = (value: unknown): unknown => mapStrings(value, scrub, { keys: true });
 
@@ -182,8 +213,20 @@ export function createSecretVault(): SecretVault {
     messages: AIMessage[],
     options: ChatOptions | undefined,
   ): { messages: AIMessage[]; options: ChatOptions | undefined } {
+    /** The texts that were scrubbed with every secret known by now. */
+    const done = new Map<string, { out: string; known: number }>();
+    const once = (text: string): string => {
+      const before = done.get(text);
+      if (before && before.known === map.size) return before.out;
+      const out = read(text);
+      done.set(text, { out, known: map.size });
+      return out;
+    };
     const pass = () => ({
-      messages: messages.map((message) => ({ ...message, content: scrub(message.content) })),
+      messages: messages.map((message) => ({
+        ...message,
+        content: message.role === "user" ? once(message.content) : scrub(message.content),
+      })),
       options: options && guardOptions(options),
     });
     const known = map.size;
@@ -193,8 +236,16 @@ export function createSecretVault(): SecretVault {
   }
 
   return {
-    scrub,
+    scrub: read,
     restore,
+    wasSeen: (text) => seen.has(text),
+    show: (text, { lost, inAddress }) =>
+      replaceMarkers(text, (marker, address) => {
+        const secret = map.get(marker);
+        if (secret === undefined) return seen.has(marker) ? marker : lost;
+        return address === undefined ? secret : (inAddress ?? marker);
+      }),
+    hide: (address) => hideKnownSecrets(address, map),
     guard: (provider) => ({
       ...provider,
       chat: (messages, options) => {

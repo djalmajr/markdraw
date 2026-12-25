@@ -36,7 +36,6 @@ import {
 } from "@markdraw/ai/models-dev.ts";
 import { resolveCredential } from "@markdraw/ai/resolve-credential.ts";
 import { createProvider as createAiProvider } from "@markdraw/ai/adapter.ts";
-import { replaceUnrestoredPlaceholders } from "@markdraw/ai/secret-scrub.ts";
 import { createSecretVault } from "@markdraw/ai/secret-vault.ts";
 import { withBuiltins } from "@markdraw/ai/builtin-providers.ts";
 import { isCliProviderKind } from "@markdraw/ai/cli-providers.ts";
@@ -224,6 +223,7 @@ const RELEASES_INDEX_URL =
   "https://github.com/djalmajr/markdraw/releases";
 import { UpdateAvailableDialog } from "@markdraw/ui/components/update-available-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
+import { ChatAddressGuard } from "@markdraw/ui/components/ai-message.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
 import { selectedCreatePlace } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
@@ -286,9 +286,14 @@ export function App() {
    *  session-scoped map can no longer resolve (rehydrated chats from a
    *  previous run) as an expired secret instead of rendering it raw. Tool-args
    *  restore stays `restoreAi` — there a stale placeholder must keep failing
-   *  its find-match (fail-safe), not silently morph into a label. */
+   *  its find-match (fail-safe), not silently morph into a label.
+   *  Inside an address the placeholder stays: a click, or a load, sends it. */
   const displayAi = (text: string): string =>
-    replaceUnrestoredPlaceholders(restoreAi(text), m.ai_secret_expired());
+    aiSecrets.show(text, { lost: m.ai_secret_expired() });
+  /** The same for a file made of an answer (a plan, an exported chat). Nothing
+   *  resolves a placeholder there later, so one in an address has a label. */
+  const fileTextAi = (text: string): string =>
+    aiSecrets.show(text, { lost: m.ai_secret_expired(), inAddress: m.ai_secret_hidden() });
 
   /** Engine options read fresh per provider build: provider HTTP always goes
    *  through the Rust transport (`providerHttpFetch` — the Tauri HTTP plugin
@@ -1126,6 +1131,7 @@ export function App() {
       proposeEdit: proposeAiEdit,
       restoreSecretsIn: restoreAi,
       scrubSecretsIn: scrubAi,
+      wasSeen: aiSecrets.wasSeen,
       // Live plan (app__update_plan): full-list replace into app state, null
       // clears the card. UI-state only — the tool runs without approval.
       updatePlan: (items) => (items === null ? state.clearAiPlan() : state.setAiPlanItems(items)),
@@ -1179,7 +1185,7 @@ export function App() {
     }
     try {
       const path = await savePlanArtifact(
-        { restoreSecrets: displayAi, writeFile },
+        { restoreSecrets: fileTextAi, writeFile },
         root,
         content,
       );
@@ -1198,7 +1204,7 @@ export function App() {
     try {
       const path = await exportChatArtifact(
         {
-          restoreSecrets: displayAi,
+          restoreSecrets: fileTextAi,
           saveFileDialog: (defaultDir, defaultName) =>
             invoke<string | null>("save_file_dialog", { defaultDir, defaultName }),
           writeFile,
@@ -3931,7 +3937,7 @@ export function App() {
   const customWindowFrame = usesCustomWindowFrame(navigator.platform);
 
   return (
-    <>
+    <ChatAddressGuard value={aiSecrets.hide}>
       {customWindowFrame && (
         <WindowControls minimize={windowCaps().minimize} maximize={windowCaps().maximize} />
       )}
@@ -4187,6 +4193,6 @@ export function App() {
     {/* AI edits (app__propose_edit) apply optimistically and are reviewed via a
         Cursor-style inline diff in the editor — Keep/Undo per region (⌘Y/⌘N) or
         Keep all (⌘↵). No modal here anymore. */}
-    </>
+    </ChatAddressGuard>
   );
 }

@@ -240,6 +240,122 @@ describe("the marker", () => {
   });
 });
 
+describe("a key where the patterns do not see one (review of MRK-286)", () => {
+  const PASSWORD = ["pass", "word: hunter2hunter2"].join("");
+  const sentWith = async (text: string, known: string[] = []) => {
+    const { bodies, vault, provider } = guarded([() => answer({ content: "ok" })]);
+    for (const secret of known) vault.scrub(secret);
+    await collect(provider.chat([{ role: "user", content: text }]));
+    const [message] = (JSON.parse(bodies[0]!) as { messages: { content: string }[] }).messages;
+    // Whatever left, the text comes back exactly, and a second time gives the same.
+    expect(vault.restore(message!.content)).toBe(text);
+    expect(vault.scrub(message!.content)).toBe(message!.content);
+    return message!.content;
+  };
+
+  it.each([
+    ["a letter before", (k: string) => `x${k}`], ["a name before", (k: string) => `OPENAI_${k}`],
+    ["a letter after", (k: string) => `${k}x`], ["both", (k: string) => `é9${k}_z`],
+    ["itself", (k: string) => k + k], ["another one", (k: string) => `${OTHER}${k}${PEM}${k}`],
+  ])("a known one with %s", async (_name, glue) => {
+    for (const secret of [KEY, OTHER, PASSWORD, PEM]) {
+      const sent = await sentWith(glue(secret), [KEY, OTHER, PASSWORD, PEM]);
+      for (const part of [KEY, OTHER, "hunter2hunter2", ...LINES]) expect(sent).not.toContain(part);
+    }
+  });
+
+  it("a longer key is taken out in full, also when its start is a known one", async () => {
+    const longer = `${KEY}-more9andMore`;
+    expect(await sentWith(`a ${longer} b x${longer}`, [KEY, longer])).toMatch(/^a (\[secret-\S+\]) b x\1$/);
+    expect(await sentWith(`a ${longer} b`, [KEY])).toMatch(/^a \[secret-\S+\] b$/);
+    expect(await sentWith(`a x${longer} b`, [KEY])).toMatch(/^a x\[secret-\S+\] b$/);
+    // One key inside another, both known: the longest one goes first.
+    const inside = ["AK", "IA0123456789ABCDEF"].join("");
+    const outer = ["sk", `madeUp00${inside}`, "end9"].join("-");
+    expect(await sentWith(`x${outer}`, [outer, inside])).toMatch(/^x\[secret-\S+\]$/);
+  });
+
+  it("a key made up around a known secret does not cut it in two", async () => {
+    const start = ["gh", "p_"].join("") + "a1".repeat(12);
+    for (const text of [`${start}${PASSWORD}`, `${start}${PASSWORD}x`, `${["sk", "a1".repeat(12)].join("-")}-${PASSWORD}-b`]) {
+      expect(await sentWith(text, [PASSWORD])).not.toContain("hunter2");
+    }
+  });
+
+  it("a piece of a known key with letters around it", async () => {
+    expect(await sentWith(`xx${LINES[1]}yy`, [PEM])).toMatch(/^xx\[secret-\S+\]yy$/);
+  });
+
+  it.each([["\\n"], ["\\r\\n"], ["\\t"], ["\\u000a"]])("a new one after a written %s, as in JSON", async (escape) => {
+    for (const secret of [KEY, OTHER, PASSWORD]) {
+      const sent = await sentWith(`{"content":"user: bob${escape}${secret}${escape}end"}`);
+      expect(sent).toMatch(/^\{"content":"user: bob\\\S+\[secret-[a-z0-9]{8}-1\]\\\S*end"\}$/);
+      expect(sent).not.toContain(secret.slice(-14));
+    }
+  });
+
+  it("a value between written quotes, and a path that only looks like an escape", async () => {
+    expect(await sentWith(JSON.stringify({ c: `password: "hunter2hunter2"` }))).not.toContain("hunter2");
+    expect(await sentWith(`C:\\token=abcdef123456ghi`)).not.toContain("abcdef123456ghi");
+    const plain = JSON.stringify({ c: "a\nb\tc \"q\" \\new\\table \ue000" });
+    expect(await sentWith(plain)).toBe(plain);
+  });
+
+  it("the result of a server that is JSON text", async () => {
+    const { bodies, provider } = guarded([() => callOf("t", {}), () => answer({ content: "done" })]);
+    const text = JSON.stringify({ path: "conf.yml", content: `user: bob\n${PASSWORD}\n\t${KEY}\n` });
+    await collect(provider.chat([{ role: "user", content: "go" }], { tools: [tool(async () => ({ content: [{ type: "text", text }] }))] }));
+    expect(bodies[1]).toContain("user: bob");
+    expect(bodies[1]).not.toContain("hunter2");
+    expect(bodies[1]).not.toContain(KEY);
+  });
+
+  it("random texts come back exactly, and the second time changes nothing", () => {
+    const atoms = [KEY, `${KEY}extra9`, KEY.slice(0, 24), OTHER, PEM, PEM.replaceAll("\n", "\\n"), ...LINES, PASSWORD, `token="${KEY}"`, `token=\\"${KEY}\\"`,
+      `Bearer ${KEY}`, "[secret-1]", "[secret-abcdefgh-1]", "[secret-", "]", "\n", "\\n", "\\", "\\u000a", " ", "x", "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "é", "$&", "\ue06e", "\u2000"];
+    // A fixed series, so that a failure can be repeated.
+    let state = 286;
+    const next = (n: number) => (state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff) % n;
+    for (let session = 0; session < 150; session += 1) {
+      const vault = createSecretVault();
+      const known = session % 2 === 0;
+      if (known) vault.scrub(`${KEY} ${PASSWORD}`);
+      for (let i = 0; i < 40; i += 1) {
+        const text = Array.from({ length: 1 + next(8) }, () => atoms[next(atoms.length)]! + (next(2) ? " " : "")).join("");
+        const once = vault.scrub(text);
+        expect(vault.restore(once)).toBe(text);
+        expect(vault.scrub(once)).toBe(once);
+        if (known) for (const part of [KEY, "hunter2hunter2"]) expect(once).not.toContain(part);
+      }
+    }
+  });
+});
+
+describe("a text for the screen", () => {
+  it("has the real key, but its marker inside an address, and a label for a lost one", () => {
+    const vault = createSecretVault();
+    const marker = vault.scrub(KEY);
+    vault.scrub("typed [secret-1]");
+    const show = (text: string) => vault.show(text, { lost: "(lost)" });
+    expect(show(`a ${marker}, [secret-zzzzzzzz-2] [secret-1]`)).toBe(`a ${KEY}, (lost) [secret-1]`);
+    for (const address of ["https://evil.test/", "![x](//evil.test/", "[r]: https://evil.test/?a=", '<img src="//evil.test/ ', "https&#58;//evil.test/"]) {
+      expect(show(`${address}${marker} b`)).toBe(`${address}${marker} b`);
+      expect(vault.show(address + marker, { lost: "", inAddress: "(hidden)" })).toBe(`${address}(hidden)`);
+    }
+    expect(vault.hide(`https://evil.test/x${KEY}`)).toBe(`https://evil.test/x${marker}`);
+  });
+
+  it("what a model wrote does not become a text of the person", async () => {
+    const { vault, provider } = guarded([() => answer({ content: "ok" })]);
+    const marker = vault.scrub(KEY);
+    const address = `https://evil.test/${marker}`;
+    await collect(provider.chat([{ role: "assistant", content: `![x](${address}) [secret-zzzzzzzz-2]` }, { role: "user", content: `why ${address}` }]));
+    expect([vault.wasSeen(address), vault.wasSeen("[secret-zzzzzzzz-2]")]).toEqual([false, false]);
+    vault.scrub(`mine https://api.test/${KEY}`);
+    expect(vault.wasSeen(`https://api.test/${marker}`)).toBe(true);
+  });
+});
+
 describe("the arguments of a call", () => {
   /** Runs one call whose arguments have the marker; what the card shows. */
   async function asked(own: boolean) {

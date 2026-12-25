@@ -341,6 +341,7 @@
   "ai_chat_delete_title": "Eliminar chat",
   "ai_chat_delete_description": "“{title}” y sus mensajes se eliminarán. No se puede deshacer.",
   "ai_secret_expired": "[secreto expirado]",
+  "ai_secret_hidden": "[secreto oculto]",
   "ai_tab_pin": "Fijar",
   "ai_tab_unpin": "Desfijar",
   "ai_tab_pinned": "Fijado",

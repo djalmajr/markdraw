@@ -341,6 +341,7 @@
   "ai_chat_delete_title": "Excluir conversa",
   "ai_chat_delete_description": "“{title}” e suas mensagens serão excluídas. Não é possível desfazer.",
   "ai_secret_expired": "[segredo expirado]",
+  "ai_secret_hidden": "[segredo oculto]",
   "ai_tab_pin": "Fixar",
   "ai_tab_unpin": "Desafixar",
   "ai_tab_pinned": "Fixado",

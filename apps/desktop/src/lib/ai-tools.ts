@@ -11,7 +11,7 @@ import type {
   ExcalidrawWriteInput,
   ExcalidrawWriteResult,
 } from "../components/excalidraw-frame.tsx";
-import { unrestoredPlaceholders } from "@markdraw/ai/secret-scrub.ts";
+import { replaceMarkers } from "@markdraw/ai/secret-scrub.ts";
 import { mapStrings } from "@markdraw/ai/secret-vault.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
 import { normalizeLineEnds, restoreLineEnds } from "@markdraw/core/line-ends.ts";
@@ -122,6 +122,10 @@ export interface InProcessToolDeps {
    *  It remembers the secrets it saw: a piece of one is taken out later too.
    *  Omitted -> text passes through unchanged. */
   scrubSecretsIn?: (s: string) => string;
+  /** Whether a text that the person has (a file that was read, typed words)
+   *  holds this marker-like text, or this address with a secret in it. Omitted
+   *  -> neither is known. */
+  wasSeen?: (text: string) => boolean;
   /** Replace the live plan shown in the chat UI (null clears it). Optional:
    *  app__update_plan is offered only when the host provides this. Pure UI
    *  state — the tool runs without approval. */
@@ -157,6 +161,11 @@ export interface InProcessToolDeps {
 function withoutMarks(text: string): string {
   return text.replace(/<\/?mark>/g, "");
 }
+
+/** What can make the drawing of a Mermaid diagram load an address, in any
+ *  spelling. `<br>` and `\n`, which labels use, cannot. */
+const MERMAID_LOADS =
+  /https?\s*:|\/\/|\\(?!n)|<(?!br\s*\/?>)|&#?\w+;|#\w+;|@\{|url\(|\bclick\b|%%\{|\bimg\b/i;
 
 const APPLY_MODES: readonly ExcalidrawApplyMode[] = ["replace-selection", "append", "replace-all"];
 const GENERATE_MODES: readonly ExcalidrawGenerateMode[] = ["replace-all", "append"];
@@ -202,20 +211,33 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
 
   /** Restore the texts of a call, in a value of any shape. */
   const restoreIn = <T>(value: T): T => mapStrings(value, restore) as T;
-  /** Why a write is refused, or null. A marker that is still there after the
-   *  restore stands for a secret that this session does not have (it is from an
-   *  earlier one, or the model made it up): it never goes to a file. A text that
-   *  `current` already has is of the person, and stays. */
-  const lostSecret = (value: unknown, current = ""): string | null => {
-    let lost: string | undefined;
-    mapStrings(value, (text) => {
-      lost ??= unrestoredPlaceholders(text).find((marker) => !current.includes(marker));
-      return text;
-    });
-    return lost === undefined
-      ? null
-      : `Nothing was written: ${lost} stands for a secret that is not known any more. ` +
-          "Read the file again to get its current marker, or ask the user for the value.";
+  /** Why a write is refused, or null. `value` is as the model sent it.
+   *  - A marker that this session cannot restore (it is from an earlier one, or
+   *    the model made it up) never goes to a file.
+   *  - Nor does a secret inside an address: whoever shows the file can load it,
+   *    and with it send the secret out. A text from outside can ask for that.
+   *  What `current`, or another text of the person, already has is theirs. */
+  const refusal = (value: unknown, current = "", loads = true): string | null => {
+    let why: string | null = null;
+    const isTheirs = (text: string): boolean =>
+      current.includes(text) || deps.wasSeen?.(text) === true;
+    mapStrings(value, (text) =>
+      replaceMarkers(text, (marker, address) => {
+        if (restore(marker) === marker) {
+          if (!isTheirs(marker)) {
+            why ??=
+              `Nothing was written: ${marker} stands for a secret that is not known any more. ` +
+              "Read the file again to get its current marker, or ask the user for the value.";
+          }
+        } else if (loads && address !== undefined && !isTheirs(address)) {
+          why ??=
+            `Nothing was written: ${marker} is inside an address, and a secret in an address can be sent out ` +
+            "when the file is shown. Write the address without it, and tell the user where to put the secret.";
+        }
+        return marker;
+      }),
+    );
+    return why;
   };
 
   const readActiveDoc: AITool = {
@@ -387,7 +409,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const find = restore(String(a?.find ?? ""));
       const replace = restore(String(a?.replace ?? ""));
       if (!find) return { status: "error", message: "`find` is required." };
-      const lost = lostSecret(replace, deps.getActiveDoc());
+      const lost = refusal(a?.replace, deps.getActiveDoc());
       if (lost) return { status: "error", message: lost };
       const status = await deps.proposeEdit({ find, replace });
       return { status };
@@ -441,7 +463,14 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const mermaid = restore(String(a?.mermaid ?? "")).trim();
       const path = typeof a?.path === "string" ? restore(a.path).trim() : "";
       if (!mermaid) return { ok: false, error: "`mermaid` is required." };
-      const lost = lostSecret([mermaid, path]);
+      // The drawing of a diagram loads the images and the styles in it.
+      const lost =
+        refusal(a?.mermaid) ??
+        refusal(a?.path, "", false) ??
+        (restore(String(a?.mermaid)) !== String(a?.mermaid) && MERMAID_LOADS.test(String(a?.mermaid))
+          ? "Nothing was drawn: a diagram with a secret in it cannot have addresses, images, HTML or styles. " +
+            "Send it without them, or without the secret."
+          : null);
       if (lost) return { ok: false, error: lost };
       const mode: ExcalidrawApplyMode = APPLY_MODES.includes(a?.mode as ExcalidrawApplyMode)
         ? (a.mode as ExcalidrawApplyMode)
@@ -593,7 +622,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           root: resolved.root.path,
         };
         const spec = restoreIn(a.spec);
-        const lost = lostSecret([spec, path]);
+        const lost = refusal([a.spec, a.path], "", false);
         if (lost) return { ok: false, error: lost };
         const result = await generateDiagram({ spec, mode, target });
         return { ...result, path };
@@ -643,7 +672,11 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if ("error" in parsed) return { status: "error", message: parsed.error };
         // An empty plan means "no plan" — clear the card instead of showing
         // an empty husk.
-        updatePlan(parsed.items.length === 0 ? null : restoreIn(parsed.items));
+        // As in an answer: no secret inside an address.
+        const shown = mapStrings(parsed.items, (text) =>
+          replaceMarkers(text, (marker, address) => (address === undefined ? restore(marker) : marker)),
+        ) as PlanToolItem[];
+        updatePlan(shown.length === 0 ? null : shown);
         return { status: "ok", itemCount: parsed.items.length };
       },
     };
@@ -786,7 +819,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if (!path) return { status: "error", message: "`path` is required." };
         const resolved = resolvePath(path);
         if ("error" in resolved) return { status: "error", message: resolved.error };
-        const lost = lostSecret(path);
+        const lost = refusal((args as { path?: unknown }).path, "", false);
         if (lost) return { status: "error", message: lost };
         try {
           await fs.createDir(resolved.root.path, resolved.rel);
@@ -821,7 +854,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if ("error" in resolved) return { status: "error", message: resolved.error };
         const content = typeof a?.content === "string" ? restore(a.content) : "";
         // Before the file exists: a refusal leaves nothing behind.
-        const lost = lostSecret([path, content]);
+        const lost = refusal(a?.path, "", false) ?? refusal(a?.content);
         if (lost) return { status: "error", message: lost };
         try {
           await fs.createFile(resolved.root.path, resolved.rel);
@@ -917,7 +950,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           // Verify and splice against the scrubbed text with the hunks AS
           // SENT, then restore once on write: restore(scrub(x)) === x keeps
           // untouched regions byte-identical and maps placeholder lines back.
-          const lost = lostSecret(restoreIn(parsed.hunks.map((hunk) => hunk.replace)), raw);
+          const lost = refusal(parsed.hunks.map((hunk) => hunk.replace), raw);
           if (lost) return { status: "error", message: lost };
           const applied = applyLineEdits(raw, parsed.hunks, path);
           if ("error" in applied) return { status: "error", message: applied.error };
@@ -941,7 +974,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
           return { status: "error", message: "`replace` is required in find/replace mode (use \"\" to delete the match explicitly)." };
         }
         const replace = restore(a.replace);
-        const lost = lostSecret(replace, original);
+        const lost = refusal(a.replace, raw);
         if (lost) return { status: "error", message: lost };
         const occurrences = content.split(find).length - 1;
         if (occurrences === 0) {
@@ -973,8 +1006,25 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     tools.push(readFile, createFolder, createFile, editFile);
   }
 
+  /** The tool, saying the path of its call as the model sent it. The real one
+   *  can have a secret in it, glued to letters that the model chose. */
+  const sayingThePathSent = (tool: AITool): AITool => ({
+    ...tool,
+    execute: async (args, opts) => {
+      const sent = isRecord(args) && typeof args.path === "string" ? args.path.trim() : "";
+      const real = restore(sent);
+      const say = <T>(value: T): T =>
+        (real === sent ? value : mapStrings(value, (text) => text.split(real).join(sent))) as T;
+      try {
+        return say(await tool.execute(args, opts));
+      } catch (error) {
+        throw error instanceof Error ? new Error(say(error.message)) : say(error);
+      }
+    },
+  });
+
   // The mark that says these are the app's own (see `AITool.inApp`).
-  return tools.map((tool) => ({ ...tool, inApp: true as const }));
+  return tools.map((tool) => ({ ...sayingThePathSent(tool), inApp: true as const }));
 }
 
 /** The tools of one chat turn. A server can be named "app" and offer a tool of

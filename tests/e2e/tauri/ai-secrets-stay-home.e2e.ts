@@ -68,6 +68,13 @@ const received = async (tauri: Tauri): Promise<string[]> =>
 const chatText = (tauri: Tauri) =>
   tauri.evalJs(`(() => document.querySelector('.ai-panel .ai-messages-wrap')?.textContent ?? '')()`);
 
+/** The card of the plan is between the messages and the field. */
+const planText = async (tauri: Tauri) =>
+  String(await tauri.evalJs(`(() => {
+    const panel = document.querySelector('.ai-panel');
+    return Array.from(panel.children).filter((el) => !el.matches('.ai-messages-wrap') && !el.querySelector('.ai-composer-input')).map((el) => el.textContent).join(' ');
+  })()`));
+
 const composer = (screen: Screen) => screen.getByPlaceholder(/ask about|ask anything/i);
 
 /** Types at the start of the document and sends the message that is written, in
@@ -121,6 +128,14 @@ describe("MRK-286 the keys of the person stay on the computer", () => {
       const chat = String(await chatText(tauri));
       expect(chat).toContain(KEY);
       expect(chat).not.toMatch(new RegExp(MARKER));
+
+      // In an address the marker stays: whoever opens it does not get the key.
+      const plan = { items: [{ done: false, text: `use ${KEY} at https://example.test/${KEY}` }] };
+      await composer(screen).fill(`#mock-tool app__update_plan ${JSON.stringify(plan)}`);
+      await composer(screen).press("Enter");
+      await expect
+        .poll(() => planText(tauri), { timeout: 10_000 })
+        .toMatch(new RegExp(`use ${KEY} at https://example\\.test/${MARKER}`));
     },
   );
 });

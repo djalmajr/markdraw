@@ -341,6 +341,7 @@
   "ai_chat_delete_title": "Delete chat",
   "ai_chat_delete_description": "“{title}” and its messages will be deleted. This cannot be undone.",
   "ai_secret_expired": "[expired secret]",
+  "ai_secret_hidden": "[hidden secret]",
   "ai_tab_pin": "Pin",
   "ai_tab_unpin": "Unpin",
   "ai_tab_pinned": "Pinned",
