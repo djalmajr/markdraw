@@ -1,3 +1,4 @@
+import "../lib/happy-dom-nodes.ts";
 import { appendFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal, createComponent, flush, runWithOwner } from "solid-js";
@@ -4176,6 +4177,51 @@ describe("AppState — exportação PDF com diagramas pendentes", () => {
       unregister();
       document.documentElement.classList.remove("dark");
     }
+  });
+});
+
+describe("AppState — export-pdf: a PDF is copied, and the rest is printed (MRK-284)", () => {
+  const show = (state: State, pane: number, name: string) => {
+    const store = state.paneManager.panes()[pane]!;
+    store.setSelectedFile({ kind: "file", name, path: `docs/${name}` });
+    store.setSelectedRootId("r1");
+    flush();
+  };
+
+  it.each([
+    ["paper.pdf", true], ["PAPER.PDF", true],
+    ["notes.md", false], ["notes.adoc", false], ["page.html", false], ["photo.png", false], ["flow.mmd", false],
+  ])("%s: a copy, %s", async (name, copied) => {
+    const saveFileCopy = vi.fn(async () => {});
+    const printPage = vi.fn();
+    await withState(async (state) => {
+      expect(state.exportSavesCopy()).toBe(false);
+      show(state, 0, name);
+      expect(state.exportSavesCopy()).toBe(copied);
+      await state.handleExportPdf();
+    }, { saveFileCopy, printPage });
+    expect(saveFileCopy.mock.calls).toEqual(copied ? [[{ rootId: "r1", path: `docs/${name}`, name }]] : []);
+    expect(printPage).toHaveBeenCalledTimes(copied ? 0 : 1);
+  });
+
+  it("a host that copies no file prints, and says so", async () => {
+    const printPage = vi.fn();
+    await withState(async (state) => {
+      show(state, 0, "paper.pdf");
+      expect(state.exportSavesCopy()).toBe(false);
+      await state.handleExportPdf();
+    }, { printPage });
+    expect(printPage).toHaveBeenCalledOnce();
+  });
+
+  it("a copy that fails leaves the action ready for the next one", async () => {
+    const saveFileCopy = vi.fn(async () => {}).mockRejectedValueOnce(new Error("no dialog"));
+    await withState(async (state) => {
+      show(state, 0, "paper.pdf");
+      await expect(state.handleExportPdf()).rejects.toThrow("no dialog");
+      await state.handleExportPdf();
+    }, { saveFileCopy });
+    expect(saveFileCopy).toHaveBeenCalledTimes(2);
   });
 });
 

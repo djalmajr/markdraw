@@ -142,14 +142,12 @@ function hold(root: ParentNode): Map<string, Finding> {
   return held;
 }
 
-/** Shows the sanitized HTML of a document in `container`. */
-export function showHtml(container: Element, html: string): void {
-  // Nothing in a template loads. The same elements go to the screen: a text
-  // that is read again can become others.
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  const held = hold(template.content);
-  container.replaceChildren(document.importNode(template.content, true));
+/** Shows the clean nodes of a document (`sanitizeHtml`) in `container`. The same
+ *  nodes go to the screen: a text that is read again can become others. */
+export function showHtml(container: Element, nodes: DocumentFragment): void {
+  // They are of a document that is not on the screen, where nothing loads.
+  const held = hold(nodes);
+  container.replaceChildren(document.importNode(nodes, true));
   for (const [id, finding] of held) {
     const button = container.querySelector(`[${NOTICE}="${id}"] > button`);
     if (button) findings.set(button, finding);

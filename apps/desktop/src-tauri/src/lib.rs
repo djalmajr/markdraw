@@ -270,6 +270,40 @@ async fn open_directory_dialog(app: AppHandle) -> Result<Option<String>, String>
     Ok(path.map(|p| p.to_string()))
 }
 
+fn is_pdf_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
+/// How the save dialog opens: what it filters, and where.
+struct SaveDialog {
+    filter: (&'static str, &'static [&'static str]),
+    folder: Option<PathBuf>,
+}
+
+impl SaveDialog {
+    fn new(default_dir: Option<&str>, default_name: &str) -> Self {
+        let is_pdf = is_pdf_name(default_name);
+        let folder = default_dir.map(|dir| {
+            // Ensure the suggested directory exists so the dialog opens into it
+            // (e.g. a not-yet-created `.markdraw/chats`). Best-effort. The one of an
+            // open PDF was there; when it is gone, it must not come back empty.
+            if !is_pdf {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            // Through the components: Windows wants its own separator.
+            Path::new(dir).components().collect()
+        });
+        let filter: (_, &[_]) = if is_pdf {
+            ("PDF", &["pdf"])
+        } else {
+            ("Markdown", &["md", "markdown"])
+        };
+        Self { filter, folder }
+    }
+}
+
 #[tauri::command]
 async fn save_file_dialog(
     app: AppHandle,
@@ -277,16 +311,12 @@ async fn save_file_dialog(
     default_name: String,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
+    let SaveDialog { filter, folder } = SaveDialog::new(default_dir.as_deref(), &default_name);
     let mut builder = app.dialog().file().set_file_name(&default_name);
-    if let Some(dir) = default_dir {
-        // Ensure the suggested directory exists so the dialog opens into it
-        // (e.g. a not-yet-created `.markdraw/chats`). Best-effort.
-        let _ = std::fs::create_dir_all(&dir);
-        builder = builder.set_directory(std::path::PathBuf::from(&dir));
+    if let Some(folder) = folder {
+        builder = builder.set_directory(folder);
     }
-    let path = builder
-        .add_filter("Markdown", &["md", "markdown"])
-        .blocking_save_file();
+    let path = builder.add_filter(filter.0, filter.1).blocking_save_file();
     Ok(path.map(|p| p.to_string()))
 }
 
@@ -465,6 +495,65 @@ async fn copy_path(
         })
         .await
 }
+
+/// Why there is no copy: the file could not be read, or the copy not written.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "step", content = "message", rename_all = "lowercase")]
+enum CopyError {
+    Read(String),
+    Write(String),
+}
+
+/// Copies a file of an OPEN folder to the place the person picked in the save
+/// dialog, byte for byte. As in `read_file_bytes_confined`, `root` counts only
+/// when it is, string for string, one that `mcp_set_roots` holds.
+#[tauri::command]
+async fn save_file_copy<R: Runtime>(
+    place: Place,
+    webview: tauri::Webview<R>,
+    root: String,
+    relative_path: String,
+    target: String,
+    registry: tauri::State<'_, std::sync::Arc<mcp_server::Registry>>,
+) -> Result<(), CopyError> {
+    if webview.label() != "main" {
+        return Err(CopyError::Read(media_read::NOT_ALLOWED.message.into()));
+    }
+    let registry = registry.inner().clone();
+    place
+        .run(move |_| {
+            let source = registry
+                .with_root(&root, |canonical| {
+                    resolve_within_root(canonical, &relative_path)
+                })
+                .unwrap_or_else(|| Err(media_read::NOT_ALLOWED.message.into()));
+            Ok(source
+                .map_err(CopyError::Read)
+                .and_then(|source| save_file_copy_impl(&source, Path::new(&target))))
+        })
+        .await
+        .map_err(CopyError::Write)?
+}
+
+fn save_file_copy_impl(source: &Path, target: &Path) -> Result<(), CopyError> {
+    let read = |error: std::io::Error| CopyError::Read(error.to_string());
+    // Before opening: opening a pipe waits for its other end.
+    if !std::fs::metadata(source).map_err(read)?.is_file() {
+        return Err(CopyError::Read(media_read::NOT_REGULAR.message.into()));
+    }
+    let content = std::fs::read(source).map_err(read)?;
+    // The file itself, by any of its names: it already has this content.
+    if safe_write::is_same_file(source, target) {
+        return Ok(());
+    }
+    // No copy reads the target now: one that started waits for this operation,
+    // and this one waited for the others.
+    safe_write::write_beside_copies(target, &content, || {})
+        .map_err(|error| CopyError::Write(error.to_string()))
+}
+
+#[cfg(test)]
+mod save_file_copy_tests;
 
 #[tauri::command]
 async fn move_path(
@@ -2148,6 +2237,7 @@ pub fn run() {
             mcp_server_set_settings,
             open_directory_dialog,
             save_file_dialog,
+            save_file_copy,
             read_dir,
             read_file,
             read_file_relative,

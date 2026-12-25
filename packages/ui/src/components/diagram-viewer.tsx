@@ -6,9 +6,11 @@ import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 
 interface DiagramViewerProps {
-  /** outerHTML of the SVG to display, or null when closed */
-  svg: string | null;
+  /** A copy of the SVG to display, with its styles, or null when closed */
+  svg: Element[] | null;
   onClose: () => void;
+  /** A click or a middle click on the diagram: a link in it is a link of the document. */
+  onLinkClick?: (event: MouseEvent) => void;
   portalHost?: HTMLElement;
 }
 
@@ -57,7 +59,7 @@ export function DiagramViewer(props: DiagramViewerProps) {
     pz.reset();
     queueMicrotask(() => {
       if (!transformRef) return;
-      transformRef.innerHTML = svg;
+      transformRef.replaceChildren(...svg);
       const svgEl = getSvgEl();
       if (svgEl) {
         // Intrinsic dimensions from viewBox or width/height attrs, fit within
@@ -160,7 +162,12 @@ export function DiagramViewer(props: DiagramViewerProps) {
         >
           <div
             class="diagram-viewer-transform"
-            ref={(el) => (transformRef = el)}
+            ref={(el) => {
+              transformRef = el;
+              for (const type of ["click", "auxclick"] as const) {
+                el.addEventListener(type, (event) => props.onLinkClick?.(event));
+              }
+            }}
             style={`transform: translate(${pz.tx()}px, ${pz.ty()}px)`}
           />
         </div>

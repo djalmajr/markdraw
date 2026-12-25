@@ -1,3 +1,4 @@
+import "../lib/happy-dom-nodes.ts";
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -4864,6 +4865,138 @@ describe("the mounted app restores the saved session at startup", () => {
       await written();
       expect(onDisk()).toEqual(["one", "kept"]);
     }, APP_TIMEOUT);
+
+    describe("the assistant generates into a drawing of the person (MRK-293)", () => {
+      const picture = (id: string, bytes = "iVBORw0KGgo=") => ({ id, mimeType: "image/png", dataURL: `data:image/png;base64,${bytes}`, created: 1, lastRetrieved: 2 });
+      const image = (id: string, fileId: string) => ({ ...box(id), type: "image", fileId, status: "saved", scale: [1, 1], fromAnotherApp: { note: id } });
+      const APP_STATE = { viewBackgroundColor: "#fff9db", gridSize: 40, gridStep: 5, gridModeEnabled: true, theme: "dark", fromAnotherApp: [1, null] };
+      const ROOT = { author: { name: "somebody" }, tags: ["x", null] };
+      const FILES = { one: picture("one"), twice: picture("twice", "AAAA"), unused: picture("unused", "BBBB") };
+      const SHAPES = [image("a", "one"), image("b", "twice"), image("c", "twice")];
+      const drawing = (over: Record<string, unknown> = {}) =>
+        ({ ...ROOT, type: "excalidraw", version: 2, source: "https://excalidraw.com", elements: SHAPES, appState: APP_STATE, files: FILES, ...over });
+      type SavedDrawing = Record<string, unknown> & { elements: Shapes; files: Record<string, unknown> };
+      const saved = () => JSON.parse(disk.get(DRAWING)!) as SavedDrawing;
+      const generated = async (mode: "append" | "replace-all") => {
+        expect(await (await generate(mode)).within(5_000)).toMatchObject({ ok: true });
+        await written();
+        return saved();
+      };
+      /** The file is the one of the person, with the new shapes below. */
+      const expectAppended = (file: SavedDrawing, before: ReturnType<typeof drawing>) => {
+        const { elements, ...rest } = file;
+        const mine = before.elements as Shapes;
+        // The text, not only the value: a picture is the same byte for byte.
+        expect(JSON.stringify(elements.slice(0, mine.length))).toBe(JSON.stringify(mine));
+        expect(JSON.stringify(rest.files)).toBe(JSON.stringify(before.files));
+        expect(rest).toEqual({
+          ...ROOT, type: "excalidraw", version: 2, source: "markdraw", appState: before.appState, files: before.files,
+        });
+        const added = elements.slice(mine.length);
+        expect(added.map(({ type }) => type)).toContain("rectangle");
+        const bottom = Math.max(...mine.map((shape) => shape.y! + shape.height!));
+        for (const shape of added) expect(shape.y).toBeGreaterThan(bottom);
+      };
+
+      it.each<[string, Record<string, unknown>]>([
+        ["a picture, one used twice and one that no shape uses", {}],
+        ["a file of an older version", { version: 1, source: "https://www.excalidraw.com" }],
+        ["no pictures", { elements: [box("a")], files: {} }],
+        ["20 MB of pictures", { files: { ...FILES, one: picture("one", "QUJD".repeat(5 * 1024 * 1024)) } }],
+      ])("append keeps every field of a closed drawing: %s", async (_what, over) => {
+        const before = drawing(over);
+        disk.set(DRAWING, JSON.stringify(before, null, 2));
+        setOpenRoots([{ id: workspace, path: workspace }]);
+        await mountApp({ answer: diskAnswer });
+        const call = await generate("append");
+        await call.within(100);
+        answerScene();
+        expect(await call.within(20_000)).toMatchObject({ ok: true });
+        await written();
+        expectAppended(saved(), before);
+      }, APP_TIMEOUT);
+
+      it("append keeps every field of the drawing on the screen, in both panes, twice in a row", async () => {
+        disk.set(DRAWING, JSON.stringify(drawing()));
+        await mountDrawing(1);
+        for (const pane of [0, 1]) Object.assign(guest(pane), { getScene: async () => ({ elements: [] }) });
+        const first = await generated("append");
+        expectAppended(first, drawing());
+        for (const pane of [0, 1]) expect(guest(pane).drawingData).toEqual({ elements: first.elements, appState: APP_STATE, files: FILES });
+        expectAppended(await generated("append"), drawing({ elements: first.elements }));
+      }, APP_TIMEOUT);
+
+      it("append keeps the pictures of a change that was not saved", async () => {
+        disk.set(DRAWING, JSON.stringify(drawing()));
+        await mountDrawing();
+        answerScene();
+        const pasted = { ...FILES, pasted: picture("pasted", "CCCC") };
+        const shapes = [...SHAPES, image("d", "pasted")];
+        await guest().save({ elements: shapes, files: pasted, appState: { viewBackgroundColor: "#ffc9c9" } } as never);
+        expect(saved().files).not.toHaveProperty("pasted");
+        const file = await generated("append");
+        expect(JSON.stringify(file.files)).toBe(JSON.stringify(pasted));
+        expect(JSON.stringify(file.elements.slice(0, 4))).toBe(JSON.stringify(shapes));
+        expect(file.elements.length).toBeGreaterThan(4);
+        expect(file.appState).toMatchObject({ viewBackgroundColor: "#ffc9c9" });
+      }, APP_TIMEOUT);
+
+      it("append keeps what somebody else wrote in the file while it is on the screen", async () => {
+        disk.set(DRAWING, JSON.stringify(drawing({ files: {} })));
+        await mountDrawing();
+        answerScene();
+        const theirs = drawing({ elements: [image("theirs", "new")], files: { new: picture("new", "DDDD") }, appState: { gridSize: 10 } });
+        disk.set(DRAWING, JSON.stringify(theirs));
+        expectAppended(await generated("append"), theirs);
+      }, APP_TIMEOUT);
+
+      it("nothing is written when the change on the screen meets one of somebody else", async () => {
+        disk.set(DRAWING, JSON.stringify(drawing()));
+        await mountDrawing();
+        answerScene();
+        await guest().save({ elements: [box("mine")], files: FILES } as never);
+        const theirs = JSON.stringify(drawing({ files: { new: picture("new") } }));
+        disk.set(DRAWING, theirs);
+        expect(await (await generate("append")).within(5_000)).toMatchObject({ ok: false });
+        await written();
+        expect(disk.get(DRAWING)).toBe(theirs);
+        // The queue is shared with the next test: its change lands once the file is back.
+        disk.set(DRAWING, JSON.stringify(drawing()));
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
+        await written();
+        expect(onDisk()).toEqual(["mine"]);
+      }, APP_TIMEOUT);
+
+      it("replace-all takes the shapes and their pictures away, and keeps the preferences and the unknown fields", async () => {
+        disk.set(DRAWING, JSON.stringify(drawing()));
+        await mountDrawing();
+        answerScene();
+        const { elements, ...rest } = await generated("replace-all");
+        expect(rest).toEqual({ ...ROOT, type: "excalidraw", version: 2, source: "markdraw", appState: APP_STATE, files: {} });
+        expect(elements.length).toBeGreaterThan(0);
+        expect(elements.filter(({ id }) => ["a", "b", "c"].includes(id))).toEqual([]);
+      }, APP_TIMEOUT);
+
+      it.each([["a blank file", ""], ["a new file", undefined]])("%s starts with a white background and no grid", async (_what, text) => {
+        if (text === undefined) disk.delete(DRAWING);
+        else disk.set(DRAWING, text);
+        setOpenRoots([{ id: workspace, path: workspace }]);
+        await mountApp({
+          answer: (command, args) => command === "create_file"
+            ? (async () => { disk.set(`${args.root}/${args.relative}`, ""); })()
+            : diskAnswer(command, args),
+        });
+        const call = await generate("append");
+        await call.within(100);
+        answerScene();
+        expect(await call.within(20_000)).toMatchObject({ ok: true });
+        const { elements, ...rest } = saved();
+        expect(elements.length).toBeGreaterThan(0);
+        expect(rest).toEqual({
+          type: "excalidraw", version: 2, source: "markdraw", files: {}, appState: { gridSize: null, viewBackgroundColor: "#ffffff" },
+        });
+      }, APP_TIMEOUT);
+    });
 
     it("the assistant hears at once why a file could not be opened", async () => {
       disk.set(DRAWING, "{ not a drawing");

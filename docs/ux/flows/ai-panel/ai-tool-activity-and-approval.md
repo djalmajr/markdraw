@@ -21,6 +21,7 @@ coverage:
   - `packages/ui/src/components/ai-conversation-scope.vtest.tsx`
   - `tests/e2e/tauri/chat-approval-scope.e2e.ts`
   - `packages/ui/src/composables/desktop-ai-secrets.vtest.ts`
+  - `tests/e2e/tauri/generated-diagram-keeps-pictures.e2e.ts`
 files:
   - packages/ui/src/components/ai-message.tsx
   - packages/ui/src/components/ai-tool-approval.tsx
@@ -59,6 +60,7 @@ Deixar o assistente ler o workspace mantendo o controle sobre as ações.
 8. No cartão ("Source") e no chat exportado, uma ferramenta do aplicativo diz "Markdraw". Na linha da ferramenta ela não diz a origem. A de um servidor MCP diz o id dele nos três lugares, também quando o id é "app".
 9. Com um cartão aberto, **fechar o chat**, ou **fechar uma pasta que estava aberta quando ele pediu** → é uma recusa: nada é executado. Esconder o painel não é resposta: o cartão está lá quando o painel abre.
 10. No cartão, uma senha ou chave que o aplicativo reconhece aparece como será usada: numa ferramenta do aplicativo, o valor real, que é o que vai para o arquivo; na de um servidor MCP, o marcador `[secret-…]`, que é o que o servidor recebe.
+11. **Pedir um diagrama em um desenho que já existe** (com o mock: `#mock-tool app__excalidraw_generate {"path": "a.excalidraw", "mode": "append", "spec": {"nodes": [{"id": "a", "lane": "l", "title": "A"}], "edges": []}}`) → as formas novas ficam abaixo das que estavam lá, e o arquivo mantém as imagens, o fundo, a grade e o tema. Com `"mode": "replace-all"`, as formas e as imagens saem, e o fundo, a grade e o tema ficam.
 
 ## Resultado esperado
 A atividade de cada ferramenta fica visível e a aprovação decide exatamente uma vez, seja aceitando, seja negando.

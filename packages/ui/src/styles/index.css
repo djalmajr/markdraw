@@ -4894,13 +4894,15 @@ kbd.shortcuts-help-key {
     transform: none !important;
   }
 
-  /* A page of a PDF with a zoom is wider than the paper. */
-  .media-pdf-doc {
-    flex-shrink: 1;
+  /* The document of the pane in use is exported, and a PDF beside it is not: only
+     its pages near the view are drawn, and the others would be blank paper. */
+  .panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active):has(.media-viewer-pdf),
+  .panes-container:has(.pane-view:not(.pane-view-active) .media-viewer-pdf) > .pane-splitter {
+    display: none !important;
   }
 
-  .media-pdf-page {
-    max-width: 100%;
+  .panes-container:has(.pane-view:not(.pane-view-active) .media-viewer-pdf) > .pane-view-active {
+    flex: 1 !important;
   }
 }
 

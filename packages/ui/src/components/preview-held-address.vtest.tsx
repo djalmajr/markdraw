@@ -1,5 +1,6 @@
 // MRK-286: what a document loads by itself. The converters, the sanitizer and
 // the component are the real ones. What is read is the mounted HTML.
+import "../lib/happy-dom-nodes.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -9,7 +10,7 @@ import { createSecretVault } from "@markdraw/ai/secret-vault.ts";
 import { aroundSecrets } from "@markdraw/ai/secret-scrub.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { setSecretFinder } from "../lib/held-address.ts";
-import { extractTocFromHtml, sanitizeHtmlFragment } from "../lib/html-fragment.ts";
+import { extractTocFromHtml, sanitizeHtml } from "../lib/html-fragment.ts";
 
 const drawn = vi.hoisted(() => ({ mermaid: [] as string[], kroki: [] as string[], svg: "<svg><g></g></svg>" }));
 vi.mock(import("../lib/mermaid-frame.ts"), async (original) => ({
@@ -240,7 +241,7 @@ it("anything else is as before: images of other places and of the folder, links,
   const page = show(html);
   expect(page.notices()).toHaveLength(0);
   const plain = document.createElement("div");
-  plain.innerHTML = sanitizeHtmlFragment(html);
+  plain.append(sanitizeHtml(html));
   const attributes = (root: Element) => Array.from(root.querySelectorAll("img, a, p"), (el) => el.outerHTML.replace(/ class="[^"]*"/g, ""));
   expect(attributes(page.article()).map((el) => el.replace(/<\/?div>/g, ""))).toEqual(attributes(plain));
 });

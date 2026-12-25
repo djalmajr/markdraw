@@ -41,6 +41,27 @@ describe("UpdateAvailableDialog — pre-install state", () => {
     flush();
     expect(onInstall).toHaveBeenCalledTimes(1);
   });
+
+  it("opens a link of the notes outside the app, with the left and the middle button", () => {
+    const onOpenExternal = vi.fn();
+    render(() => (
+      <UpdateAvailableDialog
+        {...BASE}
+        notes="[site](https://example.com/a) and [file](other.md)"
+        onOpenExternal={onOpenExternal}
+        onInstall={() => {}}
+        onDismiss={() => {}}
+      />
+    ));
+    const press = (name: string, type: string, button: number) =>
+      screen.getByRole("link", { name }).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button }));
+    expect(press("site", "click", 0)).toBe(false);
+    expect(press("site", "auxclick", 1)).toBe(false);
+    press("site", "auxclick", 2);
+    expect(onOpenExternal.mock.calls).toEqual([["https://example.com/a"], ["https://example.com/a"]]);
+    expect(press("file", "click", 0)).toBe(false);
+    expect(onOpenExternal).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("UpdateAvailableDialog — download progress (DJA-34)", () => {

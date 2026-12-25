@@ -1,3 +1,4 @@
+import "../lib/happy-dom-nodes.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal, flush } from "solid-js";
 import { switchLocale } from "@markdraw/i18n/solid";
@@ -188,11 +189,15 @@ function flowchartSvg(id: string) {
   </svg>`;
 }
 
-function readSvgInsertion(block: HTMLElement) {
+function readDrawingsAsSvg() {
   // happy-dom's HTML parser drops the SVG style and its following nodes.
-  vi.spyOn(block, "innerHTML", "set").mockImplementation((markup) => {
-    const svg = new DOMParser().parseFromString(markup, "image/svg+xml").documentElement;
-    block.replaceChildren(document.importNode(svg, true));
+  const parse = DOMParser.prototype.parseFromString;
+  vi.spyOn(DOMParser.prototype, "parseFromString").mockImplementation(function (this: DOMParser, markup, type) {
+    if (type !== "text/html" || !String(markup).startsWith("<svg")) return parse.call(this, markup, type);
+    const svg = parse.call(this, markup, "image/svg+xml").documentElement;
+    const page = parse.call(this, "", type);
+    page.body.append(page.importNode(svg, true));
+    return page;
   });
 }
 
@@ -1129,7 +1134,7 @@ describe("Preview — Mermaid no iframe e exportação", () => {
       try {
         render(() => <Preview {...props({ html: doc(source) })} />, { container: scroller });
         const block = scroller.querySelector<HTMLElement>("article .mermaid")!;
-        readSvgInsertion(block);
+        readDrawingsAsSvg();
         await waitFor(() => expect(scroller.querySelector("article .mermaid svg")).not.toBeNull());
         const svg = scroller.querySelector("article .mermaid svg")!;
         const originalId = path === "render" ? ctl.ids[0]! : cachedId;
@@ -1168,7 +1173,7 @@ describe("Preview — Mermaid no iframe e exportação", () => {
     try {
       const html = doc(...[renderedSource, cachedSource].map((source) => source.replaceAll(">", "&gt;")));
       render(() => <Preview {...props({ html })} />, { container: scroller });
-      scroller.querySelectorAll<HTMLElement>("article .mermaid").forEach(readSvgInsertion);
+      readDrawingsAsSvg();
       await waitFor(() => expect(scroller.querySelectorAll("article .mermaid svg")).toHaveLength(2));
 
       expect(ctl.calls).toEqual([renderedSource]);

@@ -95,7 +95,7 @@ Cobertura existente por jornada, conforme o relatório de descoberta aprovado. `
 | `mcp-external-client-approval` | partial | `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:24`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:42` |
 | `settings-connect-provider` | no | `packages/ui/src/components/settings-dialog.vtest.tsx:64`, `packages/ui/src/components/settings-dialog.vtest.tsx:95`, `packages/ui/src/components/settings-dialog.vtest.tsx:140` |
 | `toolbar-menu-and-native-menu` | partial | `apps/desktop/src/lib/tray.test.ts` |
-| `export-pdf` | partial | `packages/core/src/command-palette.test.ts:36` |
+| `export-pdf` | partial | `packages/core/src/command-palette.test.ts:36`, `packages/ui/src/composables/desktop-export-pdf.vtest.ts`, `packages/ui/src/composables/create-app-state.vtest.tsx`, `apps/desktop/src-tauri/src/lib.rs`, `tests/e2e/tauri/export-open-pdf.e2e.ts` |
 | `about-and-updates` | no | `apps/desktop/src/lib/updater-drain.test.ts`, `apps/desktop/src/lib/updater-install.test.ts`, `apps/desktop/src/lib/updater-progress.test.ts`, `apps/desktop/src/lib/updater-window.test.ts` |
 
 ## Medir o que foi exercitado

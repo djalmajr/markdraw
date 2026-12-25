@@ -88,6 +88,19 @@ pub(crate) fn write_beside_copies(
     Err(ErrorKind::ResourceBusy.into())
 }
 
+/// Do both paths name one file, through links or by a second name of it?
+pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
+    let identity_at = |path: &Path| {
+        // Before opening: opening a pipe waits for its other end.
+        let regular = fs::metadata(path).is_ok_and(|m| m.is_file());
+        regular.then(|| File::open(path).and_then(|file| identity(&file)).ok())?
+    };
+    match (identity_at(a), identity_at(b)) {
+        (Some(a), Some(b)) => (a.volume, a.file) == (b.volume, b.file),
+        _ => false,
+    }
+}
+
 /// Is this the name of a file that only exists during a save (or was left by a
 /// crash in the middle of one)? The tree, the search and the watchers skip it.
 pub(crate) fn is_temporary(name: &OsStr) -> bool {
@@ -1323,6 +1336,26 @@ mod tests {
                 set_attribute(&doc, "user.tag", b"red");
                 let replaced = failing(libc::SYS_fsetxattr, errno, || replaced_by_a_save(&doc));
                 assert!(!replaced, "{errno}");
+            }
+        }
+
+        #[test]
+        fn a_copy_that_fails_leaves_no_half_file_and_keeps_the_one_there() {
+            let (dir, source) = folder_with_doc();
+            let (fresh, taken) = (dir.path().join("fresh.pdf"), dir.path().join("taken.pdf"));
+            fs::write(&taken, "there before").unwrap();
+            for (program, errno) in [
+                (writes(libc::ENOSPC), libc::ENOSPC),
+                (refusing(libc::SYS_fsync, libc::EIO), libc::EIO),
+            ] {
+                for target in [&fresh, &taken] {
+                    let failed = with_filter(program.clone(), || {
+                        crate::save_file_copy_impl(&source, target)
+                    });
+                    assert_eq!(failed, Err(crate::CopyError::Write(text(errno))));
+                }
+                assert_eq!(read(&taken), "there before");
+                assert_eq!(names(dir.path()), ["doc.md", "taken.pdf"]);
             }
         }
 

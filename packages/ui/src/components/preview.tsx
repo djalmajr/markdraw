@@ -40,7 +40,7 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { sanitizeHtmlFragment } from "../lib/html-fragment.ts";
+import { clickedLink, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import "katex/dist/katex.min.css";
@@ -253,16 +253,25 @@ function visibleMermaidAnchor(
   return findVisibleTop(article, 0) ?? crossing;
 }
 
+/** The type and the source come from the document, and the message from the
+ *  library or the service: all of it is text, never markup. */
+function diagramError(text: string): HTMLElement {
+  const pre = document.createElement("pre");
+  pre.className = "mermaid-error";
+  pre.textContent = text;
+  return pre;
+}
+
 function replaceMermaidPlaceholder(
   block: HTMLElement,
-  html: string,
+  content: Node,
   article: HTMLElement,
   root: HTMLElement | null,
   onDiagram: (block: HTMLElement) => void,
   isAnchorTracking: () => boolean,
 ): void {
   const anchor = root && !isAnchorTracking() ? visibleMermaidAnchor(block, article, root) : undefined;
-  block.innerHTML = html;
+  block.replaceChildren(content);
   block.style.color = "";
   block.style.fontStyle = "";
   block.style.minHeight = "";
@@ -290,7 +299,8 @@ function insertMermaidSvg(
   const prepared = prepareMermaidSvg(svg);
   const html = uniqueMermaidIds(prepared?.html ?? svg, prepared?.hasLocalCss ?? true);
   if (prepared) styles.add(prepared.className, prepared.css);
-  replaceMermaidPlaceholder(block, html, article, root, onDiagram, isAnchorTracking);
+  const drawing = document.importNode(sanitizeDrawing(html), true);
+  replaceMermaidPlaceholder(block, drawing, article, root, onDiagram, isAnchorTracking);
   return prepared?.className;
 }
 
@@ -348,10 +358,8 @@ async function renderOneMermaidBlock(
     mermaidCache.set(key, svg, className);
   } catch (e: any) {
     if (isStale(gen)) return;
-    const errMsg = e?.message || "Unknown error";
-    const escaped = source.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const html = `<pre class="mermaid-error">Mermaid error: ${errMsg.replace(/</g, "&lt;")}\n\n${escaped}</pre>`;
-    replaceMermaidPlaceholder(block, html, article, root, onDiagram, isAnchorTracking);
+    const error = diagramError(`Mermaid error: ${e?.message || "Unknown error"}\n\n${source}`);
+    replaceMermaidPlaceholder(block, error, article, root, onDiagram, isAnchorTracking);
   }
 }
 
@@ -521,13 +529,11 @@ async function renderKrokiBlocks(
       if (isStale(gen)) return;
       block.style.color = "";
       block.style.fontStyle = "";
-      // renderKroki returns SVG from an external service, sanitize before inject
-      showHtml(block, sanitizeHtmlFragment(svg));
+      // renderKroki returns SVG from an external service
+      showHtml(block, sanitizeHtml(svg));
     } catch (e: any) {
       if (isStale(gen)) return;
-      const escaped = source.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      // Error message is escaped above
-      block.innerHTML = `<pre class="mermaid-error">Kroki error (${type}): ${e?.message || "Unknown"}\n\n${escaped}</pre>`;
+      block.replaceChildren(diagramError(`Kroki error (${type}): ${e?.message || "Unknown"}\n\n${source}`));
       block.style.color = "";
       block.style.fontStyle = "";
     }
@@ -935,7 +941,7 @@ export function Preview(props: PreviewProps) {
   let renderedPreview: RenderedPreview | undefined;
   let lastTheme: boolean | undefined;
   const [overlayHost, setOverlayHost] = createSignal<HTMLElement | undefined>(undefined);
-  const [viewerSvg, setViewerSvg] = createSignal<string | null>(null);
+  const [viewerSvg, setViewerSvg] = createSignal<Element[] | null>(null);
   const [viewerImage, setViewerImage] = createSignal<string | null>(null);
   // HTML currently attached to the article, not the previous document.
   const [renderedHtml, setRenderedHtml] = createSignal<string | null>(null);
@@ -1458,11 +1464,20 @@ export function Preview(props: PreviewProps) {
       return;
     }
 
-    const anchor = (e.target as HTMLElement).closest("a");
-    if (!anchor) return;
+    followLink(e);
+  }
 
-    const href = anchor.getAttribute("href");
-    if (!href) return;
+  /** No link of a document is left to the browser: it would put another page
+   *  in the place of the app. */
+  function followLink(e: MouseEvent) {
+    const link = clickedLink(e);
+    if (!link) return;
+
+    const href = linkAddress(link);
+    if (!href) {
+      e.preventDefault();
+      return;
+    }
 
     // Handle #anchor links (TOC items, section links)
     if (href.startsWith("#")) {
@@ -1555,7 +1570,10 @@ export function Preview(props: PreviewProps) {
     cleanupToc = undefined;
     if (!container) return;
     const fresh = articleRef?.querySelector<HTMLElement>("#toc") ?? null;
-    if (fresh) tocNode = fresh;
+    if (fresh) {
+      tocNode = fresh;
+      watchOutline(fresh, followLink);
+    }
     const toc = tocNode;
     container.textContent = "";
     if (toc) container.appendChild(toc);
@@ -1575,13 +1593,17 @@ export function Preview(props: PreviewProps) {
     },
   );
 
+  function watchArticle(article: HTMLElement) {
+    article.addEventListener("click", handleClick);
+    article.addEventListener("auxclick", followLink);
+  }
+
   function replaceArticle(next: HTMLElement) {
-    articleRef!.removeEventListener("click", handleClick);
     articleRef!.replaceWith(next);
     articleRef = next;
     next.classList.add("doc-body");
     next.classList.toggle("doc-tables-wrap", untrack(() => props.wrapTables));
-    next.addEventListener("click", handleClick);
+    watchArticle(next);
     setActiveArticle(next);
   }
 
@@ -1771,6 +1793,7 @@ export function Preview(props: PreviewProps) {
       const tocContainer = untrack(() => props.tocContainer);
       const toc = cached ? cached.toc : container.querySelector<HTMLElement>("#toc") ?? undefined;
       tocNode = toc;
+      if (toc && !cached) watchOutline(toc, followLink);
       preview.toc = toc;
       renderedPreview = preview;
       if (tocContainer) {
@@ -1832,11 +1855,10 @@ export function Preview(props: PreviewProps) {
       return;
     }
 
-    const sanitizedHtml = sanitizeHtmlFragment(_html);
     const container = isNewDocument ? document.createElement("div") : preview.article;
     const scrollContainer = articleRef.closest(".content");
     const prevScrollTop = scrollContainer?.scrollTop ?? 0;
-    keepHeldFocus(container, () => showHtml(container, sanitizedHtml));
+    keepHeldFocus(container, () => showHtml(container, sanitizeHtml(_html)));
     if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
     wrapTablesForScroll(container);
@@ -1978,7 +2000,7 @@ export function Preview(props: PreviewProps) {
           onClose={() => props.onSearchOpenChange(false)}
         />
       </Show>
-      <DiagramViewer svg={viewerSvg()} onClose={() => setViewerSvg(null)} />
+      <DiagramViewer svg={viewerSvg()} onClose={() => setViewerSvg(null)} onLinkClick={followLink} />
       <ImageLightbox src={viewerImage()} onClose={() => setViewerImage(null)} />
       <Show when={sizeMenuImg()}>
         <Portal>
@@ -2020,7 +2042,7 @@ export function Preview(props: PreviewProps) {
           ref={(el) => {
             articleRef = el;
             el.classList.toggle("doc-tables-wrap", untrack(() => props.wrapTables));
-            el.addEventListener("click", handleClick);
+            watchArticle(el);
             setActiveArticle(el);
           }}
           class="doc-body"

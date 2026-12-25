@@ -9,13 +9,18 @@ preconditions:
 walkable: partial
 coverage:
   - `packages/core/src/command-palette.test.ts:36`
-  - `packages/ui/src/components/media-viewer.vtest.tsx`
+  - `packages/ui/src/composables/desktop-export-pdf.vtest.ts`
+  - `packages/ui/src/composables/create-app-state.vtest.tsx`
+  - `apps/desktop/src-tauri/src/lib.rs`
+  - `tests/e2e/tauri/export-open-pdf.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - packages/core/src/command-palette.ts
   - apps/desktop/src/lib/menu.ts
   - packages/ui/src/composables/create-app-state.ts
-  - packages/ui/src/components/media-viewer.tsx
+  - packages/ui/src/styles/index.css
+  - apps/desktop/src/app.tsx
+  - apps/desktop/src-tauri/src/lib.rs
 blocked: "it needs the save dialog of the system"
 ---
 
@@ -26,10 +31,16 @@ Compartilhar um documento pronto como PDF.
 1. Na barra de ferramentas, **abrir o ⋯ e clicar em "Export PDF"** (ou executar "Export PDF" na paleta de comandos) → o diálogo nativo Salvar Como abre.
 2. **Escolher o destino** → o PDF é escrito nesse caminho.
 3. Variação: sem arquivo aberto, a ação fica indisponível.
-4. Variação: **exportar com um PDF aberto** → o arquivo exportado tem todas as páginas do PDF, inteiras, qualquer que seja o zoom. A barra do visualizador mostra "Loading…" enquanto as páginas são preparadas, e o diálogo abre em seguida. Um segundo clique nesse tempo não abre outra exportação. Depois do diálogo, com o arquivo salvo ou não, a página, o zoom e a posição são os de antes.
-   - Um PDF muito longo sai com menos pontos por página: até 52 páginas A4 com 200 por polegada, e cerca de 100 com 200 páginas.
-   - Uma página que não pode ser desenhada sai em branco, e as outras saem normalmente.
-5. Variação: **trocar de aba ou fechar o PDF enquanto as páginas são preparadas** → a exportação termina ali, sem abrir o diálogo.
+4. Variação: **com um PDF aberto no painel em uso** → a ação se chama "Save a copy…" ("Salvar uma cópia…", "Guardar una copia…") no ⋯, na paleta de comandos e no menu nativo. **Clicar nela** → o diálogo Salvar Como abre na pasta do PDF, com o nome dele. **Escolher o destino** → o arquivo escolhido é uma cópia exata do PDF como ele está no disco naquele momento, com o texto, os links e a nitidez do original. Nada é impresso.
+   - **Cancelar o diálogo** → nada é gravado, e nenhum aviso aparece.
+   - **Escolher o próprio PDF** → ele fica como estava.
+   - **Trocar de aba, de documento ou de painel com o diálogo aberto** → a cópia é do PDF que foi pedido. Um segundo pedido nesse tempo não abre outro diálogo.
+   - **O PDF sumiu ou não pode ser lido** → o aviso "Couldn't open “paper.pdf”" aparece, e nenhum arquivo é criado.
+   - **O destino não aceita a cópia** (disco cheio, pasta sem permissão) → o aviso diz que o arquivo não pôde ser salvo e por quê. Um arquivo que já estava lá continua inteiro, com uma exceção: quando o sistema não deixa trocar o arquivo de uma vez, ele é regravado no lugar, e uma falha no meio (um disco que enche) pode deixá-lo vazio ou incompleto. Isso vale para um arquivo com mais de um hard link, um de outro dono, ou um em uma pasta que não aceita arquivos novos. O PDF original não é tocado em nenhum caso.
+5. Variação: **com a tela dividida** → a ação é a do painel em uso. Com um PDF no outro painel, o papel tem só o documento exportado, na largura toda. Um documento ou uma imagem no outro painel sai ao lado.
+6. Variação: **com uma imagem ou um desenho aberto** → a ação se chama "Export PDF" e imprime o que está na tela.
+
+A ação não tem um atalho de teclado.
 
 ## Resultado esperado
 O PDF aparece no caminho escolhido. A rota está provada no código; o diálogo Salvar Como é nativo, por isso o fluxo é parcial.

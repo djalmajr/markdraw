@@ -42,8 +42,8 @@ skip:
 Alcançar as ações de nível de aplicativo.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. Na barra de ferramentas, **clicar no ⋯** ("Menu") → "Open Folder", o submenu "Open Recent", o submenu "Window" ("Minimize to tray", "Quit app", "Keep the app running"), "Settings", "Export PDF" e "Check for updates" aparecem.
-2. **Usar o menu nativo do sistema** → ele espelha o menu da barra, com os mesmos atalhos aceleradores.
+1. Na barra de ferramentas, **clicar no ⋯** ("Menu") → "Open Folder", o submenu "Open Recent", o submenu "Window" ("Minimize to tray", "Quit app", "Keep the app running"), "Settings", "Export PDF" ("Save a copy…" com um PDF no painel em uso) e "Check for updates" aparecem.
+2. **Usar o menu nativo do sistema** → ele espelha o menu da barra, com os mesmos atalhos aceleradores. O item da exportação tem as mesmas palavras nos dois, no idioma do aplicativo.
 3. **Clicar nas setas de voltar e avançar** ("Go back" / "Go forward") → navegam pelo histórico do documento.
 4. Os controles da janela minimizam, maximizam e fecham o aplicativo.
 5. Variação: o comportamento de fechar depende da preferência de janela (minimizar para a bandeja ou sair).
