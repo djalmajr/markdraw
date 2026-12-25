@@ -1,6 +1,8 @@
 use notify_debouncer_mini::{new_debouncer_opt, DebouncedEvent};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -682,53 +684,165 @@ pub fn rename_file_impl(root: &Path, old_relative: &str, new_relative: &str) -> 
         return Err("rename destination escapes workspace root".into());
     }
 
-    if to.exists() {
+    // A link counts, also one to nothing: the rename would replace it.
+    if std::fs::symlink_metadata(&to).is_ok() {
         return Err("destination already exists".into());
     }
 
     std::fs::rename(&from, &to).map_err(|e| e.to_string())
 }
 
-/// Reject traversal/absolute paths, create the parent directory chain, and
-/// return the canonicalized parent — guaranteed to live inside `root`.
-pub fn ensure_parent_within_root(root: &Path, relative: &str) -> Result<PathBuf, String> {
+/// The place of a new entry, checked by `check_parent_within_root`. Its folder may
+/// not exist yet: `create` makes it.
+#[derive(Debug)]
+pub struct CheckedParent {
+    root: PathBuf,
+    /// The part of the path that exists, without links, inside `root`.
+    folder: PathBuf,
+    /// The folders to create in `folder`, each one in the one before.
+    missing: Vec<OsString>,
+    name: OsString,
+}
+
+/// Windows sees the drive of `C:new` only at the start of a path: inside
+/// `docs/C:new` it is a name like any other, but joining that part to a folder
+/// leaves the folder for the drive.
+fn is_plain_name(part: &std::ffi::OsStr) -> bool {
+    Path::new(part)
+        .components()
+        .eq([Component::Normal(part)])
+}
+
+/// Reject traversal/absolute paths, and a parent folder that is not one or that
+/// is outside `root` once its links are followed. Creates nothing.
+pub fn check_parent_within_root(root: &Path, relative: &str) -> Result<CheckedParent, String> {
     let rel = Path::new(relative);
-    if rel.file_name().is_none()
-        || rel.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        })
-    {
+    let name = rel.file_name();
+    let only_names = rel.components().all(|c| match c {
+        Component::CurDir => true,
+        Component::Normal(part) => is_plain_name(part),
+        _ => false,
+    });
+    let (Some(name), true) = (name, only_names) else {
         return Err("invalid path".into());
+    };
+    let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let mut parts: Vec<_> = rel
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .map(|c| c.as_os_str().to_owned())
+        .collect();
+    parts.pop(); // `name`
+
+    let mut folder = root.clone();
+    let mut missing = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let next = folder.join(part);
+        match std::fs::symlink_metadata(&next) {
+            Ok(_) => match std::fs::metadata(&next) {
+                Ok(target) if target.is_dir() => {
+                    folder = std::fs::canonicalize(&next).map_err(|e| e.to_string())?;
+                }
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e.to_string()),
+                // Where the path needs a folder there is a file, or a link to nothing.
+                target => {
+                    let last = i + 1 == parts.len();
+                    return Err(not_a_folder(last || target.is_err()).to_string());
+                }
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                missing = parts[i..].to_vec();
+                break;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
     }
-    let root_canon = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-    let target = root_canon.join(rel);
-    let parent = target
-        .parent()
-        .ok_or_else(|| "invalid destination".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let parent_canon = std::fs::canonicalize(parent).map_err(|e| e.to_string())?;
-    if !parent_canon.starts_with(&root_canon) {
+    if !folder.starts_with(&root) {
         return Err("destination escapes workspace root".into());
     }
-    Ok(parent_canon)
+    let parent = CheckedParent {
+        root,
+        folder,
+        missing,
+        name: name.to_owned(),
+    };
+    // A name, or a whole path, that the system does not take is refused before the
+    // folders above it are made. The system looks at a name only in a folder that
+    // exists.
+    let names = parent.missing.iter().chain([&parent.name]);
+    for path in names
+        .map(|name| parent.folder.join(name))
+        .chain([parent.target()])
+    {
+        match std::fs::symlink_metadata(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(parent)
+}
+
+/// What the system answers when asked to create the folder: the page reads its
+/// number (`nameRefusalOf` in packages/core/src/entry-name.ts). `in_the_way`: the
+/// entry has the name of the folder; otherwise it is above it.
+fn not_a_folder(in_the_way: bool) -> std::io::Error {
+    std::io::Error::from_raw_os_error(match in_the_way {
+        _ if cfg!(windows) => 183, // ERROR_ALREADY_EXISTS
+        true => 17,                // EEXIST
+        false => 20,               // ENOTDIR
+    })
+}
+
+impl CheckedParent {
+    /// Where the new entry goes.
+    fn target(&self) -> PathBuf {
+        self.folder
+            .join(self.missing.iter().collect::<PathBuf>())
+            .join(&self.name)
+    }
+
+    /// Is there an entry with this name? A link counts, also one to nothing:
+    /// writing to it would create what it points to.
+    fn is_taken(&self) -> bool {
+        std::fs::symlink_metadata(self.target()).is_ok()
+    }
+
+    /// Create the missing folders and return where the new entry goes. Another
+    /// program can put a link in the place of a folder after the check, so each
+    /// folder is looked at again just before something is created in it. The time
+    /// between that look and the creation remains: the standard library cannot
+    /// create an entry relative to an open folder.
+    fn create(self) -> Result<PathBuf, String> {
+        let mut folder = self.folder.clone();
+        for part in &self.missing {
+            let next = self.still_inside(&folder)?.join(part);
+            match std::fs::create_dir(&next) {
+                // Another program made it meanwhile.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists && next.is_dir() => {}
+                made => made.map_err(|e| e.to_string())?,
+            }
+            folder = next;
+        }
+        Ok(self.still_inside(&folder)?.join(&self.name))
+    }
+
+    fn still_inside(&self, folder: &Path) -> Result<PathBuf, String> {
+        let real = std::fs::canonicalize(folder).map_err(|e| e.to_string())?;
+        if !real.starts_with(&self.root) {
+            return Err("destination escapes workspace root".into());
+        }
+        Ok(real)
+    }
 }
 
 /// Create an empty file at `relative` inside `root`, creating parent dirs as
 /// needed. Validates traversal and refuses to overwrite an existing file.
 pub fn create_file_impl(root: &Path, relative: &str) -> Result<(), String> {
-    let parent_canon = ensure_parent_within_root(root, relative)?;
-    let name = Path::new(relative)
-        .file_name()
-        .ok_or_else(|| "invalid file name".to_string())?;
-    let target = parent_canon.join(name);
-    if target.exists() {
+    let parent = check_parent_within_root(root, relative)?;
+    if parent.is_taken() {
         return Err("file already exists".into());
     }
+    let target = parent.create()?;
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -740,14 +854,11 @@ pub fn create_file_impl(root: &Path, relative: &str) -> Result<(), String> {
 /// Create a directory at `relative` inside `root`, creating parent dirs as
 /// needed. Validates traversal and refuses to overwrite an existing entry.
 pub fn create_dir_impl(root: &Path, relative: &str) -> Result<(), String> {
-    let parent_canon = ensure_parent_within_root(root, relative)?;
-    let name = Path::new(relative)
-        .file_name()
-        .ok_or_else(|| "invalid directory name".to_string())?;
-    let target = parent_canon.join(name);
-    if target.exists() {
+    let parent = check_parent_within_root(root, relative)?;
+    if parent.is_taken() {
         return Err("directory already exists".into());
     }
+    let target = parent.create()?;
     std::fs::create_dir(&target).map_err(|e| e.to_string())
 }
 
@@ -769,19 +880,16 @@ pub fn copy_path_impl(
         return Err("copy source escapes workspace root".into());
     }
 
-    let parent_canon = ensure_parent_within_root(dst_root, to_rel)?;
-    let name = Path::new(to_rel)
-        .file_name()
-        .ok_or_else(|| "invalid destination name".to_string())?;
-    let to = parent_canon.join(name);
-    if to.exists() {
+    let parent = check_parent_within_root(dst_root, to_rel)?;
+    if parent.is_taken() {
         return Err("destination already exists".into());
     }
 
     // Refuse to copy a directory into its own subtree (would recurse forever).
-    if from_canon.is_dir() && to.starts_with(&from_canon) {
+    if from_canon.is_dir() && parent.target().starts_with(&from_canon) {
         return Err("cannot copy a folder into itself".into());
     }
+    let to = parent.create()?;
 
     if from_canon.is_dir() {
         copy_dir_beside_saves(&from_canon, &to)
@@ -850,19 +958,16 @@ pub fn move_path_impl(
         return Err("move source escapes workspace root".into());
     }
 
-    let parent_canon = ensure_parent_within_root(dst_root, dst_rel)?;
-    let name = Path::new(dst_rel)
-        .file_name()
-        .ok_or_else(|| "invalid destination name".to_string())?;
-    let to = parent_canon.join(name);
-    if to.exists() {
+    let parent = check_parent_within_root(dst_root, dst_rel)?;
+    if parent.is_taken() {
         return Err("destination already exists".into());
     }
 
     // Refuse to move a directory into its own subtree.
-    if from_canon.is_dir() && to.starts_with(&from_canon) {
+    if from_canon.is_dir() && parent.target().starts_with(&from_canon) {
         return Err("cannot move a folder into itself".into());
     }
+    let to = parent.create()?;
 
     // Fast path: a plain rename. Falls back to copy+remove across filesystems.
     if std::fs::rename(&from_canon, &to).is_ok() {
@@ -2329,6 +2434,421 @@ mod tests {
         let dir = tempdir().unwrap();
         let err = create_dir_impl(dir.path(), "../evil").unwrap_err();
         assert_eq!(err, "invalid path");
+    }
+
+    /// Every entry below `dir`, with where a link points. Links are not followed.
+    fn everything_in(dir: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = fs::symlink_metadata(&path).unwrap();
+            if kind.is_symlink() {
+                found.push(format!("{path:?} -> {:?}", fs::read_link(&path).unwrap()));
+            } else if kind.is_dir() {
+                found.push(format!("{path:?}/"));
+                found.extend(everything_in(&path));
+            } else {
+                found.push(format!("{path:?} {:?}", fs::read(&path).unwrap()));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// A workspace `ws` with `note.md` and the folder `docs`, beside the folder
+    /// `outside`, which no command may change.
+    struct LinkedWorkspace {
+        dir: tempfile::TempDir,
+        ws: PathBuf,
+        outside: PathBuf,
+    }
+
+    impl LinkedWorkspace {
+        fn new() -> Self {
+            let dir = tempdir().unwrap();
+            let (ws, outside) = (dir.path().join("ws"), dir.path().join("outside"));
+            fs::create_dir_all(ws.join("docs")).unwrap();
+            fs::create_dir_all(outside.join("deep")).unwrap();
+            fs::write(ws.join("note.md"), b"note").unwrap();
+            fs::write(outside.join("secret.md"), b"secret").unwrap();
+            Self { dir, ws, outside }
+        }
+
+        /// Asks for `relative` with the four commands that can make its folders.
+        /// Each one must refuse it and leave the disk as it was.
+        fn refuses(&self, relative: &str) -> [String; 4] {
+            let before = everything_in(self.dir.path());
+            let ws = self.ws.as_path();
+            let shown: String = relative.chars().take(80).collect();
+            let checked = |command: &str, result: Result<(), String>| {
+                let after = everything_in(self.dir.path());
+                assert!(after == before, "{command} {shown:?} changed the disk");
+                result.expect_err(&format!("{command} accepted {shown:?}"))
+            };
+            [
+                checked("create_file", create_file_impl(ws, relative)),
+                checked("create_dir", create_dir_impl(ws, relative)),
+                checked("copy", copy_path_impl(ws, "note.md", ws, relative)),
+                checked("move", move_path_impl(ws, "note.md", ws, relative)),
+            ]
+        }
+
+        fn refuses_as_outside(&self, relative: &str) {
+            // By the check, before `create` looks at the folders again.
+            assert_eq!(
+                check_parent_within_root(&self.ws, relative).unwrap_err(),
+                "destination escapes workspace root",
+                "{relative}"
+            );
+            for error in self.refuses(relative) {
+                assert_eq!(error, "destination escapes workspace root", "{relative}");
+            }
+        }
+
+        /// The error of the system that the page reads, by its number, as "a file
+        /// is where the path needs a folder" (`nameRefusalOf`).
+        fn refuses_as_file_in_path(&self, relative: &str, unix_number: u32) {
+            let number = if cfg!(windows) { 183 } else { unix_number };
+            for error in self.refuses(relative) {
+                assert!(
+                    error.ends_with(&format!("(os error {number})")),
+                    "{relative}: {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_to_the_outside_as_first_folder_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(&on.outside, on.ws.join("shared"));
+        on.refuses_as_outside("shared/new/x.md");
+        on.refuses_as_outside("shared/deep/new/er/x.md");
+    }
+
+    #[test]
+    fn a_link_to_the_outside_as_middle_folder_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(&on.outside, on.ws.join("docs/shared"));
+        on.refuses_as_outside("docs/shared/new/x.md");
+        on.refuses_as_outside("docs/shared/deep/new/x.md");
+    }
+
+    #[test]
+    fn a_link_to_the_outside_as_last_folder_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(&on.outside, on.ws.join("docs/shared"));
+        on.refuses_as_outside("docs/shared/x.md");
+        // The answer does not tell which names exist out there.
+        on.refuses_as_outside("docs/shared/secret.md");
+    }
+
+    #[test]
+    fn a_link_to_a_link_to_the_outside_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(&on.outside, on.ws.join("docs/second"));
+        crate::test_links::link_dir(on.ws.join("docs/second"), on.ws.join("first"));
+        on.refuses_as_outside("first/new/x.md");
+    }
+
+    /// The name of the folder outside starts with the name of the workspace.
+    #[test]
+    fn a_link_to_a_sibling_with_a_longer_name_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        fs::create_dir(on.dir.path().join("ws-old")).unwrap();
+        crate::test_links::link_dir(on.dir.path().join("ws-old"), on.ws.join("old"));
+        on.refuses_as_outside("old/new/x.md");
+    }
+
+    #[test]
+    fn dot_and_empty_components_do_not_hide_a_link() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(&on.outside, on.ws.join("shared"));
+        on.refuses_as_outside("./shared/new/x.md");
+        on.refuses_as_outside(".//shared/.//new//./x.md");
+        create_file_impl(&on.ws, "./docs//./new/x.md").unwrap();
+        assert!(on.ws.join("docs/new/x.md").is_file());
+    }
+
+    /// Where the disk ignores capitals the link is found under the other name.
+    /// Where it does not, that name is free, and the folder is made inside.
+    #[test]
+    fn a_link_asked_for_with_other_capitals_creates_nothing_outside() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(&on.outside, on.ws.join("shared"));
+        if on.ws.join("SHARED").exists() {
+            on.refuses_as_outside("SHARED/new/x.md");
+        } else {
+            let before = everything_in(&on.outside);
+            create_file_impl(&on.ws, "SHARED/new/x.md").unwrap();
+            assert!(on.ws.join("SHARED/new/x.md").is_file());
+            assert_eq!(everything_in(&on.outside), before);
+        }
+    }
+
+    #[test]
+    fn a_broken_link_in_the_path_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(on.outside.join("gone"), on.ws.join("broken"));
+        crate::test_links::link_dir(on.ws.join("missing"), on.ws.join("docs/broken"));
+        for folder in ["broken", "broken/new", "docs/broken", "docs/broken/new"] {
+            on.refuses_as_file_in_path(&format!("{folder}/x.md"), 17);
+        }
+    }
+
+    #[test]
+    fn a_link_that_leads_to_itself_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(on.ws.join("loop"), on.ws.join("loop"));
+        on.refuses_as_file_in_path("loop/x.md", 17);
+        on.refuses_as_file_in_path("loop/new/x.md", 17);
+    }
+
+    #[test]
+    fn a_file_or_a_link_to_a_file_in_the_path_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        fs::write(on.ws.join("docs/plain"), b"plain").unwrap();
+        crate::test_links::link_file(on.outside.join("secret.md"), on.ws.join("far"));
+        crate::test_links::link_file(on.ws.join("docs/plain"), on.ws.join("near"));
+        for file in ["docs/plain", "far", "near"] {
+            on.refuses_as_file_in_path(&format!("{file}/x.md"), 17);
+            on.refuses_as_file_in_path(&format!("{file}/new/x.md"), 20);
+        }
+    }
+
+    /// Writing through the broken link would make its target.
+    #[test]
+    fn a_broken_link_with_the_name_of_the_new_entry_is_an_existing_entry() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_file(on.outside.join("made.md"), on.ws.join("docs/x.md"));
+        assert_eq!(
+            on.refuses("docs/x.md"),
+            [
+                "file already exists",
+                "directory already exists",
+                "destination already exists",
+                "destination already exists",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rename_does_not_replace_a_broken_link() {
+        let on = LinkedWorkspace::new();
+        let link = on.ws.join("docs/x.md");
+        crate::test_links::link_file(on.outside.join("made.md"), &link);
+        assert_eq!(
+            rename_file_impl(&on.ws, "note.md", "docs/x.md"),
+            Err("destination already exists".into())
+        );
+        assert_eq!(fs::read(on.ws.join("note.md")).unwrap(), b"note");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    }
+
+    #[test]
+    fn a_link_inside_the_workspace_still_takes_new_entries() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(on.ws.join("docs"), on.ws.join("same"));
+        create_file_impl(&on.ws, "same/a/b/file.md").unwrap();
+        create_dir_impl(&on.ws, "same/c/d/folder").unwrap();
+        copy_path_impl(&on.ws, "note.md", &on.ws, "same/e/f/copy.md").unwrap();
+        move_path_impl(&on.ws, "note.md", &on.ws, "same/g/h/moved.md").unwrap();
+        assert!(on.ws.join("docs/a/b/file.md").is_file());
+        assert!(on.ws.join("docs/c/d/folder").is_dir());
+        assert_eq!(fs::read(on.ws.join("docs/e/f/copy.md")).unwrap(), b"note");
+        assert_eq!(fs::read(on.ws.join("docs/g/h/moved.md")).unwrap(), b"note");
+        assert!(!on.ws.join("note.md").exists());
+    }
+
+    #[test]
+    fn a_workspace_opened_through_a_link_takes_new_entries_and_refuses_the_outside() {
+        let mut on = LinkedWorkspace::new();
+        crate::test_links::link_dir(&on.outside, on.ws.join("shared"));
+        let real = on.ws.clone();
+        on.ws = on.dir.path().join("opened");
+        crate::test_links::link_dir(&real, &on.ws);
+        on.refuses_as_outside("shared/new/x.md");
+        create_file_impl(&on.ws, "a/b/x.md").unwrap();
+        assert!(real.join("a/b/x.md").is_file());
+    }
+
+    #[test]
+    fn a_folder_name_too_long_for_the_system_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        let name = "n".repeat(300);
+        for relative in [format!("{name}/x.md"), format!("fresh/{name}/x.md")] {
+            refused_as_too_long(on.refuses(&relative));
+        }
+    }
+
+    #[test]
+    fn an_entry_name_too_long_for_the_system_creates_no_folder() {
+        let on = LinkedWorkspace::new();
+        refused_as_too_long(on.refuses(&format!("fresh/{}", "n".repeat(300))));
+    }
+
+    /// Each name is short enough, and the folder still fits: the whole does not.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_too_long_for_the_system_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        let limit = if cfg!(target_os = "linux") {
+            4096
+        } else {
+            1024
+        };
+        let room = limit - fs::canonicalize(&on.ws).unwrap().as_os_str().len();
+        let mut folder = String::from("fresh");
+        while folder.len() < room - 100 {
+            folder.push_str("/forty-letters-for-the-name-of-one-folder");
+        }
+        refused_as_too_long(on.refuses(&format!("{folder}/{}", "f".repeat(200))));
+    }
+
+    fn refused_as_too_long(errors: [String; 4]) {
+        let numbers: &[u32] = match std::env::consts::OS {
+            "windows" => &[123, 206],
+            "linux" => &[36],
+            _ => &[63],
+        };
+        for error in errors {
+            assert!(
+                numbers
+                    .iter()
+                    .any(|number| error.ends_with(&format!("(os error {number})"))),
+                "{error}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    struct Locked(PathBuf);
+    #[cfg(unix)]
+    impl Locked {
+        fn mode(&self, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.0, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+    // Also when an assertion fails: the test folder must go away.
+    #[cfg(unix)]
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_out_of_reach_is_refused_for_the_permission() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(on.outside.join("deep"), on.ws.join("far"));
+        let outside = Locked(on.outside.clone());
+        outside.mode(0o000);
+        let errors = ["far/x.md", "far/new/x.md"].map(|to| create_file_impl(&on.ws, to));
+        outside.mode(0o755);
+        for error in errors {
+            let error = error.unwrap_err();
+            assert!(error.ends_with("(os error 13)"), "{error}");
+        }
+        assert!(everything_in(&on.outside.join("deep")).is_empty());
+    }
+
+    /// Joined to a folder, `C:new` is a place on the drive C, not a name in it.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_letter_in_any_part_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        for relative in ["C:new/x.md", "docs/C:new/x.md", "docs/C:x.md", "docs/C:/x.md"] {
+            for error in on.refuses(relative) {
+                assert_eq!(error, "invalid path", "{relative}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_permission_gets_nothing() {
+        let on = LinkedWorkspace::new();
+        let docs = Locked(on.ws.join("docs"));
+        docs.mode(0o555);
+        for relative in ["docs/x.md", "docs/new/x.md"] {
+            for error in on.refuses(relative) {
+                assert!(error.ends_with("(os error 13)"), "{relative}: {error}");
+            }
+        }
+        docs.mode(0o000);
+        let error = create_file_impl(&on.ws, "docs/new/x.md").unwrap_err();
+        docs.mode(0o755);
+        assert!(error.ends_with("(os error 13)"), "{error}");
+        assert_eq!(everything_in(&docs.0), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_refused_copy_or_move_creates_no_folder() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(&on.outside, on.ws.join("shared"));
+        crate::test_links::link_dir(on.ws.join("docs"), on.ws.join("same"));
+        fs::write(on.ws.join("docs/taken.md"), b"taken").unwrap();
+        let before = everything_in(on.dir.path());
+        for (from, to, reason) in [
+            (
+                "shared/secret.md",
+                "fresh/a/x.md",
+                "source escapes workspace root",
+            ),
+            ("note.md", "docs/taken.md", "destination already exists"),
+            ("docs", "docs/fresh/a/docs", "a folder into itself"),
+            ("docs", "same/fresh/a/docs", "a folder into itself"),
+            ("gone.md", "fresh/x.md", "(os error 2)"),
+        ] {
+            for refused in [
+                copy_path_impl(&on.ws, from, &on.ws, to),
+                move_path_impl(&on.ws, from, &on.ws, to),
+            ] {
+                let error = refused.unwrap_err();
+                assert!(error.ends_with(reason), "{from} to {to}: {error}");
+                assert_eq!(everything_in(on.dir.path()), before, "{from} to {to}");
+            }
+        }
+    }
+
+    /// Another program puts a link in the place of a folder that was checked.
+    #[test]
+    fn a_folder_replaced_by_a_link_after_the_check_creates_nothing_outside() {
+        for relative in ["docs/new/x.md", "docs/x.md"] {
+            let on = LinkedWorkspace::new();
+            let before = everything_in(&on.outside);
+            let checked = check_parent_within_root(&on.ws, relative).unwrap();
+            fs::remove_dir(on.ws.join("docs")).unwrap();
+            crate::test_links::link_dir(&on.outside, on.ws.join("docs"));
+            assert_eq!(
+                checked.create().unwrap_err(),
+                "destination escapes workspace root",
+                "{relative}"
+            );
+            assert_eq!(everything_in(&on.outside), before, "{relative}");
+        }
+    }
+
+    /// Another program makes the same folder, or a link with its name.
+    #[test]
+    fn a_folder_that_appears_after_the_check_is_used_only_inside_the_workspace() {
+        let on = LinkedWorkspace::new();
+        let checked = check_parent_within_root(&on.ws, "docs/a/b/x.md").unwrap();
+        fs::create_dir(on.ws.join("docs/a")).unwrap();
+        checked.create().unwrap();
+        assert!(on.ws.join("docs/a/b").is_dir());
+
+        let before = everything_in(&on.outside);
+        let checked = check_parent_within_root(&on.ws, "docs/c/d/x.md").unwrap();
+        crate::test_links::link_dir(&on.outside, on.ws.join("docs/c"));
+        assert_eq!(
+            checked.create().unwrap_err(),
+            "destination escapes workspace root"
+        );
+        assert_eq!(everything_in(&on.outside), before);
     }
 
     #[test]
