@@ -10,7 +10,9 @@ on:
         description: Test files, separated by spaces. Empty runs the four of a pull request.
         type: string
         default: ""
+  # The heavy check: only for main, and not while the pull request is a draft.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - ".github/workflows/windows-app.yml"
@@ -39,6 +41,7 @@ permissions:
 jobs:
   app:
     name: Real app (Windows)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-latest
     timeout-minutes: 90
 
