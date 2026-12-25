@@ -69,6 +69,7 @@ export function policyOf(journey, root = ROOT) {
   if (journey) out.push("Never open a file dialog or a message of the system: the drop area of the entry screen, Open Folder, Export PDF, Export… and Check for Updates open one, so leave them alone. Never install an update, connect an AI provider or subscription, or type an API key.")
   out.push("If a step needs any of these, stop and report it as blocked instead of doing it.")
   // Last: "any of these" above is what the run may not do, never this list.
+  if (journey) out.push("To write in the text editor, tap the line and then type with no target, into the focused field. Typing with a line as the target erases the whole document first: that is this tool, not the app.")
   if (journey) out.push(`Known, do not report: ${KNOWN}.`)
   return out.join(" ")
 }
