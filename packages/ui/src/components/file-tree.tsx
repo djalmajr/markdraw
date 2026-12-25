@@ -1,4 +1,4 @@
-import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, untrack } from "solid-js";
+import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, onSettled, untrack } from "solid-js";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -6,11 +6,13 @@ import { FileTreeItem } from "./file-tree-item.tsx";
 import { type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, shortEntryName } from "./file-tree-name-field.tsx";
+import { provideCreatePlace } from "./file-tree-selection.ts";
 import { useApp } from "../context/app-context.tsx";
 import {
   createFileTreeExpansion,
   type FileTreeExpansion,
 } from "../composables/create-file-tree-expansion.ts";
+import { findEntryInTree } from "../composables/create-app-state.ts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,11 +45,6 @@ import IconSparkles from "~icons/lucide/sparkles";
 import IconFolderX from "~icons/lucide/folder-x";
 import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
-
-export interface ExpandAction {
-  action: "expand" | "collapse";
-  version: number;
-}
 
 const TEXT_EDITING_KEYS = new Set([
   "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp", "Backspace", "Delete", "End", "Home", "Insert",
@@ -188,6 +185,44 @@ function computeVisiblePaths(
   return result;
 }
 
+/** The folders of a tree, at every level. */
+function folderPaths(entries: FSEntry[]): string[] {
+  return entries.flatMap((entry) =>
+    entry.kind === "directory" ? [entry.path, ...folderPaths(entry.children ?? [])] : [],
+  );
+}
+
+/** The folder a path is in, "" at the top of a workspace. */
+function parentOf(path: string): string {
+  return path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+}
+
+/** The keys that move the current row to the Trash: Delete alone, but on macOS,
+ *  and ⌘ or Ctrl with it or with Backspace. */
+function isTrashKey(e: KeyboardEvent): boolean {
+  if (e.metaKey || e.ctrlKey) return true;
+  const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.platform);
+  return e.key === "Delete" && !isMac && !e.shiftKey && !e.altKey;
+}
+
+/** A setting in the menu of options. The switch takes the click on it from the
+ *  item around it, so both change the setting. The focus stays on the item,
+ *  which answers to the keys: a press does not give it to the switch. */
+function TreeOption(props: { label: string; checked: boolean; onToggle: () => void }) {
+  return (
+    <DropdownMenuItem closeOnSelect={false} onSelect={() => props.onToggle()}>
+      <span class="flex-1">{props.label}</span>
+      <span class="contents" onMouseDown={(e) => e.preventDefault()}>
+        <Switch checked={props.checked} class="file-tree-switch" onChange={() => props.onToggle()}>
+          <SwitchControl class="h-4 w-7">
+            <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
+          </SwitchControl>
+        </Switch>
+      </span>
+    </DropdownMenuItem>
+  );
+}
+
 const ROOT_DND_PREFIX = "root::";
 
 function toRootDndId(rootId: string): string {
@@ -219,7 +254,6 @@ export function FileTree(props: FileTreeProps) {
     setFocusedPath(path);
     setActiveRootId(rootId);
   };
-  const [expandActions, setExpandActions] = createSignal<Record<string, ExpandAction>>({});
   const [activeDragRootId, setActiveDragRootId] = createSignal<string | null>(null);
   // MRK-116: the expanded-set bookkeeping (a frozen Set per root, replaced
   // to trigger reactivity — outside FileTreeItem so it survives entry
@@ -227,6 +261,32 @@ export function FileTree(props: FileTreeProps) {
   // sidebar — which unmounts this component — no longer drops it. The
   // fallback keeps standalone mounts on the old per-instance behaviour.
   const expansion = props.expansion ?? createFileTreeExpansion();
+
+  /** The host gave a folder a new path, and read the tree again. Without that,
+   *  as after a refusal, what is open stays as it is. */
+  function keepOpen(entry: FSEntry, from: string, to: string, target: string) {
+    if (entry.kind !== "directory" || (from === to && entry.path === target)) return;
+    const listed = (rootId: string, path: string) =>
+      findEntryInTree(findRoot(rootId)?.entries ?? [], path)?.kind === "directory";
+    if (listed(from, entry.path) || !listed(to, target)) return;
+    expansion.movePath({ rootId: from, path: entry.path }, { rootId: to, path: target });
+  }
+  const inFolder = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
+
+  const onRename = createMemo((): FileTreeProps["onRename"] => {
+    const rename = props.onRename;
+    return rename && (async (entry, rootId, name) => {
+      await rename(entry, rootId, name);
+      keepOpen(entry, rootId, rootId, inFolder(parentOf(entry.path), name));
+    });
+  });
+  const onMove = createMemo((): FileTreeProps["onMove"] => {
+    const move = props.onMove;
+    return move && (async (entry, folder, rootId, targetRootId = rootId) => {
+      await move(entry, folder, rootId, targetRootId);
+      keepOpen(entry, rootId, targetRootId, inFolder(folder, entry.name));
+    });
+  });
 
   // When selection changes (e.g. tab activation), ensure all ancestor
   // directories are expanded and scroll into view. Only runs when the
@@ -290,11 +350,54 @@ export function FileTree(props: FileTreeProps) {
   // for each request: what the person opens or closes after it stays.
   let nameRequest: ReturnType<typeof app.creatingAt> = null;
   let renameRequest: ReturnType<typeof app.editingPath> = null;
+
+  /** A name field closed, by a name the disk took or by Escape. The current row
+   *  keeps its place under its new name. With the focus in the field, the tree
+   *  has it now, on the row of the field; a person who left keeps theirs. */
+  function goOnFrom(request: NonNullable<typeof nameRequest> | NonNullable<typeof renameRequest>) {
+    const { draft, focused, outcome } = nameFieldOf(request);
+    if (!outcome) return;
+    const { rootId } = request;
+    const before = "path" in request ? request.path : null;
+    let path = before;
+    if (outcome === "done") {
+      const parent = "path" in request ? parentOf(request.path) : request.parentPath;
+      const named = inFolder(parent, draft!);
+      const entries = findRoot(rootId)?.entries ?? [];
+      // The host gives a new file with no extension this one.
+      path = "kind" in request && request.kind === "file" && findEntryInTree(entries, `${named}.md`)
+        ? `${named}.md`
+        : named;
+    }
+    const current = focusedPath();
+    if (before && path && current && activeRootId() === rootId
+      && (current === before || current.startsWith(`${before}/`))) {
+      selectNode(path + current.slice(before.length), rootId);
+    }
+    const nav = navRef?.closest<HTMLElement>("nav.file-tree");
+    const active = document.activeElement;
+    if (!focused || !nav || (active && active !== document.body && !nav.contains(active))) return;
+    if (path) {
+      selectNode(path, rootId);
+      const parts = path.split("/");
+      expansion.expandPaths(rootId, parts.slice(1).map((_, i) => parts.slice(0, i + 1).join("/")));
+      // After the row is on the page.
+      queueMicrotask(() => {
+        navRef?.querySelector(".tree-item.focused")?.scrollIntoView({ block: "nearest" });
+      });
+    }
+    nav.focus();
+  }
+
   createEffect(
     () => app.creatingAt(),
     (target) => {
-      if (nameRequest && nameRequest !== target) nameFieldOf(nameRequest).leave();
+      const ended = nameRequest !== target ? nameRequest : null;
       nameRequest = target;
+      if (ended) {
+        nameFieldOf(ended).leave();
+        untrack(() => goOnFrom(ended));
+      }
       if (!target || openedRequests.has(target)) return;
       openedRequests.add(target);
       untrack(() => {
@@ -364,8 +467,12 @@ export function FileTree(props: FileTreeProps) {
       return { request, gone };
     },
     ({ request, gone }) => {
-      if (renameRequest && renameRequest !== request) nameFieldOf(renameRequest).leave();
+      const ended = renameRequest !== request ? renameRequest : null;
       renameRequest = request;
+      if (ended) {
+        nameFieldOf(ended).leave();
+        untrack(() => goOnFrom(ended));
+      }
       if (gone) app.setEditingPath(null);
     },
   );
@@ -417,8 +524,6 @@ export function FileTree(props: FileTreeProps) {
     if (!confirmed) return;
     await props.onCloseAllWorkspaces?.();
   }
-
-  const defaultExpandAction: ExpandAction = { action: "collapse", version: 0 };
 
   const canReorderRoots = createMemo(() => !!props.onReorderRoots && props.roots.length > 1);
 
@@ -473,7 +578,8 @@ export function FileTree(props: FileTreeProps) {
     if (isItemDndId(event?.operation?.source?.id)) {
       const src = event?.operation?.source?.data as ItemDndData | undefined;
       const targetId = event?.operation?.target?.id;
-      if (!event?.canceled && src && props.onMove && targetId) {
+      const move = onMove();
+      if (!event?.canceled && src && move && targetId) {
         let targetRootId: string | null = null;
         let targetDir: string | null = null;
         if (isItemDndId(targetId)) {
@@ -495,7 +601,7 @@ export function FileTree(props: FileTreeProps) {
         }
         if (targetRootId !== null && targetDir !== null) {
           void Promise.resolve(
-            props.onMove({ name: src.name, path: src.path, kind: src.kind }, targetDir, src.rootId, targetRootId),
+            move({ name: src.name, path: src.path, kind: src.kind }, targetDir, src.rootId, targetRootId),
           ).catch(() => {});
         }
       }
@@ -585,33 +691,17 @@ export function FileTree(props: FileTreeProps) {
       return !!s && s.path === "" && s.rootId === rootId;
     };
     const isRootCollapsed = () => propsRoot.root().collapsed;
-    const currentExpandAction = () => expandActions()[rootId] ?? null;
 
-    const nextRootBulkAction = (): ExpandAction["action"] => {
-      const current = currentExpandAction();
-      if (!current) return "expand";
-      return current.action === "expand" ? "collapse" : "expand";
+    /** "Collapse All" once every folder the tree lists is open. */
+    const nextRootBulkAction = (): "expand" | "collapse" => {
+      const { entries, collapsed } = propsRoot.root();
+      if (collapsed) return "expand";
+      const listed = computeVisiblePaths(entries, props.showAllDirs ?? false, props.showAllFiles ?? false, "");
+      const folders = folderPaths(entries).filter((path) => listed.has(path));
+      return folders.length > 0 && folders.every((path) => expansion.isPathExpanded(rootId, path))
+        ? "collapse"
+        : "expand";
     };
-
-    function triggerRootExpandAll() {
-      setExpandActions((prev) => {
-        const current = prev[rootId] ?? defaultExpandAction;
-        return {
-          ...prev,
-          [rootId]: { action: "expand", version: current.version + 1 },
-        };
-      });
-    }
-
-    function triggerRootCollapseAll() {
-      setExpandActions((prev) => {
-        const current = prev[rootId] ?? defaultExpandAction;
-        return {
-          ...prev,
-          [rootId]: { action: "collapse", version: current.version + 1 },
-        };
-      });
-    }
 
     /** As in the menu of a row: the tree goes on from this workspace, unless
      *  the command opens a name field or closes the workspace. */
@@ -631,12 +721,6 @@ export function FileTree(props: FileTreeProps) {
     };
 
     function toggleRoot() {
-      setExpandActions((prev) => {
-        if (!(rootId in prev)) return prev;
-        const next = { ...prev };
-        delete next[rootId];
-        return next;
-      });
       props.onToggleRootCollapsed?.(rootId);
     }
 
@@ -753,7 +837,7 @@ export function FileTree(props: FileTreeProps) {
                   const c = app.moveClipboard();
                   if (!c) return;
                   app.setMoveClipboard(null);
-                  const handler = c.mode === "cut" ? props.onMove : props.onCopy;
+                  const handler = c.mode === "cut" ? onMove() : props.onCopy;
                   void Promise.resolve(handler?.(c.entry, "", c.rootId, rootId)).catch(() => {});
                 }}
               >
@@ -779,11 +863,13 @@ export function FileTree(props: FileTreeProps) {
             <DropdownMenuItem
               class="gap-2"
               onSelect={() => {
+                // One write for all: writes in the same batch read the state
+                // from before it, and only the last one stays.
                 if (nextRootBulkAction() === "expand") {
                   if (isRootCollapsed()) props.onToggleRootCollapsed?.(rootId);
-                  triggerRootExpandAll();
+                  expansion.expandPaths(rootId, folderPaths(propsRoot.root().entries));
                 } else {
-                  triggerRootCollapseAll();
+                  expansion.dropRoot(rootId);
                 }
               }}
             >
@@ -834,7 +920,6 @@ export function FileTree(props: FileTreeProps) {
                 depth={1}
                 entry={entry}
                 visiblePaths={propsRoot.visiblePaths}
-                expandAction={expandActions()[rootId] ?? defaultExpandAction}
                 isExpanded={(path) => expansion.isPathExpanded(rootId, path)}
                 onSetExpanded={(path, exp) => expansion.setPathExpanded(rootId, path, exp)}
                 focusedPath={propsRoot.rootFocusedPath()}
@@ -843,7 +928,7 @@ export function FileTree(props: FileTreeProps) {
                 selectedPath={propsRoot.rootSelectedPath()}
                 onCopyPath={props.onCopyPath}
                 onRevealInFileManager={props.onRevealInFileManager}
-                onRename={props.onRename}
+                onRename={onRename()}
                 onDelete={props.onDelete}
                 onSelect={(e) => { selectNode(e.path, rootId); props.onSelect(e, rootId); }}
                 onFocusEntry={(e) => selectNode(e.path, rootId)}
@@ -851,7 +936,7 @@ export function FileTree(props: FileTreeProps) {
                 onAddToChat={props.onAddToChat ? (e) => props.onAddToChat!(e, rootId) : undefined}
                 onDoubleClickFile={props.onDoubleClickFile ? (e) => props.onDoubleClickFile!(e, rootId) : undefined}
                 onCreate={props.onCreate}
-                onMove={props.onMove}
+                onMove={onMove()}
                 onCopy={props.onCopy}
                 showItemMenu={props.showItemMenu}
               />
@@ -898,6 +983,17 @@ export function FileTree(props: FileTreeProps) {
   function findRoot(rootId: string): WorkspaceRoot | undefined {
     return props.roots.find((r) => r.id === rootId);
   }
+
+  // New File and New Folder start from the current row.
+  onSettled(() => provideCreatePlace(() => {
+    const path = focusedPath();
+    const rootId = activeRootId();
+    const root = rootId !== null && findRoot(rootId);
+    if (path === null || !root) return null;
+    if (path === "") return { rootId: root.id, parentPath: "" };
+    const entry = findEntryInTree(root.entries, path);
+    return entry && { rootId: root.id, parentPath: entry.kind === "directory" ? path : parentOf(path) };
+  }));
 
   const hasAnyEntries = createMemo(() => {
     const showAllDirs = props.showAllDirs ?? false;
@@ -1091,7 +1187,7 @@ export function FileTree(props: FileTreeProps) {
         if (focusedPath() === "" && root && clip) {
           e.preventDefault();
           app.setMoveClipboard(null);
-          const handler = clip.mode === "cut" ? props.onMove : props.onCopy;
+          const handler = clip.mode === "cut" ? onMove() : props.onCopy;
           void Promise.resolve(handler?.(clip.entry, "", clip.rootId, root)).catch(() => {});
         }
         break;
@@ -1107,9 +1203,9 @@ export function FileTree(props: FileTreeProps) {
       }
       case "Backspace":
       case "Delete": {
-        // ⌘⌫ (macOS) / Ctrl+Del → move the focused entry to Trash (the host
-        // still confirms before deleting).
-        if (!(e.metaKey || e.ctrlKey)) return;
+        // ⌘⌫ (macOS) / Del or Ctrl+Del → move the focused entry to Trash (the
+        // host still confirms before deleting).
+        if (!isTrashKey(e)) return;
         if (idx < 0) return;
         e.preventDefault();
         items[idx].dispatchEvent(new Event("tree-trash"));
@@ -1186,56 +1282,32 @@ export function FileTree(props: FileTreeProps) {
               }
             >
               <Show when={props.onToggleRespectGitignore}>
-                <DropdownMenuItem
-                  closeOnSelect={false}
-                  onSelect={() => props.onToggleRespectGitignore?.()}
-                >
-                  <span class="flex-1">{(useLocale(), m.file_tree_respect_gitignore())}</span>
-                  <Switch checked={props.respectGitignore ?? false} class="file-tree-switch">
-                    <SwitchControl class="h-4 w-7">
-                      <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
-                    </SwitchControl>
-                  </Switch>
-                </DropdownMenuItem>
+                <TreeOption
+                  label={(useLocale(), m.file_tree_respect_gitignore())}
+                  checked={props.respectGitignore ?? false}
+                  onToggle={() => props.onToggleRespectGitignore?.()}
+                />
               </Show>
               <Show when={props.onToggleShowHiddenEntries}>
-                <DropdownMenuItem
-                  closeOnSelect={false}
-                  onSelect={() => props.onToggleShowHiddenEntries?.()}
-                >
-                  <span class="flex-1">{(useLocale(), m.tree_show_hidden())}</span>
-                  <Switch checked={props.showHiddenEntries ?? false} class="file-tree-switch">
-                    <SwitchControl class="h-4 w-7">
-                      <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
-                    </SwitchControl>
-                  </Switch>
-                </DropdownMenuItem>
+                <TreeOption
+                  label={(useLocale(), m.tree_show_hidden())}
+                  checked={props.showHiddenEntries ?? false}
+                  onToggle={() => props.onToggleShowHiddenEntries?.()}
+                />
               </Show>
               <Show when={props.onToggleShowAllDirs}>
-                <DropdownMenuItem
-                  closeOnSelect={false}
-                  onSelect={() => props.onToggleShowAllDirs?.()}
-                >
-                  <span class="flex-1">{(useLocale(), m.tree_show_all_dirs())}</span>
-                  <Switch checked={props.showAllDirs ?? false} class="file-tree-switch">
-                    <SwitchControl class="h-4 w-7">
-                      <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
-                    </SwitchControl>
-                  </Switch>
-                </DropdownMenuItem>
+                <TreeOption
+                  label={(useLocale(), m.tree_show_all_dirs())}
+                  checked={props.showAllDirs ?? false}
+                  onToggle={() => props.onToggleShowAllDirs?.()}
+                />
               </Show>
               <Show when={props.onToggleShowAllFiles}>
-                <DropdownMenuItem
-                  closeOnSelect={false}
-                  onSelect={() => props.onToggleShowAllFiles?.()}
-                >
-                  <span class="flex-1">{(useLocale(), m.tree_show_all_files())}</span>
-                  <Switch checked={props.showAllFiles ?? false} class="file-tree-switch">
-                    <SwitchControl class="h-4 w-7">
-                      <SwitchThumb class="size-3 data-[checked]:translate-x-3" />
-                    </SwitchControl>
-                  </Switch>
-                </DropdownMenuItem>
+                <TreeOption
+                  label={(useLocale(), m.tree_show_all_files())}
+                  checked={props.showAllFiles ?? false}
+                  onToggle={() => props.onToggleShowAllFiles?.()}
+                />
               </Show>
             </Show>
           </DropdownMenuContent>
