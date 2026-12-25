@@ -17,7 +17,13 @@ import type {
   ToolApprovalRequest,
 } from "@markdraw/ai/types.ts";
 import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
-import { isSameFile, type AiContextItem, type AiOpenDocument, type FilePlace } from "./ai-context.ts";
+import {
+  documentOfContext,
+  isSameFile,
+  type AiContextItem,
+  type AiOpenDocument,
+  type FilePlace,
+} from "./ai-context.ts";
 import {
   createAiRead,
   getAiDraftRegistry,
@@ -169,8 +175,15 @@ export interface QueuedMessage {
   held: boolean;
 }
 
-/** What a user turn was sent with: its attached items and its mentions. */
+/** Where a document is, and its name to show. */
+export type DocumentPlace = Pick<AiOpenDocument, "label" | "path" | "rootId">;
+
+/** What a user turn was sent with: its attached items, its mentions, and the
+ *  document that was open. */
 export interface SentWith extends Pick<AiParkedDraft, "items" | "tokens"> {
+  /** Null: none went. Undefined: not known here (see `documentOfContext`), or
+   *  the host tells no document. */
+  document?: AiOpenDocument | null;
   /** The turn came with a duplicated chat, whose own list does not have the
    *  items: an edit of the turn has to bring them all. */
   copied?: true;
@@ -186,6 +199,9 @@ export interface SendOptions {
    *  expanded), its mentions and their items. It is what comes back when the
    *  message is not sent. */
   draft?: AiParkedDraft;
+  /** The document that goes with an edit, or null for none. Without it, the
+   *  one of the message that is edited. */
+  document?: AiOpenDocument | null;
 }
 
 /** How a send ended. "returned": it was not sent and the composer on the
@@ -233,10 +249,13 @@ export interface AiChatStore {
    *  No-op while streaming, when `index` isn't a user turn, or when the text
    *  is blank. */
   editAndResend(index: number, text: string, opts?: SendOptions): Promise<SendOutcome>;
-  /** Re-run the trailing user turn, with the items it was sent with: drops the
-   *  last assistant reply (when one is trailing) and streams a fresh one in its
-   *  place. No-op while streaming or
-   *  when there is no trailing conversation to retry. */
+  /** Re-run the trailing user turn, with the items and the document it was sent
+   *  with: drops the last assistant reply (when one is trailing) and streams a
+   *  fresh one in its place. While the document is read from the disk, or when
+   *  it cannot be read, it waits like a message (`queued`), and the old reply
+   *  stays. Asked again meanwhile, the new one takes the place of the one that
+   *  waits. No-op while streaming or when there is no trailing conversation to
+   *  retry. */
   retryLast(): Promise<void>;
   /** Send a user message and stream the reply. While a turn streams, or a file
    *  of it is still being read, the text QUEUES instead (steering), after the
@@ -261,8 +280,15 @@ export interface AiChatStore {
   systemPrompt(): string | undefined;
   /** Characters of the next request, as it is sent: the text of the attached
    *  context (documents, selections, mentions, skills of `userMessage`), and
-   *  the conversation, after the cut of an engine that cuts. */
-  requestSize(userMessage: string): { context: number; conversation: number };
+   *  the conversation, after the cut of an engine that cuts. `document`: the
+   *  one of an edit, counted when it is open; without it, the open one. */
+  requestSize(
+    userMessage: string,
+    document?: AiOpenDocument | null,
+  ): { context: number; conversation: number };
+  /** Where the document of a message is now, also renamed or moved since.
+   *  Absent when the host tells no document. */
+  documentPlace?: (document: AiOpenDocument) => DocumentPlace;
   /** Resolve the tools that go with a request — for the context-usage display.
    *  None when the provider takes none. Swallows errors (returns []), like the send path. */
   listTools(): Promise<AITool[]>;
@@ -318,6 +344,8 @@ export interface AiChatStoreConfig {
   documentOnScreen?: (document: AiOpenDocument) => AiContextItem | null;
   /** That document with the text it has on the disk. Fails when it is gone. */
   readDocument?: (document: AiOpenDocument) => Promise<AiContextItem>;
+  /** Host side of `AiChatStore.documentPlace`. */
+  documentPlace?: (document: AiOpenDocument) => DocumentPlace;
   /** Called when an assistant turn finalizes with non-empty text (used by Plan
    *  mode to persist the produced plan). */
   onAssistantTurn?: (content: string, mode?: AIChatMode) => void;
@@ -348,6 +376,9 @@ interface OutgoingMessage extends AiMessageFiles {
   documentRead?: AiRead;
   /** The past turn that it takes the place of, with the ones after it. */
   replaces?: { turn: ChatTurn; copied?: true };
+  /** Regenerate: the turn of `replaces` stays, and only its reply is replaced.
+   *  Nobody wrote it, so it never goes back to the field. */
+  again?: true;
 }
 
 interface WaitingMessage extends OutgoingMessage {
@@ -473,14 +504,14 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   }
 
   /** The rows follow the screen: a file that failed can be there again, and be
-   *  gone once more. */
+   *  gone once more. What a row says that failed waits for the person from
+   *  then on, also when nothing else moves the queue meanwhile. */
   function queued(): QueuedMessage[] {
-    return shown().map((message) => ({
-      id: message.id,
-      text: message.text,
-      files: filesOf(message, (file) => foundAgain(message, file) !== undefined),
-      held: message.unread.size > 0,
-    }));
+    return shown().map((message) => {
+      const files = filesOf(message, (file) => foundAgain(message, file) !== undefined);
+      for (const { key, state } of files) if (state === "failed") message.unread.add(key);
+      return { id: message.id, text: message.text, files, held: message.unread.size > 0 };
+    });
   }
 
   /** The document as it is on the screen, when it has a text. */
@@ -531,6 +562,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         tokens: [],
         ...message.opts?.draft,
         items: itemsOf(message),
+        document: message.document,
         index,
         original: replaces.turn.content,
       },
@@ -539,14 +571,16 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   }
 
   /** Empty the queue without sending, and give its text back: an edit last, so
-   *  that the drafts are behind it. */
+   *  that the drafts are behind it. A Regenerate only ends: its question and
+   *  its old reply are in the conversation. */
   function giveBackWaiting(): void {
     const unsent = waiting;
     if (unsent.length === 0) return;
     setWaiting([]);
     const isEdit = ({ replaces }: OutgoingMessage): boolean => replaces !== undefined;
-    let outcome = giveBack(unsent.filter((message) => !isEdit(message)));
-    for (const message of unsent.filter(isEdit)) {
+    const written = unsent.filter((message) => !message.again);
+    let outcome = giveBack(written.filter((message) => !isEdit(message)));
+    for (const message of written.filter(isEdit)) {
       outcome = giveBackEdit(message) ? "returned" : giveBack([message]);
     }
     for (const message of unsent) message.settle(outcome);
@@ -598,7 +632,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     opts: SendOptions | undefined,
     replaces?: OutgoingMessage["replaces"],
   ): OutgoingMessage {
-    const document = config.getOpenDocument?.();
+    const document = opts?.document !== undefined ? opts.document : config.getOpenDocument?.();
     const files = getAiDraftRegistry().filesForMessage(sessionId, opts?.draft?.tokens);
     // The text of the open document goes in the place of the same file: a
     // reading of it changes nothing.
@@ -664,9 +698,9 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       }
       const base = baseOf(next);
       if (!base) {
-        // The message it is an edit of is gone: the text stays, as a draft.
+        // The message it is of is gone: the text of an edit stays, as a draft.
         setWaiting(waiting.filter((message) => message !== next));
-        next.settle(giveBack([next]));
+        next.settle(giveBack(next.again ? [] : [next]));
         continue;
       }
       const turn = makeTurn(base, next);
@@ -684,15 +718,15 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   }
 
   /** The turns that a message goes after. */
-  function baseOf({ replaces }: OutgoingMessage): ChatTurn[] | undefined {
+  function baseOf({ again, replaces }: OutgoingMessage): ChatTurn[] | undefined {
     if (!replaces) return messages();
     const index = messages().indexOf(replaces.turn);
-    return index < 0 ? undefined : messages().slice(0, index);
+    return index < 0 ? undefined : messages().slice(0, again ? index + 1 : index);
   }
 
-  /** The user turn after `base`, or why it cannot be made (no provider, a
-   *  failure while its context is read): the typed message is NOT pushed into
-   *  the history when nothing can answer it. */
+  /** The user turn after `base` (the last one of it, for a Regenerate), or why
+   *  it cannot be made (no provider, a failure while its context is read): the
+   *  typed message is NOT pushed into the history when nothing can answer it. */
   function makeTurn(
     base: ChatTurn[],
     message: OutgoingMessage,
@@ -701,6 +735,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     const sent: SentWith = {
       items: itemsOf(message),
       tokens: message.opts?.draft?.tokens ?? [],
+      ...(message.document !== undefined ? { document: message.document } : {}),
       ...(message.replaces?.copied ? { copied: true } : {}),
     };
     const document = documentOf(message);
@@ -710,6 +745,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
       ? sent.items.filter((item) => !isSame(item, message.document!))
       : sent.items;
     try {
+      if (message.again) return { context: resolveContext(base, others, document), history: base };
       return appendUserTurn(base, message.text, sent, document, others);
     } catch (e) {
       return { failure: { code: "unknown", message: e instanceof Error ? e.message : String(e) } };
@@ -728,15 +764,19 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   /** What a turn of the conversation was sent with. A turn from before the app
    *  started only left the ids of its items: the ones attached now go, then the
    *  ones that were found when the chat was duplicated, and never one that it
-   *  did not have. It is looked up each time, as they can be attached later. */
+   *  did not have. It is looked up each time, as they can be attached later.
+   *  Its document is told by the names stored with the turn. */
   function sentWithOf(turn: ChatTurn): SentWith {
     const known = sentWith.get(turn);
     if (known && !known.guessed) return known;
+    const document =
+      known?.document ?? (config.getOpenDocument ? documentOfContext(turn.context) : undefined);
     const found = [...getAiDraftRegistry().items(sessionId), ...(known?.items ?? [])];
     return {
       tokens: [],
       ...known,
       items: (turn.context ?? []).flatMap(({ id }) => found.find((item) => item.id === id) ?? []),
+      ...(document !== undefined ? { document } : {}),
       guessed: true,
     };
   }
@@ -745,7 +785,8 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
    *  When it cannot be made, nothing changes in the conversation, and what the
    *  person wrote comes back. */
   async function sendOrWait(message: OutgoingMessage): Promise<SendOutcome> {
-    // An edit is of a past turn, so it does not wait for the messages behind.
+    // An edit, or a Regenerate, is of a past turn, so it does not wait for the
+    // messages behind.
     const first = message.replaces !== undefined || waiting.length === 0;
     if (running || !first || (providerReady() && !isReady(message))) return enqueue(message);
     const turn = makeTurn(baseOf(message)!, message);
@@ -779,7 +820,8 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
   /** Re-run the trailing user turn: drops the last assistant reply (when one is
    *  trailing) and streams a fresh one. The user turn stays in place — no new
-   *  turn is pushed. */
+   *  turn is pushed. The reply is dropped only when the request leaves
+   *  (sendOrWait): the cut persists through the sessions effect. */
   async function retryLast(): Promise<void> {
     if (running) return;
     // Check the provider BEFORE truncating: the slice below persists through
@@ -795,11 +837,21 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // Without a trailing user turn there is nothing to re-ask.
     const asked = history.at(-1);
     if (asked?.role !== "user") return;
-    const context = resolveContext(history, sentWithOf(asked).items);
-    setError(null);
-    setMessages(history);
-    await runTurn(history, { context });
-    await drainQueue();
+    // One at a time: the last press reads the document again.
+    const before = waiting.find(({ again }) => again);
+    if (before) {
+      setWaiting(waiting.filter((message) => message !== before));
+      before.settle();
+    }
+    const { document, items } = sentWithOf(asked);
+    await sendOrWait({
+      text: asked.content,
+      items,
+      reads: [],
+      ...(document !== undefined ? { document } : {}),
+      replaces: { turn: asked },
+      again: true,
+    });
   }
 
   /** Edit a past user turn and re-run the conversation from it: drops the
@@ -818,8 +870,13 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // The history is cut only when the new turn exists (sendOrWait): the cut
     // persists through the sessions effect, so a no-provider edit would
     // otherwise permanently delete the later turns.
-    const { copied } = sentWithOf(edited);
-    return sendOrWait(compose(trimmed, opts, { turn: edited, ...(copied ? { copied } : {}) }));
+    const { copied, document } = sentWithOf(edited);
+    return sendOrWait(
+      compose(trimmed, { ...(document !== undefined ? { document } : {}), ...opts }, {
+        turn: edited,
+        ...(copied ? { copied } : {}),
+      }),
+    );
   }
 
   /** The `file` of a finished call that names one, or nothing to add. The app's
@@ -1140,11 +1197,15 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     return config.system?.(config.getMode?.());
   }
 
-  function requestSize(userMessage: string): { context: number; conversation: number } {
+  function requestSize(
+    userMessage: string,
+    document?: AiOpenDocument | null,
+  ): { context: number; conversation: number } {
     const context =
       resolveContext(
         [...messages(), { role: "user", content: userMessage }],
         getAiDraftRegistry().items(sessionId),
+        document && (config.documentOnScreen?.(document) ?? null),
       ).preamble ?? "";
     const request: AIMessage[] = [
       ...messages().filter(isForTheModel).map(({ role, content }) => ({ role, content })),
@@ -1198,6 +1259,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     restoreCheckpoint,
     clear,
     ...(config.openFile ? { openFile: config.openFile } : {}),
+    ...(config.documentPlace ? { documentPlace: config.documentPlace } : {}),
     systemPrompt,
     requestSize,
     listTools,

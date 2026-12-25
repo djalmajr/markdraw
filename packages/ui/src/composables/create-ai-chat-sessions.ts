@@ -34,6 +34,7 @@ import {
   type ChatContextResult,
   type ChatFileLocation,
   type ChatTurn,
+  type DocumentPlace,
   type SentWith,
   createAiChatStore,
   settleOpenCalls,
@@ -122,6 +123,7 @@ export interface AiChatSessionsConfig {
   getOpenDocument?: () => AiOpenDocument | null;
   documentOnScreen?: (document: AiOpenDocument) => AiContextItem | null;
   readDocument?: (document: AiOpenDocument) => Promise<AiContextItem>;
+  documentPlace?: (document: AiOpenDocument) => DocumentPlace;
   /** Called when any session's assistant turn finalizes (Plan-mode save). */
   onAssistantTurn?: (content: string, mode?: AIChatMode) => void;
   /** See `AiChatStoreConfig` (forwarded to every session store). */
@@ -331,6 +333,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
           ...(config.getOpenDocument ? { getOpenDocument: config.getOpenDocument } : {}),
           ...(config.documentOnScreen ? { documentOnScreen: config.documentOnScreen } : {}),
           ...(config.readDocument ? { readDocument: config.readDocument } : {}),
+          ...(config.documentPlace ? { documentPlace: config.documentPlace } : {}),
           ...(config.onAssistantTurn ? { onAssistantTurn: config.onAssistantTurn } : {}),
           ...(config.locateFile ? { locateFile: config.locateFile } : {}),
           ...(config.openFile ? { openFile: config.openFile } : {}),

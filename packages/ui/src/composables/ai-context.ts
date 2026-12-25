@@ -41,9 +41,31 @@ export interface AiOpenDocument {
   label: string;
   path: string;
   rootId?: string;
-  /** How many renames and moves of open documents there were before: the ones
-   *  after it are followed. */
+  /** How many renames and moves of documents there were before: the ones after
+   *  it are followed. */
   moves: number;
+  /** Read from a stored message, which can be of an earlier run of the app. */
+  stored?: true;
+}
+
+const ACTIVE_ID_PREFIX = "active:";
+/** The id of the open document among what is sent with a message. */
+export const activeItemId = (path: string): string => `${ACTIVE_ID_PREFIX}${path}`;
+
+/** The document that a message went with, by the names stored with it; null
+ *  when none went. */
+export function documentOfContext(
+  context: readonly (FilePlace & { id?: string; label: string })[] = [],
+): AiOpenDocument | null {
+  const item = context.find(({ id, path }) => path !== undefined && id === activeItemId(path));
+  if (!item) return null;
+  return {
+    label: item.label,
+    path: item.path!,
+    ...(item.rootId !== undefined ? { rootId: item.rootId } : {}),
+    moves: 0,
+    stored: true,
+  };
 }
 
 /** A host request for the chat composer to materialize a context item as an

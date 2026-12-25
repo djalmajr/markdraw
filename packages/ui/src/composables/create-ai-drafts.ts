@@ -33,7 +33,7 @@
 // close/archive keep it.
 
 import { createSignal } from "solid-js";
-import type { AiContextItem } from "./ai-context.ts";
+import type { AiContextItem, AiOpenDocument } from "./ai-context.ts";
 import type { AiMentionEntry, TrackedRef } from "../components/ai-panel.tsx";
 
 /** One tracked composer token in parked form: the token's literal text and
@@ -66,6 +66,9 @@ export interface AiParkedEdit extends AiParkedDraft {
   /** The attached items that came with the message, and are not of the
    *  conversation: they leave with the edit. */
   brought: readonly AiContextItem[];
+  /** The document that goes with the edit: the one of the message, or null.
+   *  Undefined when the host tells none. */
+  document?: AiOpenDocument | null | undefined;
 }
 
 /** Identity of a mentioned file or folder. Labels collide across folders (two
@@ -265,7 +268,7 @@ export interface AiDraftRegistry {
    *  place. */
   giveBackEdit(
     sessionId: string,
-    sent: AiParkedDraft & Pick<AiParkedEdit, "index" | "original">,
+    sent: AiParkedDraft & Pick<AiParkedEdit, "document" | "index" | "original">,
     reads: readonly AiRead[],
   ): boolean;
 
@@ -417,7 +420,7 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       } else prepend(sessionId, draft);
       return taken;
     },
-    giveBackEdit(sessionId, { index, original, ...draft }, unread) {
+    giveBackEdit(sessionId, { document, index, original, ...draft }, unread) {
       if (edits.has(sessionId)) return false;
       const attached = lists.get(sessionId) ?? [];
       const own = draft.items.filter((item) =>
@@ -428,7 +431,7 @@ export function createAiDraftRegistry(): AiDraftRegistry {
       const brought = draft.items.filter(
         (item) => !own.includes(item) && !attached.some(({ id }) => id === item.id),
       );
-      const edit: AiParkedEdit = { ...draft, index, original, brought, items: [...brought, ...own] };
+      const edit: AiParkedEdit = { ...draft, document, index, original, brought, items: [...brought, ...own] };
       const receive = composers.get(sessionId);
       if (receive && !receive(edit, edit)) return false;
       if (!receive) edits.set(sessionId, edit);

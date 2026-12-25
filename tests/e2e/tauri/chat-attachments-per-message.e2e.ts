@@ -247,6 +247,33 @@ describe("MRK-254 the attached files of a message", () => {
     },
   );
 
+  // MRK-287: Regenerate took the document that was open when it was pressed.
+  test(
+    "Regenerate sends the document of the message, with another one open",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      await record(tauri);
+      await openFromTree(screen, tauri, "notes.md");
+      await send(screen, "about the first");
+      await expect.poll(() => filesOf(tauri, "about the first")).toEqual(["notes.md"]);
+      const regenerate = screen.getByRole("button", "Regenerate");
+      await expect(regenerate).toBeVisible();
+
+      // One click opens in the same temporary tab: notes.md is closed, and only
+      // the disk has its text of now.
+      await openFromTree(screen, tauri, "guide.adoc");
+      writeFileSync(join(wsRoot, "notes.md"), "# Notes\n\nThe text of now.\n");
+      await regenerate.tap();
+      await expect.poll(async () => (await received(tauri)).length).toBe(2);
+      const [, again] = await received(tauri);
+      expect(again).toMatchObject({ words: "about the first", files: ["notes.md"] });
+      expect(again!.text).toContain("The text of now.");
+      expect(again!.text).not.toContain("A short AsciiDoc file used by the desktop E2E harness.");
+      // The field is still about the open document.
+      expect((await seen(tauri)).chips).toEqual(["guide.adoc"]);
+    },
+  );
+
   // MRK-279, review 2: opening a file only to read it sent the message.
   test(
     "a message whose document was gone waits for the person, also when the document is open again",
