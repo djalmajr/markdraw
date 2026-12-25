@@ -414,7 +414,7 @@ describe("the keys in an address", () => {
     ["a line break inside", (k: string) => `https://a.test/${k.slice(0, 9)}\n\t${k.slice(9)}`],
   ])("are found when nothing is known: %s", (_name, write) => {
     for (const secret of [KEY, OTHER]) {
-      const parts = aroundSecrets(write(secret));
+      const parts = aroundSecrets(write(secret))?.parts;
       expect(parts?.length).toBeGreaterThan(1);
       expect(parts!.join("")).not.toContain(secret.slice(-8));
       expect(parts![0]).toStartWith("https://a.test/");
@@ -425,22 +425,45 @@ describe("the keys in an address", () => {
     const vault = createSecretVault();
     expect([vault.around(`//a.test/${LINES[1]}`), vault.around(`//a.test/${VALUE}`)]).toEqual([null, null]);
     vault.scrub(`${PEM}\n${["pass", `word: ${VALUE}`].join("")}`);
-    expect(vault.around(`//a.test/${LINES[1]}`)).toEqual(["//a.test/", ""]);
-    expect(vault.around(`//a.test/${VALUE}.png`)).toEqual(["//a.test/", ".png"]);
+    expect(vault.around(`//a.test/${LINES[1]}`)?.parts).toEqual(["//a.test/", ""]);
+    expect(vault.around(`//a.test/${VALUE}.png`)?.parts).toEqual(["//a.test/", ".png"]);
   });
 
   it("a program: a known value counts wherever it is, one that reads as code only in an address", () => {
     const vault = createSecretVault();
     const name = ["to", "ken"].join("");
     for (const value of [VALUE, "lexer.nextToken", "createAccessToken", "++requestCount"]) vault.scrub(`${name} = ${value}`);
-    for (const kind of [true, "known"] as const) {
-      expect(vault.around(`send("${VALUE}")`, kind)).toEqual(['send("', '")']);
-      expect(vault.around(`send("hunter2\\x68unter2")`, kind)).toEqual(['send("', '")']);
+    for (const kind of [{}, { knownOnly: true }]) {
+      expect(vault.around(`send("${VALUE}")`, kind)?.parts).toEqual(['send("', '")']);
+      expect(vault.around(`send("hunter2\\x68unter2")`, kind)?.parts).toEqual(['send("', '")']);
       expect(vault.around(`"a"; ${name} = lexer.nextToken(); // "b"\nconst ${name} = createAccessToken(); ${name} = ++requestCount`, kind)).toBeNull();
-      expect(vault.around(`"//a.test/?${name} = lexer.nextToken"`, kind)).toEqual([`"//a.test/?${name} = `, '"']);
+      expect(vault.around(`"//a.test/?${name} = lexer.nextToken"`, kind)?.parts).toEqual([`"//a.test/?${name} = `, '"']);
     }
-    // A key that is not known is not looked for in the last kind.
-    expect([vault.around(`"${KEY}"`, true), vault.around(`"${KEY}"`, "known")]).toEqual([['"', '"'], null]);
+    // One that reads as code, when the text can have no such code.
+    expect(vault.around("a lexer.nextToken b", { codeNames: true })?.parts).toEqual(["a ", " b"]);
+    // A key that is not known is not looked for when only the known ones count.
+    expect([vault.around(`"${KEY}"`, {}), vault.around(`"${KEY}"`, { knownOnly: true })]).toEqual([{ parts: ['"', '"'], markers: [] }, null]);
+  });
+
+  it("each known one comes with its marker: a key, a value that lost its name, a piece of a private key", () => {
+    const vault = createSecretVault();
+    const marker = (text: string) => MARKER.exec(vault.scrub(text))![0];
+    const [key, value, pem] = [marker(KEY), marker(["pass", `word: ${VALUE}`].join("")), marker(PEM)];
+    expect(new Set([key, value, pem]).size).toBe(3);
+    for (const program of [undefined, {}]) {
+      expect(vault.around(`//a.test/${KEY}`, program)?.markers).toEqual([key]);
+      expect(vault.around(`//a.test/${VALUE}`, program)?.markers).toEqual([value]);
+      expect(vault.around(`//a.test/${LINES[1]}`, program)?.markers).toEqual([pem]);
+      expect(vault.around(`//a.test/${VALUE}/${KEY}`, program)?.markers.sort()).toEqual([key, value].sort());
+    }
+  });
+
+  it("a long script is read in little time", () => {
+    const vault = createSecretVault();
+    vault.scrub(["to", "ken = lexer.nextToken"].join(""));
+    const start = performance.now();
+    for (const text of ['"//', "\\", '"//a\\"', '="', "' "]) vault.around(`"//a.test/${text.repeat(1_000_000 / text.length)}lexer.nextToken`, {});
+    expect(performance.now() - start).toBeLessThan(3_000);
   });
 
   it("an ordinary address has none", () => {

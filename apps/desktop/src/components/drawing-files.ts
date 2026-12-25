@@ -58,69 +58,106 @@ export function parseDrawing(text: string): DrawingContent {
   return { scene: { appState: appState ?? {}, elements: shapes, files: files ?? {} } };
 }
 
-/** The generated frames that no canvas got, by the code that is in their place. */
-const keptFrames = new Map<string, unknown>();
-/** The codes, by the content: a drawing that is opened again adds nothing. */
-const frameCodes = new Map<string, string>();
-/** The pictures that no canvas got, by their id. */
-const keptPictures = new Map<string, unknown>();
-// No file can have a frame with the same name.
-const FRAME_NAME = crypto.randomUUID();
+/** What canvases did not get, as JSON, by the code that is in its place. */
+type Kept = Map<string, string>;
+/** Of the drawings that are open. It stays as long as they are. */
+const keptOpen = new Set<Kept>();
+/** Of the ones closed last, oldest first: a shape can still be in the clipboard. */
+const keptClosed: Kept[] = [];
+/** How many characters the closed ones hold. The last one always stays. */
+const KEPT_LIMIT = 10_000_000;
+// No file can have a shape with the same code.
+const KEPT_NAME = crypto.randomUUID();
+let keptCount = 0;
 
-function codeOf(generationData: unknown): string {
-  const content = JSON.stringify(generationData);
-  const code = frameCodes.get(content) ?? `${FRAME_NAME}-${frameCodes.size}`;
-  frameCodes.set(content, code);
-  keptFrames.set(code, generationData);
-  return code;
-}
-
-const pictureOf = (shape: unknown): string | undefined =>
-  isRecord(shape) && typeof shape.fileId === "string" ? shape.fileId : undefined;
+const sizeOf = (kept: Kept) => [...kept].reduce((size, [code, json]) => size + code.length + json.length, 0);
 
 /** Keeps from the canvas what it would load from an address (MRK-286): a picture
  *  that is not in the file itself, and a generated frame, which is a whole page.
- *  One for each canvas, since it can report an older scene late. What was kept is
- *  in one place for all of them: a shape can be copied from one to another. */
+ *  One for each canvas, since it can report an older scene late. A shape can be
+ *  copied from one to another: its code tells what it is, whichever drawing it
+ *  came from. */
 export function createDrawingGuard() {
   let files: Record<string, unknown> = {};
-  /** The pictures that shapes of the file itself name and it does not have. */
-  let missing = new Set<unknown>();
+  const kept: Kept = new Map();
+  const codes = new Map<string, string>();
+  keptOpen.add(kept);
   const isInTheFile = (picture: unknown) =>
     isRecord(picture) && typeof picture.dataURL === "string" && picture.dataURL.startsWith("data:image/");
+
+  function keep(value: unknown): string {
+    const json = JSON.stringify(value);
+    // A drawing that is read again adds nothing.
+    const code = codes.get(json) ?? `${KEPT_NAME}-${keptCount++}`;
+    codes.set(json, code);
+    kept.set(code, json);
+    return code;
+  }
+
+  /** What is behind a code, also of another drawing: from then on it is of this
+   *  one too, and stays when the other is closed. */
+  function find(code: unknown): unknown {
+    if (typeof code !== "string" || !code.startsWith(KEPT_NAME)) return undefined;
+    const json = kept.get(code) ?? [...keptOpen, ...keptClosed].find((other) => other.has(code))?.get(code);
+    if (json === undefined) return undefined;
+    kept.set(code, json);
+    return JSON.parse(json);
+  }
 
   return {
     /** The scene for the canvas, and whether something was kept from it. */
     take(scene: Scene): { scene: Scene; kept: boolean } {
       const pictures = Object.entries(scene.files ?? {});
       files = Object.fromEntries(pictures.filter(([, picture]) => !isInTheFile(picture)));
-      for (const [id, picture] of Object.entries(files)) keptPictures.set(id, picture);
-      missing = new Set(scene.elements?.map(pictureOf).filter((id) => id !== undefined && !Object.hasOwn(scene.files ?? {}, id)));
-      let kept = Object.keys(files).length > 0;
+      let hasKept = Object.keys(files).length > 0;
       const elements = scene.elements?.map((shape) => {
-        if (!isRecord(shape) || !isRecord(shape.customData) || shape.customData.generationData == null) return shape;
-        kept = true;
-        const code = codeOf(shape.customData.generationData);
-        // The canvas shows an error in the frame, and keeps these fields.
-        return { ...shape, customData: { ...shape.customData, generationData: { status: "error", code, message: "—" } } };
+        if (!isRecord(shape)) return shape;
+        const { customData, fileId } = shape;
+        let next = shape;
+        // Two drawings can have two pictures with one id.
+        if (typeof fileId === "string" && Object.hasOwn(files, fileId)) {
+          next = { ...next, fileId: keep({ id: fileId, picture: files[fileId] }) };
+        }
+        if (isRecord(customData) && customData.generationData != null) {
+          hasKept = true;
+          const code = keep({ frame: customData.generationData });
+          // The canvas shows an error in the frame, and keeps these fields.
+          next = { ...next, customData: { ...customData, generationData: { status: "error", code, message: "—" } } };
+        }
+        return next;
       });
-      if (!kept) return { scene, kept };
-      return { scene: { ...scene, elements, files: Object.fromEntries(pictures.filter(([id]) => !(id in files))) }, kept };
+      if (!hasKept) return { scene, kept: false };
+      return { scene: { ...scene, elements, files: Object.fromEntries(pictures.filter(([id]) => !(id in files))) }, kept: true };
     },
     /** The scene for the file: what the canvas has, with what was kept from it. */
     giveBack(scene: Scene): Scene {
-      const elements = scene.elements?.map((shape) => {
-        if (!isRecord(shape) || !isRecord(shape.customData) || !isRecord(shape.customData.generationData)) return shape;
-        const code = shape.customData.generationData.code;
-        if (typeof code !== "string" || !keptFrames.has(code)) return shape;
-        return { ...shape, customData: { ...shape.customData, generationData: keptFrames.get(code) } };
-      });
       const all: Record<string, unknown> = { ...scene.files, ...files };
-      // A picture that came with a shape of another drawing.
-      for (const id of scene.elements?.map(pictureOf) ?? []) {
-        if (id !== undefined && !Object.hasOwn(all, id) && !missing.has(id) && keptPictures.has(id)) all[id] = keptPictures.get(id);
-      }
+      const elements = scene.elements?.map((shape) => {
+        if (!isRecord(shape)) return shape;
+        const { customData, fileId } = shape;
+        let next = shape;
+        const image = find(fileId);
+        if (isRecord(image) && typeof image.id === "string") {
+          // The id is of another picture here: this one keeps the code as its id.
+          const taken = Object.hasOwn(all, image.id) && JSON.stringify(all[image.id]) !== JSON.stringify(image.picture);
+          const id = taken ? String(fileId) : image.id;
+          all[id] = image.picture;
+          next = { ...next, fileId: id };
+        }
+        const frame = isRecord(customData) && isRecord(customData.generationData) ? find(customData.generationData.code) : undefined;
+        if (isRecord(frame) && "frame" in frame) {
+          next = { ...next, customData: { ...(customData as object), generationData: frame.frame } };
+        }
+        return next;
+      });
       return { ...scene, ...(elements ? { elements } : {}), files: all };
+    },
+    /** The canvas is gone. */
+    close(): void {
+      if (!keptOpen.delete(kept) || kept.size === 0) return;
+      keptClosed.push(kept);
+      let size = keptClosed.reduce((sum, one) => sum + sizeOf(one), 0);
+      while (keptClosed.length > 1 && size > KEPT_LIMIT) size -= sizeOf(keptClosed.shift()!);
     },
   };
 }

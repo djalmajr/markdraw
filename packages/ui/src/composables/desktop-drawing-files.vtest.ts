@@ -13,7 +13,7 @@ import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.t
 import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
-import { createDrawingFiles, drawingFiles, quitAfterSavingDrawings, withOpenDrawings } from "../../../../apps/desktop/src/components/drawing-files.ts";
+import { createDrawingFiles, createDrawingGuard, drawingFiles, quitAfterSavingDrawings, withOpenDrawings } from "../../../../apps/desktop/src/components/drawing-files.ts";
 import { ExcalidrawFrame, type ExcalidrawFrameApi, type Scene } from "../../../../apps/desktop/src/components/excalidraw-frame.tsx";
 import { createSecretVault } from "@markdraw/ai/secret-vault.ts";
 import { setSecretFinder } from "../lib/held-address.ts";
@@ -1242,7 +1242,9 @@ describe("a drawing that would load from an address (MRK-286)", () => {
   it("a diagram of the assistant with a password or a key is not given to the canvas", async () => {
     const value = "madeUpHunter2Value77x";
     const vault = createSecretVault();
-    vault.scrub(`${["pass", "word"].join("")}: ${value}`);
+    const name = ["pass", "word"].join("");
+    const letters = "correctHorseBatteryStaple";
+    const markers = Object.fromEntries([KEY, `${name}: ${value}`, `${name}: ${letters}`].map((secret) => [secret, vault.scrub(secret)]));
     setSecretFinder(vault.around);
     try {
       const t = await app();
@@ -1251,15 +1253,21 @@ describe("a drawing that would load from an address (MRK-286)", () => {
       const answer = { ok: true, mode: "append", added: 1, removed: 0 };
       Object.assign(t.pane.guest()!, { applyMermaid: async (input: { mermaid: string }) => { drawn.push(input.mermaid); return answer; } });
       const draw = (mermaid: string) => t.apis.get("/a/two.excalidraw")!.applyMermaid({ mermaid, mode: "append" });
-      for (const secret of [KEY, value, `${["pass", "word"].join("")}: ${value}`]) {
-        for (const image of [`"//evil.test/${secret}"`, `"https://evil.test/${secret}"`, `//evil.test/${secret}`]) {
+      for (const [secret, marker] of [
+        [KEY, markers[KEY]], ...[value, letters].flatMap((one) => [one, `${name}: ${one}`].map((text) => [text, markers[`${name}: ${one}`]])),
+      ]) {
+        for (const image of [`"//evil.test/${secret}"`, `"https://evil.test/${secret}"`, `//evil.test/(${secret}`, `&a //evil.test/a'${secret}`, `https:evil.test?(${secret}`]) {
           const result = await draw(`flowchart LR\nA@{ img: ${image} }`);
           expect(result).toEqual({
             ok: false, mode: "append", added: 0, removed: 0,
-            error: "Nothing was drawn: this diagram has a password or key of the user in it, and drawing it can send it out. Write the diagram without it.",
+            error: `Nothing was drawn: this diagram has the value of ${marker} in it, and drawing it can send it out. Write the diagram without it, also where it is an ordinary word.`,
           });
         }
       }
+      // A key that the app does not know has no marker.
+      const unknown = ["ghp", "madeUp77forTests88only99x"].join("_");
+      expect((await draw(`flowchart LR\nA@{ img: "//evil.test/${unknown}" }`) as { error: string }).error)
+        .toBe("Nothing was drawn: this diagram has a password or key in it, and drawing it can send it out. Write the diagram without it, also where it is an ordinary word.");
       expect(drawn).toEqual([]);
       expect(await draw('flowchart LR\nA@{ img: "//a.test/x.png" }')).toEqual(answer);
       expect(drawn).toEqual(['flowchart LR\nA@{ img: "//a.test/x.png" }']);
@@ -1286,6 +1294,78 @@ describe("a drawing that would load from an address (MRK-286)", () => {
     await t.open(one);
     await t.open(two);
     expect(JSON.stringify(given(t.pane.guest()))).not.toMatch(/evil\.test|ghp_/);
+  });
+
+  const imageOf = (dataURL: string) => ({ elements: [{ id: "i", type: "image", fileId: "same" }], appState: {}, files: { same: picture("same", dataURL) } }) as Scene;
+  const frameOf = (html: string) => ({ elements: [{ id: "f", type: "iframe", customData: { generationData: { status: "done", html } } }], appState: {}, files: {} }) as Scene;
+  /** What a file gets for the shapes of `scene`: the pictures and the frames, in order. */
+  const contents = ({ elements, files }: Scene) => (elements as (Shape & { fileId?: string })[]).map(({ fileId, customData }) =>
+    fileId ? (files![fileId] as { dataURL: string } | undefined)?.dataURL : (customData?.generationData as { html?: string }).html);
+
+  it("two drawings with one id for two pictures: each copy has the content of its own drawing", () => {
+    const [first, second, third] = [createDrawingGuard(), createDrawingGuard(), createDrawingGuard()];
+    try {
+      const a = first.take(imageOf("https://a.test/mine.png")).scene;
+      const b = second.take(imageOf("https://b.test/other.png")).scene;
+      const own = third.take(imageOf("https://c.test/own.png")).scene;
+      const saved = third.giveBack({ ...own, elements: [...own.elements!, ...b.elements!, ...a.elements!] });
+      expect(contents(saved)).toEqual(["https://c.test/own.png", "https://b.test/other.png", "https://a.test/mine.png"]);
+      expect(first.giveBack(a)).toEqual(imageOf("https://a.test/mine.png"));
+      expect(second.giveBack(b)).toEqual(imageOf("https://b.test/other.png"));
+      // What was saved opens, and is saved the same.
+      expect(third.giveBack(third.take(saved).scene)).toEqual(saved);
+    } finally {
+      for (const guard of [first, second, third]) guard.close();
+    }
+  });
+
+  it("what a drawing kept is not forgotten while one that has it is open, and is some time after", () => {
+    const big = (n: number) => `${n}:${"x".repeat(1_000_000)}`;
+    const open = createDrawingGuard();
+    const other = createDrawingGuard();
+    const source = createDrawingGuard();
+    try {
+      const mine = open.take(frameOf(big(-1))).scene;
+      const copied = source.take(frameOf(big(-2))).scene;
+      source.close();
+      // Still in the clipboard: it can be pasted after its drawing is closed.
+      expect(contents(open.giveBack({ ...mine, elements: [...mine.elements!, ...copied.elements!] }))).toEqual([big(-1), big(-2)]);
+      const scenes = Array.from({ length: 30 }, (_, n) => {
+        const guard = createDrawingGuard();
+        const { scene } = guard.take(frameOf(big(n)));
+        guard.close();
+        return scene;
+      });
+      // The open one has its own, and the one that was copied into it. A shape of it
+      // can be copied to another drawing at any time.
+      for (const guard of [open, other]) {
+        expect(contents(guard.giveBack({ ...mine, elements: [...mine.elements!, ...copied.elements!] }))).toEqual([big(-1), big(-2)]);
+      }
+      const back = scenes.map((scene) => contents(other.giveBack(scene))[0]);
+      expect(back.at(-1)).toBe(big(29));
+      expect(back[0]).toBeUndefined();
+      // Some 10 of 1 MB, and always the newest ones.
+      const known = back.filter((html) => html !== undefined);
+      expect(known.length).toBeGreaterThan(4);
+      expect(known.length).toBeLessThan(15);
+      expect(back.slice(-known.length)).toEqual(known);
+    } finally {
+      for (const guard of [open, other]) guard.close();
+    }
+  });
+
+  it("the pane forgets a drawing only after it is closed", async () => {
+    const t = await app();
+    await t.open(one);
+    const copied = report(t.pane.guest()).elements!.slice(1, 2) as Shape[];
+    const fill = () => { for (let n = 0; n < 12; n += 1) { const guard = createDrawingGuard(); guard.take(frameOf(`${n}${"y".repeat(1_000_000)}`)); guard.close(); } };
+    const reads = () => { const guard = createDrawingGuard(); try { return (guard.giveBack({ elements: copied }).elements as Shape[])[0]!.customData; } finally { guard.close(); } };
+    fill();
+    expect(reads()).toEqual(FRAME.customData);
+    fill();
+    await t.open(two);
+    fill();
+    expect(reads()).not.toEqual(FRAME.customData);
   });
 
   it("a drawing with no file is checked in the same way", async () => {

@@ -94,14 +94,27 @@ interface Span {
  *  digit: after `token = ` it is most often plain code, and no password. */
 const CODE_NAME = /^(?:\+\+|--)?(?=.*(?:[._]|[a-z][A-Z]))[A-Za-z._]+$/;
 
-/** A web address in a program, for a {@link CODE_NAME} only: in quotes up to the
- *  closing one, or else up to a space. A `//` before a space is a comment. */
+/** A web address in a script, for a {@link CODE_NAME} only: in quotes up to the
+ *  closing one ({@link withoutEscapes} takes out the escaped ones), or else up to
+ *  a space. A `//` before a space is a comment. */
 const PROGRAM_ADDRESS =
-  /(["'`])\s*(?:https?:|[\\/]{2}(?=\S))(?:(?!\1)[^])*|(?:https?:|[(=:]\s*[\\/]{2})[^\s"'`<>()]*/gi;
+  /(["'`])\s*(?:https?:|[\\/]{2}(?=\S))(?:(?!\1)[^])*|(?:https?:|[(=:]\s*[\\/]{2})\S*/gi;
 
-/** What the text to look in is: an address (or a style), a program (a script, a
- *  diagram), or a program where only the known secrets count. */
-export type ProgramKind = boolean | "known";
+/** How to look for the secrets in a program (a script, a diagram). */
+export interface ProgramSearch {
+  /** Only the ones that the app knows, and nothing that only looks like a key. */
+  knownOnly?: boolean;
+  /** Also a value that reads as code ({@link CODE_NAME}) counts wherever it is. */
+  codeNames?: boolean;
+}
+
+/** The secrets of a text. */
+export interface FoundSecrets {
+  /** The parts of the text around them. */
+  parts: string[];
+  /** The markers of the ones that the app knows. */
+  markers: string[];
+}
 
 /** The secrets of one map, ready to be looked for in a text in one reading of
  *  it, however many they are. */
@@ -114,7 +127,8 @@ class KnownSecrets {
   readonly #heads = new Map<string, { lengths: number[]; secrets: Set<string> }>();
   /** Where each run of {@link PIECE} characters is in a secret. */
   readonly #pieces = new Map<string, { secret: string; at: number }[]>();
-  readonly #values = new Set<string>();
+  /** The value alone of a secret with a name, and the marker of the secret. */
+  readonly #values = new Map<string, string>();
   // A cheap "nothing starts here", which is true for almost every position.
   #headAt: Uint8Array | undefined;
   #pieceAt: Uint8Array | undefined;
@@ -142,7 +156,7 @@ class KnownSecrets {
     }
     if (!isRecognizableInPieces(secret)) {
       const value = /(?:[:=]|^Bearer\s)\s*["']?([^\s"']{12,})["']?$/i.exec(secret)?.[1];
-      if (value) this.#values.add(value);
+      if (value && !this.#values.has(value)) this.#values.set(value, placeholder);
       return;
     }
     this.#pieceAt ??= new Uint8Array(HASH_SIZE);
@@ -185,21 +199,26 @@ class KnownSecrets {
     return this.#withMarkers(text, longer);
   }
 
-  /** The known secrets of a text, the pieces of them, and the values alone of
+  /** The known secrets of a text with their markers, the pieces of them, and the values alone of
    *  the ones with a name (`password: …`), which can lose it. A program can build
-   *  an address in any way, so there a value counts wherever it is. Only one that
-   *  reads as code (`token = lexer.nextToken`) has to be in a web address. */
-  in(text: string, program = false): string[] {
+   *  an address in any way, so there a value counts wherever it is. Only in a
+   *  script, one that reads as code (`token = lexer.nextToken`) has to be in a
+   *  web address. */
+  in(text: string, program?: ProgramSearch): Map<string, string | undefined> {
     const spans = [...this.#spansIn(text), ...this.#pieceSpansIn(text)].map(({ start, end }) => text.slice(start, end));
     let addresses: string | undefined;
     const inAddress = (value: string) =>
       (addresses ??= (text.match(PROGRAM_ADDRESS) ?? []).join("\n")).includes(value);
-    return [
-      ...(program ? spans.filter((secret) => !/^\w+\s*[:=]/.test(secret)) : spans),
-      ...[...this.#values].filter(
-        (value) => text.includes(value) && (!program || !CODE_NAME.test(value) || inAddress(value)),
-      ),
-    ];
+    const found = new Map<string, string | undefined>();
+    for (const secret of program ? spans.filter((span) => !/^\w+\s*[:=]/.test(span)) : spans) {
+      const place = this.#pieces.get(secret.slice(0, PIECE))?.find(({ secret: whole }) => whole.includes(secret));
+      found.set(secret, this.#bySecret.get(secret) ?? this.#bySecret.get(place?.secret ?? ""));
+    }
+    for (const [value, marker] of this.#values) {
+      if (!text.includes(value)) continue;
+      if (!program || program.codeNames || !CODE_NAME.test(value) || inAddress(value)) found.set(value, marker);
+    }
+    return found;
   }
 
   #spansIn(text: string): Span[] {
@@ -474,41 +493,45 @@ function decodeAddress(address: string): string {
 }
 
 /** The text of a program with its escapes (`\x2f`, `\u{2f}`, `\/`) as what they
- *  write, and a line that goes on in the next one joined. */
+ *  write, and a line that goes on in the next one joined. An escaped quote goes: it
+ *  would look like the end of its text. */
 function withoutEscapes(program: string): string {
   return program
     .replace(/\\\r?\n[ \t]*/g, "")
     .replace(/\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|u\{([0-9a-f]{1,6})\}|U([0-9a-f]{8})|([^]))/gi, (escape, x, u, point, long, char?: string) => {
-      if (char !== undefined) return char;
-      const code = parseInt(x ?? u ?? point ?? long, 16);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : escape;
+      const code = char === undefined ? parseInt(x ?? u ?? point ?? long, 16) : char.codePointAt(0)!;
+      if (code > 0x10ffff) return escape;
+      const written = String.fromCodePoint(code);
+      return /["'`]/.test(written) ? "" : written;
     });
 }
 
-/** The parts of an address around the passwords and keys in it, or null when it
- *  has none: the known ones of `map`, and what the patterns recognize. */
+/** The passwords and keys in an address, or null when it has none: the known ones
+ *  of `map`, and what the patterns recognize. `program`: the text is no address,
+ *  but a script or a diagram. */
 export function aroundSecrets(
   address: string,
   map: Map<string, string> = new Map(),
-  program: ProgramKind = false,
-): string[] | null {
+  program?: ProgramSearch,
+): FoundSecrets | null {
   const texts = [decodeAddress(address), address];
   if (program) texts.push(decodeAddress(withoutEscapes(address)));
   for (const text of new Set(texts)) {
-    const found = new Set(knownSecretsOf(map).in(text, program !== false));
-    if (program !== "known") replacePatterns(
+    const found = knownSecretsOf(map).in(text, program);
+    if (!program?.knownOnly) replacePatterns(
       text,
       (match, at) => {
-        if (!isOrdinaryName(match, text.charAt(at - 1))) found.add(match);
+        if (!isOrdinaryName(match, text.charAt(at - 1)) && !found.has(match)) found.set(match, undefined);
         return match;
       },
       program ? MARKED_PATTERNS : GLUED_PATTERNS,
     );
     if (found.size === 0) continue;
     // Longest first: one can be part of another.
-    return [...found]
+    const parts = [...found.keys()]
       .sort((a, b) => b.length - a.length)
-      .reduce((parts, secret) => parts.flatMap((part) => part.split(secret)), [text]);
+      .reduce((all, secret) => all.flatMap((part) => part.split(secret)), [text]);
+    return { parts, markers: [...new Set(found.values())].filter((marker) => marker !== undefined) };
   }
   return null;
 }

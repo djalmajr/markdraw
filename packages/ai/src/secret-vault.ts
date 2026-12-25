@@ -16,7 +16,8 @@ import {
   restoreSecrets,
   scrubSecretParts,
   scrubSecrets,
-  type ProgramKind,
+  type FoundSecrets,
+  type ProgramSearch,
 } from "./secret-scrub.ts";
 import type {
   AIMessage,
@@ -43,9 +44,9 @@ export interface SecretVault {
   show: (text: string, labels: { lost: string; inAddress?: string }) => string;
   /** An address with the known secrets as markers. */
   hide: (address: string) => string;
-  /** The parts of an address, or of a program (a script, a diagram), around the
-   *  passwords and keys in it, or null. */
-  around: (address: string, program?: ProgramKind) => string[] | null;
+  /** The passwords and keys in an address, or in a program (a script, a
+   *  diagram), or null. */
+  around: (address: string, program?: ProgramSearch) => FoundSecrets | null;
   /** The provider, with every text that goes to it scrubbed. */
   guard: (provider: AIProvider) => AIProvider;
   /** The arguments of a call as the approval card shows them: what will really

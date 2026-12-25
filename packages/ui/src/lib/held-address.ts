@@ -5,7 +5,7 @@
 // the converter and the sanitizer, and before they are in a live document: an
 // image loads as soon as it is in one.
 import * as m from "@markdraw/i18n";
-import { aroundSecrets, type ProgramKind } from "@markdraw/ai/secret-scrub.ts";
+import { aroundSecrets, type FoundSecrets, type ProgramSearch } from "@markdraw/ai/secret-scrub.ts";
 
 /** What of a place would load. */
 interface Finding {
@@ -13,9 +13,11 @@ interface Finding {
   values: string[];
   /** The addresses, cut around the keys. */
   addresses: string[][];
+  /** The markers of the keys that the app knows. */
+  markers?: string[];
 }
 
-type SecretFinder = (address: string, program?: ProgramKind) => string[] | null;
+type SecretFinder = (address: string, program?: ProgramSearch) => FoundSecrets | null;
 let around: SecretFinder = (address, program) => aroundSecrets(address, undefined, program);
 /** The host knows the keys of this session; without it, only the patterns do. */
 export function setSecretFinder(find: SecretFinder): void {
@@ -33,6 +35,12 @@ const ONE_ADDRESS = /^(?:src|(?:xlink:)?href|poster|background|data)$/;
 /** An address of another place, in a text that a program reads, also with an
  *  escape that can write one. */
 const WEB_ADDRESS = /https?:|[\\/]{2}|\\(?:x|u|[0-9a-f])/i;
+
+/** A sign with which a Mermaid text can write an address. Each address needs a bar, or a scheme
+ *  with something right after its colon (`https:site` is one too). A sign
+ *  that is not in the list can hide one: `&` and `#` in an entity, `%` in a directive that is taken out,
+ *  `\\` in an escape, and the signs that Mermaid itself puts in place of `#58;`. */
+const CAN_WRITE_ADDRESS = /[^\p{L}\p{N}\p{M} \t\r\n_.,;()[\]{}"'|<>=+*?!~$@^`:-]|:(?! )/u;
 
 /** These load one picture or sound, and never run or read anything in it. */
 const MEDIA = /^(?:img|source|video|audio)$/;
@@ -68,8 +76,8 @@ function heldAttributes(el: Element, base: string): { name: string; value: strin
     // A link loads with a click.
     if (/^(?:xlink:)?href$/.test(kind) && /^(?:a|area)$/i.test(el.localName)) continue;
     const parts = /^on/.test(kind) || (ONE_ADDRESS.test(kind) && isScript(value))
-      ? heldProgram(value)?.addresses[0]
-      : around(ONE_ADDRESS.test(kind) ? sentPart(value, media, base) : value);
+      ? heldProgram(value, "script")?.addresses[0]
+      : around(ONE_ADDRESS.test(kind) ? sentPart(value, media, base) : value)?.parts;
     if (parts) held.push({ name, value, parts });
   }
   return held;
@@ -79,29 +87,40 @@ function heldAttributes(el: Element, base: string): { name: string; value: strin
  *  program does with it: a diagram or a script can build an address of any
  *  pieces, so one with a key that the app knows waits, with an address or not.
  *  A key that only looks like one needs an address beside it, and so does a
- *  style. `base`: the page gives a style the address of another place. */
-function heldProgram(text: string, style = false, base = false): Finding | null {
+ *  style. `base`: the page gives a style the address of another place.
+ *  A known value that reads as code waits in a diagram too, except in a Mermaid
+ *  text with nothing that can be an address. A drawing service has no exception:
+ *  PlantUML can make any sign (`%chr(47)`). */
+function heldProgram(text: string, language: "script" | "style" | "mermaid" | "kroki", base = false): Finding | null {
   if (allowed.has(text) || text.length < 8) return null;
   // Mermaid also writes an entity as `#58;`. No tag can end the element early.
   const decoder = document.createElement("textarea");
   decoder.innerHTML = text
+    // Its own signs for an entity, which it also reads when a text has them.
+    .replace(/ﬂ°°/g, "&#").replace(/ﬂ°/g, "&").replace(/¶ß/g, ";")
     .replaceAll("<", "&lt;")
     .replace(/&?#(x?[0-9a-f]+);|#(\w+);/gi, (_, code?: string, name?: string) => (code && /^(?:x|\d+$)/i.test(code) ? `&#${code};` : `&${code ?? name};`));
   const plain = decoder.value;
   const hasAddress = base || WEB_ADDRESS.test(plain.replace(/[\t\r\n]/g, ""));
-  if (style && !hasAddress) return null;
-  const kind = style ? false : hasAddress || "known";
-  const parts = around(plain, kind) ?? around(text, kind);
-  if (!parts) return null;
+  if (language === "style" && !hasAddress) return null;
+  const search = language === "style" ? undefined : {
+    knownOnly: !hasAddress,
+    codeNames: language === "kroki" || (language === "mermaid" && CAN_WRITE_ADDRESS.test(text)),
+  };
+  const found = around(plain, search) ?? around(text, search);
+  if (!found) return null;
+  const { parts, markers } = found;
   // Of the whole text, the word with the key or, when it is alone, the address.
   const words = parts.join("\0").split(/[\s"'<>()]+/);
   const word = words.find((part) => part.includes("\0") && WEB_ADDRESS.test(part)) ?? words.find((part) => /https?:|[\\/]{2}\w/i.test(part)) ?? "\0";
-  return { values: [text], addresses: [word.split("\0")] };
+  return { values: [text], addresses: [word.split("\0")], markers };
 }
 
-/** Whether a diagram that is drawn somewhere else than in a document has a key. */
-export function isHeldDiagram(source: string): boolean {
-  return heldProgram(source) !== null;
+/** For a Mermaid diagram that is drawn somewhere else than in a document: null
+ *  when it can be, or else the markers of the known keys that it has. */
+export function heldInDiagram(source: string): string[] | null {
+  const finding = heldProgram(source, "mermaid");
+  return finding && (finding.markers ?? []);
 }
 
 function describe(finding: Finding): string {
@@ -136,7 +155,9 @@ function hold(root: ParentNode): Map<string, Finding> {
   const places = new Map<Element, { finding: Finding; keep: boolean }>();
   for (const el of root.querySelectorAll("*")) {
     const attributes = heldAttributes(el, document.baseURI);
-    const program = el.matches("div.mermaid, div.kroki") ? heldProgram(el.textContent ?? "") : null;
+    const program = el.matches("div.mermaid, div.kroki")
+      ? heldProgram(el.textContent ?? "", el.matches(".kroki") ? "kroki" : "mermaid")
+      : null;
     if (attributes.length === 0 && !program) continue;
     let place = el.closest("picture, video, audio") ?? el;
     for (let svg = el.closest("svg"); svg; svg = svg.parentElement?.closest("svg") ?? null) place = svg;
@@ -209,8 +230,10 @@ export function heldInPage(html: string): Finding | null {
       found.values.push(value);
       found.addresses.push(parts);
     }
-    const style = el.localName === "style";
-    const program = style || el.localName === "script" ? heldProgram(el.textContent ?? "", style, style && !!elsewhere) : null;
+    const language = el.localName;
+    const program = language === "style" || language === "script"
+      ? heldProgram(el.textContent ?? "", language, language === "style" && !!elsewhere)
+      : null;
     if (!program) continue;
     found.values.push(...program.values);
     found.addresses.push(...program.addresses);
