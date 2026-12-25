@@ -30,6 +30,7 @@ import {
 import { getStoredAiMode, setStoredAiMode, type AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import { formatChatTranscript } from "../lib/chat-export.ts";
 import { flushPendingMermaid } from "../lib/mermaid-flush.ts";
+import type { DrawForPaper } from "../components/media-viewer.tsx";
 import type { AIProvider, AITool } from "@markdraw/ai/types.ts";
 import type { CustomInstructions } from "@markdraw/ai/slash-commands.ts";
 import type { ReadFiles } from "@markdraw/core/asciidoc.ts";
@@ -243,6 +244,11 @@ interface AppStateConfig {
 }
 
 export { FontFamilies, FontSizes };
+
+/** With no print going on for this long, the next key or click tells that it is over. */
+const PRINT_REST = 3000;
+/** And with nobody back at the window, this long. */
+const PRINT_FORGOTTEN = 600_000;
 
 export function findEntryInTree(entries: FSEntry[], path: string): FSEntry | null {
   for (const entry of entries) {
@@ -1773,17 +1779,86 @@ export function createAppState(config: AppStateConfig) {
 
   // ── PDF export ──────────────────────────────────────────────────────────
 
+  // A PDF viewer registers while it is on the screen: it keeps only the pages near
+  // the view, and the paper takes them all.
+  const pagesForPaper = new Set<DrawForPaper>();
+  function registerPagesForPaper(draw: DrawForPaper): () => void {
+    pagesForPaper.add(draw);
+    return () => { pagesForPaper.delete(draw); };
+  }
+
+  /** Calls `done` once the print that the host is asked for ended. The call of the
+   *  host returns before: at once on macOS and Windows, and on Linux with the
+   *  dialog, where nothing else tells of a print that was cancelled. On macOS the
+   *  sheet can take the pages long after the call, and more than once. It holds
+   *  the keys and the clicks of the window, so the first one tells that it closed. */
+  function watchPrint(done: () => void) {
+    let printing = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopWaiting = () => {
+      clearTimeout(timer);
+      for (const type of ["pointerdown", "keydown"]) window.removeEventListener(type, end, true);
+    };
+    const waitForPerson = () => {
+      for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, end, true);
+      timer = setTimeout(end, PRINT_FORGOTTEN);
+    };
+    const onBefore = () => {
+      printing = true;
+      stopWaiting();
+    };
+    const rest = () => {
+      stopWaiting();
+      if (!printing) timer = setTimeout(waitForPerson, PRINT_REST);
+    };
+    const onAfter = () => {
+      printing = false;
+      rest();
+    };
+    const end = () => {
+      stopWaiting();
+      window.removeEventListener("beforeprint", onBefore);
+      window.removeEventListener("afterprint", onAfter);
+      done();
+    };
+    window.addEventListener("beforeprint", onBefore);
+    window.addEventListener("afterprint", onAfter);
+    return { called: rest, end };
+  }
+
+  let exportingPdf = false;
+
   async function handleExportPdf(): Promise<void> {
-    // Draw the pending diagrams with the theme the live preview is using:
-    // removing `dark` first would give the article two diagram themes after
-    // the dialog closes. The light theme belongs to the printed page only.
-    await flushPendingMermaid();
-    const wasDark = document.documentElement.classList.contains("dark");
-    if (wasDark) document.documentElement.classList.remove("dark");
+    // Drawing a long PDF takes seconds, in which the action is still there.
+    if (exportingPdf) return;
+    exportingPdf = true;
     try {
-      await config.printPage?.();
+      // Draw the pending diagrams with the theme the live preview is using:
+      // removing `dark` first would give the article two diagram themes after
+      // the dialog closes. The light theme belongs to the printed page only.
+      await flushPendingMermaid();
+      const asked = [...pagesForPaper];
+      const drawn = await Promise.all(asked.map((draw) => draw(1 / asked.length)));
+      const letGo = () => { for (const pages of drawn) pages?.letGo(); };
+      // Another file is on the screen by now: nobody asked for it on paper.
+      if (drawn.some((pages) => !pages?.stillThere()) || asked.length !== pagesForPaper.size || !asked.every((draw) => pagesForPaper.has(draw))) {
+        letGo();
+        return;
+      }
+      const print = watchPrint(letGo);
+      const wasDark = document.documentElement.classList.contains("dark");
+      if (wasDark) document.documentElement.classList.remove("dark");
+      try {
+        await config.printPage?.();
+        print.called();
+      } catch (error) {
+        print.end();
+        throw error;
+      } finally {
+        if (wasDark) document.documentElement.classList.add("dark");
+      }
     } finally {
-      if (wasDark) document.documentElement.classList.add("dark");
+      exportingPdf = false;
     }
   }
 
@@ -2591,6 +2666,7 @@ export function createAppState(config: AppStateConfig) {
     handleClearRecentHistory,
     handleToggleFavorite,
     handleExportPdf,
+    registerPagesForPaper,
     handleFontPrefsChange,
     handleIndentModeChange,
     handleIndentSizeChange,
