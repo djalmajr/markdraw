@@ -257,7 +257,7 @@ export function createDrawingFiles(disk: {
     clearTimeout(change.timer);
     if (!isCurrent(change)) return;
     changes.delete(change.path);
-    if (change.held) publish();
+    publish();
   }
 
   /** What to do with a change when the file has `found`. */
@@ -489,6 +489,7 @@ export function createDrawingFiles(disk: {
         }
         Object.assign(change, { content, order, dirty: true, source: file, onError });
         clearTimeout(change.timer);
+        publish();
         const pending = change;
         change.timer = setTimeout(() => void save(pending), WRITE_DELAY_MS);
       },
@@ -576,6 +577,26 @@ export function createDrawingFiles(disk: {
   /** The change of a file that is not on disk yet, if there is one. */
   const unsaved = (path: string): string | undefined => changes.get(path)?.content;
 
+  /** Every change that is not on disk yet, with the text it was drawn over. */
+  const waiting = (): { path: string; content: string; seen: string }[] =>
+    (version(), [...changes.values()].map(({ path, content, source }) => ({ path, content, seen: source.seen ?? "" })));
+
+  /** A change of a page that ended is here again. As one that the disk refused, it
+   *  is not written by itself; the person is asked if the file has another text. */
+  async function giveBack(path: string, content: string, seen: string, onError: Change["onError"]): Promise<void> {
+    if (changes.has(path)) return;
+    const change: Change = {
+      path, content, order: ++lastOrder, dirty: false, failed: true, source: { path, seen, reload: () => {} }, held: false, chosen: false, tried: [], onError,
+    };
+    changes.set(path, change);
+    publish();
+    const found = await readDisk(change).catch(() => null);
+    if (!found || !isCurrent(change) || change.dirty || change.writing) return;
+    const verdict = verdictOf(change, found);
+    if (verdict === "hold") hold(change);
+    else if (verdict === "same") forget(change);
+  }
+
   /** The host replaced the file, or the person gave the change up: it is not
    *  written any more. */
   function replaced(path: string): void {
@@ -584,7 +605,7 @@ export function createDrawingFiles(disk: {
   }
 
   return {
-    open: openFile, changedOnDisk, hasUnseenText, heldChanges, isHeld, keep, relocate, replaced, saveAll, saveFile, unsaved, useDisk,
+    open: openFile, changedOnDisk, giveBack, hasUnseenText, heldChanges, isHeld, keep, relocate, replaced, saveAll, saveFile, unsaved, useDisk, waiting,
   };
 }
 

@@ -128,6 +128,9 @@ export function groupUnsavedRootTabs(
 interface ColdStartDeps {
   /** Reopen the saved folders (resolves once every one has an outcome). */
   restoreOpenRoots: () => Promise<unknown>;
+  /** Put the unsaved text of a page that ended in its tabs, before one of them
+   *  is read from the disk. */
+  giveBackUnsaved?: () => Promise<void>;
   /** The saved folders are final: settle the tab session and activate. */
   settleSession: () => void;
   /** The file passed on the command line, if any. */
@@ -146,6 +149,12 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
     await deps.restoreOpenRoots();
   } catch (e) {
     console.warn("Could not restore the saved folders:", e);
+  }
+  try {
+    await deps.giveBackUnsaved?.();
+  } catch {
+    // The error can quote the text.
+    console.error("Could not give the unsaved text back");
   }
   try {
     deps.settleSession();
@@ -229,6 +238,11 @@ export function createFolder(deps: FolderDeps) {
   const closedRoots = new Map<string, string>();
   /** The place of a folder, open or closed: only the person saves in a closed one. */
   const rootPathOf = (rootId: string) => rootPaths().get(rootId) ?? closedRoots.get(rootId);
+
+  /** A text of an earlier page is of a folder that did not open in this one. */
+  function adoptClosedRoot(rootId: string, path: string): void {
+    if (!rootPaths().has(rootId)) closedRoots.set(rootId, path);
+  }
 
   function serial<T>(task: () => Promise<T>): Promise<T> {
     const run = rootUpdates.then(task);
@@ -1176,8 +1190,10 @@ export function createFolder(deps: FolderDeps) {
 
   /** The watcher saw a change of the file at `path`: the tabs with text of their
    *  own learn it now, not at their next save. Nothing is written. One look at a
-   *  time for each file, or an older answer could come after a newer one. */
-  async function lookAtDisk(path: string): Promise<void> {
+   *  time for each file, or an older answer could come after a newer one.
+   *  `isBack`: the text came back from a page that ended, and a file that is gone
+   *  is told too. */
+  async function lookAtDisk(path: string, isBack = false): Promise<void> {
     const current = looking.get(path);
     if (current) {
       current.again = true;
@@ -1198,7 +1214,9 @@ export function createFolder(deps: FolderDeps) {
         // A save that started meanwhile looks at the disk by itself, and its
         // write makes this answer an old one.
         if (saves !== before || running((ref) => absolutePath(ref) === path).length > 0) look.again = true;
-        else holdBack(path, found);
+        else if (isBack && "error" in found && found.missing) {
+          for (const copy of copiesAt(path)) if (copy.unsaved) keepBoth(copy, found);
+        } else holdBack(path, found);
       }
     } finally {
       looking.delete(path);
@@ -1825,6 +1843,8 @@ export function createFolder(deps: FolderDeps) {
     keepText,
     useDiskText,
     lookAtDisk,
+    lookAtReturned: (path: string) => lookAtDisk(path, true),
+    adoptClosedRoot,
     documentDisk,
     reading,
     handleOpenFolder,

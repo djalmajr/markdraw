@@ -16,10 +16,13 @@ coverage:
   - `tests/e2e/tauri/recent-files-follow-the-person.e2e.ts`
   - `tests/e2e/tauri/page-process-ends.e2e.ts`
   - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
+  - `packages/ui/src/composables/desktop-unsaved-back.vtest.ts`
 files:
   - packages/ui/src/components/empty-state.tsx
   - apps/desktop/src/lib/folder.ts
   - apps/desktop/src/lib/safe-opening.ts
+  - apps/desktop/src/lib/unsaved-back.ts
+  - apps/desktop/src/lib/unsaved-keeper.ts
   - packages/core/src/recent-folders.ts
   - packages/core/src/favorites.ts
 start: recents
@@ -42,7 +45,13 @@ Voltar a uma pasta usada antes, sem passar pelo seletor de pastas.
 5. **Clicar em "Clear"** → a lista de recentes esvazia.
 6. Variação: com os recentes vazios, o bloco não é exibido.
 7. Variação: um arquivo aberto na árvore com **duplo clique** também aparece em "Recent"; um que só foi visto com um clique, não. Renomeado ou movido no app, ele continua no mesmo lugar da lista com o nome novo; movido para a lixeira, sai dela.
-8. Variação (Linux): quando o processo que desenha a página termina sozinho, a janela carrega de novo, com as pastas e as abas salvas. Na terceira vez em um minuto, as pastas abrem sem as abas, e o aviso "The window stopped several times" fica na tela com os arquivos que estavam abertos; as abas voltam na próxima vez que o app abrir. Um arquivo pedido de fora do app (duplo clique no gerenciador de arquivos) enquanto a janela estava parada abre quando ela volta, e um que já abriu não abre de novo. O texto que não foi salvo se perde.
+8. Variação (Linux): quando o processo que desenha a página termina sozinho, a janela carrega de novo, com as pastas e as abas salvas. Na terceira vez em um minuto, as pastas abrem sem as abas, e o aviso "The window stopped several times" fica na tela com os arquivos que estavam abertos; as abas voltam na próxima vez que o app abrir. Um arquivo pedido de fora do app (duplo clique no gerenciador de arquivos) enquanto a janela estava parada abre quando ela volta, e um que já abriu não abre de novo. O texto que não estava salvo volta também: veja a variação 9.
+9. Variação (Linux): o app guarda uma cópia do que não está no disco (rascunhos com seus desenhos, texto de arquivo não salvo, desenho cujo salvamento foi recusado), 0,5 s depois da última mudança de cada um. A cópia fica só na memória do app: nunca vai para o disco, para um log nem para o MCP, e termina com ele. Ela some quando o texto é salvo, descartado ou sua aba é fechada.
+   - Quando a janela volta, os rascunhos abrem no lugar em que estavam, e cada arquivo recebe seu texto como não salvo. Nada é gravado até a pessoa mudar ou salvar o texto. O aviso "The window came back" fica 8 s na tela.
+   - Se outro programa mudou o arquivo, o aviso "changed on disk" pergunta qual texto fica. Se o arquivo sumiu ou mudou de nome, o texto continua na aba com o nome antigo, e "Try again" cria o arquivo de novo. Se a pasta não está mais aberta, o texto abre mesmo assim; um desenho espera a pasta abrir e a janela voltar outra vez.
+   - Na terceira vez em um minuto nada abre sozinho: o botão "Open the unsaved text" do aviso abre o que foi guardado. Sem o clique, a cópia continua guardada.
+   - Limite: 10 milhões de caracteres por aba, somando o texto e a versão sobre a qual ele foi digitado (um documento de 5 MB). Acima disso a aba não é guardada, nem numa versão anterior: um rascunho desse tamanho se perde, e de um arquivo se perde o que o salvamento automático ainda não gravou.
+   - O que se perde: o último 0,5 s, e tudo se o app inteiro terminar. No Windows e no macOS nada é guardado, porque lá nada traz a página de volta.
 
 ## Resultado esperado
 A pasta reabre a partir dos recentes; pin, remoção e limpeza refletem na lista.
