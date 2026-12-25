@@ -230,6 +230,8 @@
   "save_failed_text_kept": "Seu texto continua aqui.",
   "save_failed_retry": "Tentar de novo",
   "save_failed_copy": "Salvar uma cópia…",
+  "draft_saved_type_not_shown": "Salvo em {path}. O Markdraw não mostra este tipo de arquivo.",
+  "draft_saved_hidden": "Salvo em {path}. Este arquivo está oculto na árvore.",
   "status_words_one": "1 palavra",
   "status_words": "{count} palavras",
   "find_placeholder": "Digite o nome de um arquivo…",

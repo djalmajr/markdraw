@@ -34,7 +34,7 @@ Cortar uma resposta errada ou indesejada.
 1. **Durante o streaming, clicar em "Stop"** (ele substitui o botão de enviar) → a geração é abortada. O texto do mock termina em menos de um segundo; para ter tempo, no modo "Ask" enviar `#mock-tool app__create_file {"path": "notes/ideas.md", "content": "# Ideas"}`: o turno fica parado no cartão de aprovação, com o "Stop" à mostra.
 2. **Conferir a resposta parcial** → se cortada no meio do turno, a mensagem pode mostrar "Response stopped before it finished.".
 3. Variação: parar com uma aprovação de ferramenta pendente tira o cartão sem registrar decisão: a linha da ferramenta mostra "Interrupted", e não "Rejected", e a resposta diz "Response stopped before it finished.". Fechar o chat e abrir de novo mostra a mesma linha, sem "Stop" e sem animação.
-4. Variação: **enviar duas mensagens durante o streaming e clicar em "Stop"** → as duas saem da fila sem envio, e o texto delas volta ao campo, em ordem, antes do que já estava escrito, com uma linha em branco entre cada um. Um comando (`/nome`) devolvido junto de outro texto continua a ser um comando no envio.
+4. Variação: **enviar duas mensagens durante o streaming e clicar em "Stop"** → as duas saem da fila sem envio, e o texto delas volta ao campo, em ordem, antes do que já estava escrito, com uma linha em branco entre cada um, e com as menções e os anexos de cada mensagem. Um comando (`/nome`) devolvido junto de outro texto continua a ser um comando no envio.
 
 ## Resultado esperado
 A geração para no ato e o composer volta a ficar utilizável.

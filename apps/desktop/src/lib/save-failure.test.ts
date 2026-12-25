@@ -111,17 +111,19 @@ describe("saveDraft", () => {
     pane.setSelectedFile(entry);
     pane.setEditorContent("draft");
     flush();
-    const answer = Promise.withResolvers<boolean>();
+    const answer = Promise.withResolvers<boolean | "kept">();
     const saved: string[][] = [];
     const closed: string[] = [];
+    const kept: string[][] = [];
     const saving = saveDraft({
       panes: manager.panes,
       textOf: (owner, tab) => (tab.id === owner.tabs.activeTabId() ? owner.editorContent() : tab.editorContent),
       saveAs: (text, name) => { saved.push([text, name]); return answer.promise; },
+      keep: (tab, text) => { kept.push([tab.filePath, text]); },
       close: (owner, tab) => { closed.push(tab.filePath); owner.tabs.closeTab(tab.id); },
     }, pane, pane.tabs.getActiveTab()!);
-    const finish = async (ok: boolean) => { answer.resolve(ok); await saving; flush(); };
-    return { manager, pane, entry, saved, closed, finish };
+    const finish = async (ok: boolean | "kept") => { answer.resolve(ok); await saving; flush(); };
+    return { manager, pane, entry, saved, closed, kept, finish };
   }
 
   it("closes the draft that was written, in its own pane although another one is active now", async () => {
@@ -146,6 +148,21 @@ describe("saveDraft", () => {
     const { pane, finish } = setup();
     await finish(false);
     expect(pane.tabs.tabs()).toHaveLength(1);
+  });
+
+  it("a draft written in a file the app does not show stays, and the text that was written counts as saved", async () => {
+    const { pane, entry, closed, kept, finish } = setup();
+    pane.setEditorContent("draft and more");
+    flush();
+    await finish("kept");
+    expect(closed).toEqual([]);
+    expect(kept).toEqual([[entry.path, "draft"]]);
+  });
+
+  it.each([true, false])("nothing is kept when the save answers %s", async (answer) => {
+    const { kept, finish } = setup();
+    await finish(answer);
+    expect(kept).toEqual([]);
   });
 
   it("keeps a draft with text typed after the one that was written", async () => {

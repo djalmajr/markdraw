@@ -30,6 +30,7 @@ import {
 import { getStoredAiMode, setStoredAiMode, type AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import { formatChatTranscript } from "../lib/chat-export.ts";
 import { flushPendingMermaid } from "../lib/mermaid-flush.ts";
+import type { DrawForPaper } from "../components/media-viewer.tsx";
 import type { AIProvider, AITool } from "@markdraw/ai/types.ts";
 import type { CustomInstructions } from "@markdraw/ai/slash-commands.ts";
 import type { ReadFiles } from "@markdraw/core/asciidoc.ts";
@@ -248,6 +249,11 @@ interface AppStateConfig {
 }
 
 export { FontFamilies, FontSizes };
+
+/** With no print going on for this long, the next key or click tells that it is over. */
+const PRINT_REST = 3000;
+/** And with nobody back at the window, this long. */
+const PRINT_FORGOTTEN = 600_000;
 
 export function findEntryInTree(entries: FSEntry[], path: string): FSEntry | null {
   for (const entry of entries) {
@@ -801,8 +807,11 @@ export function createAppState(config: AppStateConfig) {
   // drag-and-drop / @mention, or an editor selection). Hybrid model: the ACTIVE
   // document is shown as a chip but read by the `getActiveDoc` tool (not
   // injected — no double tokens); these items carry resolved content that IS
-  // injected into the message sent to the model.
-  const [aiContextItems, setAiContextItems] = createSignal<AiContextItem[]>([]);
+  // injected into the message sent to the model. Each conversation has its own
+  // list, next to its draft (create-ai-drafts.ts).
+  const aiDrafts = installAiDraftRegistry();
+  /** The items of the conversation on the screen. */
+  const aiContextItems = (): AiContextItem[] => aiDrafts.items(aiSessions.activeStore().sessionId);
   const [activeFileContextDismissed, setActiveFileContextDismissed] = createSignal(false);
 
   // The active-document chip (Markdown/AsciiDoc, plus Excalidraw — the chip is
@@ -824,10 +833,9 @@ export function createAppState(config: AppStateConfig) {
     },
   );
 
-  /** The single sent-context projection shared by sending and the composer's
-   *  document count. Keeping this as a memo also makes the panel's prop
-   *  reactive without giving it a second copy of the active-file rules. */
-  const sentContextItems = createMemo<AiContextItem[]>(() => {
+  /** What is sent with `items`: the open document as it is now, and them. The
+   *  single projection shared by sending and the panel's document count. */
+  function withActiveDocument(items: readonly AiContextItem[]): AiContextItem[] {
     const active = activeFileContext();
     const f = selectedFile();
     const rootId = documentRootId(paneManager.activePane());
@@ -840,14 +848,25 @@ export function createAppState(config: AppStateConfig) {
             ...(rootId !== null ? { rootId } : {}),
           }
         : null;
-    return getSentContextItems(activeForSend, aiContextItems());
-  });
+    return getSentContextItems(activeForSend, items);
+  }
 
-  function addAiContext(item: AiContextItem): void {
-    setAiContextItems((prev) => (prev.some((i) => i.id === item.id) ? prev : [...prev, item]));
+  /** Attach an item to a conversation: `chat`, for who began to read it while
+   *  that one was on the screen, else the one on the screen now. With none, one
+   *  opens for it. */
+  function addAiContext(item: AiContextItem, chat?: string | null): void {
+    let id = chat ?? aiSessions.activeId();
+    if (id === null) {
+      id = aiSessions.createSession();
+      // Who fronts the chat next (focusAiComposer) must find this one.
+      flush();
+    }
+    // A deleted conversation has no draft id: what was read for it is dropped.
+    const draftId = aiSessions.draftIdOf(id);
+    if (draftId !== undefined) aiDrafts.addItem(draftId, item);
   }
   function removeAiContext(id: string): void {
-    setAiContextItems((prev) => prev.filter((i) => i.id !== id));
+    aiDrafts.removeItem(aiSessions.activeStore().sessionId, id);
   }
   /** Reorder the context for a send: items whose ID is in `ids` (the
    *  composer's inline tokens — @-mentions and selection references — in
@@ -856,22 +875,8 @@ export function createAppState(config: AppStateConfig) {
    *  getContext below) injects items in ARRAY order, so this is the order the
    *  model receives the references in. */
   function reorderAiContext(ids: string[]): void {
-    setAiContextItems((prev) => {
-      const rank = new Map(ids.map((id, i) => [id, i]));
-      const rest = prev.filter((item) => !rank.has(item.id));
-      const tokened = prev
-        .filter((item) => rank.has(item.id))
-        .sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
-      return [...rest, ...tokened];
-    });
+    aiDrafts.reorderItems(aiSessions.activeStore().sessionId, ids);
   }
-
-  // MRK-104 (review F1/F4): the composer DRAFT registry outlives the chat
-  // pane's mount (Outline/References unmount it; a history reopen swaps the
-  // store). Created here once, keyed by the chat's session id, and wired so
-  // a restored draft's context items are re-attached through addAiContext
-  // (id-deduped). AiPanel reads it through getAiDraftRegistry().
-  const aiDrafts = installAiDraftRegistry({ addContextItem: addAiContext });
 
   // Inline composer references: a selection chip becomes an inline "@token"
   // in the chat composer with the same per-message lifecycle as @-mentions.
@@ -979,8 +984,8 @@ export function createAppState(config: AppStateConfig) {
   /** Attach a resolved file (or folder listing) to the chat as a context chip
    *  — the single canonical channel shared by the composer's @-mention and the
    *  file-tree "Add to chat". Deduped by id via addAiContext; the chip's ×
-   *  (removeAiContext) drops the reference. */
-  function addFileMention(file: AiMentionContext): void {
+   *  (removeAiContext) drops the reference. `chat` as in addAiContext. */
+  function addFileMention(file: AiMentionContext, chat?: string | null): void {
     const kind = file.kind ?? "file";
     addAiContext({
       id: `${kind === "folder" ? "folder" : "mention"}:${file.rootId ?? ""}:${file.path ?? ""}`,
@@ -994,7 +999,7 @@ export function createAppState(config: AppStateConfig) {
       ...(file.rootId !== undefined ? { rootId: file.rootId } : {}),
       ...(file.rootPath !== undefined ? { rootPath: file.rootPath } : {}),
       ...(file.absolutePath !== undefined ? { absolutePath: file.absolutePath } : {}),
-    });
+    }, chat);
   }
 
   // Chat mode: "build" (full tools, auto-run), "ask" (full tools, prompt for
@@ -1103,10 +1108,10 @@ export function createAppState(config: AppStateConfig) {
       if (mode === "plan") config.onPlanComplete?.(content);
     },
     getContext: (request) => {
-      // Both the outgoing context and the panel's document count use this one
-      // projection. In particular, an empty Markdown buffer or an Excalidraw
-      // scene does not add an active document to the sent set.
-      const items = sentContextItems();
+      // The items are the ones of the message, never the ones on the screen:
+      // a message that waited, or of another conversation, has its own. An
+      // empty Markdown buffer or an Excalidraw scene adds no active document.
+      const items = withActiveDocument(request.items);
       const attachedContext = buildContextPreamble(items);
       const skillContext = config.getSkillContext?.({
         history: request.history,
@@ -1134,6 +1139,10 @@ export function createAppState(config: AppStateConfig) {
     onApprovalRequest: async (req, { conversationId, mode }) =>
       mode === "build" || (mode === "ask" && aiApprovals.request(conversationId, req)),
   });
+  /** What the next message of the conversation on the screen would take. A memo
+   *  makes the panel's prop reactive without a second copy of the rules. */
+  const sentContextItems = createMemo<AiContextItem[]>(() => withActiveDocument(aiContextItems()));
+
   // Restore persisted chats (open tabs + active) on boot, while this owner is
   // live so each rebuilt session store nests under it. Detaching only these
   // init writes keeps them from being mistaken for writes from a component/
@@ -1863,17 +1872,86 @@ export function createAppState(config: AppStateConfig) {
 
   // ── PDF export ──────────────────────────────────────────────────────────
 
+  // A PDF viewer registers while it is on the screen: it keeps only the pages near
+  // the view, and the paper takes them all.
+  const pagesForPaper = new Set<DrawForPaper>();
+  function registerPagesForPaper(draw: DrawForPaper): () => void {
+    pagesForPaper.add(draw);
+    return () => { pagesForPaper.delete(draw); };
+  }
+
+  /** Calls `done` once the print that the host is asked for ended. The call of the
+   *  host returns before: at once on macOS and Windows, and on Linux with the
+   *  dialog, where nothing else tells of a print that was cancelled. On macOS the
+   *  sheet can take the pages long after the call, and more than once. It holds
+   *  the keys and the clicks of the window, so the first one tells that it closed. */
+  function watchPrint(done: () => void) {
+    let printing = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopWaiting = () => {
+      clearTimeout(timer);
+      for (const type of ["pointerdown", "keydown"]) window.removeEventListener(type, end, true);
+    };
+    const waitForPerson = () => {
+      for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, end, true);
+      timer = setTimeout(end, PRINT_FORGOTTEN);
+    };
+    const onBefore = () => {
+      printing = true;
+      stopWaiting();
+    };
+    const rest = () => {
+      stopWaiting();
+      if (!printing) timer = setTimeout(waitForPerson, PRINT_REST);
+    };
+    const onAfter = () => {
+      printing = false;
+      rest();
+    };
+    const end = () => {
+      stopWaiting();
+      window.removeEventListener("beforeprint", onBefore);
+      window.removeEventListener("afterprint", onAfter);
+      done();
+    };
+    window.addEventListener("beforeprint", onBefore);
+    window.addEventListener("afterprint", onAfter);
+    return { called: rest, end };
+  }
+
+  let exportingPdf = false;
+
   async function handleExportPdf(): Promise<void> {
-    // Draw the pending diagrams with the theme the live preview is using:
-    // removing `dark` first would give the article two diagram themes after
-    // the dialog closes. The light theme belongs to the printed page only.
-    await flushPendingMermaid();
-    const wasDark = document.documentElement.classList.contains("dark");
-    if (wasDark) document.documentElement.classList.remove("dark");
+    // Drawing a long PDF takes seconds, in which the action is still there.
+    if (exportingPdf) return;
+    exportingPdf = true;
     try {
-      await config.printPage?.();
+      // Draw the pending diagrams with the theme the live preview is using:
+      // removing `dark` first would give the article two diagram themes after
+      // the dialog closes. The light theme belongs to the printed page only.
+      await flushPendingMermaid();
+      const asked = [...pagesForPaper];
+      const drawn = await Promise.all(asked.map((draw) => draw(1 / asked.length)));
+      const letGo = () => { for (const pages of drawn) pages?.letGo(); };
+      // Another file is on the screen by now: nobody asked for it on paper.
+      if (drawn.some((pages) => !pages?.stillThere()) || asked.length !== pagesForPaper.size || !asked.every((draw) => pagesForPaper.has(draw))) {
+        letGo();
+        return;
+      }
+      const print = watchPrint(letGo);
+      const wasDark = document.documentElement.classList.contains("dark");
+      if (wasDark) document.documentElement.classList.remove("dark");
+      try {
+        await config.printPage?.();
+        print.called();
+      } catch (error) {
+        print.end();
+        throw error;
+      } finally {
+        if (wasDark) document.documentElement.classList.add("dark");
+      }
     } finally {
-      if (wasDark) document.documentElement.classList.add("dark");
+      exportingPdf = false;
     }
   }
 
@@ -2681,6 +2759,7 @@ export function createAppState(config: AppStateConfig) {
     handleClearRecentHistory,
     handleToggleFavorite,
     handleExportPdf,
+    registerPagesForPaper,
     handleFontPrefsChange,
     handleIndentModeChange,
     handleIndentSizeChange,

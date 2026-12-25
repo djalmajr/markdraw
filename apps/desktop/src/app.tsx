@@ -1805,7 +1805,7 @@ export function App() {
   });
   const saveFailures: SaveFailures = createSaveFailures({
     panes: () => state.paneManager.panes(),
-    rootPathOf: (rootId) => rootPaths().get(rootId),
+    rootPathOf: (rootId) => folder.rootPathOf(rootId),
     saveTab: (tab) => folder.saveTab(tab),
     keepText: (tab) => folder.keepText(tab),
     useDiskText: (tab) => folder.useDiskText(tab),
@@ -1831,6 +1831,7 @@ export function App() {
     // tabs; the pane it is handed is a hint only — without one the host falls
     // back to the pane active when the close publishes.
     onRootClosed: (rootId, pane) => tabActions.closeRootTabs(rootId, pane),
+    onDocumentsBack: (paths) => { void refreshWatchedFiles(paths, "recursive"); },
     onFileRenamed: tabActions.renameOpenTab,
     confirmUnsavedRootClose,
     onRootCloseSaveFailed: (error, tab) => {
@@ -2132,18 +2133,20 @@ export function App() {
   // Handles both cold start (argv) and already-running (single-instance event).
   // With `draft` the file is that draft, just saved: it opens in the pane of the
   // draft, as a fixed tab, and the draft goes back on the screen if it cannot.
-  // Tells if the file is on the screen, or ready to be.
-  async function openFileByAbsolutePath(absolutePath: string, draft?: { pane: PaneStore; tab: TabState }): Promise<boolean> {
+  // Tells if the file is on the screen, or ready to be, and why the app does not
+  // show it at all: its type, or a tree without it.
+  async function openFileByAbsolutePath(absolutePath: string, draft?: { pane: PaneStore; tab: TabState }): Promise<boolean | "type" | "hidden"> {
     const normalized = absolutePath.replace(/\\/g, "/");
     const lastSlash = normalized.lastIndexOf("/");
     if (lastSlash < 0) return false;
     const dirPath = normalized.slice(0, lastSlash);
     const fileName = normalized.slice(lastSlash + 1);
-    // A draft can also be a drawing.
-    if (!(draft ? isTreeVisibleFileType(fileName) : isSupportedFile(fileName))) return false;
+    // A draft can be of any type that the tree lists, which is every one with "Show
+    // All Files": it opens as a click there does.
+    if (!(draft ? state.showAllFiles() || isTreeVisibleFileType(fileName) : isSupportedFile(fileName))) return "type";
 
     const found = await findInWorkspaces(normalized, dirPath);
-    if (!found) return false;
+    if (typeof found === "string") return found === "hidden" ? "hidden" : false;
     const { entry, rootId } = found;
 
     // The split may have closed during the dialog or while the folder was read.
@@ -2159,6 +2162,17 @@ export function App() {
     flush();
     const tab = pane.tabs.findTabByFile(entry.path, rootId);
     if (tab && !tab.needsLoad && tab.diskChange !== saved) return true;
+    if (draft && tab && pane.tabs.activeTabId() !== tab.id) {
+      // The person went to another tab before the end of the read, which was
+      // dropped: the file is read when its tab is used. Not when the disk refuses.
+      if ("text" in await folder.documentDisk.read(normalized)) return true;
+      flush();
+      // It was read after all, or the person is there and sees the refusal.
+      const now = pane.tabs.getTab(tab.id);
+      if (now && !now.needsLoad && now.diskChange !== saved) return true;
+      if (!before && now && pane.tabs.activeTabId() !== now.id) pane.tabs.closeTabsWithoutReopen([now.id]);
+      return false;
+    }
     if (draft && tab && pane.tabs.activeTabId() === tab.id) {
       if (!before) pane.tabs.closeTabsWithoutReopen([tab.id]);
       tabActions.activateTab(pane, draft.tab.id);
@@ -2167,8 +2181,12 @@ export function App() {
   }
 
   /** The entry of a file, in the open workspace it is in (the innermost one), or
-   *  in its own folder, opened as a workspace. */
+   *  in its own folder, opened as a workspace. "hidden": the folder was read now,
+   *  and its tree does not have the file, which is there. "unopened": the folder or
+   *  the file could not be read, so nothing is known about the tree. */
   async function findInWorkspaces(path: string, dirPath: string) {
+    // Another program may have taken it away.
+    const notListed = async () => "text" in await folder.documentDisk.read(path) ? "hidden" : "unopened";
     const prefix = (root: string) => (root.endsWith("/") ? root : `${root}/`);
     const rootId = Array.from(rootPaths().keys())
       .filter((root) => path.startsWith(prefix(root)))
@@ -2178,16 +2196,23 @@ export function App() {
       let entry = state.findEntryByPath(inside, rootId);
       if (!entry) {
         // Newer than the tree, which the watcher may still be about to read.
-        await folder.refreshRoot(rootId);
+        const wasRead = await folder.refreshRoot(rootId);
         entry = state.findEntryByPath(inside, rootId);
+        if (!entry && !wasRead && rootId === dirPath) return "unopened";
       }
       if (entry) return { entry, rootId };
       // Hidden or ignored there: only a workspace of its own can show it.
-      if (rootId === dirPath) return null;
+      if (rootId === dirPath) return await notListed();
     }
-    if (!(await folder.openFolderPath(dirPath))) return null;
-    const entry = state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
-    return entry && { entry, rootId: dirPath };
+    if (!(await folder.openFolderPath(dirPath))) return "unopened";
+    const entryNow = () => state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
+    let entry = entryNow();
+    if (!entry) {
+      // Another open of the folder may have read it before the file was there.
+      if (!(await folder.refreshRoot(dirPath))) return "unopened";
+      entry = entryNow();
+    }
+    return entry ? { entry, rootId: dirPath } : await notListed();
   }
 
   // Cold start (also a webview reload, e.g. Vite HMR in dev): reopen the saved
@@ -2482,10 +2507,13 @@ export function App() {
     if (!api) return false;
     const file = state.paneManager.activePane().selectedFile();
     if (!file) return false;
+    const chat = state.aiSessions.activeId();
     const item = excalidrawSelectionToContext(await api.getScene(), file);
     if (!item) return false;
     // Diagram text elements can carry pasted keys — scrub like any other chip.
-    state.addAiContext({ ...item, content: scrubAi(item.content) });
+    state.addAiContext({ ...item, content: scrubAi(item.content) }, chat);
+    // The person went to another chat meanwhile: its field gets no reference.
+    if (chat !== null && state.aiSessions.activeId() !== chat) return true;
     // Inline composer token: the chip label ("name · N el") reads poorly as a
     // token, so the reference uses the short "<file>:sel" form instead.
     state.requestAiInlineReference(
@@ -2993,6 +3021,9 @@ export function App() {
   async function addFileMention(
     file: { kind?: "dir" | "file"; label: string; path: string; rootId: string },
   ) {
+    // The file is for this chat, also when another one is on the screen by the
+    // time it was read.
+    const chat = state.aiSessions.activeId();
     const rootPath = rootPaths().get(file.rootId);
     const absolutePath = joinWorkspacePath(rootPath, file.path);
     if (file.kind === "dir") {
@@ -3027,7 +3058,7 @@ export function App() {
         rootId: file.rootId,
         rootPath,
         ...(absolutePath ? { absolutePath } : {}),
-      });
+      }, chat);
       return;
     }
     try {
@@ -3039,7 +3070,7 @@ export function App() {
         rootId: file.rootId,
         rootPath,
         ...(absolutePath ? { absolutePath } : {}),
-      });
+      }, chat);
     } catch {
       // MRK-55/F2: unreadable (binary no classifier marks, deleted, …) —
       // name the file in an error toast instead of skipping in silence.
@@ -3255,10 +3286,8 @@ export function App() {
         group: "View",
         title: m.command_split_editor(),
         shortcut: commandKeys("view.splitEditor"),
-        when: () => hasRoot && state.paneManager.panes().length < 2,
-        run: () => {
-          state.paneManager.splitFromActive();
-        },
+        when: () => hasRoot || state.paneManager.panes().slice(1).some(holdsDocument),
+        run: () => { toggleSplit(); },
       },
       {
         id: "view.focusFirstPane",
@@ -3423,6 +3452,22 @@ export function App() {
   // ephemeral mode. Disk is touched only on an explicit save-as (close/quit).
   const scratchScenes = new Map<string, ExcalidrawSceneData>();
 
+  /** What was drawn in each drawing when a file the app does not show got it. */
+  const keptDrawings = new Map<string, string>();
+  /** What the canvas tells about where the person looks and what is selected. */
+  const DRAWING_VIEW = new Set([
+    "scrollX", "scrollY", "zoom", "width", "height", "offsetTop", "offsetLeft",
+    "selectedElementIds", "previousSelectedElementIds", "hoveredElementIds", "selectedGroupIds",
+    "editingGroupId", "selectedLinearElement", "selectionElement", "cursorButton",
+  ]);
+  /** What a drawing holds, as its file gets it: the background and the grid too.
+   *  Not the view, which changes when its tab is left. */
+  const drawingOf = (tab: TabState) => {
+    const scene = fileKind(tab.fileName) === "excalidraw" ? scratchScenes.get(tab.filePath) : undefined;
+    const canvas = Object.entries(scene?.appState ?? {}).filter(([name]) => !DRAWING_VIEW.has(name)).sort(([a], [b]) => (a < b ? -1 : 1));
+    return scene && JSON.stringify([scene.elements ?? [], Object.keys(scene.files ?? {}), canvas]);
+  };
+
   function handleNewScratch(kind: ScratchKind): void {
     const entry = makeScratchEntry(kind);
     // Mirror handleNewTab: snapshot the active tab, open the new one, then drive
@@ -3446,8 +3491,9 @@ export function App() {
    *  editing continues on it, in `pane`, where the draft was: the keyboard
    *  reaches a draft of the pane that is not the active one (MRK-151). Returns
    *  false, and the caller keeps the draft, when the user cancels the dialog, the
-   *  write fails, which a toast tells, or the saved file does not open. */
-  async function saveScratchAs(content: string, defaultName: string, pane: PaneStore, tab: TabState): Promise<boolean> {
+   *  write fails, which a toast tells, or the saved file does not open. A file the
+   *  app does not show is "kept": a toast tells where the text is (MRK-273). */
+  async function saveScratchAs(content: string, defaultName: string, pane: PaneStore, tab: TabState): Promise<boolean | "kept"> {
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
     try {
@@ -3457,7 +3503,11 @@ export function App() {
         // Opening the folder selects it in the active pane: publish it first.
         flush();
       }
-      return await openFileByAbsolutePath(dest, { pane, tab });
+      const opened = await openFileByAbsolutePath(dest, { pane, tab });
+      if (typeof opened === "boolean") return opened;
+      const told = opened === "type" ? m.draft_saved_type_not_shown : m.draft_saved_hidden;
+      showToast({ title: told({ path: dest }), duration: 8000 });
+      return "kept";
     } catch (e) {
       console.error("open saved scratch failed:", e);
       return false;
@@ -3466,10 +3516,22 @@ export function App() {
 
   /** Save-as of a scratch tab of `pane`, which closes when its text is on disk. */
   function saveScratchAndClose(pane: PaneStore, tab: TabState): Promise<void> {
+    const drawn = drawingOf(tab);
     return saveDraft({
       panes: () => state.paneManager.panes(),
       textOf: (owner, draft) => scratchContent(draft, owner),
       saveAs: (text, defaultName) => saveScratchAs(text, defaultName, pane, tab),
+      keep: ({ filePath }, text) => {
+        if (drawn !== undefined) {
+          keptDrawings.set(filePath, drawn);
+          return;
+        }
+        // The split may have closed: the draft is in the other pane then.
+        for (const copy of openCopiesWhere(state.paneManager.panes(), (other) => other.filePath === filePath)) {
+          if (copy.pane.tabs.activeTabId() === copy.tab.id) copy.pane.setSavedContent(text);
+          else copy.pane.tabs.updateTabContent(copy.tab.id, { savedContent: text });
+        }
+      },
       close: (owner, draft) => {
         scratchScenes.delete(draft.filePath);
         owner.tabs.closeTab(draft.id); // raw close — content is already saved, no prompt
@@ -3505,6 +3567,35 @@ export function App() {
       return;
     }
     void folder.handleEditorSave();
+  }
+
+  /** The button, the key and the command: opens the second pane, or closes it. The
+   *  document it was showing comes to pane 1 when that one shows none (MRK-277).
+   *  False when there is nothing to do. */
+  function toggleSplit(): boolean {
+    const [left, right] = state.paneManager.panes();
+    const isOpen = (rootId: string) => rootPaths().has(rootId);
+    if (!right) {
+      if (rootPaths().size === 0) return false;
+      state.paneManager.splitFromActive();
+      return true;
+    }
+    // With no folder, only a second pane with a document is on the screen (MRK-276).
+    if (rootPaths().size === 0 && !holdsDocument(right)) return false;
+    // A tab that was not read yet shows its file only when its folder is open. What
+    // counts in pane 1 is what it shows: a draft can be behind an empty tab.
+    const shows = (tab?: TabState) => !!tab?.filePath && (!tab.needsLoad || isOpen(tab.rootId));
+    const shown = shows(left!.tabs.getActiveTab()) ? undefined
+      : [right.tabs.getActiveTab(), ...right.tabs.tabs()].find(shows);
+    const ofShown = (tab: TabState) => tab.rootId === shown?.rootId && tab.filePath === shown.filePath;
+    const text = openCopiesWhere([right], (tab) => tab.id === shown?.id)[0]?.text;
+    state.paneManager.collapseRightPane();
+    flush();
+    // Pane 1 may already have a tab of that file, with another text.
+    const copies = openCopiesWhere([left!], ofShown);
+    const moved = (copies.find((copy) => copy.text === text) ?? copies[0])?.tab ?? left!.tabs.tabs().find(ofShown);
+    if (moved) void handleActivateTab(moved.id, 0);
+    return true;
   }
 
   /** Creates an empty tab (shows the empty state) in the pane at `paneIndex`,
@@ -3610,8 +3701,11 @@ export function App() {
   // (close-unsaved-tabs.ts, extracted from folder.ts), not a copy.
 
   /** A scratch tab of `pane` holding content worth keeping (buffer or
-   *  scene), read in that pane: it is not always the active one. */
+   *  scene), read in that pane: it is not always the active one. A text that
+   *  a file already has, as it is, is not (MRK-273). */
   function paneScratchHasContent(pane: PaneStore, tab: TabState): boolean {
+    const saved = tab.id === pane.tabs.activeTabId() ? pane.savedContent() : tab.savedContent;
+    if (saved !== "" && scratchContent(tab, pane) === saved) return false;
     return scratchHasContent(pane, tab, scratchSceneHasContent);
   }
 
@@ -3623,7 +3717,8 @@ export function App() {
    *  open. */
   function scratchSceneHasContent(tab: TabState): boolean {
     return fileKind(tab.fileName) === "excalidraw"
-      && (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0;
+      && (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0
+      && drawingOf(tab) !== keptDrawings.get(tab.filePath);
   }
 
   /** Snapshots `tabIds` (the ids the bulk action closes in `pane`) and runs
@@ -3643,7 +3738,7 @@ export function App() {
       rootPathOf: (tab) =>
         tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath)
           ? undefined
-          : rootPaths().get(tab.rootId),
+          : folder.rootPathOf(tab.rootId),
       rootNameOf: folder.getPathName,
       isDestinationless: (tab) => tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath),
       scratchHasContent: paneScratchHasContent,
@@ -3827,25 +3922,7 @@ export function App() {
           openOnly("help");
         },
         "view.splitEditor": (ev) => {
-          const right = state.paneManager.panes()[1];
-          if (rootPaths().size === 0) {
-            // Only a second pane with a document is on the screen (MRK-276).
-            if (!right || !holdsDocument(right)) return;
-            ev.preventDefault();
-            const shown = [right.tabs.getActiveTab(), ...right.tabs.tabs()].find((tab) => tab?.filePath);
-            // What pane 1 shows, not what it holds: a draft there can be behind an
-            // empty tab too.
-            const left = state.paneManager.panes()[0]!.tabs.getActiveTab();
-            const leftIsEmpty = !left?.filePath || left.needsLoad;
-            state.paneManager.collapseRightPane();
-            flush();
-            const moved = shown && tabStore().findTabByFile(shown.filePath, shown.rootId);
-            if (moved && leftIsEmpty) void handleActivateTab(moved.id);
-            return;
-          }
-          ev.preventDefault();
-          if (right) state.paneManager.collapseRightPane();
-          else state.paneManager.splitFromActive();
+          if (toggleSplit()) ev.preventDefault();
         },
         "view.focusFirstPane": (ev) => {
           if (state.paneManager.panes().length < 2) return;
@@ -4045,6 +4122,7 @@ export function App() {
       onCloseAll={handleTabBarCloseAll}
       onNewTab={handleNewTab}
       onMoveTab={tabActions.moveTab}
+      onToggleSplit={toggleSplit}
       quickOpenOpen={quickOpenVisible()}
       quickOpenRecents={quickOpenRecents()}
       onQuickOpenSelect={handleQuickOpenSelect}

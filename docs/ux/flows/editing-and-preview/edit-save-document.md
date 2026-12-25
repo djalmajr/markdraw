@@ -21,6 +21,8 @@ coverage:
   - `tests/e2e/tauri/autosave-wherever-the-person-goes.e2e.ts`
   - `tests/e2e/tauri/typing-after-the-trash.e2e.ts`
   - `tests/e2e/tauri/newest-text-of-two-panes.e2e.ts`
+  - `packages/ui/src/composables/desktop-draft-without-folder.vtest.ts`
+  - `tests/e2e/tauri/unsaved-after-folder-close.e2e.ts`
 files:
   - packages/ui/src/components/editor.tsx
   - packages/ui/src/components/editor-toolbar.tsx
@@ -65,6 +67,10 @@ Corrigir um trecho de uma nota e manter a correção.
 10. Variação: **mover o arquivo para a lixeira na árvore e continuar a digitar nele (no outro painel), ou movê-lo antes de o texto ser salvo** → o arquivo não volta sozinho. Uma faixa diz que ele foi para a lixeira e que o que a pessoa digita não está sendo salvo, com "Save it again" e "Save a copy…".
    - **Clicar em "Save it again"** → o arquivo é criado de novo no lugar, com o texto da tela, a faixa some e a aba volta a salvar sozinha.
    - **Devolver o arquivo da lixeira** → a faixa some, e o texto que esperava é salvo. Se o arquivo voltou com outro texto, vale o item 7.
+11. Variação: **digitar em um arquivo no momento em que a pasta dele fecha** → a aba fica aberta, com o texto não salvo. **Ir para outra aba e voltar** → o texto continua na tela. Com a pasta fechada, o salvamento automático não grava: só a pessoa salva.
+   - **Pressionar `Ctrl+S`** → o texto vai para o mesmo arquivo, sem abrir a pasta. Se o arquivo mudou por fora, vale o item 7; se foi excluído ou renomeado por fora, ele é criado de novo com o nome da aba.
+   - **Fechar a aba ou sair** → o app pergunta, com o nome do arquivo.
+   - **Abrir a pasta de novo** → a aba volta a ser dela: o salvamento automático continua, e se o arquivo mudou enquanto isso a faixa do item 7 aparece logo.
 
 ## Resultado esperado
 A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.

@@ -718,6 +718,7 @@ export function PaneView(props: PaneViewProps) {
               tabId={mediaTab()?.id ?? null}
               view={mediaTab()?.mediaView}
               onViewReader={(read) => { readMediaView = read; }}
+              onPagesForPaper={s.registerPagesForPaper}
               onFailedChange={handleMediaFailed}
               onLoaded={handleMediaShown}
             />
