@@ -1967,10 +1967,10 @@ export function App() {
   });
 
   const autosave = async (target: AutosaveTarget) => { if (leaving.mayAutosave(target)) await folder.handleEditorSave(target); };
-  createFileAutosave(state, autosave, reindexTab, {
+  const { editOrder } = createFileAutosave(state, autosave, reindexTab, {
     writes: ownWrites,
     rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
-  }, (target) => !leaving.mayAutosave(target) || folder.keepsFromAutosave(target));
+  }, (target) => !leaving.mayAutosave(target) || folder.keepsFromAutosave(target), folder.handleTabMoved);
   onCleanup(() => { void watcher.destroy(); });
 
   // Hyprland: the toolbar and the welcome screen move the window only once
@@ -1994,6 +1994,7 @@ export function App() {
   const leaving = createQuit({
     panes: () => state.paneManager.panes(),
     activePane: () => state.paneManager.activePane(),
+    editOrder,
     scratchHasContent: paneScratchHasContent,
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,

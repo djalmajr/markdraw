@@ -1087,8 +1087,12 @@ export function createFolder(deps: FolderDeps) {
         return found;
       });
     },
-    isOurs: (path, disk) => isFromApp(path, disk)
-      && copiesAt(path).some((copy) => copy.unsaved && !copy.held && copy.saved === disk),
+    isOurs(path, disk) {
+      // Each one, also through another open folder: the text of any other tab was
+      // not typed over this one.
+      const edited = copiesAt(path).filter((copy) => copy.unsaved && !copy.held);
+      return isFromApp(path, disk) && edited.length > 0 && edited.every((copy) => copy.saved === disk);
+    },
     wrote(path, text) {
       lastWrites.wrote(path, text);
       writesOf.set(path, (writesOf.get(path) ?? 0) + 1);
@@ -1309,6 +1313,10 @@ export function createFolder(deps: FolderDeps) {
   const writing = new Map<TabRef, { end: Promise<void>; text: string; order: number }>();
   const running = (which: (ref: TabRef) => boolean) =>
     [...writing].filter(([ref]) => which(ref)).map(([, { end }]) => end);
+  /** A tab went to the other pane: a write of it that still runs goes along. */
+  function handleTabMoved(from: AutosaveTarget, to: AutosaveTarget): void {
+    for (const ref of writing.keys()) if (isTab(ref, from.pane, from.tabId)) Object.assign(ref, to);
+  }
   /** The tabs with work that waits for the disk or for the person. */
   const waiting = new Set<TabRef>();
 
@@ -1769,6 +1777,7 @@ export function createFolder(deps: FolderDeps) {
     isInTrash,
     keepsFromAutosave,
     handleEditorSave,
+    handleTabMoved,
     saveTab,
     keepText,
     useDiskText,

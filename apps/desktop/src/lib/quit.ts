@@ -27,6 +27,9 @@ export interface Losses {
 export interface QuitDeps {
   panes: () => readonly PaneStore[];
   activePane: () => PaneStore;
+  /** The place of the last keystroke of a tab with unsaved text, among all of
+   *  them; 0 when it is not known (file-autosave.ts). */
+  editOrder?: (target: { pane: PaneStore; tabId: string }) => number;
   /** Whether a scratch tab of `pane` holds content worth keeping. */
   scratchHasContent: (pane: PaneStore, tab: TabState) => boolean;
   rootPathOf: (rootId: string) => string | undefined;
@@ -79,13 +82,15 @@ interface Loss {
 /** The text to write to a file, or undefined when it is not known which one is
  *  right. `bases` are the texts the disk may hold for the write to be safe: a
  *  clean copy with other text needs no rule, since the disk decides. */
-function chooseText({ dirty }: OpenFile): { text: string; from: Copy[]; bases: string[] } | undefined {
+function chooseText({ dirty }: OpenFile, orderOf: (copy: Copy) => number): { text: string; from: Copy[]; bases: string[] } | undefined {
   if (dirty.some((copy) => copy.held)) return undefined;
-  const active = dirty.find((copy) => copy.active && !copy.inTransition);
-  if (active) {
+  // The one with the last keystroke, whatever the person looks at (MRK-256).
+  const last = dirty.reduce((a, b) => (orderOf(b) > orderOf(a) ? b : a));
+  const newest = orderOf(last) > 0 ? last : dirty.find((copy) => copy.active);
+  if (newest && !newest.inTransition) {
     // Another copy with the same text is saved by the same write.
-    const from = dirty.filter((copy) => copy.text === active.text && !copy.inTransition);
-    return { text: active.text, from, bases: [active.saved] };
+    const from = dirty.filter((copy) => copy.text === newest.text && !copy.inTransition);
+    return { text: newest.text, from, bases: [newest.saved] };
   }
   if (dirty.some((copy) => copy.inTransition)) return undefined;
   if (dirty.some((copy) => copy.text !== dirty[0]!.text)) return undefined;
@@ -173,7 +178,7 @@ export function createQuit(deps: QuitDeps) {
     const file = unsavedFiles().find((other) => other.key === key);
     if (!file) return;
     for (const copy of file.dirty) judged.add(textId(copy));
-    const choice = chooseText(file);
+    const choice = chooseText(file, ({ pane, tab }) => deps.editOrder?.({ pane, tabId: tab.id }) ?? 0);
     if (!path || !found) return;
     if (!("text" in found) || !choice || (found.text !== choice.text && !choice.bases.includes(found.text))) {
       deps.disk.holdBack(path, found);

@@ -61,7 +61,12 @@ const PERSON = `
   const text = (pane) => document.querySelector('[data-pane-index="' + pane + '"] .cm-content');
   const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
   const click = async (pane) => {
-    for (const type of ['mousedown', 'mouseup', 'click']) text(pane).dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+    // At the start of the line. With the default \`detail\` of 0 the editor takes the
+    // press for a triple click, and the next typing replaces the line.
+    const line = text(pane).querySelector('.cm-line');
+    const box = line.getBoundingClientRect();
+    const aimed = { bubbles: true, cancelable: true, button: 0, detail: 1, clientX: box.left + 1, clientY: box.top + box.height / 2 };
+    for (const type of ['mousedown', 'mouseup', 'click']) line.dispatchEvent(new MouseEvent(type, aimed));
     text(pane).focus();
     await pause();
   };
@@ -86,6 +91,8 @@ async function typeInBothAndClickBack(tauri: Tauri, doc: string): Promise<void> 
   expect(took).toBeLessThan(1_000);
   expect(readFileSync(doc, "utf8")).toBe("start\n");
   await expect.poll(() => activePane(tauri), { timeout: 10_000 }).toBe(0);
+  // Each text was added to the line, and no click took anything away.
+  expect([await firstLine(tauri, 0), await firstLine(tauri, 1)]).toEqual(["one start", "two start"]);
 }
 
 describe("edit-save-document: one file in two panes, with a text in each (MRK-256)", () => {
@@ -95,14 +102,11 @@ describe("edit-save-document: one file in two panes, with a text in each (MRK-25
     async ({ tauri, doc }) => {
       await typeInBothAndClickBack(tauri, doc);
       await expect.poll(() => notice(tauri, 0), { timeout: 10_000 }).toBe(CHANGED);
-      const saved = readFileSync(doc, "utf8");
-      expect(saved).toContain("two ");
-      expect(saved).not.toContain("one ");
+      expect(readFileSync(doc, "utf8")).toBe("two start\n");
       // Another click, now with the notice there.
       await tauri.evalJs(`(async () => { ${PERSON} await click(1); await click(0); return 'clicked'; })()`);
-      expect(await settled(async () => readFileSync(doc, "utf8"), { quietMs: 2_500 })).toBe(saved);
-      expect(await firstLine(tauri, 0)).toContain("one ");
-      expect(await firstLine(tauri, 1)).toContain("two ");
+      expect(await settled(async () => readFileSync(doc, "utf8"), { quietMs: 2_500 })).toBe("two start\n");
+      expect([await firstLine(tauri, 0), await firstLine(tauri, 1)]).toEqual(["one start", "two start"]);
       expect([await notice(tauri, 0), await notice(tauri, 1)]).toEqual([CHANGED, null]);
     },
   );
@@ -112,16 +116,13 @@ describe("edit-save-document: one file in two panes, with a text in each (MRK-25
     { platforms: ["tauri"] },
     async ({ screen, tauri, doc }) => {
       await typeInBothAndClickBack(tauri, doc);
-      await expect.poll(() => readFileSync(doc, "utf8").includes("two "), { timeout: 10_000 }).toBe(true);
-      const saved = readFileSync(doc, "utf8");
+      await expect.poll(() => readFileSync(doc, "utf8"), { timeout: 10_000 }).toBe("two start\n");
       await tauri.evalJs(`(async () => { ${PERSON} await type(0, 'more '); return 'typed'; })()`);
       await expect.poll(() => notice(tauri, 0), { timeout: 10_000 }).toBe(CHANGED);
-      expect(await settled(async () => readFileSync(doc, "utf8"), { quietMs: 2_500 })).toBe(saved);
-      const mine = await firstLine(tauri, 0);
-      expect(mine).toContain("one ");
-      expect(mine).toContain("more ");
+      expect(await settled(async () => readFileSync(doc, "utf8"), { quietMs: 2_500 })).toBe("two start\n");
+      expect([await firstLine(tauri, 0), await firstLine(tauri, 1)]).toEqual(["more one start", "two start"]);
       await screen.getByRole("button", "Keep my text").tap();
-      await expect.poll(() => readFileSync(doc, "utf8"), { timeout: 10_000 }).toBe(`${mine}\n`);
+      await expect.poll(() => readFileSync(doc, "utf8"), { timeout: 10_000 }).toBe("more one start\n");
       await expect.poll(() => notice(tauri, 0), { timeout: 10_000 }).toBeNull();
     },
   );
@@ -153,10 +154,8 @@ describe("edit-save-document: one file in two panes, with a text in each (MRK-25
       // True: the key came too late, and this proves nothing.
       expect(await tauri.evalJs("window.__noticeAtSave")).toBe(false);
       await expect.poll(() => notice(tauri, 0), { timeout: 10_000 }).toBe(CHANGED);
-      const saved = await settled(async () => readFileSync(doc, "utf8"), { quietMs: 2_500 });
-      expect(saved).toContain("two ");
-      expect(saved).not.toContain("one ");
-      expect(await firstLine(tauri, 0)).toContain("one ");
+      expect(await settled(async () => readFileSync(doc, "utf8"), { quietMs: 2_500 })).toBe("two start\n");
+      expect([await firstLine(tauri, 0), await firstLine(tauri, 1)]).toEqual(["one start", "two start"]);
       expect([await activePane(tauri), await notice(tauri, 1)]).toEqual([0, null]);
     },
   );
