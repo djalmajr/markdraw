@@ -979,5 +979,8 @@
   "save_changed_drawing_keep": "Manter o meu",
   "save_changed_drawing_drop_title": "Descartar o que você desenhou?",
   "save_changed_drawing_drop_description": "“{name}” tem alterações que não foram salvas, e não será possível recuperá-las depois.",
-  "save_changed_drawing_drop_confirm": "Descartar as alterações"
+  "save_changed_drawing_drop_confirm": "Descartar as alterações",
+  "safe_opening_title": "A janela parou várias vezes",
+  "safe_opening_files": "Suas abas não foram abertas, porque um destes arquivos pode ser a causa: {files}. Abra-os pela árvore de arquivos.",
+  "safe_opening_no_files": "Nenhum arquivo estava aberto."
 }

@@ -979,5 +979,8 @@
   "save_changed_drawing_keep": "Conservar el mío",
   "save_changed_drawing_drop_title": "¿Descartar lo que dibujaste?",
   "save_changed_drawing_drop_description": "“{name}” tiene cambios que no se guardaron, y no se podrán recuperar después.",
-  "save_changed_drawing_drop_confirm": "Descartar los cambios"
+  "save_changed_drawing_drop_confirm": "Descartar los cambios",
+  "safe_opening_title": "La ventana se detuvo varias veces",
+  "safe_opening_files": "Tus pestañas no se abrieron, porque uno de estos archivos puede ser la causa: {files}. Ábrelos desde el árbol de archivos.",
+  "safe_opening_no_files": "No había ningún archivo abierto."
 }

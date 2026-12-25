@@ -197,6 +197,7 @@ import {
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
+import { keepSessionClosed, takeSafeOpening } from "./lib/safe-opening.ts";
 import {
   replayPendingOpenFiles,
   requestPendingOpenFile,
@@ -2271,6 +2272,8 @@ export function App() {
         for (const { pane, restore } of sessionRestores) activateRestoredTab(pane, restore.settle(keep));
       },
       getStartupFile: async () => {
+        // It may be the file that ends the page.
+        if (safeOpening) return null;
         const args = await invoke<string[]>("get_startup_args");
         return args.find((a) => !a.startsWith("-") && isSupportedFile(a)) ?? null;
       },
@@ -2884,13 +2887,34 @@ export function App() {
   // root never steals focus from the user's current tab.
   // Every pane restores its own saved session: each reads it here, before any
   // write, and opens its tabs as their roots become available, focused or not.
-  const sessionRestores = untrack(() => state.paneManager.panes()).map((pane) => ({
-    pane,
-    restore: createSessionRestore(
+  const safeOpening = takeSafeOpening();
+  const closedFiles = new Set<string>();
+  const sessionRestores = untrack(() => state.paneManager.panes()).map((pane) => {
+    if (safeOpening) {
+      const restore = keepSessionClosed(pane);
+      for (const file of restore.files) closedFiles.add(file);
+      return { pane, restore };
+    }
+    return {
       pane,
-      (filePath, rootId) => state.findEntryByPath(filePath, rootId),
-    ),
-  }));
+      restore: createSessionRestore(
+        pane,
+        (filePath, rootId) => state.findEntryByPath(filePath, rootId),
+      ),
+    };
+  });
+  if (safeOpening) {
+    onSettled(() => {
+      showToast({
+        title: m.safe_opening_title(),
+        description: closedFiles.size > 0
+          ? m.safe_opening_files({ files: [...closedFiles].join(", ") })
+          : m.safe_opening_no_files(),
+        variant: "warning",
+        duration: Infinity,
+      });
+    });
+  }
   // The roots those sessions use are parked before the folders write a list.
   folder.adoptSessionRoots(sessionRestores.flatMap(({ restore }) => restore.rootIds()));
 

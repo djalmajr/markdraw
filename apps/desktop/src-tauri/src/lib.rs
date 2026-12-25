@@ -91,6 +91,9 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod media_guard;
 mod media_read;
+// Loads the page again when its process ends.
+#[cfg(target_os = "linux")]
+mod page_ends;
 mod safe_write;
 // One operation at a time on a file, in the order the frontend asked.
 mod file_queue;
@@ -2101,7 +2104,9 @@ pub fn run() {
 
     #[cfg(target_os = "linux")]
     {
-        builder = builder.plugin(media_guard::plugin());
+        builder = builder
+            .plugin(media_guard::plugin())
+            .manage(page_ends::PageEnds::default());
     }
 
     // macOS activates every app it opens, whatever the window's `focus` says.
@@ -2191,6 +2196,12 @@ pub fn run() {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_decorations(false);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = page_ends::watch(&window) {
+                    eprintln!("The page is not watched, and stays dead if it ends: {error}");
+                }
             }
             // Tell the front-end when the desktop switches between light and
             // dark (the Linux tray icon follows it). tao watches the
@@ -2314,6 +2325,8 @@ pub fn run() {
     }
 
     app.run(|_app, _event| {
+        #[cfg(target_os = "linux")]
+        _app.state::<page_ends::PageEnds>().on_run_event(&_event);
         if matches!(_event, tauri::RunEvent::Exit) {
             _app.state::<std::sync::Arc<mcp_server::Registry>>()
                 .shutdown();

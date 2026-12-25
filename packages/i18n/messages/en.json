@@ -979,5 +979,8 @@
   "save_changed_drawing_keep": "Keep mine",
   "save_changed_drawing_drop_title": "Drop what you drew?",
   "save_changed_drawing_drop_description": "“{name}” has changes that were not saved, and they cannot be brought back after this.",
-  "save_changed_drawing_drop_confirm": "Drop the changes"
+  "save_changed_drawing_drop_confirm": "Drop the changes",
+  "safe_opening_title": "The window stopped several times",
+  "safe_opening_files": "Your tabs were not opened, because one of these files may be the cause: {files}. Open them from the file tree.",
+  "safe_opening_no_files": "No file was open."
 }

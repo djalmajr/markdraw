@@ -2199,6 +2199,66 @@ describe("the mounted app restores the saved session at startup", () => {
     expect(getOpenRoots()).toEqual([{ id: workspace, path: workspace }]);
   }, APP_TIMEOUT);
 
+  // MRK-166: the process of the page ended too many times (page_ends.rs), so the
+  // address asks for a page without the saved tabs.
+  describe("the page opens without the tabs that may end it", () => {
+    const first = persistedTab(workspace, "alpha.md");
+    const second = persistedTab(workspace, "beta.md");
+    const right = persistedTab(otherRoot, "beta.md");
+    const rightKey = "markdraw-tab-session-pane-1";
+    const session = (key: string) => JSON.parse(localStorage.getItem(key)!);
+    const address = location.href;
+    const notices = () => document.querySelector('[aria-label="Notifications"]')?.textContent ?? "";
+
+    beforeEach(() => {
+      setOpenRoots([workspace, otherRoot].map((path) => ({ id: path, path })));
+      history.replaceState(null, "", "/?kept=1&safe-opening=1");
+    });
+    afterEach(() => history.replaceState(null, "", address));
+
+    it("opens the folders and no file, says which files were open, and keeps them for the next start", async () => {
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+      const draft = persistedTab("__scratch__", "scratch://Untitled-1.md");
+      setTabSession({ tabs: [first, draft, second], activeTabId: second.id }, sessionKey);
+      setTabSession({ tabs: [right], activeTabId: right.id }, rightKey);
+
+      await mountApp({ args: [`${workspace}/alpha.md`] });
+      await vi.advanceTimersByTimeAsync(501);
+
+      expect(document.querySelectorAll(".workspace-root-name")).toHaveLength(2);
+      expect(tabIds()).toEqual([]);
+      expect(notices()).toContain("The window stopped several times");
+      expect(notices()).toContain("one of these files may be the cause: alpha.md, beta.md. Open them");
+      expect(session(sessionKey)).toMatchObject({
+        tabs: [{ id: first.id }, { id: draft.id }, { id: second.id }], activeTabId: second.id,
+      });
+      expect(session(rightKey)).toMatchObject({ tabs: [{ id: right.id }], activeTabId: right.id });
+
+      // Only this page: the mark is gone, and the next one has the tabs.
+      expect(location.search).toBe("?kept=1");
+      cleanup();
+      await mountApp();
+      expect(tabIds()).toEqual([first.id, second.id, right.id]);
+    }, APP_TIMEOUT);
+
+    it("keeps the saved tabs when a file is opened there", async () => {
+      setTabSession({ tabs: [first, second], activeTabId: first.id }, sessionKey);
+      await mountApp();
+      Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
+        .find((name) => name.textContent === "beta.md")!.click();
+      await settleApp();
+      expect(tabIds()).toEqual([second.id]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(session(sessionKey).activeTabId).toBe(second.id);
+      expect(session(sessionKey).tabs.map(({ id }: { id: string }) => id).sort()).toEqual([first.id, second.id]);
+    }, APP_TIMEOUT);
+
+    it("names no file when none was open", async () => {
+      await mountApp();
+      expect(notices()).toContain("The window stopped several timesNo file was open.");
+    }, APP_TIMEOUT);
+  });
+
   it("restores the tabs of a pane that does not have the focus when its folder opens", async () => {
     const left = persistedTab(workspace, "alpha.md");
     const right = persistedTab(otherRoot, "beta.md");
