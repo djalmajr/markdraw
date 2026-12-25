@@ -13,10 +13,10 @@ const TREE = "its tree starts with notes.md, guide.adoc, README.md, diagramas/, 
  *  the screen. A defect with a card does not go here: a fix would hide it. */
 const KNOWN = [
   "a palette opens again with its last text selected",
-  "a change in Settings is saved at once, and closing Settings keeps it",
+  "a preference changed in Settings is saved at once, and closing Settings keeps it (the forms of a server and of a provider need their button)",
   "a change of yours in a document changes its headings, its word count and its outline",
   "code inside a paragraph is on the screen but not in the text you read",
-  "your arrow keys do not reach menus, lists, tabs and radio buttons as the keys of a person do",
+  "in a dropdown menu and in the theme list your arrow keys may do nothing, and those of a person work",
 ].join("; ")
 
 const START = {
@@ -67,8 +67,9 @@ export function policyOf(journey, root = ROOT) {
   ].join(", ")
   out.push(`${never[0].toUpperCase()}${never.slice(1)}.`)
   if (journey) out.push("Never open a file dialog or a message of the system: the drop area of the entry screen, Open Folder, Export PDF, Export… and Check for Updates open one, so leave them alone. Never install an update, connect an AI provider or subscription, or type an API key.")
-  if (journey) out.push(`Known, do not report: ${KNOWN}.`)
   out.push("If a step needs any of these, stop and report it as blocked instead of doing it.")
+  // Last: "any of these" above is what the run may not do, never this list.
+  if (journey) out.push(`Known, do not report: ${KNOWN}.`)
   return out.join(" ")
 }
 
