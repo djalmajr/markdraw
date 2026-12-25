@@ -1,5 +1,8 @@
 use regex::Regex;
+use std::ops::Range;
 use std::sync::LazyLock;
+
+mod forms;
 
 // ECMAScript WhiteSpace + LineTerminator: FEFF is included, 0085 is not.
 const JS_SPACE: &str = r"[\t\n\x0B\x0C\r \u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
@@ -62,7 +65,7 @@ pub(super) fn block_tracked(mask: bool, input: &str, cut: bool) -> Masked {
         };
     }
     let mut visible = vec![false; input.len()];
-    let mut stream = Stream::default();
+    let mut stream = Stream::of_text(input);
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while !rest.is_empty() {
@@ -92,27 +95,10 @@ pub(super) fn block_tracked(mask: bool, input: &str, cut: bool) -> Masked {
     Masked { text: out, visible }
 }
 
-// Keep these eight patterns in the same order as packages/ai/src/secret-scrub.ts.
-// JS's word boundaries are ASCII, even when the surrounding text is Unicode.
-static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r"(?-u:\b)sk-[A-Za-z0-9_-]{16,}(?-u:\b)",
-        r"(?-u:\b)gh[pousr]_[A-Za-z0-9]{20,}(?-u:\b)",
-        r"(?-u:\b)xox[baprs]-[A-Za-z0-9-]{10,}(?-u:\b)",
-        r"(?-u:\b)AIza[A-Za-z0-9_-]{30,}(?-u:\b)",
-        r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)",
-        r"(?-u:\b)Bearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}",
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)-----END [A-Z ]*PRIVATE KEY-----",
-        r#"(?i)(?-u:\b)(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{12,}["']?"#,
-    ].into_iter().map(expression).collect()
-});
-
-#[cfg(test)]
-pub(super) fn scrub(input: &str) -> String {
-    PATTERNS.iter().fold(input.to_owned(), |text, pattern| {
-        pattern.replace_all(&text, "[secret]").into_owned()
-    })
-}
+// JS's word boundaries are ASCII, even when the surrounding text is Unicode. The
+// other forms are in `forms`; a private key block is found line by line.
+static BEARER: LazyLock<Regex> =
+    LazyLock::new(|| expression(r"(?-u:\b)Bearer\s+([A-Za-z0-9._~+/-]{16,}={0,2})"));
 
 const MARK: u32 = u32::MAX;
 
@@ -133,23 +119,11 @@ impl Tracked {
         self.text.push_str("[secret]");
         self.origin.extend([MARK; 8]);
     }
-    fn replace_range(&mut self, range: std::ops::Range<usize>) {
-        self.text.replace_range(range.clone(), "[secret]");
-        self.origin.splice(range, [MARK; 8]);
-    }
-    /// Replace every match (or only the first) in one pass.
-    fn replace(&mut self, pattern: &Regex, first_only: bool) {
-        let found: Vec<_> = if first_only {
-            pattern
-                .find(&self.text)
-                .into_iter()
-                .map(|m| m.range())
-                .collect()
-        } else {
-            pattern.find_iter(&self.text).map(|m| m.range()).collect()
-        };
-        if found.is_empty() {
-            return;
+    /// Replace the ranges, which are in order and apart, in one pass.
+    fn replace(&mut self, found: impl IntoIterator<Item = Range<usize>>) -> bool {
+        let mut found = found.into_iter().peekable();
+        if found.peek().is_none() {
+            return false;
         }
         let mut next = Tracked::default();
         let mut last = 0;
@@ -163,6 +137,7 @@ impl Tracked {
         next.text.push_str(&self.text[last..]);
         next.origin.extend_from_slice(&self.origin[last..]);
         *self = next;
+        true
     }
 }
 
@@ -180,8 +155,28 @@ struct Prefix {
 pub(super) struct Stream {
     pem: bool,
     continuation: Option<Prefix>,
+    /// Seen with a name before them: from then on they are hidden alone too.
+    values: forms::Values,
 }
 impl Stream {
+    /// For a text that is all here: a value is hidden also before its name.
+    pub(super) fn of_text(text: &str) -> Self {
+        let mut first = Self::default();
+        for line in text.lines() {
+            first.line(line);
+        }
+        Self {
+            values: first.values,
+            ..Self::default()
+        }
+    }
+    /// The same, for lines that were read one by one with this one.
+    pub(super) fn again(self) -> Self {
+        Self {
+            values: self.values,
+            ..Self::default()
+        }
+    }
     pub(super) fn line(&mut self, input: &str) -> String {
         self.line_with_cut(input, false)
     }
@@ -200,7 +195,7 @@ impl Stream {
             )
         });
         static ASSIGN_VALUE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r#"^[A-Za-z0-9._~+/-]{12,}["']?"#).unwrap());
+            LazyLock::new(|| Regex::new(r#"^([A-Za-z0-9._~+/-]{12,})["']?"#).unwrap());
         static BEARER_VALUE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._~+/-]{16,}={0,2}").unwrap());
         let mut at = 0;
@@ -236,6 +231,7 @@ impl Stream {
                 }
             }
             if prefix.bearer || prefix.separator {
+                let unquoted = value;
                 if !prefix.bearer && !prefix.quoted {
                     if let Some(after) = value.strip_prefix(['\"', '\'']) {
                         value = after.trim_start_matches(js_space);
@@ -248,17 +244,26 @@ impl Stream {
                 }
                 static CUT_VALUE: LazyLock<Regex> =
                     LazyLock::new(|| Regex::new(r#"^[A-Za-z0-9._~+/-]+={0,2}["']?"#).unwrap());
-                let pattern = if cut {
-                    &CUT_VALUE
+                let offset = text.text.len() - value.len();
+                let spaced = value.len() + 1 < unquoted.len();
+                let found = if cut {
+                    CUT_VALUE.find(value).map(|found| found.end())
                 } else if prefix.bearer {
-                    &BEARER_VALUE
+                    BEARER_VALUE.find(value).map(|found| found.end())
+                } else if spaced || unquoted.len() == value.len() && prefix.quoted {
+                    // The quote and the value are apart.
+                    ASSIGN_VALUE
+                        .captures(value)
+                        .filter(|found| !forms::stands_in(&found[1]))
+                        .map(|found| found[0].len())
                 } else {
-                    &ASSIGN_VALUE
+                    let at = text.text.len() - unquoted.len();
+                    forms::value_after_line(&text.text, at).map(|found| {
+                        self.values.add(&text.text[found.value.clone()]);
+                        found.hidden.end - offset
+                    })
                 };
-                if let Some(found) = pattern.find(value) {
-                    let offset = text.text.len() - value.len();
-                    text.replace_range(offset..offset + found.end());
-                }
+                text.replace(found.map(|end| offset..offset + end));
             }
         }
         if let Some(found) = INTRO.captures(&text.text) {
@@ -268,8 +273,35 @@ impl Stream {
                 quoted: found.get(4).is_some(),
             });
         }
-        for pattern in PATTERNS.iter() {
-            text.replace(pattern, false);
+        // All again until nothing changes, as in TypeScript: a mark can leave
+        // alone what was glued to it.
+        loop {
+            let mut changed = false;
+            for mark in 0..forms::MARK_COUNT {
+                let found = forms::marked_in(&text.text, mark);
+                changed |= self.hide(&mut text, found);
+            }
+            let bearers: Vec<_> = BEARER
+                .captures_iter(&text.text)
+                .filter_map(|found| Some((found.get(0)?.range(), found.get(1)?.range())))
+                .collect();
+            for (_, value) in &bearers {
+                self.values.add(&text.text[value.clone()]);
+            }
+            changed |= text.replace(bearers.into_iter().map(|(all, _)| all));
+            let named = forms::named_in(&text.text);
+            for found in &named {
+                self.values.add(&text.text[found.value.clone()]);
+            }
+            changed |= text.replace(named.into_iter().map(|found| found.hidden));
+            let found = forms::address_passwords_in(&text.text);
+            changed |= self.hide(&mut text, found);
+            // After the names: `password = …` is one secret with its name.
+            let known = self.values.find_in(&text.text);
+            changed |= text.replace(known);
+            if !changed {
+                break;
+            }
         }
         if cut {
             // A retained raw line can end halfway through a secret, below the
@@ -280,9 +312,17 @@ impl Stream {
                     r#"(?-u:\b)(?:sk-[A-Za-z0-9_-]*|gh[pousr]_[A-Za-z0-9]*|xox[baprs]-[A-Za-z0-9-]*|AIza[A-Za-z0-9_-]*|AKIA[0-9A-Z]*|Bearer\s+[A-Za-z0-9._~+/-]*={0,2}|(?i:(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]*["']?))$"#,
                 )
             });
-            text.replace(&TAIL, true);
+            let tail = TAIL.find(&text.text).map(|found| found.range());
+            text.replace(tail);
+            text.replace(forms::cut_secret(&text.text));
         }
         text
+    }
+    fn hide(&mut self, text: &mut Tracked, found: Vec<Range<usize>>) -> bool {
+        for value in &found {
+            self.values.add(&text.text[value.clone()]);
+        }
+        text.replace(found)
     }
 }
 
@@ -316,13 +356,41 @@ mod tests {
                     case["name"]
                 );
             }
-            assert_eq!(
-                scrub(case["input"].as_str().unwrap()),
-                case["expected"].as_str().unwrap(),
-                "{}",
-                case["name"]
-            );
+            let input = case["input"].as_str().unwrap();
+            let output = block(true, input, false);
+            // Line by line, a name stays in its line when the value is in the next.
+            let expected = match case["name"].as_str().unwrap() {
+                "multi-assignment" => "token\n=\n[secret]",
+                "multi-bearer" => "Bearer\n[secret]",
+                "pem" => "[secret]\n\n",
+                _ => case["expected"].as_str().unwrap(),
+            };
+            assert_eq!(output, expected, "{}", case["name"]);
         }
+    }
+
+    /// The table of `packages/ai/src/secret-forms.ts`. A `¦` keeps a made-up key
+    /// from having the shape of a real one in the file.
+    #[test]
+    fn shared_forms() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../packages/ai/src/secret-forms.vectors.json"
+        ))
+        .unwrap();
+        let cases = cases.as_array().unwrap();
+        assert!(cases.len() > 100);
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter_map(|case| {
+                let input = case["input"].as_str().unwrap().replace('¦', "");
+                let output = block(true, &input, false);
+                let again = block(true, &output, false);
+                let expected = case["expected"].as_str().unwrap();
+                (output != expected || again != output || (output != input) != case["masked"])
+                    .then(|| format!("{} {}: {output:?}", case["form"], case["name"]))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
 
@@ -425,8 +493,65 @@ mod security_fix_tests {
             let raw = block_tracked(false, &input, false);
             assert_eq!(kept(&input, &raw), input);
         }
+        // Of the wide forms only the value goes, and the text before it stays.
+        let input = "é Zx81!Qw92\n\"password\": \"Zx81!Qw92\",\nx://a:hunter2@b";
+        let masked = block_tracked(true, input, false);
+        assert_eq!(kept(input, &masked), "é \n\"password\": \"\",\nx://a:@b");
         // A cut hides a trailing prefix of a secret too.
         let masked = block_tracked(true, "go sk-", true);
         assert_eq!(kept("go sk-", &masked), "go ");
+    }
+
+    /// What a line that was cut shows of a secret that the cut is in: nothing.
+    #[test]
+    fn a_cut_in_a_new_form_shows_nothing_of_it() {
+        for (before, start) in [
+            ("\"password\": \"", "hu!"),
+            ("DB_PASSWORD=", "h"),
+            ("postgres://bob:", "hun"),
+            ("use ", "glpat-ab"),
+            ("use ", "github_pat_a"),
+            ("MY_", "eyJhbG"),
+            ("use ", "sk_live_a"),
+        ] {
+            let text = format!("{before}{start}");
+            let output = Stream::default().line_with_cut(&text, true);
+            assert_eq!(output, format!("{before}[secret]"));
+            // Control: the same line in full is as it is.
+            assert_eq!(Stream::default().line(&text), text);
+        }
+        assert_eq!(
+            block(true, "see http://a.test/x", true),
+            "see http://a.test/x"
+        );
+    }
+
+    /// Some seconds without optimization; a text that is read again for each of
+    /// its names takes hours.
+    #[test]
+    fn hostile_texts_are_read_in_linear_time() {
+        const SIZE: usize = 300_000;
+        for piece in [
+            "a1,password=",
+            "password=ab!",
+            "password=\"",
+            "password=\\\\\\\"",
+            "-eyJ",
+            "://a:b1@",
+            "password=ab1[secret]",
+        ] {
+            let time = |size: usize| {
+                let text = piece.repeat(size / piece.len());
+                let start = std::time::Instant::now();
+                block(true, &text, false);
+                start.elapsed().as_secs_f64()
+            };
+            time(1_000);
+            let (small, large) = (time(SIZE / 4), time(SIZE));
+            assert!(
+                large < small * 12.0 + 0.5,
+                "{piece:?}: {small} s, then {large} s"
+            );
+        }
     }
 }

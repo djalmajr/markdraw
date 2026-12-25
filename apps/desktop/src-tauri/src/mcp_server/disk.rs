@@ -322,7 +322,11 @@ impl Registry {
                     };
                     // Advance redaction state from the beginning of the file, including
                     // lines before a cursor, before selecting matching lines.
-                    let mut stream = scrub::Stream::default();
+                    let mut stream = if mask {
+                        scrub::Stream::of_text(text)
+                    } else {
+                        scrub::Stream::default()
+                    };
                     for (index, line) in text.lines().enumerate() {
                         let safe = if mask {
                             stream.line(line)
@@ -441,6 +445,17 @@ fn read_file(root: &File, a: ReadArgs, deadline: Instant, mask: bool) -> Result<
     }
     let mut reader = BufReader::new(file);
     let mut stream = scrub::Stream::default();
+    if mask {
+        // A password that has its name further down is hidden from the start.
+        while let Some((text, overflow)) = line(&mut reader, deadline)? {
+            if overflow {
+                break;
+            }
+            stream.line(text.trim_end_matches(['\r', '\n']));
+        }
+        stream = stream.again();
+        std::io::Seek::rewind(&mut reader).map_err(fs_error)?;
+    }
     let mut content = String::new();
     let mut total = 0;
     let mut returned = 0;

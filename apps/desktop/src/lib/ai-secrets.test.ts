@@ -122,6 +122,33 @@ describe("a write of the assistant has the real key", () => {
   });
 });
 
+describe("the forms of a password or key (MRK-289)", () => {
+  const PASSWORD = ["pass", "word"].join("");
+  const FILE = [
+    `{"${PASSWORD}": "p\\"q\\\\Zx81!", "user": "bob"}`, `DB_${PASSWORD.toUpperCase()}=hunter2!x9`, "url: postgres://bob:hunter2@db/x",
+    `OPENAI_${KEY}`, "\tlast hunter2!x9 \u00e9\u{1f511}  ",
+  ].join("\r\n");
+  const SECRETS = ['p\\"q\\\\Zx81!', "hunter2", KEY];
+
+  it("each is a marker when a file is read, and what is around it is not", async () => {
+    const { call } = setup({ "a.env": FILE });
+    const { content } = await call("read_file", { path: "a.env" }) as { content: string };
+    for (const secret of SECRETS) expect(content).not.toContain(secret);
+    expect(content.replace(/\[secret-[a-z0-9]{8}-\d+\]/g, "#")).toBe([
+      `{"${PASSWORD}": "#", "user": "bob"}`, `DB_${PASSWORD.toUpperCase()}=#`, "url: postgres://bob:#@db/x", "OPENAI_#", "\tlast # \u00e9\u{1f511}  ",
+    ].join("\r\n"));
+  });
+
+  it("an edit and a copy have every byte of them", async () => {
+    const { call, disk } = setup({ "a.env": FILE });
+    const { content } = await call("read_file", { path: "a.env" }) as { content: string };
+    await call("create_file", { path: "b.env", content });
+    expect(disk.get("b.env")).toBe(FILE);
+    await call("edit_file", { path: "a.env", find: content.split("\r\n")[0]!, replace: content.split("\r\n")[0]!.replace("bob", "eve") });
+    expect(disk.get("a.env")).toBe(FILE.replace('"bob"', '"eve"'));
+  });
+});
+
 describe("a marker that no secret of this session has", () => {
   it.each([
     ["propose_edit", { find: "a", replace: LOST }],

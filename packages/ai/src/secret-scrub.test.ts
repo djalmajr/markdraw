@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import forms from "./secret-forms.vectors.json";
 import vectors from "./secret-scrub.vectors.json";
 import { replaceUnrestoredPlaceholders, restoreSecrets, scrubSecrets } from "./secret-scrub.ts";
 
@@ -137,4 +138,18 @@ describe("shared Rust/TS secret vectors", () => {
       expect(restoreSecrets(text, map)).toBe(vector.input);
     });
   }
+});
+
+// The same table is read by `mcp_server/scrub/forms.rs`. A `¦` keeps a made-up key from
+// having the shape of a real one in the file; it is in no text.
+describe("the forms of a password or key, as in Rust (MRK-289)", () => {
+  it.each(forms.map((form) => [form.form, form.name, form] as const))("%s: %s", (_form, _name, { input, expected, masked }) => {
+    const real = input.replaceAll("¦", "");
+    const map = new Map<string, string>();
+    const { text } = scrubSecrets(real, map);
+    expect(text.replace(/\[secret-[a-z0-9]{8}-\d+\]/g, "[secret]")).toBe(expected);
+    expect(map.size > 0).toBe(masked);
+    expect(restoreSecrets(text, map)).toBe(real);
+    expect(scrubSecrets(text, map).text).toBe(text);
+  });
 });

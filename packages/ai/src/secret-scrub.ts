@@ -9,26 +9,15 @@
 // scrub map. Without the nonce a user file that legitimately contains the
 // literal "[secret-1]" would be rewritten to a REAL secret on restore, and a
 // model could fabricate placeholders that happen to hit map entries.
+import { addressPasswordsIn, GLUED_LENGTH, isDistinctive, isMarked, isStandIn, markedIn, MARKS, namedIn, type Span } from "./secret-forms.ts";
 
-/** Patterns for high-confidence secret shapes. Deliberately conservative —
- *  false positives redact useful context, so each pattern anchors on a
- *  well-known prefix or an explicit assignment to a secret-looking key. */
-const SECRET_PATTERNS: readonly RegExp[] = [
-  // Vendor-prefixed API keys (OpenAI/Anthropic/Stripe-style "sk-", GitHub
-  // "ghp_"/"gho_", Slack "xox", Google "AIza").
-  /\bsk-[A-Za-z0-9_-]{16,}\b/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
-  /\bAIza[A-Za-z0-9_-]{30,}\b/g,
-  // AWS access key ids.
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  // Bearer tokens in headers/snippets.
-  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}/g,
-  // PEM private key blocks (multiline).
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  // Explicit assignments: api_key/token/secret/password = "value".
-  /\b(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{12,}["']?/gi,
-];
+/** A token after its word, in a header. */
+const BEARER = /\bBearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}/g;
+/** A private key block, on many lines. */
+const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+/** A name with a value, in the narrow form that an address and a known secret are
+ *  looked at with. In a text, {@link namedIn} finds this one and the others. */
+const NAMED_VALUE = /(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{12,}["']?/gi;
 
 /** Reserved map key holding the session nonce. Placeholders are always
  *  bracketed `[secret-...]` strings and never contain a NUL character, so this
@@ -66,12 +55,9 @@ const MARKER_OR_RUN = /\[secret-[a-z0-9-]+\]|[A-Za-z0-9+/=_-]{16,}/g;
 const HEAD = 8;
 const KEY_CHARS = /^[A-Za-z0-9._~+/=-]+/;
 
-/** A secret whose pieces are recognizable by themselves: a private key block,
- *  or a key with no name before it. The value of `token = …` is not one: it can
- *  be an ordinary word or path that other texts have too. */
-function isRecognizableInPieces(secret: string): boolean {
-  return secret.startsWith("-----BEGIN ") || !/[\s:=]/.test(secret);
-}
+/** A secret that was taken out with its name, and the value of one. */
+const NAME_START = /^(?:api[_-]?key|secret|token|password)\s*[:=]/i;
+const VALUE_OF = /^(?:Bearer\s+|(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?)([^\s"']{12,})["']?$/i;
 
 /** One step of a hash of the last {@link WINDOW} characters: what came before
  *  them is shifted out, so a text is read once, character by character. */
@@ -83,11 +69,6 @@ function headHash(text: string): number {
   let hash = 0;
   for (let i = 0; i < WINDOW; i += 1) hash = hashWith(hash, text.charCodeAt(i));
   return hash;
-}
-
-interface Span {
-  start: number;
-  end: number;
 }
 
 /** Words joined as in code (`lexer.nextToken`, `authorization_code`), with no
@@ -147,6 +128,23 @@ class KnownSecrets {
   #add(placeholder: string, secret: string): void {
     this.count += 1;
     this.#bySecret.set(secret, placeholder);
+    const value = VALUE_OF.exec(secret)?.[1];
+    if (value !== undefined) {
+      if (!this.#values.has(value)) this.#values.set(value, placeholder);
+      this.#index(secret);
+      // `password: …` was seen: its value counts alone from now on.
+      if (isDistinctive(value)) this.#index(value);
+      return;
+    }
+    // A password that can be a word of another text is found by its name only.
+    const block = secret.startsWith("-----BEGIN ");
+    if (!block && !isDistinctive(secret)) return;
+    this.#index(secret);
+    // A piece of a password can be a word: only a key counts in pieces.
+    if (block || isMarked(secret)) this.#indexPieces(secret);
+  }
+
+  #index(secret: string): void {
     if (secret.length < HEAD) return;
     this.#headAt ??= new Uint8Array(HASH_SIZE);
     this.#headAt[headHash(secret)] = 1;
@@ -158,11 +156,9 @@ class KnownSecrets {
       entry.lengths.push(secret.length);
       entry.lengths.sort((a, b) => b - a);
     }
-    if (!isRecognizableInPieces(secret)) {
-      const value = /(?:[:=]|^Bearer\s)\s*["']?([^\s"']{12,})["']?$/i.exec(secret)?.[1];
-      if (value && !this.#values.has(value)) this.#values.set(value, placeholder);
-      return;
-    }
+  }
+
+  #indexPieces(secret: string): void {
     this.#pieceAt ??= new Uint8Array(HASH_SIZE);
     for (let at = 0; at + PIECE <= secret.length; at += 1) {
       const piece = secret.slice(at, at + PIECE);
@@ -214,7 +210,7 @@ class KnownSecrets {
     const inAddress = (value: string) =>
       (addresses ??= SCRIPT_ADDRESSES.flatMap((address) => text.match(address) ?? []).join("\n")).includes(value);
     const found = new Map<string, string | undefined>();
-    for (const secret of program ? spans.filter((span) => !/^\w+\s*[:=]/.test(span)) : spans) {
+    for (const secret of program ? spans.filter((span) => !NAME_START.test(span)) : spans) {
       const place = this.#pieces.get(secret.slice(0, PIECE))?.find(({ secret: whole }) => whole.includes(secret));
       found.set(secret, this.#bySecret.get(secret) ?? this.#bySecret.get(place?.secret ?? ""));
     }
@@ -238,7 +234,10 @@ class KnownSecrets {
       const entry = this.#heads.get(text.slice(start, start + HEAD));
       // Near the end, a cut text can be another secret, which is shorter.
       const length = entry?.lengths.find(
-        (size) => start + size <= text.length && entry.secrets.has(text.slice(start, start + size)),
+        (size) =>
+          start + size <= text.length &&
+          entry.secrets.has(text.slice(start, start + size)) &&
+          (size >= GLUED_LENGTH || !(isWordAt(text, start - 1) || isWordAt(text, start + size))),
       );
       if (length === undefined) continue;
       spans.push({ start, end: start + length });
@@ -256,7 +255,7 @@ class KnownSecrets {
     const pieceAt = this.#pieceAt;
     if (!pieceAt) return [];
     const spans: Span[] = [];
-    for (const run of withEscapesApart(text, (apart) => apart).matchAll(MARKER_OR_RUN)) {
+    for (const run of withEscapesApart(text).matchAll(MARKER_OR_RUN)) {
       if (run[0].startsWith("[")) continue;
       const last = run.index + run[0].length;
       let hash = 0;
@@ -272,7 +271,12 @@ class KnownSecrets {
           while (start + size < last && secret[at + size] === text[start + size]) size += 1;
           end = Math.max(end, start + size);
         }
-        if (end === start || !/\d/.test(text.slice(start, end))) continue;
+        if (end === start) continue;
+        if (!/\d/.test(text.slice(start, end))) {
+          // Not read again from each of its characters, only from its last piece.
+          after = end - PIECE + 1;
+          continue;
+        }
         spans.push({ start, end });
         after = end;
       }
@@ -307,12 +311,23 @@ function keyLengthAt(text: string, start: number, end: number, limit = text.leng
   if (!more) return 0;
   const candidate = text.slice(start, end + more[0].length);
   let length = 0;
-  for (const pattern of SECRET_PATTERNS) {
+  for (const pattern of GLUED_PATTERNS) {
     const match = new RegExp(pattern.source, pattern.flags.replace("g", "y")).exec(candidate);
     if (match) length = Math.max(length, match[0].length);
   }
   return length;
 }
+
+const isWordAt = (text: string, at: number): boolean => /^[A-Za-z0-9_]$/.test(text.charAt(at));
+
+/** The keys with a mark, and a block, also with a letter before or after: `xsk-…`.
+ *  `Task---Step` is a line between two boxes: no key goes on with two dashes. */
+const KEY_PATTERNS = [...MARKS.map((mark) => new RegExp(mark.replace(/\\b$/, "").replace(/^sk-/, "sk-(?!--)"), "g")), PEM];
+/** `Bearer` is an ordinary word, and what comes after it in a diagram is most often
+ *  a name (`Bearer YOUR_ACCESS_TOKEN`): there it needs an address. */
+const GLUED_BEARER = new RegExp(BEARER.source.slice(2), "g");
+/** For an address, and for how long a known secret goes on. */
+const GLUED_PATTERNS = [...KEY_PATTERNS, GLUED_BEARER, NAMED_VALUE];
 
 const indexes = new WeakMap<Map<string, string>, KnownSecrets>();
 
@@ -325,33 +340,11 @@ function knownSecretsOf(map: Map<string, string>): KnownSecrets {
   return known;
 }
 
-/** Runs `change` on the text with its written escapes (`\n`, `\t`, `\u000a`,
- *  `\"`, as in JSON) apart from what comes after them: in `\npassword` the `n`
- *  would be the start of the word. Each character stands for one of the text,
- *  so every place in it is the same. */
-function withEscapesApart(
-  text: string,
-  change: (apart: string, real: (part: string) => string) => string,
-): string {
-  if (!/\\(?:u[0-9a-fA-F]{4}|[nrtbfv"'])/.test(text)) return change(text, (part) => part);
-  // Characters that the text does not have, to know them afterwards.
-  let base = 0xe000;
-  while (base < 0xf800 && new RegExp(`[\\u${base.toString(16)}-\\u${(base + 0x7f).toString(16)}]`).test(text)) base += 0x80;
-  const space = [..."\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"].find((char) => !text.includes(char));
-  if (base >= 0xf800 || space === undefined) return change(text, (part) => part);
-  const apart = text.replace(/\\(?:u[0-9a-fA-F]{4}|[nrtbfv"'])/g, (escape) => {
-    const last = escape.charCodeAt(escape.length - 1);
-    // A quote stays one, and its bar is a space: `password: \"…`.
-    return last === 0x22 || last === 0x27
-      ? space + escape[1]!
-      : escape.slice(0, -1) + String.fromCharCode(base + last);
-  });
-  const letters = new RegExp(`[\\u${base.toString(16)}-\\u${(base + 0x7f).toString(16)}]`, "g");
-  const real = (part: string): string =>
-    part
-      .replace(letters, (char) => String.fromCharCode(char.charCodeAt(0) - base))
-      .replaceAll(space, "\\");
-  return change(apart, real);
+/** The text with its written escapes (`\n`, `\t`, `\u000a`, `\"`, as in JSON) apart
+ *  from what comes after them: in `\nMIIE…` the `n` would be a part of the key.
+ *  Each character stands for one of the text, so every place in it is the same. */
+function withEscapesApart(text: string): string {
+  return text.replace(/\\(?:u[0-9a-fA-F]{4}|[nrtbfv"'])/g, (escape) => " ".repeat(escape.length));
 }
 
 export interface ScrubResult {
@@ -363,7 +356,7 @@ export interface ScrubResult {
 function replacePatterns(
   text: string,
   placeholderOf: (match: string, at: number) => string,
-  patterns = SECRET_PATTERNS,
+  patterns: readonly RegExp[],
 ): string {
   let out = text;
   for (const pattern of patterns) {
@@ -377,6 +370,17 @@ function replacePatterns(
     out = out.slice(0, end).replace(pattern, placeholderOf) + out.slice(end);
   }
   return out;
+}
+
+/** Replaces the places that `find` gives, in order. */
+function replaceSpans(text: string, spans: Iterable<Span>, placeholderOf: (match: string) => string): string {
+  let out = "";
+  let from = 0;
+  for (const { start, end } of spans) {
+    out += text.slice(from, start) + placeholderOf(text.slice(start, end));
+    from = end;
+  }
+  return out + text.slice(from);
 }
 
 /** A known secret of the map as its marker, and nothing else changed: for an
@@ -399,10 +403,11 @@ export function scrubSecrets(text: string, map: Map<string, string> = new Map())
   do {
     before = out;
     out = known.replaceIn(out);
-    out = replacePatterns(out, (match) => known.placeholderOf(match));
-    out = withEscapesApart(out, (apart, real) =>
-      real(replacePatterns(apart, (match) => known.placeholderOf(real(match)))),
-    );
+    const placeholderOf = (match: string) => known.placeholderOf(match);
+    for (const mark of MARKS.keys()) out = replaceSpans(out, markedIn(out, mark), placeholderOf);
+    out = replacePatterns(out, placeholderOf, [BEARER, PEM]);
+    out = replaceSpans(out, namedIn(out), placeholderOf);
+    out = replaceSpans(out, addressPasswordsIn(out), placeholderOf);
     out = known.replacePiecesIn(out);
   } while (out !== before);
   return { map, text: out };
@@ -457,24 +462,9 @@ export function replaceMarkers(
   });
 }
 
-/** The patterns also with a letter before or after: `xsk-…`. */
-const GLUED_PATTERNS = SECRET_PATTERNS.map(
-  ({ source, flags }) => new RegExp(source.replace(/^\\b|\\b$/g, ""), flags),
-);
-
-/** Without the one of a name with a value, which has no mark of a key. */
-const MARKED_PATTERNS = GLUED_PATTERNS.filter(({ source }) => !source.includes("password")).map(
-  // `Task---Step` is a line between two boxes, and no key goes on with two dashes.
-  ({ source, flags }) => new RegExp(source.replace(/^sk-/, "sk-(?!--)"), flags),
-);
-
-/** The ones that are a key by themselves. `Bearer` is an ordinary word, and what
- *  comes after it in a diagram is most often a name (`Bearer YOUR_ACCESS_TOKEN`). */
-const KEY_PATTERNS = MARKED_PATTERNS.filter(({ source }) => !source.startsWith("Bearer"));
-
 function patternsFor(program: ProgramSearch | undefined): readonly RegExp[] {
   if (!program) return GLUED_PATTERNS;
-  if (program.hasAddress) return MARKED_PATTERNS;
+  if (program.hasAddress) return [...KEY_PATTERNS, GLUED_BEARER];
   return program.diagram ? KEY_PATTERNS : [];
 }
 
@@ -543,6 +533,13 @@ export function aroundSecrets(
       },
       patternsFor(program),
     );
+    if (!program || program.hasAddress || program.diagram) {
+      for (const { start, end } of addressPasswordsIn(text)) {
+        const password = text.slice(start, end);
+        // `${PASSWORD}` is `$%7BPASSWORD%7D` in an address.
+        if (!found.has(password) && !isStandIn(decodeAddress(password))) found.set(password, undefined);
+      }
+    }
     if (found.size === 0) continue;
     // Longest first: one can be part of another.
     const parts = [...found.keys()]

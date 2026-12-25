@@ -378,6 +378,49 @@ describe("two keys that start the same (second review of MRK-286)", () => {
   });
 });
 
+describe("the forms of MRK-289 in a session", () => {
+  const NAME = ["pass", "word"].join("");
+
+  it("a value that was seen with a name leaves in no other text, and a word stays", () => {
+    const vault = createSecretVault();
+    vault.scrub(`{"${NAME}": "Zx81!Qw92", "db_${NAME}": "swordfish"}\n${NAME} = hunter2hunter2`);
+    const text = "log in as bob with Zx81!Qw92, or ssh hunter2hunter2@host; a swordfish swims";
+    expect(vault.scrub(text).replace(new RegExp(MARKER, "g"), "#")).toBe("log in as bob with #, or ssh #@host; a swordfish swims");
+    expect(vault.restore(vault.scrub(text))).toBe(text);
+    expect(vault.hide("https://a.test/Zx81!Qw92/swordfish")).toMatch(/^https:\/\/a\.test\/\[secret-\S+\]\/swordfish$/);
+  });
+
+  it("random texts of all forms come back exactly, and the second time changes nothing", () => {
+    const atoms = [`"${NAME}": "`, `${NAME}=`, `DB_${NAME}: `, `\\"${NAME}\\": \\"`, "'", '"', '\\"', "\\", "hunter2!x", "Zx81!Qw92", "swordfish", "hunter2hunter2", "://bob:", "@db/", "@", ":", "/", KEY, `A_${OTHER}`, "[secret-1]", "[secret-abcdefgh-1]", "[secret]", "\n", "\\n", " ", ",", ";", "&b=", "<br>", "é", "🔑", "$&", "${", "}", "eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxIn0"];
+    let state = 289;
+    const next = (n: number) => (state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff) % n;
+    for (let session = 0; session < 300; session += 1) {
+      const vault = createSecretVault();
+      for (let i = 0; i < 40; i += 1) {
+        const text = Array.from({ length: 1 + next(12) }, () => atoms[next(atoms.length)]!).join("");
+        const once = vault.scrub(text);
+        if (vault.restore(once) !== text) expect({ text, back: vault.restore(once) }).toEqual({ text, back: text });
+        if (vault.scrub(once) !== once) expect({ text, once, twice: vault.scrub(once) }).toEqual({ text, once, twice: once });
+      }
+    }
+  });
+
+  it.each([
+    ["names with no space", `a1,${NAME}=`], ["values that end at the next name", `${NAME}=ab!`], ["open quotes", `${NAME}="`], ["bars", `${NAME}=\\\\\\"`],
+    ["starts of a JWT", "-eyJ"], ["users of addresses", "://a:b1@"], ["one key, again", `SG.${"a".repeat(5_000)}`], ["words", "a "],
+  ])("5 MB made to be slow are read in little time: %s", (_name, piece) => {
+    // Some 0.5 s each on the computer where this was written, in any size of the last piece.
+    for (const cut of [0, 3]) {
+      const text = piece.repeat(Math.ceil(5_000_000 / piece.length)).slice(cut);
+      const vault = createSecretVault();
+      const start = performance.now();
+      const out = vault.scrub(text.slice(0, text.length - cut));
+      expect(performance.now() - start).toBeLessThan(5_000);
+      expect(vault.restore(out).length).toBe(text.length - cut);
+    }
+  });
+});
+
 describe("a text for the screen", () => {
   it("has the real key, but its marker inside a web address, and a label for a lost one", () => {
     const vault = createSecretVault();
