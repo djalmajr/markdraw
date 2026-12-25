@@ -270,6 +270,13 @@ export interface RightPanelTabModel {
   orderKey: number;
 }
 
+/** The pane has a tab whose text is in memory. With no workspace open that is a
+ *  draft, or a file whose text was not saved when its workspace closed; a file
+ *  tab reopened without its workspace has nothing to show. */
+export function holdsDocument(pane: PaneStore): boolean {
+  return pane.tabs.tabs().some((tab) => tab.filePath && !tab.needsLoad);
+}
+
 export function effectivePaneEditorMode(pane: PaneStore): "edit" | "split" | "preview" {
   const file = pane.selectedFile();
   const kind = file ? fileKind(file.name) : null;
@@ -1631,6 +1638,7 @@ export function createAppState(config: AppStateConfig) {
   }
 
   function removeRoot(rootId: string) {
+    const last = Array.from(roots().keys()).every((id) => id === rootId);
     aiApprovals.folderClosed(rootId);
     setRoots((prev) => {
       const next = new Map(prev);
@@ -1665,6 +1673,17 @@ export function createAppState(config: AppStateConfig) {
         setPreviewSearchOpen(false);
       }
     }
+    if (last) for (const pane of paneManager.panes()) leaveEmptyTab(pane);
+  }
+
+  /** The last folder closed with an empty "New Tab" in use: a document left in
+   *  the pane, such as a draft, takes its place (MRK-276). */
+  function leaveEmptyTab(pane: PaneStore) {
+    if (pane.tabs.getActiveTab()?.filePath !== "" || !holdsDocument(pane)) return;
+    pane.tabs.closeTabsWithoutReopen(pane.tabs.tabs().filter((tab) => !tab.filePath).map((tab) => tab.id));
+    // The host closes the tabs of the folder next, in this same turn, and the
+    // tab store reads its active tab as of the last flush.
+    flush();
   }
 
   function reorderRoots(newOrder: string[]) {
