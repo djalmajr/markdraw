@@ -2206,7 +2206,13 @@ export function App() {
       if (rootId === dirPath) return await notListed();
     }
     if (!(await folder.openFolderPath(dirPath))) return "unopened";
-    const entry = state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
+    const entryNow = () => state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
+    let entry = entryNow();
+    if (!entry) {
+      // Another open of the folder may have read it before the file was there.
+      if (!(await folder.refreshRoot(dirPath))) return "unopened";
+      entry = entryNow();
+    }
     return entry ? { entry, rootId: dirPath } : await notListed();
   }
 

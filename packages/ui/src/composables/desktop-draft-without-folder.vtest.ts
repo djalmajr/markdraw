@@ -1198,6 +1198,41 @@ describe("a draft saved where the app does not show it (MRK-273)", () => {
     expect(screen()[0]).toMatchObject({ tabs: ["[Draft.md]"], shows: "text: typed" });
   }, TIMEOUT);
 
+  it.each(["found", "refused"] as const)("saved in a folder that is still being opened, whose next read is %s: nothing false is said", async (next) => {
+    await mountWithDraft(0);
+    const path = `${TWO}/late.md`;
+    // The person opens the folder, and the save opens it again.
+    const holds = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const system = invoke.getMockImplementation()!;
+    let reads = 0;
+    invoke.mockImplementation(async (command, args) => {
+      // Each read has what the folder held when it began.
+      const found = await system(command, args);
+      if (command !== "read_dir" || (args as { path?: string } | undefined)?.path !== TWO) return found;
+      reads += 1;
+      await holds[reads - 1]?.promise;
+      if (reads > 2 && next === "refused") throw new Error("Input/output error (os error 5)");
+      return found;
+    });
+    await openFolder(TWO);
+    expect(reads).toBe(1);
+    saveDialog = path;
+    await ctrl("s");
+    await wait(50);
+    expect(reads).toBe(2);
+    for (const hold of holds) {
+      hold.resolve();
+      await wait(50);
+    }
+    await wait(300);
+    expect(disk.get(path)).toBe("typed");
+    expect(openFolders()).toEqual(["one", "two"]);
+    expect(told(path)).toEqual([]);
+    expect(screen()[0]).toMatchObject(next === "found"
+      ? { tabs: ["alpha.md", "[late.md]"], shows: "text: typed" }
+      : { tabs: ["alpha.md", "[Draft.md]"], shows: "text: typed" });
+  }, TIMEOUT);
+
   const scene = { viewBackgroundColor: "#ffffff", gridSize: null, gridModeEnabled: false, scrollX: 0, scrollY: 0, zoom: { value: 1 }, selectedElementIds: {} };
   it.each([
     { what: "the background", change: { viewBackgroundColor: "#ffc9c9" }, asks: true },
