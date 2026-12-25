@@ -362,6 +362,39 @@ async function renderOneMermaidBlock(
   }
 }
 
+/** The light drawing of a diagram that the screen shows in dark colours. Only
+ *  paper shows it (`.print-diagram`); one that is not there in time is printed
+ *  with the colours of the dark one turned around. */
+async function drawForPaper(
+  article: HTMLElement,
+  gen: number,
+  isStale: IsStaleFn,
+  styles: MermaidStyleRegistry,
+): Promise<void> {
+  if (!document.documentElement.classList.contains("dark")) return;
+  for (const block of article.querySelectorAll<HTMLElement>("div.mermaid[data-processed]")) {
+    const source = pendingMermaidSources.get(block);
+    if (!source || !block.querySelector(":scope > svg") || block.querySelector(":scope > .print-diagram")) continue;
+    const key = mermaidCacheKey(source, "default");
+    try {
+      const svg = mermaidCache.get(key) ?? (await withMermaidLock(() =>
+        renderInFrame(`mermaid-${++mermaidId}`, source, "default", article, () => isStale(gen)))).svg;
+      if (isStale(gen)) return;
+      if (!mermaidSvgLooksRenderable(svg)) continue;
+      const prepared = prepareMermaidSvg(svg);
+      if (prepared) styles.add(prepared.className, prepared.css);
+      mermaidCache.set(key, svg, prepared?.className);
+      const drawing = document.createElement("div");
+      drawing.className = "print-diagram";
+      drawing.style.display = "none";
+      drawing.append(document.importNode(sanitizeDrawing(uniqueMermaidIds(prepared?.html ?? svg, prepared?.hasLocalCss ?? true)), true));
+      block.append(drawing);
+    } catch {
+      if (isStale(gen)) return;
+    }
+  }
+}
+
 function setupMermaidBlocks(
   container: HTMLElement,
   gen: number,
@@ -1050,16 +1083,14 @@ export function Preview(props: PreviewProps) {
       const renderer = mermaidRenderer;
       if (renderer) await renderer.flushAll();
       if (generationWait !== wait) continue;
+      if (articleRef) await drawForPaper(articleRef, wait.gen, isStale, ensureMermaidStyles());
+      if (generationWait !== wait) continue;
       return;
     }
   }
 
-  const unregisterMermaidFlush = registerMermaidFlush(
-    () => flushCurrentMermaid(),
-    // AppShell gives `tocContainer` only to the active pane; this is the same
-    // signal that decides which pane's TOC is shared.
-    () => !!untrack(() => props.tocContainer),
-  );
+  // Of every pane, not only the one in use: both go to the paper.
+  const unregisterMermaidFlush = registerMermaidFlush(() => flushCurrentMermaid());
 
   function disposeMermaidGeneration() {
     mermaidRenderer?.dispose();

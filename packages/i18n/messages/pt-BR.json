@@ -979,5 +979,17 @@
   "save_changed_drawing_keep": "Manter o meu",
   "save_changed_drawing_drop_title": "Descartar o que você desenhou?",
   "save_changed_drawing_drop_description": "“{name}” tem alterações que não foram salvas, e não será possível recuperá-las depois.",
-  "save_changed_drawing_drop_confirm": "Descartar as alterações"
+  "save_changed_drawing_drop_confirm": "Descartar as alterações",
+  "export_waiting_title": "Exportando “{name}”…",
+  "export_waiting_description": "Esperando o documento ficar pronto.",
+  "export_missing_title": "“{name}” não está completo no papel",
+  "export_missing_description": "Não ficou pronto a tempo ou não pôde ser carregado: {what}.",
+  "export_missing_text": "o último texto digitado",
+  "export_missing_images": "imagens",
+  "export_missing_diagrams": "diagramas",
+  "export_missing_page": "a página, que ainda carregava",
+  "export_left_title": "Nada foi exportado",
+  "export_left_description": "“{name}” saiu da tela enquanto a exportação esperava por ele.",
+  "export_source_title": "“{name}” sai como código-fonte",
+  "export_source_description": "Não foi possível imprimir a página como ela aparece."
 }

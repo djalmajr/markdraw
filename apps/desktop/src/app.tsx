@@ -441,6 +441,8 @@ export function App() {
     convertMarkdown,
     getStoredTheme,
     printPage: () => invoke("print_webview"),
+    // WKWebView gives `window.print()` to a delegate that wry does not have.
+    printsFrames: !navigator.platform.startsWith("Mac"),
     saveFileCopy,
     // Real engine driven by ai-prefs + keychain, with a mock fallback (DJA-11F).
     createAIProvider: () => buildAIProvider(),

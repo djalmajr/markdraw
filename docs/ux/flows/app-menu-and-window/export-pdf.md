@@ -20,9 +20,12 @@ files:
   - packages/core/src/command-palette.ts
   - apps/desktop/src/lib/menu.ts
   - packages/ui/src/composables/create-app-state.ts
+  - packages/ui/src/components/html-preview.tsx
+  - packages/ui/src/components/preview.tsx
   - packages/ui/src/styles/index.css
   - apps/desktop/src/app.tsx
   - apps/desktop/src-tauri/src/lib.rs
+  - apps/desktop/src-tauri/src/html_preview.rs
 blocked: "it needs the save dialog of the system"
 ---
 
@@ -42,6 +45,13 @@ Compartilhar um documento pronto como PDF.
 5. Variação: **com a tela dividida** → a ação é a do painel em uso. Com um PDF no outro painel, o papel tem só o documento exportado, na largura toda. Um documento ou uma imagem no outro painel sai ao lado, inteiro e sem ficar esmaecido.
 6. Variação: **com uma imagem ou um desenho aberto** → a ação se chama "Export PDF" e imprime o que está na tela.
 7. Variação: **em "Edit", ou com um arquivo de código aberto** → não há preview para imprimir, então sai o texto do editor, inteiro, em preto sobre branco, sem números de linha e sem as cores do código. O texto ainda não salvo também sai. Em "Edit & Preview" sai só o preview.
+8. Variação: **com o documento ainda incompleto** (um texto que acabou de ser digitado, uma imagem carregando, um diagrama do Mermaid ou da rede sendo desenhado, em qualquer um dos painéis) → a exportação espera por ele. Se a espera passar de um instante, o aviso "Exporting “notes.md”…" aparece. Um segundo pedido nesse tempo não faz nada.
+   - **Se algo não ficar pronto em 5 segundos, ou não puder ser carregado** → o documento é impresso assim mesmo, e um aviso diz o que falta: o último texto digitado, imagens ou diagramas.
+   - **Editar o texto durante a espera** → sai o texto novo.
+   - **Fechar a aba ou mostrar outro documento no painel durante a espera** → nada é impresso, e o aviso "Nothing was exported" aparece.
+9. Variação: **com o tema escuro** → o papel sai em cores claras, igual ao do tema claro, e a tela não muda. Um diagrama do Mermaid é desenhado de novo em cores claras, só para o papel. Se esse desenho não ficar pronto a tempo, sai o escuro com as cores invertidas.
+10. Variação: **com um arquivo `.html` no preview** → a página imprime a si mesma, inteira, com os estilos dela, no diálogo de impressão do sistema. Com a tela dividida, o outro painel não sai; e, quando o documento exportado é o outro, a página `.html` é que não sai.
+   - **No macOS** a página não pode imprimir a si mesma: sai o código-fonte, inteiro, com o aviso "“page.html” is printed as source text". O mesmo acontece quando um link levou o quadro para um site.
 
 A ação não tem um atalho de teclado.
 
@@ -49,10 +59,8 @@ O que é mais largo que a folha se ajusta a ela, sem barra de rolagem: uma tabel
 
 ## O que ainda não sai inteiro
 - **Uma fórmula larga que não tem onde quebrar** (uma fração, uma matriz, uma expressão entre `\left(` e `\right)`, linhas alinhadas): o documento inteiro encolhe para ela caber, até cerca de dois terços do tamanho do texto. Se ela passar de cerca de 1,4 vez a largura da folha, o fim dela, à direita, não sai. Dentro de uma célula de tabela, o que passar da borda da folha não sai. Com a tela dividida, o que passar do próprio painel fica escondido pelo outro. O mesmo limite vale para um diagrama do Kroki cujo SVG não tem `viewBox`.
-- **Uma caixa com rolagem própria**, escrita em HTML no documento: sai só a parte visível.
-- **Um arquivo `.html` no preview**: sai só a parte que está visível no painel. Em "Edit" sai o código-fonte inteiro.
-- **Uma imagem que ainda está carregando** sai em branco, e **um diagrama que depende da rede** (PlantUML e outros do Kroki) sai como "Rendering diagram…". Os diagramas Mermaid são desenhados antes de imprimir.
-- **Um texto que acabou de ser digitado** em "Edit & Preview" e ainda não chegou ao preview não sai.
+- **Uma caixa com rolagem própria**, escrita em HTML no documento ou dentro de um arquivo `.html`: sai só a parte visível.
+- **O que não ficou pronto em 5 segundos**: uma imagem sai em branco, e um diagrama da rede (PlantUML e outros do Kroki) sai como "Rendering diagram...". O aviso diz o que faltou.
 
 ## Resultado esperado
 O PDF aparece no caminho escolhido. O diálogo é nativo, por isso o fluxo é parcial: o teste do app imprime a página em arquivo, sem o diálogo, e conta as palavras.

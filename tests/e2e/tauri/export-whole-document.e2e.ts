@@ -5,13 +5,16 @@
 // moment the app asks the system to print it, and is printed to a file
 // (support/paper.ts). The style rules by themselves are in
 // packages/ui/src/styles/print.vtest.ts.
+//
+// MRK-298 and MRK-297 — it has the text of now, in light colours, and a .html
+// file is printed by its own frame.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
-import { printedPages } from "./support/paper.ts";
+import { colorsOnPaper, printedPages } from "./support/paper.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -25,6 +28,8 @@ const test = base.extend<{ workspace: string }>({
     const root = join(PROJECT_ROOT, ".tmp", "e2e", `mrk291-${Date.now()}-${Math.floor(Math.random() * 1e6)}`);
     mkdirSync(root, { recursive: true });
     writeFileSync(join(root, "long.md"), PARAGRAPHS.join("\n\n"));
+    writeFileSync(join(root, "short.md"), "the old text");
+    writeFileSync(join(root, "page.html"), "<!doctype html><title>page</title><p>the page</p>");
     try {
       await app.clearState();
       await tauri.evalJs(
@@ -89,6 +94,90 @@ describe("export-pdf: the whole document is on the paper (MRK-291)", () => {
         expect(pages.flat()).toEqual(expected);
         expect(pages.filter((words) => words.length === 0)).toEqual([]);
       }
+    },
+  );
+});
+
+describe("export-pdf: the document is ready when it is printed (MRK-298)", () => {
+  test(
+    "export-pdf: the text typed just before is on the paper",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, workspace: _workspace }) => {
+      await screen.getByRole("navigation").getByText("short.md").tap();
+      await screen.getByRole("banner").getByRole("tab", "Edit & Preview", { exact: true }).tap();
+      await expect(screen.getByRole("article").getByText("the old text")).toBeVisible();
+      await takeThePaper(tauri);
+      // In one go: a tap of the test takes longer than the preview to follow.
+      await tauri.evalJs(
+        `(() => {
+          const press = (el) => ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach((type) =>
+            el.dispatchEvent(new (type.startsWith('p') ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, button: 0, ...(type.startsWith('p') ? { pointerType: 'mouse' } : {}) })));
+          const pane = document.querySelector('[data-pane-index="0"]');
+          pane.querySelector('.cm-content').focus();
+          getSelection().collapse(pane.querySelector('.cm-line'), 0);
+          if (!document.execCommand('insertText', false, 'typed ')) throw new Error('nothing was typed');
+          press(document.querySelector('.toolbar button[aria-label="Menu"]'));
+          const look = setInterval(() => {
+            const item = [...document.querySelectorAll('[role="menuitem"]')].find((el) => /Export PDF/.test(el.textContent));
+            if (item) { clearInterval(look); press(item); }
+          }, 5);
+          return 'asked';
+        })()`,
+      );
+      expect((await printedPages(await paper(tauri))).flat()).toEqual("typed the old text".split(" "));
+    },
+  );
+
+  test(
+    "export-pdf: in the dark theme the paper is light, and the screen stays dark",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, workspace: _workspace }) => {
+      const dark = (on: boolean) => tauri.evalJs(`(() => { document.documentElement.classList.toggle('dark', ${on}); return 'set'; })()`);
+      await screen.getByRole("navigation").getByText("short.md").tap();
+      await expect(screen.getByRole("article").getByText("the old text")).toBeVisible();
+      await dark(true);
+      try {
+        await takeThePaper(tauri);
+        await screen.getByRole("button", "Menu").tap();
+        await screen.getByRole("menuitem", "Export PDF").tap();
+        const html = await paper(tauri);
+        expect(html).toMatch(/^<html[^>]*class="[^"]*\bdark\b/);
+        // `--foreground` of the light theme, on white.
+        expect(await colorsOnPaper(html)).toEqual({ text: "rgb(9, 9, 11)", paper: "rgb(255, 255, 255)" });
+      } finally {
+        await dark(false);
+      }
+    },
+  );
+});
+
+describe("export-pdf: a .html file in the preview (MRK-297)", () => {
+  test(
+    "export-pdf: the page answers from its frame, and it is the one asked to print",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, workspace: _workspace }) => {
+      await screen.getByRole("navigation").getByText("page.html").tap();
+      const ready = () => tauri.evalJs(`(() => String(!!document.querySelector('iframe.html-preview-frame[data-ready]')))()`).then(String);
+      await expect.poll(ready, { timeout: 20_000 }).toBe("true");
+      await takeThePaper(tauri);
+      // The last message, the one that opens the dialog of the system, stops here.
+      await tauri.evalJs(
+        `(() => {
+          const Original = window.MessageChannel;
+          window.__mrk297Asked = '';
+          window.MessageChannel = function () {
+            window.MessageChannel = Original;
+            const channel = new Original();
+            channel.port1.postMessage = (message) => { window.__mrk297Asked = String(message); };
+            return channel;
+          };
+          return 'waiting';
+        })()`,
+      );
+      await screen.getByRole("button", "Menu").tap();
+      await screen.getByRole("menuitem", "Export PDF").tap();
+      await expect.poll(() => tauri.evalJs(`(() => window.__mrk297Asked)()`).then(String), { timeout: 10_000 }).toBe("print");
+      expect(String(await tauri.evalJs(`(() => String(window.__mrk291Paper === undefined))()`))).toBe("true");
     },
   );
 });
