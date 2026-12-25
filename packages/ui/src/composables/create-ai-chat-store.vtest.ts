@@ -1116,15 +1116,34 @@ describe("createAiChatStore — a failure stays with its reply (MRK-236)", () =>
     ]);
   });
 
-  it("a failed reply with only a thought is still sent, as before", async () => {
-    const { provider, sent } = scripted([[{ type: "reasoning-delta", text: "hm" }, offline], ok]);
+  const call: AIStreamPart = { type: "tool-call", toolCallId: "c", toolName: "app__x", args: {} };
+  it.each<[string, AIStreamPart[]]>([
+    ["only a thought, then a failure", [{ type: "reasoning-delta", text: "hm" }, offline]],
+    ["only a thought", [{ type: "reasoning-delta", text: "hm" }, { type: "done" }]],
+    ["only a call that was stopped", [call, { type: "error", code: "aborted", message: "" }]],
+    ["only a call, then a failure", [call, offline]],
+    ["only a finished call", [call, { type: "tool-result", toolCallId: "c", toolName: "app__x", result: "ok" }, { type: "done" }]],
+    ["an answer that ended empty", [{ type: "incomplete", reason: "empty" }, { type: "done" }]],
+    ["only a source", [{ type: "source", id: "s", url: "https://a.test" }, { type: "done" }]],
+    ["only blank lines", [{ type: "text-delta", text: " \n\n" }, { type: "done" }]],
+  ])("a reply with no text stays on the screen and is never sent to the model: %s", async (_, reply) => {
+    const { provider, sent } = scripted([reply, ok, ok]);
     const store = createAiChatStore({ getProvider: () => provider });
     await store.sendMessage("one");
+    flush();
+    expect(store.messages().at(-1)!.role).toBe("assistant");
     await store.sendMessage("two");
     expect(sent[1]).toEqual([
       { role: "user", content: "one" },
-      { role: "assistant", content: "" },
       { role: "user", content: "two" },
+    ]);
+    // A reply with text is sent, and the empty one is still left out.
+    await store.sendMessage("three");
+    expect(sent[2]).toEqual([
+      { role: "user", content: "one" },
+      { role: "user", content: "two" },
+      { role: "assistant", content: "fine" },
+      { role: "user", content: "three" },
     ]);
   });
 

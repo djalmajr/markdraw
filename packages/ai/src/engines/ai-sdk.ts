@@ -411,6 +411,12 @@ export function sourcePartsFrom(sources: readonly unknown[] | undefined): Source
   return parts;
 }
 
+/** Why a call failed, as its row shows it. An `Error` is told by its message:
+ *  as a value it has no field to show, and it is not kept in the history. */
+function failureReason(error: unknown): unknown {
+  return error instanceof Error ? error.message : error;
+}
+
 /** Parts told by callbacks of a run, yielded while the run is still open. */
 function createLiveParts() {
   const parts: AIStreamPart[] = [];
@@ -586,7 +592,7 @@ export async function* mapFullStream(
           type: "tool-result",
           toolCallId: part.toolCallId as string,
           toolName: part.toolName as string,
-          result: part.error,
+          result: failureReason(part.error),
           isError: true,
         };
         break;
@@ -665,7 +671,10 @@ function createProvider(
     // of the contract while staying assignable from `result.steps`.
     type ToolStep = {
       toolCalls: ReadonlyArray<{ toolCallId: string; toolName: string; input: unknown }>;
+      /** Holds, among others, a `tool-error` for each call that failed. */
+      content: ReadonlyArray<{ type: string }>;
     };
+    type ToolErrorPart = { toolCallId: string; toolName: string; input: unknown; error: unknown };
     let steps: ReadonlyArray<ToolStep> = [];
     // Tool activity of the buffered path, as it happens: a call when its tool
     // starts, a result when it ends. The person decides on a call while the
@@ -679,18 +688,54 @@ function createProvider(
       ...(inAppNames.has(toolName) ? { inApp: true as const } : {}),
       args,
     });
-    // The ids of the step that runs now. Not of the whole run: some providers
-    // number the calls of each step from the start.
-    const calledInStep = new Set<string>();
-    /** A finished step can hold a call that no execution told: the SDK refused
-     *  it before running it, so it has no result either. */
+    const resultPart = (
+      toolCallId: string,
+      toolName: string,
+      result: unknown,
+      isError?: true,
+    ): AIStreamPart => ({
+      type: "tool-result",
+      toolCallId,
+      toolName,
+      result,
+      ...(isError ? { isError } : {}),
+    });
+    // The ids told in the step that runs now. Not in the whole run: some
+    // providers number the calls of each step from the start.
+    const toldInStep = new Set<string>();
+    /** What the tools of this step threw. */
+    const thrownInStep: unknown[] = [];
+    /** The id that both parts of a call carry: the provider's, or another one
+     *  when a call of this step has it already, so that they stay apart. */
+    const ownId = (toolCallId: string): string => {
+      let id = toolCallId;
+      for (let n = 2; toldInStep.has(id); n += 1) id = `${toolCallId}#${n}`;
+      toldInStep.add(id);
+      return id;
+    };
+    /** Tells what a finished step holds and no execution told. */
     const settleStep = (step: ToolStep): void => {
-      for (const call of step.toolCalls) {
-        if (!calledInStep.has(call.toolCallId)) {
-          live.push(callPart(call.toolCallId, call.toolName, call.input));
+      const known = new Set(toldInStep);
+      for (const part of step.content) {
+        if (part.type !== "tool-error") continue;
+        const failed = part as unknown as ToolErrorPart;
+        const thrown = thrownInStep.indexOf(failed.error);
+        if (thrown >= 0) {
+          thrownInStep.splice(thrown, 1);
+          continue;
         }
+        // The SDK refused this call (unknown tool, broken input): it never ran.
+        known.add(failed.toolCallId);
+        const id = ownId(failed.toolCallId);
+        live.push(callPart(id, failed.toolName, failed.input));
+        live.push(resultPart(id, failed.toolName, failureReason(failed.error), true));
       }
-      calledInStep.clear();
+      for (const call of step.toolCalls) {
+        if (known.has(call.toolCallId)) continue;
+        live.push(callPart(ownId(call.toolCallId), call.toolName, call.input));
+      }
+      toldInStep.clear();
+      thrownInStep.length = 0;
     };
     const toolList = chatOpts?.tools ?? [];
     const sourceByName = new Map(toolList.map((t) => [t.name, t.source]));
@@ -760,23 +805,15 @@ function createProvider(
                     capToolResult(await t.execute(args, { signal: abortSignal }));
                   // The stream of the SDK tells the calls by itself.
                   if (opts?.streaming) return run();
-                  calledInStep.add(toolCallId);
-                  live.push(callPart(toolCallId, t.name, args));
-                  const ended = (result: unknown, isError?: true): void => {
-                    live.push({
-                      type: "tool-result",
-                      toolCallId,
-                      toolName: t.name,
-                      result,
-                      ...(isError ? { isError } : {}),
-                    });
-                  };
+                  const id = ownId(toolCallId);
+                  live.push(callPart(id, t.name, args));
                   try {
                     const result = await run();
-                    ended(result);
+                    live.push(resultPart(id, t.name, result));
                     return result;
                   } catch (e) {
-                    ended(e, true);
+                    thrownInStep.push(e);
+                    live.push(resultPart(id, t.name, failureReason(e), true));
                     throw e;
                   }
                 },

@@ -628,15 +628,26 @@ describe("each conversation has its mode (MRK-242)", () => {
   });
 });
 
+/** A call as the model writes it, when a path is not enough. */
+interface RawCall {
+  id?: string;
+  name?: string;
+  args: string;
+}
+interface Sent {
+  tools?: unknown[];
+  messages: { role: string; content: unknown }[];
+}
+
 /** The real engine over a fake network. Each entry of `steps` is one answer of
  *  the model: the paths it asks to write, all in one step; "hang" never ends;
  *  after the last one it answers with text. `hold` keeps the first answer. */
 function engine(
   streaming: boolean,
-  steps: (string[] | "hang")[],
+  steps: ((string | RawCall)[] | "hang")[],
   { limit, hold, sameIds }: { limit?: number; hold?: Promise<void>; sameIds?: boolean } = {},
-): AIProvider & { requests: { tools?: unknown[] }[] } {
-  const requests: { tools?: unknown[] }[] = [];
+): AIProvider & { requests: Sent[] } {
+  const requests: Sent[] = [];
   let ids = 0;
   const network = async (_input: unknown, init?: RequestInit): Promise<Response> => {
     const step = steps[requests.length];
@@ -650,12 +661,14 @@ function engine(
       ? {
           role: "assistant",
           content: null,
-          tool_calls: step.map((path, index) => ({
-            index,
-            id: sameIds ? `call_${index}` : `call_${ids++}`,
-            type: "function",
-            function: { name: "app__write", arguments: JSON.stringify({ path }) },
-          })),
+          tool_calls: step
+            .map((call): RawCall => (typeof call === "string" ? { args: JSON.stringify({ path: call }) } : call))
+            .map(({ id, name = "app__write", args }, index) => ({
+              index,
+              id: id ?? (sameIds ? `call_${index}` : `call_${ids++}`),
+              type: "function",
+              function: { name, arguments: args },
+            })),
         }
       : { role: "assistant", content: "All of it is done." };
     const finish_reason = step ? "tool_calls" : "stop";
@@ -836,6 +849,75 @@ describe.each([
     expect(wrote).toEqual(from === "plan" ? [] : ["a.md"]);
     expect(provider.requests[0]!.tools === undefined).toBe(from === "plan");
     expect(plans).toEqual(from === "plan" ? ["All of it is done."] : []);
+  });
+
+  /** Runs `check` now, and after closing and opening the conversation. */
+  const nowAndReopened = async (state: ReturnType<typeof app>["state"], id: string, check: () => unknown) => {
+    await check();
+    act(() => state.closeChat(id));
+    act(() => state.openChatFromHistory(id));
+    await check();
+  };
+
+  it("a reply stopped with no text is not sent with the next message, also when opened again", async () => {
+    const provider = engine(streaming, [["a.md"]]);
+    const { state, chat, press } = app({ provider });
+    const { id, reply } = chat("go");
+    await nextCard("a.md");
+    press("Stop");
+    await reply;
+    flush();
+    let sends = 0;
+    await nowAndReopened(state, id, async () => {
+      sends += 1;
+      await state.aiSessions.storeFor(id)!.sendMessage(`next ${sends}`);
+      flush();
+      const { messages } = provider.requests.at(-1)!;
+      expect(messages.filter((message) => message.role === "assistant" && !message.content)).toEqual([]);
+      expect(messages.slice(0, 2)).toEqual([
+        { role: "user", content: "go" },
+        { role: "user", content: "next 1" },
+      ]);
+    });
+  });
+
+  it("a call that the engine refuses reads as failed, with its reason", async () => {
+    const { state, chat, wrote } = app({
+      provider: engine(streaming, [
+        [
+          { name: "no_such_tool", args: '{"path":"a.md"}' },
+          { args: "{broken" },
+        ],
+      ]),
+    });
+    const { id, reply } = chat("go", "build");
+    await reply;
+    flush();
+    expect(wrote).toEqual([]);
+    await nowAndReopened(state, id, () => {
+      expect(rows()).toEqual(["Failed to run a.md", "Failed to run write"]);
+      expect(screen.queryByText(STOPPED)).toBeNull();
+      for (const row of document.querySelectorAll('.ai-messages-wrap [data-slot="trace-collapsible-trigger"]')) {
+        act(() => fireEvent.click(row));
+      }
+      const said = document.querySelector(".ai-messages-wrap")!.textContent!;
+      expect(said).toContain("no_such_tool");
+      expect(said).toContain("{broken");
+    });
+  });
+
+  it("two calls with the same id in one step stay apart", async () => {
+    const same = (path: string): RawCall => ({ id: "x", args: JSON.stringify({ path }) });
+    const { state, chat, press, wrote } = app({ provider: engine(streaming, [[same("a.md"), same("b.md")]]) });
+    const { id, reply } = chat("go");
+    await waitFor(() => expect(asked()).toContain("a.md"));
+    press("Reject");
+    await waitFor(() => expect(asked()).toContain("b.md"));
+    press("Accept");
+    await reply;
+    flush();
+    expect(wrote).toEqual(["b.md"]);
+    await nowAndReopened(state, id, () => expect(rows()).toEqual(["Rejected a.md", "Ran b.md"]));
   });
 
   it("a request waits for longer than the limit of silence, and the answer still counts", async () => {

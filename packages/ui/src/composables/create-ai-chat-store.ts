@@ -128,17 +128,11 @@ export function settleOpenCalls(tools: ToolActivity[]): ToolActivity[] {
   return tools.map((t) => (t.status === "running" ? { ...t, status: "interrupted" as const } : t));
 }
 
-/** A turn that exists only to show a failure: nothing arrived before it. The
- *  model never sees it. */
-function isFailureOnly(turn: ChatTurn): boolean {
-  return (
-    turn.error !== undefined &&
-    turn.content === "" &&
-    !turn.tools?.length &&
-    !turn.reasoning &&
-    !turn.sources?.length &&
-    turn.incomplete === undefined
-  );
+/** Whether the model gets this turn. A reply with no text (stopped, failed, or
+ *  only calls or a thought) says nothing to it, and some providers refuse an
+ *  empty message, which would stop the conversation for good. */
+function isForTheModel(turn: ChatTurn): boolean {
+  return turn.role === "user" || turn.content.trim() !== "";
 }
 
 export interface AiChatStore {
@@ -469,7 +463,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     // user message that's SENT to the model — the stored/displayed turn above
     // stays clean so the chat doesn't show the raw context dump.
     const context = opts?.context ?? resolveContext(history);
-    const sent = history.filter((t) => !isFailureOnly(t));
+    const sent = history.filter(isForTheModel);
     const lastIndex = sent.length - 1;
     const aiMessages: AIMessage[] = sent.map((t, i) => ({
       role: t.role,

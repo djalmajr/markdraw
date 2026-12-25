@@ -1620,13 +1620,45 @@ describe.each([
       "call 1",
       "result 1 error",
     ]);
-    expect(h.tools().filter((line) => line === "call 2")).toHaveLength(1);
+    expect(h.tools().filter((line) => line.includes(" 2"))).toEqual(["call 2", "result 2 error"]);
+    const reasons = h.parts.flatMap((p) => (p.type === "tool-result" ? [p.result] : []));
+    expect(reasons).toHaveLength(2);
+    expect(reasons).toContain("disk full");
+    expect(reasons).toContain(
+      "AI_NoSuchToolError: Model tried to call unavailable tool 'no_such_tool'. Available tools: app__read.",
+    );
     expect(h.parts.at(-1)!.type).toBe("done");
 
     // The provider numbers the calls of each step from the start.
     const again = start([[{ id: "1" }], [{ id: "1", name: "no_such_tool" }]], { tools: [tool()] });
     await again.run;
-    expect(again.tools().filter((line) => line === "call 1")).toHaveLength(2);
+    expect(again.tools()).toEqual(["call 1", "result 1", "call 1", "result 1 error"]);
+  });
+
+  it("gives a call that repeats an id of its step another one, in both parts", async () => {
+    const echo = tool({ execute: async (args) => (args as { n: number }).n });
+    const h = start(
+      [
+        [
+          { id: "x", args: '{"n":1}' },
+          { id: "x", args: '{"n":2}' },
+          { id: "x", name: "no_such_tool" },
+        ],
+      ],
+      { tools: [echo] },
+    );
+    await h.run;
+    if (streaming) return expect(h.tools().filter((line) => line.startsWith("call"))).toHaveLength(3);
+    const calls = h.parts.flatMap((p) => (p.type === "tool-call" ? [p] : []));
+    const results = h.parts.flatMap((p) => (p.type === "tool-result" ? [p] : []));
+    expect(new Set(calls.map((p) => p.toolCallId)).size).toBe(3);
+    const resultOf = (args: unknown) => {
+      const call = calls.find((p) => JSON.stringify(p.args) === JSON.stringify(args))!;
+      return results.filter((p) => p.toolCallId === call.toolCallId).map((p) => p.result);
+    };
+    expect(resultOf({ n: 1 })).toEqual([1]);
+    expect(resultOf({ n: 2 })).toEqual([2]);
+    expect(resultOf({})).toEqual([expect.stringContaining("no_such_tool")]);
   });
 
   it("marks the calls of the app's own tools, and not of a server named \"app\"", async () => {
