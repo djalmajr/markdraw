@@ -214,8 +214,12 @@ export function mermaidCssClassOf(svg: Element): string | undefined {
 
 /** The diagram viewer gets a detached copy of the SVG, so it needs the CSS
  *  that the preview keeps in its shared stylesheet. */
-export function svgWithMermaidStyles(svg: Element, registry: MermaidStyleRegistry | undefined): string {
+export function svgWithMermaidStyles(svg: Element, registry: MermaidStyleRegistry | undefined): Element[] {
   const className = mermaidCssClassOf(svg);
   const css = className ? registry?.cssFor(className) : undefined;
-  return css ? `<style>${css}</style>\n${svg.outerHTML}` : svg.outerHTML;
+  const copy = svg.cloneNode(true) as Element;
+  if (!css) return [copy];
+  const style = document.createElement("style");
+  style.textContent = css;
+  return [style, copy];
 }
