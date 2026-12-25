@@ -704,14 +704,25 @@ pub struct CheckedParent {
     name: OsString,
 }
 
+/// Windows sees the drive of `C:new` only at the start of a path: inside
+/// `docs/C:new` it is a name like any other, but joining that part to a folder
+/// leaves the folder for the drive.
+fn is_plain_name(part: &std::ffi::OsStr) -> bool {
+    Path::new(part)
+        .components()
+        .eq([Component::Normal(part)])
+}
+
 /// Reject traversal/absolute paths, and a parent folder that is not one or that
 /// is outside `root` once its links are followed. Creates nothing.
 pub fn check_parent_within_root(root: &Path, relative: &str) -> Result<CheckedParent, String> {
     let rel = Path::new(relative);
     let name = rel.file_name();
-    let only_names = rel
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    let only_names = rel.components().all(|c| match c {
+        Component::CurDir => true,
+        Component::Normal(part) => is_plain_name(part),
+        _ => false,
+    });
     let (Some(name), true) = (name, only_names) else {
         return Err("invalid path".into());
     };
@@ -728,12 +739,17 @@ pub fn check_parent_within_root(root: &Path, relative: &str) -> Result<CheckedPa
     for (i, part) in parts.iter().enumerate() {
         let next = folder.join(part);
         match std::fs::symlink_metadata(&next) {
-            // Where the path needs a folder there is a file, or a link to nothing.
-            Ok(_) if !next.is_dir() => {
-                let last = i + 1 == parts.len();
-                return Err(not_a_folder(last || !next.exists()).to_string());
-            }
-            Ok(_) => folder = std::fs::canonicalize(&next).map_err(|e| e.to_string())?,
+            Ok(_) => match std::fs::metadata(&next) {
+                Ok(target) if target.is_dir() => {
+                    folder = std::fs::canonicalize(&next).map_err(|e| e.to_string())?;
+                }
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(e.to_string()),
+                // Where the path needs a folder there is a file, or a link to nothing.
+                target => {
+                    let last = i + 1 == parts.len();
+                    return Err(not_a_folder(last || target.is_err()).to_string());
+                }
+            },
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 missing = parts[i..].to_vec();
                 break;
@@ -2706,21 +2722,54 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct Locked(PathBuf);
+    #[cfg(unix)]
+    impl Locked {
+        fn mode(&self, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.0, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+    // Also when an assertion fails: the test folder must go away.
+    #[cfg(unix)]
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_out_of_reach_is_refused_for_the_permission() {
+        let on = LinkedWorkspace::new();
+        crate::test_links::link_dir(on.outside.join("deep"), on.ws.join("far"));
+        let outside = Locked(on.outside.clone());
+        outside.mode(0o000);
+        let errors = ["far/x.md", "far/new/x.md"].map(|to| create_file_impl(&on.ws, to));
+        outside.mode(0o755);
+        for error in errors {
+            let error = error.unwrap_err();
+            assert!(error.ends_with("(os error 13)"), "{error}");
+        }
+        assert!(everything_in(&on.outside.join("deep")).is_empty());
+    }
+
+    /// Joined to a folder, `C:new` is a place on the drive C, not a name in it.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_letter_in_any_part_creates_nothing() {
+        let on = LinkedWorkspace::new();
+        for relative in ["C:new/x.md", "docs/C:new/x.md", "docs/C:x.md", "docs/C:/x.md"] {
+            for error in on.refuses(relative) {
+                assert_eq!(error, "invalid path", "{relative}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_folder_without_permission_gets_nothing() {
-        use std::os::unix::fs::PermissionsExt;
-        struct Locked(PathBuf);
-        impl Locked {
-            fn mode(&self, mode: u32) {
-                fs::set_permissions(&self.0, fs::Permissions::from_mode(mode)).unwrap();
-            }
-        }
-        // Also when an assertion fails: the test folder must go away.
-        impl Drop for Locked {
-            fn drop(&mut self) {
-                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
-            }
-        }
         let on = LinkedWorkspace::new();
         let docs = Locked(on.ws.join("docs"));
         docs.mode(0o555);
