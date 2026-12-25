@@ -442,6 +442,61 @@ describe("watcher recovery and rename regressions", () => {
     expect(pane.selectedFile()).toBeNull();
   });
 
+  // MRK-278: `docs` was open on its own too, and closed with unsaved text.
+  describe("a file of a closed folder, through the parent folder", () => {
+    const docs = `${workspace}/docs`;
+    async function closeDocs() {
+      const parts = fixture();
+      const { folder, paneManager } = parts;
+      const guide: FSEntry = { ...alpha, path: "docs/alpha.md" };
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "read_dir") return args.path === docs ? [alpha] : [{ kind: "directory", name: "docs", path: "docs", children: [guide] }];
+        if (command === "read_file") {
+          if (calls("trash_path").length > 0) throw "No such file or directory (os error 2)";
+          return "Saved";
+        }
+        if (command === "plugin:event|listen") return 1;
+      });
+      await folder.openFolderPath(workspace);
+      await folder.openFolderPath(docs);
+      const pane = paneManager.activePane();
+      pane.tabs.openTab(alpha, docs);
+      pane.setSavedContent("Saved");
+      pane.setEditorContent("Unsaved");
+      pane.setEditorMode("edit");
+      pane.setSelectedFile(alpha);
+      pane.setSelectedRootId(docs);
+      flush();
+      expect(await folder.handleCloseRoot(docs, undefined, true)).toBe(true);
+      flush();
+      expect([...parts.rootPaths().keys()]).toEqual([workspace]);
+      return { ...parts, pane, guide };
+    }
+
+    it.each([
+      { name: "the file", entry: "docs/alpha.md", to: "beta.md", path: `${docs}/beta.md` },
+      { name: "that folder itself", entry: "docs", to: "manual", path: `${workspace}/manual/alpha.md` },
+    ])("$name renamed there: Ctrl+S writes to the new name", async ({ entry, to, path }) => {
+      const { folder, pane, guide } = await closeDocs();
+      await folder.handleRename(entry === guide.path ? guide : { kind: "directory", name: "docs", path: "docs" }, workspace, to);
+      flush();
+      expect(pane.editorContent()).toBe("Unsaved");
+      await folder.handleEditorSave();
+      expect(calls("write_file")).toEqual([{ path, content: "Unsaved" }]);
+    });
+
+    it("moved to the Trash there: it is not made again by itself when its folder opens", async () => {
+      const { folder, pane, guide } = await closeDocs();
+      await folder.handleDelete(guide, workspace);
+      const ref = { rootId: docs, path: "alpha.md" };
+      expect(folder.isInTrash(ref)).toBe(true);
+      expect(pane.editorContent()).toBe("Unsaved");
+      await folder.openFolderPath(docs);
+      await folder.handleEditorSave({ pane, tabId: pane.tabs.activeTabId()! });
+      expect(calls("write_file")).toEqual([]);
+    });
+  });
+
   it("retargets duplicate background tabs without replacing the active stale destination buffer", async () => {
     const { folder, paneManager, actions } = fixture();
     const guide = { ...alpha, path: "docs/alpha.md" };
@@ -2725,7 +2780,8 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(editorTextIn(1)).toBe("only in memory");
       }
 
-      it("a type the app does not show", async () => {
+      it("a type the app does not show, with \"Show All Files\" off", async () => {
+        localStorage.setItem("markdraw-file-tree-show-all-files", "false");
         await expectDraftStays(saveTo(`${workspace}/draft.txt`));
         expect(onDisk.get(`${workspace}/draft.txt`)).toBe("only in memory");
       }, APP_TIMEOUT);

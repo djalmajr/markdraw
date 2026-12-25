@@ -31,7 +31,7 @@ interface Waiting extends AutosaveTarget {
  *  the last keystroke is saved, whatever the person looks at (MRK-256); the other
  *  waits until that one has nothing unsaved, or is gone. A tab this never writes,
  *  because it waits for an answer or its folder is closed, makes no other wait. A
- *  text that waited gets its second again, and `save` asks when it would replace
+ *  text that waited, also for its folder to open, gets its second again, and `save` asks when it would replace
  *  what another tab saved. */
 export function createFileAutosave(
   state: Pick<AppState, "paneManager">,
@@ -41,7 +41,7 @@ export function createFileAutosave(
    *  watcher event that echoes it does not convert the document again. */
   echo?: { writes: OwnWrites; rootPath: (rootId: string | null) => string | undefined },
   /** Whether something else keeps a text from being saved now: a question about
-   *  it, or a file in the Trash. `save` refuses it by itself; this one tells when
+   *  it, a file in the Trash, or a folder that is closed. `save` refuses it by itself; this one tells when
    *  that is over, so it reads signals. */
   isKept: (target: AutosaveTarget) => boolean = () => false,
   /** A tab with unsaved text is in the other pane now, with another id. */

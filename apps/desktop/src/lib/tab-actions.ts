@@ -140,6 +140,10 @@ export function createTabActions({
       // The tree recognises the destination: the fallback has done its job.
       if (entry) releasePending(tab.rootId, tab.filePath);
       else entry = pendingEntry(tab.rootId, tab.filePath);
+      // Its folder is closed, and the text of the tab is still here (MRK-278).
+      if (!entry && !tab.needsLoad && !rootPaths().has(tab.rootId)) {
+        entry = { path: tab.filePath, name: tab.fileName, kind: "file" };
+      }
     }
     const reload = !!tab?.diskChange && !tab.needsLoad && isTabClean(pane, tab);
     pane.setSelectedFile(entry);
