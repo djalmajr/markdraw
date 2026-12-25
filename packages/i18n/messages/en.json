@@ -995,5 +995,8 @@
   "export_left_title": "Nothing was exported",
   "export_left_description": "“{name}” left the screen while the export waited for it.",
   "export_source_title": "“{name}” is printed as source text",
-  "export_source_description": "The page could not be printed as it looks."
+  "export_source_description": "The page could not be printed as it looks.",
+  "safe_opening_title": "The window stopped several times",
+  "safe_opening_files": "Your tabs were not opened, because one of these files may be the cause: {files}. Open them from the file tree.",
+  "safe_opening_no_files": "No file was open."
 }

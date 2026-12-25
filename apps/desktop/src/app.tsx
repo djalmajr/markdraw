@@ -193,6 +193,8 @@ import {
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
+import { createFilesToOpen } from "./lib/files-to-open.ts";
+import { keepSessionClosed, takeSafeOpening } from "./lib/safe-opening.ts";
 import {
   replayPendingOpenFiles,
   requestPendingOpenFile,
@@ -2259,12 +2261,21 @@ export function App() {
         for (const { pane, restore } of sessionRestores) activateRestoredTab(pane, restore.settle(keep));
       },
       getStartupFile: async () => {
-        const args = await invoke<string[]>("get_startup_args");
-        return args.find((a) => !a.startsWith("-") && isSupportedFile(a)) ?? null;
+        // It may be the file that ends the page: the notice names it.
+        if (safeOpening) return null;
+        return await filesToOpen.startup(isSupportedFile);
       },
-      openStartupFile: async (path) => { await openFileByAbsolutePath(path); },
-    });
+      openStartupFile: (path) => filesToOpen.open(path),
+    }).then(async () => {
+      // The safe page settles first the ones that it only names.
+      await closedFilesTold;
+      // Sent while the page was dead, or before this one listened.
+      for (const { path } of await filesToOpen.sent()) openSentFile(path);
+    }).catch((error: unknown) => console.error("Failed to open the files sent to the app:", error));
   });
+
+  const filesToOpen = createFilesToOpen((path) => openFileByAbsolutePath(path));
+  const openSentFile = (path: string) => requestPendingOpenFile(path, filesToOpen.open, isConfirmOpen);
 
   // Already running: single-instance plugin forwards file path via event
   onSettled(() => {
@@ -2273,20 +2284,13 @@ export function App() {
       // QUEUED (arrival order), not dropped — it replays once the dialog
       // settles (pending-open-files.ts); with no dialog open it opens at
       // once, as today.
-      requestPendingOpenFile(
-        event.payload,
-        (path) => openFileByAbsolutePath(path),
-        () => isConfirmOpen(),
-      );
+      openSentFile(event.payload);
     });
     // The queued requests replay on every settle: one at a time, in order,
     // while no dialog is open; a dialog reopening mid-replay leaves the
     // remaining items for the next settle.
     const stopReplay = onConfirmSettled(() => {
-      void replayPendingOpenFiles(
-        (path) => openFileByAbsolutePath(path),
-        () => isConfirmOpen(),
-      );
+      void replayPendingOpenFiles(filesToOpen.open, isConfirmOpen);
     });
     return () => { void unlisten.then((fn) => fn()); stopReplay(); };
   });
@@ -2872,13 +2876,53 @@ export function App() {
   // root never steals focus from the user's current tab.
   // Every pane restores its own saved session: each reads it here, before any
   // write, and opens its tabs as their roots become available, focused or not.
-  const sessionRestores = untrack(() => state.paneManager.panes()).map((pane) => ({
-    pane,
-    restore: createSessionRestore(
+  const safeOpening = takeSafeOpening();
+  /** By absolute path (the id of a folder is its path), the name to show. */
+  const closedFiles = new Map<string, string>();
+  const sessionRestores = untrack(() => state.paneManager.panes()).map((pane) => {
+    if (safeOpening) {
+      const restore = keepSessionClosed(pane);
+      for (const { rootId, filePath } of restore.files) closedFiles.set(`${rootId}/${filePath}`, filePath);
+      return { pane, restore };
+    }
+    return {
       pane,
-      (filePath, rootId) => state.findEntryByPath(filePath, rootId),
-    ),
-  }));
+      restore: createSessionRestore(
+        pane,
+        (filePath, rootId) => state.findEntryByPath(filePath, rootId),
+      ),
+    };
+  });
+  let closedFilesTold: Promise<void> = Promise.resolve();
+  /** The safe page does not open what an earlier page was asked to open: the
+   *  notice names it with the tabs. What no page tried was sent while the page
+   *  was dead, and does open. */
+  async function tellClosedFiles(): Promise<void> {
+    const sent = await filesToOpen.sent();
+    const asked = [
+      await filesToOpen.startup(isSupportedFile),
+      ...sent.filter(({ tried }) => tried).map(({ path }) => path),
+    ];
+    for (const path of asked) {
+      if (path === null) continue;
+      filesToOpen.settle(path);
+      if (!closedFiles.has(path)) closedFiles.set(path, path);
+    }
+  }
+  if (safeOpening) {
+    onSettled(() => {
+      closedFilesTold = tellClosedFiles()
+        .catch((error: unknown) => console.error("Failed to read the files sent to the app:", error))
+        .then(() => showToast({
+          title: m.safe_opening_title(),
+          description: closedFiles.size > 0
+            ? m.safe_opening_files({ files: [...new Set(closedFiles.values())].join(", ") })
+            : m.safe_opening_no_files(),
+          variant: "warning",
+          duration: Infinity,
+        }));
+    });
+  }
   // The roots those sessions use are parked before the folders write a list.
   folder.adoptSessionRoots(sessionRestores.flatMap(({ restore }) => restore.rootIds()));
 

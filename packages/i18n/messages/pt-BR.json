@@ -995,5 +995,8 @@
   "export_left_title": "Nada foi exportado",
   "export_left_description": "“{name}” saiu da tela enquanto a exportação esperava por ele.",
   "export_source_title": "“{name}” sai como código-fonte",
-  "export_source_description": "Não foi possível imprimir a página como ela aparece."
+  "export_source_description": "Não foi possível imprimir a página como ela aparece.",
+  "safe_opening_title": "A janela parou várias vezes",
+  "safe_opening_files": "Suas abas não foram abertas, porque um destes arquivos pode ser a causa: {files}. Abra-os pela árvore de arquivos.",
+  "safe_opening_no_files": "Nenhum arquivo estava aberto."
 }
