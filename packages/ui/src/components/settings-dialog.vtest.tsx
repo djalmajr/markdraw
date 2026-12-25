@@ -1,4 +1,4 @@
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, merge } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, getAllByRole, getByRole, queryAllByRole, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { ByRoleMatcher } from "@testing-library/dom";
@@ -1598,7 +1598,7 @@ describe("SettingsDialog id of an MCP server (MRK-247)", () => {
   function openForm(overrides: Record<string, unknown> = {}) {
     const [servers, setServers] = createSignal<unknown[]>([FILES]);
     const onSaveMcpServer = vi.fn(async () => {});
-    setup({ initialSection: "mcp", get mcpServers() { return servers(); }, onSaveMcpServer, ...overrides });
+    setup(merge({ initialSection: "mcp", get mcpServers() { return servers(); }, onSaveMcpServer }, overrides));
     return { onSaveMcpServer, setServers };
   }
   const add = () => tap(screen.getByRole("button", { name: /New MCP Server/ }));
@@ -1666,12 +1666,12 @@ describe("SettingsDialog id of an MCP server (MRK-247)", () => {
   });
 
   /** A host whose writes end when the test says. */
-  function slowHost() {
+  function slowHost(overrides: Record<string, unknown> = {}) {
     const ends: { ok: () => void; taken: () => void }[] = [];
     const onSaveMcpServer = vi.fn((_server: unknown) => new Promise<void>((resolve, reject) => {
       ends.push({ ok: resolve, taken: () => reject(MCP_ID_TAKEN) });
     }));
-    const view = openForm({ onSaveMcpServer });
+    const view = openForm(merge({ onSaveMcpServer }, overrides));
     return { ...view, onSaveMcpServer, ends };
   }
   const settle = async () => {
@@ -1745,6 +1745,30 @@ describe("SettingsDialog id of an MCP server (MRK-247)", () => {
     expect(screen.getAllByText(/^ID: /).map((el) => el.textContent)).toEqual(["ID: files", "ID: files-2"]);
   });
 
+  it("the button works again after a write that fails for another reason", async () => {
+    // Nobody takes the error of a click: the page reports it, as in the app.
+    const reported: unknown[] = [];
+    const others = process.listeners("unhandledRejection");
+    process.removeAllListeners("unhandledRejection");
+    process.on("unhandledRejection", (error) => void reported.push(error));
+    try {
+      const onSaveMcpServer = vi.fn(async () => {}).mockRejectedValueOnce(new Error("disk full"));
+      openForm({ onSaveMcpServer });
+      fill("one");
+      tap(submit());
+      await settle();
+      expect(reported.map(String)).toEqual(["Error: disk full"]);
+      expect(id()).toHaveProperty("value", "one");
+      expect(submit().disabled).toBe(false);
+      tap(submit());
+      expect(onSaveMcpServer).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "ID" })).toBeNull());
+    } finally {
+      process.removeAllListeners("unhandledRejection");
+      for (const listener of others) process.on("unhandledRejection", listener);
+    }
+  });
+
   // Last: the announcer of the toasts, an empty alert, stays on the page.
   it("a refusal that comes after its form was left is said outside the form", async () => {
     render(() => <Toaster />);
@@ -1758,6 +1782,24 @@ describe("SettingsDialog id of an MCP server (MRK-247)", () => {
     expect(id()).toHaveProperty("value", "two");
     expect(id().getAttribute("aria-invalid")).toBeNull();
     // The list of toasts outlives this screen.
+    toast.dismiss();
+    flush();
+  });
+
+  it.each(["another tab", "Settings closed"])("a refusal that comes after the form was left is said: %s", async (how) => {
+    render(() => <Toaster />);
+    const [open, setOpen] = createSignal(true);
+    const { ends } = slowHost({ get open() { return open(); } });
+    fill("one");
+    tap(submit());
+    if (how === "another tab") tap(screen.getByRole("tab", { name: "Skills" }));
+    else {
+      setOpen(false);
+      flush();
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    }
+    ends[0]!.taken();
+    await waitFor(() => expect(screen.getByText(`one: ${TAKEN}`)).toBeTruthy());
     toast.dismiss();
     flush();
   });

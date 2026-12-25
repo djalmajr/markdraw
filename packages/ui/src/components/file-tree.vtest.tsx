@@ -2652,4 +2652,50 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     fireEvent.dblClick(screen.getByText("two"));
     expect(tree.onToggleRootCollapsed.mock.calls).toEqual([["r2"]]);
   });
+
+  it("after a close that the person cancelled, the menu makes the workspace current again", async () => {
+    const tree = two();
+    const close = await openMenu();
+    close.focus();
+    fireEvent.click(close, { detail: 1 });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    flush();
+    expect(document.querySelector(".workspace-root-active")).toBeNull();
+    // The workspace is still there: "Cancel" was the answer.
+    (await openMenu()).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(tree.nav));
+    flush();
+    expect(document.querySelector(".workspace-root-active")?.textContent).toContain("two");
+  });
+
+  it("with no file open, nothing is pasted into a workspace that closed while current", () => {
+    const [clip, setClip] = createSignal<unknown>({ entry: file("a.md"), rootId: "r1", mode: "copy" });
+    const onCopy = vi.fn();
+    const [roots, setRoots] = createSignal([
+      makeRoot("r1", "one", [file("a.md")]),
+      makeRoot("r2", "two", [file("other.md")]),
+    ]);
+    const stub = { ...makeAppStub(), moveClipboard: clip, setMoveClipboard: setClip } as unknown as AppState;
+    const view = render(() => (
+      <AppProvider state={stub}>
+        <FileTree roots={roots()} selectedPath={null} selectedRootId={null} onSelect={() => {}} onCopy={onCopy} />
+      </AppProvider>
+    ));
+    const nav = view.container.querySelector("nav") as HTMLElement;
+    const paste = () => {
+      fireEvent.keyDown(nav, { key: "v", ctrlKey: true });
+      flush();
+    };
+    fireEvent.click(screen.getByText("two"));
+    flush();
+    setRoots((all) => all.filter((r) => r.id !== "r2"));
+    flush();
+    paste();
+    expect(onCopy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("one"));
+    flush();
+    paste();
+    expect(onCopy.mock.calls.map((call) => call[3])).toEqual(["r1"]);
+  });
 });

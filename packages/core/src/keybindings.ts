@@ -166,6 +166,8 @@ const menuKeys = (key: string) => ({ mac: ["⌘", key], other: ["Ctrl", key] });
 export const FIXED_SHORTCUTS: readonly (Pick<ShortcutDescriptor, "id" | "descriptionKey" | "keys"> & {
   /** The command of the catalog that these keys run too. */
   alsoRuns?: string;
+  /** The menu shows the item disabled on Linux, and GTK gives its key to the page. */
+  freeOnLinux?: boolean;
 })[] = [
   ...SHORTCUTS.filter((s) => s.id === "file.openFolder" || s.id === "file.save"),
   { id: "tree.newFile", descriptionKey: "tree_new_file", keys: { mac: ["⌘", "N"], other: ["Ctrl", "N"] } },
@@ -188,14 +190,20 @@ export const FIXED_SHORTCUTS: readonly (Pick<ShortcutDescriptor, "id" | "descrip
   { id: "menu.copy", descriptionKey: "tree_copy", keys: menuKeys("C") },
   { id: "menu.paste", descriptionKey: "tree_paste", keys: menuKeys("V") },
   { id: "menu.selectAll", descriptionKey: "shortcut_menu_select_all", keys: menuKeys("A") },
-  { id: "menu.hide", descriptionKey: "shortcut_menu_hide", keys: menuKeys("H") },
+  { id: "menu.hide", descriptionKey: "shortcut_menu_hide", keys: menuKeys("H"), freeOnLinux: true },
   {
     id: "menu.hideOthers",
     descriptionKey: "shortcut_menu_hide_others",
     keys: { mac: ["⌘", "⌥", "H"], other: ["Ctrl", "Alt", "H"] },
+    freeOnLinux: true,
   },
   // On macOS "Close Window" shares ⌘W with "Close Tab".
-  { id: "menu.closeWindow", descriptionKey: "shortcut_menu_close_window", keys: { mac: [], other: ["Alt", "F4"] } },
+  {
+    id: "menu.closeWindow",
+    descriptionKey: "shortcut_menu_close_window",
+    keys: { mac: [], other: ["Alt", "F4"] },
+    freeOnLinux: true,
+  },
   { id: "menu.quit", descriptionKey: "quit_confirm", keys: { mac: ["⌘", "Q"], other: [] } },
 ];
 
@@ -223,10 +231,11 @@ export function keybindingConflicts(
 ): KeybindingConflict[] {
   const overrides = getStoredKeybindings();
   const fixedIds = new Set(FIXED_SHORTCUTS.map((s) => s.id));
+  const onLinux = typeof navigator !== "undefined" && /Linux/.test(navigator.platform);
   const uses = (other: readonly string[]) =>
     sameBinding(keys, other) || (!!event && matchBinding(event, other));
   return [
-    ...FIXED_SHORTCUTS.filter((s) => s.alsoRuns !== id && uses(platform === "mac" ? s.keys.mac : s.keys.other)),
+    ...FIXED_SHORTCUTS.filter((s) => s.alsoRuns !== id && !(onLinux && s.freeOnLinux) && uses(platform === "mac" ? s.keys.mac : s.keys.other)),
     ...SHORTCUTS.filter((s) => !fixedIds.has(s.id) && uses(effectiveKeys(s.id, platform, overrides))),
   ]
     .filter((s) => s.id !== id)

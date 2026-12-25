@@ -1749,6 +1749,7 @@ function McpSection(props: SettingsDialogProps): JSX.Element {
 
   /** Changes with each form, so the end of a save knows if its form is open. */
   let formTurn = 0;
+  onCleanup(() => { formTurn += 1; });
 
   function resetForm(): void {
     formTurn += 1;

@@ -34,6 +34,10 @@ const SYSTEM_KEYS: Record<string, [string, string] | null> = {
   SelectAll: ["⌘ A", "Ctrl A"],
 };
 
+/** Shown disabled by muda on Linux (`is_supported`): GTK gives their keys to
+ *  the page (`gtk_menu_item_can_activate_accel` asks for a sensitive item). */
+const DISABLED_ON_LINUX = ["Hide", "HideOthers", "CloseWindow"];
+
 const realPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
 afterEach(() => {
   if (realPlatform) Object.defineProperty(navigator, "platform", realPlatform);
@@ -43,9 +47,9 @@ afterEach(() => {
 });
 
 describe("the keys of the native menu", () => {
-  it.each([["MacIntel", "mac"], ["Win32", "other"], ["Linux x86_64", "other"]] as [string, Platform][])(
+  it.each([["MacIntel", "mac", 9], ["Win32", "other", 9], ["Linux x86_64", "other", 6]] as [string, Platform, number][])(
     "no command can take one of them: %s",
-    async (name, platform) => {
+    async (name, platform, fromSystem) => {
       Object.defineProperty(navigator, "platform", { configurable: true, value: name });
       const nothing = () => {};
       await setupAppMenu({
@@ -64,9 +68,14 @@ describe("the keys of the native menu", () => {
       const ours = accelerators.map((keys) => keys.replace("CmdOrCtrl", mod).split("+"));
       expect(ours.length).toBeGreaterThanOrEqual(3);
       for (const item of predefined) expect(SYSTEM_KEYS, item).toHaveProperty(item);
-      const system = predefined
+      const keysOf = (items: string[]) => items
         .flatMap((item) => (SYSTEM_KEYS[item] ? [SYSTEM_KEYS[item][platform === "mac" ? 0 : 1].split(" ")] : []));
-      expect(system).toHaveLength(9);
+      const free = name.startsWith("Linux") ? DISABLED_ON_LINUX : [];
+      const system = keysOf(predefined.filter((item) => !free.includes(item)));
+      expect(system).toHaveLength(fromSystem);
+      for (const keys of keysOf(free)) {
+        expect(keybindingConflicts("ai.openChat", keys, platform), keys.join("+")).toEqual([]);
+      }
       for (const keys of [...ours, ...system]) {
         const conflicts = keybindingConflicts("ai.openChat", keys, platform);
         expect(conflicts.some((c) => c.fixed), keys.join("+")).toBe(true);
