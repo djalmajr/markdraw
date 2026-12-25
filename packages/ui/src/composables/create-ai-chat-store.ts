@@ -8,6 +8,7 @@
 // streaming buffer, and the message list.
 
 import { createSignal } from "solid-js";
+import { MAX_CONTEXT_MESSAGES, compactMessages } from "@markdraw/ai/compaction.ts";
 import type {
   AIErrorCode,
   AIMessage,
@@ -16,6 +17,7 @@ import type {
   ToolApprovalRequest,
 } from "@markdraw/ai/types.ts";
 import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
+import { getAiDraftRegistry, joinDrafts, type AiParkedDraft } from "./create-ai-drafts.ts";
 
 /** One tool invocation surfaced during a turn (MCP server or in-process app
  *  tool). With the non-streaming engine these arrive after the loop resolves,
@@ -135,6 +137,26 @@ function isForTheModel(turn: ChatTurn): boolean {
   return turn.role === "user" || turn.content.trim() !== "";
 }
 
+/** A message that waits for the reply in course to end. */
+export interface QueuedMessage {
+  id: number;
+  /** What will be sent. */
+  text: string;
+}
+
+/** Options of a send. */
+export interface SendOptions {
+  system?: string;
+  /** What the person had in the field: the text as typed (a "/command" not
+   *  expanded), its mentions and their items. It is what comes back when the
+   *  message is not sent. */
+  draft?: AiParkedDraft;
+}
+
+/** How a send ended. "returned": it was not sent and the composer on the
+ *  screen has it again, with its mentions, so their items must stay. */
+export type SendOutcome = "returned" | void;
+
 export interface AiChatStore {
   /** Completed turns (user + assistant). */
   messages: () => ChatTurn[];
@@ -155,27 +177,27 @@ export interface AiChatStore {
   error: () => AiChatError | null;
   /** Whether a provider is configured (drives the empty-state vs ready UI). */
   providerReady: () => boolean;
-  /** Steering: the message queued while a turn streams (one slot), or null. */
-  queued: () => string | null;
-  /** Drop the queued steering message without sending it. */
-  cancelQueued(): void;
+  /** Steering: the messages that wait while a turn streams, in order. */
+  queued: () => QueuedMessage[];
+  /** Drop one waiting message without sending it. */
+  cancelQueued(id: number): void;
   /** Edit a PAST user turn and re-run from it: truncates the history to the
    *  turns before `index`, pushes the edited text as the new user turn and
    *  streams a fresh reply — everything after the edited turn is dropped.
    *  No-op while streaming, when `index` isn't a user turn, or when the text
    *  is blank. */
-  editAndResend(index: number, text: string): Promise<void>;
+  editAndResend(index: number, text: string, opts?: SendOptions): Promise<SendOutcome>;
   /** Re-run the trailing user turn: drops the last assistant reply (when one is
    *  trailing) and streams a fresh one in its place. No-op while streaming or
    *  when there is no trailing conversation to retry. */
   retryLast(): Promise<void>;
   /** Send a user message and stream the reply. While a turn streams the text
-   *  QUEUES instead (steering) and the returned promise settles only when the
-   *  queued turn actually completes — or when the queued slot dies (Stop, the
-   *  queued bar's ×, or replacement by a newer steering send). No-op when the
-   *  text is blank. */
-  sendMessage(text: string, opts?: { system?: string }): Promise<void>;
-  /** Abort the in-flight turn. The partial reply (if any) is kept as history. */
+   *  QUEUES instead (steering), after the ones that already wait, and the
+   *  returned promise settles only when its own turn completes — or when it
+   *  leaves the queue unsent (Stop, its ×). No-op when the text is blank. */
+  sendMessage(text: string, opts?: SendOptions): Promise<SendOutcome>;
+  /** Abort the in-flight turn. The partial reply (if any) is kept as history.
+   *  The text of the waiting messages goes back to the composer. */
   cancel(): void;
   /** Checkpoint restore: keep turns `0..index` (inclusive), drop the rest and
    *  clear the error. Sends nothing to the model and touches no files.
@@ -189,6 +211,10 @@ export interface AiChatStore {
   /** The default system prompt applied to turns, if the host configured one
    *  (used by the context-usage display). */
   systemPrompt(): string | undefined;
+  /** Characters of the next request, as it is sent: the text of the attached
+   *  context (documents, selections, mentions, skills of `userMessage`), and
+   *  the conversation after the cut of the engine. */
+  requestSize(userMessage: string): { context: number; conversation: number };
   /** Resolve the tools the assistant may call — for the context-usage display.
    *  Swallows errors (returns []), like the send path. */
   listTools(): Promise<AITool[]>;
@@ -274,21 +300,39 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   let turnError: AiChatError | undefined;
   const [streaming, setStreaming] = createSignal(false);
   const [error, setError] = createSignal<AiChatError | null>(null);
-  const [queued, setQueued] = createSignal<string | null>(null);
+  const [queued, setQueued] = createSignal<QueuedMessage[]>([]);
   let controller: AbortController | null = null;
   const sessionId = config.sessionId || crypto.randomUUID();
-  // Resolves the steering sender's promise. A send made while a turn streams
-  // must NOT settle at queue time: callers (the composer's mention
-  // consumption) release the message's context on settlement, and the context
-  // preamble is only read when the queued turn actually RUNS.
-  let settleQueued: (() => void) | null = null;
+  // A send made while a turn streams must NOT settle at queue time: callers
+  // (the composer's mention consumption) release the message's context on
+  // settlement, and the context preamble is only read when the queued turn
+  // actually RUNS. This list is the queue; the signal above shows it.
+  let waiting: (QueuedMessage & {
+    opts?: SendOptions;
+    settle: (outcome: SendOutcome) => void;
+  })[] = [];
+  let lastQueuedId = 0;
 
-  /** Settle the current queued sender's promise — used when the slot dies
-   *  without running (Stop, the queued bar's ×, replacement). */
-  function settleQueuedSlot(): void {
-    const settle = settleQueued;
-    settleQueued = null;
-    settle?.();
+  function setWaiting(next: typeof waiting): void {
+    waiting = next;
+    setQueued(next.map(({ id, text }) => ({ id, text })));
+  }
+
+  /** Give the text of what was not sent back to the person. */
+  function giveBack(drafts: AiParkedDraft[]): SendOutcome {
+    if (drafts.length === 0) return;
+    if (getAiDraftRegistry().giveBack(sessionId, drafts.reduce(joinDrafts))) return "returned";
+  }
+
+  /** Empty the queue without sending, and give its text back. */
+  function giveBackWaiting(): void {
+    const unsent = waiting;
+    if (unsent.length === 0) return;
+    setWaiting([]);
+    const outcome = giveBack(
+      unsent.map(({ opts, text }) => opts?.draft ?? { text, tokens: [], items: [] }),
+    );
+    for (const message of unsent) message.settle(outcome);
   }
 
   function providerReady(): boolean {
@@ -321,54 +365,72 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     return { context, history: [...base, userTurn] };
   }
 
-  /** Dispatch the steering queue once the current turn settled. One slot:
-   *  sending again while streaming replaces the pending message. The queued
-   *  sender's promise settles AFTER its turn completes (finally — even a
-   *  failed turn must release the sender). */
+  /** Send the waiting messages, one turn each, once the current turn settled.
+   *  Each sender settles after its own turn, also a failed one, and a failure
+   *  does not stop the ones behind it. */
   async function drainQueue(): Promise<void> {
-    const next = queued();
-    if (next === null || streaming()) return;
-    const settle = settleQueued;
-    settleQueued = null;
-    setQueued(null);
-    try {
-      await sendMessage(next);
-    } finally {
-      settle?.();
+    while (waiting.length > 0 && !streaming()) {
+      if (!providerReady()) {
+        // None can go: all come back, in their order.
+        setError({ code: "no_provider" });
+        giveBackWaiting();
+        return;
+      }
+      const [next, ...rest] = waiting;
+      setWaiting(rest);
+      let outcome: SendOutcome = undefined;
+      try {
+        outcome = await sendTurn(messages(), next!.text, next!.opts);
+      } finally {
+        next!.settle(outcome);
+      }
     }
   }
 
-  async function sendMessage(
-    text: string,
-    opts?: { system?: string },
-  ): Promise<void> {
+  /** One user turn after `base`, and its reply. When the message cannot be
+   *  made (no provider, a failure while its context is read) nothing changes
+   *  in the conversation, and what the person wrote comes back. */
+  async function sendTurn(base: ChatTurn[], text: string, opts?: SendOptions): Promise<SendOutcome> {
+    let turn: ReturnType<typeof appendUserTurn>;
+    try {
+      // Checked here (not only in runTurn) so the typed message is NOT pushed
+      // into history when nothing can answer it.
+      if (!providerReady()) {
+        setError({ code: "no_provider" });
+        return giveBack(opts?.draft ? [opts.draft] : []);
+      }
+      turn = appendUserTurn(base, text);
+    } catch (e) {
+      setError({ code: "unknown", message: e instanceof Error ? e.message : String(e) });
+      return giveBack(opts?.draft ? [opts.draft] : []);
+    }
+    setError(null);
+    setMessages(turn.history);
+    await runTurn(turn.history, {
+      ...(opts?.system !== undefined ? { system: opts.system } : {}),
+      context: turn.context,
+    });
+  }
+
+  async function sendMessage(text: string, opts?: SendOptions): Promise<SendOutcome> {
     const trimmed = text.trim();
     if (!trimmed) return;
     // Steering: typing during a turn queues the message instead of dropping
     // it — it auto-sends when the in-flight turn finishes. The returned
-    // promise settles when the queued turn actually runs (drainQueue) or the
-    // slot dies, NOT at queue time; one slot, so a replacement settles the
-    // sender it displaces.
+    // promise settles when its own turn ran (drainQueue) or it leaves the
+    // queue, NOT at queue time.
     if (streaming()) {
-      settleQueuedSlot();
-      setQueued(trimmed);
-      return new Promise<void>((resolve) => {
-        settleQueued = resolve;
+      return new Promise<SendOutcome>((settle) => {
+        lastQueuedId += 1;
+        setWaiting([
+          ...waiting,
+          { id: lastQueuedId, text: trimmed, settle, ...(opts ? { opts } : {}) },
+        ]);
       });
     }
-
-    // The no-provider check lives here (not only in runTurn) so the typed
-    // message is NOT pushed into history when nothing can answer it.
-    if (!providerReady()) {
-      setError({ code: "no_provider" });
-      return;
-    }
-
-    setError(null);
-    const { context, history } = appendUserTurn(messages(), trimmed);
-    setMessages(history);
-    await runTurn(history, { ...(opts ?? {}), context });
+    const outcome = await sendTurn(messages(), trimmed, opts);
     await drainQueue();
+    return outcome;
   }
 
   /** Re-run the trailing user turn: drops the last assistant reply (when one is
@@ -397,24 +459,21 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   /** Edit a past user turn and re-run the conversation from it: drops the
    *  edited turn and everything after it, pushes the edited text as the new
    *  user turn and streams a fresh reply. */
-  async function editAndResend(index: number, text: string): Promise<void> {
+  async function editAndResend(
+    index: number,
+    text: string,
+    opts?: SendOptions,
+  ): Promise<SendOutcome> {
     if (streaming()) return;
-    // Check the provider BEFORE truncating: the slice below persists through
-    // the sessions effect, so a no-provider edit would otherwise permanently
-    // delete the later turns and leave only an error behind (same reasoning
-    // as retryLast).
-    if (!providerReady()) {
-      setError({ code: "no_provider" });
-      return;
-    }
     if (messages()[index]?.role !== "user") return;
     const trimmed = text.trim();
     if (!trimmed) return;
-    setError(null);
-    const { context, history } = appendUserTurn(messages().slice(0, index), trimmed);
-    setMessages(history);
-    await runTurn(history, { context });
+    // The history is cut only when the new turn exists (sendTurn): the cut
+    // persists through the sessions effect, so a no-provider edit would
+    // otherwise permanently delete the later turns.
+    const outcome = await sendTurn(messages().slice(0, index), trimmed, opts);
     await drainQueue();
+    return outcome;
   }
 
   /** The `file` of a finished call that names one, or nothing to add. The app's
@@ -433,7 +492,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   /** Streams one assistant turn for `history` (which must end with the user
    *  turn being answered): provider resolution, the streaming buffer, tool
    *  activity, and the finally-append of the consolidated reply. Shared by
-   *  sendMessage and retryLast. */
+   *  sendTurn and retryLast. */
   async function runTurn(history: ChatTurn[], opts?: RunTurnOptions): Promise<void> {
     const provider = config.getProvider();
     if (!provider) {
@@ -636,15 +695,16 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   }
 
   function cancel(): void {
-    // Stop means stop: a queued steering message must not fire right after.
-    settleQueuedSlot();
-    setQueued(null);
+    // Stop means stop: a waiting message must not fire right after.
+    giveBackWaiting();
     controller?.abort();
   }
 
-  function cancelQueued(): void {
-    settleQueuedSlot();
-    setQueued(null);
+  function cancelQueued(id: number): void {
+    const dropped = waiting.find((message) => message.id === id);
+    if (!dropped) return;
+    setWaiting(waiting.filter((message) => message !== dropped));
+    dropped.settle();
   }
 
   function clear(): void {
@@ -675,6 +735,23 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     return config.system?.(config.getMode?.());
   }
 
+  function requestSize(userMessage: string): { context: number; conversation: number } {
+    const context =
+      resolveContext([...messages(), { role: "user", content: userMessage }]).preamble ?? "";
+    // The engine cuts the whole request, the attached text included.
+    const sent = compactMessages<AIMessage>(
+      [
+        ...messages().filter(isForTheModel).map(({ role, content }) => ({ role, content })),
+        { role: "user", content: context },
+      ],
+      MAX_CONTEXT_MESSAGES,
+    );
+    return {
+      context: context.length,
+      conversation: sent.slice(0, -1).reduce((n, message) => n + message.content.length, 0),
+    };
+  }
+
   async function listTools(): Promise<AITool[]> {
     try {
       return config.getTools ? await config.getTools(config.getMode?.()) : [];
@@ -703,6 +780,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     clear,
     ...(config.openFile ? { openFile: config.openFile } : {}),
     systemPrompt,
+    requestSize,
     listTools,
     sessionId,
   };

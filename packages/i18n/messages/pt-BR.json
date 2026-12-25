@@ -349,6 +349,7 @@
   "ai_panel_context_percent": "{percent}% de contexto",
   "ai_context_system": "Prompt do sistema",
   "ai_context_tools": "Definições de ferramentas",
+  "ai_context_attached": "Contexto anexado",
   "ai_context_conversation": "Conversa",
   "ai_context_total": "Total (estimado)",
   "ai_context_note": "Contagem aproximada de tokens.",

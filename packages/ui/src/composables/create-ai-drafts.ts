@@ -18,6 +18,10 @@
 // mention or selection never surfaces in another chat's chips or rides its
 // sends.
 //
+// MRK-238: an edit of a sent message is parked here too, next to the draft
+// that it took the place of, and so is what the queue gives back (Stop, a
+// closed chat, a message that could not be sent).
+//
 // In-memory only: drafts do not survive an app restart (owner decision,
 // 2026-12-16). A DELETED session drops its entry (create-ai-chat-sessions);
 // close/archive keep it.
@@ -38,6 +42,72 @@ export interface AiParkedDraft {
   text: string;
   tokens: AiDraftToken[];
   items: AiContextItem[];
+  /** The selection in the field, for a draft that comes back on the same
+   *  screen (the end of an edit). */
+  caret?: readonly [start: number, end: number];
+}
+
+/** An edit of a sent message that is not on the screen: the edited text, and
+ *  the message it is for. A message has no id, so its place and its words tell
+ *  whether it is still there. */
+export interface AiParkedEdit extends AiParkedDraft {
+  index: number;
+  original: string;
+}
+
+const refKey = (ref: TrackedRef): string =>
+  ref.kind === "item"
+    ? `item\n${ref.itemId}`
+    : `${ref.entry.kind ?? "file"}\n${ref.entry.rootId}\n${ref.entry.path}`;
+
+/** `text` with each whole `token` written as `next`. */
+function renameToken(text: string, token: string, next: string): string {
+  let out = "";
+  let from = 0;
+  for (let at = text.indexOf(token); at >= 0; at = text.indexOf(token, from)) {
+    const end = at + token.length;
+    const whole = end === text.length || /\s/.test(text[end]!);
+    out += text.slice(from, at) + (whole ? next : token);
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
+/** One draft out of two: `first`, a blank line, `second`. The caret stays on
+ *  the word of `second` it was on. The same token text for two different
+ *  things gets another name in `first`. */
+export function joinDrafts(first: AiParkedDraft, second: AiParkedDraft): AiParkedDraft {
+  const tokens = [...second.tokens];
+  let head = first.text;
+  for (const { token, ref } of first.tokens) {
+    const twin = tokens.find((other) => other.token === token);
+    if (!twin) {
+      tokens.push({ token, ref });
+      continue;
+    }
+    if (refKey(twin.ref) === refKey(ref)) continue;
+    let n = 2;
+    const taken = (name: string): boolean =>
+      [...tokens, ...first.tokens].some((other) => other.token === name);
+    while (taken(`${token}-${n}`)) n += 1;
+    head = renameToken(head, token, `${token}-${n}`);
+    tokens.push({ token: `${token}-${n}`, ref });
+  }
+  const items = [
+    ...first.items,
+    ...second.items.filter((item) => !first.items.some((other) => other.id === item.id)),
+  ];
+  if (!second.text.trim()) return { text: head, tokens, items };
+  if (!head.trim()) return { ...second, tokens, items };
+  const prefix = `${head.trimEnd()}\n\n`;
+  return {
+    text: prefix + second.text,
+    tokens,
+    items,
+    ...(second.caret
+      ? { caret: [second.caret[0] + prefix.length, second.caret[1] + prefix.length] as const }
+      : {}),
+  };
 }
 
 export interface AiDraftRegistryDeps {
@@ -54,14 +124,33 @@ export interface AiDraftRegistry {
   /** Take the draft back: remove the entry, re-attach its items (when the
    *  host wired addContextItem) and return it; undefined when none is parked. */
   take(sessionId: string): AiParkedDraft | undefined;
-  /** Drop the entry without restoring — the session was deleted, or the chat
-   *  was left while editing a sent turn (F3: a stale parked draft must never
-   *  resurface). */
+  /** Drop the draft and the edit without restoring — the session was deleted. */
   drop(sessionId: string): void;
+  /** Park an edit in progress. The draft behind it is the entry of `set`. */
+  setEdit(sessionId: string, edit: AiParkedEdit): void;
+  /** Take the edit back, with its items, like `take`. When `stillThere` says
+   *  that its message is gone, the edited text goes before the draft behind it
+   *  and the answer is undefined: `take` gives both. */
+  takeEdit(sessionId: string, stillThere: (edit: AiParkedEdit) => boolean): AiParkedEdit | undefined;
+  /** The composer on the screen for `sessionId`. `receive` answers false when
+   *  it cannot take a draft now (an edit has the field). Returns the undo. */
+  attach(sessionId: string, receive: (draft: AiParkedDraft) => boolean): () => void;
+  /** Give back what was written and not sent: into the composer on the screen,
+   *  else before the parked draft. True when the composer took it. */
+  giveBack(sessionId: string, draft: AiParkedDraft): boolean;
 }
 
 export function createAiDraftRegistry(deps: AiDraftRegistryDeps = {}): AiDraftRegistry {
   const entries = new Map<string, AiParkedDraft>();
+  const edits = new Map<string, AiParkedEdit>();
+  const composers = new Map<string, (draft: AiParkedDraft) => boolean>();
+  const attachItems = (draft: AiParkedDraft): void => {
+    for (const item of draft.items) deps.addContextItem?.(item);
+  };
+  const prepend = (sessionId: string, draft: AiParkedDraft): void => {
+    const behind = entries.get(sessionId);
+    entries.set(sessionId, behind ? joinDrafts(draft, behind) : draft);
+  };
   return {
     set(sessionId, draft) {
       entries.set(sessionId, draft);
@@ -70,11 +159,37 @@ export function createAiDraftRegistry(deps: AiDraftRegistryDeps = {}): AiDraftRe
       const draft = entries.get(sessionId);
       if (!draft) return undefined;
       entries.delete(sessionId);
-      for (const item of draft.items) deps.addContextItem?.(item);
+      attachItems(draft);
       return draft;
     },
     drop(sessionId) {
       entries.delete(sessionId);
+      edits.delete(sessionId);
+    },
+    setEdit(sessionId, edit) {
+      edits.set(sessionId, edit);
+    },
+    takeEdit(sessionId, stillThere) {
+      const edit = edits.get(sessionId);
+      if (!edit) return undefined;
+      edits.delete(sessionId);
+      if (!stillThere(edit)) {
+        prepend(sessionId, { text: edit.text, tokens: edit.tokens, items: edit.items });
+        return undefined;
+      }
+      attachItems(edit);
+      return edit;
+    },
+    attach(sessionId, receive) {
+      composers.set(sessionId, receive);
+      return () => {
+        if (composers.get(sessionId) === receive) composers.delete(sessionId);
+      };
+    },
+    giveBack(sessionId, draft) {
+      if (composers.get(sessionId)?.(draft)) return true;
+      prepend(sessionId, draft);
+      return false;
     },
   };
 }

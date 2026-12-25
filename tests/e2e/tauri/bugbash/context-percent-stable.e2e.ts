@@ -9,11 +9,11 @@
 // src/components/ai-elements/context.tsx) — context *chips*
 // are not part of the total at all, so the explorer's premise
 // ("same chips ⇒ same percent") does not hold, and the base
-// (system/tools) loads asynchronously (onSettled → loadBase,
+// (system/tools) loads asynchronously (an effect of ContextUsage,
 // refreshed when the card opens). Switching the right-panel
 // tab unmounts the chat pane (only the active chat mounts in
 // toc-panel.tsx), so ContextUsage remounts with base = 0 until
-// loadBase settles — a transient 0% is expected, a permanent
+// the list of tools arrives — a transient 0% is expected, a permanent
 // one is not. The model limit in the explore run's real
 // endpoint config is not in this repo, so the 2% baseline
 // cannot be recomputed statically. This plain probe polls for

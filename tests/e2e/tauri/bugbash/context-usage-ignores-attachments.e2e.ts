@@ -1,28 +1,16 @@
-// Bugbash AI-2 (ai-model-and-mode-selection explore triage,
-// 2026-12-16, phase 1 static): the footer "Context usage" stayed
-// at "2% context" after the chat context grew from one file to
-// five. Verdict: app defect (low, display estimate). The estimate
-// is system prompt + tool definitions + conversation messages only
-// (ContextUsage total in packages/ui/src/components/ai-panel.tsx:1535;
-// conversation counts store messages at :1528 area) — explicit
-// context chips (aiContextItems, resolved file contents that WILL
-// be injected into the next request) are never counted. The five
-// fixture files in the run were small, but diagramas sketch.excalidraw
-// alone is ~15 KB of JSON (~3.8k estimated tokens at chars/4,
-// ai-panel.tsx:1513), enough to move 2% to ~5% of the 128k default
-// window (context.tsx:67 percent, ai-panel.tsx:1540 window), so the
-// stuck "2%" discriminates: attachments are excluded, not rounded
-// away. Expected failure until the estimate includes attached
-// context (or the popover grows an attachments row that counts).
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators and the
-// exact percent).
+// Bugbash AI-2 (ai-model-and-mode-selection explore triage, 2026-12-16): the
+// "Context usage" of the composer stayed at "2% context" after a file of 15 KB
+// was attached: the count had the system prompt, the tools and the messages,
+// and not the attached text, which goes with the next message. Fixed by
+// MRK-246: the attached text counts, in its own line of the box.
+// Unit proof: packages/ui/src/components/ai-panel-writing.vtest.tsx.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -78,11 +66,10 @@ async function openRowMenu(
 
 describe("bugbash AI-2 context usage counts attachments", () => {
   test(
-    "attaching the 15 KB sketch raises the context-usage percent above the 2% baseline",
+    "attaching the 15 KB sketch raises the context-usage percent",
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "AI-2 app defect (low): ContextUsage total counts system+tools+messages only (ai-panel.tsx:1535); attached context chips are excluded, so percent never moves",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -96,21 +83,23 @@ describe("bugbash AI-2 context usage counts attachments", () => {
       const nav = screen.getByRole("navigation");
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
-      const baseline = await readPercent();
-      expect(baseline).toContain("% context");
+      // The tools arrive after the panel: the count of an empty chat is the
+      // one that stays.
+      await expect.poll(readPercent).toMatch(/^[1-9]\d*% context$/);
+      const baseline = await settled(readPercent);
 
       // Control: the attachment really lands as a chip.
       await screen.getByRole("textbox", /filtrar|filter/i).fill("sketch");
-            await openRowMenu(tauri, "sketch.excalidraw");
+      await openRowMenu(tauri, "sketch.excalidraw");
       await screen.getByRole("menuitem", /add to chat/i).tap();
       await expect(
         screen.getByText("sketch.excalidraw", { exact: true }).last(),
       ).toBeVisible();
 
-      // Correct behaviour: the estimate grows with attached content
-      // (~15 KB ≈ 3.8k tokens over a ~3.1k base → above 2%).
-      expect(await readPercent()).not.toBe(baseline);
-      expect(await readPercent()).not.toBe("2% context");
+      // About 15 KB are about 3.8k tokens of the 128k window: 2 points or more.
+      await expect
+        .poll(async () => parseInt(await readPercent(), 10))
+        .toBeGreaterThanOrEqual(parseInt(baseline, 10) + 2);
     },
   );
 });
