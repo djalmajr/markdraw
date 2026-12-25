@@ -4632,7 +4632,7 @@ describe("the file is deleted by another program while the person types", () => 
   });
 
   for (const closed of [true, false]) {
-    it(`another tab and back, ${closed ? "the folder closed while the person typed: the pane does not go back to a folder that is not open" : "the folder still open: the text is shown"}`, async () => {
+    it(`another tab and back, ${closed ? "the folder closed while the person typed" : "the folder still open"}: the text is shown`, async () => {
       const app = await mountApp();
       const OTHER = "/other";
       disk.set(`${OTHER}/third.md`, "third");
@@ -4657,7 +4657,9 @@ describe("the file is deleted by another program while the person types", () => 
       await showTab(app, pane, third);
       await showTab(app, pane, id);
       expect(pane.tabs.activeTabId()).toBe(id);
-      expect([pane.selectedFile()?.path ?? null, pane.selectedRootId()]).toEqual(closed ? [null, null] : ["notes.md", ROOT]);
+      // Also with its folder closed (MRK-278), which stays closed.
+      expect([pane.selectedFile()?.path ?? null, pane.selectedRootId()]).toEqual(["notes.md", ROOT]);
+      expect(app.state.roots().has(ROOT)).toBe(!closed);
       expect(pane.editorContent()).toBe("notes typed late");
     });
   }

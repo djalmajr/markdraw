@@ -2,7 +2,7 @@ import { createEffect, untrack } from "solid-js";
 import { makeTabId, type TabState } from "@markdraw/core/tabs.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
-import { isMdFile } from "@markdraw/core/utils.ts";
+import { hasTextBuffer, isMdFile } from "@markdraw/core/utils.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
@@ -11,7 +11,9 @@ import type { createFileLoader } from "./file-loader.ts";
 import { SCRATCH_ROOT_ID, scratchPath } from "./scratch.ts";
 
 interface TabActionDeps {
-  state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "rebindReader" | "autoRefresh" | "flushEditorHistory" | "rekeyEditorHistory" | "transferEditorHistory">;
+  state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "rebindReader" | "autoRefresh" | "flushEditorHistory" | "rekeyEditorHistory" | "transferEditorHistory">
+    // Tests give a partial state, without the recent files.
+    & Partial<Pick<AppState, "handleFileKept" | "handleRecentFileFailed" | "handleRecentFileShown">>;
   rootPaths: () => ReadonlyMap<string, string>;
   syncWatcher: ReturnType<typeof createFileLoader>["syncWatcher"];
   loadTabContent: ReturnType<typeof createFileLoader>["loadTabContent"];
@@ -140,6 +142,10 @@ export function createTabActions({
       // The tree recognises the destination: the fallback has done its job.
       if (entry) releasePending(tab.rootId, tab.filePath);
       else entry = pendingEntry(tab.rootId, tab.filePath);
+      // Its folder is closed, and the text of the tab is still here (MRK-278).
+      if (!entry && !tab.needsLoad && !rootPaths().has(tab.rootId)) {
+        entry = { path: tab.filePath, name: tab.fileName, kind: "file" };
+      }
     }
     const reload = !!tab?.diskChange && !tab.needsLoad && isTabClean(pane, tab);
     pane.setSelectedFile(entry);
@@ -149,6 +155,11 @@ export function createTabActions({
     if (tab && (tab.needsLoad || reload) && entry && rootPath) {
       if (focused) syncWatcher(null);
       return loadTabContent(pane, entry, tab, pushHistory, reload);
+    }
+    if (tab?.filePath && tab.rootId !== SCRATCH_ROOT_ID) {
+      // No read starts here. A drawing, an image and a PDF tell what became of them.
+      if (!entry) state.handleRecentFileFailed?.(tab.rootId, tab.filePath);
+      else if (rootPath && hasTextBuffer(entry.path)) state.handleRecentFileShown?.(tab.rootId, tab.filePath);
     }
     if (tab?.needsLoad && (tab.rootId === SCRATCH_ROOT_ID || !tab.filePath)) {
       pane.tabs.updateTabContent(tab.id, { needsLoad: false });
@@ -188,9 +199,11 @@ export function createTabActions({
   }
 
   /** Opens a file in `pane`, by default the active one. */
-  async function openFile(entry: FSEntry, rootId: string, pinned = false, pushHistory = true, pane: PaneStore = manager.activePane()) {
+  async function openFile(entry: FSEntry, rootId: string, pinned = false, pushHistory = true, pane: PaneStore = manager.activePane(), byPerson = true) {
     const store = pane.tabs;
     const existing = store.findTabByFile(entry.path, rootId);
+    // Fixed by the person: asked for to stay, or opened in a tab of "+".
+    if (byPerson && (pinned || store.getActiveTab()?.filePath === "")) state.handleFileKept?.(rootId, entry.path, true);
     if (pinned && existing) {
       store.pinTab(existing.id);
       if (existing.needsLoad) {
@@ -212,6 +225,12 @@ export function createTabActions({
       return;
     }
     await showLoadedTab(pane, existing, entry, rootId, pushHistory);
+  }
+
+  /** Opens a file for the assistant: the person did not ask for it, also when the
+   *  tab is a fixed one (the one of "+"). */
+  function openForAssistant(entry: FSEntry, rootId: string) {
+    return openFile(entry, rootId, false, true, manager.activePane(), false);
   }
 
   function closeTabs(pane: PaneStore, tabIds: readonly string[]) {
@@ -381,6 +400,8 @@ export function createTabActions({
       ...source.tabs.placeOf(tabId),
     };
 
+    // To move a fixed tab opens nothing; to move a temporary one fixes it.
+    if (!tab.isPinned) state.handleFileKept?.(tab.rootId, tab.filePath);
     if (existingTarget) manager.setActivePane(targetIndex);
     const targetId = target.tabs.openTab(entry, tab.rootId);
     target.tabs.updateTabContent(targetId, moved);
@@ -406,7 +427,7 @@ export function createTabActions({
   }
 
   return {
-    selectTab, activateTab, openFile, updateLoadedTabCache,
+    selectTab, activateTab, openFile, openForAssistant, updateLoadedTabCache,
     closeTabs, closeRootTabs, renameOpenTab, moveTab,
   };
 }

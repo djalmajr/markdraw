@@ -1,5 +1,5 @@
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
 import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
@@ -440,6 +440,61 @@ describe("watcher recovery and rename regressions", () => {
     await actions.activateTab(pane, pane.tabs.findTabByFile(renamed.path, workspace)!.id);
     flush();
     expect(pane.selectedFile()).toBeNull();
+  });
+
+  // MRK-278: `docs` was open on its own too, and closed with unsaved text.
+  describe("a file of a closed folder, through the parent folder", () => {
+    const docs = `${workspace}/docs`;
+    async function closeDocs() {
+      const parts = fixture();
+      const { folder, paneManager } = parts;
+      const guide: FSEntry = { ...alpha, path: "docs/alpha.md" };
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "read_dir") return args.path === docs ? [alpha] : [{ kind: "directory", name: "docs", path: "docs", children: [guide] }];
+        if (command === "read_file") {
+          if (calls("trash_path").length > 0) throw "No such file or directory (os error 2)";
+          return "Saved";
+        }
+        if (command === "plugin:event|listen") return 1;
+      });
+      await folder.openFolderPath(workspace);
+      await folder.openFolderPath(docs);
+      const pane = paneManager.activePane();
+      pane.tabs.openTab(alpha, docs);
+      pane.setSavedContent("Saved");
+      pane.setEditorContent("Unsaved");
+      pane.setEditorMode("edit");
+      pane.setSelectedFile(alpha);
+      pane.setSelectedRootId(docs);
+      flush();
+      expect(await folder.handleCloseRoot(docs, undefined, true)).toBe(true);
+      flush();
+      expect([...parts.rootPaths().keys()]).toEqual([workspace]);
+      return { ...parts, pane, guide };
+    }
+
+    it.each([
+      { name: "the file", entry: "docs/alpha.md", to: "beta.md", path: `${docs}/beta.md` },
+      { name: "that folder itself", entry: "docs", to: "manual", path: `${workspace}/manual/alpha.md` },
+    ])("$name renamed there: Ctrl+S writes to the new name", async ({ entry, to, path }) => {
+      const { folder, pane, guide } = await closeDocs();
+      await folder.handleRename(entry === guide.path ? guide : { kind: "directory", name: "docs", path: "docs" }, workspace, to);
+      flush();
+      expect(pane.editorContent()).toBe("Unsaved");
+      await folder.handleEditorSave();
+      expect(calls("write_file")).toEqual([{ path, content: "Unsaved" }]);
+    });
+
+    it("moved to the Trash there: it is not made again by itself when its folder opens", async () => {
+      const { folder, pane, guide } = await closeDocs();
+      await folder.handleDelete(guide, workspace);
+      const ref = { rootId: docs, path: "alpha.md" };
+      expect(folder.isInTrash(ref)).toBe(true);
+      expect(pane.editorContent()).toBe("Unsaved");
+      await folder.openFolderPath(docs);
+      await folder.handleEditorSave({ pane, tabId: pane.tabs.activeTabId()! });
+      expect(calls("write_file")).toEqual([]);
+    });
   });
 
   it("retargets duplicate background tabs without replacing the active stale destination buffer", async () => {
@@ -2725,7 +2780,8 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(editorTextIn(1)).toBe("only in memory");
       }
 
-      it("a type the app does not show", async () => {
+      it("a type the app does not show, with \"Show All Files\" off", async () => {
+        localStorage.setItem("markdraw-file-tree-show-all-files", "false");
         await expectDraftStays(saveTo(`${workspace}/draft.txt`));
         expect(onDisk.get(`${workspace}/draft.txt`)).toBe("only in memory");
       }, APP_TIMEOUT);
@@ -3445,6 +3501,983 @@ describe("the mounted app restores the saved session at startup", () => {
     });
   });
 
+  // MRK-234 and MRK-262: the recent files, and the searches with nothing to look
+  // in. Every step is the gesture of the person; the oracle is what is stored and
+  // what the window shows.
+  describe("the recent files follow what the person opens (MRK-234)", () => {
+    const names = ["alpha.md", "beta.md", "gamma.md", "photo.png"];
+    let files: Map<string, string>;
+    /** Reads that wait: the path, and what lets it go. */
+    let slow: Map<string, Promise<void>>;
+    let writes: Promise<void>;
+    /** Files whose read fails. */
+    let refused: Set<string>;
+    const broken = "broken.md";
+
+    const answer: AppAnswer = (command, args) => {
+      const arg = args as Record<string, string>;
+      const run = (action: () => unknown) => (async () => action())();
+      switch (command) {
+        case "read_dir": return run(() => {
+          if (files.has(arg.path!)) throw "Not a directory (os error 20)";
+          const inside = [...files.keys()].filter((path) => path.startsWith(`${arg.path}/`)).map((path) => path.slice(arg.path!.length + 1));
+          const entry = (path: string): FSEntry => ({ kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path });
+          const folders = ["sub", ...new Set(inside.filter((path) => path.includes("/")).map((path) => path.split("/")[0]!))];
+          return [
+            ...[...new Set(folders)].map((name) => ({
+              kind: "directory", name, path: name, children: inside.filter((path) => path.startsWith(`${name}/`)).map(entry),
+            })),
+            ...inside.filter((path) => !path.includes("/")).map(entry),
+          ];
+        });
+        case "read_file": return files.has(arg.path!) ? run(async () => {
+          await slow.get(arg.path!);
+          if (refused.has(arg.path!.slice(arg.path!.lastIndexOf("/") + 1))) throw "Permission denied (os error 13)";
+          return files.get(arg.path!);
+        }) : undefined;
+        case "write_file": return run(async () => {
+          await writes;
+          files.set(arg.path!, arg.content!);
+        });
+        case "rename_file": return run(() => {
+          const from = `${arg.root}/${arg.oldRelative}`;
+          for (const [path, text] of [...files]) {
+            if (path !== from && !path.startsWith(`${from}/`)) continue;
+            files.delete(path);
+            files.set(`${arg.root}/${arg.newRelative}${path.slice(from.length)}`, text);
+          }
+        });
+        case "move_path": return run(() => {
+          files.set(`${arg.dstRoot}/${arg.dstRelative}`, files.get(`${arg.srcRoot}/${arg.srcRelative}`)!);
+          files.delete(`${arg.srcRoot}/${arg.srcRelative}`);
+        });
+        case "trash_path": return run(() => {
+          const gone = `${arg.root}/${arg.relative}`;
+          for (const path of [...files.keys()]) if (path === gone || path.startsWith(`${gone}/`)) files.delete(path);
+        });
+        case "save_file_dialog": return Promise.resolve(`${workspace}/draft.md`);
+        case "window_capabilities": return Promise.resolve({ minimize: true, maximize: true });
+        case "open_directory_dialog": return Promise.resolve(workspace);
+      }
+      return undefined;
+    };
+
+    beforeEach(() => {
+      workerAnswers = true;
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      files = new Map([...names, broken, "sub/deep.md"].map((name) => [`${workspace}/${name}`, "# content"]));
+      slow = new Map();
+      writes = Promise.resolve();
+      refused = new Set([broken]);
+    });
+    afterEach(() => { workerAnswers = false; });
+
+    const recents = () => (JSON.parse(localStorage.getItem("markdraw-recent-files-v2") ?? "[]") as { path: string }[]).map(({ path }) => path);
+    const item = (path: string) => document.querySelector<HTMLElement>(`.tree-item[data-path="${path}"]`)!;
+    const click = async (path: string) => {
+      item(path).click();
+      await loadedApp();
+    };
+    const middleClick = async (path: string) => {
+      item(path).dispatchEvent(new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true }));
+      await loadedApp();
+    };
+    const doubleClick = async (path: string) => {
+      item(path).click();
+      item(path).click();
+      item(path).dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      await loadedApp();
+    };
+    const pickInQuickOpen = async (path: string) => {
+      await pressKey("p");
+      const input = document.querySelector<HTMLInputElement>(".quick-open-input")!;
+      input.value = path;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      flush();
+      await inPalette("Enter");
+    };
+    const drop = async (path: string) => {
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.assign(event, { dataTransfer: { types: ["Files", "text/uri-list"], files: [], getData: () => `file://${workspace}/${path}` } });
+      window.dispatchEvent(event);
+      await loadedApp();
+      await loadedApp();
+    };
+    const imageLoads = async () => {
+      document.querySelector(".preview-panel img")!.dispatchEvent(new Event("load"));
+      await loadedApp();
+    };
+    const moveTab = async (path: string, from: number) => {
+      (window as unknown as { __DEV__: { moveTab: (id: string, from: number) => void } }).__DEV__.moveTab(`${workspace}::${path}`, from);
+      await loadedApp();
+    };
+    /** Holds the read of each file until its function is called. */
+    const hold = (...paths: string[]) => Object.fromEntries(paths.map((path) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      slow.set(`${workspace}/${path}`, promise);
+      return [path, async () => { resolve(); slow.delete(`${workspace}/${path}`); await loadedApp(); }];
+    }));
+    const options = () => Array.from(document.querySelectorAll('[role="option"] .quick-open-row-name'), (el) => el.textContent);
+    const inPalette = async (key: string) => {
+      document.querySelector<HTMLInputElement>(".quick-open-input")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      await loadedApp();
+    };
+
+    async function openApp(tabs: string[] = [], active = tabs[0]) {
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      if (tabs.length) {
+        setTabSession({ tabs: tabs.map((name) => persistedTab(workspace, name)), activeTabId: `${workspace}::${active}` }, sessionKey);
+      }
+      await mountApp({ answer });
+      // What an image asks for its address.
+      (globalThis as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }).__TAURI_INTERNALS__.convertFileSrc = (path: string) => `asset:${path}`;
+      await loadedApp();
+    }
+
+    it("single clicks record nothing, and each way to fix a tab records its file first", async () => {
+      await openApp();
+      for (const name of ["alpha.md", "beta.md", "gamma.md"]) await click(name);
+      expect([tabIds().length, recents()]).toEqual([1, []]);
+
+      await doubleClick("alpha.md");
+      expect(recents()).toEqual(["alpha.md"]);
+      item("beta.md").dispatchEvent(new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true }));
+      await loadedApp();
+      expect(recents()).toEqual(["beta.md", "alpha.md"]);
+      // The tab bar pins a temporary tab.
+      await click("gamma.md");
+      expect(recents()).toEqual(["beta.md", "alpha.md"]);
+      document.querySelector('[data-tab-id$="gamma.md"] .tab-bar-item')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await loadedApp();
+      expect(recents()).toEqual(["gamma.md", "beta.md", "alpha.md"]);
+    }, APP_TIMEOUT);
+
+    it("text typed in the temporary tab records its file", async () => {
+      await openApp();
+      await click("beta.md");
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
+      await loadedApp();
+      expect(recents()).toEqual([]);
+      editorIn(0).dispatch({ changes: { from: 0, insert: "typed " } });
+      await loadedApp();
+      expect(recents()).toEqual(["beta.md"]);
+    }, APP_TIMEOUT);
+
+    it("an image enters when its tab is fixed, a draft only when it is saved", async () => {
+      await openApp();
+      await click("photo.png");
+      expect(recents()).toEqual([]);
+      await doubleClick("photo.png");
+      expect(recents()).toEqual(["photo.png"]);
+
+      await pressKey("p", { shiftKey: true });
+      await press(Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((el) => /new scratch.*markdown/i.test(el.textContent ?? ""))!, 0);
+      editorIn(0).dispatch({ changes: { from: 0, insert: "a draft" } });
+      await loadedApp();
+      expect(recents()).toEqual(["photo.png"]);
+      await pressKey("s");
+      expect(files.get(`${workspace}/draft.md`)).toBe("a draft");
+      expect(recents()).toEqual(["draft.md", "photo.png"]);
+    }, APP_TIMEOUT);
+
+    it("a closed tab that comes back is recorded, and a tab moved to the other pane only when that fixes it", async () => {
+      await openApp();
+      await doubleClick("alpha.md");
+      await doubleClick("beta.md");
+      tabIn(0, alphaId).click();
+      await loadedApp();
+      await pressKey("w");
+      await pressKey("T", { shiftKey: true });
+      expect(recents()).toEqual(["alpha.md", "beta.md"]);
+
+      await moveTab("beta.md", 0);
+      expect(paneTabs(1)).toEqual([betaId]);
+      expect(recents()).toEqual(["alpha.md", "beta.md"]);
+      await press(document.querySelector<HTMLElement>('[data-pane-index="0"]')!, 0);
+      await click("gamma.md");
+      expect(recents()).toEqual(["alpha.md", "beta.md"]);
+      await moveTab("gamma.md", 0);
+      expect(recents()).toEqual(["gamma.md", "alpha.md", "beta.md"]);
+    }, APP_TIMEOUT);
+
+    it("a click in a tab of + records its file, because that tab stays", async () => {
+      await openApp();
+      await pressKey("t");
+      await click("alpha.md");
+      expect(recents()).toEqual(["alpha.md"]);
+    }, APP_TIMEOUT);
+
+    it("restored tabs, and a tab brought to the front, leave the list alone", async () => {
+      localStorage.setItem("markdraw-recent-files-v2", JSON.stringify(
+        ["gamma.md", "beta.md"].map((name) => ({ name, path: name, rootName: "workspace", rootPath: workspace })),
+      ));
+      await openApp(["alpha.md", "beta.md"]);
+      expect(activeTabId()).toBe(alphaId);
+      expect(recents()).toEqual(["gamma.md", "beta.md"]);
+      tabIn(0, betaId).click();
+      await loadedApp();
+      expect(activeTabId()).toBe(betaId);
+      tabIn(0, alphaId).click();
+      await loadedApp();
+      expect(recents()).toEqual(["gamma.md", "beta.md"]);
+    }, APP_TIMEOUT);
+
+    it("a file is recorded at the gesture, and taken out when its read fails", async () => {
+      const reads = hold("alpha.md", broken);
+      await openApp();
+      await doubleClick("alpha.md");
+      expect(recents()).toEqual(["alpha.md"]);
+      await reads["alpha.md"]!();
+      expect(recents()).toEqual(["alpha.md"]);
+      await doubleClick(broken);
+      expect(activeTabId()).toBe(`${workspace}::${broken}`);
+      await reads[broken]!();
+      expect(recents()).toEqual(["alpha.md"]);
+      await pickInQuickOpen(broken);
+      expect(activeTabId()).toBe(`${workspace}::${broken}`);
+      expect(recents()).toEqual(["alpha.md"]);
+    }, APP_TIMEOUT);
+
+    const gestures = [
+      ["double clicks", () => doubleClick],
+      ["middle clicks", () => middleClick],
+      ["Ctrl+P", () => pickInQuickOpen],
+      ["drops", () => drop],
+    ] as const;
+    describe.each(gestures)("three files in a row by %s, with the reads still running", (_name, gesture) => {
+      const three = ["alpha.md", "beta.md", "gamma.md"];
+      const last = [...three].reverse();
+      const openThree = async () => {
+        vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+        const reads = hold(...three);
+        await openApp();
+        for (const path of three) await gesture()(path);
+        return reads;
+      };
+
+      it("keep the order of the gestures, whatever read ends first", async () => {
+        const reads = await openThree();
+        expect(recents()).toEqual(last);
+        for (const path of ["gamma.md", "alpha.md", "beta.md"]) await reads[path]!();
+        await loadedApp();
+        expect(recents()).toEqual(last);
+        // A tab shown again changes nothing, though its read ends only now.
+        for (const id of tabIds()) {
+          document.querySelector<HTMLElement>(`[data-tab-id="${id}"] .tab-bar-item`)!.click();
+          await loadedApp();
+        }
+        expect(recents()).toEqual(last);
+      }, APP_TIMEOUT);
+
+      it.each(three)("only the one that fails is out: %s", async (failing) => {
+        refused.add(failing);
+        const reads = await openThree();
+        for (const path of ["beta.md", "gamma.md", "alpha.md"]) await reads[path]!();
+        await loadedApp();
+        expect(recents()).toEqual(last.filter((path) => path !== failing));
+      }, APP_TIMEOUT);
+    });
+
+    it("files of the list of recents keep the order of the gestures, and the one that fails leaves", async () => {
+      localStorage.setItem("markdraw-recent-files-v2", JSON.stringify(
+        ["gamma.md", "beta.md", "alpha.md"].map((name) => ({ name, path: name, rootName: "notes", rootPath: workspace })),
+      ));
+      await mountApp({ answer });
+      const reads = hold("alpha.md", "beta.md");
+      refused.add("beta.md");
+      const row = (name: string) => Array.from(document.querySelectorAll<HTMLElement>(".recent-item-main")).find((el) => el.textContent?.includes(name))!;
+      row("alpha.md").click();
+      flush();
+      row("beta.md").click();
+      await loadedApp();
+      expect(recents()).toEqual(["beta.md", "alpha.md", "gamma.md"]);
+      await reads["beta.md"]!();
+      await reads["alpha.md"]!();
+      expect(recents()).toEqual(["alpha.md", "gamma.md"]);
+      expect(localStorage.getItem("markdraw-recent-files-v2")).not.toContain('"rootName":"workspace"');
+    }, APP_TIMEOUT);
+
+    it("an old read that fails after a newer one worked does not take the file out", async () => {
+      const reads = hold("alpha.md");
+      refused.add("alpha.md");
+      await openApp();
+      await doubleClick("alpha.md");
+      await doubleClick("beta.md");
+      const old = reads["alpha.md"]!;
+      slow.delete(`${workspace}/alpha.md`);
+      refused.delete("alpha.md");
+      tabIn(0, alphaId).click();
+      await loadedApp();
+      expect(tabIn(0, alphaId).className).toContain("tab-bar-item-active");
+      refused.add("alpha.md");
+      await old();
+      expect(recents()).toEqual(["beta.md", "alpha.md"]);
+    }, APP_TIMEOUT);
+
+    it("a tab closed, renamed or moved to the other pane during its read keeps its file in the list", async () => {
+      const reads = hold("alpha.md", "beta.md", "gamma.md");
+      await openApp();
+      await doubleClick("alpha.md");
+      await pressKey("w");
+      expect(tabIds()).toEqual([]);
+      await doubleClick("beta.md");
+      item("beta.md").dispatchEvent(new Event("tree-rename"));
+      await settleApp();
+      const label = item("beta.md").querySelector<HTMLElement>(".tree-name")!;
+      label.textContent = "renamed.md";
+      label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await loadedApp();
+      // The old name has no file any more: that read fails, and says nothing.
+      refused.add("beta.md");
+      await doubleClick("gamma.md");
+      await moveTab("gamma.md", 0);
+      expect(paneTabs(1)).toEqual([`${workspace}::gamma.md`]);
+      for (const path of ["alpha.md", "beta.md", "gamma.md"]) await reads[path]!();
+      expect(recents()).toEqual(["gamma.md", "renamed.md", "alpha.md"]);
+    }, APP_TIMEOUT);
+
+    describe("a fixed tab whose file did not open", () => {
+      const openBroken = async () => {
+        await openApp();
+        await doubleClick("alpha.md");
+        await doubleClick(broken);
+        expect(recents()).toEqual(["alpha.md"]);
+      };
+      const show = async (pane: number, path: string) => {
+        tabIn(pane, `${workspace}::${path}`).click();
+        await loadedApp();
+      };
+
+      it("records it when the tab is shown and the file opens", async () => {
+        await openBroken();
+        await show(0, "alpha.md");
+        refused.clear();
+        await show(0, broken);
+        expect(recents()).toEqual([broken, "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("also from the other pane", async () => {
+        await openBroken();
+        // The other pane reads it again: until that ends, it did not open.
+        const reads = hold(broken);
+        await moveTab(broken, 0);
+        expect(recents()).toEqual(["alpha.md"]);
+        await reads[broken]!();
+        expect([paneTabs(1), recents()]).toEqual([[`${workspace}::${broken}`], ["alpha.md"]]);
+        await doubleClick("beta.md");
+        refused.clear();
+        await show(1, broken);
+        // At the place of its gesture, before the one of beta.md.
+        expect(recents()).toEqual(["beta.md", broken, "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("also after the split closed", async () => {
+        await openApp();
+        await doubleClick("alpha.md");
+        await pressKey("\\");
+        await doubleClick(broken);
+        await pressKey("\\");
+        expect(tabIds()).toEqual([alphaId, `${workspace}::${broken}`]);
+        expect(recents()).toEqual(["alpha.md"]);
+        refused.clear();
+        await show(0, broken);
+        expect(recents()).toEqual([broken, "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("asked for again, takes the place of that gesture and not of its read", async () => {
+        await openBroken();
+        refused.clear();
+        const reads = hold(broken);
+        await doubleClick(broken);
+        await doubleClick("beta.md");
+        expect(recents()).toEqual(["beta.md", broken, "alpha.md"]);
+        await reads[broken]!();
+        await show(0, broken);
+        expect(recents()).toEqual(["beta.md", broken, "alpha.md"]);
+      }, APP_TIMEOUT);
+    });
+
+    it("an image that the viewer cannot show leaves the list, and comes back when it can", async () => {
+      await openApp();
+      await doubleClick("alpha.md");
+      await doubleClick("photo.png");
+      expect(recents()).toEqual(["photo.png", "alpha.md"]);
+      const fail = async () => {
+        document.querySelector(".preview-panel img")!.dispatchEvent(new Event("error"));
+        await loadedApp();
+      };
+      await fail();
+      expect(recents()).toEqual(["alpha.md"]);
+      // To leave the image is not to open it.
+      await doubleClick("beta.md");
+      expect(recents()).toEqual(["beta.md", "alpha.md"]);
+      await doubleClick("photo.png");
+      expect(recents()).toEqual(["photo.png", "beta.md", "alpha.md"]);
+      await fail();
+      expect(recents()).toEqual(["beta.md", "alpha.md"]);
+      await click("photo.png");
+      expect(recents()).toEqual(["beta.md", "alpha.md"]);
+      await imageLoads();
+      expect(recents()).toEqual(["photo.png", "beta.md", "alpha.md"]);
+    }, APP_TIMEOUT);
+
+    it("an image that already failed in a temporary tab is not recorded when the tab bar fixes it", async () => {
+      await openApp();
+      await click("photo.png");
+      document.querySelector(".preview-panel img")!.dispatchEvent(new Event("error"));
+      await loadedApp();
+      tabIn(0, `${workspace}::photo.png`).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await loadedApp();
+      expect(document.querySelector('[data-tab-id$="photo.png"] [data-preview]')).toBeNull();
+      expect(recents()).toEqual([]);
+    }, APP_TIMEOUT);
+
+    // The rule: the person asked to keep the file, and the last try to show it did
+    // not fail; its place is the one of the last time the person asked.
+    describe("each gesture with each outcome", () => {
+      const trash = async (path: string) => {
+        item(path).dispatchEvent(new Event("tree-trash"));
+        await settleApp();
+        await answerDialog("Move to Trash");
+        await loadedApp();
+      };
+      const rename = async (path: string, name: string) => {
+        item(path).dispatchEvent(new Event("tree-rename"));
+        await settleApp();
+        const label = item(path).querySelector<HTMLElement>(".tree-name")!;
+        label.textContent = name;
+        label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await loadedApp();
+      };
+      const barDoubleClick = async (path: string) => {
+        tabIn(0, `${workspace}::${path}`).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        await loadedApp();
+      };
+      const type = async (path: string) => {
+        await click(path);
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
+        await loadedApp();
+        editorIn(0).dispatch({ changes: { from: 0, insert: "typed " } });
+        await loadedApp();
+      };
+      const file = "beta.md";
+      const gestures: Record<string, (path: string) => Promise<void>> = {
+        "a double click": doubleClick,
+        "a middle click": middleClick,
+        "Ctrl+P": pickInQuickOpen,
+        "a drop": drop,
+        "a click in a tab of +": async (path) => { await pressKey("t"); await click(path); },
+        "a double click in the tab bar": async (path) => { await click(path); await barDoubleClick(path); },
+        "the list of recents": async (path) => {
+          Array.from(document.querySelectorAll<HTMLElement>(".recent-item-main")).find((el) => el.textContent?.includes(path))!.click();
+          await loadedApp();
+        },
+        "Ctrl+Shift+T": async (path) => { await click(path); await pressKey("w"); await pressKey("T", { shiftKey: true }); },
+        "an edit": type,
+        "a single click": click,
+      };
+      const asks = Object.keys(gestures).filter((name) => name !== "a single click");
+      /** The app before the gesture: the list has alpha.md, or both for its own rows. */
+      const start = async (gesture: string) => {
+        vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+        if (gesture !== "the list of recents") {
+          await openApp();
+          await doubleClick("alpha.md");
+          return;
+        }
+        localStorage.setItem("markdraw-recent-files-v2", JSON.stringify(["alpha.md", file].map((name) => (
+          { name, path: name, rootName: "workspace", rootPath: workspace }))));
+        await mountApp({ answer });
+      };
+      const openFolderAgain = async () => {
+        await (window as unknown as { __DEV__: { openFolder: (path: string) => Promise<unknown> } }).__DEV__.openFolder(workspace);
+        await loadedApp();
+      };
+      const closeFolder = async () => {
+        document.querySelector(".file-tree-list")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        await loadedApp();
+        const close = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((el) => el.textContent?.includes("Close All Workspaces"))!;
+        for (const type of ["pointerdown", "pointerup"]) close.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerType: "mouse" }));
+        close.click();
+        await loadedApp();
+        await answerDialog("Close All");
+      };
+      const tabs = () => document.querySelector(`[data-tab-id="${workspace}::${file}"]`);
+      const showAgain = async () => {
+        if (tabs()) tabIn(0, `${workspace}::${file}`).click();
+        else await click(file);
+        await loadedApp();
+      };
+
+      it.each([
+        ...asks.map((gesture) => [gesture, ["gamma.md", file, "alpha.md"]] as const),
+        ["a single click", ["gamma.md", "alpha.md"]] as const,
+      ])("%s, shown", async (gesture, list) => {
+        await start(gesture);
+        await gestures[gesture]!(file);
+        expect(recents()).toEqual(list.slice(1));
+        await doubleClick("gamma.md");
+        await showAgain();
+        expect(recents()).toEqual(list);
+      }, APP_TIMEOUT);
+
+      // A file that did not open has no text to edit.
+      it.each([...asks.filter((name) => name !== "an edit"), "a single click"])("%s, failed, and then shown", async (gesture) => {
+        await start(gesture);
+        refused.add(file);
+        await gestures[gesture]!(file);
+        expect(recents()).toEqual(["alpha.md"]);
+        await doubleClick("gamma.md");
+        await showAgain();
+        expect(recents()).toEqual(["gamma.md", "alpha.md"]);
+        refused.delete(file);
+        await click("alpha.md");
+        await showAgain();
+        // Back at the place of its gesture, not at the top.
+        expect(recents()).toEqual(gesture === "a single click" ? ["gamma.md", "alpha.md"] : ["gamma.md", file, "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it.each([...asks, "a single click"])("%s, shown and then gone", async (gesture) => {
+        await start(gesture);
+        await gestures[gesture]!(file);
+        await trash(file);
+        expect(recents()).toEqual(["alpha.md"]);
+        // Asked for again, but there is no file to show.
+        if (tabs()) await barDoubleClick(file);
+        expect(recents()).toEqual(["alpha.md"]);
+        await pressKey("T", { shiftKey: true });
+        expect(recents()).toEqual(["alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it.each([...asks.filter((name) => name !== "an edit"), "a single click"])("%s, left before its end", async (gesture) => {
+        await start(gesture);
+        const reads = hold(file);
+        await gestures[gesture]!(file);
+        await doubleClick("gamma.md");
+        await reads[file]!();
+        // The drop opens one file at a time: it takes the screen back, not the place.
+        expect(recents()).toEqual(gesture === "a single click" ? ["gamma.md", "alpha.md"] : ["gamma.md", file, "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it.each(["a double click", "a middle click", "Ctrl+P", "a double click in the tab bar", "a click in a tab of +"])("an image: %s, failed, and then shown", async (gesture) => {
+        await openApp();
+        await doubleClick("alpha.md");
+        await gestures[gesture]!("photo.png");
+        document.querySelector(".preview-panel img")!.dispatchEvent(new Event("error"));
+        await loadedApp();
+        expect(recents()).toEqual(["alpha.md"]);
+        await doubleClick("beta.md");
+        tabIn(0, `${workspace}::photo.png`).click();
+        await loadedApp();
+        expect(recents()).toEqual(["beta.md", "alpha.md"]);
+        await imageLoads();
+        expect(recents()).toEqual(["beta.md", "photo.png", "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("an image that failed in a temporary tab, was shown, and is then fixed", async () => {
+        await openApp();
+        await doubleClick("alpha.md");
+        await click("photo.png");
+        document.querySelector(".preview-panel img")!.dispatchEvent(new Event("error"));
+        await loadedApp();
+        tabIn(0, alphaId).click();
+        await loadedApp();
+        tabIn(0, `${workspace}::photo.png`).click();
+        await loadedApp();
+        await imageLoads();
+        expect(recents()).toEqual(["alpha.md"]);
+        await barDoubleClick("photo.png");
+        expect(recents()).toEqual(["photo.png", "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("a file deleted outside the app leaves the list, and comes back to its place with the file", async () => {
+        await openApp();
+        const callbacks: ((event: unknown) => void)[] = [];
+        (globalThis as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }).__TAURI_INTERNALS__
+          .transformCallback = (callback: (event: unknown) => void) => callbacks.push(callback);
+        for (const path of ["alpha.md", file, "gamma.md"]) await doubleClick(path);
+        await showAgain();
+        const text = files.get(`${workspace}/${file}`)!;
+        const changed = async () => {
+          for (const [, args] of invoke.mock.calls.filter(([command, args]) => command === "plugin:event|listen" && (args as { event: string }).event === "fs-change")) {
+            callbacks[((args as { handler: number }).handler) - 1]!({ event: "fs-change", id: 1, payload: { paths: [`${workspace}/${file}`] } });
+          }
+          await loadedApp();
+          await vi.advanceTimersByTimeAsync(1_000);
+          await loadedApp();
+        };
+        refused.add(file);
+        await changed();
+        expect(recents()).toEqual(["gamma.md", "alpha.md"]);
+        refused.delete(file);
+        files.set(`${workspace}/${file}`, `${text} again`);
+        await changed();
+        expect(recents()).toEqual(["gamma.md", file, "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("a tab reopened after its folder closed is not a recent file until the folder is back", async () => {
+        await openApp();
+        for (const path of ["alpha.md", file]) await doubleClick(path);
+        await closeFolder();
+        expect([tabIds(), recents()]).toEqual([[], [file, "alpha.md"]]);
+        await pressKey("T", { shiftKey: true });
+        await pressKey("T", { shiftKey: true });
+        expect([tabIds(), recents()]).toEqual([[betaId, alphaId], []]);
+        await openFolderAgain();
+        for (const id of [alphaId, betaId]) {
+          tabIn(0, id).click();
+          await loadedApp();
+        }
+        // In the order they were asked for again.
+        expect(recents()).toEqual(["alpha.md", file]);
+      }, APP_TIMEOUT);
+
+      it("a file that the tree does not have for a while, with its text still in the tab", async () => {
+        await openApp();
+        for (const path of [file, "alpha.md"]) await doubleClick(path);
+        const refreshTree = async () => {
+          (window as unknown as { __DEV__: { toggleShowHidden: () => void } }).__DEV__.toggleShowHidden();
+          await loadedApp();
+        };
+        const text = files.get(`${workspace}/${file}`)!;
+        files.delete(`${workspace}/${file}`);
+        await refreshTree();
+        expect(item(file)).toBeNull();
+        await showAgain();
+        expect(recents()).toEqual(["alpha.md"]);
+        tabIn(0, alphaId).click();
+        await loadedApp();
+        files.set(`${workspace}/${file}`, text);
+        await refreshTree();
+        await showAgain();
+        expect(recents()).toEqual(["alpha.md", file]);
+      }, APP_TIMEOUT);
+
+      it.each([
+        ["shown by its tab", async () => { tabIn(0, `${workspace}::renamed.md`).click(); await loadedApp(); }, ["gamma.md", "renamed.md", "alpha.md"]],
+        ["only fixed again", () => barDoubleClick("renamed.md"), ["gamma.md", "alpha.md"]],
+      ])("a file that failed and was then renamed, %s", async (_what, then, list) => {
+        await openApp();
+        await doubleClick("alpha.md");
+        refused.add(file);
+        await doubleClick(file);
+        await doubleClick("gamma.md");
+        expect(recents()).toEqual(["gamma.md", "alpha.md"]);
+        await rename(file, "renamed.md");
+        refused.delete(file);
+        await then();
+        expect(recents()).toEqual(list);
+      }, APP_TIMEOUT);
+
+      it("a file of the last session that fails comes back to its place in the saved list", async () => {
+        localStorage.setItem("markdraw-recent-files-v2", JSON.stringify(["gamma.md", file, "alpha.md"].map((name) => (
+          { name, path: name, rootName: "workspace", rootPath: workspace }))));
+        refused.add(file);
+        await openApp(["alpha.md", file]);
+        await showAgain();
+        expect(recents()).toEqual(["gamma.md", "alpha.md"]);
+        refused.delete(file);
+        tabIn(0, alphaId).click();
+        await loadedApp();
+        await showAgain();
+        expect(recents()).toEqual(["gamma.md", file, "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("a list that the person cleared stays empty when its files are shown again", async () => {
+        await openApp();
+        await doubleClick(file);
+        await closeFolder();
+        Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((el) => el.textContent?.trim() === "Clear")!.click();
+        await loadedApp();
+        expect(recents()).toEqual([]);
+        await openFolderAgain();
+        await click(file);
+        expect(recents()).toEqual([]);
+      }, APP_TIMEOUT);
+
+      it.each([
+        ["whose folder does not open", { name: "lost.md", path: "lost.md", rootName: "gone", rootPath: "/gone" }],
+        ["that is not in its folder any more", { name: "lost.md", path: "lost.md", rootName: "workspace", rootPath: workspace }],
+      ])("a file of the list of recents %s leaves the list", async (_what, lost) => {
+        const kept = { name: "alpha.md", path: "alpha.md", rootName: "workspace", rootPath: workspace };
+        localStorage.setItem("markdraw-recent-files-v2", JSON.stringify([kept, lost]));
+        await mountApp({ answer: (command, args) => (
+          (args as { path?: string } | undefined)?.path?.startsWith("/gone") ? Promise.reject(missing) : answer(command, args)) });
+        Array.from(document.querySelectorAll<HTMLElement>(".recent-item-main")).find((el) => el.textContent?.includes("lost.md"))!.click();
+        await loadedApp();
+        expect([tabIds(), JSON.parse(localStorage.getItem("markdraw-recent-files-v2")!)]).toEqual([[], [kept]]);
+      }, APP_TIMEOUT);
+
+      describe("a folder that went to the Trash", () => {
+        const openInFolder = async (path: string) => {
+          files.set(`${workspace}/sub2/deep.md`, "# content");
+          await openApp();
+          await doubleClick("alpha.md");
+          item(path.split("/")[0]!).dispatchEvent(new Event("tree-expand"));
+          await loadedApp();
+          await click(path);
+          expect([tabIds(), recents()]).toEqual([[alphaId, `${workspace}::${path}`], ["alpha.md"]]);
+        };
+        const trashFolder = async () => {
+          await trash("sub");
+          expect([files.has(`${workspace}/sub/deep.md`), files.has(`${workspace}/sub2/deep.md`)]).toEqual([false, true]);
+        };
+
+        it("keeps out a file that was in it, also when the person goes on typing in its tab", async () => {
+          await openInFolder("sub/deep.md");
+          Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
+          await loadedApp();
+          // The disk does not take the text, so the tab stays when the file goes.
+          writes = Promise.reject("No space left on device (os error 28)");
+          writes.catch(() => {});
+          editorIn(0).dispatch({ changes: { from: 0, insert: "typed " } });
+          await loadedApp();
+          expect(recents()).toEqual(["sub/deep.md", "alpha.md"]);
+          await trashFolder();
+          expect([tabIds(), recents()]).toEqual([[alphaId, `${workspace}::sub/deep.md`], ["alpha.md"]]);
+          editorIn(0).dispatch({ changes: { from: 0, insert: "more " } });
+          await settleApp();
+          expect(editorIn(0).state.doc.toString()).toContain("more typed");
+          expect(recents()).toEqual(["alpha.md"]);
+        }, APP_TIMEOUT);
+
+        it("says nothing of a file in a folder whose name only starts like it", async () => {
+          await openInFolder("sub2/deep.md");
+          await trashFolder();
+          await barDoubleClick("sub2/deep.md");
+          expect(recents()).toEqual(["sub2/deep.md", "alpha.md"]);
+        }, APP_TIMEOUT);
+      });
+
+      it("typing in a file writes the list once, and not at all when the file is already first", async () => {
+        await openApp();
+        for (const path of [file, "alpha.md"]) await doubleClick(path);
+        await showAgain();
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
+        await loadedApp();
+        const storage = localStorage;
+        let writes = 0;
+        vi.stubGlobal("localStorage", new Proxy(storage, {
+          get: (target, name) => name === "setItem"
+            ? (key: string, value: string) => { if (key === "markdraw-recent-files-v2") writes += 1; target.setItem(key, value); }
+            : typeof Reflect.get(target, name) === "function" ? Reflect.get(target, name).bind(target) : Reflect.get(target, name),
+        }));
+        onTestFinished(() => { vi.stubGlobal("localStorage", storage); });
+        const typeLetters = async () => {
+          for (let letter = 0; letter < 20; letter += 1) {
+            editorIn(0).dispatch({ changes: { from: 0, insert: "a" } });
+            await settleApp();
+          }
+        };
+        expect(recents()).toEqual(["alpha.md", file]);
+        await typeLetters();
+        expect([writes, recents()]).toEqual([1, [file, "alpha.md"]]);
+        await typeLetters();
+        expect([writes, recents()]).toEqual([1, [file, "alpha.md"]]);
+        expect(editorIn(0).state.doc.toString()).toContain("a".repeat(40));
+      }, APP_TIMEOUT);
+
+      it("what the person takes out of the list stays out until it is asked for again", async () => {
+        await openApp();
+        for (const path of ["alpha.md", file, "gamma.md"]) await doubleClick(path);
+        await closeFolder();
+        const row = Array.from(document.querySelectorAll<HTMLElement>(".recent-item")).find((el) => el.textContent?.includes(file))!;
+        row.querySelector<HTMLElement>(".recent-item-remove")!.click();
+        await loadedApp();
+        expect(recents()).toEqual(["gamma.md", "alpha.md"]);
+        await openFolderAgain();
+        await click(file);
+        expect(recents()).toEqual(["gamma.md", "alpha.md"]);
+        await barDoubleClick(file);
+        expect(recents()).toEqual([file, "gamma.md", "alpha.md"]);
+      }, APP_TIMEOUT);
+    });
+
+    it("a file moved to another open folder is in the list with that folder", async () => {
+      setOpenRoots([workspace, otherRoot].map((path) => ({ id: path, path })));
+      files.set(`${otherRoot}/other.md`, "# other");
+      await mountApp({ answer });
+      await loadedApp();
+      const inRoot = (path: string, root: string) => document.querySelector<HTMLElement>(`.tree-item[data-path="${path}"][data-root-id="${root}"]`)!;
+      await doubleClick("alpha.md");
+      inRoot("alpha.md", workspace).dispatchEvent(new Event("tree-cut"));
+      await settleApp();
+      inRoot("sub", otherRoot).dispatchEvent(new Event("tree-paste"));
+      await loadedApp();
+      expect(files.has(`${otherRoot}/sub/alpha.md`)).toBe(true);
+      expect(JSON.parse(localStorage.getItem("markdraw-recent-files-v2")!)).toEqual(
+        [{ name: "alpha.md", path: "sub/alpha.md", rootName: "workspace-two", rootPath: otherRoot }],
+      );
+    }, APP_TIMEOUT);
+
+    it("Ctrl+P lists the last opened first, at the first try, and records a file that is already fixed", async () => {
+      await openApp();
+      for (const name of ["beta.md", "gamma.md", "alpha.md"]) await doubleClick(name);
+      await pressKey("p");
+      expect(options().slice(0, 3)).toEqual(["alpha.md", "gamma.md", "beta.md"]);
+      await inPalette("ArrowDown");
+      await inPalette("ArrowDown");
+      await inPalette("Enter");
+      expect(activeTabId()).toBe(betaId);
+      expect(recents()).toEqual(["beta.md", "alpha.md", "gamma.md"]);
+      await pressKey("p");
+      expect(options().slice(0, 3)).toEqual(["beta.md", "alpha.md", "gamma.md"]);
+    }, APP_TIMEOUT);
+
+    it("a file of the start screen goes back to the top, in a temporary tab", async () => {
+      localStorage.setItem("markdraw-recent-files-v2", JSON.stringify(
+        ["gamma.md", "beta.md"].map((name) => ({ name, path: name, rootName: "workspace", rootPath: workspace })),
+      ));
+      await mountApp({ answer });
+      Array.from(document.querySelectorAll<HTMLElement>(".recent-item-main")).find((el) => el.textContent?.includes("beta.md"))!.click();
+      await loadedApp();
+      expect(activeTabId()).toBe(betaId);
+      expect(recents()).toEqual(["beta.md", "gamma.md"]);
+    }, APP_TIMEOUT);
+
+    it("the same file fixed in two panes is there once, and closing the split changes nothing", async () => {
+      await openApp();
+      await doubleClick("alpha.md");
+      await doubleClick("beta.md");
+      await pressKey("\\");
+      await doubleClick("alpha.md");
+      expect([paneTabs(0), paneTabs(1)]).toEqual([[alphaId, betaId], [alphaId]]);
+      expect(recents()).toEqual(["alpha.md", "beta.md"]);
+      await press(document.querySelector<HTMLElement>('[data-pane-index="1"]')!, 0);
+      await click("photo.png");
+      await pressKey("\\");
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      expect(tabIds()).toContain(`${workspace}::photo.png`);
+      expect(recents()).toEqual(["alpha.md", "beta.md"]);
+    }, APP_TIMEOUT);
+
+    it("an edit that the collapse of the split moves to a temporary tab does not change the order", async () => {
+      await openApp();
+      await click("beta.md");
+      await pressKey("\\");
+      await click("beta.md");
+      // The disk never answers, so the text is still unsaved at the collapse.
+      writes = new Promise(() => {});
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
+      await loadedApp();
+      editorIn(1).dispatch({ changes: { from: 0, insert: "typed " } });
+      await loadedApp();
+      await doubleClick("gamma.md");
+      expect(recents()).toEqual(["gamma.md", "beta.md"]);
+      await pressKey("\\");
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      // Fixed now, with the text of the other pane.
+      expect(document.querySelector('[data-tab-id$="beta.md"] [data-preview]')).toBeNull();
+      expect(recents()).toEqual(["gamma.md", "beta.md"]);
+    }, APP_TIMEOUT);
+
+    it("a rename and a move keep the place in the list, and the Trash takes the file out", async () => {
+      await openApp();
+      for (const name of ["alpha.md", "beta.md", "gamma.md"]) await doubleClick(name);
+      item("beta.md").dispatchEvent(new Event("tree-rename"));
+      await settleApp();
+      const label = item("beta.md").querySelector<HTMLElement>(".tree-name")!;
+      label.textContent = "renamed.md";
+      label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await loadedApp();
+      expect(recents()).toEqual(["gamma.md", "renamed.md", "alpha.md"]);
+
+      item("renamed.md").dispatchEvent(new Event("tree-cut"));
+      await settleApp();
+      item("sub").dispatchEvent(new Event("tree-paste"));
+      await loadedApp();
+      expect(recents()).toEqual(["gamma.md", "sub/renamed.md", "alpha.md"]);
+
+      item("gamma.md").dispatchEvent(new Event("tree-trash"));
+      await settleApp();
+      await answerDialog("Move to Trash");
+      expect(recents()).toEqual(["sub/renamed.md", "alpha.md"]);
+    }, APP_TIMEOUT);
+    const answerDialog = async (label: string) => {
+      Array.from(dialog()!.querySelectorAll("button")).find((el) => el.textContent?.trim() === label)!.click();
+      await loadedApp();
+    };
+
+    describe("the searches with nothing to look in (MRK-262)", () => {
+      const NEEDS_FOLDER = "Open a folder to search its files.";
+      const NEEDS_DOCUMENT = "Open a document to see its symbols.";
+      const panel = () => document.querySelector<HTMLElement>('.quick-open-backdrop [role="dialog"]');
+      const field = () => panel()?.querySelector<HTMLInputElement>(".quick-open-input") ?? null;
+      const notice = () => panel()?.querySelector(".quick-open-empty span")?.textContent ?? null;
+      const button = () => Array.from(panel()?.querySelectorAll("button") ?? []).find((el) => el.textContent?.trim() === "Open Folder");
+      const searches: [string, string, KeyboardEventInit, string][] = [
+        ["Ctrl+P", "p", {}, NEEDS_FOLDER],
+        ["Ctrl+Shift+F", "f", { shiftKey: true }, NEEDS_FOLDER],
+        ["Ctrl+Alt+O", "o", { altKey: true }, NEEDS_FOLDER],
+        ["Ctrl+Shift+O", "o", { shiftKey: true }, NEEDS_DOCUMENT],
+      ];
+
+      it.each(searches)("%s says what is missing, and Escape gives the focus back", async (_keys, key, init, text) => {
+        await mountApp({ answer });
+        const before = document.querySelector<HTMLElement>(".empty-shortcuts-hint")!;
+        before.focus();
+        await pressKey(key, init);
+        expect([notice(), document.activeElement === field(), field() !== null]).toEqual([text, true, true]);
+        expect(button()).toBeDefined();
+        await inPalette("Escape");
+        expect(panel()).toBeNull();
+        expect(document.activeElement).toBe(before);
+      }, APP_TIMEOUT);
+
+      it.each(searches.slice(0, 3))("%s stays while the folder opens, and then looks in it", async (_keys, key, init) => {
+        await mountApp({ answer });
+        await pressKey(key, init);
+        field()!.value = "content";
+        field()!.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        button()!.focus();
+        button()!.click();
+        await loadedApp();
+        expect(calls("open_directory_dialog")).toHaveLength(1);
+        expect(item("alpha.md")).not.toBeNull();
+        expect([notice(), button(), document.activeElement === field(), field()?.value]).toEqual([null, undefined, true, "content"]);
+      }, APP_TIMEOUT);
+
+      it("Ctrl+P shows the files of the folder that its button opened", async () => {
+        await mountApp({ answer });
+        await pressKey("p");
+        button()!.click();
+        await loadedApp();
+        expect(options()).toContain("alpha.md");
+      }, APP_TIMEOUT);
+
+      it("Ctrl+Shift+O closes when its button opens a folder", async () => {
+        await mountApp({ answer });
+        await pressKey("o", { shiftKey: true });
+        button()!.click();
+        await loadedApp();
+        expect(item("alpha.md")).not.toBeNull();
+        expect(panel()).toBeNull();
+      }, APP_TIMEOUT);
+
+      it("Ctrl+Shift+O with a folder and no document has the sentence alone, and with one lists its headings", async () => {
+        await openApp();
+        await pressKey("o", { shiftKey: true });
+        expect([notice(), button()]).toEqual([NEEDS_DOCUMENT, undefined]);
+        await inPalette("Escape");
+        await click("alpha.md");
+        await pressKey("o", { shiftKey: true });
+        expect(notice()).toBeNull();
+        expect(options()).toEqual(["# content"]);
+      }, APP_TIMEOUT);
+
+      it("the command palette opens the symbols of the workspace too", async () => {
+        await mountApp({ answer });
+        await pressKey("p", { shiftKey: true });
+        await press(Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+          .find((el) => el.textContent?.includes("Go to Symbol in Workspace"))!, 0);
+        await loadedApp();
+        expect([notice(), button() !== undefined]).toEqual([NEEDS_FOLDER, true]);
+      }, APP_TIMEOUT);
+    });
+  });
+
   // MRK-185: the lines of `app.tsx` that hand an open drawing to the file queue.
   // Every step is the user's gesture (tree, keyboard, dialog, window) or the
   // assistant's tool. The disk is in memory, and the test plays the drawing page.
@@ -3608,6 +4641,137 @@ describe("the mounted app restores the saved session at startup", () => {
       await save();
       expect(onDisk()).toEqual(["one", "drawn", "again"]);
     }, APP_TIMEOUT);
+
+    describe("a drawing in a temporary tab (MRK-282)", () => {
+      const recents = () => (JSON.parse(localStorage.getItem("markdraw-recent-files-v2") ?? "[]") as { path: string }[]).map(({ path }) => path);
+      const isTemporary = () => document.querySelector(`[data-tab-id="${drawingId}"] [data-preview]`) !== null;
+      const openTemporary = async () => {
+        setOpenRoots([{ id: workspace, path: workspace }]);
+        await mountApp({ answer: diskAnswer });
+        treeItem("one.excalidraw").click();
+        await loadedApp();
+        expect([isTemporary(), guest() !== null]).toEqual([true, true]);
+      };
+      const moved = { elements: [{ ...box("one"), x: 40 }] };
+
+      it.each([
+        ["a new shape", change("one", "two")],
+        ["a shape in another place", moved],
+        ["a shape that is gone", change()],
+      ])("the person makes %s: the tab stays and the file is recorded", async (_what, scene) => {
+        await openTemporary();
+        await guest().save(scene);
+        await settleApp();
+        expect([isTemporary(), recents()]).toEqual([false, ["one.excalidraw"]]);
+        // At once another file: the drawing keeps its tab.
+        treeItem("alpha.md").click();
+        await loadedApp();
+        expect(tabIds()).toEqual([drawingId, alphaId]);
+        expect(recents()).toEqual(["one.excalidraw"]);
+      }, APP_TIMEOUT);
+
+      it("a file that is not a drawing is not a recent file", async () => {
+        disk.set(DRAWING, "{ not a drawing");
+        setOpenRoots([{ id: workspace, path: workspace }]);
+        await mountApp({ answer: diskAnswer });
+        treeItem("one.excalidraw").click();
+        await loadedApp();
+        expect(document.querySelector(".media-message")?.textContent).toContain("not");
+        tabIn(0, drawingId).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        await loadedApp();
+        expect([isTemporary(), recents()]).toEqual([false, []]);
+        // Repaired, and shown again by its tab.
+        treeItem("alpha.md").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+        await loadedApp();
+        disk.set(DRAWING, JSON.stringify({ type: "excalidraw", elements: [box("one")] }));
+        tabIn(0, drawingId).click();
+        await loadedApp();
+        expect(recents()).toEqual(["alpha.md", "one.excalidraw"]);
+      }, APP_TIMEOUT);
+
+      it("the load, the theme and the view change nothing", async () => {
+        await openTemporary();
+        // What the canvas completes when it opens a file.
+        const opened = { ...box("one"), index: "a0", version: 2, versionNonce: 7, updated: 1, strokeColor: "#1e1e1e", boundElements: [] };
+        const save = guest().save as (scene: unknown) => Promise<unknown>;
+        await save({ elements: [opened], appState: { viewBackgroundColor: "#ffffff" } });
+        await save({ elements: [{ ...opened, version: 3 }], appState: { viewBackgroundColor: "#121212", scrollX: 90, zoom: { value: 2 } } });
+        await settleApp();
+        expect([isTemporary(), recents()]).toEqual([true, []]);
+        await save({ elements: [{ ...opened, strokeColor: "#e03131" }] });
+        await settleApp();
+        expect([isTemporary(), recents()]).toEqual([false, ["one.excalidraw"]]);
+      }, APP_TIMEOUT);
+
+      it("the assistant writes, and the tab stays temporary until the person draws", async () => {
+        await openTemporary();
+        const drawn = change("one", "shape");
+        answerScene();
+        // As the page does: it reports the write before it answers, and once more after.
+        Object.assign(guest(), { applyMermaid: async () => { await guest().save(drawn); return { ok: true, mode: "append", added: 1, removed: 0 }; } });
+        const result = await (await callTool("app__excalidraw_write", { mermaid: "graph TD", path: "one.excalidraw" })).within(1_000);
+        expect(result).toMatchObject({ ok: true });
+        await guest().save(drawn);
+        await written();
+        expect([onDisk(), isTemporary(), recents()]).toEqual([["one", "shape"], true, []]);
+        await guest().save(change("one", "shape", "mine"));
+        await settleApp();
+        expect([isTemporary(), recents()]).toEqual([false, ["one.excalidraw"]]);
+      }, APP_TIMEOUT);
+
+      it("text that the assistant changes fixes the tab and records nothing, until the person types", async () => {
+        workerAnswers = true;
+        onTestFinished(() => { workerAnswers = false; });
+        setOpenRoots([{ id: workspace, path: workspace }]);
+        await mountApp({ answer: diskAnswer });
+        treeItem("alpha.md").click();
+        await loadedApp();
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
+        await loadedApp();
+        const text = editorIn(0).state.doc.toString();
+        await (await callTool("app__propose_edit", { find: text, replace: `${text} and more` })).within(1_000);
+        await settleApp();
+        expect(editorIn(0).state.doc.toString()).toContain("and more");
+        expect([document.querySelector("[data-preview]"), recents()]).toEqual([null, []]);
+        editorIn(0).dispatch({ changes: { from: 0, insert: "mine " } });
+        await settleApp();
+        expect(recents()).toEqual(["alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("a drawing written again on the disk is not a change of the person", async () => {
+        await openTemporary();
+        answerScene();
+        expect(await (await generate("replace-all")).within(3_000)).toMatchObject({ ok: true });
+        await settleApp();
+        const now = guest().drawingData!.elements;
+        expect(now.length).toBeGreaterThan(1);
+        await guest().save({ elements: now });
+        await settleApp();
+        expect([isTemporary(), recents()]).toEqual([true, []]);
+      }, APP_TIMEOUT);
+
+      it.each([
+        ["app__excalidraw_write", { mermaid: "graph TD", path: "one.excalidraw" }],
+        ["app__excalidraw_generate", { spec, path: "one.excalidraw", mode: "append" }],
+      ])("%s opens the drawing in a tab of +, and records nothing", async (tool, args) => {
+        setOpenRoots([{ id: workspace, path: workspace }]);
+        await mountApp({ answer: diskAnswer });
+        await pressKey("t");
+        const call = await callTool(tool, args);
+        await call.within(100);
+        expect([activeTabId(), isTemporary()]).toEqual([drawingId, false]);
+        expect(recents()).toEqual([]);
+        answerScene();
+        await call.within(20_000);
+        await written();
+        expect(recents()).toEqual([]);
+        // The first change of the person, or a double click on the tab, asks for it.
+        if (tool.endsWith("write")) tabIn(0, drawingId).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+        else await guest().save({ elements: [...guest().drawingData!.elements, box("mine")] });
+        await settleApp();
+        expect(recents()).toEqual(["one.excalidraw"]);
+      }, APP_TIMEOUT);
+    });
 
     it("a rename in the tree takes the last change along and leaves one file", async () => {
       await mountDrawing();

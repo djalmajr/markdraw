@@ -339,9 +339,17 @@ describe("QuickOpen file source honours Show All Files (MRK-96)", () => {
     expect(optionTexts().some((t) => t.includes("sample.png"))).toBe(true);
   });
 
-  it("empty case: no roots and the overlay open renders 'No files in workspace'", () => {
+  it("empty case: no roots and the overlay open asks for a folder", () => {
     mountShell(undefined, false);
     flush();
+    expect(screen.getByText("Open a folder to search its files.")).not.toBeNull();
+    expect(screen.queryByText(/No files in workspace/i)).toBeNull();
+  });
+
+  it("empty case: an open folder with no files renders 'No files in workspace'", () => {
+    mountShell((s) => s.addRoot({ ...mixedRoot(), entries: [] }));
+    flush();
     expect(screen.getByText(/No files in workspace/i)).not.toBeNull();
+    expect(screen.queryByText("Open a folder to search its files.")).toBeNull();
   });
 });

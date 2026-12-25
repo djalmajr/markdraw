@@ -138,6 +138,28 @@ describe("MediaViewer — pdf continuous scroll", () => {
     expect(queryByLabelText("Previous page")).toBeNull();
   });
 
+  it("tells that a PDF or an image is on the screen, and not one that failed", async () => {
+    const said: string[] = [];
+    const [kind, setKind] = createSignal<"pdf" | "image">("pdf");
+    const { container } = render(() => (
+      <MediaViewer kind={kind()} src={`asset://${kind()}`} fileName="file"
+        onLoaded={() => said.push(`${kind()} shown`)} onFailedChange={(failed) => { if (failed) said.push(`${kind()} failed`); }} />
+    ));
+    await vi.waitFor(() => expect(said).toEqual(["pdf shown"]));
+    setKind("image");
+    flush();
+    fireEvent.error(container.querySelector("img.media-image")!);
+    expect(said).toEqual(["pdf shown", "image failed"]);
+    const pdfjs = await import("pdfjs-dist");
+    const spy = vi.spyOn(pdfjs, "getDocument").mockReturnValue({
+      promise: Promise.reject(new Error("not a PDF")), destroy: () => Promise.resolve(),
+    } as unknown as ReturnType<typeof pdfjs.getDocument>);
+    setKind("pdf");
+    flush();
+    await vi.waitFor(() => expect(said).toEqual(["pdf shown", "image failed", "pdf failed"]));
+    spy.mockRestore();
+  });
+
   it("renders the PDF fit control as 'Fit width' (not the image label)", async () => {
     const { findByText, getByLabelText } = render(() => (
       <MediaViewer kind="pdf" src="asset://doc.pdf" fileName="doc.pdf" />

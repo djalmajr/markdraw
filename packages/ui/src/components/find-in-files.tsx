@@ -3,6 +3,7 @@ import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { createPaletteFocus } from "./palette-focus.tsx";
+import { PaletteNotice } from "./palette.tsx";
 
 export interface FileMatch {
   path: string;
@@ -23,6 +24,9 @@ export interface FindInFilesProps {
   /** Active workspace root id. Used to scope the search and to forward
    *  to `onSelect` so the host can resolve the target file. */
   rootId: string | null;
+  /** No folder is open, so there is no file to search in. */
+  noFolder?: boolean;
+  onOpenFolder?: () => void;
   /** Async search function — the host wraps the IPC call (or any other
    *  backend) and returns matches. Errors should be caught by the host. */
   search: (rootId: string, query: string, opts: { caseSensitive: boolean }) => Promise<FileMatch[]>;
@@ -93,8 +97,9 @@ export function FindInFiles(props: FindInFilesProps) {
     ({ open, root: currentRoot }) => {
       if (open) {
         if (currentRoot !== lastRootId) {
-          // Workspace changed — clear stale results from the previous root.
-          setQuery("");
+          // Workspace changed — clear stale results from the previous root. What
+          // was typed with no folder open is searched in the one just opened.
+          if (lastRootId !== null) setQuery("");
           setResults([]);
           setActiveIndex(0);
           setError(null);
@@ -136,9 +141,10 @@ export function FindInFiles(props: FindInFilesProps) {
       query: query(),
       caseSensitive: caseSensitive(),
       root: props.rootId,
+      noFolder: props.noFolder,
     }),
-    ({ open, query: current, caseSensitive: ignoreCase, root }) => {
-      if (!open) return;
+    ({ open, query: current, caseSensitive: ignoreCase, root, noFolder }) => {
+      if (!open || noFolder) return;
 
       clearTimeout(debounceTimer);
       if (current.length === 0) {
@@ -263,7 +269,10 @@ export function FindInFiles(props: FindInFilesProps) {
                 {(useLocale(), m.find_in_files_case_sensitive())}
               </label>
             </div>
-            <Show when={query().length > 0 || error()}>
+            <Show when={props.noFolder}>
+              <PaletteNotice text={(useLocale(), m.search_needs_folder())} onOpenFolder={props.onOpenFolder} />
+            </Show>
+            <Show when={!props.noFolder && (query().length > 0 || error())}>
               <div class="find-in-files-status">
                 <Show when={searching()}>Searching…</Show>
                 <Show when={!searching() && error()}>
