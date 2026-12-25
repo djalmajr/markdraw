@@ -7,12 +7,14 @@ import { Show, createRoot, createSignal, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { switchLocale } from "@markdraw/i18n/solid";
 import type { AIMessage, AIProvider, AIStreamPart, AITool } from "@markdraw/ai/types.ts";
+import { createProvider } from "@markdraw/ai/adapter.ts";
 import { createAppState, type ThemeMode } from "../composables/create-app-state.ts";
 import { AiPanel, type AiMentionEntry } from "./ai-panel.tsx";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   switchLocale("en");
   flush();
 });
@@ -38,10 +40,12 @@ interface Options {
   instructions?: () => string | undefined;
   skill?: (userMessage: string) => string | undefined;
   mention?: (file: AiMentionEntry, land: () => void) => void;
+  /** Used in place of the provider of the test, when it answers one. */
+  provider?: () => AIProvider | undefined;
 }
 
 /** How a reply ends, when not with words. */
-type Answer = "fails" | "only a call";
+type Answer = "fails" | "only a call" | "a call, then waits";
 
 /** The app with a provider whose replies wait for `answer`. */
 function app(options: Options = {}) {
@@ -51,10 +55,22 @@ function app(options: Options = {}) {
   const provider: AIProvider = {
     async *chat(messages, opts): AsyncIterable<AIStreamPart> {
       sent.push([...messages]);
-      const how = await new Promise<Answer | "stopped" | undefined>((resolve) => {
-        replies.push(resolve);
-        opts?.signal?.addEventListener("abort", () => resolve("stopped"));
-      });
+      const next = () =>
+        new Promise<Answer | "stopped" | undefined>((resolve) => {
+          replies.push(resolve);
+          opts?.signal?.addEventListener("abort", () => resolve("stopped"));
+        });
+      let how = await next();
+      if (how === "a call, then waits") {
+        yield { type: "tool-call", toolCallId: "1", toolName: "t", args: { a: "g".repeat(3990) } };
+        yield { type: "tool-result", toolCallId: "1", toolName: "t", result: "r".repeat(7998) };
+        yield { type: "text-delta", text: "w".repeat(4000) };
+        how = await next();
+        if (!how) {
+          yield { type: "done" };
+          return;
+        }
+      }
       if (how === "stopped") yield { type: "error", code: "aborted", message: "aborted" };
       else if (how === "fails") yield { type: "error", code: "network", message: "offline" };
       else if (how === "only a call") {
@@ -77,7 +93,7 @@ function app(options: Options = {}) {
       convertAdoc: vi.fn(async () => ({ html: "", frontmatter: null })),
       convertMarkdown: vi.fn(async () => ({ html: "", frontmatter: null })),
       getStoredTheme: () => "system" as ThemeMode,
-      createAIProvider: () => (connected ? provider : null),
+      createAIProvider: () => (connected ? (options.provider?.() ?? provider) : null),
       ...(options.tools ? { getAITools: options.tools } : {}),
       getCustomInstructions: () => {
         const text = options.instructions?.();
@@ -101,7 +117,10 @@ function app(options: Options = {}) {
           sentContextItems={state.sentContextItems}
           contextLimit={limit()}
           mentionFiles={[ALPHA, BETA, TWIN]}
-          slashCommands={[{ name: "sum", template: "Summarize: $ARGUMENTS" }]}
+          slashCommands={[
+            { name: "sum", template: "Summarize: $ARGUMENTS" },
+            { name: "fix", template: "Fix this\n\n$ARGUMENTS\n\nand explain" },
+          ]}
           onMention={(file) => (options.mention ? options.mention(file, () => land(file)) : land(file))}
           onRemoveContext={state.removeAiContext}
           onReorderContext={state.reorderAiContext}
@@ -151,6 +170,11 @@ function mention(before: string, name: string, row = 0): void {
   act(() => fireEvent.mouseDown(document.querySelectorAll(".ai-mention-item")[row]!));
 }
 const enter = () => act(() => fireEvent.keyDown(field(), { key: "Enter" }));
+/** More than a double press later. */
+const later = (): void => {
+  const now = performance.now() + 501;
+  vi.spyOn(performance, "now").mockReturnValue(now);
+};
 const edit = (n = 0) => act(() => fireEvent.click(screen.getAllByRole("button", { name: "Edit and resend" })[n]!));
 const cancelEdit = () => act(() => fireEvent.click(screen.getByRole("button", { name: "Cancel editing" })));
 const stop = () => act(() => fireEvent.click(screen.getByRole("button", { name: "Stop" })));
@@ -193,6 +217,7 @@ describe("an edit gives the draft back (MRK-238)", () => {
     expect(document.activeElement).toBe(field());
     // The conversation did not change, and the mention is sent with the draft.
     expect(a.chats.activeStore().messages()).toHaveLength(4);
+    later();
     enter();
     await waitFor(() => expect(a.sent).toHaveLength(3));
     expect(a.sent[2]!.at(-1)!.content).toContain(textOf(ALPHA));
@@ -282,6 +307,288 @@ describe("an edit gives the draft back (MRK-238)", () => {
     await a.answer();
     expect(a.chats.activeStore().messages()[0]!.content).toBe("q1 changed");
     expect(field().value).toBe("my draft");
+  });
+});
+
+describe("Enter pressed twice, or kept down (MRK-238)", () => {
+  const press = (init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+    act(() => field().dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+
+  it("the second press after an edit does not send the draft that came back; one made later does", async () => {
+    const a = app();
+    a.mount();
+    await answered(a);
+    type("half written");
+    edit();
+    type("q1 changed");
+    enter();
+    enter();
+    expect(queue()).toEqual([]);
+    expect(field().value).toBe("half written");
+    later();
+    enter();
+    expect(queue()).toEqual(["half written"]);
+  });
+
+  it.each(["×", "Stop"])("the same when the draft came back by the %s", async (how) => {
+    const a = app();
+    a.mount();
+    await answered(a);
+    if (how === "×") {
+      type("half written");
+      edit();
+      cancelEdit();
+    } else {
+      type("q3");
+      enter();
+      type("half written");
+      enter();
+      stop();
+    }
+    await settle();
+    const before = a.sent.length;
+    enter();
+    await settle();
+    expect(field().value).toBe("half written");
+    expect(a.sent).toHaveLength(before);
+  });
+
+  it("who writes and sends at once is not held", async () => {
+    const a = app();
+    a.mount();
+    await answered(a);
+    type("half written");
+    edit();
+    cancelEdit();
+    type("half written, now whole");
+    enter();
+    await waitFor(() => expect(a.asked().at(-1)).toBe("half written, now whole"));
+  });
+
+  it("kept down: no message, no choice of a list; with Shift it still writes lines", async () => {
+    const a = app();
+    a.mount();
+    type("hello");
+    expect(press({ repeat: true })).toBe(true);
+    expect(field().value).toBe("hello");
+    expect(press({ repeat: true, shiftKey: true })).toBe(false);
+    type("/su");
+    press({ repeat: true });
+    expect(field().value).toBe("/su");
+    press();
+    expect(field().value).toBe("/sum ");
+    press({ repeat: true });
+    await settle();
+    expect(a.sent).toHaveLength(0);
+    press();
+    await waitFor(() => expect(a.sent).toHaveLength(1));
+  });
+});
+
+describe("Enter twice on Edit and resend (MRK-238)", () => {
+  it.each([["pressed twice", {}], ["kept down", { repeat: true }]] as const)(
+    "%s: the edit opens and is not sent; a later one sends it",
+    async (_how, init) => {
+      const a = app();
+      a.mount();
+      await answered(a);
+      edit(0);
+      // The first Enter put the focus in the field, so the next one lands there.
+      expect(document.activeElement).toBe(field());
+      act(() => fireEvent.keyDown(field(), { key: "Enter", ...init }));
+      await settle();
+      expect(editBar()).not.toBeNull();
+      expect(field().value).toBe("q1");
+      expect(a.sent).toHaveLength(2);
+      expect(a.chats.activeStore().messages()).toHaveLength(4);
+      later();
+      enter();
+      await waitFor(() => expect(a.sent).toHaveLength(3));
+    },
+  );
+
+  it("who changes it and sends at once is not held", async () => {
+    const a = app();
+    a.mount();
+    await answered(a);
+    edit(0);
+    type("q1!");
+    enter();
+    await waitFor(() => expect(a.asked().at(-1)).toBe("q1!"));
+  });
+});
+
+describe("the chips are what is sent (MRK-238)", () => {
+  const chips = () => [...document.querySelectorAll(".ai-context-chip-label")].map((chip) => chip.textContent);
+  const open = (a: ReturnType<typeof app>, name: string, path: string, text: string, rootId = "r") =>
+    act(() => {
+      const pane = a.state.paneManager.activePane();
+      pane.setSelectedFile({ name, path, kind: "file" });
+      pane.setSelectedRootId(rootId);
+      pane.setEditorContent(text);
+    });
+  const attach = (a: ReturnType<typeof app>, label: string, path: string, content: string, rootId = "r") =>
+    act(() => a.state.addFileMention({ content, label, path, rootId }));
+  /** Sends a message, and tells the texts of the files that went with it. */
+  async function filesSent(a: ReturnType<typeof app>): Promise<string[]> {
+    const counted = a.chats.activeStore().requestSize("hi").context;
+    type("hi");
+    enter();
+    await a.answer();
+    const content = a.sent.at(-1)!.at(-1)!.content;
+    // What is counted is what went before the words.
+    expect(content.length).toBe(counted === 0 ? 2 : counted + "\n\nhi".length);
+    return content.match(/[A-Z]+-TEXT/g) ?? [];
+  }
+
+  it("a drawing attached is sent, also while it is the open one, with one chip", async () => {
+    const a = app();
+    open(a, "plan.excalidraw", "plan.excalidraw", "");
+    a.mount();
+    // Open and not attached: the model reads it with a tool.
+    expect(await filesSent(a)).toEqual([]);
+    attach(a, "plan.excalidraw", "plan.excalidraw", "DRAWING-TEXT");
+    expect(chips()).toEqual(["plan.excalidraw"]);
+    expect(await filesSent(a)).toEqual(["DRAWING-TEXT"]);
+    open(a, "notes.md", "notes.md", "NOTES-TEXT");
+    expect(chips()).toEqual(["notes.md", "plan.excalidraw"]);
+    expect(await filesSent(a)).toEqual(["NOTES-TEXT", "DRAWING-TEXT"]);
+    open(a, "plan.excalidraw", "plan.excalidraw", "");
+    expect(await filesSent(a)).toEqual(["DRAWING-TEXT"]);
+    // Its chip is of the file, however it got there: removed, nothing goes.
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Remove from context" })));
+    expect(chips()).toEqual([]);
+    expect(await filesSent(a)).toEqual([]);
+  });
+
+  it.each([
+    ["an image", "photo.png", "PICTURE-TEXT", ""],
+    ["a PDF", "paper.pdf", "PAPER-TEXT", ""],
+    ["an empty document", "empty.md", "KEPT-TEXT", "  "],
+  ])("%s open does not take out the same file attached", async (_what, name, text, buffer) => {
+    const a = app();
+    open(a, name, name, buffer);
+    a.mount();
+    attach(a, name, name, text);
+    expect(chips()).toEqual([name]);
+    expect(await filesSent(a)).toEqual([text]);
+  });
+
+  it("a text open and attached goes once, as it is in the editor; its twin of another folder goes too", async () => {
+    const a = app();
+    open(a, "notes.md", "notes.md", "EDITED-TEXT");
+    a.mount();
+    attach(a, "notes.md", "notes.md", "SAVED-TEXT");
+    expect(chips()).toEqual(["notes.md"]);
+    expect(await filesSent(a)).toEqual(["EDITED-TEXT"]);
+    attach(a, "notes.md", "notes.md", "OTHER-TEXT", "r2");
+    expect(chips()).toEqual(["notes.md", "notes.md"]);
+    expect(await filesSent(a)).toEqual(["EDITED-TEXT", "OTHER-TEXT"]);
+    // The twin is open now, and the first one is only attached.
+    open(a, "notes.md", "notes.md", "TWIN-TEXT", "r2");
+    expect(chips()).toEqual(["notes.md", "notes.md"]);
+    expect(await filesSent(a)).toEqual(["TWIN-TEXT", "SAVED-TEXT"]);
+  });
+
+  it("the chip taken out comes back with the file of the same path of another folder", async () => {
+    const a = app();
+    open(a, "notes.md", "notes.md", "FIRST-TEXT");
+    a.mount();
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Remove from context" })));
+    expect(await filesSent(a)).toEqual([]);
+    open(a, "notes.md", "notes.md", "SECOND-TEXT", "r2");
+    expect(chips()).toEqual(["notes.md"]);
+    expect(await filesSent(a)).toEqual(["SECOND-TEXT"]);
+  });
+
+  it("after a rename of the open file, or its folder closed, the attached one has its chip and is sent", async () => {
+    const a = app();
+    open(a, "old.md", "old.md", "EDITED-TEXT");
+    a.mount();
+    attach(a, "old.md", "old.md", "SAVED-TEXT");
+    open(a, "new.md", "new.md", "EDITED-TEXT");
+    expect(chips()).toEqual(["new.md", "old.md"]);
+    expect(await filesSent(a)).toEqual(["EDITED-TEXT", "SAVED-TEXT"]);
+    act(() => a.state.removeRoot("r"));
+    expect(chips()).toEqual(["old.md"]);
+    expect(await filesSent(a)).toEqual(["SAVED-TEXT"]);
+  });
+});
+
+describe("a command that came back with other texts (MRK-238)", () => {
+  /** `texts` wait behind a reply and Stop gives them back over `own`. */
+  async function backWith(texts: string[], own = ""): Promise<ReturnType<typeof app>> {
+    const a = app();
+    a.mount();
+    type("one");
+    enter();
+    await waitFor(() => expect(a.sent).toHaveLength(1));
+    for (const text of texts) {
+      type(text);
+      enter();
+    }
+    type(own);
+    stop();
+    await settle();
+    later();
+    return a;
+  }
+  const sentNext = async (a: ReturnType<typeof app>) => {
+    enter();
+    await waitFor(() => expect(a.sent).toHaveLength(2));
+    return a.sent[1]!.at(-1)!.content;
+  };
+
+  it("after another text it is still a command", async () => {
+    const a = await backWith(["two", "/sum the text"]);
+    expect(field().value).toBe("two\n\n/sum the text");
+    expect(await sentNext(a)).toBe("two\n\nSummarize: the text");
+  });
+
+  it("before another text it does not take it as its own", async () => {
+    const a = await backWith(["/fix a\n\nb"], "my other question");
+    expect(field().value).toBe("/fix a\n\nb\n\nmy other question");
+    expect(await sentNext(a)).toBe("Fix this\n\na\n\nb\n\nand explain\n\nmy other question");
+  });
+
+  it("the one being written, and one whose words are changed later, too", async () => {
+    const a = await backWith(["two", "/fix x"], "/sum mine");
+    type("two\n\n/fix xyz\n\n/sum mine");
+    expect(await sentNext(a)).toBe("two\n\nFix this\n\nxyz\n\nand explain\n\nSummarize: mine");
+  });
+
+  it("also after another tab, and after it waited and came back again", async () => {
+    const a = await backWith(["two", "/sum the text"]);
+    const id = a.chats.activeId()!;
+    act(() => a.chats.createSession());
+    act(() => a.chats.activateSession(id));
+    // A reply in course again, as "Regenerate" makes it.
+    act(() => void a.chats.activeStore().retryLast());
+    await waitFor(() => expect(a.sent).toHaveLength(2));
+    enter();
+    expect(queue()).toEqual(["two\n\nSummarize: the text"]);
+    stop();
+    await settle();
+    expect(field().value).toBe("two\n\n/sum the text");
+    later();
+    enter();
+    await waitFor(() => expect(a.sent).toHaveLength(3));
+    expect(a.sent[2]!.at(-1)!.content).toBe("two\n\nSummarize: the text");
+  });
+
+  it("the field emptied is a new start", async () => {
+    const a = await backWith(["two", "/sum the text"]);
+    type("");
+    type("a note\n\n/sum is a command");
+    expect(await sentNext(a)).toBe("a note\n\n/sum is a command");
+  });
+
+  it("words that only look like one stay as they are", async () => {
+    const a = await backWith(["see", "/etc/hosts is wrong"], "/unknown x");
+    expect(await sentNext(a)).toBe("see\n\n/etc/hosts is wrong\n\n/unknown x");
   });
 });
 
@@ -450,6 +757,7 @@ describe("the messages that wait (MRK-238)", () => {
     expect(a.items()).toEqual([idOf(ALPHA), idOf(BETA)]);
     expect(a.sent).toHaveLength(1);
     // Sent now, it carries both files.
+    later();
     enter();
     await waitFor(() => expect(a.sent).toHaveLength(2));
     expect(a.sent[1]!.at(-1)!.content).toContain(textOf(ALPHA));
@@ -743,5 +1051,88 @@ describe("the context usage counts what is sent (MRK-246)", () => {
     }
     // 400,000 characters at most, and a short summary of the rest.
     expect(percent()).toBe("8% context");
+  });
+
+  it("the reply in course counts with its calls, and only its words stay after it", async () => {
+    const a = app();
+    a.mount();
+    act(() => a.setLimit(10_000));
+    await settle();
+    type("q");
+    enter();
+    await a.answer("a call, then waits");
+    await open();
+    // 4000 characters of words, 4000 and 8000 of the call: 4k tokens.
+    await waitFor(() => expect(row("conversation")).toBe("4k"));
+    expect(percent()).toBe("40% context");
+    await a.answer();
+    expect(row("conversation")).toBe("1k");
+    expect(percent()).toBe("10% context");
+  });
+
+  it("a tool counts what the model gets of it, not what the app keeps", async () => {
+    const plain = tool("t", 4000);
+    const [found, setFound] = createSignal<AITool[]>([plain]);
+    const a = app({ tools: () => found() });
+    a.mount();
+    await settle();
+    await open();
+    const before = row("tools");
+    expect(before).toBe("1k");
+    act(() => setFound([{ ...plain, source: "s".repeat(4000), approval: "prompt" }]));
+    await settle();
+    expect(row("tools")).toBe(before);
+  });
+
+  it("with a subscription: no tools and the whole conversation, as its request has; a key changes it back", async () => {
+    const requests: { messages: AIMessage[]; system?: string }[] = [];
+    const subscription = createProvider(
+      "claude-cli",
+      {
+        id: "claude-sub/m",
+        providerId: "claude-sub",
+        modelId: "m",
+        provider: { kind: "claude-cli", name: "Claude", models: { m: { name: "m" } } },
+        model: { name: "m" },
+      },
+      async () => undefined,
+      {
+        cliHost: {
+          streamChat: async (request, onEvent) => {
+            requests.push(request);
+            onEvent({ type: "done" });
+          },
+        },
+      },
+    );
+    const [subscribed, setSubscribed] = createSignal(true);
+    const a = app({
+      tools: () => [tool("t", 40_000)],
+      provider: () => (subscribed() ? subscription : undefined),
+    });
+    a.mount();
+    act(() => a.setLimit(1_000_000));
+    for (let n = 0; n < 4; n += 1) {
+      type("z".repeat(150_000));
+      enter();
+      await waitFor(() => expect(requests).toHaveLength(n + 1));
+      await waitFor(() => expect(a.chats.activeStore().streaming()).toBe(false));
+      await settle();
+    }
+    await open();
+    const sent = requests.at(-1)!.messages.reduce((n, message) => n + message.content.length, 0);
+    expect(sent).toBe(600_000);
+    expect(screen.getByText("Tool definitions (0)")).not.toBeNull();
+    expect(row("conversation")).toBe(`${sent / 4000}k`);
+    expect(percent()).toBe("15% context");
+    // The same conversation with a key: the tools go, and the history is cut.
+    act(() => setSubscribed(false));
+    await settle();
+    expect(screen.getByText("Tool definitions (1)")).not.toBeNull();
+    expect(parseInt(row("conversation")!, 10)).toBeLessThan(102);
+    act(() => setSubscribed(true));
+    await settle();
+    expect(screen.getByText("Tool definitions (0)")).not.toBeNull();
+    expect(percent()).toBe("15% context");
   });
 });

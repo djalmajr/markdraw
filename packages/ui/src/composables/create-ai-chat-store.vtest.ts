@@ -244,6 +244,29 @@ describe("createAiChatStore", () => {
       expect(given()).toBe("unreadable as typed");
     });
 
+    it("two whose context cannot be read come back in the order they were written, after the rest was sent", async () => {
+      let reading = true;
+      const store = createAiChatStore({
+        sessionId: "s1",
+        getContext: ({ userMessage }) => {
+          if (!reading && userMessage.startsWith("bad")) throw new Error("no context");
+          return undefined;
+        },
+        getProvider: () => pausingProvider(),
+      });
+      const first = store.sendMessage("first");
+      flush();
+      const others = ["bad two", "good", "bad four"].map((text) => store.sendMessage(text));
+      reading = false;
+      await first;
+      await Promise.all(others);
+      flush();
+      expect(given()).toBe("bad two\n\nbad four");
+      expect(store.queued()).toEqual([]);
+      expect(store.messages().filter((t) => t.role === "user").map((t) => t.content)).toEqual(["first", "good"]);
+      expect(store.error()).toEqual({ code: "unknown", message: "no context" });
+    });
+
     it("with the provider gone, all come back in their order and none is sent", async () => {
       let provider: AIProvider | null = pausingProvider();
       const store = createAiChatStore({ sessionId: "s1", getProvider: () => provider });

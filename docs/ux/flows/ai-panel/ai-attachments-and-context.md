@@ -44,8 +44,8 @@ Dar ao chat exatamente o contexto certo.
 2. **Selecionar texto no editor e pressionar `Ctrl+L`** (ou "Add to chat" no menu da árvore) → um chip com a seleção é anexado.
 3. **Digitar `/`** → a lista de comandos e skills aparece; **digitar `$`** → a lista de skills aparece; se as skills ainda não carregaram, ela abre sozinha quando chegam. **Pressionar Escape** numa busca sem resultado fecha a busca e mantém o texto.
 4. **Soltar um arquivo sobre o composer** → um chip é adicionado (as regras de aceite do arrastar ainda não foram totalmente conferidas).
-5. **Clicar no × do chip** ("Remove from context") → o item é desanexado; apagar o token `@` do texto remove o item correspondente. Um arquivo aberto e também mencionado tem um chip só: depois do ×, ele não é enviado, e o texto digitado fica.
-6. No anel de contexto ("{percent}% context"), **abrir o popover** → a distribuição mostra "System prompt", "Tool definitions", "Attached context", "Conversation" e "Total (estimated)". O total é o do botão, e muda na hora com um anexo, uma menção, o modo, um servidor, o modelo ou o chat.
+5. **Clicar no × do chip** ("Remove from context") → o item é desanexado; apagar o token `@` do texto remove o item correspondente. Um arquivo aberto e também mencionado tem um chip só: depois do ×, ele não é enviado, e o texto digitado fica. Um desenho anexado é enviado também quando é o arquivo aberto.
+6. No anel de contexto ("{percent}% context"), **abrir o popover** → a distribuição mostra "System prompt", "Tool definitions", "Attached context", "Conversation" e "Total (estimated)". O total é o do botão, e muda na hora com um anexo, uma menção, o modo, um servidor, o modelo ou o chat. Com um modelo de assinatura, as ferramentas são 0: elas não vão no pedido.
 7. Variações: rótulos gêmeos são deduplicados com sufixo numérico; enviar durante o streaming enfileira a mensagem com o selo "Queued" e um × para cancelar; outras enviadas depois esperam atrás dela, cada uma com o seu; os chips só se desanexam depois que o envio resolve.
 
 ## Resultado esperado

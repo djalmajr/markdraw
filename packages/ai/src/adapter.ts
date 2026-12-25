@@ -9,6 +9,7 @@ import type {
   AIEngineOptions,
   CredentialResolver,
 } from "./engine.ts";
+import { CLI_REQUEST } from "./cli-providers.ts";
 import type { ResolvedModel } from "./resolve-model.ts";
 import type {
   AIMessage,
@@ -61,5 +62,7 @@ export function createProvider(
     return engine.createProvider(resolved, getApiKey, engineOpts).embed(text);
   }
 
-  return { chat, complete, embed };
+  // Said here too: the engine is loaded only when a request is made.
+  const isCli = engineId !== "ai-sdk" && engineId !== "tanstack";
+  return { chat, complete, embed, ...(isCli ? CLI_REQUEST : {}) };
 }

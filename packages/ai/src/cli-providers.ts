@@ -4,6 +4,14 @@
 // webview can't); the engines parse the CLI's stdout.
 
 import type { ProviderKind } from "./config-schema.ts";
+import type { AIProvider } from "./types.ts";
+
+/** What a request to a CLI has not: the binary gets the system prompt and all
+ *  the messages as one text, and no tools (engines/cli-bridge.ts). */
+export const CLI_REQUEST = {
+  ignoresTools: true,
+  keepsWholeHistory: true,
+} as const satisfies Partial<AIProvider>;
 
 export const CLAUDE_SUB_PROVIDER_ID = "claude-sub";
 export const CODEX_SUB_PROVIDER_ID = "codex-sub";

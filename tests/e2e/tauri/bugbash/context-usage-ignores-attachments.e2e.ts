@@ -64,6 +64,22 @@ async function openRowMenu(
   );
 }
 
+const readPercent = async (tauri: TauriFixtures["tauri"]): Promise<string> =>
+  String(
+    await tauri.evalJs(
+      `(() => { const b = document.querySelector('button[aria-label="Context usage"]'); return b ? (b.textContent || '').trim() : ''; })()`,
+    ),
+  );
+/** The files of the context bar, as they read. */
+const chips = async (tauri: TauriFixtures["tauri"]): Promise<string[]> =>
+  JSON.parse(
+    String(
+      await tauri.evalJs(
+        `(() => JSON.stringify(Array.from(document.querySelectorAll('.ai-panel .ai-context-chip-label'), (el) => el.textContent.trim())))()`,
+      ),
+    ),
+  ) as string[];
+
 describe("bugbash AI-2 context usage counts attachments", () => {
   test(
     "attaching the 15 KB sketch raises the context-usage percent",
@@ -73,33 +89,54 @@ describe("bugbash AI-2 context usage counts attachments", () => {
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      const readPercent = async (): Promise<string> =>
-        String(
-          await tauri.evalJs(
-            `(() => { const b = document.querySelector('button[aria-label="Context usage"]'); return b ? (b.textContent || '').trim() : ''; })()`,
-          ),
-        );
-
       const nav = screen.getByRole("navigation");
       await nav.getByText("guide.adoc").tap();
       await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
       // The tools arrive after the panel: the count of an empty chat is the
       // one that stays.
-      await expect.poll(readPercent).toMatch(/^[1-9]\d*% context$/);
-      const baseline = await settled(readPercent);
+      await expect.poll(() => readPercent(tauri)).toMatch(/^[1-9]\d*% context$/);
+      const baseline = await settled(() => readPercent(tauri));
 
-      // Control: the attachment really lands as a chip.
+      await expect.poll(() => chips(tauri)).toEqual(["guide.adoc"]);
+
       await screen.getByRole("textbox", /filtrar|filter/i).fill("sketch");
       await openRowMenu(tauri, "sketch.excalidraw");
       await screen.getByRole("menuitem", /add to chat/i).tap();
-      await expect(
-        screen.getByText("sketch.excalidraw", { exact: true }).last(),
-      ).toBeVisible();
+      await expect.poll(() => chips(tauri)).toContain("sketch.excalidraw");
+
+      // The guide is the open document again, whatever the menu did to it: the
+      // drawing is attached and not open.
+      await screen.getByRole("button", "Clear filter").tap();
+      await nav.getByText("guide.adoc").tap();
+      await expect(screen.getByRole("heading", "Sample guide")).toBeVisible();
+      await expect.poll(() => chips(tauri)).toEqual(["guide.adoc", "sketch.excalidraw"]);
 
       // About 15 KB are about 3.8k tokens of the 128k window: 2 points or more.
       await expect
-        .poll(async () => parseInt(await readPercent(), 10))
+        .poll(async () => parseInt(await readPercent(tauri), 10))
         .toBeGreaterThanOrEqual(parseInt(baseline, 10) + 2);
+    },
+  );
+
+  // MRK-238: the open drawing took the place of the attached one, and none was
+  // sent, with the chip on the screen.
+  test(
+    "a drawing that is open and then attached counts too, with one chip",
+    { platforms: ["tauri"], tags: ["bugbash"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await screen.getByRole("textbox", /filtrar|filter/i).fill("sketch");
+      await screen.getByRole("navigation").getByText("sketch.excalidraw").tap();
+      await expect.poll(() => chips(tauri)).toEqual(["sketch.excalidraw"]);
+      await expect.poll(() => readPercent(tauri)).toMatch(/^[1-9]\d*% context$/);
+      const baseline = await settled(() => readPercent(tauri));
+
+      await openRowMenu(tauri, "sketch.excalidraw");
+      await screen.getByRole("menuitem", /add to chat/i).tap();
+      await expect
+        .poll(async () => parseInt(await readPercent(tauri), 10))
+        .toBeGreaterThanOrEqual(parseInt(baseline, 10) + 2);
+      expect(await settled(() => chips(tauri))).toEqual(["sketch.excalidraw"]);
     },
   );
 });

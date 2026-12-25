@@ -8,7 +8,8 @@
  * The rule under test: a message sent while a reply is in course waits, and
  * every message that waits ends in exactly ONE of three ways: it is sent once,
  * in order; or its text is given back to the person (Stop, the conversation
- * closed or archived, the provider gone); or the person removes it with its ×.
+ * closed or archived, the provider gone, its context unreadable); or the
+ * person removes it with its ×.
  * Never two of these, never none. Its sender settles once, when that happens.
  *
  * Doubles, named as such: ControlledProvider (the project's mock provider is
@@ -251,7 +252,7 @@ type Act =
   | { kind: "remove"; chat: Chat; index: number }
   | { kind: "tools" | "chunk" | "finish" | "fail"; chat: Chat }
   | { kind: "show" | "close" | "archive" | "open"; chat: Chat }
-  | { kind: "provider"; on: boolean };
+  | { kind: "provider" | "context"; on: boolean };
 
 /** How the sender of a message settled. */
 type Outcome = "returned" | "ended" | "rejected";
@@ -288,6 +289,7 @@ interface Reached {
   removedBetweenOthers: number;
   stoppedWithTwo: number;
   providerGoneWithTwo: number;
+  unreadableWithTwo: number;
   closedWithOne: number;
   archivedWithOne: number;
   sentOffScreen: number;
@@ -296,12 +298,13 @@ interface Reached {
 interface Snap {
   acts: number;
   connected: boolean;
+  readable: boolean;
   shown: Chat | null;
   chats: ChatSnap[];
   messages: MessageSnap[];
   /** The ids of the requests, in the order the provider got them. */
   requests: number[];
-  /** The ids that the last act gave back, by conversation. */
+  /** The ids that the last act gave back, by conversation, as they read. */
   back: number[][];
   /** What waited in the conversation that the last act stopped. */
   stopped: { chat: Chat; ids: number[] } | null;
@@ -330,6 +333,8 @@ interface ChatApp {
   ids: string[];
   wires: string[];
   connected: boolean;
+  /** Whether the context of a message can be read. */
+  readable: boolean;
   /** The conversation of the act that runs: a turn that starts is its. */
   acting: Chat;
   starting: { chat: Chat; answer: (tools: AITool[]) => void }[];
@@ -355,8 +360,11 @@ function waitingIn(app: ChatApp, chat: Chat): number[] {
 }
 
 function giveBack(app: ChatApp, chat: Chat, draft: AiParkedDraft, onScreen: boolean): void {
-  for (const id of idsIn(draft.text)) {
-    app.back[chat]!.push(id);
+  const ids = idsIn(draft.text);
+  // What comes back goes before what the field has, so a second one of the
+  // same act reads first.
+  app.back[chat]!.unshift(...ids);
+  for (const id of ids) {
     app.messages.find((message) => message.id === id)?.given.push({ chat, onScreen });
     if (!onScreen) app.reached.givenOffScreen += 1;
   }
@@ -392,6 +400,10 @@ const chat = host<ChatApp, Act, null, Snap>({
       dispose,
       sessions: createAiChatSessions({
         getProvider: () => (app.connected ? provider : null),
+        getContext: () => {
+          if (!app.readable) throw new Error("controlled failure");
+          return undefined;
+        },
         getTools: () =>
           new Promise<AITool[]>((answer) => {
             app.starting.push({ chat: app.acting, answer });
@@ -408,6 +420,7 @@ const chat = host<ChatApp, Act, null, Snap>({
       ids,
       wires: ids.map((id) => sessions.storeFor(id)!.sessionId),
       connected: true,
+      readable: true,
       acting: 0,
       starting: [],
       detach: () => {},
@@ -424,6 +437,7 @@ const chat = host<ChatApp, Act, null, Snap>({
         removedBetweenOthers: 0,
         stoppedWithTwo: 0,
         providerGoneWithTwo: 0,
+        unreadableWithTwo: 0,
         closedWithOne: 0,
         archivedWithOne: 0,
         sentOffScreen: 0,
@@ -442,6 +456,10 @@ const chat = host<ChatApp, Act, null, Snap>({
     app.unmoved = [];
     if (a.kind === "provider") {
       app.connected = a.on;
+      return null;
+    }
+    if (a.kind === "context") {
+      app.readable = a.on;
       return null;
     }
     app.acting = a.chat;
@@ -513,7 +531,8 @@ const chat = host<ChatApp, Act, null, Snap>({
       case "finish":
       case "fail": {
         if (!app.connected && waiting.length >= 2) app.reached.providerGoneWithTwo += 1;
-        if (app.connected && waiting.length > 0) {
+        if (app.connected && !app.readable && waiting.length >= 2) app.reached.unreadableWithTwo += 1;
+        if (app.connected && app.readable && waiting.length > 0) {
           app.reached.sentAfterAnother += 1;
           if (a.kind === "fail") app.reached.sentAfterFailure += 1;
           if (app.shown !== a.chat) app.reached.sentOffScreen += 1;
@@ -552,6 +571,7 @@ const chat = host<ChatApp, Act, null, Snap>({
     return {
       acts: app.acts,
       connected: app.connected,
+      readable: app.readable,
       shown: app.shown,
       chats: CHATS.map((c) => {
         const store = app.sessions.storeFor(app.ids[c]!);
@@ -634,6 +654,14 @@ const GUIDE: readonly Act[] = [
   { kind: "provider", on: false },
   { kind: "finish", chat: 0 },
   { kind: "provider", on: true },
+  // The context cannot be read, with two that wait.
+  { kind: "send", chat: 0 },
+  { kind: "tools", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "send", chat: 0 },
+  { kind: "context", on: false },
+  { kind: "finish", chat: 0 },
+  { kind: "context", on: true },
   // One is sent while the other conversation is on the screen.
   { kind: "send", chat: 0 },
   { kind: "tools", chat: 0 },
@@ -668,7 +696,10 @@ export default test<Act>({
     const s = w.snapshots.chat;
     if (s.acts < GUIDE.length) return [choice<Act>(GUIDE[s.acts]!, 1)];
 
-    const out: Choice<Act>[] = [choice<Act>({ kind: "provider", on: !s.connected }, s.connected ? 1 : 4)];
+    const out: Choice<Act>[] = [
+      choice<Act>({ kind: "provider", on: !s.connected }, s.connected ? 1 : 4),
+      choice<Act>({ kind: "context", on: !s.readable }, s.readable ? 1 : 4),
+    ];
     for (const c of CHATS) {
       const { open, waiting, starting, replying } = s.chats[c]!;
       // A reply goes on in any conversation, also after it was closed.

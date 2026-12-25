@@ -2507,6 +2507,9 @@ describe("AiPanel — slash commands (omp#1)", () => {
     fire.click(baseElement.querySelector('[aria-label="Edit and resend"]')!);
     expect(baseElement.querySelectorAll(".ai-slash-item")).toHaveLength(0);
     expect(ta.value).toBe("q1");
+    // Later than a double press, which would not send it.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 501);
+    onTestFinished(() => clock.mockRestore());
     fire.keyDown(ta, { key: "Enter" });
     await waitFor(() => {
       expect(store.messages()).toEqual([

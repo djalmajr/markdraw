@@ -723,8 +723,8 @@ of the real sessions manager (`create-ai-chat-sessions.ts`), their real stores
 (`create-ai-drafts.ts`), all in `packages/ui/src/composables/`. A message sent
 while a reply is in course waits, and every message that waits has exactly one
 end: it is sent once, in order; or its text is given back to the person (Stop,
-the conversation closed or archived, the provider gone); or the person removes
-it with its ×. Its sender settles once, when that happens.
+the conversation closed or archived, the provider gone, its context
+unreadable); or the person removes it with its ×. Its sender settles once, when that happens.
 
 Local host (`host({...})`, no browser). Doubles, named as such in the test:
 
@@ -763,7 +763,7 @@ deliver two acts with no microtask between them, which the app cannot do.
 Actions, each for one conversation: **send**, **Stop** (`cancel`), **clear**,
 **remove** (one waiting message, by its id), **tools** (the list arrives),
 **chunk**, **finish**, **fail**, **show**, **close**, **archive**, **open**; and
-**provider** (gone, or back). The person acts on the conversation on the
+**provider** (gone, or back) and **context** (unreadable, or readable). The person acts on the conversation on the
 screen; a reply goes on in any of them, also after it was closed.
 
 Invariants asserted in `check` after every step, all named:
@@ -793,7 +793,8 @@ Invariants asserted in `check` after every step, all named:
   fails here and is not judged by the wrong promise.
 - `reach-*` — every run begins with a fixed list of acts (`GUIDE`) that goes
   through each case: sent after another, after a failure and off the screen,
-  removed from the middle, Stop and the provider gone with two waiting, closed
+  removed from the middle; Stop, the provider gone and the context unreadable
+  with two waiting; closed
   and archived with one waiting, given back off the screen. The other 40 steps
   are free.
 
@@ -804,8 +805,8 @@ bash packages/ui-races/tests/gate-chat-steering-queue.sh
 ```
 
 25 runs under `--conditions browser`, same policy as `gate.sh`; no pinned
-token — the search found no failure on the real code (2026-12-25: 1000/1000 runs, 76000 steps; the
-gate takes about 4 s on this machine).
+token — the search found no failure on the real code (2026-12-25: 300/300
+runs, 24900 steps; the gate takes about 4 s on this machine).
 Long search, when wanted:
 
 ```sh
@@ -821,12 +822,13 @@ is `create-ai-chat-store.ts` when none is named.
 
 | Plant (in the copy) | Assertion that fires |
 |---|---|
-| `drainQueue`: a second `sendTurn` of the same message after its sender settled | `one-fate` |
+| `drainQueue`: a second turn of the same message after its sender settled | `one-fate` |
 | `giveBackWaiting`: drop `setWaiting([])` (given back and also sent) | `one-fate` |
 | `drainQueue`: empty the queue when the reply failed | `never-lost` |
 | `sendMessage`: drop `...waiting` (the last one wins, the old queue) | `never-lost` |
 | `drainQueue`: empty the queue, and give nothing back, when the provider is gone | `never-lost` |
 | `drainQueue`: take the last one first | `in-order` |
+| `drainQueue`: give each message that cannot be made back by itself | `in-order` |
 | `giveBack` of `create-ai-drafts.ts`: use the first composer, whatever its conversation | `own-conversation` |
 | `cancel()`: drop `giveBackWaiting()` | `stop-gives-back` |
 | `closeSession` of `create-ai-chat-sessions.ts`: cancel every store | `others-unmoved` |

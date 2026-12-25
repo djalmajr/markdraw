@@ -22,6 +22,7 @@ import {
 } from "../composables/create-ai-drafts.ts";
 import {
   getSentContextItems,
+  isSameFile,
   type AiInlineReferenceHost,
 } from "../composables/create-app-state.ts";
 import { Button } from "./ui/button.tsx";
@@ -336,6 +337,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     else parkDraft(props.store);
     setEditing({ index, original: content });
     setInput(content);
+    joinedCommands = [];
     // Loading the turn bypasses the textarea's input event (where syncSlash /
     // syncSkill run) — open popovers from the abandoned draft would otherwise
     // capture the edit's Enter.
@@ -344,6 +346,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // message — those references were consumed at the original send and are
     // NOT re-tracked.
     setInlineRefs(new Map());
+    filledAt = performance.now();
     textarea?.focus();
   }
 
@@ -395,7 +398,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     setEditing(null);
     closeLists();
     placeCaret(restoreDraft(props.store));
+    filledAt = performance.now();
   }
+
+  // The Enter of a double press must not send what the first one just put in
+  // the field: a draft that came back, or a message to edit. The time is the one of a double click; writing anything ends it.
+  const DOUBLE_PRESS_MS = 500;
+  let filledAt = -Infinity;
 
   /** Focus the field with this selection, once its value landed. */
   function placeCaret(caret: AiParkedDraft["caret"]): void {
@@ -449,6 +458,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     // close explicitly or they'd float over the streaming reply.
     const draft = currentDraft();
     setInput("");
+    joinedCommands = [];
     closeLists();
     // The sent text keeps the inline tokens VERBATIM — the reorder + consume
     // pair runs before the send so the preamble matches the tokens' order.
@@ -458,7 +468,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     scrollerController.scrollToEnd();
     settleTokenConsumption(
       tracked,
-      props.store.sendMessage(expandIfSlashCommand(text), { draft }),
+      props.store.sendMessage(expandCommands(text, draft.commands ?? []), { draft }),
     );
   }
 
@@ -476,6 +486,33 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     const command = props.slashCommands?.find((c) => c.name === name);
     if (!command) return text;
     return expandSlashCommand(command.template, match[2] ?? "");
+  }
+
+  // The commands inside a text made of several (joinDrafts). They read as they
+  // were typed, and each is expanded in its place when the text is sent.
+  let joinedCommands: string[] = [];
+
+  /** `text` as it is sent. A joined command is a command still, also after the
+   *  person changed its words: it begins a paragraph with the same name. */
+  function expandCommands(text: string, joined: string[]): string {
+    if (joined.length === 0) return expandIfSlashCommand(text);
+    const nameOf = (command: string): string => /^\S*/.exec(command)![0];
+    const names = new Set(joined.map(nameOf));
+    // The longest first: one command can begin like another.
+    const whole = [...joined].sort((a, b) => b.length - a.length);
+    const out: string[] = [];
+    let rest = text;
+    while (rest) {
+      const as = whole.find(
+        (command) => rest.startsWith(command) && /^\s*(\n\n|$)/.test(rest.slice(command.length)),
+      );
+      const end = rest.indexOf("\n\n", as?.length ?? 0);
+      const part = end < 0 ? rest : rest.slice(0, end);
+      out.push(as || names.has(nameOf(part)) ? expandIfSlashCommand(part) : part);
+      if (end < 0) break;
+      rest = rest.slice(end + 2);
+    }
+    return out.join("\n\n");
   }
 
   // ── "/" command autocomplete ───────────────────────────────────────────
@@ -812,6 +849,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       text: input(),
       tokens: [...refs].map(([token, ref]): { token: string; ref: TrackedRef } => ({ token, ref })),
       items: itemsBehindTokens(refs.values()),
+      ...(joinedCommands.length ? { commands: joinedCommands } : {}),
       ...(textarea ? { caret: [textarea.selectionStart, textarea.selectionEnd] as const } : {}),
     };
   }
@@ -850,6 +888,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     const edit = draftRegistry.takeEdit(store.sessionId, (parked) => isStillThere(store, parked));
     setEditing(edit ? { index: edit.index, original: edit.original } : null);
     const draft = edit ?? draftRegistry.take(store.sessionId);
+    joinedCommands = draft?.commands ?? [];
     if (!draft) {
       setInput("");
       setInlineRefs(new Map());
@@ -889,7 +928,9 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     setInlineRefs(
       new Map(joined.tokens.map(({ token, ref }): [string, TrackedRef] => [token, ref])),
     );
+    joinedCommands = joined.commands ?? [];
     closeLists();
+    filledAt = performance.now();
     queueMicrotask(() => {
       if (joined.caret) textarea?.setSelectionRange(joined.caret[0], joined.caret[1]);
     });
@@ -1081,18 +1122,15 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     void sent.then(release, () => release());
   }
 
-  /** True when `file` is the document of the active-file chip. The folder
-   *  counts when both sides know theirs: two folders can hold the same path. */
+  /** True when `file` is the document of the active-file chip. */
   function isActiveFile(file: { kind?: string; path?: string; rootId?: string }): boolean {
     const active = props.activeFileContext;
     return (
       !!active &&
-      active.path !== undefined &&
-      file.path === active.path &&
       file.kind !== "folder" &&
       file.kind !== "dir" &&
       file.kind !== "selection" &&
-      (file.rootId === undefined || active.rootId === undefined || file.rootId === active.rootId)
+      isSameFile(file, active)
     );
   }
 
@@ -1347,6 +1385,11 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   }
 
   function onKeyDown(e: KeyboardEvent): void {
+    // Enter kept down is one Enter: it neither chooses twice nor sends.
+    if (e.key === "Enter" && !e.shiftKey && e.repeat) {
+      e.preventDefault();
+      return;
+    }
     // While the slash-command list is open, the arrows/Enter/Escape drive it
     // (same contract as the @-mention list below — the two never coexist:
     // mentions need an "@" token, slash needs a leading "/").
@@ -1426,6 +1469,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      if (performance.now() - filledAt < DOUBLE_PRESS_MS) return;
       submit();
     } else if (e.key === "Escape") {
       // A search without a result has no list to close, but it is still what
@@ -1804,6 +1848,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               placeholder={composerPlaceholder()}
               value={input()}
               onInput={(e) => {
+                filledAt = -Infinity;
+                if (!e.currentTarget.value.trim()) joinedCommands = [];
                 setInput(e.currentTarget.value);
                 reconcileTokens(e.currentTarget.value);
                 syncMention(e.currentTarget);

@@ -213,10 +213,10 @@ export interface AiChatStore {
   systemPrompt(): string | undefined;
   /** Characters of the next request, as it is sent: the text of the attached
    *  context (documents, selections, mentions, skills of `userMessage`), and
-   *  the conversation after the cut of the engine. */
+   *  the conversation, after the cut of an engine that cuts. */
   requestSize(userMessage: string): { context: number; conversation: number };
-  /** Resolve the tools the assistant may call — for the context-usage display.
-   *  Swallows errors (returns []), like the send path. */
+  /** Resolve the tools that go with a request — for the context-usage display.
+   *  None when the provider takes none. Swallows errors (returns []), like the send path. */
   listTools(): Promise<AITool[]>;
   /** The conversation id this store sends with every turn (`config.sessionId`
    *  or a generated uuid), stable for the chat's lifetime — the SAME after a
@@ -309,6 +309,9 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   // actually RUNS. This list is the queue; the signal above shows it.
   let waiting: (QueuedMessage & {
     opts?: SendOptions;
+    /** Why it could not be made. It keeps its place, and comes back with the
+     *  others of its kind when the rest was sent. */
+    failure?: AiChatError;
     settle: (outcome: SendOutcome) => void;
   })[] = [];
   let lastQueuedId = 0;
@@ -367,49 +370,65 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
   /** Send the waiting messages, one turn each, once the current turn settled.
    *  Each sender settles after its own turn, also a failed one, and a failure
-   *  does not stop the ones behind it. */
+   *  does not stop the ones behind it. The ones that could not be made come
+   *  back together at the end, in the order they were written. */
   async function drainQueue(): Promise<void> {
     while (waiting.length > 0 && !streaming()) {
-      if (!providerReady()) {
+      const next = waiting.find((message) => !message.failure);
+      if (!next || !providerReady()) {
         // None can go: all come back, in their order.
-        setError({ code: "no_provider" });
+        setError(next ? { code: "no_provider" } : waiting.at(-1)!.failure!);
         giveBackWaiting();
         return;
       }
-      const [next, ...rest] = waiting;
-      setWaiting(rest);
-      let outcome: SendOutcome = undefined;
+      const turn = makeTurn(messages(), next.text);
+      if ("failure" in turn) {
+        waiting = waiting.map((m) => (m === next ? { ...m, failure: turn.failure } : m));
+        continue;
+      }
+      setWaiting(waiting.filter((message) => message !== next));
       try {
-        outcome = await sendTurn(messages(), next!.text, next!.opts);
+        await sendTurn(turn, next.opts);
       } finally {
-        next!.settle(outcome);
+        next.settle();
       }
     }
   }
 
-  /** One user turn after `base`, and its reply. When the message cannot be
-   *  made (no provider, a failure while its context is read) nothing changes
-   *  in the conversation, and what the person wrote comes back. */
-  async function sendTurn(base: ChatTurn[], text: string, opts?: SendOptions): Promise<SendOutcome> {
-    let turn: ReturnType<typeof appendUserTurn>;
+  /** The user turn after `base`, or why it cannot be made (no provider, a
+   *  failure while its context is read): the typed message is NOT pushed into
+   *  the history when nothing can answer it. */
+  function makeTurn(
+    base: ChatTurn[],
+    text: string,
+  ): ReturnType<typeof appendUserTurn> | { failure: AiChatError } {
+    if (!providerReady()) return { failure: { code: "no_provider" } };
     try {
-      // Checked here (not only in runTurn) so the typed message is NOT pushed
-      // into history when nothing can answer it.
-      if (!providerReady()) {
-        setError({ code: "no_provider" });
-        return giveBack(opts?.draft ? [opts.draft] : []);
-      }
-      turn = appendUserTurn(base, text);
+      return appendUserTurn(base, text);
     } catch (e) {
-      setError({ code: "unknown", message: e instanceof Error ? e.message : String(e) });
-      return giveBack(opts?.draft ? [opts.draft] : []);
+      return { failure: { code: "unknown", message: e instanceof Error ? e.message : String(e) } };
     }
+  }
+
+  async function sendTurn(turn: ReturnType<typeof appendUserTurn>, opts?: SendOptions): Promise<void> {
     setError(null);
     setMessages(turn.history);
     await runTurn(turn.history, {
       ...(opts?.system !== undefined ? { system: opts.system } : {}),
       context: turn.context,
     });
+  }
+
+  /** Send now, then what waits. When it cannot be made, nothing changes in the
+   *  conversation, and what the person wrote comes back. */
+  async function sendNow(base: ChatTurn[], text: string, opts?: SendOptions): Promise<SendOutcome> {
+    const turn = makeTurn(base, text);
+    if ("failure" in turn) {
+      setError(turn.failure);
+      return giveBack(opts?.draft ? [opts.draft] : []);
+    }
+    await sendTurn(turn, opts);
+    await drainQueue();
   }
 
   async function sendMessage(text: string, opts?: SendOptions): Promise<SendOutcome> {
@@ -428,9 +447,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
         ]);
       });
     }
-    const outcome = await sendTurn(messages(), trimmed, opts);
-    await drainQueue();
-    return outcome;
+    return sendNow(messages(), trimmed, opts);
   }
 
   /** Re-run the trailing user turn: drops the last assistant reply (when one is
@@ -468,12 +485,10 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
     if (messages()[index]?.role !== "user") return;
     const trimmed = text.trim();
     if (!trimmed) return;
-    // The history is cut only when the new turn exists (sendTurn): the cut
+    // The history is cut only when the new turn exists (sendNow): the cut
     // persists through the sessions effect, so a no-provider edit would
     // otherwise permanently delete the later turns.
-    const outcome = await sendTurn(messages().slice(0, index), trimmed, opts);
-    await drainQueue();
-    return outcome;
+    return sendNow(messages().slice(0, index), trimmed, opts);
   }
 
   /** The `file` of a finished call that names one, or nothing to add. The app's
@@ -738,14 +753,14 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
   function requestSize(userMessage: string): { context: number; conversation: number } {
     const context =
       resolveContext([...messages(), { role: "user", content: userMessage }]).preamble ?? "";
-    // The engine cuts the whole request, the attached text included.
-    const sent = compactMessages<AIMessage>(
-      [
-        ...messages().filter(isForTheModel).map(({ role, content }) => ({ role, content })),
-        { role: "user", content: context },
-      ],
-      MAX_CONTEXT_MESSAGES,
-    );
+    const request: AIMessage[] = [
+      ...messages().filter(isForTheModel).map(({ role, content }) => ({ role, content })),
+      { role: "user", content: context },
+    ];
+    // An engine that cuts does it with the attached text included.
+    const sent = config.getProvider()?.keepsWholeHistory
+      ? request
+      : compactMessages(request, MAX_CONTEXT_MESSAGES);
     return {
       context: context.length,
       conversation: sent.slice(0, -1).reduce((n, message) => n + message.content.length, 0),
@@ -754,6 +769,7 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
 
   async function listTools(): Promise<AITool[]> {
     try {
+      if (config.getProvider()?.ignoresTools) return [];
       return config.getTools ? await config.getTools(config.getMode?.()) : [];
     } catch {
       return [];
