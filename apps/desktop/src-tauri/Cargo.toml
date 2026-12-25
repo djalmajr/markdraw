@@ -142,6 +142,9 @@ wayland-protocols = { version = "0.32", features = ["client"] }
 # Keep the hidden menu bar's accelerators alive (hide_window_menu). Same
 # version Tauri's GTK runtime uses.
 gtk = "0.19"
+# Hear that the page process ended (page_ends.rs): Tauri does not tell it on
+# Linux. Same version and features as Tauri.
+webkit2gtk = { version = "3", features = ["v2_40"] }
 # Connect to Hyprland's IPC socket with a timeout (hyprland.rs); std's
 # UnixStream has no connect_timeout. Already in the tree via tokio.
 socket2 = "0.6"

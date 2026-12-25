@@ -14,9 +14,12 @@ coverage:
   - `packages/ui/src/components/empty-state.vtest.tsx:145`
   - `packages/ui/src/components/empty-state.vtest.tsx:164`
   - `tests/e2e/tauri/recent-files-follow-the-person.e2e.ts`
+  - `tests/e2e/tauri/page-process-ends.e2e.ts`
+  - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
 files:
   - packages/ui/src/components/empty-state.tsx
   - apps/desktop/src/lib/folder.ts
+  - apps/desktop/src/lib/safe-opening.ts
   - packages/core/src/recent-folders.ts
   - packages/core/src/favorites.ts
 start: recents
@@ -39,6 +42,7 @@ Voltar a uma pasta usada antes, sem passar pelo seletor de pastas.
 5. **Clicar em "Clear"** → a lista de recentes esvazia.
 6. Variação: com os recentes vazios, o bloco não é exibido.
 7. Variação: um arquivo aberto na árvore com **duplo clique** também aparece em "Recent"; um que só foi visto com um clique, não. Renomeado ou movido no app, ele continua no mesmo lugar da lista com o nome novo; movido para a lixeira, sai dela.
+8. Variação (Linux): quando o processo que desenha a página termina sozinho, a janela carrega de novo, com as pastas e as abas salvas. Na terceira vez em um minuto, as pastas abrem sem as abas, e o aviso "The window stopped several times" fica na tela com os arquivos que estavam abertos; as abas voltam na próxima vez que o app abrir. Um arquivo pedido de fora do app (duplo clique no gerenciador de arquivos) enquanto a janela estava parada abre quando ela volta, e um que já abriu não abre de novo. O texto que não foi salvo se perde.
 
 ## Resultado esperado
 A pasta reabre a partir dos recentes; pin, remoção e limpeza refletem na lista.
