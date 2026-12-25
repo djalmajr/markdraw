@@ -2,7 +2,7 @@
 // Pure (no Date / no IO) so it's trivially testable; the host adds the
 // timestamped filename and writes the file.
 
-import type { ChatTurn } from "../composables/create-ai-chat-store.ts";
+import { toolSourceLabel, type ChatTurn } from "../composables/create-ai-chat-store.ts";
 
 const ROLE_HEADING: Record<ChatTurn["role"], string> = {
   user: "You",
@@ -22,7 +22,8 @@ export function formatChatTranscript(title: string, turns: ChatTurn[]): string {
     }
     if (turn.tools?.length) {
       for (const t of turn.tools) {
-        const src = t.source && t.source !== "app" ? ` · ${t.source}` : "";
+        const source = toolSourceLabel(t);
+        const src = source ? ` · ${source}` : "";
         lines.push(`- 🛠 \`${t.toolName}\`${src} — ${t.status}`);
       }
       lines.push("");

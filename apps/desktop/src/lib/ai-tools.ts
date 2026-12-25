@@ -539,7 +539,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
   }
 
   // ── Live plan tool (gated on the updatePlan dep) ─────────────────────────
-  // Runs WITHOUT approval (source "app" defaults to the auto tier): it only
+  // Runs WITHOUT approval (the app's own tools default to the auto tier): it only
   // mutates UI state — no file, no document, nothing the user must gate.
   const updatePlan = deps.updatePlan;
   if (updatePlan) {
@@ -896,7 +896,16 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     tools.push(readFile, createFolder, createFile, editFile);
   }
 
-  return tools;
+  // The mark that says these are the app's own (see `AITool.inApp`).
+  return tools.map((tool) => ({ ...tool, inApp: true as const }));
+}
+
+/** The tools of one chat turn. A server can be named "app" and offer a tool of
+ *  the same full name as one of the app's: that one is left out, so a call the
+ *  person reads as the app's never runs in the server. */
+export function mergeChatTools(inProcess: readonly AITool[], mcp: readonly AITool[]): AITool[] {
+  const own = new Set(inProcess.map((tool) => tool.name));
+  return [...inProcess, ...mcp.filter((tool) => !own.has(tool.name))];
 }
 
 /** Cap for app__read_file so a huge file can't blow the model's context. */

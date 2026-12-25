@@ -551,3 +551,27 @@ describe("the failure of a reply and the place of a changed file (MRK-236)", () 
     expect(capped!.error!.message!.length).toBeLessThan(MAX_MESSAGE_CONTENT_CHARS + 100);
   });
 });
+
+describe("what a newer version adds is read, and does not stop an older one (MRK-237, MRK-242)", () => {
+  const meta = { id: "a", title: "A", createdAt: 1, lastActiveAt: 1, isArchived: false, isOpen: true };
+
+  it("keeps the mode of a conversation, and reads one without it or with an unknown one", () => {
+    setChatSessionsIndex({ sessions: [{ ...meta, mode: "ask" }, { ...meta, id: "b" }], activeId: "a" });
+    expect(getChatSessionsIndex()!.sessions.map((s) => s.mode)).toEqual(["ask", undefined]);
+    const raw = JSON.parse(localStorage.getItem("markdraw-ai-chat-sessions")!);
+    raw.sessions[0].mode = "a mode of tomorrow";
+    localStorage.setItem("markdraw-ai-chat-sessions", JSON.stringify(raw));
+    expect(getChatSessionsIndex()!.sessions.map((s) => [s.id, s.mode])).toEqual([["a", undefined], ["b", undefined]]);
+  });
+
+  it("an interrupted call is kept with a status that every version knows", () => {
+    const tool = toPersistedTool({ toolCallId: "c", toolName: "app__x", source: "app", inApp: true, status: "interrupted" });
+    setChatMessages("a", [{ role: "assistant", content: "", tools: [tool], interrupted: true }]);
+    const [raw] = JSON.parse(localStorage.getItem("markdraw-ai-chat-msgs-a")!);
+    // The values that the released versions accept; any other drops the message.
+    expect(["running", "done", "error"]).toContain(raw.tools[0].status);
+    const [message] = getChatMessages("a");
+    expect(message!.interrupted).toBe(true);
+    expect(message!.tools![0]).toMatchObject({ inApp: true, interrupted: true });
+  });
+});

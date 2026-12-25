@@ -1,6 +1,7 @@
 import { createMemo, onCleanup, Show } from "solid-js";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { APP_TOOL_SOURCE } from "../composables/create-ai-chat-store.ts";
 import { Confirmation, type ConfirmationLabels } from "./ai-elements/confirmation.tsx";
 import type { McpApprovalRequest } from "./mcp-approval-dialog.tsx";
 
@@ -10,6 +11,8 @@ import type { McpApprovalRequest } from "./mcp-approval-dialog.tsx";
 export interface AiToolApprovalToolRequest {
   toolName: string;
   source?: string;
+  /** The tool is the app's own: the card says so by the name of the app. */
+  inApp?: boolean;
   args?: unknown;
   decide: (approved: boolean) => void;
 }
@@ -152,6 +155,7 @@ export function AiToolApproval(props: AiToolApprovalProps) {
       </Show>
       <Show when={props.toolRequest} keyed>
         {(req) => {
+          const source = req.inApp ? APP_TOOL_SOURCE : req.source;
           return (
             <ApprovalCard
               decisionKey={req}
@@ -159,8 +163,8 @@ export function AiToolApproval(props: AiToolApprovalProps) {
               toolName={req.toolName}
               description={
                 `${(useLocale(), m.ai_tool_approval_tool())}: ${req.toolName}` +
-                (req.source
-                  ? ` · ${(useLocale(), m.ai_tool_approval_source())}: ${req.source}`
+                (source
+                  ? ` · ${(useLocale(), m.ai_tool_approval_source())}: ${source}`
                   : "")
               }
               args={isEmptyArgs(req.args) ? emptyArgs() : req.args}

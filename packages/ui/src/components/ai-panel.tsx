@@ -153,7 +153,7 @@ export interface AiPanelProps {
   mentionFiles?: AiMentionEntry[];
   /** An entry was @-mentioned — host resolves it (file content / folder
    *  listing) + attaches it as a context chip. */
-  onMention?: (file: AiMentionEntry) => void;
+  onMention?: (file: AiMentionEntry) => void | Promise<void>;
   /** File-backed slash commands for the composer's "/" autocomplete. A sent
    *  "/name args" expands the matching template before reaching the store. */
   slashCommands?: SlashCommandDef[];
@@ -680,6 +680,37 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     else setPendingRemovals((prev) => new Set(prev).add(mentionIdentity(entry)));
   }
 
+  // Reads of the host not ended yet, by mention identity.
+  const readsInFlight = new Map<string, number>();
+
+  /** Ask the host to attach a mention. A read that ended without an item (the
+   *  file cannot be read) lands nothing, so a removal must stop waiting for
+   *  it: it would take the file out when the person adds it again. */
+  function readMention(entry: AiMentionEntry): void {
+    const reading = props.onMention?.(entry);
+    // A host that does not say when it ended: the removal waits for the item.
+    if (!(reading instanceof Promise)) return;
+    const identity = mentionIdentity(entry);
+    readsInFlight.set(identity, (readsInFlight.get(identity) ?? 0) + 1);
+    const ended = (): void => {
+      const left = (readsInFlight.get(identity) ?? 1) - 1;
+      if (left > 0) {
+        readsInFlight.set(identity, left);
+        return;
+      }
+      readsInFlight.delete(identity);
+      // An item that did land is taken out first, by the sweep below.
+      flush();
+      setPendingRemovals((prev) => {
+        if (!prev.has(identity)) return prev;
+        const next = new Set(prev);
+        next.delete(identity);
+        return next;
+      });
+    };
+    void reading.then(ended, ended);
+  }
+
   /** Remove the context item behind a tracked ref. Item refs remove by id
    *  directly — their item existed when the token was born, so no
    *  pendingRemovals path applies. */
@@ -765,7 +796,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             item.kind === mentionItemKind(ref.entry) &&
             item.label === ref.entry.label),
       );
-      if (!captured) props.onMention?.(ref.entry);
+      if (!captured) readMention(ref.entry);
     }
   }
 
@@ -1216,7 +1247,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       next.delete(mentionIdentity(file));
       return next;
     });
-    props.onMention?.(file);
+    readMention(file);
     queueMicrotask(() => {
       ta.focus();
       ta.setSelectionRange(before.length, before.length);
@@ -1390,6 +1421,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
                   reasoningMs={msg.reasoningMs}
                   sources={msg.sources}
                   incomplete={msg.incomplete}
+                  interrupted={msg.interrupted}
                   error={msg.error}
                   errorIsNew={msg.error !== undefined && msg.error === props.store.error()}
                   onOpenFile={props.store.openFile}
