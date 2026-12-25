@@ -555,7 +555,9 @@ export function createAiChatStore(config: AiChatStoreConfig): AiChatStore {
           if (unanswered) continue;
           setToolActivity((prev) =>
             prev.map((a) =>
-              a.toolCallId === part.toolCallId
+              // Only the open call: some providers use the same id again in the
+              // next step, and a call that ended keeps its own result.
+              a.toolCallId === part.toolCallId && a.status === "running"
                 ? {
                     ...a,
                     status: isError ? "error" : "done",

@@ -115,10 +115,90 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
       await tab(tauri, 0);
       await expect.poll(async () => (await seen(tauri)).card).toBe("first.md");
       await screen.getByRole("button", "Reject").tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected first.md · Markdraw"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected first.md"]);
       expect(existsSync(join(wsRoot, "first.md"))).toBe(false);
     },
   );
+
+  // The two ways a person hides the panel. The button of the panel hides it
+  // with the Outline in front; the reader mode, with the chat in front.
+  for (const [way, front] of [
+    ["the reader mode", "chat"],
+    ["its button", "toc"],
+  ] as const) {
+    test(
+      `a request of a chat that is not on screen opens the panel hidden by ${way}, and moves nobody to that chat`,
+      { platforms: ["tauri"] },
+      async ({ screen, tauri, wsRoot }) => {
+        await chooseMode(tauri, "Ask");
+        await screen.getByRole("button", "New chat").tap();
+        await expect.poll(async () => (await seen(tauri)).active).toBe(1);
+        await tab(tauri, 0);
+        await expect.poll(async () => (await seen(tauri)).active).toBe(0);
+        const composer = screen.getByPlaceholder(/ask about|ask anything/i);
+        await composer.fill(
+          `#mock-tool app__create_file ${JSON.stringify({ path: "late.md", content: "# New\n" })}`,
+        );
+        // Send in the first chat, then the second chat in front, then hide the
+        // panel, in one task of the page: the app asks the backend for the tools
+        // before the request, and that answer cannot come in the same task.
+        const before = JSON.parse(
+          String(
+            await tauri.evalJs(`(async () => {
+              const drawn = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+              const press = async (selector, index = 0) => {
+                const el = document.querySelectorAll(selector)[index];
+                if (!(el instanceof HTMLElement)) throw new Error(selector + ' not found');
+                el.click();
+                await drawn();
+              };
+              await press('.ai-panel [aria-label="Send"]');
+              await press('[data-rp-tab^="chat:"]', 1);
+              if (${JSON.stringify(front)} === 'toc') {
+                await press('[aria-label="Toggle table of contents"]');
+                await press('[aria-label="Toggle table of contents"]');
+              } else {
+                window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F11', bubbles: true, cancelable: true }));
+                await drawn();
+              }
+              return JSON.stringify({
+                panel: getComputedStyle(document.querySelector('.toc-panel')).display,
+                marks: document.querySelectorAll('.rp-tab-awaiting').length,
+              });
+            })()`),
+          ),
+        ) as { panel: string; marks: number };
+        expect(before).toEqual({ panel: "none", marks: 0 });
+
+        const now = async () =>
+          JSON.parse(
+            String(
+              await tauri.evalJs(`(() => {
+                const tabs = Array.from(document.querySelectorAll('[data-rp-tab]'));
+                const chats = tabs.filter((tab) => tab.dataset.rpTab.startsWith('chat:'));
+                const front = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true');
+                const accept = Array.from(document.querySelectorAll('.ai-messages-wrap button')).filter((b) => b.textContent.trim() === 'Accept');
+                return JSON.stringify({
+                  shown: document.querySelector('.toc-panel').getBoundingClientRect().width > 0,
+                  marked: chats.flatMap((tab, i) => tab.querySelector('[role="img"][aria-label="Waiting for your decision"]') ? [i] : []),
+                  front: front ? (front.dataset.rpTab === 'toc' ? 'toc' : chats.indexOf(front)) : null,
+                  cards: accept.length,
+                });
+              })()`),
+            ),
+          ) as { shown: boolean; marked: number[]; front: number | "toc" | null; cards: number };
+        const waiting = { shown: true, marked: [0], front: front === "toc" ? "toc" : 1, cards: 0 };
+        await expect.poll(now).toEqual(waiting);
+        expect(await settled(now)).toEqual(waiting);
+
+        await tab(tauri, 0);
+        await expect.poll(async () => (await seen(tauri)).card).toBe("late.md");
+        expect(existsSync(join(wsRoot, "late.md"))).toBe(false);
+        await screen.getByRole("button", "Accept").tap();
+        await expect.poll(() => existsSync(join(wsRoot, "late.md"))).toBe(true);
+      },
+    );
+  }
 
   test(
     "Stop leaves the call interrupted, also after the chat is closed and opened again",
@@ -127,14 +207,14 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
       await chooseMode(tauri, "Ask");
       await askForFile(screen, tauri, "never.md");
       await screen.getByRole("button", "Stop").tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md · Markdraw"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md"]);
       await expect(screen.getByText("Response stopped before it finished.")).toBeVisible();
 
       await screen.getByRole("button", { name: "Close" }).last().tap();
       await expect.poll(async () => (await seen(tauri)).rows).toEqual([]);
       await screen.getByRole("button", "Chat history").tap();
       await screen.getByText(/^#mock-tool app__create_file/).last().tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md · Markdraw"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md"]);
       expect(existsSync(join(wsRoot, "never.md"))).toBe(false);
     },
   );
@@ -149,7 +229,7 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
       await expect.poll(async () => (await seen(tauri)).card).toBe(null);
       await screen.getByRole("button", "Chat history").tap();
       await screen.getByText(/^#mock-tool app__create_file/).last().tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md · Markdraw"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md"]);
       expect(await settled(() => seen(tauri))).toMatchObject({ card: null, marked: [] });
       expect(existsSync(join(wsRoot, "never.md"))).toBe(false);
     },
@@ -173,7 +253,7 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
         );
         await screen.getByRole("menuitem", "Close Workspace").tap();
         await expect.poll(folders).toBe(1);
-        await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected never.md · Markdraw"]);
+        await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected never.md"]);
         expect((await seen(tauri)).card).toBe(null);
         expect([wsRoot, other].filter((root) => existsSync(join(root, "never.md")))).toEqual([]);
       } finally {

@@ -7,6 +7,7 @@ import { createRoot, flush } from "solid-js";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { withApproval } from "@markdraw/ai/approval-policy.ts";
+import { aiSdkEngine } from "@markdraw/ai/engines/ai-sdk.ts";
 import { createMockProvider } from "@markdraw/ai/mock-provider.ts";
 import type { AIProvider, AITool, ChatOptions } from "@markdraw/ai/types.ts";
 import { setChatMessages, setChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
@@ -314,8 +315,8 @@ describe("the request belongs to the conversation that asked (MRK-237)", () => {
 
 describe("a call that never ended (MRK-237)", () => {
   it.each([
-    ["en", "Stop", "Interrupted a.md · Markdraw", "Response stopped before it finished."],
-    ["pt-BR", "Parar", "Interrompido a.md · Markdraw", "A resposta parou antes do fim."],
+    ["en", "Stop", "Interrupted a.md", "Response stopped before it finished."],
+    ["pt-BR", "Parar", "Interrompido a.md", "A resposta parou antes do fim."],
   ] as const)("Stop leaves it interrupted, not rejected (%s)", async (locale, stop, row, turn) => {
     const { chat, waitsIn, press, wrote } = app();
     act(() => switchLocale(locale));
@@ -338,7 +339,7 @@ describe("a call that never ended (MRK-237)", () => {
     press("Stop");
     await reply;
     flush();
-    expect(rows()).toEqual(["Rejected a.md · Markdraw", "Interrupted b.md · Markdraw"]);
+    expect(rows()).toEqual(["Rejected a.md", "Interrupted b.md"]);
   });
 
   const nothingRuns = () => {
@@ -355,7 +356,7 @@ describe("a call that never ended (MRK-237)", () => {
     act(() => state.closeChat(id));
     await reply;
     act(() => state.openChatFromHistory(id));
-    expect(rows()).toEqual(["Interrupted a.md · Markdraw"]);
+    expect(rows()).toEqual(["Interrupted a.md"]);
     expect(screen.getByText("Response stopped before it finished.")).toBeTruthy();
     expect(card()).toBeNull();
     nothingRuns();
@@ -366,7 +367,7 @@ describe("a call that never ended (MRK-237)", () => {
     const { id } = chat(ask("a.md"));
     await waitsIn(id);
     act(() => state.forkChat(id));
-    expect(rows()).toEqual(["Interrupted a.md · Markdraw"]);
+    expect(rows()).toEqual(["Interrupted a.md"]);
     expect(card()).toBeNull();
     nothingRuns();
     show(id);
@@ -451,7 +452,7 @@ describe("a tool of the app and one of a server named \"app\" (MRK-240)", () => 
     await reply;
     flush();
     const says = () => {
-      expect(rows()).toEqual([`Ran a.md · ${name}`]);
+      expect(rows()).toEqual([ofServer ? "Ran a.md · app" : "Ran a.md"]);
       act(() => state.exportChat(id));
       expect(exported.pop()).toContain(`- 🛠 \`app__write\` · ${name} — done`);
     };
@@ -624,5 +625,230 @@ describe("each conversation has its mode (MRK-242)", () => {
     await reply;
     expect(turns[0]!.system).toBeUndefined();
     expect(turns[0]!.tools!.map((tool) => tool.approval)).toEqual(["prompt"]);
+  });
+});
+
+/** The real engine over a fake network. Each entry of `steps` is one answer of
+ *  the model: the paths it asks to write, all in one step; "hang" never ends;
+ *  after the last one it answers with text. `hold` keeps the first answer. */
+function engine(
+  streaming: boolean,
+  steps: (string[] | "hang")[],
+  { limit, hold, sameIds }: { limit?: number; hold?: Promise<void>; sameIds?: boolean } = {},
+): AIProvider & { requests: { tools?: unknown[] }[] } {
+  const requests: { tools?: unknown[] }[] = [];
+  let ids = 0;
+  const network = async (_input: unknown, init?: RequestInit): Promise<Response> => {
+    const step = steps[requests.length];
+    requests.push(JSON.parse(String(init?.body)));
+    if (requests.length === 1) await hold;
+    if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (step === "hang") {
+      return new Response(new ReadableStream({}), { headers: { "content-type": "text/event-stream" } });
+    }
+    const message = step
+      ? {
+          role: "assistant",
+          content: null,
+          tool_calls: step.map((path, index) => ({
+            index,
+            id: sameIds ? `call_${index}` : `call_${ids++}`,
+            type: "function",
+            function: { name: "app__write", arguments: JSON.stringify({ path }) },
+          })),
+        }
+      : { role: "assistant", content: "All of it is done." };
+    const finish_reason = step ? "tool_calls" : "stop";
+    const head = { id: "c", created: 0, model: "m" };
+    if (!streaming) {
+      return Response.json({ ...head, object: "chat.completion", choices: [{ index: 0, message, finish_reason }] });
+    }
+    const chunk = (delta: unknown, finish: string | null) =>
+      `data: ${JSON.stringify({ ...head, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+    return new Response(`${chunk(message, null)}${chunk({}, finish_reason)}data: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  const provider = aiSdkEngine.createProvider(
+    {
+      id: "test/m",
+      providerId: "test",
+      modelId: "m",
+      model: { name: "m" },
+      provider: {
+        kind: "openai-compatible",
+        name: "Test",
+        options: { baseURL: "http://fake.test/v1" },
+        models: { m: { name: "m" } },
+      },
+    },
+    async () => "key",
+    {
+      fetch: Object.assign(network, { preconnect: () => {} }) as unknown as typeof fetch,
+      streaming,
+      ...(limit ? { streamInactivityMs: limit } : {}),
+    } as Parameters<typeof aiSdkEngine.createProvider>[2],
+  );
+  return Object.assign(provider, { requests });
+}
+
+const pause = async (ms: number) => {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  flush();
+};
+const STOPPED = "Response stopped before it finished.";
+
+describe.each([
+  ["buffered, the default", false],
+  ["streaming", true],
+])("on the real engine, %s", (_, streaming) => {
+  /** The card of this file, and the row that runs behind it. */
+  const nextCard = (path: string) =>
+    waitFor(() => {
+      expect(asked()).toContain(path);
+      expect(rows()).toContain(`Running ${path}`);
+    });
+
+  it("Stop at the first request: interrupted, with the words, and nothing runs", async () => {
+    const { chat, press, wrote } = app({ provider: engine(streaming, [["a.md"]]) });
+    const { reply } = chat("go");
+    await nextCard("a.md");
+    press("Stop");
+    await reply;
+    flush();
+    expect(rows()).toEqual(["Interrupted a.md"]);
+    expect(screen.getByText(STOPPED)).toBeTruthy();
+    expect(wrote).toEqual([]);
+  });
+
+  it("Stop after an accepted step: the file that was written stays as done", async () => {
+    const { chat, press, wrote } = app({ provider: engine(streaming, [["a.md"], ["b.md"]]) });
+    const { reply } = chat("go");
+    await nextCard("a.md");
+    press("Accept");
+    await nextCard("b.md");
+    press("Stop");
+    await reply;
+    flush();
+    expect(rows()).toEqual(["Ran a.md", "Interrupted b.md"]);
+    expect(screen.getByText(STOPPED)).toBeTruthy();
+    expect(wrote).toEqual(["a.md"]);
+  });
+
+  it("three calls in one step ask in order and keep each its own state", async () => {
+    const { chat, press, wrote } = app({ provider: engine(streaming, [["a.md", "b.md", "c.md"]]) });
+    const { reply } = chat("go");
+    await nextCard("a.md");
+    press("Reject");
+    await nextCard("b.md");
+    press("Accept");
+    await nextCard("c.md");
+    // The states are on the screen while the third one still waits.
+    await waitFor(() => expect(rows()).toEqual(["Rejected a.md", "Ran b.md", "Running c.md"]));
+    press("Stop");
+    await reply;
+    flush();
+    expect(rows()).toEqual(["Rejected a.md", "Ran b.md", "Interrupted c.md"]);
+    expect(wrote).toEqual(["b.md"]);
+  });
+
+  it("a reply to its end shows each call once, also when the provider uses an id again", async () => {
+    const { state, chat, press, wrote } = app({
+      provider: engine(streaming, [["a.md"], ["b.md"]], { sameIds: true }),
+    });
+    const { id, reply } = chat("go");
+    await nextCard("a.md");
+    press("Reject");
+    await nextCard("b.md");
+    press("Accept");
+    await reply;
+    flush();
+    expect(rows()).toEqual(["Rejected a.md", "Ran b.md"]);
+    expect(wrote).toEqual(["b.md"]);
+    const last = state.aiSessions.storeFor(id)!.messages().at(-1)!;
+    expect(last.content).toBe("All of it is done.");
+    expect(last.interrupted).toBeUndefined();
+    // The mark of the app came with each call.
+    expect(last.tools!.map((tool) => tool.inApp)).toEqual([true, true]);
+  });
+
+  it("a server named \"app\" is told apart", async () => {
+    const { chat, press } = app({ provider: engine(streaming, [["a.md"]]), ofServer: true });
+    const { reply } = chat("go");
+    await waitFor(() => expect(asked()).toContain("a.md"));
+    expect(screen.getByText(/^Tool: app__write/).textContent).toBe("Tool: app__write · Source: app");
+    press("Accept");
+    await reply;
+    flush();
+    expect(rows()).toEqual(["Ran a.md · app"]);
+  });
+
+  it.each(["closeChat", "archiveChat"] as const)("%s while it waits, opened again: interrupted", async (close) => {
+    const { state, chat, wrote } = app({ provider: engine(streaming, [["a.md"]]) });
+    const { id, reply } = chat("go");
+    await nextCard("a.md");
+    act(() => state[close](id));
+    await reply;
+    act(() => state.openChatFromHistory(id));
+    expect(rows()).toEqual(["Interrupted a.md"]);
+    expect(screen.getByText(STOPPED)).toBeTruthy();
+    expect(wrote).toEqual([]);
+  });
+
+  it("two chats ask at once: each has its own card", async () => {
+    const { chat, waitsIn, show, press, wrote } = app({ provider: engine(streaming, [["a.md"], ["b.md"]]) });
+    const a = chat("go");
+    await waitsIn(a.id);
+    const b = chat("go");
+    await waitsIn(b.id);
+    expect(asked()).toContain("b.md");
+    show(a.id);
+    await nextCard("a.md");
+    press("Accept");
+    await a.reply;
+    flush();
+    expect(wrote).toEqual(["a.md"]);
+    expect(mark(a.id)).toBeNull();
+    expect(mark(b.id)).not.toBeNull();
+  });
+
+  it.each([
+    ["ask", "build"],
+    ["build", "ask"],
+    ["plan", "build"],
+  ] as const)("a reply that began in %s ends in it after a change to %s", async (from, to) => {
+    let go = () => {};
+    const hold = new Promise<void>((resolve) => (go = resolve));
+    const plans: string[] = [];
+    const provider = engine(streaming, from === "plan" ? [] : [["a.md"]], { hold });
+    const { state, chat, press, wrote } = app({ provider, onPlan: (text) => plans.push(text) });
+    const { reply } = chat("go", from);
+    await waitFor(() => expect(provider.requests).toHaveLength(1));
+    act(() => state.setAiMode(to));
+    go();
+    if (from === "ask") {
+      await nextCard("a.md");
+      expect(wrote).toEqual([]);
+      press("Accept");
+    }
+    await reply;
+    flush();
+    expect(wrote).toEqual(from === "plan" ? [] : ["a.md"]);
+    expect(provider.requests[0]!.tools === undefined).toBe(from === "plan");
+    expect(plans).toEqual(from === "plan" ? ["All of it is done."] : []);
+  });
+
+  it("a request waits for longer than the limit of silence, and the answer still counts", async () => {
+    const { chat, press, wrote } = app({ provider: engine(streaming, [["a.md"]], { limit: 120 }) });
+    const { reply } = chat("go");
+    await nextCard("a.md");
+    await pause(400);
+    expect(asked()).toContain("a.md");
+    press("Accept");
+    await reply;
+    flush();
+    expect(wrote).toEqual(["a.md"]);
+    expect(rows()).toEqual(["Ran a.md"]);
+    expect(document.querySelector(".ai-error")).toBeNull();
   });
 });

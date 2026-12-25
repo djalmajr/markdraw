@@ -757,7 +757,8 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
         : tool.status === "error"
           ? "output-error"
           : "output-available";
-    const source = toolSourceLabel(tool);
+    // Only a server says its id: the app's name in every row would be noise.
+    const source = tool.inApp ? undefined : toolSourceLabel(tool);
     const sourceSuffix = source ? ` · ${source}` : "";
     return (
       <div>

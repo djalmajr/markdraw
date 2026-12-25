@@ -54,7 +54,7 @@ Deixar o assistente ler o workspace mantendo o controle sobre as ações.
 5. **Clicar na linha de um arquivo criado ou alterado** (com o mock: `#mock-tool app__create_file {"path": "a.md"}`), ou pressionar Enter nela → o arquivo abre. Se ele não existe mais, o aviso "This file is no longer there." aparece; se a pasta dele foi fechada, aparece "The folder of this file is closed.", e nenhuma pasta é aberta. Um arquivo que o aplicativo não sabe qual é, ou que está fora das pastas abertas, é só texto.
 6. Variações: cartões simultâneos de ferramentas internas e de MCP aparecem lado a lado, cada um decidindo uma vez; argumentos hostis são renderizados escapados; desmontar o cartão não conta como recusa.
 7. Com um cartão aberto, **abrir outro chat** (aba, "New chat" ou histórico) → o outro chat não mostra o cartão, e a aba de quem pediu mostra a marca "Waiting for your decision". Voltar a ela mostra o cartão de novo. Dois chats podem pedir ao mesmo tempo: cada um mostra o seu, e responder um não mexe no outro.
-8. No cartão ("Source") e na linha da ferramenta, uma ferramenta do aplicativo diz "Markdraw"; a de um servidor MCP diz o id dele, também quando o id é "app".
+8. No cartão ("Source") e no chat exportado, uma ferramenta do aplicativo diz "Markdraw". Na linha da ferramenta ela não diz a origem. A de um servidor MCP diz o id dele nos três lugares, também quando o id é "app".
 9. Com um cartão aberto, **fechar o chat**, ou **fechar uma pasta que estava aberta quando ele pediu** → é uma recusa: nada é executado. Esconder o painel não é resposta: o cartão está lá quando o painel abre.
 
 ## Resultado esperado

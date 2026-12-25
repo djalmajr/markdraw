@@ -27,6 +27,7 @@ import type {
   AIStreamPart,
   ChatOptions,
   CompleteOptions,
+  ToolApprovalRequest,
 } from "../types.ts";
 import { NotSupportedError } from "../types.ts";
 
@@ -410,16 +411,78 @@ export function sourcePartsFrom(sources: readonly unknown[] | undefined): Source
   return parts;
 }
 
+/** Parts told by callbacks of a run, yielded while the run is still open. */
+function createLiveParts() {
+  const parts: AIStreamPart[] = [];
+  let wake: () => void = () => {};
+  return {
+    push(part: AIStreamPart): void {
+      parts.push(part);
+      wake();
+    },
+    /** Yields the parts as they come, all of them before the run's outcome:
+     *  its value is returned, its error thrown. */
+    async *during<T>(run: Promise<T>): AsyncGenerator<AIStreamPart, T> {
+      let ended = false;
+      const end = (): void => {
+        ended = true;
+        wake();
+      };
+      run.then(end, end);
+      for (;;) {
+        while (parts.length > 0) yield parts.shift()!;
+        if (ended) return await run;
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+    },
+  };
+}
+
+/** Says when the silence of a run is not the model's (a person decides). */
+export interface InactivityPause {
+  active: () => boolean;
+  /** One listener: the iteration that has a timer now. */
+  onChange: (listener: (() => void) | undefined) => void;
+}
+
+export function createInactivityPause(): InactivityPause & {
+  during: <T>(wait: () => Promise<T>) => Promise<T>;
+} {
+  let open = 0;
+  let listener: (() => void) | undefined;
+  return {
+    active: () => open > 0,
+    onChange: (next) => {
+      listener = next;
+    },
+    async during(wait) {
+      open += 1;
+      if (open === 1) listener?.();
+      try {
+        return await wait();
+      } finally {
+        open -= 1;
+        if (open === 0) listener?.();
+      }
+    },
+  };
+}
+
 /** Yield `source` parts, but end the iteration when no part arrives for
  *  `ms` (calling `onTimeout` so the caller can abort the upstream run).
  *  The timer is re-armed per part and cleared on every exit — natural end,
  *  consumer break, and timeout — so no timer outlives the generator.
  *  An abandoned in-flight `next()` gets a no-op catch: aborting upstream
- *  may reject it after we have stopped awaiting races on it. */
+ *  may reject it after we have stopped awaiting races on it.
+ *  While `pause` is active no timer runs; when it ends, the whole `ms` count
+ *  again. */
 export async function* withInactivityTimeout<T>(
   source: AsyncIterable<T>,
   ms: number,
   onTimeout?: () => void,
+  pause?: InactivityPause,
 ): AsyncGenerator<T> {
   const iterator = source[Symbol.asyncIterator]();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -427,7 +490,12 @@ export async function* withInactivityTimeout<T>(
   try {
     for (;;) {
       const timeout = new Promise<"timeout">((resolve) => {
-        timer = setTimeout(() => resolve("timeout"), ms);
+        const arm = (): void => {
+          clearTimeout(timer);
+          timer = pause?.active() ? undefined : setTimeout(() => resolve("timeout"), ms);
+        };
+        pause?.onChange(arm);
+        arm();
       });
       const next = iterator.next();
       next.catch(() => {});
@@ -450,6 +518,7 @@ export async function* withInactivityTimeout<T>(
       yield raced.result.value;
     }
   } finally {
+    pause?.onChange(undefined);
     if (timer) clearTimeout(timer);
     if (!finished) {
       try {
@@ -584,8 +653,7 @@ function createProvider(
     // the WKWebView CORS wall) doesn't surface SSE incrementally. We fetch the
     // full completion, then re-emit it in small chunks for a live-typing feel.
     // When tools are supplied the SDK runs a multi-step tool-calling loop; the
-    // whole loop resolves before we get `result`, so tool activity is surfaced
-    // from `result.steps` after the fact (in order: all tools, then final text).
+    // tool activity is told while the loop runs, the final text after it.
     let text: string;
     let usage: { inputTokens?: number; outputTokens?: number } | undefined;
     // Buffered-path reasoning/source parts, emitted before the answer text.
@@ -597,34 +665,33 @@ function createProvider(
     // of the contract while staying assignable from `result.steps`.
     type ToolStep = {
       toolCalls: ReadonlyArray<{ toolCallId: string; toolName: string; input: unknown }>;
-      toolResults: ReadonlyArray<{ toolCallId: string; toolName: string; output: unknown }>;
     };
     let steps: ReadonlyArray<ToolStep> = [];
-    // Steps the SDK finished, kept apart from `steps` so a run that throws on
-    // its last step can still report the tools it ran before.
-    const finishedSteps: ToolStep[] = [];
-    function* toolActivity(ran: ReadonlyArray<ToolStep>): Generator<AIStreamPart> {
-      for (const step of ran) {
-        for (const call of step.toolCalls) {
-          yield {
-            type: "tool-call",
-            toolCallId: call.toolCallId,
-            toolName: call.toolName,
-            source: sourceByName.get(call.toolName),
-            ...(inAppNames.has(call.toolName) ? { inApp: true as const } : {}),
-            args: call.input,
-          };
-        }
-        for (const res of step.toolResults) {
-          yield {
-            type: "tool-result",
-            toolCallId: res.toolCallId,
-            toolName: res.toolName,
-            result: res.output,
-          };
+    // Tool activity of the buffered path, as it happens: a call when its tool
+    // starts, a result when it ends. The person decides on a call while the
+    // run is still open, and a run that is stopped must leave what it did.
+    const live = createLiveParts();
+    const callPart = (toolCallId: string, toolName: string, args: unknown): AIStreamPart => ({
+      type: "tool-call",
+      toolCallId,
+      toolName,
+      source: sourceByName.get(toolName),
+      ...(inAppNames.has(toolName) ? { inApp: true as const } : {}),
+      args,
+    });
+    // The ids of the step that runs now. Not of the whole run: some providers
+    // number the calls of each step from the start.
+    const calledInStep = new Set<string>();
+    /** A finished step can hold a call that no execution told: the SDK refused
+     *  it before running it, so it has no result either. */
+    const settleStep = (step: ToolStep): void => {
+      for (const call of step.toolCalls) {
+        if (!calledInStep.has(call.toolCallId)) {
+          live.push(callPart(call.toolCallId, call.toolName, call.input));
         }
       }
-    }
+      calledInStep.clear();
+    };
     const toolList = chatOpts?.tools ?? [];
     const sourceByName = new Map(toolList.map((t) => [t.name, t.source]));
     // The last tool of a name is the one that runs (`Object.fromEntries`
@@ -652,7 +719,12 @@ function createProvider(
     // denial surfaces as `tool-output-denied` instead of the `{ rejected }`
     // result shape the chat store expects. The in-execute gate is the smaller
     // correct step until the contract carries structured history.
-    const onApprovalRequest = chatOpts?.onApprovalRequest;
+    // The time that a person takes to decide is not silence of the model.
+    const pause = createInactivityPause();
+    const askPerson = chatOpts?.onApprovalRequest;
+    const onApprovalRequest = askPerson
+      ? (req: ToolApprovalRequest) => pause.during(() => askPerson(req))
+      : undefined;
     const gatedTools = onApprovalRequest
       ? toolList.map((t) => withApproval(t, onApprovalRequest))
       : toolList;
@@ -680,8 +752,34 @@ function createProvider(
               ai.dynamicTool({
                 description: t.description ?? "",
                 inputSchema: ai.jsonSchema(t.inputSchema as Parameters<typeof ai.jsonSchema>[0]),
-                execute: async (args: unknown, { abortSignal }: { abortSignal?: AbortSignal }) =>
-                  capToolResult(await t.execute(args, { signal: abortSignal })),
+                execute: async (
+                  args: unknown,
+                  { abortSignal, toolCallId }: { abortSignal?: AbortSignal; toolCallId: string },
+                ) => {
+                  const run = async () =>
+                    capToolResult(await t.execute(args, { signal: abortSignal }));
+                  // The stream of the SDK tells the calls by itself.
+                  if (opts?.streaming) return run();
+                  calledInStep.add(toolCallId);
+                  live.push(callPart(toolCallId, t.name, args));
+                  const ended = (result: unknown, isError?: true): void => {
+                    live.push({
+                      type: "tool-result",
+                      toolCallId,
+                      toolName: t.name,
+                      result,
+                      ...(isError ? { isError } : {}),
+                    });
+                  };
+                  try {
+                    const result = await run();
+                    ended(result);
+                    return result;
+                  } catch (e) {
+                    ended(e, true);
+                    throw e;
+                  }
+                },
               }),
             ]),
           )
@@ -789,10 +887,11 @@ function createProvider(
             sourceByName,
             inAppNames,
           );
-          for await (const part of withInactivityTimeout(mapped, inactivityMs, () => {
+          const onTimeout = (): void => {
             timedOut = true;
             controller.abort();
-          })) {
+          };
+          for await (const part of withInactivityTimeout(mapped, inactivityMs, onTimeout, pause)) {
             if (part.type === "usage") {
               mainUsage = part;
               continue;
@@ -854,10 +953,12 @@ function createProvider(
               sourceByName,
               inAppNames,
             );
-            for await (const part of withInactivityTimeout(nudgeMapped, inactivityMs, () => {
-              timedOut = true;
-              controller.abort();
-            })) {
+            for await (const part of withInactivityTimeout(
+              nudgeMapped,
+              inactivityMs,
+              onTimeout,
+              pause,
+            )) {
               if (part.type === "usage") {
                 nudgeUsage = part;
                 continue;
@@ -902,12 +1003,9 @@ function createProvider(
         return;
       }
 
-      const result = await ai.generateText({
-        ...common,
-        onStepFinish: (step: ToolStep) => {
-          finishedSteps.push(step);
-        },
-      });
+      const result = yield* live.during(
+        ai.generateText({ ...common, onStepFinish: (step: ToolStep) => settleStep(step) }),
+      );
       text = result.text;
       // AI SDK v7 reports total run usage across every step in `usage`.
       usage = result.usage;
@@ -919,8 +1017,7 @@ function createProvider(
       // messages, tools defined but toolChoice "none". Its text becomes
       // the answer; usage sums both calls. A model that ignores
       // toolChoice "none" here throws the same violation as the final
-      // step — the outer catch salvages it (tool activity, then the
-      // readable error) instead of crashing.
+      // step — the outer catch turns it into the readable error.
       const ranTools = steps.some((step) => step.toolCalls.length > 0);
       const outcome = classifyCompletion(text, ranTools);
       if (
@@ -956,17 +1053,12 @@ function createProvider(
         }
       }
     } catch (e) {
-      // A model that calls a tool on the final, tool-less step makes the SDK
-      // throw. The steps before it already ran their tools: report them, then
-      // the error, instead of dropping the whole run.
-      if ((e as { name?: string } | null)?.name === TOOL_CHOICE_VIOLATION) {
-        yield* toolActivity(finishedSteps);
-      }
+      // A Stop, a lost connection, or a model that calls a tool on the final,
+      // tool-less step makes the SDK throw. What the tools did before it was
+      // already told, so only the error is left to say.
       yield { type: "error", ...classifyError(e) };
       return;
     }
-
-    yield* toolActivity(steps);
 
     for (const reasoning of bufferedReasoning) {
       for (const chunk of chunkForTyping(reasoning)) {

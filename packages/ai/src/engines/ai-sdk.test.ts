@@ -1482,6 +1482,202 @@ describe("ai-sdk engine streaming completion nudge and inactivity", () => {
   });
 });
 
+// MRK-237: what the tools do is told while the run is open, in both modes.
+describe.each([
+  ["buffered", false],
+  ["streaming", true],
+] as const)("ai-sdk engine tool activity while the run is open (%s)", (_, streaming) => {
+  type Call = { id: string; name?: string; args?: string };
+  /** One answer of the model per entry; "hang" never ends, "offline" fails. */
+  function provider(steps: (Call[] | "hang" | "offline")[], streamInactivityMs?: number) {
+    let n = 0;
+    const impl = async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+      const step = steps[n++];
+      if (step === "offline") throw new TypeError("fetch failed");
+      if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const sse = { headers: { "content-type": "text/event-stream" } };
+      if (step === "hang") return new Response(new ReadableStream({}), sse);
+      const finish_reason = step ? "tool_calls" : "stop";
+      const message = step
+        ? {
+            role: "assistant",
+            content: null,
+            tool_calls: step.map(({ id, name = "app__read", args = "{}" }, index) => ({
+              index,
+              id,
+              type: "function",
+              function: { name, arguments: args },
+            })),
+          }
+        : { role: "assistant", content: "Here is the answer." };
+      const head = { id: "c", created: 0, model: "m" };
+      if (!streaming) {
+        return Response.json({
+          ...head,
+          object: "chat.completion",
+          choices: [{ index: 0, message, finish_reason }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      }
+      const chunk = (delta: unknown, finish: string | null) =>
+        `data: ${JSON.stringify({ ...head, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      return new Response(`${chunk(message, null)}${chunk({}, finish_reason)}data: [DONE]\n\n`, sse);
+    };
+    return aiSdkEngine.createProvider(resolvedModel(), async () => "key", {
+      fetch: Object.assign(impl, { preconnect: () => {} }),
+      streaming,
+      ...(streamInactivityMs ? { streamInactivityMs } : {}),
+    } as AIEngineOptions);
+  }
+  const tool = (over: Partial<AITool> = {}): AITool => ({
+    name: "app__read",
+    inputSchema: { type: "object" },
+    execute: async () => "contents",
+    source: "app",
+    inApp: true,
+    ...over,
+  });
+  /** A run whose requests are answered by the test, one by one. */
+  function start(steps: Parameters<typeof provider>[0], over: { tools?: AITool[]; limit?: number } = {}) {
+    const parts: AIStreamPart[] = [];
+    const waiting: ((approved: boolean) => void)[] = [];
+    const stop = new AbortController();
+    const run = (async () => {
+      for await (const part of provider(steps, over.limit).chat([{ role: "user", content: "go" }], {
+        tools: over.tools ?? [tool({ approval: "prompt" })],
+        signal: stop.signal,
+        onApprovalRequest: (req) =>
+          new Promise((resolve) => {
+            waiting.push(resolve);
+            req.signal?.addEventListener("abort", () => resolve(false), { once: true });
+          }),
+      })) {
+        parts.push(part);
+      }
+    })();
+    const asks = async (count: number) => {
+      for (let i = 0; i < 200 && waiting.length < count; i++) await sleep(5);
+      await sleep(5);
+      expect(waiting).toHaveLength(count);
+    };
+    const tools = () =>
+      parts.flatMap((p) =>
+        p.type === "tool-call" ? [`call ${p.toolCallId}`]
+        : p.type === "tool-result" ? [`result ${p.toolCallId}${p.isError ? " error" : ""}`]
+        : [],
+      );
+    return { parts, waiting, stop, run, asks, tools };
+  }
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("tells the calls of a step when they start and each result when it ends, once", async () => {
+    const h = start([[{ id: "1" }, { id: "2" }], [{ id: "3" }]]);
+    await h.asks(2);
+    expect(h.tools()).toEqual(["call 1", "call 2"]);
+    h.waiting[1]!(true);
+    await sleep(20);
+    if (!streaming) expect(h.tools()).toEqual(["call 1", "call 2", "result 2"]);
+    h.waiting[0]!(true);
+    await h.asks(3);
+    expect(h.tools().slice(-1)).toEqual(["call 3"]);
+    h.waiting[2]!(true);
+    await h.run;
+    expect(h.tools().slice(0, 2)).toEqual(["call 1", "call 2"]);
+    expect([...h.tools()].sort()).toEqual(["call 1", "call 2", "call 3", "result 1", "result 2", "result 3"]);
+    // The activity first, then the answer, the usage and the end.
+    const kinds = h.parts.map((p) => p.type).filter((t, i, all) => t !== all[i - 1]);
+    expect(kinds.slice(-3)).toEqual(["text-delta", "usage", "done"]);
+    expect(kinds.indexOf("text-delta")).toBe(kinds.length - 3);
+    expect(h.parts.find((p) => p.type === "usage")).toMatchObject({ toolCalls: 3 });
+    expect(textOf(h.parts)).toBe("Here is the answer.");
+  });
+
+  it("a Stop, or a lost connection, keeps what was told and ends with the error", async () => {
+    const stopped = start([[{ id: "1" }], [{ id: "2" }]]);
+    await stopped.asks(1);
+    stopped.waiting[0]!(true);
+    await stopped.asks(2);
+    stopped.stop.abort();
+    await stopped.run;
+    expect(stopped.tools().slice(0, 3)).toEqual(["call 1", "result 1", "call 2"]);
+    expect(stopped.parts.at(-1)).toMatchObject({ type: "error", code: "aborted" });
+
+    const lost = start([[{ id: "1" }], "offline", "offline", "offline"], { tools: [tool()] });
+    // The SDK tries again by itself before it gives up; the call is told now.
+    await sleep(100);
+    expect(lost.tools()).toEqual(["call 1", "result 1"]);
+    lost.stop.abort();
+    await lost.run;
+    expect(lost.tools()).toEqual(["call 1", "result 1"]);
+    expect(lost.parts.at(-1)!.type).toBe("error");
+  });
+
+  it("a tool that throws, and a call to a tool that does not exist, are told once too", async () => {
+    const broken = tool({ execute: async () => Promise.reject(new Error("disk full")) });
+    const h = start([[{ id: "1" }, { id: "2", name: "no_such_tool" }]], { tools: [broken] });
+    await h.run;
+    expect(h.tools().filter((line) => line.endsWith(" 1") || line.includes(" 1 "))).toEqual([
+      "call 1",
+      "result 1 error",
+    ]);
+    expect(h.tools().filter((line) => line === "call 2")).toHaveLength(1);
+    expect(h.parts.at(-1)!.type).toBe("done");
+
+    // The provider numbers the calls of each step from the start.
+    const again = start([[{ id: "1" }], [{ id: "1", name: "no_such_tool" }]], { tools: [tool()] });
+    await again.run;
+    expect(again.tools().filter((line) => line === "call 1")).toHaveLength(2);
+  });
+
+  it("marks the calls of the app's own tools, and not of a server named \"app\"", async () => {
+    for (const inApp of [true, undefined] as const) {
+      const h = start([[{ id: "1" }]], { tools: [tool({ approval: "auto", inApp })] });
+      await h.run;
+      expect(h.parts[0]).toMatchObject({ type: "tool-call", source: "app" });
+      expect((h.parts[0] as { inApp?: true }).inApp).toBe(inApp);
+    }
+  });
+
+  it("the time a request waits is not silence, for the first and for the ones after it", async () => {
+    const h = start([[{ id: "1" }, { id: "2" }], [{ id: "3" }]], { limit: 80 });
+    await h.asks(2);
+    await sleep(200);
+    h.waiting[0]!(true);
+    await sleep(200);
+    h.waiting[1]!(true);
+    await h.asks(3);
+    await sleep(200);
+    h.waiting[2]!(true);
+    await h.run;
+    expect(h.parts.at(-1)!.type).toBe("done");
+  });
+
+  if (streaming) {
+    it("after the answer the whole limit counts again, and a provider that hangs ends by it", async () => {
+      const h = start([[{ id: "1" }], "hang"], { limit: 150 });
+      await h.asks(1);
+      await sleep(300);
+      const answered = Date.now();
+      h.waiting[0]!(true);
+      await h.run;
+      expect(Date.now() - answered).toBeGreaterThanOrEqual(140);
+      expect(Date.now() - answered).toBeLessThan(2_000);
+      expect(h.tools()).toEqual(["call 1", "result 1"]);
+      expect(h.parts.at(-1)).toEqual({ type: "error", code: "network", message: STREAM_INACTIVITY_MESSAGE });
+    });
+
+    it("also when nothing at all comes after the answer", async () => {
+      const stuck = tool({ approval: "prompt", execute: () => new Promise(() => {}) });
+      const h = start([[{ id: "1" }]], { tools: [stuck], limit: 80 });
+      await h.asks(1);
+      await sleep(200);
+      h.waiting[0]!(true);
+      await Promise.race([h.run, sleep(2_000)]);
+      expect(h.parts.at(-1)).toEqual({ type: "error", code: "network", message: STREAM_INACTIVITY_MESSAGE });
+    });
+  }
+});
+
 describe("reasoningProviderOptions", () => {
   it('omits the option for unset / "default" effort', () => {
     expect(reasoningProviderOptions("anthropic", undefined)).toBeUndefined();

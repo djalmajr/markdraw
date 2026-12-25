@@ -771,7 +771,7 @@ describe("AiPanel", () => {
       return text;
     };
     expect(await lines()).toBe("Ran sync · app");
-    expect(await lines(true)).toBe("Ran sync · Markdraw");
+    expect(await lines(true)).toBe("Ran sync");
   });
 
   it("de-namespaces app tools and hides the redundant 'app' source", () => {
