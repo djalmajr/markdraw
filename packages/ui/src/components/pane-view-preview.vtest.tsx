@@ -251,3 +251,59 @@ describe("PaneView Preview hides editor input", () => {
     expect(view.state.doc.toString()).toBe("xbefore");
   });
 });
+
+describe("PaneView gives a tab its place in the editor once (MRK-261)", () => {
+  const KEPT = EditorView.scrollIntoView(3);
+
+  /** A tab shown in Preview whose editor was left at `KEPT`. */
+  async function mountKept() {
+    const { container, pane } = mountPane("one\ntwo\nthree");
+    const id = pane.tabs.openTab({ name: "doc.md", path: "doc.md", kind: "file" }, "root");
+    pane.tabs.updateTabContent(id, { editorContent: "one\ntwo\nthree", savedContent: "one\ntwo\nthree", editorPlace: KEPT });
+    pane.setEditorMode("preview");
+    flush();
+    await waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull());
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    const dispatch = vi.spyOn(view, "dispatch");
+    const setMode = async (mode: "edit" | "preview") => {
+      pane.setEditorMode(mode);
+      flush();
+      await Promise.resolve();
+    };
+    return { pane, id, setMode, given: () => dispatch.mock.calls.filter(([spec]) => (spec as { effects?: unknown }).effects === KEPT).length };
+  }
+
+  it("when the editor appears, and not again when the person comes back to it", async () => {
+    const { setMode, given } = await mountKept();
+    await Promise.resolve();
+    expect(given()).toBe(0);
+    await setMode("edit");
+    expect(given()).toBe(1);
+    await setMode("preview");
+    await setMode("edit");
+    expect(given()).toBe(1);
+  });
+
+  it("not over a jump to a line asked for in Preview", async () => {
+    const { pane, setMode, given } = await mountKept();
+    (pane as typeof pane & { setScrollToLine?: (line: number) => void }).setScrollToLine!(1);
+    flush();
+    await setMode("edit");
+    expect(given()).toBe(0);
+  });
+
+  it("a snapshot leaves the place of an editor that was not shown alone, and then takes the last it showed", async () => {
+    const { pane, id, setMode } = await mountKept();
+    pane.tabs.snapshotActiveTab();
+    flush();
+    expect(pane.tabs.getTab(id)).toMatchObject({ editorPlace: KEPT });
+    await setMode("edit");
+    const shown = pane.tabs.placeOf(id).editorPlace;
+    expect(shown).toBeDefined();
+    expect(shown).not.toBe(KEPT);
+    await setMode("preview");
+    pane.tabs.snapshotActiveTab();
+    flush();
+    expect(pane.tabs.getTab(id)?.editorPlace).toEqual(shown);
+  });
+});

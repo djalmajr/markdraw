@@ -7,6 +7,8 @@
 //
 // MRK-191: the same keys on a folder open or close it.
 //
+// MRK-260: the files opened in tabs of "+" are not taken by the next click.
+//
 // MRK-216: after a click the focus stays on the clicked row. Enter there
 // picked that file up to drag it, and a second Enter dropped it, into another
 // folder when the arrows had moved it over one.
@@ -109,6 +111,46 @@ const pressFocused = (tauri: TauriFixtures["tauri"], code: string) =>
   tauri.evalJs(
     `(() => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(code === "Space" ? " " : code)}, code: ${JSON.stringify(code)}, bubbles: true, cancelable: true })); return 'ok'; })()`,
   );
+
+/** The tabs in order; a temporary one is in brackets. */
+const readTabs = async (tauri: TauriFixtures["tauri"]): Promise<string[]> =>
+  JSON.parse(
+    String(
+      await tauri.evalJs(
+        `(() => JSON.stringify(Array.from(document.querySelectorAll('.tab-bar-item')).map((tab) => {
+          const name = tab.getAttribute('aria-label');
+          return tab.dataset.preview === 'true' ? '[' + name + ']' : name;
+        })))()`,
+      ),
+    ),
+  ) as string[];
+
+// MRK-260: a file opened in a tab of "+" entered as a temporary tab, and the next
+// click in the tree took the place of the first of them.
+describe("open-file-from-tree: the tabs of + stay (MRK-260)", () => {
+  test(
+    "open-file-from-tree: a click in the tree leaves every file opened in a tab of + where it is",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      const tree = screen.getByRole("navigation");
+      await tree.getByText("media").doubleTap();
+      await expect(tree.getByText("sample.pdf")).toBeVisible();
+      const opened: string[] = [];
+      for (const name of ["notes.md", "README.md", "sample.png"]) {
+        await screen.getByRole("button", "New Tab").last().tap();
+        await expect.poll(() => readTabs(tauri)).toEqual([...opened, "New Tab"]);
+        await rowOf(screen, name).tap();
+        opened.push(name);
+        await expect.poll(() => readTabs(tauri)).toEqual(opened);
+      }
+      await rowOf(screen, "sample.pdf").tap();
+      await expect.poll(() => readTabs(tauri)).toEqual([...opened, "[sample.pdf]"]);
+      await rowOf(screen, FIRST.name).tap();
+      await expect.poll(() => readTabs(tauri)).toEqual([...opened, `[${FIRST.name}]`]);
+    },
+  );
+});
 
 describe("open-file-from-tree: media, and the keys after a click", () => {
   test(

@@ -11,6 +11,8 @@ import {
   setTabSession,
 } from "@markdraw/core/tabs.ts";
 import * as m from "@markdraw/i18n";
+import type { StateEffect } from "@codemirror/state";
+import type { MediaView } from "./create-pan-zoom.ts";
 import type { PaneViewSlice } from "./create-pane-store.ts";
 
 export interface TabState extends BaseTabState {
@@ -19,6 +21,11 @@ export interface TabState extends BaseTabState {
    *  a fact of the tab, so every copy of the tab keeps it; it ends when the disk
    *  has the text of the tab (folder.ts), or with the tab. */
   held?: boolean;
+  /** Where the text is scrolled to in Edit: a CodeMirror scroll snapshot. In a
+   *  text that became shorter it lands on the nearest line there is. */
+  editorPlace?: StateEffect<unknown>;
+  /** Zoom and position of the image or PDF this tab shows. */
+  mediaView?: MediaView;
 }
 
 type TabContent = Partial<Pick<TabState, "editorContent" | "savedContent" | "html" | "frontmatter" | "includePaths">>;
@@ -27,6 +34,8 @@ export interface TabScrollPositions {
   editorScrollTop?: number;
   previewScrollTop?: number;
   previewScrollAnchor?: PreviewScrollAnchor | null;
+  editorPlace?: StateEffect<unknown>;
+  mediaView?: MediaView;
 }
 
 export interface TabStore {
@@ -47,7 +56,10 @@ export interface TabStore {
    *  click opened the preview). Background opens and duplicates of
    *  an already-pinned tab keep creating distinct tabs. */
   openTab(entry: FSEntry, rootId: string, opts?: { background?: boolean; append?: boolean; preview?: boolean }): TabId;
-  /** Replace the active tab's file (used by single-click in file tree). Creates a tab if none exist. */
+  /** Open a file from a single click in the file tree. It takes the pane's
+   *  temporary tab (at most one, never one with unsaved text), or creates it.
+   *  In a tab of "+" the file enters as a fixed tab: the person asked for that
+   *  tab, so the next click must not take it. */
   loadInActiveTab(entry: FSEntry, rootId: string): TabId;
   /** Returns the replacement active tab, null when the pane becomes empty,
    * or undefined when the active tab is unchanged. */
@@ -66,7 +78,8 @@ export interface TabStore {
   closeTabsByRoot(rootId: string): TabState | null | undefined;
   activateTab(tabId: TabId): void;
   reorderTabs(newOrder: TabId[]): void;
-  /** Reopen the most recently closed tab. Returns the tab or undefined if stack is empty.
+  /** Reopen the most recently closed tab, at the place it was left and as a
+   *  fixed tab. Returns the tab or undefined if stack is empty.
    *  When a live tab already holds the closed tab's id (a file moved onto its
    *  path), no second tab with that id is created: the live tab is activated,
    *  unless the closed tab carries unsaved edits the live one does not hold,
@@ -86,9 +99,12 @@ export interface TabStore {
   /** Set by the pane view so the store can capture live DOM scroll state
    *  before any tab switch rewrites the pane's working copy. */
   setScrollCapture(capture: ((tabId: TabId) => TabScrollPositions) | null): void;
+  /** Where a tab is now: read from the screen when it is the active one, else
+   *  what was kept when it was left. */
+  placeOf(tabId: TabId): TabScrollPositions;
   restoreActiveTab(): void;
   updateActiveTabContent(content: TabContent): void;
-  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held">>): void;
+  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held" | keyof TabScrollPositions>>): void;
   clearTabDiskChange(tabId: TabId, change: symbol): void;
   /** `resolveCollision` lets the tab take an identity another tab already has.
    *  The tab it displaces is passed to the callback, which returns what the
@@ -188,6 +204,41 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     return tabList().filter((t) => t.editorContent !== t.savedContent);
   }
 
+  /** The tab with the positions that were read; what was not read stays. */
+  function withPlace(tab: TabState, positions: TabScrollPositions | undefined): TabState {
+    if (!positions) return tab;
+    return {
+      ...tab,
+      editorScrollTop: positions.editorScrollTop ?? tab.editorScrollTop,
+      previewScrollTop: positions.previewScrollTop ?? tab.previewScrollTop,
+      previewScrollAnchor: positions.previewScrollAnchor !== undefined
+        ? positions.previewScrollAnchor
+        : tab.previewScrollAnchor,
+      editorPlace: positions.editorPlace ?? tab.editorPlace,
+      mediaView: positions.mediaView ?? tab.mediaView,
+    };
+  }
+
+  /** The tab with the place it has on the screen, when it is the active one. */
+  function withLivePlace(tab: TabState): TabState {
+    return tab.id === activeId() && !tab.needsLoad ? withPlace(tab, scrollCapture?.(tab.id)) : tab;
+  }
+
+  function placeOf(tabId: TabId): TabScrollPositions {
+    const tab = getTab(tabId);
+    if (!tab) return {};
+    const { editorScrollTop, previewScrollTop, previewScrollAnchor, editorPlace, mediaView } = withLivePlace(tab);
+    return { editorScrollTop, previewScrollTop, previewScrollAnchor, editorPlace, mediaView };
+  }
+
+  /** The active tab's text lives in the pane until a snapshot. */
+  function holdsUnsavedText(tab: TabState): boolean {
+    if (tab.needsLoad) return false;
+    return tab.id === activeId()
+      ? pane.editorContent() !== pane.savedContent()
+      : tab.editorContent !== tab.savedContent;
+  }
+
   function snapshotActiveTab(scrollPositions?: TabScrollPositions): void {
     const id = activeId();
     if (!id) return;
@@ -204,19 +255,13 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       prev.map((t) => {
         if (t.id !== id || t.needsLoad) return t;
         const reloading = t.diskChange && loading && !currentHtml;
-        const positions = reloading ? undefined : captured;
         return {
-          ...t,
+          ...withPlace(t, reloading ? undefined : captured),
           editorContent: currentContent,
           savedContent: currentSaved,
           html: reloading ? t.html : currentHtml,
           frontmatter: reloading ? t.frontmatter : currentFrontmatter,
           editorMode: currentMode,
-          editorScrollTop: positions?.editorScrollTop ?? t.editorScrollTop,
-          previewScrollTop: positions?.previewScrollTop ?? t.previewScrollTop,
-          previewScrollAnchor: positions?.previewScrollAnchor !== undefined
-            ? positions.previewScrollAnchor
-            : t.previewScrollAnchor,
         };
       }),
     );
@@ -277,6 +322,8 @@ export function createTabStore(config: TabStoreConfig): TabStore {
         // Drop the empty placeholder silently — skip closedTabsStack,
         // there's nothing meaningful to reopen via Cmd+Shift+T.
         setTabList((prev) => prev.filter((t) => t.id !== emptyActive.id));
+        // Asked for in a tab of "+": it stays, like a file that was not open.
+        pinTab(existing.id);
       }
       activateTab(tabId);
       return tabId;
@@ -286,7 +333,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     // place so the file lands where the user expected.
     if (emptyActive) {
       snapshotActiveTab();
-      const newTab = createTabState(entry, rootId);
+      const newTab = { ...createTabState(entry, rootId), isPinned: true };
       setTabList((prev) => prev.map((t) => (t.id === emptyActive.id ? newTab : t)));
       selectActiveTab(tabId);
       persistSession();
@@ -308,9 +355,11 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     // active one, e.g. the user opened A as preview, middle-clicked
     // B (pinned, becomes active), then single-clicks C: C must
     // replace the dormant preview A, not stack as a second preview.
-    const previewIdx = tabList().findIndex((t) => !t.isPinned);
-    if (previewIdx >= 0) {
-      const previewTab = tabList()[previewIdx]!;
+    const previewTab = tabList().find((t) => !t.isPinned);
+    if (previewTab && holdsUnsavedText(previewTab)) {
+      // Taking its place would lose the text: it stays, as a fixed tab.
+      pinTab(previewTab.id);
+    } else if (previewTab) {
       // Snapshot the active tab's working buffer first — if the
       // active tab IS the preview we're about to recycle, the
       // snapshot keeps any in-flight content from being silently
@@ -406,9 +455,10 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     let nextId = currentId;
     // The active tab's text lives in the pane until a snapshot: read it here,
     // or the reopen history would keep the text of the last snapshot.
+    // The place is only on the screen until now, too.
     const remaining = tabList().map((tab) => tab.id === currentId && !tab.needsLoad
       ? {
-          ...tab,
+          ...withLivePlace(tab),
           editorContent: pane.editorContent(),
           savedContent: pane.savedContent(),
           html: pane.html(),
@@ -514,6 +564,9 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       tab = draft;
     }
 
+    // Fixed: the person asked for it back, and the pane may already have its
+    // one temporary tab.
+    tab = { ...tab, isPinned: true };
     // Re-add the tab (at the end)
     setTabList((prev) => [...prev, tab]);
     selectActiveTab(tab.id);
@@ -572,6 +625,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     const rootId = newRootId ?? tab.rootId;
     const baseId = makeTabId(rootId, newFilePath);
     const active = activeId() === tabId;
+    const placed = withLivePlace(tab);
     let renamed: TabState | undefined;
     let stale: TabState | undefined;
     setTabList((prev) => {
@@ -588,7 +642,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
         while (prev.some((t) => t.id === closedId));
         stale = { ...prev.find((t) => t.id === baseId)!, id: closedId, held: undefined };
       }
-      renamed = { ...tab, ...content, id: newId, rootId, filePath: newFilePath, fileName: newFileName };
+      renamed = { ...placed, ...content, id: newId, rootId, filePath: newFilePath, fileName: newFileName };
       return prev.filter((t) => !(collision && active && t.id === baseId))
         .map((t) => t.id === tabId ? { ...t, ...renamed! } : t);
     });
@@ -713,6 +767,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     pinTab,
 
     snapshotActiveTab,
+    placeOf,
     setScrollCapture: (capture) => { scrollCapture = capture; },
     restoreActiveTab,
     updateActiveTabContent,

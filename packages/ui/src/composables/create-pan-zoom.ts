@@ -9,7 +9,22 @@ import { createSignal, type Accessor } from "solid-js";
 // `transform: translate(tx,ty) scale(scale)`). That keeps one source of truth
 // for the interaction while each surface renders the way it needs to.
 
+export interface PanZoomView {
+  scale: number;
+  tx: number;
+  ty: number;
+}
+
+/** What the person was looking at in an image or a PDF. A PDF keeps the page at
+ *  the top of the view, how far into it (a fraction of its height, so it holds
+ *  at another scale), and the horizontal scroll. */
+export type MediaView =
+  | ({ kind: "image"; fit: boolean } & PanZoomView)
+  | { kind: "pdf"; fit: boolean; scale: number; page: number; offset: number; left: number };
+
 export interface PanZoomOptions {
+  /** Where to start. Default: 100%, centered. */
+  initial?: PanZoomView;
   /** Smallest allowed scale multiplier (1 = 100%). Default 0.2. */
   minScale?: number;
   /** Largest allowed scale multiplier. Default 8. */
@@ -47,9 +62,9 @@ export function createPanZoom(opts: PanZoomOptions = {}): PanZoom {
   const maxScale = opts.maxScale ?? 8;
   const buttonFactor = opts.buttonFactor ?? 1.25;
 
-  const [scale, setScale] = createSignal(1);
-  const [tx, setTx] = createSignal(0);
-  const [ty, setTy] = createSignal(0);
+  const [scale, setScale] = createSignal(opts.initial?.scale ?? 1);
+  const [tx, setTx] = createSignal(opts.initial?.tx ?? 0);
+  const [ty, setTy] = createSignal(opts.initial?.ty ?? 0);
   const [dragging, setDragging] = createSignal(false);
 
   let container: HTMLElement | undefined;

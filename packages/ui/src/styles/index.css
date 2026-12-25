@@ -585,21 +585,26 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   z-index: 1;
 }
 
-.tab-bar-item-close:hover {
+.tab-bar-item-close:hover,
+.tab-bar-item-close:focus {
   color: hsl(var(--foreground));
   opacity: 1;
 }
 
-/* When dirty: hide close, show on hover replacing the dot */
-.tab-bar-item-close-dirty {
-  display: none;
-}
-
-.tab-bar-item:hover .tab-bar-item-close-dirty {
-  display: flex;
+/* When dirty: the dot takes the place of close, until the pointer is on the tab
+   or the focus on the button. Transparent and out of the flow, not removed: the
+   keyboard has to reach it. */
+.tab-bar-item:not(:hover) .tab-bar-item-close-dirty:not(:focus) {
+  position: absolute;
+  right: 3px;
+  opacity: 0;
 }
 
 .tab-bar-item:hover .tab-bar-item-dirty {
+  display: none;
+}
+
+.tab-bar-item:has(.tab-bar-item-close:focus) .tab-bar-item-dirty {
   display: none;
 }
 

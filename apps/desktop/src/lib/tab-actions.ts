@@ -179,15 +179,16 @@ export function createTabActions({
   // Tabs without HTML still use the file loader, and local edits stay intact.
   async function showLoadedTab(pane: PaneStore, tab: TabState, entry: FSEntry, rootId: string, pushHistory: boolean) {
     if (!tab.html && !tab.diskChange && isTabClean(pane, tab)) {
-      await loadFileContent(entry, pushHistory, false, rootId);
+      if (pane === manager.activePane()) await loadFileContent(entry, pushHistory, false, rootId);
+      else await loadTabContent(pane, entry, { id: tab.id, rootId }, pushHistory);
       updateLoadedTabCache(pane, tab.id);
       return;
     }
-    await selectTab(pane, pane.tabs.getTab(tab.id) ?? tab, true, pushHistory);
+    await selectTab(pane, pane.tabs.getTab(tab.id) ?? tab, undefined, pushHistory);
   }
 
-  async function openFile(entry: FSEntry, rootId: string, pinned = false, pushHistory = true) {
-    const pane = manager.activePane();
+  /** Opens a file in `pane`, by default the active one. */
+  async function openFile(entry: FSEntry, rootId: string, pinned = false, pushHistory = true, pane: PaneStore = manager.activePane()) {
     const store = pane.tabs;
     const existing = store.findTabByFile(entry.path, rootId);
     if (pinned && existing) {
@@ -207,7 +208,7 @@ export function createTabActions({
       return;
     }
     if (existing.needsLoad) {
-      await selectTab(pane, existing, true, pushHistory);
+      await selectTab(pane, existing, undefined, pushHistory);
       return;
     }
     await showLoadedTab(pane, existing, entry, rootId, pushHistory);
@@ -377,6 +378,7 @@ export function createTabActions({
       needsLoad: tab.needsLoad,
       diskChange: tab.diskChange,
       held: tab.held,
+      ...source.tabs.placeOf(tabId),
     };
 
     if (existingTarget) manager.setActivePane(targetIndex);
