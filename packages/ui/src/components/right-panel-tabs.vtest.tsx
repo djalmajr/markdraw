@@ -164,6 +164,22 @@ describe("RightPanelTabs — tabs", () => {
   });
 });
 
+describe("RightPanelTabs — a decision that waits (MRK-237)", () => {
+  it("marks the tab of the chat, active or not, in words too, and no other tab", () => {
+    const tabs = [
+      { id: "s1", kind: "chat" as const, title: "One", awaitingDecision: true, streaming: true },
+      { id: "s2", kind: "chat" as const, title: "Two", awaitingDecision: false },
+    ];
+    for (const activeId of ["chat:s1", "chat:s2"]) {
+      const { getAllByRole, unmount } = render(() => <RightPanelTabs {...baseProps({ tabs, activeId })} />);
+      const marks = getAllByRole("img", { name: "Waiting for your decision" });
+      expect(marks.map((mark) => mark.closest("[data-rp-tab]")!.getAttribute("data-rp-tab"))).toEqual(["chat:s1"]);
+      expect(marks[0]!.getAttribute("aria-hidden")).toBeNull();
+      unmount();
+    }
+  });
+});
+
 describe("RightPanelTabs — drag-and-drop wiring", () => {
   // jsdom/happy-dom can't run real pointer drags; like the tab-bar tests we
   // assert at presence/parser depth: the draggable-wired tabs still render

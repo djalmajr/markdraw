@@ -16,14 +16,14 @@ import type { AITool, ApprovalTier } from "./types.ts";
 /**
  * Resolve the approval tier for a tool. Precedence:
  *   1. an explicit `tool.approval`,
- *   2. in-process app tools (`source === "app"`) auto-run (reads are safe; the
- *      edit tool self-gates),
+ *   2. in-process app tools (`tool.inApp`) auto-run (reads are safe; the edit
+ *      tool self-gates). Never by `source`: a server can be named "app",
  *   3. everything else — notably arbitrary MCP/unknown tools — prompts.
  * The fallback is the safe one (`"prompt"`).
  */
 export function resolveApprovalTier(tool: AITool): ApprovalTier {
   if (tool.approval) return tool.approval;
-  if (tool.source === "app") return "auto";
+  if (tool.inApp === true) return "auto";
   return "prompt";
 }
 
@@ -36,6 +36,8 @@ export function needsApproval(tool: AITool): boolean {
 export interface ApprovalRequest {
   toolName: string;
   source?: string;
+  /** The tool is the app's own (see `AITool.inApp`). */
+  inApp?: true;
   args: unknown;
   /** The run's abort signal. When it fires, the gate auto-denies and hides the
    *  prompt, so Stop/clear unblock a turn waiting on an approval. */
@@ -68,6 +70,7 @@ export function withApproval(
       const approved = await requestApproval({
         toolName: tool.name,
         source: tool.source,
+        ...(tool.inApp ? { inApp: true as const } : {}),
         args,
         signal: opts?.signal,
       });

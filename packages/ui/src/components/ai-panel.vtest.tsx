@@ -750,6 +750,30 @@ describe("AiPanel", () => {
     expect(baseElement.querySelector(".ai-tool-chip")).toBeNull();
   });
 
+  it("a call to a server that is only named \"app\" says where it comes from", async () => {
+    const lines = async (inApp?: true) => {
+      const store = createAiChatStore({
+        getProvider: () => ({
+          async *chat() {
+            yield { type: "tool-call", toolCallId: "t", toolName: "app__sync", source: "app", inApp, args: {} };
+            yield { type: "tool-result", toolCallId: "t", toolName: "app__sync", result: "ok" };
+            yield { type: "done" };
+          },
+          complete: async () => "",
+          embed: async () => [],
+        }),
+      });
+      await store.sendMessage("go");
+      flush();
+      const { baseElement, unmount } = render(() => <AiPanel store={store} />);
+      const text = baseElement.querySelector('[data-slot="trace-title"]')!.textContent;
+      unmount();
+      return text;
+    };
+    expect(await lines()).toBe("Ran sync · app");
+    expect(await lines(true)).toBe("Ran sync");
+  });
+
   it("de-namespaces app tools and hides the redundant 'app' source", () => {
     const { baseElement } = render(() => (
       <AiMessage
@@ -760,7 +784,8 @@ describe("AiPanel", () => {
     ));
     expect(baseElement.textContent).toContain("Ran Active document");
     expect(baseElement.textContent).not.toContain("app__");
-    // The "· app" source suffix is hidden for in-process app tools.
+    // The "· app" source suffix is hidden for a call without the mark of the app
+    // (kept by an older version).
     expect(baseElement.textContent).not.toContain("· app");
   });
 

@@ -31,12 +31,14 @@ export type ToolState =
   | "output-available"
   | "output-error"
   | "output-denied"
+  | "interrupted"
 
 export interface ToolLabels {
   ran: string
   running: string
   failedToRun: string
   denied: string
+  interrupted: string
   runQuestion: string
   approve: string
   deny: string
@@ -47,6 +49,7 @@ const defaultLabels: ToolLabels = {
   running: "Running",
   failedToRun: "Failed to run",
   denied: "Denied",
+  interrupted: "Interrupted",
   runQuestion: "Run",
   approve: "Approve",
   deny: "Deny",
@@ -101,6 +104,8 @@ export function Tool(props: ToolProps): JSX.Element {
         return withTarget(labels().failedToRun, props.title)
       case "output-denied":
         return withTarget(labels().denied, props.title)
+      case "interrupted":
+        return withTarget(labels().interrupted, props.title)
       case "approval-responded":
         return props.approved
           ? withTarget(labels().running, props.title)

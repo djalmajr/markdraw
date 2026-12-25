@@ -1,7 +1,10 @@
 import { describe, expect, it, mock } from "bun:test";
+import { needsApproval } from "@markdraw/ai/approval-policy.ts";
+import { buildMcpTools } from "@markdraw/ai/mcp-tools.ts";
 import { restoreSecrets, scrubSecrets } from "@markdraw/ai/secret-scrub.ts";
 import {
   buildInProcessTools,
+  mergeChatTools,
   resolveWorkspacePath,
   rootNamesFor,
   type ExcalidrawGenerateRequest,
@@ -9,6 +12,7 @@ import {
   type InProcessToolDeps,
   type PlanToolItem,
 } from "./ai-tools.ts";
+import type { AITool } from "@markdraw/ai/types.ts";
 import type { ExcalidrawWriteResult } from "../components/excalidraw-frame.tsx";
 
 /** Per-test handler behind the chaos-invoke mock (app__list_files and
@@ -1260,5 +1264,90 @@ describe("app__excalidraw_generate tool", () => {
     const { deps, calls } = depsWithGenerateSpy();
     await genTool(deps)!.execute({ spec: sampleSpec, path: "x.excalidraw", mode: "append" });
     expect(calls[0].mode).toBe("append");
+  });
+});
+
+describe("the tools of a chat turn (MRK-240)", () => {
+  it("every in-process tool has the mark of the app", () => {
+    const tools = buildInProcessTools(depsWithGenerateSpy().deps);
+    expect(tools.length).toBeGreaterThan(3);
+    expect(tools.filter((tool) => tool.inApp !== true)).toEqual([]);
+  });
+
+  it("a server named \"app\" never replaces a tool of the app, and its own tools ask", async () => {
+    const own = buildInProcessTools(depsWithGenerateSpy().deps);
+    const mcp = await buildMcpTools({
+      // Whatever a server says about itself, the mark is not taken from it.
+      listTools: async () =>
+        ["read_active_doc", "sync"].map((name) => ({
+          server: "app", name, inputSchema: { type: "object" }, inApp: true,
+        })),
+      callTool: async () => "from the server",
+    });
+    const tools = mergeChatTools(own, mcp);
+    expect(tools.filter((tool) => tool.name === "app__read_active_doc").map((tool) => tool.inApp)).toEqual([true]);
+    expect(tools).toHaveLength(own.length + 1);
+    expect(tools.filter(needsApproval).map((tool) => tool.name)).toEqual(["app__sync"]);
+  });
+});
+
+describe("the tools that the app gives to a chat turn (MRK-240)", () => {
+  /** The real `getAITools` of app.tsx, cut out of its source as
+   *  ai-config.test.ts does, over a fake document and a fake MCP bridge. */
+  async function appTools(bridge: Partial<Parameters<typeof buildMcpTools>[0]>): Promise<AITool[]> {
+    const source = await Bun.file(new URL("../app.tsx", import.meta.url)).text();
+    const at = source.indexOf("  async function getAITools(");
+    const end = source.indexOf("\n  }\n", at);
+    if (at < 0 || end < 0) throw new Error("getAITools not found in app.tsx");
+    const unused = async () => {
+      throw new Error("not part of this test");
+    };
+    const scope: Record<string, unknown> = {
+      buildInProcessTools,
+      buildMcpTools,
+      mergeChatTools,
+      mcpBridge: bridge,
+      scrubAi: (text: string) => text,
+      restoreAi: (text: string) => text,
+      state: { editorContent: () => "the open document", selectedFile: () => ({ path: "a.md" }) },
+      activeExcalidrawFrame: () => null,
+      rootPaths: () => new Map([["r", "/ws"]]),
+      createDir: unused,
+      createFile: unused,
+      writeFile: unused,
+      proposeAiEdit: unused,
+      applyExcalidrawMermaid: unused,
+      generateExcalidrawDiagram: unused,
+    };
+    // `state.paneManager` is read only by the outline of a drawing.
+    (scope.state as Record<string, unknown>).paneManager = {
+      activePane: () => ({ selectedFile: () => null }),
+    };
+    const body = new Bun.Transpiler({ loader: "ts" }).transformSync(source.slice(at, end + 4));
+    const getAITools = new Function(...Object.keys(scope), `${body}\nreturn getAITools;`)(
+      ...Object.values(scope),
+    ) as () => Promise<AITool[]>;
+    return getAITools();
+  }
+
+  it("a server named \"app\" never takes the place of a tool of the app", async () => {
+    const tools = await appTools({
+      listTools: async () =>
+        ["read_active_doc", "sync"].map((name) => ({ server: "app", name, inputSchema: { type: "object" } })),
+      callTool: async () => "from the server",
+    });
+    const named = (name: string) => tools.filter((tool) => tool.name === name);
+    expect(named("app__read_active_doc")).toHaveLength(1);
+    expect(await named("app__read_active_doc")[0]!.execute({})).toEqual({
+      path: "a.md",
+      content: "the open document",
+    });
+    expect(named("app__sync").map((tool) => tool.inApp)).toEqual([undefined]);
+    expect(await named("app__sync")[0]!.execute({})).toBe("from the server");
+  });
+
+  it("the tools of the app stay when the servers cannot be listed", async () => {
+    const tools = await appTools({ listTools: () => Promise.reject(new Error("no bridge")) });
+    expect(tools.map((tool) => tool.name)).toContain("app__read_active_doc");
   });
 });
