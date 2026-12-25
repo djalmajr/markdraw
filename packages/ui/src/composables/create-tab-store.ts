@@ -2,7 +2,7 @@ import { createSignal, getOwner, onCleanup } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import {
   type TabId,
-  type TabState,
+  type TabState as BaseTabState,
   type PersistedTab,
   type PersistedTabSession,
   type PreviewScrollAnchor,
@@ -12,6 +12,14 @@ import {
 } from "@markdraw/core/tabs.ts";
 import * as m from "@markdraw/i18n";
 import type { PaneViewSlice } from "./create-pane-store.ts";
+
+export interface TabState extends BaseTabState {
+  /** A save found on the disk a text that is not ours, and the text of the tab
+   *  must not replace it: nothing writes this tab, whatever is typed in it. It is
+   *  a fact of the tab, so every copy of the tab keeps it; it ends when the disk
+   *  has the text of the tab (folder.ts), or with the tab. */
+  held?: boolean;
+}
 
 type TabContent = Partial<Pick<TabState, "editorContent" | "savedContent" | "html" | "frontmatter" | "includePaths">>;
 
@@ -80,7 +88,7 @@ export interface TabStore {
   setScrollCapture(capture: ((tabId: TabId) => TabScrollPositions) | null): void;
   restoreActiveTab(): void;
   updateActiveTabContent(content: TabContent): void;
-  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange">>): void;
+  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held">>): void;
   clearTabDiskChange(tabId: TabId, change: symbol): void;
   /** `resolveCollision` lets the tab take an identity another tab already has.
    *  The tab it displaces is passed to the callback, which returns what the
@@ -413,7 +421,8 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       if (index < 0) continue;
       const [closed] = remaining.splice(index, 1);
       if (keepHistory) {
-        closedTabsStack.push({ ...closed!, needsLoad: true });
+        // Opened again it reads the file: it is a new tab, with nothing to hold.
+        closedTabsStack.push({ ...closed!, needsLoad: true, held: undefined });
         if (closedTabsStack.length > MAX_CLOSED_TABS) closedTabsStack.shift();
       }
       if (nextId === id) nextId = (remaining[index] ?? remaining.at(-1))?.id ?? null;
@@ -577,7 +586,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
         let closedId: string;
         do closedId = `${baseId}#${++tabCounter}`;
         while (prev.some((t) => t.id === closedId));
-        stale = { ...prev.find((t) => t.id === baseId)!, id: closedId };
+        stale = { ...prev.find((t) => t.id === baseId)!, id: closedId, held: undefined };
       }
       renamed = { ...tab, ...content, id: newId, rootId, filePath: newFilePath, fileName: newFileName };
       return prev.filter((t) => !(collision && active && t.id === baseId))

@@ -535,6 +535,55 @@ describe("rename, move and delete of an open drawing", () => {
     });
   }
 
+  /** The app waits for the last stroke, then asks the backend for the rename. */
+  const renameAsked = async () => {
+    await pass(200);
+    expect(invoke.mock.calls.filter(([command]) => command === "rename_file")).toHaveLength(1);
+  };
+  /** The page of the drawing reports a change 80 ms after it, and only while it
+   *  is on screen: a page that was removed runs no timer. */
+  const strokeInPage = (guest: Guest, change: Scene) => {
+    setTimeout(() => { if (guest.isConnected) void guest.save(change); }, 80);
+  };
+  for (const [name, { from, to, entry, run }] of Object.entries(operations)) {
+    it(`${name} before the page reported the last stroke takes it to the new place`, async () => {
+      const t = await app();
+      await t.open(entry);
+      strokeInPage(t.pane.guest()!, scene("base", "stroke"));
+      void run(t);
+      await written();
+      await settle();
+      expect([onDisk(from), onDisk(to)]).toEqual([null, ["base", "stroke"]]);
+      expect(t.pane.shapes()).toEqual(["base", "stroke"]);
+    });
+  }
+
+  it("a delete before the page reported the last stroke brings nothing back", async () => {
+    const t = await app();
+    await t.open(one);
+    strokeInPage(t.pane.guest()!, scene("one", "stroke"));
+    void t.drawings.delete(one, "/a");
+    await written();
+    expect([onDisk(OLD), writes()]).toEqual([null, []]);
+  });
+
+  it("a rename that changes only the case takes the last change, and the other open drawing keeps its own", async () => {
+    const t = await app();
+    t.paneManager.splitFromActive();
+    await settle();
+    const other = t.show(1);
+    await t.open(two);
+    await other.guest()!.save(scene("two", "mine"));
+    t.paneManager.setActivePane(0);
+    await settle();
+    await t.open(one);
+    await t.pane.guest()!.save(scene("one", "last"));
+    void t.drawings.rename(one, "/a", "One.excalidraw");
+    await written();
+    expect([onDisk(OLD), onDisk("/a/One.excalidraw"), onDisk("/a/two.excalidraw")])
+      .toEqual([null, ["one", "last"], ["two", "mine"]]);
+  });
+
   it("a drawing already saved does not bring the old name back", async () => {
     const t = await app();
     await t.open(one);
@@ -552,7 +601,7 @@ describe("rename, move and delete of an open drawing", () => {
     const t = await app();
     await t.open(one);
     void t.drawings.rename(one, "/a", "new.excalidraw");
-    await settle();
+    await renameAsked();
     await t.pane.guest()!.save(scene("one", "during"));
     await written();
     expect(writes()).toEqual([]);
@@ -584,7 +633,7 @@ describe("rename, move and delete of an open drawing", () => {
     const t = await app();
     await t.open(one);
     const result = t.drawings.rename(one, "/a", "two.excalidraw").catch((error: unknown) => error);
-    await settle();
+    await renameAsked();
     await t.pane.guest()!.save(scene("one", "during"));
     renaming.open();
     expect(await result).toBe("destination already exists");

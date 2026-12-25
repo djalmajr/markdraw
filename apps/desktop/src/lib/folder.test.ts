@@ -2754,7 +2754,11 @@ describe("MRK-170 — Save only writes text the person edited", () => {
     await settle();
   }
   async function rename(app: App, from: string, to: string) {
+    const asked = renameFileCalls.length;
     const renaming = app.folder.handleRename(file(from), "/a", to);
+    // A drawing on the screen has a moment to report its last stroke first.
+    for (let i = 0; i < 100 && renameFileCalls.length === asked; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(renameFileCalls).toHaveLength(asked + 1);
     disk.set(`/a/${to}`, disk.get(`/a/${from}`)!);
     disk.delete(`/a/${from}`);
     const error = unreadable.get(`/a/${from}`);

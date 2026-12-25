@@ -57,6 +57,20 @@ describe("writeFile", () => {
     });
   }
 
+  it("is refused when a second rename, called while it waited for one that failed, took the file away", async () => {
+    const first = renameFile("/ws", "docs/a.md", "docs/b.md").catch(() => {});
+    const written = writeFile("/ws/docs/a.md", "text").then(() => "saved", (error: Error) => error.message);
+    const second = renameFile("/ws", "docs/a.md", "docs/c.md");
+    calls[0]!.end("no");
+    await first;
+    await settle();
+    expect(sent().map(([command]) => command)).toEqual(["rename_file", "rename_file"]);
+    calls[1]!.end();
+    await second;
+    expect(await written).toBe(GONE);
+    expect(calls).toHaveLength(2);
+  });
+
   it("does not wait for a rename of another file", () => {
     void renameFile("/ws", "docs/a.md", "docs/b.md");
     void writeFile("/ws/docs/a.md.bak", "text");

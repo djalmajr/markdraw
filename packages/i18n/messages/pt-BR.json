@@ -930,5 +930,7 @@
   "guide_shot_diagram_viewer_caption": "Visualizador de diagrama com zoom e deslocamento",
   "guide_shot_image_viewer_caption": "Visualizador de imagem com zoom e deslocamento",
   "guide_shot_excalidraw_caption": "Edição nativa no Excalidraw",
-  "ai_plan_done_count": "{done} de {total} concluídos"
+  "ai_plan_done_count": "{done} de {total} concluídos",
+  "save_slow": "“{name}” ainda está sendo salvo. O disco está demorando mais do que o normal.",
+  "save_failed_changed": "O arquivo foi alterado em outro lugar depois do último salvamento."
 }

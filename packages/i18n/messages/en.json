@@ -930,5 +930,7 @@
   "guide_shot_diagram_viewer_caption": "Diagram viewer with zoom and pan",
   "guide_shot_image_viewer_caption": "Image viewer with zoom and pan",
   "guide_shot_excalidraw_caption": "Native Excalidraw editing",
-  "ai_plan_done_count": "{done} of {total} done"
+  "ai_plan_done_count": "{done} of {total} done",
+  "save_slow": "“{name}” is still being saved. The disk is taking longer than usual.",
+  "save_failed_changed": "The file was changed somewhere else after the last save."
 }
