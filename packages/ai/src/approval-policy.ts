@@ -36,6 +36,8 @@ export function needsApproval(tool: AITool): boolean {
 export interface ApprovalRequest {
   toolName: string;
   source?: string;
+  /** The tool is the app's own (see `AITool.inApp`). */
+  inApp?: true;
   args: unknown;
   /** The run's abort signal. When it fires, the gate auto-denies and hides the
    *  prompt, so Stop/clear unblock a turn waiting on an approval. */
@@ -68,6 +70,7 @@ export function withApproval(
       const approved = await requestApproval({
         toolName: tool.name,
         source: tool.source,
+        ...(tool.inApp ? { inApp: true as const } : {}),
         args,
         signal: opts?.signal,
       });

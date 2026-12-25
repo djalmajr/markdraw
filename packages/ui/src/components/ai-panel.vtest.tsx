@@ -771,7 +771,7 @@ describe("AiPanel", () => {
       return text;
     };
     expect(await lines()).toBe("Ran sync · app");
-    expect(await lines(true)).toBe("Ran sync");
+    expect(await lines(true)).toBe("Ran sync · Markdraw");
   });
 
   it("de-namespaces app tools and hides the redundant 'app' source", () => {
@@ -784,7 +784,8 @@ describe("AiPanel", () => {
     ));
     expect(baseElement.textContent).toContain("Ran Active document");
     expect(baseElement.textContent).not.toContain("app__");
-    // The "· app" source suffix is hidden for in-process app tools.
+    // The "· app" source suffix is hidden for a call without the mark of the app
+    // (kept by an older version).
     expect(baseElement.textContent).not.toContain("· app");
   });
 

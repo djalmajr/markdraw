@@ -111,6 +111,18 @@ export type AiChatError =
   | { code: AIErrorCode; message: string }
   | { code: "no_provider"; message?: undefined };
 
+/** The name of the app as the source of one of its own tools. Never "app": a
+ *  server can have that id, and the person must tell them apart. */
+export const APP_TOOL_SOURCE = "Markdraw";
+
+/** Where a call of the conversation says it comes from. A server says its id.
+ *  A call kept by an older version has no mark: "app" there says nothing, as
+ *  it did then. */
+export function toolSourceLabel(tool: Pick<ToolActivity, "inApp" | "source">): string | undefined {
+  if (tool.inApp) return APP_TOOL_SOURCE;
+  return tool.source === "app" && tool.inApp === undefined ? undefined : tool.source || undefined;
+}
+
 /** The calls of a turn that ended: one still open will never end. */
 export function settleOpenCalls(tools: ToolActivity[]): ToolActivity[] {
   return tools.map((t) => (t.status === "running" ? { ...t, status: "interrupted" as const } : t));

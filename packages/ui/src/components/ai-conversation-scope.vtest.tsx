@@ -39,7 +39,15 @@ const rows = () =>
 
 const ask = (path: string) => `#mock-tool app__write ${JSON.stringify({ path })}`;
 
-function app(over: { provider?: AIProvider; onPlan?: (text: string) => void } = {}) {
+function app(
+  over: {
+    provider?: AIProvider;
+    onPlan?: (text: string) => void;
+    onExport?: (markdown: string) => void;
+    /** The tool is of a server whose id is "app", not of the app. */
+    ofServer?: boolean;
+  } = {},
+) {
   /** The paths that the tool really wrote. */
   const wrote: string[] = [];
   /** What the provider got on each turn. */
@@ -55,7 +63,7 @@ function app(over: { provider?: AIProvider; onPlan?: (text: string) => void } = 
   const write: AITool = {
     name: "app__write",
     source: "app",
-    inApp: true,
+    ...(over.ofServer ? {} : { inApp: true as const }),
     inputSchema: { type: "object" },
     execute: async (args) => {
       wrote.push((args as { path: string }).path);
@@ -72,6 +80,7 @@ function app(over: { provider?: AIProvider; onPlan?: (text: string) => void } = 
       getStoredTheme: () => "system",
       createAIProvider: () => provider,
       getAITools: () => [write],
+      onExportChat: ({ markdown }) => over.onExport?.(markdown),
       ...(over.onPlan ? { onPlanComplete: over.onPlan } : {}),
     });
     return stop;
@@ -305,8 +314,8 @@ describe("the request belongs to the conversation that asked (MRK-237)", () => {
 
 describe("a call that never ended (MRK-237)", () => {
   it.each([
-    ["en", "Stop", "Interrupted a.md", "Response stopped before it finished."],
-    ["pt-BR", "Parar", "Interrompido a.md", "A resposta parou antes do fim."],
+    ["en", "Stop", "Interrupted a.md · Markdraw", "Response stopped before it finished."],
+    ["pt-BR", "Parar", "Interrompido a.md · Markdraw", "A resposta parou antes do fim."],
   ] as const)("Stop leaves it interrupted, not rejected (%s)", async (locale, stop, row, turn) => {
     const { chat, waitsIn, press, wrote } = app();
     act(() => switchLocale(locale));
@@ -329,7 +338,7 @@ describe("a call that never ended (MRK-237)", () => {
     press("Stop");
     await reply;
     flush();
-    expect(rows()).toEqual(["Rejected a.md", "Interrupted b.md"]);
+    expect(rows()).toEqual(["Rejected a.md · Markdraw", "Interrupted b.md · Markdraw"]);
   });
 
   const nothingRuns = () => {
@@ -346,7 +355,7 @@ describe("a call that never ended (MRK-237)", () => {
     act(() => state.closeChat(id));
     await reply;
     act(() => state.openChatFromHistory(id));
-    expect(rows()).toEqual(["Interrupted a.md"]);
+    expect(rows()).toEqual(["Interrupted a.md · Markdraw"]);
     expect(screen.getByText("Response stopped before it finished.")).toBeTruthy();
     expect(card()).toBeNull();
     nothingRuns();
@@ -357,7 +366,7 @@ describe("a call that never ended (MRK-237)", () => {
     const { id } = chat(ask("a.md"));
     await waitsIn(id);
     act(() => state.forkChat(id));
-    expect(rows()).toEqual(["Interrupted a.md"]);
+    expect(rows()).toEqual(["Interrupted a.md · Markdraw"]);
     expect(card()).toBeNull();
     nothingRuns();
     show(id);
@@ -425,6 +434,54 @@ describe("a call that never ended (MRK-237)", () => {
       "Interrupted c.md",
     ]);
     nothingRuns();
+  });
+});
+
+describe("a tool of the app and one of a server named \"app\" (MRK-240)", () => {
+  it.each([
+    ["the app", false, "Markdraw"],
+    ["the server", true, "app"],
+  ])("the card, the row and the export say that it is of %s, also when opened again", async (_, ofServer, name) => {
+    const exported: string[] = [];
+    const { state, chat, waitsIn, press } = app({ ofServer, onExport: (text) => exported.push(text) });
+    const { id, reply } = chat(ask("a.md"));
+    await waitsIn(id);
+    expect(screen.getByText(/^Tool: app__write/).textContent).toBe(`Tool: app__write · Source: ${name}`);
+    press("Accept");
+    await reply;
+    flush();
+    const says = () => {
+      expect(rows()).toEqual([`Ran a.md · ${name}`]);
+      act(() => state.exportChat(id));
+      expect(exported.pop()).toContain(`- 🛠 \`app__write\` · ${name} — done`);
+    };
+    says();
+    act(() => state.closeChat(id));
+    act(() => state.openChatFromHistory(id));
+    says();
+  });
+
+  it("a call kept by an older version, without the mark, reads and exports as before", () => {
+    const tool = { toolCallId: "t", status: "done" as const, argsJson: '{"path":"a.md"}', resultJson: '"ok"' };
+    setChatSessionsIndex({
+      sessions: [{ id: "old", title: "old", createdAt: 1, lastActiveAt: 1, isArchived: false, isOpen: true }],
+      activeId: "old",
+    });
+    setChatMessages("old", [
+      {
+        role: "assistant",
+        content: "",
+        tools: [
+          { ...tool, toolName: "app__write", source: "app" },
+          { ...tool, toolCallId: "u", toolName: "disk__write", source: "disk" },
+        ],
+      },
+    ]);
+    const exported: string[] = [];
+    const { state } = app({ onExport: (text) => exported.push(text) });
+    expect(rows()).toEqual(["Ran a.md", "Ran a.md · disk"]);
+    act(() => state.exportChat("old"));
+    expect(exported[0]).toContain("- 🛠 `app__write` — done\n- 🛠 `disk__write` · disk — done");
   });
 });
 

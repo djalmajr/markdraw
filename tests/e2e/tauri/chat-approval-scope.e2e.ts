@@ -115,7 +115,7 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
       await tab(tauri, 0);
       await expect.poll(async () => (await seen(tauri)).card).toBe("first.md");
       await screen.getByRole("button", "Reject").tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected first.md"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected first.md · Markdraw"]);
       expect(existsSync(join(wsRoot, "first.md"))).toBe(false);
     },
   );
@@ -127,14 +127,14 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
       await chooseMode(tauri, "Ask");
       await askForFile(screen, tauri, "never.md");
       await screen.getByRole("button", "Stop").tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md · Markdraw"]);
       await expect(screen.getByText("Response stopped before it finished.")).toBeVisible();
 
       await screen.getByRole("button", { name: "Close" }).last().tap();
       await expect.poll(async () => (await seen(tauri)).rows).toEqual([]);
       await screen.getByRole("button", "Chat history").tap();
       await screen.getByText(/^#mock-tool app__create_file/).last().tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md · Markdraw"]);
       expect(existsSync(join(wsRoot, "never.md"))).toBe(false);
     },
   );
@@ -149,7 +149,7 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
       await expect.poll(async () => (await seen(tauri)).card).toBe(null);
       await screen.getByRole("button", "Chat history").tap();
       await screen.getByText(/^#mock-tool app__create_file/).last().tap();
-      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md"]);
+      await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Interrupted never.md · Markdraw"]);
       expect(await settled(() => seen(tauri))).toMatchObject({ card: null, marked: [] });
       expect(existsSync(join(wsRoot, "never.md"))).toBe(false);
     },
@@ -173,7 +173,7 @@ describe("MRK-237 the approval of a tool belongs to one conversation", () => {
         );
         await screen.getByRole("menuitem", "Close Workspace").tap();
         await expect.poll(folders).toBe(1);
-        await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected never.md"]);
+        await expect.poll(async () => (await seen(tauri)).rows).toEqual(["Rejected never.md · Markdraw"]);
         expect((await seen(tauri)).card).toBe(null);
         expect([wsRoot, other].filter((root) => existsSync(join(root, "never.md")))).toEqual([]);
       } finally {

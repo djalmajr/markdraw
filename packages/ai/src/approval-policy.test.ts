@@ -91,6 +91,18 @@ describe("withApproval", () => {
     expect(seen).toEqual({ toolName: "ai-memory__q", source: "ai-memory", args: { a: 1 } });
   });
 
+  it("tells the approver that the tool is of the app only by the mark", async () => {
+    const marks: unknown[] = [];
+    for (const inApp of [true, undefined] as const) {
+      const wrapped = withApproval(tool({ source: "app", approval: "prompt", inApp }), async (req) => {
+        marks.push(req.inApp);
+        return false;
+      });
+      await wrapped.execute({});
+    }
+    expect(marks).toEqual([true, undefined]);
+  });
+
   it("never asks or runs when the signal is already aborted", async () => {
     let asked = false;
     let ran = false;

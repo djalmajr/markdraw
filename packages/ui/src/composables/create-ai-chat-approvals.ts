@@ -18,6 +18,8 @@ export interface AiChatApproval {
   conversationId: string;
   toolName: string;
   source?: string;
+  /** The tool is the app's own (see `AITool.inApp`). */
+  inApp?: true;
   args: unknown;
   decide: (approved: boolean) => void;
 }
@@ -66,6 +68,7 @@ export function createAiChatApprovals(config: AiChatApprovalsConfig): AiChatAppr
           conversationId,
           toolName: req.toolName,
           ...(req.source !== undefined ? { source: req.source } : {}),
+          ...(req.inApp ? { inApp: true as const } : {}),
           args: config.displayArgs ? config.displayArgs(req.args) : req.args,
           decide,
         };

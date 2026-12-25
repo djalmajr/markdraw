@@ -97,6 +97,8 @@ export interface ToolApprovalRequest {
    *  prompt when the user stops the turn. */
   signal?: AbortSignal;
   source?: string;
+  /** The tool is the app's own (see `AITool.inApp`). */
+  inApp?: true;
   toolName: string;
 }
 

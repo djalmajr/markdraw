@@ -31,6 +31,7 @@ import type {
   ToolActivity,
   TurnUsage,
 } from "../composables/create-ai-chat-store.ts";
+import { toolSourceLabel } from "../composables/create-ai-chat-store.ts";
 import { isInsideItsFolder } from "../composables/create-ai-chat-files.ts";
 import {
   renderChatMarkdown,
@@ -756,9 +757,8 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
         : tool.status === "error"
           ? "output-error"
           : "output-available";
-    // A server can be named "app" too: then the row says where it comes from.
-    const ofTheApp = tool.source === "app" && tool.inApp !== false;
-    const sourceSuffix = tool.source && !ofTheApp ? ` · ${tool.source}` : "";
+    const source = toolSourceLabel(tool);
+    const sourceSuffix = source ? ` · ${source}` : "";
     return (
       <div>
         <Tool
