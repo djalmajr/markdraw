@@ -104,6 +104,8 @@ describe("export-pdf: the document is ready when it is printed (MRK-298)", () =>
     { platforms: ["tauri"] },
     async ({ screen, tauri, workspace: _workspace }) => {
       await screen.getByRole("navigation").getByText("short.md").tap();
+      // The modes are off until the file is read.
+      await expect(screen.getByRole("article").getByText("the old text")).toBeVisible();
       await screen.getByRole("banner").getByRole("tab", "Edit & Preview", { exact: true }).tap();
       await expect(screen.getByRole("article").getByText("the old text")).toBeVisible();
       await takeThePaper(tauri);

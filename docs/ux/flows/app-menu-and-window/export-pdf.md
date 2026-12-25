@@ -49,8 +49,11 @@ Compartilhar um documento pronto como PDF.
    - **Se algo não ficar pronto em 5 segundos, ou não puder ser carregado** → o documento é impresso assim mesmo, e um aviso diz o que falta: o último texto digitado, imagens ou diagramas.
    - **Editar o texto durante a espera** → sai o texto novo.
    - **Fechar a aba ou mostrar outro documento no painel durante a espera** → nada é impresso, e o aviso "Nothing was exported" aparece.
-9. Variação: **com o tema escuro** → o papel sai em cores claras, igual ao do tema claro, e a tela não muda. Um diagrama do Mermaid é desenhado de novo em cores claras, só para o papel. Se esse desenho não ficar pronto a tempo, sai o escuro com as cores invertidas.
+9. Variação: **com o tema escuro** → o papel sai em cores claras, igual ao do tema claro, e a tela não muda. Um diagrama do Mermaid é desenhado de novo em cores claras, só para o papel; a busca, a seleção e o visualizador de diagramas continuam só com o desenho da tela. Se esse desenho não ficar pronto a tempo, sai o escuro com as cores invertidas, menos as das imagens dentro dele. No Linux, uma imagem posta pelo Mermaid como forma do diagrama (`@{ img: … }`) também sai invertida nesse caso. Um SVG que a pessoa escreveu em `<div class="mermaid">` mantém as cores dele.
 10. Variação: **com um arquivo `.html` no preview** → a página imprime a si mesma, inteira, com os estilos dela, no diálogo de impressão do sistema. Com a tela dividida, o outro painel não sai; e, quando o documento exportado é o outro, a página `.html` é que não sai.
+   - **Se a página não terminar de carregar em 5 segundos** (uma imagem, uma fonte, um script ou um quadro que nunca responde) → ela para de carregar e é impressa como está, com o aviso de que não está completa no papel. O texto que viria depois de um script que não chegou não sai.
+   - **Com a página já carregada, um pedido dela ainda aberto** (um `fetch`, um `EventSource`, uma imagem nova) é interrompido na hora de imprimir, sem aviso: no Linux ele seguraria a impressão para sempre.
+   - **Uma página que se reescreveu depois de carregada** (`document.open()`, com ou sem `document.close()`) não responde mais ao app: sai o código-fonte, com o aviso.
    - **No macOS** a página não pode imprimir a si mesma: sai o código-fonte, inteiro, com o aviso "“page.html” is printed as source text". O mesmo acontece quando um link levou o quadro para um site.
 
 A ação não tem um atalho de teclado.

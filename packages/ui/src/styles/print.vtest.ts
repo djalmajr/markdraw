@@ -5,6 +5,7 @@
 // by tests/e2e/tauri/export-whole-document.e2e.ts. What it does see, in CI, is
 // any box around a document that is clipped again, which is how the end of the
 // text was lost, and any piece of the window that is printed again.
+import "../lib/happy-dom-nodes.ts";
 import { readFileSync } from "node:fs";
 import { EditorView } from "@codemirror/view";
 import { createComponent, flush } from "solid-js";
@@ -13,6 +14,16 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { toast } from "@ui-sdk/solid/toast";
 import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
+
+/** Mermaid does not run in happy-dom. A drawing is ready at once, or when the case says. */
+const mermaid = vi.hoisted(() => ({ waits: false, drawings: [] as (() => void)[] }));
+vi.mock(import("../lib/mermaid-frame.ts"), async (original) => ({
+  ...await original(),
+  renderInFrame: async (id: string, source: string) => {
+    if (mermaid.waits) await new Promise<void>((draw) => mermaid.drawings.push(draw));
+    return { svg: `<svg id="${id}" viewBox="0 0 100 50"><g><text>drawn ${source}</text></g></svg>` };
+  },
+}));
 
 const ROOT = "/work/one";
 /** The first import transforms the whole app. */
@@ -32,6 +43,8 @@ let atPrint: (() => void) | undefined;
 let convertMs: number;
 /** How long the disk takes to give a file. */
 let readMs: number;
+/** Not `undefined`: the next conversion waits here until the case lets it answer. */
+let answerNow: (() => void) | null | undefined;
 const images = { complete: true, broken: false };
 let unmount: (() => void) | undefined;
 let sheet: HTMLStyleElement;
@@ -45,7 +58,9 @@ beforeEach(() => {
   atPrint = undefined;
   convertMs = 0;
   readMs = 0;
+  answerNow = undefined;
   Object.assign(images, { complete: true, broken: false });
+  mermaid.waits = false;
   // happy-dom loads no picture: each one is as loaded as the case says.
   vi.spyOn(HTMLImageElement.prototype, "complete", "get").mockImplementation(() => images.complete);
   vi.spyOn(HTMLImageElement.prototype, "decode").mockImplementation(() => images.broken ? Promise.reject(new Error("broken")) : Promise.resolve());
@@ -76,7 +91,8 @@ beforeEach(() => {
     postMessage({ id, processedContent }: { id: number; processedContent: string }) {
       const html = processedContent.startsWith("<!--as is-->") ? processedContent : "<p>first</p><blockquote><p>last</p></blockquote>";
       const answer = () => this.onmessage?.({ data: { id, html, error: null } });
-      if (convertMs) setTimeout(answer, convertMs);
+      if (answerNow !== undefined) answerNow = answer;
+      else if (convertMs) setTimeout(answer, convertMs);
       else queueMicrotask(answer);
     }
     terminate() {}
@@ -93,6 +109,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   try {
+    mermaid.waits = false;
+    mermaid.drawings.splice(0).forEach((draw) => draw());
     await settle();
     unmount?.();
     cleanup();
@@ -399,6 +417,49 @@ describe("the export waits until the document is ready (MRK-298)", () => {
     expect(printed).toBe(2);
   }, TIMEOUT);
 
+  it("a diagram of Mermaid that is never drawn does not hold the export: after 5 seconds it prints and says so", async () => {
+    FILES["now.md"] = `${AS_IS}<p>text</p><div class="mermaid">never ${Math.random()}</div>`;
+    mermaid.waits = true;
+    await mount(["now.md"], "preview");
+    await askToExport();
+    await settle(4800);
+    expect([mermaid.drawings.length, printed]).toEqual([1, 0]);
+    await settle(200);
+    expect(printed).toBe(1);
+    expect(toasts()).toContain("could not be loaded: diagrams.");
+  }, TIMEOUT);
+
+  it("a text that arrives just when the last diagram is drawn is printed with its own diagram", async () => {
+    FILES["now.md"] = `${AS_IS}<p>text</p>`;
+    await mount(["now.md"], "split");
+    let onPaperThen: string[] = [];
+    atPrint = () => { onPaperThen = all(".doc-body .mermaid").map((el) => el.textContent!); };
+    // The answer of the conversion comes some steps after the drawing: each number of steps is a case.
+    for (let steps = 0; steps < 40; steps++) {
+      const before = printed;
+      const [first, second] = [`first ${steps} ${Math.random()}`, `second ${steps} ${Math.random()}`];
+      const editor = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+      const write = (source: string) => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: `${AS_IS}<div class="mermaid">${source}</div>` } });
+      mermaid.waits = true;
+      write(first);
+      await settle(1000);
+      await askToExport();
+      await settle(100);
+      expect(mermaid.drawings).toHaveLength(1);
+      answerNow = null;
+      write(second);
+      await settle(1000);
+      expect([printed - before, answerNow]).toEqual([0, expect.any(Function)]);
+      mermaid.waits = false;
+      mermaid.drawings.splice(0).forEach((draw) => draw());
+      for (let i = 0; i < steps; i++) await Promise.resolve();
+      answerNow!();
+      answerNow = undefined;
+      await settle(1000);
+      expect([steps, printed - before, onPaperThen]).toEqual([steps, 1, [`drawn ${second}`]]);
+    }
+  }, TIMEOUT);
+
   it("a picture that did not load is not waited for, and is in the notice", async () => {
     FILES["now.md"] = `${AS_IS}<p>text</p><img src="far.png">`;
     await mount(["now.md"], "preview");
@@ -478,12 +539,28 @@ describe("the paper is light, and the theme of the screen stays (MRK-298)", () =
     await mount(["b.md"], "preview");
     document.documentElement.classList.add("dark");
     const article = document.querySelector<HTMLElement>(".doc-body")!;
-    article.innerHTML = `<div class="mermaid"><svg id="both"></svg><div class="print-diagram" style="display: none"><svg id="light"></svg></div></div><div class="mermaid"><svg id="alone"></svg></div>`;
+    article.innerHTML = `<div class="mermaid" data-processed="true"><svg id="both"></svg><div class="print-diagram" style="display: none"><svg id="light"></svg></div></div><div class="mermaid" data-processed="true"><svg id="alone"></svg></div>`;
     const seen = () => ["both", "light", "alone"].map((id) => [id, shown(article.querySelector(`#${id}`)!), getComputedStyle(article.querySelector(`#${id}`)!).filter.includes("invert")]);
     onPaper("screen");
     expect(seen()).toEqual([["both", true, false], ["light", false, false], ["alone", true, false]]);
     onPaper();
     expect(seen()).toEqual([["both", false, false], ["light", true, false], ["alone", true, true]]);
+  }, TIMEOUT);
+
+  it("only a diagram that the app drew has its colours turned, and a picture in it is turned back", async () => {
+    // The light drawing does not get ready: the dark one goes to the paper.
+    FILES["now.md"] = `${AS_IS}<div class="mermaid">graph ${Math.random()}</div><div class="mermaid"><svg id="own"><rect fill="#ff0000"></rect></svg></div>`;
+    await mount(["now.md"], "preview");
+    document.documentElement.classList.add("dark");
+    const [drawn, own] = all(".doc-body .mermaid").map((el) => el.querySelector("svg")!);
+    expect([drawn!.textContent, own!.id]).toEqual([expect.stringContaining("drawn graph"), "own"]);
+    drawn!.insertAdjacentHTML("beforeend", `<image href="a.png"></image><foreignObject><img src="a.png"></foreignObject>`);
+    const turned = () => [drawn!, drawn!.querySelector("text")!, drawn!.querySelector("image")!, drawn!.querySelector("img")!, own!, own!.firstElementChild!].map((el) => [el.localName, getComputedStyle(el).filter.includes("invert")]);
+    onPaper();
+    // Turned with the drawing and once more alone, a picture has its own colours.
+    expect(turned()).toEqual([["svg", true], ["text", false], ["image", true], ["img", true], ["svg", false], ["rect", false]]);
+    onPaper("screen");
+    expect(turned().some(([, turns]) => turns)).toBe(false);
   }, TIMEOUT);
 });
 
@@ -521,6 +598,56 @@ describe("a .html file in the preview (MRK-297)", () => {
     await settle(1000);
     expect(printed).toBe(0);
     expect(toasts()).toBe("");
+  }, TIMEOUT);
+
+  it("the page does not wait for the document of the other pane, which is not printed", async () => {
+    FILES["now.md"] = `${AS_IS}<p>text</p><img src="far.png">`;
+    const { frame, sent } = await open(true, ["page.html", "now.md"]);
+    images.complete = false;
+    fireEvent.load(frame);
+    await askToExport();
+    await settle(100);
+    await messages();
+    expect(sent).toEqual(["markdraw-print", "print"]);
+    expect(toasts()).toBe("");
+  }, TIMEOUT);
+
+  // The script of html_preview.rs itself, in a window that does what the engines do: nothing is
+  // printed while something is on its way. The real engines were measured apart (MRK-298).
+  it.each([
+    ["never finishes loading", false, 5000],
+    ["is loaded, and keeps a request open", true, 100],
+  ])("a page that %s is printed", async (_name, loads, after) => {
+    const { frame } = await open(false);
+    const rust = readFileSync("../../apps/desktop/src-tauri/src/html_preview.rs", "utf8");
+    const script = /const PREVIEW_PRINT: &str = "[^]*?<script data-markdraw-preview>([^]*?)<\/script>";/.exec(rust)![1]!.replace(/\\\n/g, "");
+    const log: string[] = [];
+    let busy = true;
+    let hears: ((event: unknown) => void) | undefined;
+    const page = {
+      parent: window,
+      print: () => { log.push(busy ? "held back" : "printed"); },
+      stop: () => { busy = false; },
+      addEventListener: (_type: string, listener: (event: unknown) => void) => { hears = listener; },
+      postMessage: (data: unknown, _to: string, ports: MessagePort[]) => hears!({ source: window, data, ports, stopImmediatePropagation() {} }),
+    };
+    new Function("window", "document", script)(page, { currentScript: { remove() {} }, readyState: loads ? "complete" : "loading" });
+    // What the page puts in their place later is not used.
+    page.print = () => { log.push("the print of the page"); };
+    page.stop = () => { log.push("the stop of the page"); };
+    vi.spyOn(frame, "contentWindow", "get").mockReturnValue(page as unknown as Window);
+    if (loads) fireEvent.load(frame);
+    await askToExport();
+    if (!loads) {
+      await settle(4800);
+      expect(log).toEqual([]);
+    }
+    await settle(after);
+    await messages();
+    expect(log).toEqual(["printed"]);
+    expect(printed).toBe(0);
+    if (loads) expect(toasts()).toBe("");
+    else expect(toasts()).toContain("“page.html” is not complete on the paper");
   }, TIMEOUT);
 
   it.each([["a page that does not answer", "Linux x86_64", ["markdraw-print"]], ["a system that prints no frame", "MacIntel", []]])("%s: the source is printed, whole, with a notice", async (_name, platform, asked) => {

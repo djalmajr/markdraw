@@ -1150,6 +1150,34 @@ describe("Preview — Mermaid no iframe e exportação", () => {
     }
   });
 
+  it.each(["dark", "light"])("tema %s: depois da exportação, a busca conta e mostra só o diagrama da tela", async (theme) => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    const scroller = document.createElement("div");
+    scroller.className = "content";
+    document.body.append(scroller);
+    try {
+      const [open, setOpen] = createSignal(false);
+      render(() => <Preview {...props({ html: `${doc("Needle")}<p>the last needle</p>` })} searchOpen={open()} onSearchOpenChange={setOpen} />, { container: scroller });
+      const block = scroller.querySelector<HTMLElement>("article .mermaid")!;
+      await waitFor(() => expect(block.querySelector("svg")).not.toBeNull());
+      await flushPendingMermaid();
+      expect(block.querySelectorAll(".print-diagram")).toHaveLength(theme === "dark" ? 1 : 0);
+      setOpen(true);
+      const input = await waitFor(() => {
+        const field = document.querySelector<HTMLInputElement>(".search-overlay input");
+        expect(field).not.toBeNull();
+        return field!;
+      });
+      input.value = "needle";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(() => expect(document.querySelector(".search-count")!.textContent!.trim()).toBe("1/2"));
+      const marks = Array.from(scroller.querySelectorAll("mark.search-highlight"));
+      expect(marks.map((mark) => [mark.closest("svg, p")!.localName, mark.closest(".print-diagram")])).toEqual([["svg", null], ["p", null]]);
+    } finally {
+      scroller.remove();
+    }
+  });
+
   for (const path of ["render", "cache"] as const) {
     it(`compartilha parte do CSS do timeline neo e mantém o filtro local no caminho de ${path}`, async () => {
       const scroller = document.createElement("div");

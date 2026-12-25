@@ -431,15 +431,20 @@ const PREVIEW_SCROLLBAR_CSS: &str = "<style data-markdraw-preview>\
 /// second message (`printFrame` in create-app-state.ts). The script runs before
 /// any of the page and leaves no element behind. On paper, a page that scrolls
 /// inside its own `body` is let out of it, or only its visible part would print.
+///
+/// The page stops loading first, always: an engine holds `print()` back while
+/// something is on its way, for ever when that never comes. `readyState` does
+/// not tell: in WebKit a request made after the page was complete (an open
+/// `fetch`, an `EventSource`, a new picture) holds it back too.
 const PREVIEW_PRINT: &str = "<style data-markdraw-preview>\
 @media print{html,body{height:auto!important;max-height:none!important;overflow:visible!important}}\
 </style><script data-markdraw-preview>\
-(function(){var print=window.print.bind(window),app=window.parent;\
+(function(){var print=window.print.bind(window),stop=window.stop.bind(window),app=window.parent;\
 document.currentScript.remove();\
 window.addEventListener('message',function(e){\
 if(e.source!==app||app===window||e.data!=='markdraw-print'||!e.ports[0])return;\
 e.stopImmediatePropagation();var port=e.ports[0];\
-port.onmessage=function(){print()};port.postMessage('ready')},true)})()\
+port.onmessage=function(){stop();print()};port.postMessage('ready')},true)})()\
 </script>";
 
 /// Insert `PREVIEW_SCROLLBAR_CSS` and `PREVIEW_PRINT` right after the opening `<head>` (so the page

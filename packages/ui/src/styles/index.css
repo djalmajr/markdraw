@@ -5080,7 +5080,9 @@ kbd.shortcuts-help-key {
   }
 
   /* A diagram has its colours inside. The export draws it again in light ones
-     beside the dark one; if that did not get ready, the dark one is turned. */
+     beside the dark one; if that did not get ready, the dark one is turned,
+     and a picture in it is turned back (WebKit does that for an `<img>`, not for
+     an `<image>`). An SVG that the person wrote in the block keeps its colours. */
   .doc-body .mermaid > .print-diagram {
     display: block !important;
   }
@@ -5089,7 +5091,8 @@ kbd.shortcuts-help-key {
     display: none;
   }
 
-  .dark .doc-body .mermaid:not(:has(> .print-diagram)) > svg {
+  .dark .doc-body .mermaid[data-processed]:not(:has(> .print-diagram)) > svg,
+  .dark .doc-body .mermaid[data-processed]:not(:has(> .print-diagram)) > svg :is(img, image) {
     filter: invert(1) hue-rotate(180deg);
   }
 }
