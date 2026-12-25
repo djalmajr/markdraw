@@ -60,6 +60,12 @@ const test = base.extend<{ sketch: string }>({
   },
 });
 
+/** How many shapes the canvas has. */
+const SHAPES_ON_SCREEN = `(async () => { ${WITH_FRAME}
+  const host = frame?.closest('z-frame') ?? frame?.getRootNode().host;
+  return (await host?.getScene?.())?.elements.length ?? 0;
+})()`;
+
 describe("ai-tool-activity-and-approval: a diagram in a drawing that exists (MRK-293)", () => {
   test(
     "ai-tool-activity-and-approval: a diagram added to an open drawing keeps its pictures, settings and unknown fields on the disk",
@@ -71,12 +77,16 @@ describe("ai-tool-activity-and-approval: a diagram in a drawing that exists (MRK
         .poll(() => tauri.evalJs(`(() => { ${WITH_FRAME} return !!frame?.contentDocument.querySelector('canvas.interactive'); })()`), { timeout: 30_000 })
         .toBe(true);
 
+      await expect.poll(() => tauri.evalJs(SHAPES_ON_SCREEN), { timeout: 30_000 }).toBe(3);
+
       const composer = screen.getByPlaceholder(/ask about|ask anything/i);
       const spec = { nodes: [{ id: "a", lane: "left", title: "Generated" }], edges: [] };
       await composer.fill(`#mock-tool app__excalidraw_generate ${JSON.stringify({ spec, path: "sketch.excalidraw", mode: "append" })}`);
       await composer.press("Enter");
       await expect.poll(async () => elementIds(sketch).length, { timeout: 30_000 }).toBeGreaterThan(3);
 
+      // The canvas has the diagram too: from here on it could write over the file.
+      await expect.poll(() => tauri.evalJs(SHAPES_ON_SCREEN), { timeout: 30_000 }).toBeGreaterThan(3);
       // Longer than the delay of the page, of the write and of the watcher.
       const text = await settled(async () => readFileSync(sketch, "utf8"), { quietMs: 3_000 });
       const { elements, ...rest } = JSON.parse(text) as typeof DRAWING;
