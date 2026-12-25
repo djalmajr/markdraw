@@ -1800,6 +1800,17 @@ describe("FileTree inline rename while a document is open", () => {
     expect(app.document()).toEqual(["/a/notes.md", "notes.md", "text of /a/notes.md"]);
   });
 
+  it("an open folder is open under its new name, over the host of the app", async () => {
+    const app = await mountApp("/a");
+    fireEvent.click(app.row("/a/docs").querySelector(".tree-chevron")!);
+    flush();
+    await app.pressF2("/a/docs");
+    fireEvent.keyDown(typeName("papers"), { key: "Enter" });
+    await settle();
+    expect(app.row("/a/papers").dataset.expanded).toBe("true");
+    expect(app.names()).toContain("page.md");
+  });
+
   it("after a rename, a new entry with the old name is not in edit mode", async () => {
     const app = await mountApp("/a");
     await app.open("/a/notes.md");

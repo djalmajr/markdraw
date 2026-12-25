@@ -1,15 +1,10 @@
-// Bugbash F4 (stage C2 triage): "Expand All" in Workspace actions
-// expanded only `partials`; `diagramas` and `media` stayed collapsed
-// while the menu flipped to "Collapse All". Verdict: app defect.
-// Reproduced with and without the finding's sidebar hide/show cycle
-// (probe runs 1-2). The expand action reaches FileTreeItem's
-// expandAction effect (packages/ui/src/components/
-// file-tree-item.tsx), which calls the per-root setPathExpanded
-// read-modify-write (packages/ui/src/components/file-tree.tsx).
-// The symptom is reproducible; the mechanism is not isolated yet (one
-// hypothesis: concurrent per-directory writes clobber each other so only
-// the last survives). Expected failure until fixed; tagged `bugbash`.
-import { cpSync, rmSync } from "node:fs";
+// Bugbash F4 (stage C2 triage), MRK-48: "Expand All" in Workspace actions
+// expanded only `partials`; `diagramas` and `media` stayed collapsed while the
+// menu flipped to "Collapse All". Each folder wrote the expanded set of its
+// workspace by itself, in the same batch: every write started from the set of
+// before the command, and only the last one stayed. The command is one write
+// now, and its name comes from the folders that are open.
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -61,7 +56,6 @@ describe("bugbash F4 Expand All", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F4 app defect: Expand All expands only partials; diagramas and media stay collapsed",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
@@ -95,6 +89,43 @@ describe("bugbash F4 Expand All", () => {
       await expect(nav.getByText("arquitetura")).toBeVisible();
       await expect(nav.getByText("sample.avif")).toBeVisible();
       await expect(nav.getByText("intro.adoc")).toBeVisible();
+
+      await openWorkspaceMenu(screen, tauri);
+      await screen.getByRole("menuitem", /collapse all/i).tap();
+      expect(await settled(topFolders)).toEqual({
+        diagramas: "false",
+        media: "false",
+        partials: "false",
+      });
+      await openWorkspaceMenu(screen, tauri);
+      await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
+    },
+  );
+
+  test(
+    "Expand All on a tree of 1000 files opens the 60 folders and the page answers",
+    { platforms: ["tauri"], tags: ["bugbash"] },
+    async ({ screen, tauri, wsRoot }) => {
+      for (let i = 0; i < 1000; i += 1) {
+        const folder = join(wsRoot, "many", `d${i % 10}`, `s${i % 50}`);
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, `f${i}.md`), `# ${i}\n`);
+      }
+      await tauri.evalJs(`await window.__DEV__.openFolder(${JSON.stringify(join(wsRoot, "many"))}); 'opened'`);
+      const block = `Array.from(document.querySelectorAll('.workspace-root-block')).find((el) => el.querySelector('.workspace-root-name').textContent.trim() === 'many')`;
+      await expect.poll(async () => String(await tauri.evalJs(`String((${block})?.querySelectorAll('.tree-item.directory').length ?? 0)`)), { timeout: 15_000 }).toBe("10");
+      await tauri.evalJs(`(${block}).querySelector('.workspace-root-btn').click(); 'open'`);
+      await expect(screen.getByRole("menuitem", /expand all/i)).toBeVisible();
+      // From the click to the page with every row laid out, and its next task.
+      const took = Number(await tauri.evalJs(
+        `const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => /expand all/i.test(el.textContent)); const start = performance.now(); item.click(); await new Promise((done) => setTimeout(done, 0)); document.querySelector('.file-tree-list').getBoundingClientRect(); await new Promise((done) => setTimeout(done, 0)); String(performance.now() - start)`,
+      ));
+      console.log(`Expand All, 1000 files: ${Math.round(took)} ms`);
+      const shown = async () => JSON.parse(String(await tauri.evalJs(
+        `(() => { const root = ${block}; return JSON.stringify([root.querySelectorAll('.tree-item.directory[data-expanded="true"]').length, root.querySelectorAll('.tree-item.directory').length, root.querySelectorAll('.tree-item.file').length]); })()`,
+      )));
+      expect(await settled(shown)).toEqual([60, 60, 1000]);
+      expect(took).toBeLessThan(5_000);
     },
   );
 });

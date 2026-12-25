@@ -12,6 +12,7 @@ import {
   resetStoredKeybinding,
   setStoredKeybinding,
 } from "./keybindings.ts";
+import { SHORTCUTS } from "./keyboard-shortcuts.ts";
 import { installLocalStorageMock } from "./test-utils.ts";
 
 installLocalStorageMock();
@@ -137,6 +138,13 @@ describe("conflicts", () => {
     expect(ids("ai.openChat", ["⌘", "O"], "mac")).toEqual(["file.openFolder fixed"]);
     expect(ids("ai.openChat", ["Ctrl", "N"], "other")).toEqual(["tree.newFile fixed"]);
     expect(ids("ai.openChat", ["Ctrl", "Shift", "N"], "other")).toEqual(["tree.newFolder fixed"]);
+    expect(ids("ai.openChat", ["Delete"], "other")).toEqual(["tree.moveToTrash fixed"]);
+    expect(ids("ai.openChat", ["Ctrl", "Delete"], "other")).toEqual(["tree.moveToTrash.Ctrl fixed"]);
+    expect(ids("ai.openChat", ["⌘", "Backspace"], "mac")).toEqual(["tree.moveToTrash fixed"]);
+    expect(ids("ai.openChat", ["Delete"], "mac")).toEqual([]);
+    expect(ids("ai.openChat", ["Backspace"], "other")).toEqual([]);
+    // Settings lists the catalog to change it: the Trash is not there.
+    expect(SHORTCUTS.filter((s) => s.descriptionKey === "tree_move_to_trash")).toEqual([]);
   });
 
   it("F11 is the second key of the reader mode, and only that command can take it", () => {

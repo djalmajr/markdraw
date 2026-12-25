@@ -59,6 +59,9 @@ export function createNameField(original?: string) {
     caret: null as number | null,
     /** Whether the field had the focus when its row left the page. */
     focused: false,
+    /** How the person ended the field: the entry has the name, or Escape gave it
+     *  up. Null while it is open, and when it lost its place. */
+    outcome: null as "done" | "cancelled" | null,
     isOver: () => over,
     /** The refused name is still in the field, as it was refused. */
     isRefused: () => refused,
@@ -89,6 +92,7 @@ export function createNameField(original?: string) {
       setBusy(true);
       try {
         await run();
+        if (!over) this.outcome = "done";
         over = true;
         return true;
       } catch (error) {
@@ -106,6 +110,7 @@ export function createNameField(original?: string) {
     cancel(): void {
       over = true;
       cancelled = true;
+      this.outcome = "cancelled";
     },
 
     /** The field lost its place. A typed name does not go without a word: when
