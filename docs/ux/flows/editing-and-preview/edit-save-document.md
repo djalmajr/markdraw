@@ -11,12 +11,14 @@ coverage:
   - `packages/ui/src/components/editor.vtest.tsx:59`
   - `packages/ui/src/components/editor.vtest.tsx:66`
   - `packages/ui/src/components/editor.vtest.tsx:101`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:310`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:2536`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:3444`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:313`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:2537`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:3445`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:4050`
   - `tests/e2e/tauri/save-failure-notice.e2e.ts:76`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts:82`
   - `tests/e2e/tauri/autosave-wherever-the-person-goes.e2e.ts`
+  - `tests/e2e/tauri/typing-after-the-trash.e2e.ts`
 files:
   - packages/ui/src/components/editor.tsx
   - packages/ui/src/components/editor-toolbar.tsx
@@ -30,6 +32,7 @@ files:
   - apps/desktop/src/lib/folder.ts
   - apps/desktop/src/lib/fs.ts
   - apps/desktop/src/lib/last-writes.ts
+  - apps/desktop/src/lib/open-questions.ts
   - apps/desktop/src/lib/save-failure.ts
 ---
 
@@ -55,8 +58,11 @@ Corrigir um trecho de uma nota e manter a correção.
    - Os desenhos (`.excalidraw`) seguem a mesma regra: veja `open-media-and-diagram-files`. Um arquivo excluído por fora é criado de novo pelo próximo salvamento, se a aba ainda o mostra.
 8. Variação: um arquivo com fins de linha do Windows (`\r\n`). **Mudar uma letra e salvar** → só aquela linha muda no disco. Desfazer tudo tira o ponto de não salvo.
 9. Variação: **digitar e, antes de um segundo, clicar no outro painel, trocar de aba, abrir outro arquivo ou ir para "Preview"** → o texto é salvo no tempo normal, no arquivo dele, e o ponto de não salvo some da aba dele. O painel em segundo plano segue a mesma regra do item 7: não grava por cima de uma mudança feita por fora, e a faixa espera ali.
-   - Com o mesmo arquivo nos dois painéis e um texto diferente em cada um, só o que está em uso é salvo sozinho. O outro fica como não salvo e é salvo quando a pessoa volta a ele; ao sair, o app pergunta.
-   - Um arquivo movido para a lixeira não volta por causa de um texto que ainda esperava em uma aba.
+   - Com o mesmo arquivo nos dois painéis e um texto diferente em cada um, só o que está em uso, ou o último editado, é salvo sozinho. Quando ele é salvo, a faixa do item 7 aparece no outro, e a pessoa escolhe. Se o texto em uso é desfeito ou descartado, o outro é salvo sozinho. Uma cópia sem edições, só mais antiga, não segura nada.
+   - **Fechar a aba, várias abas ou a pasta, ou sair, com o texto ainda não salvo** → enquanto a pergunta está aberta, nada é gravado. "Discard" nunca grava; depois de "Cancel" o texto volta a ter um segundo; "Save and close" grava uma vez.
+10. Variação: **mover o arquivo para a lixeira na árvore e continuar a digitar nele (no outro painel), ou movê-lo antes de o texto ser salvo** → o arquivo não volta sozinho. Uma faixa diz que ele foi para a lixeira e que o que a pessoa digita não está sendo salvo, com "Save it again" e "Save a copy…".
+   - **Clicar em "Save it again"** → o arquivo é criado de novo no lugar, com o texto da tela, a faixa some e a aba volta a salvar sozinha.
+   - **Devolver o arquivo da lixeira** → a faixa some, e o texto que esperava é salvo. Se o arquivo voltou com outro texto, vale o item 7.
 
 ## Resultado esperado
 A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.

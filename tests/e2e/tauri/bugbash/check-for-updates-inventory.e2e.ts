@@ -1,15 +1,15 @@
 // Bugbash TB6 (toolbar-menu-and-native-menu explore triage, 2026-12-16,
 // phase 1 static): "Check for updates" appeared to hang on a
 // stuck "Loading" status with no result. Verdict: undecidable
-// statically — and the executing branch is blocked in e2e by
-// design. A manual check ends in a native message() dialog for
+// statically — and what the check answers cannot be seen in e2e.
+// A manual check ends in a native message() dialog for
 // both outcomes (checkForAppUpdates in
 // apps/desktop/src/lib/updater.ts: up-to-date and error both call
-// `message(...)`), an OS surface the webview tree cannot show;
-// and the e2e Tauri config disables the updater plugin
-// ("active": false in apps/desktop/src-tauri/tauri.e2e.conf.json),
-// so the spawned instance can never produce an in-webview result
-// (the about-and-updates charter says the same). The two explore
+// `message(...)`), an OS surface the webview tree cannot show.
+// The updater itself works in the e2e build: Tauri 2 has no switch
+// for it in the config. Only the look at the start is left out of a
+// development or test build (app.tsx), so a click here asks the real
+// server, and a newer release would open its offer. The two explore
 // runs also disagree (one stuck "Loading", three silent with the
 // item re-enabled), so no single symptom can be pinned from
 // code. This draft therefore inventories the item only and must

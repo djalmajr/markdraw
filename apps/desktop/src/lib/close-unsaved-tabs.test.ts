@@ -34,6 +34,8 @@ const disk = {
   isOurs: () => false,
   wrote: () => {},
   holdBack: (path: string) => { heldBack.push(path); },
+  settled: async () => {},
+  asking: () => () => {},
 };
 
 mock.module("./fs.ts", () => ({

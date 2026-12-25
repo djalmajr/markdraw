@@ -3,6 +3,7 @@
 // update. Each one writes what is safe to write, asks once about what would be
 // lost, and only then ends the app.
 
+import { createSignal } from "solid-js";
 import type { TabState } from "@markdraw/core/tabs.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { drawingFiles, quitAfterSavingDrawings } from "../components/drawing-files.ts";
@@ -100,8 +101,12 @@ export function createQuit(deps: QuitDeps) {
   const writing = new Map<string, Promise<unknown>>();
   /** Passes of `save` that are running. */
   let saving = 0;
-  /** The texts of the last question: not written until they change. */
-  let held = new Set<string>();
+  /** The texts the person accepted to lose, while the app may still end: not
+   *  written until they change. */
+  let refused = new Set<string>();
+  // Neither of the two above is a signal; this tells the autosave (`mayAutosave`).
+  const [version, setVersion] = createSignal(0);
+  const publish = () => setVersion((value) => value + 1);
 
   function openCopies(): Copy[] {
     const activePane = deps.activePane();
@@ -207,6 +212,7 @@ export function createQuit(deps: QuitDeps) {
   async function save(accepted: Set<string>): Promise<Loss[]> {
     const pass = { over: false };
     saving += 1;
+    publish();
     const limit = new Promise<void>((resolve) => setTimeout(resolve, TEXT_LIMIT_MS));
     const write = () => Promise.race([
       writeText(pass, accepted).catch((error: unknown) => console.error("Failed to save before leaving:", error)),
@@ -220,6 +226,7 @@ export function createQuit(deps: QuitDeps) {
     });
     pass.over = true;
     saving -= 1;
+    publish();
     return [
       ...drafts().map((copy) => ({ id: textId(copy), file: null })),
       ...unsavedFiles().flatMap(({ dirty }) => dirty).map((copy) => ({ id: textId(copy), file: fileOf(copy) })),
@@ -249,17 +256,25 @@ export function createQuit(deps: QuitDeps) {
 
   async function mayLose(lost: Loss[]): Promise<boolean> {
     asking = true;
+    const files = lost.flatMap(({ file }) => file ?? []);
+    // Nothing else writes them until the answer.
+    const over = deps.disk.asking(files.map(({ path }) => path));
     try {
       await show();
       if (deps.isDialogOpen()) return false;
-      held = new Set(lost.map(({ id }) => id));
-      return await deps.ask({
-        drafts: lost.some(({ file }) => file === null),
-        files: lost.flatMap(({ file }) => file ?? []),
-      });
+      const accepted = await deps.ask({ drafts: lost.some(({ file }) => file === null), files });
+      if (accepted) for (const { id } of lost) refused.add(id);
+      return accepted;
     } finally {
       asking = false;
+      over();
     }
+  }
+
+  /** The app goes on: what the person accepted to lose is saved after all. */
+  function stay(): void {
+    refused = new Set();
+    publish();
   }
 
   /** True when everything is on disk, or the person accepts to lose the rest.
@@ -285,8 +300,10 @@ export function createQuit(deps: QuitDeps) {
     busy = true;
     try {
       if (await settle(new Set())) await deps.exit(0);
+      else stay();
     } catch (error) {
       console.error("Failed to quit:", error);
+      stay();
     } finally {
       busy = false;
     }
@@ -300,23 +317,32 @@ export function createQuit(deps: QuitDeps) {
     const accepted = new Set<string>();
     busy = true;
     try {
-      if (!(await settle(accepted))) return;
+      if (!(await settle(accepted))) {
+        stay();
+        return;
+      }
     } finally {
       busy = false;
     }
     // Text or a draft made during the download was in no question.
-    await install(async () => (await save(accepted)).length === 0);
+    try {
+      await install(async () => (await save(accepted)).length === 0);
+    } finally {
+      // Not when the app restarts now.
+      if (!deps.isInstalling()) stay();
+    }
   }
 
   /** The autosave stays out while the exit does its own writes, and leaves alone a
-   *  text the question named. */
+   *  text the person accepted to lose. */
   function mayAutosave({ pane, tabId }: { pane: PaneStore; tabId: string }): boolean {
+    version();
     const copies = openCopies();
-    // A text that changed is no longer the one of the question, even if the
+    // A text that changed is no longer the one of the answer, even if the
     // person types it again.
     const present = new Set(copies.map(textId));
-    for (const id of held) if (!present.has(id)) held.delete(id);
-    return saving === 0 && !copies.some((copy) => copy.pane === pane && copy.tab.id === tabId && held.has(textId(copy)));
+    for (const id of refused) if (!present.has(id)) refused.delete(id);
+    return saving === 0 && !copies.some((copy) => copy.pane === pane && copy.tab.id === tabId && refused.has(textId(copy)));
   }
 
   return { quit, update, mayAutosave };

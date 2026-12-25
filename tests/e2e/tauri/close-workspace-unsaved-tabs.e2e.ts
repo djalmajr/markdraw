@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
-import { lockFile } from "./support/lock-file.ts";
+import { lockFile, staysUnwritten } from "./support/lock-file.ts";
 import { fileTabs } from "./support/locators.ts";
 import { settled } from "./support/settled.ts";
 
@@ -275,6 +275,7 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
           "the unsaved-tabs confirmation again",
         );
         const discardDialog = screen.getByRole("alertdialog");
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
         await discardDialog.getByRole("button", /discard/i).tap();
 
         // Discard closes the workspace without writing: tree empty, tab
@@ -303,7 +304,7 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         );
         // The file on disk was never written: Discard closed the tab
         // without saving — the copy still holds the original content.
-        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
       } finally {
         unlock();
         rmSync(wsRoot, { recursive: true, force: true });
@@ -413,6 +414,11 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         expect(desc).toContain("notes.md — b");
         expect(desc).not.toContain("notes.md, notes.md");
 
+        // Locked again: after Cancel the autosave goes on.
+        await staysUnwritten(fileA, unlocks[0]!, originalA);
+        await staysUnwritten(fileB, unlocks[1]!, originalB);
+        for (const path of [fileA, fileB]) lockFile(path);
+
         // ── Cancel: both tabs stay open ─────────────────────────────
         await dialog.getByRole("button", /cancel/i).tap();
         await waitForDom(
@@ -433,8 +439,6 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
           `[...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].filter((el) => (el.textContent ?? '').startsWith('notes.md')).length === 2`,
           "both notes.md tabs still open after Cancel",
         );
-        expect(readFileSync(fileA, "utf8")).toBe(originalA);
-        expect(readFileSync(fileB, "utf8")).toBe(originalB);
       } finally {
         for (const unlock of unlocks) unlock();
         rmSync(wsRoot, { recursive: true, force: true });

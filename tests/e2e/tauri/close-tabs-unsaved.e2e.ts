@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
-import { lockFile } from "./support/lock-file.ts";
+import { lockFile, staysUnwritten } from "./support/lock-file.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const test = baseTest as unknown as TestAPI<
@@ -197,7 +197,6 @@ describe("close tabs unsaved (MRK-131)", () => {
           `[...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].some((el) => el.textContent === 'notes.md') && [...document.querySelectorAll('.tab-bar-item .tab-bar-item-name')].some((el) => el.textContent === 'guide.adoc')`,
           "both tabs still open after Cancel",
         );
-        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
 
         // ── Repeat and Discard: both tabs close without saving ───────
         await openTabMenuAndPick(tauri, screen, "notes.md", /close all/i);
@@ -207,6 +206,7 @@ describe("close tabs unsaved (MRK-131)", () => {
           "the unsaved-tabs confirmation again",
         );
         const discardDialog = screen.getByRole("alertdialog");
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
         await discardDialog.getByRole("button", /discard/i).tap();
 
         // Discard closes the whole snapshot: no tab remains, the dialog is
@@ -222,7 +222,7 @@ describe("close tabs unsaved (MRK-131)", () => {
           `!document.querySelector('[role="alertdialog"]')`,
           "the confirmation dialog closed after Discard",
         );
-        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
         expect(readFileSync(join(wsRoot, "guide.adoc"), "utf8")).toBe(originalGuide);
       } finally {
         unlock();
@@ -307,6 +307,9 @@ describe("close tabs unsaved (MRK-131)", () => {
           "the dialog is still open",
         );
 
+        // Locked again: after Cancel the autosave goes on.
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
+        lockFile(join(wsRoot, "notes.md"));
         // Cancel keeps both tabs — and still one pane.
         await dialog.getByRole("button", /cancel/i).tap();
         await waitForDom(
@@ -319,7 +322,6 @@ describe("close tabs unsaved (MRK-131)", () => {
           `document.querySelectorAll('.pane-view').length === 1`,
           "still a single pane after Cancel",
         );
-        expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
       } finally {
         unlock();
         rmSync(wsRoot, { recursive: true, force: true });
@@ -427,7 +429,7 @@ describe("close one tab unsaved (MRK-134)", () => {
         await expect(dialog.getByRole("button", /cancel/i)).toBeVisible();
 
         // ── Save and close: the write lands, then the tab closes ───────
-        unlock();
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalNotes);
         await dialog.getByRole("button", /save and close/i).tap();
 
         await waitForDom(

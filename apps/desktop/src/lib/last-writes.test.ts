@@ -39,6 +39,24 @@ describe("createLastWrites", () => {
     expect(writes.isOurs("/d/a.md", "newer")).toBe(true);
   });
 
+  it("a write of another file during the read changes nothing", () => {
+    const writes = known();
+    const found = writes.reading("/d/a.md");
+    writes.wrote("/d/b.md", "other");
+    expect(found("older")).toBe(true);
+    expect(writes.isOurs("/d/a.md", "ours")).toBe(false);
+  });
+
+  it("a read that began before our write, and the file renamed meanwhile, says nothing", () => {
+    const writes = known();
+    writes.moved("/d/a.md", "/d/c.md");
+    const found = writes.reading("/d/c.md");
+    writes.wrote("/d/c.md", "newer");
+    writes.moved("/d", "/e");
+    writes.moved("/e", "/d");
+    expect([found("ours"), writes.isOurs("/d/c.md", "newer")]).toEqual([false, true]);
+  });
+
   it("a read beside a write that did not end says nothing", () => {
     const writes = known(() => true);
     expect(writes.reading("/d/a.md")("our")).toBe(false);

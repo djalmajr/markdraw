@@ -216,6 +216,8 @@ export async function writeUnsavedTabs(
       continue;
     }
     const content = buffers[0]!;
+    // A write that began before the question may have this very text.
+    await gesture.disk.settled(unsaved.path);
     // The text on the disk may be of somebody else (MRK-198): it is read just
     // before the write, and only the text this one was typed over is replaced.
     const found = await gesture.disk.read(unsaved.path);
@@ -234,9 +236,11 @@ export async function writeUnsavedTabs(
       continue;
     }
     try {
-      const bytes = textForDisk(unsaved.path, content, "text" in found ? found.raw : undefined);
-      await writeFile(unsaved.path, bytes);
-      rememberLineEnds(unsaved.path, bytes);
+      if (!("text" in found) || found.text !== content) {
+        const bytes = textForDisk(unsaved.path, content, "text" in found ? found.raw : undefined);
+        await writeFile(unsaved.path, bytes);
+        rememberLineEnds(unsaved.path, bytes);
+      }
       writtenContents.set(key, content);
     } catch (e) {
       failures.push({ error: e, tab: unsaved });
@@ -552,14 +556,35 @@ export async function runUnsavedCloseGesture(
     .map((tab) => `${gesture.rootPathOf(tab)}/${tab.filePath}`)
     .filter((path) => drawingFiles.unsaved(path) !== undefined);
   if (drawn.length > 0) await Promise.all(drawn.map(drawingFiles.saveFile));
-  let tabs = scanUnsavedTabs(gesture);
+  const tabs = scanUnsavedTabs(gesture);
   if (tabs.length === 0) {
     // Nothing to save: this scan IS the final one and nothing was awaited
     // since it — close synchronously, with no gap to edit into.
     gesture.closeSnapshot({ discard: false });
     return "proceed";
   }
-  let choice = await gesture.confirm(tabs);
+  // From here to the end only this gesture writes these files.
+  const over: (() => void)[] = [];
+  const ask = async (about: readonly UnsavedTab[]) => {
+    over.push(gesture.disk.asking(about.flatMap(({ path }) => path || [])));
+    return await gesture.confirm(about);
+  };
+  try {
+    return await answer(gesture, tabs, ask, writtenContents);
+  } finally {
+    for (const end of over) end();
+  }
+}
+
+/** The question, and what its answers ask for. */
+async function answer(
+  gesture: UnsavedCloseGesture,
+  listed: UnsavedTab[],
+  ask: (tabs: readonly UnsavedTab[]) => Promise<"confirm" | "deny" | "cancel">,
+  writtenContents: Map<string, string>,
+): Promise<"proceed" | "abort"> {
+  let tabs = listed;
+  let choice = await ask(tabs);
   while (choice === "confirm") {
     // Every listed file is written once before anything closes.
     const failures = await writeUnsavedTabs(gesture, tabs, writtenContents);
@@ -580,7 +605,7 @@ export async function runUnsavedCloseGesture(
       return "proceed";
     }
     tabs = dirty;
-    choice = await gesture.confirm(dirty);
+    choice = await ask(dirty);
   }
   if (choice === "cancel") return "abort";
   // Discard: close the snapshot without saving. Do not let the earlier write

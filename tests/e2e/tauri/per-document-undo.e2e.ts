@@ -30,7 +30,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
-import { lockFile } from "./support/lock-file.ts";
+import { lockFile, staysUnwritten } from "./support/lock-file.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -506,6 +506,7 @@ describe("MRK-126 per-tab undo history in the real app", () => {
           "the unsaved dialog or the closed tab",
         );
         if ((await tauri.evalJs(`document.querySelector('[role="alertdialog"]') !== null`)) === true) {
+          await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalLines.join("\n"));
           await screen.getByRole("alertdialog").getByRole("button", /discard/i).tap();
         }
         await waitForDom(tauri, tabClosed, "the notes.md tab closed");

@@ -17,10 +17,5 @@
         "hiddenTitle": true
       }
     ]
-  },
-  "plugins": {
-    "updater": {
-      "active": false
-    }
   }
 }

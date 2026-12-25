@@ -227,7 +227,7 @@ const RELEASES_INDEX_URL =
 import { UpdateAvailableDialog } from "@markdraw/ui/components/update-available-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
-import { createSaveFailures, saveDraft, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
+import { createSaveFailures, openCopiesWhere, saveDraft, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -1795,6 +1795,7 @@ export function App() {
     saveTab: (tab) => folder.saveTab(tab),
     keepText: (tab) => folder.keepText(tab),
     useDiskText: (tab) => folder.useDiskText(tab),
+    isInTrash: (tab) => folder.isInTrash(tab),
     saveAs: saveAsDeps,
   });
 
@@ -1956,7 +1957,7 @@ export function App() {
   createFileAutosave(state, autosave, reindexTab, {
     writes: ownWrites,
     rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
-  });
+  }, (target) => !leaving.mayAutosave(target) || folder.keepsFromAutosave(target));
   onCleanup(() => { void watcher.destroy(); });
 
   // Hyprland: the toolbar and the welcome screen move the window only once
@@ -2204,8 +2205,10 @@ export function App() {
 
   // Check for app updates a few seconds after boot — silent so any network
   // hiccup or "you're up to date" doesn't interrupt the user. The manual
-  // menu item still surfaces feedback.
+  // menu item still surfaces feedback. Not in a development or test build: it is
+  // older than the last release, and the offer would cover the screen.
   onSettled(() => {
+    if (import.meta.env.DEV) return;
     const updateTimer = window.setTimeout(() => {
       void checkForAppUpdates(true);
     }, 3000);
@@ -4047,7 +4050,9 @@ export function App() {
               ),
             }));
           await drawings.delete(entry, rootId);
-          tabActions.closeTabs(pane, tabsToClose.map((tab) => tab.id));
+          // Text that is not in the Trash stays, with its notice.
+          const unsaved = openCopiesWhere([pane], (tab) => tabsToClose.some(({ id }) => id === tab.id)).filter((copy) => copy.unsaved);
+          tabActions.closeTabs(pane, tabsToClose.map((tab) => tab.id).filter((id) => !unsaved.some((copy) => copy.tab.id === id)));
           for (const other of drawingsElsewhere) {
             if (other.tabs.length > 0) tabActions.closeTabs(other.pane, other.tabs.map((tab) => tab.id));
           }

@@ -180,6 +180,8 @@ export interface SaveFailuresDeps {
   /** The two choices of a held tab (folder.ts). */
   keepText: (tab: TabRef) => Promise<unknown>;
   useDiskText: (tab: TabRef) => Promise<unknown>;
+  /** The person moved the file of the tab to the Trash (folder.ts). */
+  isInTrash: (tab: TabRef) => boolean;
   saveAs: SaveAsDeps;
 }
 
@@ -351,6 +353,52 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     if (states.size > 0 || displaced) publish();
   }
 
+  // One object for each pane, so the buttons stay in place.
+  const trashNotices = new WeakMap<PaneStore, DocumentNotice>();
+  /** What is typed after the file went to the Trash is saved only when the person
+   *  asks: the file must not come back by itself (MRK-235). */
+  function trashNoticeOf(pane: PaneStore): DocumentNotice {
+    const known = trashNotices.get(pane);
+    if (known) return known;
+    const run = (action: (ref: TabRef, held: boolean) => Promise<unknown>) => () => {
+      const tab = pane.tabs.getActiveTab();
+      if (tab) void action(refOf({ pane, tab }), tab.held ?? false);
+    };
+    const notice: DocumentNotice = {
+      text: () => m.save_trashed({ name: pane.tabs.getActiveTab()?.fileName ?? "" }),
+      actions: [
+        { label: () => m.save_trashed_again(), run: run((ref, held) => (held ? deps.keepText(ref) : deps.saveTab(ref))) },
+        { label: () => m.save_failed_copy(), run: run(saveCopy) },
+      ],
+    };
+    trashNotices.set(pane, notice);
+    return notice;
+  }
+
+  /** The tab `pane` shows, when it has text the Trash does not have. */
+  function trashedTab(pane: PaneStore): TabState | undefined {
+    const tab = pane.tabs.getActiveTab();
+    return tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent() && deps.isInTrash(refOf({ pane, tab }))
+      ? tab : undefined;
+  }
+
+  // The tree does not have the file any more, so a tab that is shown again finds
+  // nothing to open (tab-actions.ts `selectTab`). Its text must be seen.
+  createEffect(
+    () => deps.panes().filter((pane) => pane.selectedFile() === null && trashedTab(pane)),
+    (panes) => {
+      if (panes.length === 0) return;
+      queueMicrotask(() => {
+        for (const pane of panes) {
+          const tab = pane.selectedFile() === null ? trashedTab(pane) : undefined;
+          if (!tab) continue;
+          pane.setSelectedFile({ kind: "file", name: tab.fileName, path: tab.filePath });
+          pane.setSelectedRootId(tab.rootId);
+        }
+      });
+    },
+  );
+
   /** The notice about the tab `pane` shows. Another tab with the same document
    *  has its own: "could not be saved" would be false over a text that is on the
    *  disk. */
@@ -358,6 +406,13 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     version();
     const tabId = pane.tabs.activeTabId();
     const state = tabId === null ? undefined : stateAt(pane, tabId);
+    const trashed = trashedTab(pane);
+    if (trashed && pane.selectedFile()?.path === trashed.filePath) {
+      // "Save it again" can fail too. That somebody changed the file, or that it
+      // is not there, says nothing new.
+      const reason = state?.failure && saveFailureReason(state.failure.error, deps.saveAs.platform);
+      if (!reason || reason === "changed" || reason === "missing") return trashNoticeOf(pane);
+    }
     return (state?.failure || state?.slow) && pane.selectedFile()?.path === state.ref.path ? state.notice : null;
   }
 

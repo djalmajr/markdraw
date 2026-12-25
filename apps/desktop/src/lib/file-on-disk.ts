@@ -44,4 +44,9 @@ export interface DocumentDisk {
   /** Holds every tab of the file with a text that would replace what `found`
    *  has, and shows the notice. */
   holdBack: (path: string, found: FileOnDisk) => void;
+  /** The writes of the app to that file that are on their way have ended. */
+  settled: (path: string) => Promise<void>;
+  /** A question about these files opens: only the one who asks writes them, until
+   *  the function it returns is called (open-questions.ts). */
+  asking: (paths: readonly string[]) => () => void;
 }

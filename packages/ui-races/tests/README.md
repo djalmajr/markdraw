@@ -552,7 +552,8 @@ so anything can happen between the read of the disk and the write);
 **keepMine**, **useDisk** and **undo**; **includeChange** (an event that names
 only an included file); **external** (also with the text of the tab, and with
 the last text the app knows); **externalOurLast** (somebody else puts the last
-text the app wrote back, as `git stash pop` does); **flush**. Actions the app cannot run are not
+text the app wrote back, as `git stash pop` does); **flush**;
+**flushBesideOther** (a save of another file ends while this one is read). Actions the app cannot run are not
 offered: a save with nothing unsaved, a choice without the notice or during a
 write.
 
@@ -579,7 +580,7 @@ by itself: no expected value comes from the rule. Invariants:
 - `reach-*`: at the last step each scenario must have happened, so a run cannot
   pass because nothing did.
 
-Steps 1-36 are a scripted chain through every scenario; from step 37 the search
+Steps 1-42 are a scripted chain through every scenario; from step 43 the search
 is free.
 
 ## Run the fast gate
@@ -597,7 +598,7 @@ Each in a throwaway copy, never in the working tree (`soho mutation-copy
 --print-path --source <worktree>`, then `soho mutation-guard <copy> --source
 <worktree>`, then `cd <copy> && PUPPETEER_SKIP_DOWNLOAD=1 bun install
 --ignore-scripts`; release it with `soho copies release <copy>`). 1 to 6 are
-edits of `apps/desktop/src/lib/external-reload.ts`, 7 of `last-writes.ts`:
+edits of `apps/desktop/src/lib/external-reload.ts`, 7 and 8 of `last-writes.ts`:
 
 1. **A save writes over the change**: the last line of the rule ends in
    `"rerender"` instead of `"hold"`. Fails `notice-when-changed`.
@@ -617,6 +618,10 @@ edits of `apps/desktop/src/lib/external-reload.ts`, 7 of `last-writes.ts`:
    `last.delete(path)` after `last.get(path) !== found`). Fails
    `no-silent-overwrite`: a save replaces the text that `git stash pop` brought
    back.
+
+8. **One count for all files**: in `last-writes.ts`, `reading` compares the number
+   of all writes (`writes`) instead of the one of its file. Fails
+   `no-silent-overwrite`: the save of the other file keeps our older text ours.
 
 The property test fails on 1 to 5 too. The other half of "ours", the text that
 another pane of the app wrote, needs two panes: it is in

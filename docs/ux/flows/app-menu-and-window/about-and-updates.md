@@ -42,4 +42,4 @@ Identificar a versão em uso e saber se há atualização.
 5. Variação: um rascunho criado durante o download, ou um texto digitado nesse tempo que não pode ser escrito, não se perde: nada é instalado e a oferta volta com os botões "Later" e "Install and restart".
 
 ## Resultado esperado
-O diálogo identifica a versão e a verificação informa sobre atualizações. O fluxo não é caminhável na instância e2e: a configuração e2e desativa o updater e a verificação exige rede.
+O diálogo identifica a versão e a verificação informa sobre atualizações. O fluxo não é caminhável na instância e2e: o app de desenvolvimento ou de teste não procura atualização ao abrir, e a verificação exige rede.

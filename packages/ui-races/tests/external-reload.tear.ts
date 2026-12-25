@@ -48,6 +48,8 @@ import {
 import { createLastWrites, type LastWrites } from "../../../apps/desktop/src/lib/last-writes.ts";
 
 const FILE = "/ws/doc.adoc";
+/** Another open document, which the app saves. */
+const OTHER = "/ws/other.adoc";
 /** An include file of the document: an event that names only it renders the
  *  buffer again, also with unsaved text. */
 const INCLUDE = "/ws/inc.adoc";
@@ -119,7 +121,9 @@ type Act =
   | { op: "externalOurLast" }
   /** Somebody else writes the very text of the tab. */
   | { op: "externalMine" }
-  | { op: "flush" };
+  | { op: "flush" }
+  /** The events arrive, and a save of another file ends while this one is read. */
+  | { op: "flushBesideOther" };
 
 interface Reply {
   op: Act["op"];
@@ -167,7 +171,7 @@ function write(app: Editor, text: string): Reply["wrote"] {
   return { text, over };
 }
 
-async function refresh(app: Editor, event: { source: Source; paths: string[] }, racing: boolean): Promise<RefreshOutcome> {
+async function refresh(app: Editor, event: { source: Source; paths: string[] }, racing: boolean, beside = false): Promise<RefreshOutcome> {
   const start = { disk: app.disk, saved: app.saved, bufferBefore: app.current, conversionsBefore: app.conversions };
   const end = (kind: RefreshOutcome["kind"]): RefreshOutcome => ({
     source: event.source, kind, racing, ...start, bufferAfter: app.current, conversionsAfter: app.conversions,
@@ -178,7 +182,9 @@ async function refresh(app: Editor, event: { source: Source; paths: string[] }, 
     look(app);
     return end("look");
   }
-  app.lastWrites.reading(FILE)(app.disk);
+  const read = app.lastWrites.reading(FILE);
+  if (beside) app.lastWrites.wrote(OTHER, app.disk);
+  read(app.disk);
   const decision = decideExternalReload({ disk: app.disk, saved: app.saved, current: app.current });
   if (decision === "hold") {
     look(app);
@@ -258,7 +264,8 @@ const editorHost = host<Editor, Act, Reply, Snapshot>({
         app.watcherQueue.push({ source: "external", paths: [FILE] });
         break;
       case "flush":
-        for (const event of app.watcherQueue.splice(0)) outcomes.push(await refresh(app, event, false));
+      case "flushBesideOther":
+        for (const event of app.watcherQueue.splice(0)) outcomes.push(await refresh(app, event, false, action.op === "flushBesideOther"));
         break;
     }
     return { op: action.op, before, after: snapshot(app), wrote, marked, outcomes };
@@ -266,7 +273,7 @@ const editorHost = host<Editor, Act, Reply, Snapshot>({
   observe: snapshot,
 });
 
-const MAX_STEPS = 51;
+const MAX_STEPS = 57;
 
 /** One pass through every scenario the reachability assertions need: the racing
  *  echo, a conflict found by the watcher that ends by itself both ways, one found
@@ -309,6 +316,13 @@ const PREFIX_STEPS: Act[] = [
   { op: "flush" }, // the same with no notice before: none comes
   { op: "type", text: "t1" },
   { op: "save" }, // written
+  { op: "flush" },
+  // The same `git stash`, while the autosave of another file ends.
+  { op: "external", text: "EXT2" },
+  { op: "flushBesideOther" },
+  { op: "type", text: "t2" },
+  { op: "externalOurLast" },
+  { op: "save" }, // held, nothing written
 ];
 
 interface State {
@@ -333,6 +347,7 @@ export default test<Act, State, { editor: typeof editorHost }>({
       choice<Act>({ op: "type", text: "t1" }, 3),
       choice<Act>({ op: "type", text: "t2" }, 2),
       choice<Act>({ op: "flush" }, 5),
+      choice<Act>({ op: "flushBesideOther" }, 2),
       choice<Act>({ op: "includeChange" }, 2),
       choice<Act>({ op: "external", text: "EXT1" }, 2),
       choice<Act>({ op: "external", text: "EXT2" }, 1),
@@ -392,7 +407,7 @@ export default test<Act, State, { editor: typeof editorHost }>({
     const compared = op === "save" || op === "saveAndRefreshNow" || op === "saveRead" || op === "useDisk" || outcomes.some((o) => o.source !== "include" || o.kind !== "rerender");
     if (compared && after.current === after.disk) w.state.known = after.disk;
 
-    if (op === "flush" && before.queued > 0 && outcomes.some((o) => o.source === "external") && after.pendingWrite === null) {
+    if ((op === "flush" || op === "flushBesideOther") && before.queued > 0 && outcomes.some((o) => o.source === "external") && after.pendingWrite === null) {
       const third = after.disk !== w.state.known && after.disk !== after.current;
       assert(!third || after.notice, "notice-when-changed", `the disk has ${show(after.disk)}, the tab ${show(after.current)}, and there is no notice`);
       assert(third || !after.notice, "no-notice-without-a-change",

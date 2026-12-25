@@ -17,11 +17,19 @@ interface Waiting extends AutosaveTarget {
   saved: string;
   /** The tab is the one being edited, and how. */
   edited: string | null;
+  /** The place of its last edit, or of the last return to it, among all of them. */
+  order: number;
+  /** Something keeps the text from being saved. */
+  waits: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
 
 /** Saves the unsaved text of every tab one second after its last change, wherever
- *  the person is by then: another pane, another tab, or Preview (MRK-250). */
+ *  the person is by then: another pane, another tab, or Preview (MRK-250).
+ *
+ *  Two tabs can hold different unsaved texts of one file. Then only the one
+ *  edited last is saved; the other waits until that one has nothing unsaved, or
+ *  is gone. A text that waited gets its second again. */
 export function createFileAutosave(
   state: Pick<AppState, "paneManager">,
   save: (target: AutosaveTarget) => Promise<void>,
@@ -29,13 +37,26 @@ export function createFileAutosave(
   /** Records what each save writes (absolute path + content hash), so the
    *  watcher event that echoes it does not convert the document again. */
   echo?: { writes: OwnWrites; rootPath: (rootId: string | null) => string | undefined },
+  /** Whether something else keeps a text from being saved now: a question about
+   *  it, or a file in the Trash. `save` refuses it by itself; this one tells when
+   *  that is over, so it reads signals. */
+  isKept: (target: AutosaveTarget) => boolean = () => false,
 ) {
   const waiting = new Set<Waiting>();
+  let edits = 0;
 
   /** The tabs with a text that is not saved. `save` leaves a draft alone. */
   const unsaved = () => openCopiesWhere(state.paneManager.panes(), () => true)
     .filter((copy) => copy.unsaved && !copy.inTransition);
   const isOf = ({ pane, tabId }: AutosaveTarget) => (copy: OpenCopy) => copy.pane === pane && copy.tab.id === tabId;
+
+  const placeOf = ({ tab }: OpenCopy) => `${echo?.rootPath(tab.rootId) ?? tab.rootId}/${tab.filePath}`;
+
+  /** Does another tab have other unsaved text of the file, edited later? */
+  function isBehind(copy: OpenCopy, copies: readonly OpenCopy[]): boolean {
+    const orderOf = (each: OpenCopy) => [...waiting].find((entry) => isOf(entry)(each))?.order ?? 0;
+    return copies.some((other) => placeOf(other) === placeOf(copy) && other.text !== copy.text && orderOf(other) > orderOf(copy));
+  }
 
   function start(entry: Waiting): void {
     clearTimeout(entry.timer);
@@ -44,8 +65,9 @@ export function createFileAutosave(
       const target = { pane: entry.pane, tabId: entry.tabId };
       // Watcher reloads and undo can leave the buffer equal to the last save:
       // there is nothing to write.
-      const copy = unsaved().find(isOf(target));
-      if (!copy) return;
+      const copies = unsaved();
+      const copy = copies.find(isOf(target));
+      if (!copy || isBehind(copy, copies)) return;
       // What this save writes: `save` takes the buffer in this same tick, before
       // it reads the disk. When it then writes nothing, because the file changed
       // elsewhere, the mark matches only a disk with this very text.
@@ -63,6 +85,7 @@ export function createFileAutosave(
       const mode = effectivePaneEditorMode(active);
       const copies = unsaved().map((copy) => ({
         copy,
+        kept: isKept({ pane: copy.pane, tabId: copy.tab.id }),
         edited: copy.pane === active && copy.tab.id === active.tabs.activeTabId() && mode !== "preview" ? mode : null,
       }));
       return copies;
@@ -83,18 +106,26 @@ export function createFileAutosave(
         clearTimeout(entry.timer);
         waiting.delete(entry);
       }
-      for (const { copy, edited } of copies) {
+      for (const { copy, edited, kept } of copies) {
         const { text, saved } = copy;
         const known = [...waiting].find((entry) => isOf(entry)(copy));
-        const entry: Waiting = known ?? { pane: copy.pane, tabId: copy.tab.id, text, saved, edited };
+        const entry: Waiting = known ?? { pane: copy.pane, tabId: copy.tab.id, text, saved, edited, order: 0, waits: kept };
         waiting.add(entry);
         const typed = !known || known.text !== text;
+        const returned = edited !== null && entry.edited !== edited;
         // Not only a new text. A save that ended after an undo left the disk with
         // the text that was undone; and a text the disk refused is tried again
         // when the person comes back to it.
-        const again = !entry.timer && (entry.saved !== saved || (edited !== null && entry.edited !== edited));
+        const again = !entry.timer && (entry.saved !== saved || returned);
         Object.assign(entry, { text, saved, edited });
+        if (typed || returned) entry.order = edits += 1;
         if (typed || again) start(entry);
+      }
+      for (const { copy, kept } of copies) {
+        const entry = [...waiting].find((each) => isOf(each)(copy))!;
+        const waits = kept || isBehind(copy, copies.map((each) => each.copy));
+        if (entry.waits && !waits) start(entry);
+        entry.waits = waits;
       }
     },
   );

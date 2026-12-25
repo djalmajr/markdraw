@@ -3327,7 +3327,15 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(dialogs(FILES)).toHaveLength(1);
         expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
         await press(FILES, "Cancel");
-        await vi.advanceTimersByTimeAsync(3_000);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(log).toEqual(["show", "focus"]);
+        await vi.advanceTimersByTimeAsync(2_500);
+        // The person stays, and the text gets its second again: a file that
+        // another program deleted is made again, as by any save.
+        if (change === "deleted by another program" && left !== "in the active document") {
+          expect([log, disk.get(NOTES)]).toEqual([["show", "focus", `write ${NOTES}`], "old alpha"]);
+          return;
+        }
         expect(log).toEqual(["show", "focus"]);
         expect([disk.has(NOTES), disk.get(NOTES)]).toEqual([before !== undefined, before]);
         if (left === "in the tab that was left") {
@@ -3336,7 +3344,7 @@ describe("the mounted app restores the saved session at startup", () => {
         }
         // The app shows no editor for an open document whose file is gone; the
         // second question below proves that its text is still in the tab.
-        if (left === "in the pane that was left" || change !== "deleted by another program") {
+        if (change !== "deleted by another program") {
           expect(editorOf(0).state.doc.toString()).toBe("old alpha");
         }
 
@@ -3398,6 +3406,47 @@ describe("the mounted app restores the saved session at startup", () => {
         expect(log.at(-1)).toBe("exit 0");
         expect(disk.has(NOTES)).toBe(false);
       }, APP_TIMEOUT);
+
+      it.each([["Discard", []], ["Cancel", ["typed alpha"]]] as const)(
+        "the tab closes and the question stays open longer than the autosave: %s",
+        async (answer, texts) => {
+          await mount();
+          type(0, "typed ");
+          document.querySelector<HTMLElement>('[data-pane-index="0"] .tab-bar-item-active .tab-bar-item-close')!.click();
+          await settleApp();
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect(dialogs("alpha.md")).toHaveLength(1);
+          expect(calls("write_file")).toEqual([]);
+          await press("alpha.md", answer);
+          await vi.advanceTimersByTimeAsync(3_000);
+          expect(calls("write_file").map(({ content }) => content)).toEqual(texts);
+        }, APP_TIMEOUT);
+
+      it.each([["with text that is not saved", "typed ", true], ["with nothing unsaved", "", false]])(
+        "the file of the active document goes to the Trash %s",
+        async (_what, text, stays) => {
+          await mount();
+          if (text) type(0, text);
+          const row = Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
+            .find((el) => el.textContent === "alpha.md")!.closest<HTMLElement>(".tree-item")!;
+          row.dispatchEvent(new Event("tree-trash"));
+          await settleApp();
+          await press("alpha.md", "Move to Trash");
+          await treeEvent(NOTES);
+          await vi.advanceTimersByTimeAsync(3_000);
+          await settleApp();
+          expect([disk.has(NOTES), calls("write_file")]).toEqual([false, []]);
+          expect(tabIds().includes(persistedTab(workspace, "alpha.md").id)).toBe(stays);
+          const notice = document.querySelector<HTMLElement>('[data-pane-index="0"] [data-slot="pane-notice"]');
+          expect(notice?.querySelector("p")!.textContent ?? null).toBe(
+            stays ? "“alpha.md” was moved to the Trash. What you type is not being saved." : null);
+          if (!stays) return;
+          expect(editorOf(0).state.doc.toString()).toBe("typed alpha");
+          Array.from(notice!.querySelectorAll("button")).find((el) => el.textContent === "Save it again")!.click();
+          await settleApp();
+          expect(disk.get(NOTES)).toBe("typed alpha");
+          expect(document.querySelector('[data-pane-index="0"] [data-slot="pane-notice"]')).toBeNull();
+        }, APP_TIMEOUT);
 
       // No screen turns auto-refresh off yet: the state does.
       it("asks with auto-refresh off too", async () => {
@@ -3495,6 +3544,25 @@ describe("the mounted app restores the saved session at startup", () => {
       }, APP_TIMEOUT);
     });
 
+    describe("the look for an update at the start", () => {
+      const checks = () => calls("plugin:updater|check").length;
+
+      it.each([[true, 0], [false, 1]])("development or test build %s: %s look, and the command looks", async (dev, looks) => {
+        vi.stubEnv("DEV", dev);
+        // Not `mount`: a development build has no icon in the tray to wait for.
+        await mountApp({ answer: answerSystem });
+        await vi.advanceTimersByTimeAsync(10_000);
+        await settleApp();
+        expect(checks()).toBe(looks);
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        await settleApp();
+        Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => /check for updates/i.test(el.textContent ?? ""))!
+          .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+        await settleApp();
+        expect(checks()).toBe(looks + 1);
+      }, APP_TIMEOUT);
+    });
+
     it("compares line endings and a BOM as they are in the file", async () => {
       disk.set(NOTES, "\uFEFFalpha\r\nline\r\n");
       disk.set(OTHER, "beta\r\nline\r\n");
@@ -3547,9 +3615,12 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
       await press(FILES, "Cancel");
       reading.resolve();
-      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(800);
       expect(disk.get(NOTES)).toBe("alpha");
       expect(log).toEqual(["show", "focus"]);
+      // The person stays: the autosave writes it, in its own time.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(log).toEqual(["show", "focus", `write ${NOTES}`]);
     }, APP_TIMEOUT);
 
     it("writes what the person types during a write, and quits once for two Quits", async () => {

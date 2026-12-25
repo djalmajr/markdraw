@@ -24,30 +24,39 @@ export interface LastWrites {
 /** `isWriting`: a write of the app to that file did not end yet. */
 export function createLastWrites(isWriting: (path: string) => boolean): LastWrites {
   const last = new Map<string, string>();
+  /** The place of the last write of each file among all of them. */
+  const order = new Map<string, number>();
   let writes = 0;
   return {
     isOurs: (path, disk) => last.get(path) === disk,
     wrote(path, text) {
-      writes += 1;
+      order.set(path, writes += 1);
       last.set(path, text);
     },
     reading(path) {
-      const before = writes;
+      const before = order.get(path);
       return (found) => {
-        if (writes !== before || isWriting(path)) return false;
+        // Only a write of this file: one of another file says nothing about it.
+        if (order.get(path) !== before || isWriting(path)) return false;
         if (last.get(path) !== found) last.delete(path);
         return true;
       };
     },
     moved(from, to) {
-      for (const [path, text] of [...last]) {
-        if (path !== from && !path.startsWith(`${from}/`)) continue;
-        last.delete(path);
-        last.set(to + path.slice(from.length), text);
+      for (const known of [last, order] as Map<string, unknown>[]) {
+        for (const [path, value] of [...known]) {
+          if (path !== from && !path.startsWith(`${from}/`)) continue;
+          known.delete(path);
+          known.set(to + path.slice(from.length), value);
+        }
       }
     },
     retain(keep) {
-      for (const path of last.keys()) if (!keep(path)) last.delete(path);
+      for (const path of order.keys()) {
+        if (keep(path)) continue;
+        order.delete(path);
+        last.delete(path);
+      }
     },
   };
 }
