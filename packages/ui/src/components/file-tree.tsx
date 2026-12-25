@@ -1,10 +1,11 @@
-import { createSignal, createUniqueId, createMemo, For, Show, createEffect, untrack } from "solid-js";
+import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, untrack } from "solid-js";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { FileTreeItem } from "./file-tree-item.tsx";
 import { type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
-import { CreateRow } from "./create-row.tsx";
+import { NewEntryRow } from "./create-row.tsx";
+import { nameFieldOf, shortEntryName } from "./file-tree-name-field.tsx";
 import { useApp } from "../context/app-context.tsx";
 import {
   createFileTreeExpansion,
@@ -23,6 +24,7 @@ import {
   ContextMenuContent,
   ContextMenuItem,
 } from "./ui/context-menu.tsx";
+import { showToast } from "./ui/toast.tsx";
 import { confirm } from "./confirm-dialog.tsx";
 import IconChevronRight from "~icons/lucide/chevron-right";
 import CollapseIcon from "~icons/fluent/arrow-between-up-20-filled";
@@ -77,7 +79,7 @@ interface FileTreeProps {
   onRename?: (entry: FSEntry, rootId: string, newName: string) => Promise<void>;
   /** Desktop-only: commit an inline-created file/folder under `parentPath`
    *  ("" = workspace root). When omitted, New File/Folder entries are hidden. */
-  onCreate?: (parentPath: string, name: string, kind: "file" | "folder", rootId: string) => void;
+  onCreate?: (parentPath: string, name: string, kind: "file" | "folder", rootId: string) => void | Promise<void>;
   /** Desktop-only: move an entry into a directory ("" = workspace root).
    *  Powers tree drag & drop and the Cut/Paste menu entries. */
   onMove?: (entry: FSEntry, targetDirRel: string, rootId: string, targetRootId?: string) => void | Promise<void>;
@@ -268,14 +270,23 @@ export function FileTree(props: FileTreeProps) {
   // The name field is a row inside its folder: open that folder, the folders
   // above it and the workspace, or the field has no place on the screen. Once
   // for each request: what the person opens or closes after it stays.
+  let nameRequest: ReturnType<typeof app.creatingAt> = null;
+  let renameRequest: ReturnType<typeof app.editingPath> = null;
   createEffect(
     () => app.creatingAt(),
     (target) => {
+      if (nameRequest && nameRequest !== target) nameFieldOf(nameRequest).leave();
+      nameRequest = target;
       if (!target || openedRequests.has(target)) return;
       openedRequests.add(target);
       untrack(() => {
         const dirs = createTargetDirs();
-        if (!dirs) return;
+        if (!dirs) {
+          app.setCreatingAt(null);
+          const name = shortEntryName(target.parentPath || target.rootId);
+          showToast({ title: m.tree_create_no_place({ name }), variant: "error", duration: 8000 });
+          return;
+        }
         if (findRoot(target.rootId)?.collapsed) props.onToggleRootCollapsed?.(target.rootId);
         expansion.expandPaths(target.rootId, dirs);
       });
@@ -290,6 +301,56 @@ export function FileTree(props: FileTreeProps) {
     const open = isFiltering() || dirs.every((path) => expansion.isPathExpanded(target.rootId, path));
     return open ? { rootId: target.rootId, dirs } : null;
   });
+
+  // A request whose field was on the screen ends when its place goes away: the
+  // folder is deleted or closed, or its workspace is.
+  const drawnRequests = new WeakSet<object>();
+  createEffect(
+    () => ({ target: app.creatingAt(), drawn: fieldDirs() !== null }),
+    ({ target, drawn }) => {
+      if (!target) return;
+      if (drawn) drawnRequests.add(target);
+      else if (drawnRequests.has(target)) app.setCreatingAt(null);
+    },
+  );
+
+  // The tree leaves the page with its sidebar or with the last workspace, and
+  // takes both fields with it. The app state ends the request for a new entry.
+  onCleanup(() => {
+    const requests = [nameRequest, renameRequest];
+    queueMicrotask(() => {
+      for (const request of requests) if (request) nameFieldOf(request).leave();
+      if (renameRequest && app.editingPath() === renameRequest) app.setEditingPath(null);
+    });
+  });
+
+  function isListed(target: { path: string; rootId: string }): boolean {
+    let entries = findRoot(target.rootId)?.entries;
+    while (entries) {
+      const entry: FSEntry | undefined = entries.find(
+        ({ path }) => path === target.path || target.path.startsWith(`${path}/`),
+      );
+      if (entry?.path === target.path) return true;
+      entries = entry?.children;
+    }
+    return false;
+  }
+
+  // A rename ends with its workspace or its entry. The disk gives the new name
+  // before it answers, so an entry missing then is the rename at work.
+  createEffect(
+    () => {
+      const request = app.editingPath();
+      const gone = !!request
+        && (!findRoot(request.rootId) || (!nameFieldOf(request).busy() && !isListed(request)));
+      return { request, gone };
+    },
+    ({ request, gone }) => {
+      if (renameRequest && renameRequest !== request) nameFieldOf(renameRequest).leave();
+      renameRequest = request;
+      if (gone) app.setEditingPath(null);
+    },
+  );
 
   const reorderHintId = createUniqueId();
   let suppressRootClickUntil = 0;
@@ -538,6 +599,12 @@ export function FileTree(props: FileTreeProps) {
       });
     }
 
+    /** The new entry asked for at the top of this workspace. */
+    const createRequest = () => {
+      const target = app.creatingAt();
+      return target && target.parentPath === "" && target.rootId === rootId ? target : null;
+    };
+
     function toggleRoot() {
       setExpandActions((prev) => {
         if (!(rootId in prev)) return prev;
@@ -727,24 +794,8 @@ export function FileTree(props: FileTreeProps) {
           </div>
         </div>
         <Show when={!propsRoot.root().collapsed}>
-          <Show when={app.creatingAt()?.parentPath === "" && app.creatingAt()?.rootId === rootId}>
-            <CreateRow
-              kind={app.creatingAt()!.kind}
-              indent={24}
-              icon={
-                app.creatingAt()!.kind === "folder"
-                  ? <IconFolder width={14} height={14} />
-                  : <IconFile width={14} height={14} />
-              }
-              onCommit={(name) => {
-                const c = app.creatingAt();
-                // Its workspace closed while the row was leaving the page.
-                if (!c) return;
-                app.setCreatingAt(null);
-                props.onCreate?.(c.parentPath, name, c.kind, rootId);
-              }}
-              onCancel={() => app.setCreatingAt(null)}
-            />
+          <Show when={createRequest()} keyed>
+            {(request) => <NewEntryRow request={request} indent={24} onCreate={props.onCreate} />}
           </Show>
           <For each={propsRoot.root().entries}>
             {(entry) => (

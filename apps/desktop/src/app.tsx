@@ -225,6 +225,7 @@ const RELEASES_INDEX_URL =
   "https://github.com/djalmajr/markdraw/releases";
 import { UpdateAvailableDialog } from "@markdraw/ui/components/update-available-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
+import { createEntryHandler } from "./lib/create-entry.ts";
 import { createSaveFailures, saveDraft, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
@@ -2770,28 +2771,13 @@ export function App() {
     return tabActions.openFile(entry, rootId);
   }
 
-  /** Inline create commit from the file tree. Creates the file/folder on disk
-   *  (the folder handlers refresh the root), then opens a freshly created file. */
-  async function handleCreate(
-    parentRel: string,
-    name: string,
-    kind: "file" | "folder",
-    rootId: string,
-  ) {
-    try {
-      if (kind === "file") {
-        const relative = await folder.handleCreateFile(parentRel, name, rootId);
-        const entry = state.findEntryByPath(relative, rootId);
-        if (entry && entry.kind === "file") {
-          await handleLoadFileWithTab(entry, rootId);
-        }
-      } else {
-        await folder.handleCreateFolder(parentRel, name, rootId);
-      }
-    } catch (e) {
-      console.error("Create failed:", e);
-    }
-  }
+  /** Inline create commit from the file tree: creates the entry on disk, then
+   *  opens a new file. Rejects with the refusal, which the name field shows. */
+  const handleCreate = createEntryHandler({
+    folder,
+    findEntry: state.findEntryByPath,
+    open: handleLoadFileWithTab,
+  });
 
   /** Start an inline create: resolve the target dir from the current
    *  selection (folder → inside it; file → its sibling dir; nothing → the

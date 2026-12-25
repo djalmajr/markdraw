@@ -874,6 +874,22 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   outline: none;
 }
 
+/* Why the name above was refused. In the flow, so it never covers a row. */
+.tree-name-refusal {
+  margin: 0 8px 4px;
+  padding: 1px 0 1px 6px;
+  border-left: 2px solid hsl(var(--destructive));
+  font-size: 12px;
+  line-height: 1.35;
+  color: hsl(var(--foreground));
+  overflow-wrap: anywhere;
+}
+
+.create-row .tree-create-input[aria-invalid="true"],
+.tree-name.tree-name-editing[aria-invalid="true"] {
+  border-color: hsl(var(--destructive));
+}
+
 .file-tree-list {
   flex: 1;
   overflow: auto;

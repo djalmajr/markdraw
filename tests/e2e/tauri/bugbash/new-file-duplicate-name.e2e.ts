@@ -1,14 +1,9 @@
-// Bugbash F8 (stage C2 triage): New File submitted with an existing
-// name ("README.md") closed the inline field silently — no message,
-// no status text. Verdict: app defect. The desktop create handler
-// (apps/desktop/src/app.tsx `handleCreate`) catches the create
-// failure and only `console.error`s it, so the refusal is invisible
-// (the Rust create_file refuses the existing path). The suggested
-// fix keeps the inline field open with an error (this test's
-// assertion); showing a toast instead is also acceptable and would
-// require updating the assertion. Expected failure until fixed;
-// tagged `bugbash`.
-import { cpSync, rmSync } from "node:fs";
+// Bugbash F8 (stage C2 triage), MRK-217: New File submitted with an existing
+// name ("README.md") closed the inline field silently — no message, no status
+// text. The refusal of the disk now keeps the field open with the typed name and
+// the reason under it. Folders, renames and invalid names are in
+// tests/e2e/tauri/refused-name-stays-in-field.e2e.ts.
+import { cpSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -60,10 +55,9 @@ describe("bugbash F8 duplicate create name", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F8 app defect: duplicate create name closes the inline field with no user-visible message (handleCreate only console.errors)",
     },
     async ({ screen, tauri, wsRoot }) => {
-      void wsRoot;
+      const before = readFileSync(join(wsRoot, "README.md"), "utf8");
       await openWorkspaceMenu(screen, tauri);
       await expect(screen.getByRole("menuitem", /new file/i)).toBeVisible();
       await screen.getByRole("menuitem", /new file/i).tap();
@@ -73,11 +67,15 @@ describe("bugbash F8 duplicate create name", () => {
       await input.fill("README.md");
       await input.press("Enter");
 
-      // Correct behaviour: the refusal is visible — the field stays
-      // open (with an error) instead of vanishing silently.
+      // The refusal is visible: the field stays open with the name and the reason.
+      await expect(
+        screen.getByRole("navigation").getByText("“README.md” already exists here. Type another name."),
+      ).toBeVisible();
       expect(
         await settled(() => screen.getByPlaceholder("name.md").count()),
       ).toBe(1);
+      await expect(input).toHaveValue("README.md");
+      expect(readFileSync(join(wsRoot, "README.md"), "utf8")).toBe(before);
     },
   );
 });

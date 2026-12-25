@@ -10,6 +10,7 @@ import { flush } from "solid-js";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { createAppState } from "../composables/create-app-state.ts";
+import { toast } from "@ui-sdk/solid/toast";
 import { AppShell } from "./app-shell.tsx";
 
 const file = (path: string): FSEntry => ({ name: path.split("/").pop()!, path, kind: "file" });
@@ -41,6 +42,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  toast.dismiss();
+  flush();
   cleanup();
   vi.restoreAllMocks();
   localStorage.clear();
@@ -95,6 +98,14 @@ async function openField(shell: Shell): Promise<HTMLInputElement> {
   const [field] = fields(shell);
   expect(field!.closest('[style*="display: none"]'), "no hidden row around the field").toBeNull();
   return field!;
+}
+
+/** Waits for a notice of the app shell with this text. */
+async function notice(text: string): Promise<void> {
+  await vi.waitFor(() => {
+    flush();
+    expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+  });
 }
 
 /** The folder row a field sits under, as `workspace:path`. */
@@ -163,8 +174,10 @@ describe("the name field of a new entry with the sidebar hidden", () => {
     fireEvent.keyDown(field, { key: "i" });
     field.value = "idea.md";
     field.blur();
-    flush();
-    expect(fields(shell)).toHaveLength(0);
+    await vi.waitFor(() => {
+      flush();
+      expect(fields(shell)).toHaveLength(0);
+    });
     expect(shell.container.querySelector(".file-tree")).not.toBeNull();
     expect(shell.onCreate.mock.calls).toEqual([["docs", "idea.md", "file", "/two"]]);
   });
@@ -192,7 +205,7 @@ describe("the name field of a new entry with the sidebar hidden", () => {
     expect(scrolled).not.toContain(DEEP.path);
   });
 
-  it("reader mode keeps the sidebar as it was", () => {
+  it("reader mode keeps the sidebar as it was, ends the request and says why", async () => {
     const shell = mountShell([ONE()]);
     hideSidebar(shell);
     shell.state.setReaderMode(true);
@@ -201,6 +214,13 @@ describe("the name field of a new entry with the sidebar hidden", () => {
     flush();
     expect(shell.state.sidebarVisible()).toBe(false);
     expect(shell.state.readerMode()).toBe(true);
+    expect(shell.state.creatingAt()).toBeNull();
+    await notice("Reader mode hides the file tree. Leave reader mode to create a file or folder.");
+    // Leaving reader mode does not bring the old request back.
+    shell.state.setReaderMode(false);
+    shell.state.setSidebarVisible(true);
+    flush();
+    expect(fields(shell)).toHaveLength(0);
   });
 });
 
@@ -321,8 +341,25 @@ describe("the tree while a new entry was asked for", () => {
   function askUnlisted(shell: Shell): void {
     shell.state.setCreatingAt({ parentPath: ".notes/private", rootId: "/one", kind: "file" });
     flush();
+    flush();
     expect(fields(shell)).toHaveLength(0);
+    expect(shell.state.creatingAt()).toBeNull();
   }
+
+  const NOT_LISTED =
+    "“.notes/private” is not listed in the file tree. Show it in the tree or select another folder, then try again.";
+
+  it("folder not listed: the person reads why, and the request does not open when the folder appears", async () => {
+    const shell = mountShell([ONE()]);
+    askUnlisted(shell);
+    await notice(NOT_LISTED);
+    shell.state.updateRootEntries("/one", [
+      dir(".notes", [dir(".notes/private", [file(".notes/private/a.md")])]),
+      ...ONE().entries,
+    ]);
+    flush();
+    expect(fields(shell)).toHaveLength(0);
+  });
 
   it("folder not listed: a collapsed workspace is left alone, and one the person collapses stays collapsed", () => {
     const shell = mountShell([ONE(), TWO()]);
