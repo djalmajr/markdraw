@@ -521,4 +521,21 @@ describe("closeTabsWithoutReopen (MRK-131 F3)", () => {
       expect(store.reopenClosedTab()).toBeUndefined();
     });
   });
+
+  it("a held tab stays held under a new name, and what is kept of it after it is gone is not held", () => {
+    withStore((store) => {
+      const a = store.openTab(entry("a.md"), "r");
+      store.updateTabContent(a, { held: true });
+      const renamed = store.updateTabFile(a, "b.md", "b.md")!;
+      expect(store.getTab(renamed.id)?.held).toBe(true);
+      // Another document takes its name.
+      const c = store.openTab(entry("c.md"), "r");
+      const displaced: unknown[] = [];
+      store.updateTabFile(c, "b.md", "b.md", "r", {}, (tab) => { displaced.push(tab.held); return null; });
+      expect(displaced).toEqual([undefined]);
+      store.updateTabContent("r::b.md", { held: true });
+      store.closeTab("r::b.md");
+      expect(store.reopenClosedTab()?.held).toBeUndefined();
+    });
+  });
 });

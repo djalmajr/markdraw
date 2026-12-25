@@ -173,14 +173,13 @@ async function mountApp(platform = "Linux x86_64") {
       ask: async ({ files }) => (await ask(files)) === "confirm",
       isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false,
       exit: async (code) => { exits.push(code); },
-      isHeld: failures.isHeld,
     });
     createFileAutosave(state, async () => { if (leaving.mayAutosave()) await folder.handleEditorSave(); }, () => {});
     const closeTab = (pane: PaneStore, id: string) => runPaneTabsCloseGesture({
       panes: manager.panes, originPane: pane, tabIds: [id],
       rootPathOf: (tab) => rootPaths().get(tab.rootId), rootNameOf: folder.getPathName,
       isDestinationless: () => false, scratchHasContent: () => false, reopenHistory: true,
-      confirm: ask, reportSaveFailure: onFailure, isHeld: (held, tab) => failures.isHeld(held, tab.id),
+      confirm: ask, reportSaveFailure: onFailure,
     });
     return { state, manager, actions, folder, leaving, closeTab, exits, loader };
   });
@@ -1745,6 +1744,349 @@ describe("Save never replaces what somebody else wrote (MRK-186)", () => {
     await settle();
     expect(written().slice(before)).toEqual([[`${ROOT}/renamed.md`, "notes"]]);
     expect(disk.has(NOTES)).toBe(false);
+  });
+});
+
+describe("a held tab: the disk has the text of somebody else (MRK-186)", () => {
+  const NOTES = `${ROOT}/notes.md`;
+  const CHANGED = (name = "notes.md") => `“${name}” could not be saved. The file was changed somewhere else after the last save. Your text is still here.`;
+  const MISSING = "“notes.md” could not be saved. The file or its folder is no longer there. Your text is still here.";
+  const INVALID = "“notes.md” could not be saved. The system answered: stream did not contain valid UTF-8. Your text is still here.";
+
+  /** Makes the reads of files fail until the answer is called. */
+  function unreadable(message = "No such file or directory (os error 2)") {
+    let failing = true;
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "read_file" && failing) throw message;
+      return real(command, args);
+    });
+    return () => { failing = false; };
+  }
+  const setText = async (text: string, index: number) => {
+    const view = editor(index);
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, userEvent: "input.type" });
+    await settle();
+  };
+  /** The active tab is held: `notes` on the screen, `outside` on the disk. */
+  async function hold(app: App, path = NOTES, index = app.manager.activePaneIndex()) {
+    const text = app.manager.panes()[index]!.savedContent();
+    refuse = () => DENIED;
+    await type("!", index);
+    await autosave();
+    refuse = () => null;
+    disk.set(path, "outside");
+    await setText(text, index);
+    await app.folder.handleEditorSave();
+    await settle();
+    expect(noticeText(index)).toBe(CHANGED(path.slice(path.lastIndexOf("/") + 1)));
+  }
+  async function held() {
+    const app = await mountApp();
+    await open(app, doc);
+    await open(app, notes);
+    await hold(app);
+    return app;
+  }
+  /** Every text of the document that is in a tab and not on the disk. */
+  const unsavedTexts = (app: App) => app.manager.panes().flatMap((pane) => pane.tabs.tabs().flatMap((tab) => {
+    const shown = tab.id === pane.tabs.activeTabId();
+    const [text, saved] = shown ? [pane.editorContent(), pane.savedContent()] : [tab.editorContent, tab.savedContent];
+    return text === saved ? [] : [text];
+  })).sort();
+
+  /** Everything that writes the text of a tab to the disk. */
+  const writers: Record<string, (app: App) => Promise<unknown>> = {
+    Save: (app) => app.folder.handleEditorSave(),
+    "the autosave": async (app) => {
+      await type(".", app.manager.activePaneIndex());
+      await autosave();
+    },
+    "Try again": async (app) => button("Try again", app.manager.activePaneIndex()).click(),
+    "Save and close": (app) => {
+      app.answers.push("confirm");
+      const pane = app.manager.activePane();
+      return done(app.closeTab(pane, pane.tabs.activeTabId()!));
+    },
+    "the close of the folder": async (app) => {
+      app.answers.push("confirm");
+      expect(await done(app.folder.requestCloseRoot(ROOT))).toBe(false);
+    },
+    "the exit": async (app) => {
+      await done(app.leaving.quit());
+      expect([app.asked, app.exits]).toEqual([[["notes.md"]], []]);
+    },
+    "the update": async (app) => {
+      const install = vi.fn(async () => {});
+      await done(app.leaving.update(install));
+      expect(app.asked).toEqual([["notes.md"]]);
+      expect(install).not.toHaveBeenCalled();
+    },
+  };
+
+  for (const [writer, run] of Object.entries(writers)) {
+    for (const [after, message, notice] of [
+      ["", undefined, CHANGED()],
+      [" after a read that failed", "No such file or directory (os error 2)", MISSING],
+      [" after a read that gave no text", "stream did not contain valid UTF-8", INVALID],
+    ] as const) {
+      it(`${writer}${after} does not write it, and the text stays`, async () => {
+        const app = await held();
+        if (message) {
+          const readable = unreadable(message);
+          await app.folder.handleEditorSave();
+          await settle();
+          expect(noticeText()).toBe(notice);
+          readable();
+        }
+        const before = written().length;
+        await run(app);
+        await settle();
+        await autosave();
+        expect(written()).toHaveLength(before);
+        expect(disk.get(NOTES)).toBe("outside");
+        expect(unsavedTexts(app)).toEqual([writer === "the autosave" ? "notes." : "notes"]);
+        expect(noticeText()).not.toBeNull();
+      });
+    }
+  }
+
+  it("new text typed while the reads fail is not written when they work again", async () => {
+    const app = await held();
+    const readable = unreadable();
+    await type(" more");
+    await autosave();
+    expect(noticeText()).toBe(MISSING);
+    readable();
+    await type(" and more");
+    await autosave();
+    expect([disk.get(NOTES), unsavedTexts(app), noticeText()]).toEqual(["outside", ["notes more and more"], CHANGED()]);
+  });
+
+  /** The held tab goes to another place, with text typed just before. */
+  const places: Record<string, { before?: (app: App) => Promise<void>; move: (app: App) => unknown; texts: string[]; name?: string }> = {
+    "moved to the other pane": {
+      move: (app) => app.actions.moveTab(app.manager.activePane().tabs.activeTabId()!, 0), texts: ["notes more"],
+    },
+    "moved to the other pane, which has the document": {
+      before: async (app) => { await bothPanes(app); await focusPane(app, 0); },
+      move: (app) => app.actions.moveTab(app.manager.panes()[0]!.tabs.activeTabId()!, 0), texts: ["notes more"],
+    },
+    "renamed": { move: (app) => app.folder.handleRename(notes, ROOT, "renamed.md"), texts: ["notes more"], name: "renamed.md" },
+    "in the background": {
+      move: (app) => app.actions.activateTab(app.manager.activePane(), app.manager.activePane().tabs.tabs()[0]!.id), texts: ["notes more"],
+    },
+  };
+  for (const [how, { before, move, texts, name = "notes.md" }] of Object.entries(places)) {
+    it(`${how}: it stays held, with its notice, and the exit asks`, async () => {
+      const app = await held();
+      await before?.(app);
+      await type(" more", 0);
+      const count = written().length;
+      void move(app);
+      await done(app.leaving.quit());
+      expect([app.asked, app.exits, written().slice(count)]).toEqual([[[name]], [], []]);
+      expect([disk.get(`${ROOT}/${name}`), unsavedTexts(app)]).toEqual(["outside", texts]);
+      // Shown again, the autosave leaves it alone too.
+      const pane = app.manager.panes().find((each) => each.tabs.tabs().some((tab) => tab.held))!;
+      app.manager.setActivePane(app.manager.panes().indexOf(pane));
+      await showTab(app, pane, pane.tabs.tabs().find((tab) => tab.held)!.id);
+      await autosave();
+      const index = app.manager.panes().indexOf(pane);
+      expect(noticeText(index)).toBe(CHANGED(name));
+      await type("?", index);
+      await autosave();
+      expect([disk.get(`${ROOT}/${name}`), written().slice(count)]).toEqual(["outside", []]);
+    });
+  }
+
+  for (const [other, prepare, texts] of [
+    ["does not have it", async () => {}, ["notes more"]],
+    ["has it with no edit", async (app: App) => { await open(app, notes); }, ["notes more"]],
+    ["has it with another edit", async (app: App) => {
+      await open(app, notes);
+      refuse = () => DENIED;
+      await type(" of mine", 0);
+      await autosave();
+      refuse = () => null;
+    }, ["notes more", "outside of mine"]],
+    ["has the same text", async (app: App) => {
+      await open(app, notes);
+      refuse = () => DENIED;
+      await setText("notes more", 0);
+      await autosave();
+      refuse = () => null;
+    }, ["notes more"]],
+  ] as const) {
+    it(`the split closes, and the pane that stays ${other}: it stays held`, async () => {
+      const app = await mountApp();
+      await open(app, doc);
+      app.manager.splitFromActive();
+      flush();
+      await open(app, notes);
+      await hold(app);
+      await focusPane(app, 0);
+      await prepare(app);
+      await focusPane(app, 1);
+      await type(" more", 1);
+      const count = written().length;
+      app.manager.collapseRightPane();
+      flush();
+      await done(app.leaving.quit());
+      expect([app.asked, app.exits, written().slice(count)]).toEqual([[texts.length > 1 ? ["notes.md", "notes.md"] : ["notes.md"]], [], []]);
+      expect([disk.get(NOTES), unsavedTexts(app)]).toEqual(["outside", texts]);
+      const pane = app.manager.activePane();
+      const tab = pane.tabs.tabs().find((each) => each.held)!;
+      await showTab(app, pane, tab.id);
+      await type("?");
+      await autosave();
+      expect([disk.get(NOTES), noticeText()]).toEqual(["outside", CHANGED()]);
+    });
+  }
+
+  for (const active of ["held", "other"] as const) {
+    it(`two tabs meet in one name, the ${active} one active: it stays held`, async () => {
+      const path = `${ROOT}/docs/deep.md`;
+      disk.set(path, "deep");
+      const app = await mountApp();
+      await app.folder.openFolderPath(`${ROOT}/docs`);
+      await settle();
+      const pane = app.manager.activePane();
+      await open(app, { kind: "file", name: "deep.md", path: "docs/deep.md" });
+      const id = pane.tabs.activeTabId()!;
+      await hold(app, path);
+      await type(" more");
+      await open(app, file("deep.md"), pane, `${ROOT}/docs`);
+      if (active === "held") await showTab(app, pane, id);
+      const count = written().length;
+      await app.folder.handleRename({ kind: "directory", name: "docs", path: "docs", children: [] }, ROOT, "papers");
+      await done(app.leaving.quit());
+      expect([app.asked, app.exits, written().slice(count)]).toEqual([[["deep.md"]], [], []]);
+      expect([disk.get(`${ROOT}/papers/deep.md`), unsavedTexts(app)]).toEqual(["outside", ["deep more"]]);
+    });
+  }
+
+  it("closed without saving and opened again, it has the text of the disk and is saved as any other", async () => {
+    const app = await held();
+    const pane = app.manager.activePane();
+    app.answers.push("deny");
+    await done(app.closeTab(pane, pane.tabs.activeTabId()!));
+    expect(disk.get(NOTES)).toBe("outside");
+    pane.tabs.reopenClosedTab();
+    await settle(20);
+    expect([pane.editorContent(), noticeText()]).toEqual(["outside", null]);
+    pane.setEditorMode("edit");
+    await settle();
+    await type("!");
+    await autosave();
+    expect(disk.get(NOTES)).toBe("outside!");
+  });
+
+  it("typed on from the text of the disk, before the disk was read, it is an ordinary edit", async () => {
+    const app = await held();
+    const read = Promise.withResolvers<void>();
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "read_file") await read.promise;
+      return real(command, args);
+    });
+    await replaceWith("outside");
+    await type(" and mine");
+    read.resolve();
+    await settle();
+    await autosave();
+    expect([disk.get(NOTES), unsavedTexts(app), noticeText()]).toEqual(["outside and mine", [], null]);
+  });
+
+  it("the text the disk had is on the screen, but the disk has a newer one: it stays held", async () => {
+    const app = await held();
+    disk.set(NOTES, "newer");
+    await replaceWith("outside");
+    expect([unsavedTexts(app), noticeText()]).toEqual([["outside"], CHANGED()]);
+    await type("!");
+    await autosave();
+    expect(disk.get(NOTES)).toBe("newer");
+  });
+
+  it("the text of the disk is on the screen, but the read fails: it is held until a Save can read", async () => {
+    const app = await held();
+    const readable = unreadable();
+    const reads = () => invoke.mock.calls.filter(([command]) => command === "read_file").length;
+    const before = reads();
+    await replaceWith("outside");
+    await autosave();
+    // One look at the disk, not one after another.
+    expect(reads()).toBe(before + 1);
+    await type("!");
+    await autosave();
+    expect([disk.get(NOTES), noticeText()]).toEqual(["outside", MISSING]);
+    readable();
+    await replaceWith("outside");
+    expect([unsavedTexts(app), noticeText()]).toEqual([[], null]);
+    await type("?");
+    await autosave();
+    expect(disk.get(NOTES)).toBe("outside?");
+  });
+
+  it("the tab goes to the other pane while the disk is read: the late answer writes nothing and it stays held", async () => {
+    const app = await held();
+    const read = Promise.withResolvers<void>();
+    const real = invoke.getMockImplementation()!;
+    let slow = true;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "read_file" && slow) { slow = false; await read.promise; throw "No such file or directory (os error 2)"; }
+      return real(command, args);
+    });
+    const before = written().length;
+    void app.folder.handleEditorSave();
+    await type(" more");
+    app.actions.moveTab(app.manager.activePane().tabs.activeTabId()!, 0);
+    await settle(20);
+    read.resolve();
+    await settle();
+    expect(written()).toHaveLength(before);
+    expect([noticeText(1), unsavedTexts(app)]).toEqual([CHANGED(), ["notes more"]]);
+    await done(app.leaving.quit());
+    expect([app.asked, app.exits, disk.get(NOTES)]).toEqual([[["notes.md"]], [], "outside"]);
+  });
+
+  for (const how of ["moved to the other pane", "in a split that closes"] as const) {
+    it(`not held yet, undone during a save and ${how}: Save still looks at the disk first`, async () => {
+      const app = await mountApp();
+      await open(app, doc);
+      if (how !== "moved to the other pane") { app.manager.splitFromActive(); flush(); }
+      await open(app, notes);
+      const index = app.manager.activePaneIndex();
+      const answers = slowDisk();
+      await type("!", index);
+      void app.folder.handleEditorSave();
+      await setText("notes", index);
+      answers[0]!(null);
+      await settle();
+      disk.set(NOTES, "outside");
+      if (how === "moved to the other pane") app.actions.moveTab(app.manager.activePane().tabs.activeTabId()!, 0);
+      else app.manager.collapseRightPane();
+      flush();
+      await settle(20);
+      const pane = app.manager.activePane();
+      await showTab(app, pane, pane.tabs.tabs().find((tab) => tab.filePath === "notes.md")!.id);
+      await app.folder.handleEditorSave();
+      await settle();
+      expect([disk.get(NOTES), unsavedTexts(app), noticeText(app.manager.activePaneIndex())]).toEqual(["outside", ["notes"], CHANGED()]);
+    });
+  }
+
+  it("another tab saves the text of the held one: it is held no more", async () => {
+    const app = await held();
+    await bothPanes(app);
+    await setText("notes", 1);
+    await autosave();
+    expect(disk.get(NOTES)).toBe("notes");
+    expect([unsavedTexts(app), noticeText(0), noticeText(1)]).toEqual([[], null, null]);
+    await focusPane(app, 0);
+    await type("!", 0);
+    await autosave();
+    expect(disk.get(NOTES)).toBe("notes!");
   });
 });
 

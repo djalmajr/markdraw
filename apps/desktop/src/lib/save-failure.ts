@@ -107,6 +107,8 @@ export interface OpenCopy {
   text: string;
   saved: string;
   unsaved: boolean;
+  /** Nothing writes this tab (create-tab-store.ts). */
+  held: boolean;
   /** The pane shows another file than its tab: the text may be of that one. */
   inTransition: boolean;
 }
@@ -127,6 +129,7 @@ function openCopies(panes: readonly PaneStore[], { rootId, path }: Pick<TabRef, 
           text,
           saved,
           unsaved: text !== saved,
+          held: tab.held ?? false,
           inTransition: shown && pane.selectedFile()?.path !== path,
         };
       });
@@ -334,12 +337,6 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     return (state?.failure || state?.slow) && pane.selectedFile()?.path === state.ref.path ? state.notice : null;
   }
 
-  /** The disk has the text of somebody else, and the one of this tab must not
-   *  replace it, whatever is typed, until the two are equal again. */
-  function isHeld(pane: PaneStore, tabId: string): boolean {
-    return isHeldBack(stateAt(pane, tabId)?.failure?.error);
-  }
-
   const isShown = ({ pane, tabId }: TabRef) =>
     deps.panes().includes(pane) && pane.tabs.activeTabId() === tabId && noticeOf(pane) !== null;
 
@@ -359,7 +356,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
    *  whatever was typed since, or one that has its text. */
   const holderOf = ({ ref, failure }: CopyState) => {
     const copy = copyOf(deps.panes(), ref, failure?.text);
-    return copy?.unsaved || (failure?.again && copy?.text === failure.text) ? copy : undefined;
+    return copy?.unsaved || copy?.held || (failure?.again && copy?.text === failure.text) ? copy : undefined;
   };
 
   /** The failures whose tab is not the one they know. */
@@ -385,6 +382,29 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     publish();
   }
 
+  /** The held tabs that need a look at the disk: one with no unsaved text may be
+   *  over, and one with no notice came here without it (from the other pane, or
+   *  because the same text was saved in another tab). */
+  const unsettled = () => deps.panes().flatMap((pane) => pane.tabs.tabs()
+    .filter((tab) => tab.held && tab.filePath)
+    .flatMap((tab) => {
+      const ref = refOf({ pane, tab });
+      const copy = copyOf([pane], ref);
+      return copy && !copy.inTransition && (!copy.unsaved || !stateAt(pane, tab.id)?.failure) ? [{ ref, text: copy.text }] : [];
+    }));
+
+  let looked = "";
+  createEffect(
+    () => (version(), JSON.stringify(unsettled().map(({ ref, text }) => [ref.pane.paneId, ref.tabId, text]))),
+    (tabs) => {
+      // One look for each text. The effect runs again for the same tabs, also
+      // because of the answer: with reads that fail it would never end.
+      if (tabs === looked) return;
+      looked = tabs;
+      queueMicrotask(() => { for (const { ref } of unsettled()) void deps.saveTab(ref); });
+    },
+  );
+
   createEffect(
     () => (version(), adrift().length > 0),
     (some) => {
@@ -393,7 +413,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     },
   );
 
-  return { begin, isHeld, moved, noticeOf, reportClose };
+  return { begin, moved, noticeOf, reportClose };
 }
 
 export type SaveFailures = ReturnType<typeof createSaveFailures>;

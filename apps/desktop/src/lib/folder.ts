@@ -60,7 +60,7 @@ interface FolderDeps {
    *  without one, folder.ts logs it. */
   onRootCloseSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
   /** Learns the outcome of each save, and the new place of a document. */
-  saveFailures?: Pick<SaveFailures, "begin" | "moved" | "isHeld">;
+  saveFailures?: Pick<SaveFailures, "begin" | "moved">;
 }
 
 /** MRK-108's name for the shared unsaved-tab record: MRK-131 moved the
@@ -706,7 +706,6 @@ export function createFolder(deps: FolderDeps) {
       // sentinel is not in rootPaths, and the shared scan skips what has no
       // path when listDestinationless is off.
       listDestinationless: false,
-      isHeld: (pane, tab) => saveFailures?.isHeld(pane, tab.id) ?? false,
       reportSaveFailure,
       closeSnapshot: () => closeSnapshotRootTabs(rootIds),
     };
@@ -775,7 +774,8 @@ export function createFolder(deps: FolderDeps) {
    *
    *  An edit is written. A text that a write of ours was to replace is compared
    *  with the disk first, because somebody else may have written the file since:
-   *  it is written only over what we left there (MRK-186). */
+   *  it is written only over what we left there (MRK-186). A held tab is never
+   *  written: the disk is only asked whether it has the text of the tab now. */
   async function saveTab(ref: TabRef): Promise<SaveResult | null> {
     // A rename, or a move to the other pane, can change the tab meanwhile.
     const live = { ...ref };
@@ -799,8 +799,8 @@ export function createFolder(deps: FolderDeps) {
         }
         const doubt = doubtOf(copy);
         const inDoubt = doubt?.texts.includes(text) ?? false;
-        if (!copy.unsaved && !inDoubt) return null;
-        if (!inDoubt && !isHeld(live)) return await writeTab({ ...live }, rootPath, text);
+        if (!copy.unsaved && !inDoubt && !copy.held) return null;
+        if (!inDoubt && !copy.held) return await writeTab({ ...live }, rootPath, text);
 
         // A write that did not end, also the one of the other pane, may still
         // change what the disk has.
@@ -813,9 +813,13 @@ export function createFolder(deps: FolderDeps) {
           .then((disk) => ({ disk }), (error: unknown) => ({ error }));
         // The person typed, or the tab was renamed, during the read.
         const now = copyOf(state.paneManager.panes(), live, text);
-        if (now?.text !== text || now.saved !== copy.saved || now.pane !== copy.pane || now.tab.id !== copy.tab.id) continue;
-        if ("disk" in found && isOurs(found.disk, live, doubt)) return await writeTab({ ...live }, rootPath, text);
-        return keepBoth(now, found, doubt);
+        if (now?.held && "disk" in found && found.disk === text) {
+          release(now, text);
+          return "saved";
+        }
+        if (now?.held !== copy.held || now?.text !== text || now.saved !== copy.saved || now.pane !== copy.pane || now.tab.id !== copy.tab.id) continue;
+        if (!now.held && "disk" in found && isOurs(found.disk, live, doubt)) return await writeTab({ ...live }, rootPath, text);
+        return keepBoth(now, found);
       }
     } finally {
       waiting.delete(live);
@@ -824,15 +828,26 @@ export function createFolder(deps: FolderDeps) {
 
   /** The disk has a text that is not ours, or gives none: nothing is written, and
    *  the text of the tab stays there, unsaved, with the notice. */
-  function keepBoth(copy: OpenCopy, found: { disk: string } | { error: unknown }, doubt?: Doubt): SaveResult {
+  function keepBoth(copy: OpenCopy, found: { disk: string } | { error: unknown }): SaveResult {
     const error = "disk" in found ? new Error(CHANGED_ELSEWHERE) : found.error;
     console.warn(`Did not save ${copy.tab.filePath}:`, error);
-    if ("disk" in found && saveFailures) {
+    // A read that failed says nothing about the disk: only the notice changes.
+    if ("disk" in found) {
       markSaved(copy, found.disk);
-      if (doubt) Object.assign(doubt, { saved: found.disk, held: true });
+      copy.pane.tabs.updateTabContent(copy.tab.id, { held: true });
+      // What we left there is not there any more.
+      forgetDoubts(copy);
     }
     saveFailures?.begin(refOf(copy), copy.text).failed(error);
     return { error };
+  }
+
+  /** The disk has `text`, which a held tab has, or had when the read began: what
+   *  the tab has now is that text, or an ordinary edit of it. */
+  function release(copy: OpenCopy, text: string): void {
+    markSaved(copy, text);
+    copy.pane.tabs.updateTabContent(copy.tab.id, { held: undefined });
+    saveFailures?.begin(refOf(copy), text).saved();
   }
 
   async function saveShownDocument(targetPane: PaneStore) {
@@ -887,19 +902,27 @@ export function createFolder(deps: FolderDeps) {
     texts: string[];
     /** The texts whose write failed: one made in place can leave the first part. */
     cuts: string[];
-    /** The disk had another text, which is in `saved` now: only for the notice. */
-    held: boolean;
   }
   const doubts = new Set<Doubt>();
-
-  const isHeld = ({ pane, tabId }: TabRef) => saveFailures?.isHeld(pane, tabId) ?? false;
-  const doubtOf = ({ pane, tab, saved }: OpenCopy) => [...doubts].find((doubt) =>
-    isTab(doubt, pane, tab.id) && doubt.saved === saved && (!doubt.held || isHeld(doubt)));
 
   /** By its place on the disk: with a folder and its parent both open, two tabs
    *  can hold one file. */
   const isSameFile = (a: TabRef, b: TabRef) =>
     `${rootPaths().get(a.rootId)}/${a.path}` === `${rootPaths().get(b.rootId)}/${b.path}`;
+
+  const isGone = ({ pane, tabId }: TabRef) => !state.paneManager.panes().includes(pane) || !pane.tabs.getTab(tabId);
+
+  /** The one of the tab, or the one of the tab it was in the other pane. */
+  function doubtOf(copy: OpenCopy): Doubt | undefined {
+    const own = [...doubts].filter((doubt) => doubt.saved === copy.saved);
+    return own.find((doubt) => isTab(doubt, copy.pane, copy.tab.id))
+      ?? own.find((doubt) => isGone(doubt) && isSameFile(doubt, refOf(copy)));
+  }
+
+  /** The ones of a tab, and of the tabs that are gone. */
+  function forgetDoubts({ pane, tab }: OpenCopy): void {
+    for (const doubt of doubts) if (isTab(doubt, pane, tab.id) || isGone(doubt)) doubts.delete(doubt);
+  }
 
   const isOurs = (disk: string, ref: TabRef, doubt?: Doubt) =>
     doubt?.texts.includes(disk)
@@ -908,9 +931,7 @@ export function createFolder(deps: FolderDeps) {
   /** A write of `content` failed: the disk may hold its first part. */
   function addFailedWrite(copy: OpenCopy, content: string): void {
     const before = doubtOf(copy);
-    for (const doubt of doubts) {
-      if (isTab(doubt, copy.pane, copy.tab.id) || !doubt.pane.tabs.getTab(doubt.tabId)) doubts.delete(doubt);
-    }
+    forgetDoubts(copy);
     // A text that `content` starts with adds nothing: its parts are parts of it.
     const older = before?.cuts.filter((text) => !content.startsWith(text)) ?? [];
     doubts.add({
@@ -918,7 +939,6 @@ export function createFolder(deps: FolderDeps) {
       saved: copy.saved,
       texts: before?.texts ?? [copy.saved],
       cuts: [content, ...older].slice(0, 20),
-      held: before?.held ?? false,
     });
   }
 
@@ -951,7 +971,7 @@ export function createFolder(deps: FolderDeps) {
         markSaved(live, content);
         // Undone during the write: the tab holds the text from before it.
         if (live.text !== content && !live.unsaved) {
-          doubts.add({ ...refOf(live), saved: content, texts: [live.text, content], cuts: [], held: false });
+          doubts.add({ ...refOf(live), saved: content, texts: [live.text, content], cuts: [] });
         }
       }
       attempt?.saved();

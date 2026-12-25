@@ -35,8 +35,6 @@ export interface QuitDeps {
   showWindow: () => Promise<void>;
   /** The update is being installed: the app restarts by itself. */
   isInstalling: () => boolean;
-  /** The text of the tab must not replace the one on the disk (save-failure.ts). */
-  isHeld?: (pane: PaneStore, tabId: string) => boolean;
   exit: (code: number) => Promise<void>;
 }
 
@@ -50,6 +48,7 @@ interface Copy {
   active: boolean;
   /** The pane shows another file than its tab: the text may be of that one. */
   inTransition: boolean;
+  /** The text must not replace the one on the disk (create-tab-store.ts). */
   held: boolean;
 }
 
@@ -106,7 +105,7 @@ export function createQuit(deps: QuitDeps) {
           saved: shown ? pane.savedContent() : tab.savedContent,
           active: shown && pane === activePane,
           inTransition: shown && pane.selectedFile()?.path !== tab.filePath,
-          held: deps.isHeld?.(pane, tab.id) ?? false,
+          held: tab.held ?? false,
         };
       });
     });
