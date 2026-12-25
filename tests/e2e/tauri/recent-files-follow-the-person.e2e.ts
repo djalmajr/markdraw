@@ -6,12 +6,13 @@
 // nothing. The button "Open Folder" opens the window of the system, which this
 // test cannot answer: the folder opens through `__DEV__.openFolder`, the same
 // function that the button calls once the folder is chosen.
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { WITH_FRAME, drawRectangle } from "./support/drawing.ts";
 import { settled } from "./support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -59,6 +60,12 @@ const quickOpenNames = (tauri: Tauri) =>
     `JSON.stringify(Array.from(document.querySelectorAll('.quick-open-panel [role="option"] .quick-open-row-name'), (el) => el.textContent))`,
   );
 
+const recentPaths = (tauri: Tauri) =>
+  readJson<string[]>(
+    tauri,
+    `JSON.stringify(JSON.parse(localStorage.getItem('markdraw-recent-files-v2') ?? '[]').map((file) => file.path))`,
+  );
+
 const SAMPLE_FILES = ["README.md", "guide.adoc", "notes.md"];
 /** The files of the sample folder in the open menus, in their order. */
 const filesInMenu = async (tauri: Tauri) =>
@@ -104,6 +111,37 @@ describe("reopen-recent-folder: the recent files (MRK-234)", () => {
       await expect.poll(async () => (await quickOpenNames(tauri)).slice(0, 2), { timeout: 10_000 }).toEqual(["guide.adoc", "notes.md"]);
       await input.press("Escape");
       await expect(input).toBeHidden();
+    },
+  );
+});
+
+describe("open-media-and-diagram-files: a drawing in a temporary tab (MRK-282)", () => {
+  test(
+    "to open a drawing records nothing; a stroke fixes its tab and records it",
+    { platforms: ["tauri"] },
+    async ({ folder, screen, tauri }) => {
+      writeFileSync(join(folder, "aaa-sketch.excalidraw"), JSON.stringify({
+        type: "excalidraw",
+        version: 2,
+        elements: [{ id: "original", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }],
+        appState: {},
+        files: {},
+      }));
+      await openFolder(tauri, folder);
+      await inTree(screen, "aaa-sketch.excalidraw").tap();
+      await expect
+        .poll(() => tauri.evalJs(`(() => { ${WITH_FRAME} return !!frame?.contentDocument.querySelector('canvas.interactive'); })()`), { timeout: 30_000 })
+        .toBe(true);
+      const isTemporary = `String(document.querySelector('[data-tab-id$="aaa-sketch.excalidraw"] [data-preview]') !== null)`;
+      expect(await settled(async () => [String(await tauri.evalJs(isTemporary)), await recentPaths(tauri)], { quietMs: 2_000 })).toEqual(["true", []]);
+
+      await drawRectangle(tauri);
+      await expect.poll(() => recentPaths(tauri), { timeout: 15_000 }).toEqual(["aaa-sketch.excalidraw"]);
+      expect(String(await tauri.evalJs(isTemporary))).toBe("false");
+      // The next click in the tree leaves the drawing in its tab.
+      await inTree(screen, "notes.md").tap();
+      await expect.poll(async () => Number(await tauri.evalJs(`document.querySelectorAll('[data-tab-id]').length`)), { timeout: 15_000 }).toBe(2);
+      expect(await recentPaths(tauri)).toEqual(["aaa-sketch.excalidraw"]);
     },
   );
 });

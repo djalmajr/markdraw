@@ -1,4 +1,4 @@
-import { createEffect, flush, untrack } from "solid-js";
+import { createEffect, untrack } from "solid-js";
 import { makeTabId, type TabState } from "@markdraw/core/tabs.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
@@ -188,11 +188,13 @@ export function createTabActions({
   }
 
   /** Opens a file in `pane`, by default the active one. */
-  async function openFile(entry: FSEntry, rootId: string, pinned = false, pushHistory = true, pane: PaneStore = manager.activePane()) {
+  async function openFile(entry: FSEntry, rootId: string, pinned = false, pushHistory = true, pane: PaneStore = manager.activePane(), byPerson = true) {
     const store = pane.tabs;
     const existing = store.findTabByFile(entry.path, rootId);
     if (pinned && existing) {
       store.pinTab(existing.id);
+      // Asked for again after a failure: this gesture is the place in the list.
+      if (existing.openFailed) store.updateTabContent(existing.id, { openFailed: undefined });
       if (existing.needsLoad) {
         await activateTab(pane, existing.id, pushHistory);
       } else {
@@ -202,6 +204,7 @@ export function createTabActions({
       return;
     }
     const id = pinned ? store.openTab(entry, rootId) : store.loadInActiveTab(entry, rootId);
+    if (!byPerson) store.updateTabContent(id, { toRecord: existing?.toRecord });
     if (!existing) {
       store.markTabNeedsLoad(id);
       await loadTabContent(pane, entry, { id, rootId }, pushHistory);
@@ -214,13 +217,10 @@ export function createTabActions({
     await showLoadedTab(pane, existing, entry, rootId, pushHistory);
   }
 
-  /** Opens a file and tells whether it could be read: only then it is a recent
-   *  file. False too when another file took its place before the read ended. */
-  async function openAndRead(entry: FSEntry, rootId: string, pinned = false, pushHistory = true): Promise<boolean> {
-    const pane = manager.activePane();
-    await openFile(entry, rootId, pinned, pushHistory, pane);
-    flush();
-    return pane.tabs.findTabByFile(entry.path, rootId)?.needsLoad === false;
+  /** Opens a file for the assistant: the person did not choose it, so a tab that
+   *  this fixes (the one of "+") does not make it a recent file. */
+  function openForAssistant(entry: FSEntry, rootId: string) {
+    return openFile(entry, rootId, false, true, manager.activePane(), false);
   }
 
   function closeTabs(pane: PaneStore, tabIds: readonly string[]) {
@@ -389,6 +389,7 @@ export function createTabActions({
       held: tab.held,
       // To move a fixed tab opens nothing; to move a temporary one fixes it.
       toRecord: tab.toRecord || !tab.isPinned,
+      openFailed: tab.openFailed,
       ...source.tabs.placeOf(tabId),
     };
 
@@ -417,7 +418,7 @@ export function createTabActions({
   }
 
   return {
-    selectTab, activateTab, openFile, openAndRead, updateLoadedTabCache,
+    selectTab, activateTab, openFile, openForAssistant, updateLoadedTabCache,
     closeTabs, closeRootTabs, renameOpenTab, moveTab,
   };
 }

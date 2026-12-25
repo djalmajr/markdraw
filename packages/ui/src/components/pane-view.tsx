@@ -56,6 +56,14 @@ export function capturePreviewScroll(article: HTMLElement, content: HTMLElement)
   };
 }
 
+/** What the canvas of a drawing tells the pane that shows it. */
+export interface DrawingEvents {
+  /** The person changed the drawing. */
+  onEdit: () => void;
+  /** The file could not be opened as a drawing. */
+  onOpenFailed: () => void;
+}
+
 export interface PaneViewProps {
   /** The pane this view is bound to. All per-document signals
    *  (editorMode, selectedFile, html, editorContent, …) are read
@@ -96,7 +104,7 @@ export interface PaneViewProps {
   resolveFileBlob?: (rootId: string, relativePath: string) => (() => Promise<Blob>) | null;
   /** Desktop-only: render the embedded Excalidraw editor for a `.excalidraw`
    *  file. The extension leaves this undefined, so it never shows the editor. */
-  renderExcalidraw?: (file: FSEntry, rootId: string) => JSX.Element;
+  renderExcalidraw?: (file: FSEntry, rootId: string, events: DrawingEvents) => JSX.Element;
   /** Desktop-only: serve an HTML file's directory (SPA) or its workspace folder
    *  (relative document) as an isolated origin — see HtmlPreviewFolderRoot.
    *  Undefined (web/extension) → the srcdoc fallback (relative paths only). */
@@ -605,6 +613,24 @@ export function PaneView(props: PaneViewProps) {
     );
   }
 
+  // A change that the person makes in a drawing fixes its tab, as typed text does.
+  function renderDrawing(file: FSEntry, rootId: string) {
+    return props.renderExcalidraw?.(file, rootId, {
+      onEdit: () => {
+        const tab = pane().tabs.findTabByFile(file.path, rootId);
+        if (tab) pane().tabs.pinTab(tab.id);
+      },
+      onOpenFailed: () => s.handleRecentFileFailed(pane(), rootId, file.path),
+    });
+  }
+
+  function handleMediaFailed(failed: boolean) {
+    const target = untrack(pane);
+    setMediaFailed(target, failed);
+    const tab = failed ? untrack(mediaTab) : undefined;
+    if (tab) s.handleRecentFileFailed(target, tab.rootId, tab.filePath);
+  }
+
   return (
     <div
       ref={paneDroppable.ref}
@@ -653,7 +679,7 @@ export function PaneView(props: PaneViewProps) {
       <div class="content-panels" ref={contentPanelsRef}>
         <Show when={isExcalidraw()}>
           <div class="preview-panel">
-            {props.renderExcalidraw?.(pane().selectedFile()!, docRootId()!)}
+            {renderDrawing(pane().selectedFile()!, docRootId()!)}
           </div>
         </Show>
         <Show when={isMedia()}>
@@ -666,7 +692,7 @@ export function PaneView(props: PaneViewProps) {
               tabId={mediaTab()?.id ?? null}
               view={mediaTab()?.mediaView}
               onViewReader={(read) => { readMediaView = read; }}
-              onFailedChange={(failed) => setMediaFailed(untrack(pane), failed)}
+              onFailedChange={handleMediaFailed}
             />
           </div>
         </Show>

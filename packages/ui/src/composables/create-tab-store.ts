@@ -22,9 +22,12 @@ export interface TabState extends BaseTabState {
    *  has the text of the tab (folder.ts), or with the tab. */
   held?: boolean;
   /** The person just made this tab a fixed one. Its file enters the recent files
-   *  when it is read, and the mark ends there (create-app-state.ts). A tab that
-   *  is restored, or merged from the other pane, does not have it. */
+   *  at once, and the mark ends there (create-app-state.ts). A tab that is
+   *  restored, or merged from the other pane, does not have it. */
   toRecord?: boolean;
+  /** The last try to read or show the file failed: it is not a recent file, and
+   *  a `toRecord` of this tab waits until the file opens. */
+  openFailed?: boolean;
   /** Where the text is scrolled to in Edit: a CodeMirror scroll snapshot. In a
    *  text that became shorter it lands on the nearest line there is. */
   editorPlace?: StateEffect<unknown>;
@@ -108,7 +111,7 @@ export interface TabStore {
   placeOf(tabId: TabId): TabScrollPositions;
   restoreActiveTab(): void;
   updateActiveTabContent(content: TabContent): void;
-  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held" | "toRecord" | keyof TabScrollPositions>>): void;
+  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held" | "toRecord" | "openFailed" | keyof TabScrollPositions>>): void;
   clearTabDiskChange(tabId: TabId, change: symbol): void;
   /** `resolveCollision` lets the tab take an identity another tab already has.
    *  The tab it displaces is passed to the callback, which returns what the

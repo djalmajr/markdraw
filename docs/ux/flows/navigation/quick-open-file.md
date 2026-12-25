@@ -34,7 +34,7 @@ Abrir um arquivo sem caçar na árvore.
 3. **Pressionar Enter** → o arquivo abre e a paleta fecha.
 4. Ao reabrir, **conferir que a consulta e a linha anteriores persistem**; **clicar no ×** → a consulta limpa e a lista completa volta.
 5. Variação: termo sem correspondência mostra "No matches"; **Esc fecha sem abrir nada** e o foco volta para onde estava (o filtro da árvore, por exemplo, de onde `Ctrl+P` também abre). Clicar fora faz o mesmo; se o clique cai num campo de texto, o foco vai para ele.
-6. Variação: ao abrir com a busca vazia, **os arquivos recentes vêm primeiro**, do último aberto ao mais antigo. Um arquivo entra nos recentes quando a aba dele fica fixa (duplo clique, clique do meio, "Open in New Tab", fixar a aba) ou quando é editado; passar pela árvore com cliques simples não muda a ordem.
+6. Variação: ao abrir com a busca vazia, **os arquivos recentes vêm primeiro**, do último aberto ao mais antigo. Um arquivo entra nos recentes quando a aba dele fica fixa (duplo clique, clique do meio, "Open in New Tab", fixar a aba) ou quando é editado; passar pela árvore com cliques simples não muda a ordem. Mudar um desenho também fixa a aba. O lugar na lista é o do gesto, mesmo que a leitura demore; um arquivo que não abre sai da lista.
 7. Variação: **sem pasta aberta**, `Ctrl+P` abre o painel com "Open a folder to search its files." e o botão **"Open Folder"**. Escolhida a pasta, o painel continua aberto e mostra os arquivos dela. Esc fecha.
 
 ## Resultado esperado

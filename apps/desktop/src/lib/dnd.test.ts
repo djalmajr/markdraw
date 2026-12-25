@@ -78,13 +78,17 @@ function fakeState() {
     pushRecentFile: (args: { entry: FSEntry; rootName: string; rootPath: string }) => {
       recentFiles.push({ entry: args.entry, rootPath: args.rootPath });
     },
+    handleRemoveRecentFile: (path: string, rootPath: string) => {
+      const at = recentFiles.findIndex((file) => file.entry.path === path && file.rootPath === rootPath);
+      if (at >= 0) recentFiles.splice(at, 1);
+    },
     setDragOver: (over: boolean) => overFlags.push(over),
   };
 }
 
 function openerDeps(overrides: {
   addRoot?: (path: string) => Promise<boolean>;
-  openFile?: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<boolean | void>;
+  openFile?: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<void>;
 }) {
   const addRootCalls: string[] = [];
   const openFileCalls: Array<{ entry: FSEntry; rootId: string; pinned?: boolean; pushHistory?: boolean }> = [];
@@ -604,9 +608,9 @@ describe("createDroppedPathOpener", () => {
     expect(loadedFiles).toEqual([]);
   });
 
-  // MRK-234: a file that cannot be read is not a recent file. Mutation captured:
-  // recording before the open, or without looking at its answer.
-  it("records the dropped file as recent once it was read, and never one that fails", async () => {
+  // MRK-234: the place in the list is the one of the drop, whatever has to wait.
+  // Mutation captured: recording after the open; keeping a file that did not open.
+  it("records the dropped file as recent at the drop, and takes out one that does not open", async () => {
     readTreeImpl = async () => {
       throw new Error("not a directory");
     };
@@ -615,19 +619,26 @@ describe("createDroppedPathOpener", () => {
       openFile: async (entry) => {
         events.push(`open:${entry.path}:recent=${state.recentFiles.length}`);
         if (entry.path === "broken.md") throw new Error("open failed");
-        return entry.path !== "locked.md";
       },
     });
+    const addRoot = deps.addRoot;
+    deps.addRoot = async (path) => path !== "/home/u/gone" && addRoot(path);
     const open = createDroppedPathOpener(deps);
-    await open("/home/u/notes/guide.adoc");
-    await open("/home/u/notes/broken.md");
-    await open("/home/u/notes/locked.md");
-    await open("/home/u/notes/last.md");
-    expect(events).toEqual([
-      "open:guide.adoc:recent=0", "open:broken.md:recent=1", "open:locked.md:recent=1", "open:last.md:recent=1",
-    ]);
+    const drops = ["/home/u/notes/guide.adoc", "/home/u/notes/broken.md", "/home/u/gone/lost.md", "/home/u/photo.png", "/home/u/notes/last.md"].map(open);
+    // Nothing was waited for yet.
+    expect(state.recentFiles.map((r) => r.entry.path)).toEqual(["guide.adoc", "broken.md", "lost.md", "last.md"]);
+    await Promise.all(drops);
+    expect(events).toEqual(["open:guide.adoc:recent=4", "open:broken.md:recent=4", "open:last.md:recent=2"]);
     expect(state.recentFiles.map((r) => r.entry.path)).toEqual(["guide.adoc", "last.md"]);
-    expect(toastCalls).toHaveLength(1);
+    expect(toastCalls).toHaveLength(3);
+  });
+
+  it("a folder with the name of a document is not a recent file", async () => {
+    readTreeImpl = async () => [];
+    const { addRootCalls, state, deps } = openerDeps({});
+    await createDroppedPathOpener(deps)("/home/u/notes.md");
+    expect(addRootCalls).toEqual(["/home/u/notes.md"]);
+    expect(state.recentFiles).toEqual([]);
   });
 
   it("toasts an unsupported file without opening anything", async () => {

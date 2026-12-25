@@ -78,6 +78,28 @@ interface ExcalidrawFrameProps {
    *  Windows file lock (OneDrive/antivirus) or a permissions error — vanishes
    *  silently and the user's edits appear to never save, with no error. */
   onSaveError?: (filePath: string, message: string) => void;
+  /** The person changed the drawing of the file. Not called for a load, nor for
+   *  what the assistant or another program wrote. */
+  onEdit?: () => void;
+  /** The file could not be opened as a drawing. */
+  onOpenFailed?: () => void;
+}
+
+/** What the canvas fills in or counts by itself when it opens a drawing. */
+const BOOKKEEPING = new Set(["index", "updated", "version", "versionNonce"]);
+
+const isShape = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+/** Do the two lists hold the same shapes? `before` can come from a file, which may
+ *  leave out what the canvas then completes. */
+function hasSameShapes(before: readonly unknown[], after: readonly unknown[]): boolean {
+  const plain = (value: unknown) => JSON.stringify(Array.isArray(value) && value.length === 0 ? null : value ?? null);
+  const kept = before.filter((shape) => !(isShape(shape) && shape.isDeleted));
+  return kept.length === after.length && kept.every((shape, at) => {
+    const now = after[at];
+    return isShape(shape) && isShape(now) && Object.keys(shape).every((key) =>
+      BOOKKEEPING.has(key) || !(key in now) || plain(shape[key]) === plain(now[key]));
+  });
 }
 
 const RESERVED = new Set([
@@ -179,6 +201,10 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   const [problem, setProblem] = createSignal<string | null>(null);
   // Not a signal: `save` and the host handle need the value of this moment.
   let state: "loading" | "open" | { problem: string } = "loading";
+  // The shapes the canvas had last, and whether the assistant is changing them:
+  // the canvas reports every change the same way, whoever made it.
+  let shapes: readonly unknown[] = [];
+  let assistantWrites = false;
 
   // The host's own reason to read the file again: the person chose what it has.
   const [reloads, setReloads] = createSignal(0);
@@ -226,9 +252,11 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
             state = content;
             frameEl = undefined;
             setProblem(content.problem);
+            host.onOpenFailed?.();
             return;
           }
           state = "open";
+          shapes = content.scene.elements ?? [];
           setScene(content.scene);
           setProblem(null);
         });
@@ -241,8 +269,14 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     if (state !== "open" || host.suppressSave) return { ok: true };
     // Ephemeral scratch: hand the scene to the host (kept in memory) instead of
     // writing it to disk. Materialized only on an explicit save-as.
-    if (file) file.change(sceneToFile(s));
-    else host.onScene?.(s);
+    if (!file) {
+      host.onScene?.(s);
+      return { ok: true };
+    }
+    file.change(sceneToFile(s));
+    const edited = !assistantWrites && !hasSameShapes(shapes, s.elements ?? []);
+    shapes = s.elements ?? [];
+    if (edited) host.onEdit?.();
     return { ok: true };
   };
 
@@ -289,10 +323,13 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
       });
       if (typeof state === "object") return fail(`The file could not be opened as a drawing: ${state.problem}`);
       if (state !== "open" || typeof frameEl?.applyMermaid !== "function") return fail("Excalidraw editor not ready");
+      assistantWrites = true;
       try {
         return await frameEl.applyMermaid(input);
       } catch (err) {
         return fail(err instanceof Error ? err.message : String(err));
+      } finally {
+        assistantWrites = false;
       }
     },
   };

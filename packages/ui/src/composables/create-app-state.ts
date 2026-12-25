@@ -1627,12 +1627,27 @@ export function createAppState(config: AppStateConfig) {
     setRecentFiles(updated);
   }
 
+  /** A file of `pane` could not be read or shown: it leaves the list. A fixed tab
+   *  brings it back when it opens at last. */
+  function handleRecentFileFailed(pane: PaneStore, rootId: string, path: string) {
+    const before = recentFiles().length;
+    const left = removeRecentFilesAt(`${rootId}/${path}`);
+    setRecentFiles(left);
+    const tab = pane.tabs.findTabByFile(path, rootId);
+    if (!tab) return;
+    pane.tabs.updateTabContent(tab.id, {
+      openFailed: true,
+      toRecord: tab.toRecord || (tab.isPinned && left.length < before),
+    });
+  }
+
   // Every way to make a tab a fixed one marks it in its store, so this is the
-  // only place that records it. A file that is still being read waits, and one
-  // that cannot be read never enters. A draft has no folder: it never enters.
+  // only place that records it: at the gesture, so the order of the list is the
+  // one of the gestures, whatever read ends first. `handleRecentFileFailed` takes
+  // out the file that cannot be read. A draft has no folder: it never enters.
   createEffect(
     () => paneManager.panes().flatMap((pane) => pane.tabs.tabs().flatMap((tab) => {
-      const root = tab.toRecord && tab.filePath && !tab.needsLoad ? roots().get(tab.rootId) : undefined;
+      const root = tab.toRecord && tab.filePath && !tab.openFailed ? roots().get(tab.rootId) : undefined;
       return root ? [{ pane, tab, rootName: root.name }] : [];
     })),
     (fixed) => {
@@ -2128,7 +2143,7 @@ export function createAppState(config: AppStateConfig) {
       { pane: target, tabId: targetId, rootId: tab.rootId, filePath: tab.filePath },
     );
     // The collapse fixes tabs, not the person: only what was already waiting stays.
-    target.tabs.updateTabContent(targetId, { toRecord: tab.toRecord });
+    target.tabs.updateTabContent(targetId, { toRecord: tab.toRecord, openFailed: tab.openFailed });
   });
 
   let knownHistoryPanes: readonly PaneStore[] = [];
@@ -2607,6 +2622,7 @@ export function createAppState(config: AppStateConfig) {
     handleIndentModeChange,
     handleIndentSizeChange,
     handleLineNumbersChange,
+    handleRecentFileFailed,
     handleRecentFilesMoved,
     handleRecentFilesTrashed,
     handleRemoveRecentFile,

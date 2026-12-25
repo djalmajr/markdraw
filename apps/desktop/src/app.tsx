@@ -1850,7 +1850,7 @@ export function App() {
 
   setupTauriDnd({
     addRoot: folder.openFolderPath,
-    openFile: tabActions.openAndRead,
+    openFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     state,
   });
 
@@ -2561,7 +2561,7 @@ export function App() {
           { created, opened, path: target.absPath },
         );
       }
-      await handleLoadFileWithTab(entry, rootId);
+      await tabActions.openForAssistant(entry, rootId);
       opened = true;
     }
     const api = await waitForExcalidrawFrame(target.absPath);
@@ -2648,7 +2648,7 @@ export function App() {
           file: { created, opened, path: target.absPath },
         };
       }
-      await handleLoadFileWithTab(entry, target.root);
+      await tabActions.openForAssistant(entry, target.root);
       opened = true;
     }
     bumpExcalidrawReload(target.absPath);
@@ -2661,6 +2661,12 @@ export function App() {
   }
 
   async function handleOpenRecentFile(recentFile: RecentFile) {
+    // The tab stays temporary, so the list is told here, before any wait.
+    state.pushRecentFile({
+      entry: { kind: "file", name: recentFile.name, path: recentFile.path },
+      rootName: recentFile.rootName,
+      rootPath: recentFile.rootPath,
+    });
     const opened = await folder.openFolderPath(recentFile.rootPath);
     if (!opened) {
       state.handleRemoveRecentFile(recentFile.path, recentFile.rootPath);
@@ -2674,13 +2680,7 @@ export function App() {
       return;
     }
 
-    // The tab stays temporary, so the list is told here.
-    if (!(await tabActions.openAndRead(entry, recentFile.rootPath))) return;
-    state.pushRecentFile({
-      entry,
-      rootName: state.rootName(),
-      rootPath: recentFile.rootPath,
-    });
+    await handleLoadFileWithTab(entry, recentFile.rootPath);
   }
 
   // ── Workspace indices (backlinks + symbols) ───────────────────────
@@ -3109,12 +3109,12 @@ export function App() {
     if (!entry || entry.kind !== "file") return;
 
     // Here too, because the tab may be a fixed one already.
-    if (!(await tabActions.openAndRead(entry, file.rootId, true))) return;
     state.pushRecentFile({
       entry,
       rootName: file.rootName,
       rootPath: file.rootId,
     });
+    await handleOpenInNewTab(entry, file.rootId);
   }
 
   // Command palette catalog. Built reactively so `when()` predicates can
@@ -4123,7 +4123,7 @@ export function App() {
       resolveFileSrc={resolveFileSrc}
       resolveFileBlob={resolveFileBlob}
       htmlPreviewHost={htmlPreviewHost}
-      renderExcalidraw={(file, rootId) => {
+      renderExcalidraw={(file, rootId, events) => {
         // Scratch (in-memory): no disk file. The frame runs in ephemeral mode —
         // seeded from and reporting back to the host-held scene. `file.path` (the
         // scratch:// sentinel) is the scene's key.
@@ -4151,6 +4151,8 @@ export function App() {
                 reloadToken={excalidrawReloadTokens().get(path()) ?? 0}
                 onFrameApi={registerExcalidrawFrame}
                 onSaveError={handleExcalidrawSaveError}
+                onEdit={events.onEdit}
+                onOpenFailed={events.onOpenFailed}
               />
             )}
           </Show>

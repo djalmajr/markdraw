@@ -94,6 +94,10 @@ export function createFileLoader(deps: FileLoaderDeps) {
   // preview and then finds one more was published meanwhile did not confirm it.
   const errorsPublished = new WeakMap<object, number>();
   const latestLoad = new WeakMap<PaneStore, object>();
+  // The newest read that opens each file. Only its failure says that the file
+  // cannot be opened: an older one may fail after a newer one worked. It counts
+  // also when the pane went on to another file, which is not a failure.
+  const latestRead = new Map<string, object>();
 
   /** How a document of the workspace at `root` reads its includes: one cache,
    *  one IPC per layer of nested includes, and the hook that keeps the tab and
@@ -346,7 +350,11 @@ export function createFileLoader(deps: FileLoaderDeps) {
       // An image or PDF whose viewer shows an error is tried again: a new entry
       // makes the viewer start over. One that is fine keeps its page and zoom.
       const shown = targetPane.selectedFile();
-      if (shown && hasMediaFailed(targetPane)) targetPane.setSelectedFile({ ...shown });
+      if (shown && hasMediaFailed(targetPane)) {
+        const shownTab = targetPane.tabs.getActiveTab();
+        if (shownTab) targetPane.tabs.updateTabContent(shownTab.id, { openFailed: undefined });
+        targetPane.setSelectedFile({ ...shown });
+      }
       return;
     }
     if (external && targetPane.tabs.getActiveTab()?.needsLoad) return;
@@ -402,7 +410,7 @@ export function createFileLoader(deps: FileLoaderDeps) {
     const isFocused = () => targetPane === state.paneManager.activePane();
     const markTabLoaded = (content: string, html: string, frontmatter: ReturnType<PaneStore["frontmatter"]>, includePaths: string[]) => {
       if (tab) {
-        targetPane.tabs.updateTabContent(tab.id, { editorContent: content, savedContent: content, html, frontmatter, includePaths, needsLoad: false });
+        targetPane.tabs.updateTabContent(tab.id, { editorContent: content, savedContent: content, html, frontmatter, includePaths, needsLoad: false, openFailed: undefined });
       } else {
         const activeTab = targetPane.tabs.getActiveTab();
         if (activeTab?.filePath === entry.path && activeTab.rootId === targetRootId) {
@@ -511,11 +519,18 @@ export function createFileLoader(deps: FileLoaderDeps) {
       for (let attempt = 0; attempt < 3 && !settled; attempt++) {
         const before = writeState();
         try {
+          if (!external) latestRead.set(absolutePath, request);
           const found = reading?.(absolutePath);
           content = documentText(absolutePath, await readFileContent(absolutePath));
           found?.(content);
         } catch (readErr) {
-          if (failureStale() || keepLocalText()) return;
+          const gone = failureStale();
+          const kept = !gone && keepLocalText();
+          // Tests give the loader a partial state, hence the optional call.
+          if (!external && !kept && latestRead.get(absolutePath) === request) {
+            state.handleRecentFileFailed?.(targetPane, targetRootId!, entry.path);
+          }
+          if (gone || kept) return;
           // The buffer may have become dirty while the watcher read was in flight.
           if (external && targetPane.editorContent() !== targetPane.savedContent()) return;
           // read_file (read_to_string) throws on non-UTF8 input. A binary

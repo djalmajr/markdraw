@@ -19,7 +19,7 @@ import { EmptyState } from "./empty-state.tsx";
 import { Toaster } from "./ui/toast.tsx";
 import { ConfirmDialog, confirm } from "./confirm-dialog.tsx";
 import { AboutDialog } from "./about-dialog.tsx";
-import { PaneView, fromPaneDropDndId } from "./pane-view.tsx";
+import { type DrawingEvents, PaneView, fromPaneDropDndId } from "./pane-view.tsx";
 import { PaneSplitter } from "./pane-splitter.tsx";
 import { fromTabDndId, tabTitle } from "./tab-bar.tsx";
 import { TocPanel } from "./toc-panel.tsx";
@@ -254,7 +254,7 @@ interface AppShellProps {
   resolveFileBlob?: (rootId: string, relativePath: string) => (() => Promise<Blob>) | null;
   /** Desktop-only: render the embedded Excalidraw editor for a `.excalidraw`
    *  file. Passed straight through to each PaneView. */
-  renderExcalidraw?: (file: FSEntry, rootId: string) => JSX.Element;
+  renderExcalidraw?: (file: FSEntry, rootId: string, events: DrawingEvents) => JSX.Element;
   /** Desktop-only: folder-rooted HTML preview host (SPA support). Passed
    *  straight through to each PaneView. */
   htmlPreviewHost?: {

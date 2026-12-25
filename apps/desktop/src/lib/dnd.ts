@@ -12,9 +12,8 @@ interface TauriDndDeps {
   /** Opens a dropped file the way a tree click does — through the tab
    * actions' `openFile`, so the file gets its own tab (the pane's preview
    * slot when unpinned) instead of loading into the active tab's buffer
-   * (MRK-113). Same arguments as `tabActions.openFile`; `false` says that the
-   * file could not be read, so it is not a recent file. */
-  openFile: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<boolean | void>;
+   * (MRK-113). Same signature as `tabActions.openFile`. */
+  openFile: (entry: FSEntry, rootId: string, pinned?: boolean, pushHistory?: boolean) => Promise<void>;
   state: AppState;
   /** Test seams (optional; the default is this module's own function).
    * `packages/ui-races/tests/dropped-path-opener.tear.ts` injects controllable
@@ -212,6 +211,13 @@ function displayNameOf(droppedPath: string): string {
   return normalized.split("/").pop() || droppedPath;
 }
 
+/** The file at a dropped path, and its folder. */
+function droppedFile(droppedPath: string): { entry: FSEntry; parentDir: string } {
+  const normalized = droppedPath.replace(/\\/g, "/");
+  const name = normalized.split("/").pop() ?? droppedPath;
+  return { entry: { name, kind: "file", path: name }, parentDir: normalized.substring(0, normalized.lastIndexOf("/")) };
+}
+
 function toastOpenFailed(droppedPath: string) {
   showToast({ title: m.dnd_open_failed({ name: displayNameOf(droppedPath) }), variant: "error", duration: 8000 });
 }
@@ -238,7 +244,9 @@ function toastDropWithoutPath(fileName?: string) {
  * Drops are serialized: a second drop landing while the first is still
  * probing/opening is queued behind it, so two opens cannot interleave root
  * state (`folder.ts` serializes root updates itself; this also covers the
- * `openFile` tail). An unexpected throw still toasts instead of
+ * `openFile` tail). A file enters the recent files at the drop, before that
+ * wait, and leaves them when it does not open; the loader tells the state of a
+ * read that fails. An unexpected throw still toasts instead of
  * failing silently, and never breaks the queue.
  */
 export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => Promise<void> {
@@ -247,7 +255,13 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
   const toastFailed = deps.toastOpenFailed ?? toastOpenFailed;
   let queue: Promise<void> = Promise.resolve();
 
+  // Tests give the opener a partial state, hence the optional call.
+  const forget = ({ entry, parentDir }: ReturnType<typeof droppedFile>) =>
+    state.handleRemoveRecentFile?.(entry.path, parentDir);
+
   const open = async (droppedPath: string): Promise<void> => {
+    const file = droppedFile(droppedPath);
+    const { entry, parentDir } = file;
     try {
       // Try reading as a directory first: a successful read means the path is
       // a folder (read_dir rejects files), and a folder — even an empty one —
@@ -260,44 +274,41 @@ export function createDroppedPathOpener(deps: TauriDndDeps): (path: string) => P
         // Not a directory; fall through to the file branch.
       }
       if (isDirectory) {
+        forget(file);
         const opened = await addRoot(droppedPath);
         if (!opened) toastFailed(droppedPath);
         return;
       }
 
       // Handle as a single file — use its parent directory as root.
-      const normalized = droppedPath.replace(/\\/g, "/");
-      const fileName = normalized.split("/").pop() ?? droppedPath;
-      if (!isSupportedFile(fileName)) {
+      if (!isSupportedFile(entry.name)) {
         toastFailed(droppedPath);
         return;
       }
-      const parentDir = normalized.substring(0, normalized.lastIndexOf("/"));
       const opened = await addRoot(parentDir);
       if (!opened) {
+        forget(file);
         toastFailed(droppedPath);
         return;
       }
-      const entry: FSEntry = { name: fileName, kind: "file", path: fileName };
       // Open the file the way a tree click does: its own tab — the preview
       // slot while unpinned. A drop is a single "open this" gesture like a
       // single click, not the explicit "keep it around" gesture that pins
       // (double-click / middle-click / new tab), and pushHistory matches the
       // click. MRK-113: loading into the active tab's buffer instead left
       // the tab and the status bar naming the previously open file.
-      const read = await openFile(entry, parentDir, false, true);
-      if (read === false) return;
-      state.pushRecentFile({
-        entry,
-        rootName: state.rootName(),
-        rootPath: parentDir,
-      });
+      await openFile(entry, parentDir, false, true);
     } catch {
+      forget(file);
       toastFailed(droppedPath);
     }
   };
 
   return (droppedPath: string) => {
+    const { entry, parentDir } = droppedFile(droppedPath);
+    if (isSupportedFile(entry.name)) {
+      state.pushRecentFile({ entry, rootName: displayNameOf(parentDir), rootPath: parentDir });
+    }
     const run = queue.then(() => open(droppedPath));
     queue = run.then(
       () => undefined,
