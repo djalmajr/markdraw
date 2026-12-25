@@ -3827,6 +3827,16 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       await isOut(a);
     });
 
+    it("a draft saved to a file for the first time: it stays out", async () => {
+      const a = app();
+      const draft = "scratch://Untitled-1.md";
+      a.open(draft, "secret-TEXT", "__scratch__");
+      takeOut("Untitled-1.md");
+      act(() => a.state.noteDraftSaved(tabOf(a, draft), "/w/notes.md"));
+      a.open("notes.md", "secret-TEXT", "/w");
+      await isOut(a);
+    });
+
     it("another document opened brings its chip, also a new one with the old name", async () => {
       const a = takenOut();
       rename(a);
@@ -3933,13 +3943,14 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
   describe("a store with no room (review, F1)", () => {
     const LONG = "a-much-longer-name.md";
     const MESSAGES = "markdraw-ai-chat-msgs-";
+    const AGO = 1_700_000_000_000;
     const saved = () => new Promise((resolve) => setTimeout(resolve, 600));
     const nameIn = (id: string) => getChatMessages(id)[0]?.context?.[0]?.label;
     /** Chats c1 to c3, with alpha.md in each. With `open`, c2 is open too: a
      *  chat that is closed leaves another one on the screen, and none is made. */
     function chatsWith(open: string | null) {
       const sessions = [1, 2, 3].map((n) => ({
-        id: `c${n}`, title: `t${n}`, createdAt: n, lastActiveAt: n, isArchived: false, isOpen: open !== null && n > 1,
+        id: `c${n}`, title: `t${n}`, createdAt: AGO + n, lastActiveAt: AGO + n, isArchived: false, isOpen: open !== null && n > 1, mode: "build" as const,
       }));
       for (const { id } of sessions) {
         setChatMessages(id, [
@@ -3951,7 +3962,7 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
       return app();
     }
     /** From now on the store takes `room` more characters of chats: with the
-     *  first number, an index with other dates, and not the longer name. */
+     *  first number, an index with a pin, and not the longer name. */
     function fill({ room = 35, error = "QuotaExceededError" } = {}): void {
       const data = new Map(Object.keys(localStorage).map((key) => [key, localStorage.getItem(key)!]));
       const isChat = (key: string) => key.startsWith("markdraw-ai-chat");
@@ -4029,6 +4040,129 @@ describe("the files of the chats follow a rename (MRK-257)", () => {
         cleanup();
         localStorage.clear();
       }
+    });
+
+    it("a closed chat that is renamed, opened, and closed again: none is lost", async () => {
+      const a = chatsWith("c3");
+      await saved();
+      act(() => a.state.closeChat("c3"));
+      await saved();
+      fill();
+      move(a, "alpha.md", LONG);
+      for (const _ of [1, 2]) {
+        act(() => a.chats.openFromHistory("c3"));
+        await saved();
+        expect(shownFiles()).toEqual([LONG]);
+        expect(words()).toEqual(ALL);
+        expect(nameIn("c3")).toBe("alpha.md");
+        act(() => a.state.closeChat("c3"));
+        await saved();
+        expect(words()).toEqual(ALL);
+      }
+    });
+
+    it("a chat that got a message, saved before its file is renamed, and then closed: none is lost", async () => {
+      const a = chatsWith("c3");
+      send("a new question");
+      await a.answer();
+      await saved();
+      expect(nameIn("c3")).toBe("alpha.md");
+      fill();
+      move(a, "alpha.md", LONG);
+      act(() => a.state.closeChat("c3"));
+      await saved();
+      const all = [...ALL.slice(0, 2), ["asked in c3", "ok", "a new question", "ok"]];
+      expect(words()).toEqual(all);
+      act(() => a.chats.openFromHistory("c3"));
+      await saved();
+      expect(shownFiles()).toEqual([LONG]);
+      expect(words()).toEqual(all);
+    });
+
+    it("opened, and renamed before its first save: none is lost", async () => {
+      const a = chatsWith("c3");
+      await saved();
+      act(() => a.state.closeChat("c3"));
+      await saved();
+      fill();
+      act(() => a.chats.openFromHistory("c3"));
+      move(a, "alpha.md", LONG);
+      await saved();
+      expect(shownFiles()).toEqual([LONG]);
+      expect(words()).toEqual(ALL);
+    });
+
+    it("an open chat that is renamed, then another tab and back, and a pin: none is lost", async () => {
+      const a = chatsWith("c3");
+      await saved();
+      fill();
+      move(a, "alpha.md", LONG);
+      act(() => a.chats.activateSession("c2"));
+      await saved();
+      act(() => a.chats.activateSession("c3"));
+      await saved();
+      act(() => a.chats.setPinned("c3", true));
+      await saved();
+      expect(a.chats.sessions().find(({ id }) => id === "c3")!.isPinned).toBe(true);
+      expect(words()).toEqual(ALL);
+    });
+
+    it("the app starts with a chat that has the old name in the store: none is lost", async () => {
+      const before = chatsWith("c3");
+      await saved();
+      fill();
+      move(before, "alpha.md", LONG);
+      await saved();
+      cleanup();
+      const a = app();
+      await saved();
+      expect(a.chats.activeId()).toBe("c3");
+      expect(words()).toEqual(ALL);
+    });
+
+    it("the copy of a renamed chat is a new chat: it is stored, and makes room", async () => {
+      const a = chatsWith("c3");
+      await saved();
+      fill();
+      move(a, "alpha.md", LONG);
+      act(() => a.state.forkChat("c3"));
+      const copy = a.chats.activeId()!;
+      expect(getChatMessages(copy).map(({ content }) => content)).toEqual(["asked in c3", "ok"]);
+      expect(nameIn(copy)).toBe(LONG);
+      expect(getChatMessages("c3")).toHaveLength(2);
+    });
+
+    it("the same words sent with another file are not a rename: the new file is stored", async () => {
+      const a = chatsWith("c3");
+      await saved();
+      fill();
+      a.tree({ label: LONG, path: LONG, rootId: "r" });
+      button("Edit and resend");
+      later();
+      enter();
+      await a.answer();
+      await saved();
+      expect(getChatMessages("c3").map(({ content }) => content)).toEqual(["asked in c3", "ok"]);
+      expect(nameIn("c3")).toBe(LONG);
+    });
+
+    it.each(["send, then rename", "rename, then send"])("%s, with nothing shown between: both are stored", async (order) => {
+      const a = app();
+      a.tree(ALPHA);
+      send("one");
+      await a.answer();
+      await saved();
+      const steps = [() => void a.chats.activeStore().sendMessage("two"), () => a.state.noteFileMoved("r/alpha.md", "r/z.md")];
+      if (order === "rename, then send") steps.reverse();
+      for (const step of steps) step();
+      flush();
+      await saved();
+      const stored = getChatMessages(a.chats.activeId()!);
+      expect(stored.map(({ content, context }) => [content, context?.map(({ label }) => label)])).toEqual([
+        ["one", ["z.md"]],
+        ["ok", undefined],
+        ["two", ["z.md"]],
+      ]);
     });
 
     it("the last words of a chat that is closed after the rename are saved as before", async () => {

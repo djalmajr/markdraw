@@ -223,10 +223,12 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     const last = capMessages(mapTurns(turns));
     // Only the last messages of a long chat are stored.
     const cut = turns.length - last.length;
-    const stored = oldNamesStored.has(id) ? getChatMessages(id) : last;
+    // With no room for a new name, the store has the old one.
+    const stored = getChatMessages(id);
+    const isStored = !unsaved.has(id) && hasSameWords(stored, last);
     closedSentWith.set(
       id,
-      last.map((now, i) => ({ stored: stored[i] ?? now, now, sent: store.recordedSentWith(cut + i) })),
+      last.map((now, i) => ({ stored: isStored ? stored[i]! : now, now, sent: store.recordedSentWith(cut + i) })),
     );
   }
   const isSameMessage = (a: PersistedChatMessage, b: PersistedChatMessage | undefined): boolean =>
@@ -246,17 +248,6 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     const same =
       kept.length === messages.length && kept.every(({ stored }, i) => isSameMessage(stored, messages[i]));
     return same ? kept : messages.map((stored) => ({ stored, now: stored, sent: undefined }));
-  }
-
-  /** The open chats whose last rename is not in the store. */
-  const oldNamesStored = new Set<string>();
-  /** Store the messages of an open chat after a rename, which says nothing new:
-   *  it takes no room from another chat. */
-  function saveNames(id: string, turns: ChatTurn[]): void {
-    // A message that waits to be saved takes the names with it.
-    if (msgTimers.has(id)) persistMessages(id, turns);
-    else if (rewriteChatMessages(id, mapTurns(turns))) oldNamesStored.delete(id);
-    else oldNamesStored.add(id);
   }
 
   function followMove(follow: AiFollow): void {
@@ -329,9 +320,29 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
       id,
       setTimeout(() => {
         msgTimers.delete(id);
-        if (hasStorage()) setChatMessages(id, mapTurns(turns));
+        if (hasStorage()) writeMessages(id, turns);
       }, 500),
     );
+  }
+
+  /** The open chats with something that the person or a reply did, and that is
+   *  not in the store: it waits for its save, or had no room. */
+  const unsaved = new Set<string>();
+
+  /** The one place that stores the messages of an open chat. The ordinary write
+   *  makes room by deleting another chat, so it is only for something new: with
+   *  the same words in the store already, at most a file has another name. */
+  function writeMessages(id: string, turns: ChatTurn[]): void {
+    const messages = capMessages(mapTurns(turns));
+    if (!unsaved.has(id) && hasSameWords(getChatMessages(id), messages)) {
+      rewriteChatMessages(id, messages);
+      return;
+    }
+    setChatMessages(id, messages);
+    const stored = getChatMessages(id);
+    if (stored.length === messages.length && messages.every((message, i) => isSameMessage(message, stored[i]))) {
+      unsaved.delete(id);
+    }
   }
 
   /** Whether a rename is all that made `after` out of `before`: it changes the
@@ -359,7 +370,7 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
    *  partial in-flight reply isn't lost). */
   function flushMessages(id: string, turns: ChatTurn[]): void {
     clearTimeout(msgTimers.get(id));
-    setChatMessages(id, mapTurns(turns));
+    writeMessages(id, turns);
   }
 
   /** Messages including the in-flight partial reply (so close/archive persist
@@ -449,11 +460,13 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
             // A rename is no activity of the chat: it keeps its place in the
             // history.
             if (isRename(before, change.msgs)) {
-              saveNames(id, change.msgs);
+              // A message that waits to be saved takes the names with it.
+              if (msgTimers.has(id)) persistMessages(id, change.msgs);
+              else rewriteChatMessages(id, mapTurns(change.msgs));
               bump();
               return;
             }
-            oldNamesStored.delete(id);
+            if (change.msgs !== before) unsaved.add(id);
             patchMeta(id, change.patch);
             persistMessages(id, change.msgs);
             schedulePersistIndex();
@@ -522,20 +535,13 @@ export function createAiChatSessions(config: AiChatSessionsConfig): AiChatSessio
     const rec = records.get(id);
     if (rec) {
       if (persistPartial) {
-        const turns = durableTurns(rec.store);
-        // Nothing is new since a rename that had no room: to close the chat
-        // takes no room from another one either.
-        const isSaved = oldNamesStored.has(id) && hasSameWords(getChatMessages(id), mapTurns(turns));
-        if (!isSaved) {
-          oldNamesStored.delete(id);
-          flushMessages(id, turns);
-        }
+        flushMessages(id, durableTurns(rec.store));
         keepSentWith(id, rec.store);
-        oldNamesStored.delete(id);
       }
       rec.store.cancel();
       rec.dispose();
       records.delete(id);
+      unsaved.delete(id);
       config.onSessionClosed?.(id);
     }
   }
