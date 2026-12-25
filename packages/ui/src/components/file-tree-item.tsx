@@ -23,7 +23,6 @@ import IconSparkles from "~icons/lucide/sparkles";
 import IconFilePlus from "~icons/lucide/file-plus";
 import IconFolderPlus from "~icons/lucide/folder-plus";
 import { PointerSensor } from "@dnd-kit/dom";
-import { createMenuController } from "@ui-sdk/core/menu";
 import { useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, NameRefusalNote } from "./file-tree-name-field.tsx";
@@ -37,10 +36,6 @@ import {
   ContextMenuTrigger,
 } from "./ui/context-menu.tsx";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
 import { useApp } from "../context/app-context.tsx";
@@ -92,9 +87,8 @@ function MiddleClickGlyph() {
   );
 }
 
-/** One row of the file-item menu, shared by the right-click ContextMenu
- *  and the ⋮ DropdownMenu. `label` is a Paraglide thunk so each render
- *  site can track the locale signal. `shortcut` is a string (mono label)
+/** One row of the file-item menu, opened by a right click and by the ⋮ button.
+ *  `label` is a Paraglide thunk so the menu tracks the locale signal. `shortcut` is a string (mono label)
  *  or an element (glyph); absent for actions without a shortcut. */
 interface TreeMenuEntry {
   id: string;
@@ -114,7 +108,7 @@ interface FileTreeItemProps {
    * can decide on its own whether to render — this lets us keep entry refs
    * stable across visibility toggles, so Solid's `<For>` reuses every
    * existing item instead of unmounting and remounting (which would
-   * recreate the Kobalte ContextMenu/DropdownMenu and freeze the UI).
+   * recreate every menu and freeze the UI).
    */
   visiblePaths: () => Set<string>;
   expandAction: ExpandAction;
@@ -550,10 +544,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     app.setEditingPath({ path: props.entry.path, rootId: props.rootId });
   }
 
-  // Single source of truth for the per-item menu. Rendered into BOTH the
-  // right-click ContextMenu and the ⋮ DropdownMenu — Kobalte binds each
-  // Item primitive to its own menu context, so the primitives differ, but
-  // the entries (icon / label / action / shortcut / order) live here once.
+  // The one menu of the item: a right click and the ⋮ button open the same.
   const menuEntries = (): TreeMenuEntry[] => {
     const list: TreeMenuEntry[] = [];
     if (props.onCreate) {
@@ -763,7 +754,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
   /** The command chosen in the menu opens a name field, which takes the focus.
    *  The menu can close before the request of the field is there to read. */
   let opensField = false;
-  const moreMenu = createMenuController();
   function onMenuOpenChange(open: boolean): void {
     if (open) opensField = false;
   }
@@ -864,10 +854,12 @@ export function FileTreeItem(props: FileTreeItemProps) {
           <Show when={!isEditing() && hasUnsavedTab()}>
             <span class="tree-dirty">*</span>
           </Show>
+          {/* A second trigger of the ContextMenu around it. The menu is outside the
+              row: a popup renders where it is written, and its clicks, presses and
+              drags would act on the element around it (MRK-46). */}
           <Show when={!isEditing() && menuEnabled()}>
             <DropdownMenuTrigger
               as="button"
-              controller={moreMenu}
               class="tree-item-more focus-visible:!opacity-100 aria-expanded:!opacity-100"
               aria-label={(useLocale(), m.ai_more_options())}
               onClick={(e: MouseEvent) => e.stopPropagation()}
@@ -911,32 +903,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
           </ContextMenuContent>
         </Show>
       </ContextMenu>
-      {/* Outside the row: a popup renders where it is written, and its clicks,
-          presses and drags would act on the element around it (MRK-46). */}
-      <Show when={!isEditing() && menuEnabled()}>
-        <DropdownMenu controller={moreMenu} onOpenChange={onMenuOpenChange}>
-          <DropdownMenuContent class="min-w-48" finalFocus={focusAfterMenu}>
-            <For each={menuEntries()}>
-              {(entry) => (
-                <>
-                  <Show when={entry.separatorBefore}><DropdownMenuSeparator /></Show>
-                  <DropdownMenuItem class={entry.itemClass} onSelect={entry.onSelect}>
-                    <span class="flex items-center gap-2">{entry.icon} {(useLocale(), entry.label())}</span>
-                    <Show when={entry.shortcut !== undefined}>
-                      <Show
-                        when={typeof entry.shortcut === "string"}
-                        fallback={<span class="menu-shortcut-kbd ml-auto">{entry.shortcut}</span>}
-                      >
-                        <kbd class="menu-shortcut-kbd ml-auto">{entry.shortcut as string}</kbd>
-                      </Show>
-                    </Show>
-                  </DropdownMenuItem>
-                </>
-              )}
-            </For>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </Show>
       <Show when={editRequest()} keyed>
         {(request) => (
           <NameRefusalNote field={nameFieldOf(request)} id={refusalId} indent={indent()} />

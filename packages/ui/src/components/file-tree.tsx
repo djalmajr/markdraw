@@ -1,5 +1,4 @@
 import { createSignal, createUniqueId, createMemo, For, onCleanup, Show, createEffect, untrack } from "solid-js";
-import { createMenuController } from "@ui-sdk/core/menu";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -618,7 +617,6 @@ export function FileTree(props: FileTreeProps) {
      *  the command opens a name field or closes the workspace. */
     let opensField = false;
     let closes = false;
-    const actionsMenu = createMenuController();
     function focusAfterMenu(): HTMLElement | "none" {
       const nav = navRef?.closest<HTMLElement>("nav.file-tree");
       if (opensField || !nav) return "none";
@@ -650,74 +648,73 @@ export function FileTree(props: FileTreeProps) {
         }]}
         
       >
-        <div
-          class={["workspace-root-header", {
-            "workspace-root-active": activeRootId() === rootId && focusedPath() === "",
-            "draggable-root": canReorderRoots(),
-          }]}
+        <DropdownMenu onOpenChange={(open: boolean) => { if (open) opensField = closes = false; }}>
+          <div
+            class={["workspace-root-header", {
+              "workspace-root-active": activeRootId() === rootId && focusedPath() === "",
+              "draggable-root": canReorderRoots(),
+            }]}
           
-          ref={(el: HTMLDivElement) => {
-            draggable.ref(el);
-            droppable.ref(el);
-          }}
-          onClick={() => {
-            if (Date.now() < suppressRootClickUntil) return;
-            // Match child folders: a row click selects the root (so ⌘V targets
-            // its top level); expand/collapse is the chevron's (or dbl-click's)
-            // job.
-            selectNode("", rootId);
-          }}
-          onDblClick={() => toggleRoot()}
-        >
-          <div class="workspace-root-main">
-            <Show when={canReorderRoots()}>
+            ref={(el: HTMLDivElement) => {
+              draggable.ref(el);
+              droppable.ref(el);
+            }}
+            onClick={() => {
+              if (Date.now() < suppressRootClickUntil) return;
+              // Match child folders: a row click selects the root (so ⌘V targets
+              // its top level); expand/collapse is the chevron's (or dbl-click's)
+              // job.
+              selectNode("", rootId);
+            }}
+            onDblClick={() => toggleRoot()}
+          >
+            <div class="workspace-root-main">
+              <Show when={canReorderRoots()}>
+                <span
+                  class="workspace-root-drag-handle"
+                  aria-label={(useLocale(), m.tree_reorder_root())}
+                  title={(useLocale(), m.tree_drag_to_reorder())}
+                  aria-describedby={reorderHintId}
+                  ref={draggable.handleRef}
+                  onKeyDown={(e: KeyboardEvent) => {
+                    // The keyboard drag already used this key (an arrow, the key
+                    // that drops): the tree must not act on it too.
+                    if (e.defaultPrevented) e.stopPropagation();
+                  }}
+                  onClick={(e: MouseEvent) => e.stopPropagation()}
+                />
+              </Show>
               <span
-                class="workspace-root-drag-handle"
-                aria-label={(useLocale(), m.tree_reorder_root())}
-                title={(useLocale(), m.tree_drag_to_reorder())}
-                aria-describedby={reorderHintId}
-                ref={draggable.handleRef}
-                onKeyDown={(e: KeyboardEvent) => {
-                  // The keyboard drag already used this key (an arrow, the key
-                  // that drops): the tree must not act on it too.
-                  if (e.defaultPrevented) e.stopPropagation();
+                class="tree-icon tree-chevron"
+                onClick={(e: MouseEvent) => {
+                  e.stopPropagation();
+                  toggleRoot();
                 }}
+              >
+                <IconChevronRight
+                  width={14}
+                  height={14}
+                  class={!propsRoot.root().collapsed ? "chevron-expanded" : "chevron-collapsed"}
+                />
+              </span>
+              <span class="tree-icon workspace-root-icon">
+                <IconFolderOpen width={14} height={14} />
+              </span>
+              <span class="workspace-root-name">{propsRoot.root().name}</span>
+            </div>
+            <div class="workspace-root-actions has-[[aria-expanded=true]]:!pointer-events-auto has-[[aria-expanded=true]]:!opacity-100">
+              <DropdownMenuTrigger
+                as="button"
+                class="workspace-root-btn"
+                aria-label={(useLocale(), m.tree_workspace_actions())}
+                title={(useLocale(), m.tree_workspace_actions())}
                 onClick={(e: MouseEvent) => e.stopPropagation()}
-              />
-            </Show>
-            <span
-              class="tree-icon tree-chevron"
-              onClick={(e: MouseEvent) => {
-                e.stopPropagation();
-                toggleRoot();
-              }}
-            >
-              <IconChevronRight
-                width={14}
-                height={14}
-                class={!propsRoot.root().collapsed ? "chevron-expanded" : "chevron-collapsed"}
-              />
-            </span>
-            <span class="tree-icon workspace-root-icon">
-              <IconFolderOpen width={14} height={14} />
-            </span>
-            <span class="workspace-root-name">{propsRoot.root().name}</span>
+              >
+                <IconEllipsisVertical width={14} height={14} />
+              </DropdownMenuTrigger>
+            </div>
           </div>
-          <div class="workspace-root-actions has-[[aria-expanded=true]]:!pointer-events-auto has-[[aria-expanded=true]]:!opacity-100">
-            <DropdownMenuTrigger
-              as="button"
-              controller={actionsMenu}
-              class="workspace-root-btn"
-              aria-label={(useLocale(), m.tree_workspace_actions())}
-              title={(useLocale(), m.tree_workspace_actions())}
-              onClick={(e: MouseEvent) => e.stopPropagation()}
-            >
-              <IconEllipsisVertical width={14} height={14} />
-            </DropdownMenuTrigger>
-          </div>
-        </div>
-        {/* Outside the header, as the menu of a row is outside the row (MRK-46). */}
-        <DropdownMenu controller={actionsMenu} onOpenChange={(open: boolean) => { if (open) opensField = closes = false; }}>
+          {/* Outside the header, as the menu of a row is outside the row (MRK-46). */}
           <DropdownMenuContent class="min-w-48" finalFocus={focusAfterMenu}>
             <Show when={props.onCreate}>
               <DropdownMenuItem
