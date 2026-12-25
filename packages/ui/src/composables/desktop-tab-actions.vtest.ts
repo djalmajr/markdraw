@@ -3332,7 +3332,7 @@ describe("the mounted app restores the saved session at startup", () => {
         await vi.advanceTimersByTimeAsync(2_500);
         // The person stays, and the text gets its second again: a file that
         // another program deleted is made again, as by any save.
-        if (change === "deleted by another program" && left !== "in the active document") {
+        if (change === "deleted by another program") {
           expect([log, disk.get(NOTES)]).toEqual([["show", "focus", `write ${NOTES}`], "old alpha"]);
           return;
         }
@@ -3342,11 +3342,7 @@ describe("the mounted app restores the saved session at startup", () => {
           document.querySelector<HTMLElement>(`[data-pane-index="0"] [data-tab-id="${persistedTab(workspace, "alpha.md").id}"] .tab-bar-item`)!.click();
           await settleApp();
         }
-        // The app shows no editor for an open document whose file is gone; the
-        // second question below proves that its text is still in the tab.
-        if (change !== "deleted by another program") {
-          expect(editorOf(0).state.doc.toString()).toBe("old alpha");
-        }
+        expect(editorOf(0).state.doc.toString()).toBe("old alpha");
 
         await leave("tray");
         await press(FILES, "Quit");

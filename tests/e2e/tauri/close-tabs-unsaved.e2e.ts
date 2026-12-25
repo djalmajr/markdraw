@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { autosaveGaveUp, pickItem, typeAndAsk } from "./support/ask-while-typing.ts";
 import { lockFile, staysUnwritten } from "./support/lock-file.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -85,6 +86,19 @@ async function openTabMenuAndPick(
     `(() => { const tab = document.querySelector('.tab-bar-item[aria-label=${JSON.stringify(tabName)}]'); if (!tab) throw new Error('tab ${tabName} not found'); tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })); return 'menu'; })()`,
   );
   await screen.getByRole("menuitem", label).tap();
+}
+
+/** Page code: "Close All" in the menu of the notes.md tab. */
+const CLOSE_ALL = `
+  document.querySelector('.tab-bar-item[aria-label="notes.md"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+  ${pickItem("Close All")}`;
+
+/** Shows notes.md in Edit, over a file that is still locked. */
+async function backToNotes(tauri: TauriFixtures["tauri"], screen: TestFixtures["screen"]): Promise<void> {
+  await tauri.evalJs(`document.querySelector('div.tab-bar-item[aria-label="notes.md"]').click(); 'activated'`);
+  await waitForDom(tauri, `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"]') !== null`, "the notes.md tab active");
+  await screen.getByRole("tab", "Edit").tap();
+  await autosaveGaveUp(tauri);
 }
 
 /** The unsaved marker of one tab: the dirty dot the bar renders for a tab
@@ -199,7 +213,9 @@ describe("close tabs unsaved (MRK-131)", () => {
         );
 
         // ── Repeat and Discard: both tabs close without saving ───────
-        await openTabMenuAndPick(tauri, screen, "notes.md", /close all/i);
+        await backToNotes(tauri, screen);
+        unlock();
+        await typeAndAsk(tauri, CLOSE_ALL);
         await waitForDom(
           tauri,
           `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('notes.md')`,
@@ -275,7 +291,9 @@ describe("close tabs unsaved (MRK-131)", () => {
         );
         expect(readFileSync(join(wsRoot, "notes.md"), "utf8")).toBe(originalNotes);
 
-        await openTabMenuAndPick(tauri, screen, "notes.md", /close all/i);
+        await backToNotes(tauri, screen);
+        unlock();
+        await typeAndAsk(tauri, CLOSE_ALL);
         await waitForDom(
           tauri,
           `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('notes.md')`,
@@ -411,8 +429,11 @@ describe("close one tab unsaved (MRK-134)", () => {
         // until hovered, so the button is not in the accessibility tree:
         // click the active notes.md tab's own close button in the DOM (its
         // production onClick → onCloseTab → handleCloseTab).
-        await tauri.evalJs(
-          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click(); 'clicked'`,
+        await backToNotes(tauri, screen);
+        unlock();
+        await typeAndAsk(
+          tauri,
+          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click();`,
         );
 
         await waitForDom(
@@ -442,8 +463,8 @@ describe("close one tab unsaved (MRK-134)", () => {
           `!document.querySelector('[role="alertdialog"]')`,
           "the confirmation dialog closed after Save and close",
         );
-        // The file on disk holds the typed character: exactly one character
-        // more than the baseline, one more "x" than the baseline (the
+        // The file on disk holds the two typed characters, "x" and the "y" of
+        // typeAndAsk, and nothing else more than the baseline (the
         // write is async — poll readFileSync, never a fixed sleep).
         const deadline = Date.now() + 10_000;
         let saved = "";
@@ -453,8 +474,8 @@ describe("close one tab unsaved (MRK-134)", () => {
           await new Promise((r) => setTimeout(r, 100));
         }
         expect(saved).not.toBe(originalNotes);
-        expect(saved.length).toBe(originalNotes.length + 1);
-        expect(countOf(saved, "x")).toBe(countOf(originalNotes, "x") + 1);
+        expect(saved.length).toBe(originalNotes.length + 2);
+        for (const typed of ["x", "y"]) expect(countOf(saved, typed)).toBe(countOf(originalNotes, typed) + 1);
       } finally {
         unlock();
         rmSync(wsRoot, { recursive: true, force: true });

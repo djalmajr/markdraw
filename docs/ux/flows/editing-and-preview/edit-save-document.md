@@ -14,7 +14,7 @@ coverage:
   - `packages/ui/src/components/pane-notice.vtest.tsx:313`
   - `packages/ui/src/components/pane-notice.vtest.tsx:2537`
   - `packages/ui/src/components/pane-notice.vtest.tsx:3445`
-  - `packages/ui/src/components/pane-notice.vtest.tsx:4050`
+  - `packages/ui/src/components/pane-notice.vtest.tsx:4130`
   - `tests/e2e/tauri/save-failure-notice.e2e.ts:76`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts:82`
   - `tests/e2e/tauri/autosave-wherever-the-person-goes.e2e.ts`

@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { autosaveGaveUp, pickItem, typeAndAsk } from "./support/ask-while-typing.ts";
 import { lockFile, staysUnwritten } from "./support/lock-file.ts";
 import { fileTabs } from "./support/locators.ts";
 import { settled } from "./support/settled.ts";
@@ -89,6 +90,12 @@ async function closeAllFromFreeArea(
   const countDialog = await askCloseAllFromFreeArea(tauri, screen, countText);
   await countDialog.getByRole("button", /close all/i).tap();
 }
+
+/** Page code of the same path, for `typeAndAsk`. */
+const CLOSE_ALL = `
+  document.querySelector('.file-tree-list').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  ${pickItem("Close All Workspaces")}
+  (await until('Close All', () => [...document.querySelectorAll('[role="alertdialog"] button')].find((el) => el.textContent.trim() === 'Close All'))).click();`;
 
 /** The same path up to the count dialog, still waiting for its answer. */
 async function askCloseAllFromFreeArea(
@@ -268,7 +275,10 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         );
 
         // ── Repeat and Discard: the tab closes without saving ─────────
-        await closeAllFromFreeArea(tauri, screen, /1 workspace will be closed/i);
+        await screen.getByRole("tab", "Edit").tap();
+        await autosaveGaveUp(tauri);
+        unlock();
+        await typeAndAsk(tauri, CLOSE_ALL);
         await waitForDom(
           tauri,
           `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('notes.md')`,
@@ -395,7 +405,16 @@ describe("close workspace with unsaved tabs (MRK-108)", () => {
         expect(readFileSync(fileB, "utf8")).toBe(originalB);
 
         // ── The dialog: two DIFFERENT entries, each naming its folder ──
-        await closeAllFromFreeArea(tauri, screen, /1 workspace will be closed/i);
+        // Both texts are typed in the same second as the question. The bar has
+        // the tab of a first and the one of b, which is shown now, second.
+        const showTab = (index: number) => `document.querySelectorAll('.tab-bar-item')[${index}].click();`;
+        await screen.getByRole("tab", "Edit").tap();
+        await autosaveGaveUp(tauri);
+        await tauri.evalJs(`(() => { ${showTab(0)} return 'shown'; })()`);
+        await screen.getByRole("tab", "Edit").tap();
+        await autosaveGaveUp(tauri);
+        for (const unlock of unlocks) unlock();
+        await typeAndAsk(tauri, `${showTab(1)} await type('Folder B notes'); ${CLOSE_ALL}`);
         await waitForDom(
           tauri,
           `document.querySelectorAll('[role="alertdialog"]').length === 1 && (document.querySelector('[role="alertdialog"]')?.textContent ?? '').includes('unsaved')`,

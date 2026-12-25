@@ -30,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { autosaveGaveUp, typeAndAsk } from "./support/ask-while-typing.ts";
 import { lockFile, staysUnwritten } from "./support/lock-file.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -490,26 +491,22 @@ describe("MRK-126 per-tab undo history in the real app", () => {
           .poll(() => modeVisibility(tauri), { timeout: 10_000 })
           .toBe("preview-only");
 
-        // Close the active tab; the dirty buffer opens the unsaved dialog
-        // (MRK-108) or closes at once — Discard when the dialog appears.
+        // Close the active tab: the dirty buffer opens the unsaved dialog
+        // (MRK-108).
         // The edited tab shows its unsaved dot in place of the close button
         // until hovered (MRK-136), so click the active tab's own close button
         // in the DOM — its production onClick (tapping the tab would only
         // select it).
-        await tauri.evalJs(
-          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click(); 'clicked'`,
-        );
-        const tabClosed = `document.querySelector('.tab-bar-item[aria-label="notes.md"]') === null`;
-        await waitForDom(
+        await screen.getByRole("tab", "Edit").tap();
+        await autosaveGaveUp(tauri);
+        unlock();
+        await typeAndAsk(
           tauri,
-          `document.querySelector('[role="alertdialog"]') !== null || ${tabClosed}`,
-          "the unsaved dialog or the closed tab",
+          `document.querySelector('div.tab-bar-item-active[aria-label="notes.md"] button.tab-bar-item-close').click();`,
         );
-        if ((await tauri.evalJs(`document.querySelector('[role="alertdialog"]') !== null`)) === true) {
-          await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalLines.join("\n"));
-          await screen.getByRole("alertdialog").getByRole("button", /discard/i).tap();
-        }
-        await waitForDom(tauri, tabClosed, "the notes.md tab closed");
+        await staysUnwritten(join(wsRoot, "notes.md"), unlock, originalLines.join("\n"));
+        await screen.getByRole("alertdialog").getByRole("button", /discard/i).tap();
+        await waitForDom(tauri, `document.querySelector('.tab-bar-item[aria-label="notes.md"]') === null`, "the notes.md tab closed");
       } finally {
         unlock();
       }

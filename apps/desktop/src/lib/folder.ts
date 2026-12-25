@@ -494,6 +494,8 @@ export function createFolder(deps: FolderDeps) {
     // would clear the wrong pane's preview. See wiki Round 4 Lesson 6.
     const targetPane = state.paneManager.activePane();
     const generation = treeGeneration(rootId);
+    // Its save can make the file again after the tree was read.
+    const unsaved = holdsUnsavedText(targetPane);
     try {
       const entries = await readTree(
         rootPath,
@@ -508,7 +510,7 @@ export function createFolder(deps: FolderDeps) {
       state.updateRootEntries(rootId, entries);
 
       // If selected file was in this root and was deleted, clear the selection
-      if (currentPath && documentRootId(targetPane) === rootId && !findEntryInTree(entries, currentPath) && !holdsTrashedText(targetPane)) {
+      if (currentPath && documentRootId(targetPane) === rootId && !findEntryInTree(entries, currentPath) && !unsaved && !holdsUnsavedText(targetPane)) {
         targetPane.setSelectedFile(null);
         targetPane.setHtml("");
       }
@@ -535,6 +537,7 @@ export function createFolder(deps: FolderDeps) {
     // during the parallel reads doesn't redirect the cleanup to the
     // wrong pane.
     const targetPane = state.paneManager.activePane();
+    const unsaved = holdsUnsavedText(targetPane);
     await Promise.allSettled(ids.map(async (rootId) => {
       const rootPath = rootPaths().get(rootId);
       if (!rootPath) return;
@@ -545,7 +548,7 @@ export function createFolder(deps: FolderDeps) {
       const currentPath = targetPane.selectedFile()?.path;
       state.updateRootEntries(rootId, entries);
 
-      if (currentPath && documentRootId(targetPane) === rootId && !findEntryInTree(entries, currentPath) && !holdsTrashedText(targetPane)) {
+      if (currentPath && documentRootId(targetPane) === rootId && !findEntryInTree(entries, currentPath) && !unsaved && !holdsUnsavedText(targetPane)) {
         targetPane.setSelectedFile(null);
         targetPane.setHtml("");
       }
@@ -815,11 +818,10 @@ export function createFolder(deps: FolderDeps) {
   /** The file of the tab is in the Trash. */
   const isInTrash = (ref: Pick<TabRef, "rootId" | "path">) => (trashVersion(), trashed.get(absolutePath(ref)) === "gone");
 
-  /** The pane shows a text whose only other copy is an older one in the Trash. */
-  function holdsTrashedText(pane: PaneStore): boolean {
+  /** The pane shows a text that no file has: it stays there when its file is gone. */
+  function holdsUnsavedText(pane: PaneStore): boolean {
     const tab = pane.tabs.getActiveTab();
-    return !!tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent()
-      && trashed.has(absolutePath({ rootId: tab.rootId, path: tab.filePath }));
+    return !!tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent();
   }
 
   const absolutePath = ({ rootId, path }: Pick<TabRef, "rootId" | "path">) => `${rootPaths().get(rootId)}/${path}`;
@@ -1564,7 +1566,7 @@ export function createFolder(deps: FolderDeps) {
     // If the deleted entry is (or contains) the open file, clear selection. Text
     // that is not in the Trash stays, with the notice.
     const sel = targetPane.selectedFile();
-    if (sel && !holdsTrashedText(targetPane) && documentRootId(targetPane) === rootId) {
+    if (sel && !holdsUnsavedText(targetPane) && documentRootId(targetPane) === rootId) {
       if (sel.path === entry.path || sel.path.startsWith(entry.path + "/")) {
         targetPane.setSelectedFile(null);
         targetPane.setHtml("");

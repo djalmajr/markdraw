@@ -375,22 +375,29 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     return notice;
   }
 
-  /** The tab `pane` shows, when it has text the Trash does not have. */
-  function trashedTab(pane: PaneStore): TabState | undefined {
+  /** The tab `pane` shows, when it has text its file does not have. */
+  function unsavedTab(pane: PaneStore): TabState | undefined {
     const tab = pane.tabs.getActiveTab();
-    return tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent() && deps.isInTrash(refOf({ pane, tab }))
+    return tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent() && deps.rootPathOf(tab.rootId)
       ? tab : undefined;
   }
 
-  // The tree does not have the file any more, so a tab that is shown again finds
-  // nothing to open (tab-actions.ts `selectTab`). Its text must be seen.
+  /** The same, when the file is in the Trash. */
+  function trashedTab(pane: PaneStore): TabState | undefined {
+    const tab = unsavedTab(pane);
+    return tab && deps.isInTrash(refOf({ pane, tab })) ? tab : undefined;
+  }
+
+  // The tree does not have a file that is gone, so a tab that is shown again finds
+  // nothing to open (tab-actions.ts `selectTab`). Its text must be seen, and only a
+  // text that is seen is saved.
   createEffect(
-    () => deps.panes().filter((pane) => pane.selectedFile() === null && trashedTab(pane)),
+    () => deps.panes().filter((pane) => pane.selectedFile() === null && unsavedTab(pane)),
     (panes) => {
       if (panes.length === 0) return;
       queueMicrotask(() => {
         for (const pane of panes) {
-          const tab = pane.selectedFile() === null ? trashedTab(pane) : undefined;
+          const tab = pane.selectedFile() === null ? unsavedTab(pane) : undefined;
           if (!tab) continue;
           pane.setSelectedFile({ kind: "file", name: tab.fileName, path: tab.filePath });
           pane.setSelectedRootId(tab.rootId);
