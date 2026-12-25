@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 import { getChatMessages, setChatMessages, setChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
 import type { AIMessage, AIProvider } from "@markdraw/ai/types.ts";
 import { createAppState, type ThemeMode } from "../composables/create-app-state.ts";
+import { switchLocale } from "@markdraw/i18n/solid";
 import { AiPanel, type AiMentionEntry } from "./ai-panel.tsx";
 
 beforeEach(() => localStorage.clear());
@@ -39,6 +40,11 @@ interface Read {
 /** The app state with its panel. `held`: the files of the mentions are read
  *  only when the test says so, as the desktop app reads them from the disk. */
 function app({ held = false } = {}) {
+  let connected = true;
+  /** What the host was asked to read for a message. */
+  const asked: { path: string; rootId?: string; saved?: true }[] = [];
+  /** The documents on the disk, by path. A promise: the disk is slow. */
+  const disk = new Map<string, string | Promise<string>>();
   const sent: { chat: string; content: string }[] = [];
   const replies = new Map<string, (how: "ends" | "fails") => void>();
   const provider: AIProvider = {
@@ -68,7 +74,14 @@ function app({ held = false } = {}) {
       convertAdoc: vi.fn(async () => ({ html: "", frontmatter: null })),
       convertMarkdown: vi.fn(async () => ({ html: "", frontmatter: null })),
       getStoredTheme: () => "system" as ThemeMode,
-      createAIProvider: () => provider,
+      createAIProvider: () => (connected ? provider : null),
+      readChatDocument: async (place) => {
+        asked.push(place);
+        const { path } = place;
+        const text = disk.get(path);
+        if (text === undefined) throw new Error("gone");
+        return text;
+      },
     }),
   }));
   flush();
@@ -76,11 +89,12 @@ function app({ held = false } = {}) {
   const chats = state.aiSessions;
   const reads: Read[] = [];
   /** "Add to chat" of the tree and "@": the file is for the chat that was on
-   *  the screen when the person asked. */
+   *  the screen when the person asked, by the mark of its read. */
   const attach = (file: AiMentionEntry, text = `${file.label}-TEXT`): Promise<void> => {
     const chat = chats.activeId();
-    const land = (content = text) =>
-      state.addFileMention({ content, label: file.label, path: file.path, rootId: file.rootId }, chat);
+    const { label, path, rootId } = file;
+    const read = state.beginAiRead({ kind: "file", label, path, rootId }, file);
+    const land = (content = text) => state.addFileMention({ content, label, path, rootId }, undefined, read);
     if (!held) {
       land();
       return Promise.resolve();
@@ -94,7 +108,7 @@ function app({ held = false } = {}) {
         file,
         chat,
         land: (content) => end(() => (land(content), resolve())),
-        fail: () => end(() => reject(new Error("unreadable"))),
+        fail: () => end(() => (read.fail(), reject(new Error("unreadable")))),
       });
     });
   };
@@ -118,7 +132,32 @@ function app({ held = false } = {}) {
   ));
   flush();
   const wireOf = (chat: string) => chats.draftIdOf(chat)!;
+  const pane = state.paneManager.activePane();
   return {
+    disconnect: () => (connected = false),
+    asked,
+    disk,
+    /** Opens a document in a tab of its own, saved as it is. */
+    open: (path: string, text = `${path}-TEXT`, root = "r") => {
+      const file = { name: path.split("/").at(-1)!, path, kind: "file" as const };
+      act(() => pane.tabs.openTab(file, root));
+      act(() => {
+        pane.setSelectedFile(file);
+        pane.setSelectedRootId(root);
+        pane.setEditorContent(text);
+        pane.setSavedContent(text);
+      });
+    },
+    /** Closes the documents on the screen: only the disk has their text. */
+    closeDocuments: () => {
+      act(() => pane.tabs.closeAllTabs());
+      act(() => {
+        pane.setSelectedFile(null);
+        pane.setEditorContent("");
+        pane.setSavedContent("");
+      });
+    },
+    edit: (text: string) => act(() => pane.setEditorContent(text)),
     state,
     chats,
     reads,
@@ -156,6 +195,22 @@ const field = (): HTMLTextAreaElement => document.querySelector<HTMLTextAreaElem
 const chips = () => [...document.querySelectorAll(".ai-context-chip-label")].map((chip) => chip.textContent);
 const pills = () => [...document.querySelectorAll(".ai-inline-mention")].map((pill) => pill.textContent);
 const queue = () => [...document.querySelectorAll(".ai-queued-text")].map((row) => row.textContent);
+/** The files of each waiting message, and what the row says of them. */
+const waitingFiles = () =>
+  [...document.querySelectorAll(".ai-queued-bar")].map((row) =>
+    [...row.querySelectorAll(".ai-queued-file-label")].map((file) => file.textContent),
+  );
+const says = () => [...document.querySelectorAll(".ai-queued-state")].map((state) => state.textContent);
+/** The button of the row, by its word: the field has a "Send" of its own. */
+const sendButtons = () => [...document.querySelectorAll<HTMLElement>(".ai-queued-send")];
+function pressSend(word: string): void {
+  const [first] = sendButtons();
+  expect(first?.textContent).toBe(word);
+  first!.focus();
+  act(() => fireEvent.click(first!));
+}
+const fileStates = () =>
+  [...document.querySelectorAll(".ai-queued-file")].map((file) => /ai-queued-file-(\w+)/.exec(file.className)![1]);
 const usage = () => screen.getByRole("button", { name: "Context usage" }).textContent;
 const button = (name: string, n = 0) => act(() => fireEvent.click(screen.getAllByRole("button", { name })[n]!));
 
@@ -243,23 +298,21 @@ describe("a message takes the items it had when it was sent", () => {
     expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT"], words: "two" });
   });
 
-  it("the open document is read when the message leaves, as before", async () => {
+  it("the open document is the one of when it was sent, with its text of when it leaves", async () => {
     const a = app();
-    const open = (name: string) =>
-      act(() => {
-        const pane = a.state.paneManager.activePane();
-        pane.setSelectedFile({ name, path: name, kind: "file" });
-        pane.setSelectedRootId("r");
-        pane.setEditorContent(`${name}-TEXT`);
-      });
-    open("first.md");
+    a.open("first.md");
     send("one");
     a.tree(ALPHA);
     send("two");
-    open("second.md");
+    a.edit("first.md-changed-TEXT");
+    a.open("second.md");
+    send("three");
+    expect(waitingFiles()).toEqual([["first.md", "alpha.md"], ["second.md", "alpha.md"]]);
+    await a.answer();
     await a.answer();
     expect(a.requests().map(({ files }) => files)).toEqual([
       ["first.md-TEXT"],
+      ["changed-TEXT", "alpha.md-TEXT"],
       ["second.md-TEXT", "alpha.md-TEXT"],
     ]);
   });
@@ -988,8 +1041,13 @@ describe("a file that is still being read", () => {
     a.tree(ALPHA);
     await a.reads[1]!.land();
     expect(chips()).toEqual(["alpha.md"]);
+    // The message has it too, once the person sends it.
     await a.answer();
-    expect(a.requests()[1]!.files).toEqual([]);
+    expect(a.requests()).toHaveLength(1);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["alpha.md-TEXT"]);
+    expect(chips()).toEqual(["alpha.md"]);
   });
 
   it("Stop gives the message back, and the file arrives in the field with it", async () => {
@@ -1025,13 +1083,14 @@ describe("a file that is still being read", () => {
     expect(a.requests(first)[1]!.files).toEqual(["alpha.md-TEXT"]);
   });
 
-  it("the open file taken out of the context leaves the other files of the messages that wait", async () => {
+  it("the open file taken out of the context changes nothing in the messages that wait", async () => {
     const a = app({ held: true });
     act(() => {
       const pane = a.state.paneManager.activePane();
       pane.setSelectedFile({ name: "beta.md", path: "beta.md", kind: "file" });
       pane.setSelectedRootId("r");
     });
+    // Empty, so its file goes for it.
     send("one");
     mention("two ", "alpha");
     mention(field().value, "beta");
@@ -1040,6 +1099,1282 @@ describe("a file that is still being read", () => {
     takeOut("beta.md");
     await a.reads[0]!.land();
     await a.answer();
-    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT"], words: "two @alpha.md @beta.md" });
+    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT", "beta.md-TEXT"], words: "two @alpha.md @beta.md" });
+  });
+});
+
+describe("a message sent while its file is read (MRK-279)", () => {
+  it("waits with nothing else running, says for what, and leaves with the file", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    await settle();
+    expect(a.requests()).toEqual([]);
+    expect(field().value).toBe("");
+    expect(queue()).toEqual(["one @alpha.md"]);
+    expect(waitingFiles()).toEqual([["alpha.md"]]);
+    expect(screen.getByRole("status").textContent).toBe("Reading alpha.md");
+    await a.reads[0]!.land();
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["alpha.md-TEXT"], words: "one @alpha.md" }]));
+    expect(queue()).toEqual([]);
+    expect(a.state.aiContextItems()).toEqual([]);
+  });
+
+  it("the same with a file added from the tree, which stays attached", async () => {
+    const a = app({ held: true });
+    a.tree(ALPHA);
+    send("one");
+    await settle();
+    expect(a.requests()).toEqual([]);
+    await a.reads[0]!.land();
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["alpha.md-TEXT"], words: "one" }]));
+    expect(chips()).toEqual(["alpha.md"]);
+  });
+
+  it("a selection still being read goes with the message only, and one that is empty holds nothing", async () => {
+    const a = app();
+    const read = () => a.state.beginAiRead({ kind: "selection", label: "map.excalidraw:sel" });
+    const first = read();
+    send("one");
+    expect(waitingFiles()).toEqual([["map.excalidraw:sel"]]);
+    let attached: boolean | undefined;
+    act(() => (attached = first.land({ id: "s", kind: "selection", label: "map · 1 el", content: "SCENE-TEXT" })));
+    await a.answer();
+    expect(a.requests()).toEqual([{ files: ["SCENE-TEXT"], words: "one" }]);
+    expect(attached).toBe(false);
+    expect(chips()).toEqual([]);
+    const second = read();
+    send("two");
+    expect(a.requests()).toHaveLength(1);
+    act(() => second.drop());
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: [], words: "two" });
+  });
+
+  it("its × takes it back: nothing is sent, and the file goes nowhere", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    button("Cancel queued message");
+    await a.reads[0]!.land();
+    expect(queue()).toEqual([]);
+    expect(a.requests()).toEqual([]);
+    expect(a.state.aiContextItems()).toEqual([]);
+  });
+
+  it("two reads that end in another order: the messages leave in the order they were sent", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    mention("two ", "beta");
+    enter();
+    send("three");
+    await a.reads[1]!.land();
+    expect(a.requests()).toEqual([]);
+    expect(queue()).toEqual(["one @alpha.md", "two @beta.md", "three"]);
+    await a.reads[0]!.land();
+    await a.answer();
+    await a.answer();
+    await a.answer();
+    expect(a.requests()).toEqual([
+      { files: ["alpha.md-TEXT"], words: "one @alpha.md" },
+      { files: ["beta.md-TEXT"], words: "two @beta.md" },
+      { files: [], words: "three" },
+    ]);
+  });
+
+  it("a read that fails holds the message, names the file, and the person sends it without it", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    mention(field().value, "beta");
+    enter();
+    send("two");
+    await a.reads[1]!.land();
+    await a.reads[0]!.fail();
+    expect(a.requests()).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toBe("Failed to read alpha.md");
+    expect(queue()).toEqual(["one @alpha.md @beta.md", "two"]);
+    button("Send anyway");
+    await a.answer();
+    await a.answer();
+    expect(a.requests()).toEqual([
+      { files: ["beta.md-TEXT"], words: "one @alpha.md @beta.md" },
+      { files: [], words: "two" },
+    ]);
+  });
+
+  it("a failed message taken back with its × lets the ones behind it go", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    send("two");
+    await a.reads[0]!.fail();
+    button("Cancel queued message");
+    await waitFor(() => expect(a.requests()).toEqual([{ files: [], words: "two" }]));
+  });
+
+  it("a read of more than 10 s is a failure, and its late end changes nothing in the message", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    await vi.advanceTimersByTimeAsync(9_900);
+    flush();
+    expect(says()).toEqual(["Reading alpha.md"]);
+    await vi.advanceTimersByTimeAsync(200);
+    flush();
+    expect(says()).toEqual(["Failed to read alpha.md"]);
+    const landed = a.reads[0]!.land();
+    await vi.advanceTimersByTimeAsync(10);
+    await landed;
+    expect(a.requests()).toEqual([]);
+    expect(says()).toEqual(["Failed to read alpha.md"]);
+    expect(a.state.aiContextItems()).toEqual([]);
+    button("Send anyway");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.requests()).toEqual([{ files: [], words: "one @alpha.md" }]);
+  });
+
+  it("a file that failed before the send is read again, and the message waits for it", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    await a.reads[0]!.fail();
+    enter();
+    await settle();
+    expect(a.requests()).toEqual([]);
+    expect(a.reads).toHaveLength(2);
+    await a.reads[1]!.land();
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["alpha.md-TEXT"], words: "one @alpha.md" }]));
+  });
+
+  it("Stop gives back a message with a failed file, and the next send reads the file again", async () => {
+    const a = app({ held: true });
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    await a.reads[0]!.fail();
+    button("Stop");
+    await settle();
+    expect(queue()).toEqual([]);
+    expect(pills()).toEqual(["@alpha.md"]);
+    later();
+    enter();
+    await a.reads[1]!.land();
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT"], words: "two @alpha.md" });
+  });
+
+  it("an edit of a sent message waits too, and the conversation changes only when it leaves", async () => {
+    const a = app({ held: true });
+    send("one");
+    await a.answer();
+    button("Edit and resend");
+    mention("other ", "alpha");
+    enter();
+    await settle();
+    const said = () => a.chats.activeStore().messages().map(({ content }) => content);
+    expect(said()).toEqual(["one", "ok"]);
+    expect(queue()).toEqual(["other @alpha.md"]);
+    await a.reads[0]!.land();
+    await a.answer();
+    expect(a.requests()[1]).toEqual({ files: ["alpha.md-TEXT"], words: "other @alpha.md" });
+    expect(said()).toEqual(["other @alpha.md", "ok"]);
+  });
+
+  it("an edit whose message is gone when it could leave comes back to the field", async () => {
+    const a = app({ held: true });
+    send("one");
+    await a.answer();
+    send("two");
+    await a.answer();
+    button("Edit and resend", 1);
+    mention("other ", "alpha");
+    enter();
+    act(() => a.chats.activeStore().restoreCheckpoint(1));
+    await a.reads[0]!.land();
+    expect(field().value).toBe("other @alpha.md ");
+    expect(queue()).toEqual([]);
+    expect(a.requests()).toHaveLength(2);
+    expect(a.state.aiContextItems().map(({ path }) => path)).toEqual(["alpha.md"]);
+  });
+
+  describe("and then", () => {
+    async function waitingFirst() {
+      const a = app({ held: true });
+      const chat = a.chats.activeId()!;
+      mention("one ", "alpha");
+      enter();
+      await settle();
+      return { a, chat };
+    }
+
+    it("another chat on the screen: it leaves in its own, with the file", async () => {
+      const { a, chat } = await waitingFirst();
+      act(() => a.state.newChat());
+      expect(queue()).toEqual([]);
+      await a.reads[0]!.land();
+      await waitFor(() => expect(a.requests(chat)).toEqual([{ files: ["alpha.md-TEXT"], words: "one @alpha.md" }]));
+      expect(a.requests()).toEqual([]);
+      expect(chips()).toEqual([]);
+    });
+
+    it("the chat closed: nothing is sent, and the history gives the words and the file back", async () => {
+      const { a, chat } = await waitingFirst();
+      act(() => a.state.closeChat(chat));
+      await a.reads[0]!.land();
+      expect(a.requests(chat)).toEqual([]);
+      act(() => a.state.openChatFromHistory(chat));
+      expect(field().value).toBe("one @alpha.md ");
+      await a.reads[1]?.land();
+      expect(a.state.aiContextItems()).toHaveLength(1);
+      later();
+      enter();
+      await waitFor(() => expect(a.requests(chat)).toEqual([{ files: ["alpha.md-TEXT"], words: "one @alpha.md" }]));
+    });
+
+    it("the chat duplicated: the copy has no message and no file, and the source sends its own", async () => {
+      const { a, chat } = await waitingFirst();
+      act(() => a.state.forkChat(chat));
+      const copy = a.chats.activeId()!;
+      expect(copy).not.toBe(chat);
+      expect(queue()).toEqual([]);
+      await a.reads[0]!.land();
+      await waitFor(() => expect(a.requests(chat)).toHaveLength(1));
+      expect(a.requests(chat)[0]!.files).toEqual(["alpha.md-TEXT"]);
+      expect(a.requests(copy)).toEqual([]);
+      expect(chips()).toEqual([]);
+    });
+
+    it("the chat deleted: nothing is sent, and the file goes nowhere", async () => {
+      const { a, chat } = await waitingFirst();
+      const wire = a.chats.draftIdOf(chat)!;
+      act(() => a.state.deleteChat(chat));
+      await a.reads[0]!.land();
+      expect(a.requests()).toEqual([]);
+      expect(a.state.aiDrafts.items(wire)).toEqual([]);
+      expect(chips()).toEqual([]);
+    });
+
+    it("the folder closed, or the file renamed: a read that ends well goes, one that fails is told", async () => {
+      const { a } = await waitingFirst();
+      act(() => a.state.removeRoot("r"));
+      act(() => a.state.rewriteTabPaths("r", "alpha.md", "renamed.md"));
+      await a.reads[0]!.fail();
+      expect(says()).toEqual(["Failed to read alpha.md"]);
+      expect(a.requests()).toEqual([]);
+    });
+  });
+});
+
+describe("the document that was open when the message was sent (MRK-279)", () => {
+  /** "one" runs, and "two" waits with doc.md, open when it was sent. */
+  function waitingWithDocument(options?: Parameters<typeof app>[0]) {
+    const a = app(options);
+    a.open("doc.md");
+    send("one");
+    send("two");
+    return a;
+  }
+
+  it("closed since: its text of the disk goes, and not the document that is open now", async () => {
+    const a = waitingWithDocument();
+    a.closeDocuments();
+    a.open("private.md");
+    a.disk.set("doc.md", "disk-TEXT");
+    await a.answer();
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: ["disk-TEXT"], words: "two" });
+  });
+
+  it("in another tab, not saved: the text of the tab goes", async () => {
+    const a = waitingWithDocument();
+    a.edit("unsaved-TEXT");
+    a.open("other.md");
+    a.disk.set("doc.md", "disk-TEXT");
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual(["unsaved-TEXT"]);
+  });
+
+  it("renamed: it is the same document, and the text of the screen goes", async () => {
+    const a = waitingWithDocument();
+    act(() => a.state.rewriteTabPaths("r", "doc.md", "renamed.md"));
+    a.edit("after-TEXT");
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual(["after-TEXT"]);
+  });
+
+  it("gone from the disk: the message stays and says so, and goes without it when the person wants", async () => {
+    const a = waitingWithDocument();
+    a.closeDocuments();
+    a.open("private.md");
+    await a.answer();
+    await settle();
+    expect(a.requests()).toHaveLength(1);
+    expect(says()).toEqual(["Failed to read doc.md"]);
+    button("Send anyway");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: [], words: "two" });
+  });
+
+  it("read from the disk again when another turn ran before the message left", async () => {
+    const a = waitingWithDocument();
+    let arrive = (_text: string) => {};
+    a.disk.set("doc.md", new Promise((resolve) => (arrive = resolve)));
+    a.closeDocuments();
+    await a.answer();
+    expect(says()).toEqual(["Reading doc.md"]);
+    button("Regenerate");
+    arrive("old-TEXT");
+    await settle();
+    a.disk.set("doc.md", "new-TEXT");
+    await a.answer();
+    await waitFor(() => expect(a.requests()).toHaveLength(3));
+    expect(a.requests()[2]).toEqual({ files: ["new-TEXT"], words: "two" });
+  });
+
+  it("taken out of the context before the send: it does not go, also when another one is opened", async () => {
+    const a = app();
+    a.open("doc.md");
+    takeOut("doc.md");
+    send("one");
+    send("two");
+    expect(waitingFiles()).toEqual([[]]);
+    a.open("private.md");
+    await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([[], []]);
+  });
+
+  it("a mention of the open document that cannot be read does not hold the message", async () => {
+    const a = app({ held: true });
+    a.open("alpha.md", "screen-TEXT");
+    mention("one ", "alpha");
+    enter();
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["screen-TEXT"], words: "one @alpha.md" }]));
+    await a.reads[0]!.land();
+    expect(a.state.aiContextItems()).toEqual([]);
+  });
+
+  it("a mention of the open document while it is empty: its one chip says that the read failed", async () => {
+    const a = app({ held: true });
+    a.open("alpha.md", "");
+    mention("one ", "alpha");
+    enter();
+    expect(waitingFiles()).toEqual([["alpha.md"]]);
+    expect(says()).toEqual(["Reading alpha.md"]);
+    await a.reads[0]!.fail();
+    expect(says()).toEqual(["Failed to read alpha.md"]);
+    button("Send anyway");
+    await waitFor(() => expect(a.requests()).toEqual([{ files: [], words: "one @alpha.md" }]));
+  });
+});
+
+describe("the files on the row of a waiting message (MRK-281)", () => {
+  const remove = (file: string) => screen.getByRole("button", { name: `Remove ${file} from the message` });
+
+  it("each one leaves by its own ×, and the others go", async () => {
+    const a = app();
+    a.open("doc.md");
+    a.tree(ALPHA);
+    send("one");
+    mention("two ", "beta");
+    enter();
+    send("three");
+    expect(waitingFiles()).toEqual([["doc.md", "alpha.md", "beta.md"], ["doc.md", "alpha.md"]]);
+    act(() => fireEvent.click(screen.getAllByRole("button", { name: "Remove doc.md from the message" })[0]!));
+    act(() => fireEvent.click(remove("beta.md")));
+    expect(waitingFiles()).toEqual([["alpha.md"], ["doc.md", "alpha.md"]]);
+    await a.answer();
+    await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([
+      ["doc.md-TEXT", "alpha.md-TEXT"],
+      ["alpha.md-TEXT"],
+      ["doc.md-TEXT", "alpha.md-TEXT"],
+    ]);
+  });
+
+  it("the × of the field changes nothing in the messages that wait, also for the open document", async () => {
+    const a = app();
+    a.open("doc.md");
+    a.tree(ALPHA);
+    send("one");
+    send("two");
+    takeOut("doc.md");
+    takeOut("alpha.md");
+    expect(chips()).toEqual([]);
+    expect(waitingFiles()).toEqual([["doc.md", "alpha.md"]]);
+    send("three");
+    await a.answer();
+    await a.answer();
+    expect(a.requests().map(({ files }) => files).slice(1)).toEqual([["doc.md-TEXT", "alpha.md-TEXT"], []]);
+  });
+
+  it("the open document that is mentioned too has one chip, and its × takes both out", async () => {
+    const a = app();
+    a.open("alpha.md");
+    send("one");
+    mention("two ", "alpha");
+    enter();
+    expect(waitingFiles()).toEqual([["alpha.md"]]);
+    act(() => fireEvent.click(remove("alpha.md")));
+    await a.answer();
+    expect(a.requests()[1]).toEqual({ files: [], words: "two @alpha.md" });
+  });
+
+  it("the × of a file still being read lets the message go without it", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    act(() => fireEvent.click(remove("alpha.md")));
+    await waitFor(() => expect(a.requests()).toEqual([{ files: [], words: "one @alpha.md" }]));
+    await a.reads[0]!.land();
+    expect(a.state.aiContextItems()).toEqual([]);
+  });
+
+  it("the keyboard goes on to the next file, then to the field, and never to the × of the message", () => {
+    const a = app();
+    a.tree(ALPHA);
+    a.tree(BETA);
+    send("one");
+    send("two");
+    remove("alpha.md").focus();
+    act(() => fireEvent.click(remove("alpha.md")));
+    expect(document.activeElement).toBe(remove("beta.md"));
+    act(() => fireEvent.click(remove("beta.md")));
+    expect(document.activeElement).toBe(field());
+    expect(queue()).toEqual(["two"]);
+    const cancel = screen.getByRole("button", { name: "Cancel queued message" });
+    cancel.focus();
+    act(() => fireEvent.click(cancel));
+    expect(document.activeElement).toBe(field());
+  });
+
+  it("the keyboard goes to \"Send anyway\" when no file is left but what it is for", async () => {
+    const a = app({ held: true });
+    send("one");
+    mention("two ", "alpha");
+    mention(field().value, "beta");
+    enter();
+    await a.reads[0]!.fail();
+    // The one that is gone was the first: the next file, and not the message.
+    remove("beta.md").focus();
+    act(() => fireEvent.click(remove("beta.md")));
+    expect(document.activeElement).toBe(remove("alpha.md"));
+    const anyway = screen.getByRole("button", { name: "Send anyway" });
+    anyway.focus();
+    act(() => fireEvent.click(anyway));
+    expect(queue()).toEqual(["two @alpha.md @beta.md"]);
+    expect(document.activeElement).toBe(field());
+  });
+
+  it("the words fit several files and a folder, in each language", async () => {
+    const a = app({ held: true });
+    const folder = a.state.beginAiRead({ kind: "folder", label: "notes/", path: "notes", rootId: "r" });
+    a.tree(ALPHA);
+    send("one");
+    onTestFinished(() => act(() => switchLocale("en")));
+    const inEach = () =>
+      (["en", "pt-BR", "es"] as const).map((locale) => {
+        act(() => switchLocale(locale));
+        return says()[0];
+      });
+    expect(inEach()).toEqual(["Reading notes/, alpha.md", "Lendo notes/, alpha.md", "Leyendo notes/, alpha.md"]);
+    act(() => folder.fail());
+    await a.reads[0]!.fail();
+    expect(inEach()).toEqual([
+      "Failed to read notes/, alpha.md",
+      "Falha ao ler notes/, alpha.md",
+      "Error al leer notes/, alpha.md",
+    ]);
+  });
+
+  it("the names of the × are in the language of the app", () => {
+    const a = app();
+    a.tree(ALPHA);
+    send("one");
+    send("two");
+    onTestFinished(() => act(() => switchLocale("en")));
+    const names = (["pt-BR", "es"] as const).map((locale) => {
+      act(() => switchLocale(locale));
+      return document.querySelector(".ai-queued-file button")!.getAttribute("aria-label");
+    });
+    expect(names).toEqual(["Remover alpha.md da mensagem", "Quitar alpha.md del mensaje"]);
+  });
+});
+
+describe("each read has its own mark (MRK-283)", () => {
+  it("the first read of a file fails and the second works: the file goes to the second message", async () => {
+    const a = app({ held: true });
+    send("zero");
+    mention("one ", "alpha");
+    enter();
+    mention("two ", "alpha");
+    enter();
+    await a.reads[0]!.fail();
+    await a.reads[1]!.land("second-TEXT");
+    await a.answer();
+    expect(says()).toEqual(["Failed to read alpha.md"]);
+    button("Send anyway");
+    await a.answer();
+    await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([[], [], ["second-TEXT"]]);
+  });
+
+  it("the second read ends first: each message gets the text of its own", async () => {
+    const a = app({ held: true });
+    send("zero");
+    mention("one ", "alpha");
+    enter();
+    mention("two ", "alpha");
+    enter();
+    await a.reads[1]!.land("second-TEXT");
+    await a.reads[0]!.land("first-TEXT");
+    await a.answer();
+    await a.answer();
+    expect(a.requests().map(({ files }) => files)).toEqual([[], ["first-TEXT"], ["second-TEXT"]]);
+  });
+
+  it("a file added from the tree does not take the read of a mention that waits", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    a.tree(ALPHA);
+    await a.reads[1]!.land("tree-TEXT");
+    expect(a.requests()).toEqual([]);
+    expect(chips()).toEqual(["alpha.md"]);
+    await a.reads[0]!.land("mention-TEXT");
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["mention-TEXT"], words: "one @alpha.md" }]));
+  });
+});
+
+describe("a file added with no chat open (review 1, F1)", () => {
+  /** The Outline is open, and the last chat was closed. */
+  function withoutChat() {
+    const a = app({ held: true });
+    act(() => a.state.openSpecial("toc"));
+    act(() => a.state.closeChat(a.chats.activeId()!));
+    expect(a.chats.activeId()).toBeNull();
+    return a;
+  }
+
+  it.each([
+    ["a file", { kind: "file", label: "alpha.md", path: "alpha.md", rootId: "r" }],
+    ["a PDF", { kind: "file", label: "paper.pdf", path: "paper.pdf", rootId: "r" }],
+    ["a folder", { kind: "folder", label: "notes/", path: "notes", rootId: "r" }],
+    ["the selection of a drawing", { kind: "selection", label: "map.excalidraw", path: "map.excalidraw" }],
+  ] as const)("%s: the chat that opens holds its message, and the file goes with it", async (_what, file) => {
+    const a = withoutChat();
+    const read = a.state.beginAiRead(file);
+    act(() => a.state.focusAiComposer());
+    const chat = a.chats.activeId()!;
+    send("one");
+    await settle();
+    expect(a.requests()).toEqual([]);
+    expect(waitingFiles()).toEqual([[file.label]]);
+    act(() => void read.land({ ...file, id: "x", content: "FILE-TEXT" }));
+    await waitFor(() => expect(a.requests(chat)).toEqual([{ files: ["FILE-TEXT"], words: "one" }]));
+    // A selection goes with one message; a file stays in its chat.
+    expect(chips()).toEqual(file.kind === "selection" ? [] : [file.label]);
+  });
+
+  it("a selection of a text opens the chat at once, and goes", async () => {
+    const a = withoutChat();
+    act(() => a.state.addSelectionToContext({ from: 0, to: 3, text: "SELECTED-TEXT" }));
+    act(() => a.state.focusAiComposer());
+    enter();
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["SELECTED-TEXT"]);
+  });
+
+  it("another chat on the screen when the read ends: the message leaves in its own, and only there is the file", async () => {
+    const a = withoutChat();
+    a.tree(ALPHA);
+    act(() => a.state.focusAiComposer());
+    const chat = a.chats.activeId()!;
+    send("one");
+    act(() => a.state.newChat());
+    await a.reads[0]!.land();
+    await waitFor(() => expect(a.requests(chat)).toEqual([{ files: ["alpha.md-TEXT"], words: "one" }]));
+    expect(chips()).toEqual([]);
+    act(() => a.chats.activateSession(chat));
+    expect(chips()).toEqual(["alpha.md"]);
+  });
+
+  it("the chat closed, or deleted: nothing is sent, and the file is only where it was asked for", async () => {
+    const a = withoutChat();
+    a.tree(ALPHA);
+    act(() => a.state.focusAiComposer());
+    const chat = a.chats.activeId()!;
+    send("one");
+    act(() => a.state.newChat());
+    act(() => a.state.closeChat(chat));
+    await a.reads[0]!.land();
+    expect(a.requests(chat)).toEqual([]);
+    expect(chips()).toEqual([]);
+    act(() => a.state.openChatFromHistory(chat));
+    expect(field().value).toBe("one");
+    expect(chips()).toEqual(["alpha.md"]);
+
+    const b = withoutChat();
+    b.tree(ALPHA);
+    act(() => b.state.focusAiComposer());
+    const gone = b.chats.activeId()!;
+    act(() => b.state.newChat());
+    act(() => b.state.deleteChat(gone));
+    await b.reads[0]!.land();
+    expect(b.state.aiContextItems()).toEqual([]);
+  });
+
+  it("Stop gives the message back, and the file arrives in the same chat", async () => {
+    const a = withoutChat();
+    a.tree(ALPHA);
+    act(() => a.state.focusAiComposer());
+    await settle();
+    // The file is read still: a first message waits for it, and a second one.
+    send("one");
+    await a.reads[0]!.land();
+    a.tree(BETA);
+    send("two");
+    button("Stop");
+    await settle();
+    expect(field().value).toBe("two");
+    await a.reads[1]!.land();
+    expect(chips()).toEqual(["alpha.md", "beta.md"]);
+  });
+
+  it("read before any chat opens: one opens for it, and a read with nothing opens none", async () => {
+    const a = withoutChat();
+    const empty = a.state.beginAiRead({ kind: "selection", label: "map.excalidraw" });
+    act(() => empty.drop());
+    expect(a.chats.sessions()).toEqual([]);
+    a.tree(ALPHA);
+    await a.reads[0]!.land();
+    expect(a.chats.sessions()).toHaveLength(1);
+    expect(a.state.aiContextItems().map(({ path }) => path)).toEqual(["alpha.md"]);
+  });
+});
+
+describe("a draft saved while its message waits (review 1, F2)", () => {
+  const DRAFT = "scratch://Untitled-1.md";
+  const tabOf = (a: ReturnType<typeof app>, path: string) =>
+    a.state.paneManager.activePane().tabs.tabs().find((tab) => tab.filePath === path)!;
+  function waitingWithDraft() {
+    const a = app();
+    a.open(DRAFT, "draft-TEXT", "__scratch__");
+    send("one");
+    send("two");
+    return a;
+  }
+  /** What the desktop does: the text is on the disk, the file opens in the
+   *  place of the draft, and the tab of the draft closes. */
+  function save(a: ReturnType<typeof app>, { shown = true, path = "notes.md", root = "/w" } = {}): void {
+    const draft = tabOf(a, DRAFT);
+    act(() => a.state.noteDraftSaved(draft, `/w/${path}`));
+    a.disk.set(path, "saved-TEXT");
+    if (!shown) return;
+    a.open(path, "saved-TEXT", root);
+    act(() => a.state.paneManager.activePane().tabs.closeTab(draft.id));
+  }
+
+  it("the message leaves with the text of the saved file, as it is on the screen", async () => {
+    const a = waitingWithDraft();
+    save(a);
+    a.edit("more-TEXT");
+    await a.answer();
+    expect(a.requests()[1]).toEqual({ files: ["more-TEXT"], words: "two" });
+  });
+
+  it("the file opened in a folder above its own is the same document", async () => {
+    const a = waitingWithDraft();
+    const draft = tabOf(a, DRAFT);
+    act(() => a.state.noteDraftSaved(draft, "C:\\w\\deep\\notes.md"));
+    a.open("deep/notes.md", "screen-TEXT", "C:/w");
+    act(() => a.state.paneManager.activePane().tabs.closeTab(draft.id));
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual(["screen-TEXT"]);
+  });
+
+  it("a file that the app does not show: the draft stays open and its text goes; closed, the file is read", async () => {
+    const a = waitingWithDraft();
+    save(a, { shown: false });
+    a.edit("draft-later-TEXT");
+    send("three");
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual(["later-TEXT"]);
+    a.closeDocuments();
+    a.open("private.md", "private-TEXT");
+    await a.answer();
+    await waitFor(() => expect(a.requests()).toHaveLength(3));
+    // Sent from the draft after its save: the file has the text of it now.
+    expect(a.requests()[2]).toEqual({ files: ["saved-TEXT"], words: "three" });
+  });
+
+  it("sent from a draft that stayed open after its save: the text of the draft goes, not of the file beside it", async () => {
+    const a = app();
+    a.open(DRAFT, "draft-TEXT", "__scratch__");
+    act(() => a.state.noteDraftSaved(tabOf(a, DRAFT), "/w/notes.md"));
+    a.edit("newer-TEXT");
+    send("one");
+    send("two");
+    a.open("notes.md", "older-TEXT", "/w");
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual(["newer-TEXT"]);
+  });
+
+  it("closed after the save: the saved file is read, also with no folder open for it", async () => {
+    const a = waitingWithDraft();
+    save(a);
+    a.closeDocuments();
+    a.open("private.md", "private-TEXT");
+    await a.answer();
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: ["saved-TEXT"], words: "two" });
+    expect(a.asked).toEqual([{ path: "notes.md", rootId: "/w", saved: true }]);
+  });
+
+  it("saved twice, or saved and then renamed: the last place counts", async () => {
+    const a = waitingWithDraft();
+    save(a, { shown: false });
+    save(a, { path: "second.md" });
+    act(() => a.state.rewriteTabPaths("/w", "second.md", "third.md"));
+    a.edit("third-TEXT");
+    await a.answer();
+    expect(a.requests()[1]!.files).toEqual(["third-TEXT"]);
+  });
+
+  it("another chat on the screen: the message leaves in its own with the saved text", async () => {
+    const a = waitingWithDraft();
+    const chat = a.chats.activeId()!;
+    act(() => a.state.newChat());
+    save(a);
+    await a.answer(chat);
+    await waitFor(() => expect(a.requests(chat)).toHaveLength(2));
+    expect(a.requests(chat)[1]).toEqual({ files: ["saved-TEXT"], words: "two" });
+  });
+
+  it.each(["the chat closed", "Stop"])("%s: nothing is sent, and the words come back", async (how) => {
+    const a = waitingWithDraft();
+    const chat = a.chats.activeId()!;
+    save(a);
+    if (how === "Stop") button("Stop");
+    else {
+      act(() => a.state.closeChat(chat));
+      act(() => a.state.openChatFromHistory(chat));
+    }
+    await settle();
+    expect(field().value).toBe("two");
+    expect(a.requests(chat)).toHaveLength(1);
+  });
+});
+
+describe("only the document of the message goes (review 1, F3)", () => {
+  /** "two" waits with doc.md of the folder "r", which is closed now. */
+  function closedDocument() {
+    const a = app();
+    a.open("doc.md", "mine-TEXT");
+    send("one");
+    send("two");
+    a.closeDocuments();
+    a.disk.set("doc.md", "disk-TEXT");
+    return a;
+  }
+  const sentSecond = async (a: ReturnType<typeof app>) => {
+    await a.answer();
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    return a.requests()[1]!.files;
+  };
+
+  it("the same path in another folder is another document", async () => {
+    const a = closedDocument();
+    a.open("doc.md", "other-TEXT", "q");
+    expect(await sentSecond(a)).toEqual(["disk-TEXT"]);
+    expect(a.asked).toEqual([{ path: "doc.md", rootId: "r" }]);
+  });
+
+  it("the same path in another folder, in a tab behind", async () => {
+    const a = closedDocument();
+    a.open("doc.md", "other-TEXT", "q");
+    a.open("front.md", "front-TEXT", "q");
+    expect(await sentSecond(a)).toEqual(["disk-TEXT"]);
+  });
+
+  it("the same folder path and file, open through a folder above", async () => {
+    const a = app();
+    a.open("doc.md", "mine-TEXT", "/w/in");
+    send("one");
+    send("two");
+    a.closeDocuments();
+    a.open("in/doc.md", "above-TEXT", "/w");
+    expect(await sentSecond(a)).toEqual(["above-TEXT"]);
+  });
+
+  it("opened again and still loading: the pane has the text of another document yet", async () => {
+    const a = closedDocument();
+    const pane = a.state.paneManager.activePane();
+    a.open("doc.md", "before-TEXT");
+    act(() => pane.setLoading(true));
+    expect(await sentSecond(a)).toEqual(["disk-TEXT"]);
+  });
+
+  it.each(["active", "in the background"])("a tab that was not read yet, %s, has no text to send", async (where) => {
+    const a = closedDocument();
+    const pane = a.state.paneManager.activePane();
+    a.open("doc.md", "unread-TEXT");
+    const { id } = pane.tabs.getActiveTab()!;
+    if (where !== "active") a.open("front.md");
+    act(() => pane.tabs.markTabNeedsLoad(id));
+    expect(await sentSecond(a)).toEqual(["disk-TEXT"]);
+  });
+
+  it("a drawing is not a document: nothing of it is on the row, nor sent", async () => {
+    const a = app();
+    a.open("map.excalidraw", "SCENE-TEXT");
+    send("one");
+    send("two");
+    expect(waitingFiles()).toEqual([[]]);
+    expect(await sentSecond(a)).toEqual([]);
+  });
+
+  it("the document attached too, and renamed while the message waits, goes once", async () => {
+    const a = app();
+    a.open("alpha.md", "old-TEXT");
+    a.tree(ALPHA, "attached-TEXT");
+    send("one");
+    send("two");
+    act(() => a.state.rewriteTabPaths("r", "alpha.md", "renamed.md"));
+    a.edit("new-TEXT");
+    expect(await sentSecond(a)).toEqual(["new-TEXT"]);
+  });
+
+  it("a read of a file that fails does not hide a good one of the same file", async () => {
+    const a = app({ held: true });
+    a.tree(ALPHA);
+    a.tree(ALPHA);
+    send("one");
+    await a.reads[0]!.fail();
+    expect(says()).toEqual(["Reading alpha.md"]);
+    await a.reads[1]!.land("good-TEXT");
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["good-TEXT"], words: "one" }]));
+  });
+
+  it("an edit goes before the messages that wait: at once when it is ready", async () => {
+    const a = app({ held: true });
+    send("one");
+    await a.answer();
+    mention("later ", "alpha");
+    enter();
+    button("Edit and resend");
+    type("one changed");
+    enter();
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.words).toBe("one changed");
+    expect(queue()).toEqual(["later @alpha.md"]);
+  });
+
+  it("an edit with no provider says so, stays open, and leaves the messages that wait alone", async () => {
+    const a = app({ held: true });
+    send("one");
+    await a.answer();
+    mention("later ", "alpha");
+    enter();
+    button("Edit and resend");
+    type("one changed");
+    a.disconnect();
+    enter();
+    await settle();
+    expect(screen.getByRole("alert").textContent).toBe("No AI provider configured");
+    expect(field().value).toBe("one changed");
+    expect(document.querySelector(".ai-editing-bar")).not.toBeNull();
+    expect(queue()).toEqual(["later @alpha.md"]);
+  });
+
+  it("an edit goes before the messages that wait: also when it waits for its own file", async () => {
+    const a = app({ held: true });
+    send("one");
+    await a.answer();
+    mention("later ", "alpha");
+    enter();
+    button("Edit and resend");
+    mention("changed ", "beta");
+    enter();
+    expect(queue()).toEqual(["changed @beta.md", "later @alpha.md"]);
+    await a.reads[0]!.land();
+    expect(a.requests()).toHaveLength(1);
+    await a.reads[1]!.land();
+    await a.answer();
+    await a.answer();
+    expect(a.requests().slice(1).map(({ words }) => words)).toEqual(["changed @beta.md", "later @alpha.md"]);
+  });
+});
+
+describe("an edit that waited and did not leave (review 1, F4)", () => {
+  const isEditing = () => document.querySelector(".ai-editing-bar") !== null;
+  const said = (a: ReturnType<typeof app>) => a.chats.activeStore().messages().map(({ content }) => content);
+  async function waitingEdit({ copied = false } = {}) {
+    const a = app({ held: true });
+    if (copied) {
+      a.tree(GAMMA);
+      await a.reads[0]!.land();
+    }
+    send("one");
+    await a.answer();
+    if (copied) act(() => a.state.forkChat(a.chats.activeId()!));
+    type("my draft");
+    button("Edit and resend");
+    mention("other ", "alpha");
+    enter();
+    await settle();
+    expect(field().value).toBe("my draft");
+    expect(queue()).toEqual(["other @alpha.md"]);
+    return { a, chat: a.chats.activeId()! };
+  }
+
+  it.each(["on the screen", "behind another"])("the chat closed %s: it opens with the edit, which replaces the message", async (where) => {
+    const { a, chat } = await waitingEdit();
+    if (where !== "on the screen") act(() => a.state.newChat());
+    act(() => a.state.closeChat(chat));
+    act(() => a.state.openChatFromHistory(chat));
+    expect(field().value.trim()).toBe("other @alpha.md");
+    expect(isEditing()).toBe(true);
+    for (const read of a.reads) await read.land();
+    later();
+    enter();
+    await a.answer(chat);
+    expect(said(a)).toEqual(["other @alpha.md", "ok"]);
+    expect(a.requests(chat)[1]!.files).toEqual(["alpha.md-TEXT"]);
+    // The draft behind the edit has the field again.
+    expect(field().value).toBe("my draft");
+    expect(isEditing()).toBe(false);
+  });
+
+  it("in a duplicated chat it has the attached files of its message, which leave with it", async () => {
+    const { a, chat } = await waitingEdit({ copied: true });
+    act(() => a.state.closeChat(chat));
+    act(() => a.state.openChatFromHistory(chat));
+    expect(isEditing()).toBe(true);
+    expect(chips()).toEqual(["gamma.md"]);
+    button("Cancel editing");
+    expect(chips()).toEqual([]);
+    expect(field().value).toBe("my draft");
+  });
+
+  it("Stop during another reply gives the edit back too, and a message behind it as a draft", async () => {
+    const { a } = await waitingEdit();
+    type("");
+    send("two");
+    button("Regenerate");
+    button("Stop");
+    await settle();
+    expect(isEditing()).toBe(true);
+    expect(field().value.trim()).toBe("other @alpha.md");
+    button("Cancel editing");
+    expect(field().value).toBe("two");
+  });
+});
+
+describe("a message that said it failed never leaves without the person (review 2, F1)", () => {
+  async function failed() {
+    const a = app();
+    a.open("doc.md", "v1-TEXT");
+    send("one");
+    send("two");
+    a.closeDocuments();
+    await a.answer();
+    await settle();
+    expect(says()).toEqual(["Failed to read doc.md"]);
+    expect(sendButtons().map((one) => one.textContent)).toEqual(["Send anyway"]);
+    return a;
+  }
+  const isHeld = async (a: ReturnType<typeof app>, chat?: string) => {
+    await settle();
+    expect(a.requests(chat)).toHaveLength(1);
+  };
+
+  it("its document open again: the row says ready and Send, and one press sends the text of then", async () => {
+    const a = await failed();
+    send("three");
+    a.open("private.md", "private-TEXT");
+    await isHeld(a);
+    expect(says()).toEqual(["Failed to read doc.md"]);
+    a.open("doc.md", "back-TEXT");
+    await isHeld(a);
+    expect(says()).toEqual([]);
+    expect(fileStates()[0]).toBe("ready");
+    expect(queue()).toEqual(["two", "three"]);
+    // Changed since, by the person or on the disk.
+    a.edit("newer-TEXT");
+    pressSend("Send");
+    await a.answer();
+    await a.answer();
+    expect(a.requests().slice(1)).toEqual([
+      { files: ["newer-TEXT"], words: "two" },
+      { files: [], words: "three" },
+    ]);
+  });
+
+  it("its document open again, and another message sent: both wait for the press", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    send("three");
+    await isHeld(a);
+    expect(queue()).toEqual(["two", "three"]);
+    pressSend("Send");
+    await a.answer();
+    await a.answer();
+    expect(a.requests().slice(1).map(({ words }) => words)).toEqual(["two", "three"]);
+  });
+
+  it("the document gets its text before its mention fails: the message goes, with that text", async () => {
+    const a = app({ held: true });
+    a.open("alpha.md", "");
+    mention("one ", "alpha");
+    enter();
+    a.edit("typed-TEXT");
+    await a.reads[0]!.fail();
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["typed-TEXT"]);
+    expect(queue()).toEqual([]);
+  });
+
+  it("that document is empty again when its turn comes: the row says that the read failed", async () => {
+    const a = app({ held: true });
+    send("one");
+    a.open("alpha.md", "");
+    mention("two ", "alpha");
+    enter();
+    a.edit("typed-TEXT");
+    await a.reads[0]!.fail();
+    expect(says()).toEqual([]);
+    a.edit("");
+    await a.answer();
+    await isHeld(a);
+    expect(says()).toEqual(["Failed to read alpha.md"]);
+    // It said that it failed, so a new text waits for the press.
+    a.edit("again-TEXT");
+    await isHeld(a);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["again-TEXT"]);
+  });
+
+  it("another file failed before Enter, with a document open: the message waits and says so", async () => {
+    const a = app({ held: true });
+    a.open("alpha.md", "alpha-TEXT");
+    mention("one ", "beta");
+    await a.reads[0]!.fail();
+    // Enter reads it once more.
+    enter();
+    await a.reads[1]!.fail();
+    await settle();
+    expect(a.requests()).toEqual([]);
+    expect(says()).toEqual(["Failed to read beta.md"]);
+  });
+
+  it("the words of the button are the ones of the field, in each language", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    onTestFinished(() => act(() => switchLocale("en")));
+    const words = (["en", "pt-BR", "es"] as const).map((locale) => {
+      act(() => switchLocale(locale));
+      return sendButtons()[0]!.textContent;
+    });
+    expect(words).toEqual(["Send", "Enviar", "Enviar"]);
+  });
+
+  it("opened, and closed again before the press: it says that it failed again", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    expect(says()).toEqual([]);
+    a.closeDocuments();
+    await isHeld(a);
+    expect(says()).toEqual(["Failed to read doc.md"]);
+    expect(fileStates()).toEqual(["failed"]);
+    pressSend("Send anyway");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: [], words: "two" });
+  });
+
+  it("opened empty, or not read yet: it is not ready", async () => {
+    const a = await failed();
+    const pane = a.state.paneManager.activePane();
+    a.open("doc.md", "");
+    await isHeld(a);
+    expect(says()).toEqual(["Failed to read doc.md"]);
+    expect(fileStates()).toEqual(["failed"]);
+    a.edit("typed-TEXT");
+    expect(fileStates()).toEqual(["ready"]);
+    act(() => {
+      pane.setLoading(true);
+      pane.setSavedContent("typed-TEXT");
+    });
+    expect(fileStates()).toEqual(["failed"]);
+  });
+
+  it("opened again and renamed: the press sends it, with its new name", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    act(() => a.state.rewriteTabPaths("r", "doc.md", "renamed.md"));
+    await isHeld(a);
+    expect(fileStates()).toEqual(["ready"]);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]!.files).toEqual(["back-TEXT"]);
+  });
+
+  it("closed after the press, while a reply runs: the disk is read again", async () => {
+    const a = await failed();
+    a.open("doc.md", "back-TEXT");
+    button("Regenerate");
+    pressSend("Send");
+    a.closeDocuments();
+    a.disk.set("doc.md", "disk-TEXT");
+    await a.answer();
+    await waitFor(() => expect(a.requests()).toHaveLength(3));
+    expect(a.requests()[2]).toEqual({ files: ["disk-TEXT"], words: "two" });
+  });
+
+  it("behind another chat it stays there, and the person sends it", async () => {
+    const a = await failed();
+    const chat = a.chats.activeId()!;
+    act(() => a.state.newChat());
+    a.open("doc.md", "back-TEXT");
+    await isHeld(a, chat);
+    act(() => a.chats.activateSession(chat));
+    pressSend("Send");
+    await waitFor(() => expect(a.requests(chat)).toHaveLength(2));
+    expect(a.requests(chat)[1]!.files).toEqual(["back-TEXT"]);
+  });
+
+  it("two messages that failed with the same document: each one waits for its own press", async () => {
+    const a = app({ held: true });
+    a.open("alpha.md", "");
+    mention("one ", "alpha");
+    enter();
+    mention("two ", "alpha");
+    enter();
+    await a.reads[0]!.fail();
+    await a.reads[1]!.fail();
+    expect(says()).toEqual(["Failed to read alpha.md", "Failed to read alpha.md"]);
+    a.edit("back-TEXT");
+    expect(says()).toEqual([]);
+    expect(sendButtons()).toHaveLength(2);
+    await settle();
+    expect(a.requests()).toEqual([]);
+    pressSend("Send");
+    await a.answer();
+    await settle();
+    expect(a.requests()).toEqual([{ files: ["back-TEXT"], words: "one @alpha.md" }]);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: ["back-TEXT"], words: "two @alpha.md" });
+  });
+
+  it("a file read again for the conversation is ready for the message, until it is taken out", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    enter();
+    await a.reads[0]!.fail();
+    a.tree(ALPHA);
+    await a.reads[1]!.land("again-TEXT");
+    expect(fileStates()).toEqual(["ready"]);
+    takeOut("alpha.md");
+    expect(says()).toEqual(["Failed to read alpha.md"]);
+    a.tree(ALPHA);
+    await a.reads[2]!.land("third-TEXT");
+    await settle();
+    expect(a.requests()).toEqual([]);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["third-TEXT"], words: "one @alpha.md" }]));
+  });
+
+  it("a document attached again, and not open, goes with the press", async () => {
+    const a = await failed();
+    a.tree({ label: "doc.md", path: "doc.md", rootId: "r" }, "attached-TEXT");
+    await isHeld(a);
+    expect(fileStates()).toEqual(["ready"]);
+    pressSend("Send");
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: ["attached-TEXT"], words: "two" });
+  });
+
+  it("one file is back and one is not: the press sends the first, and says so by its words", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    mention(field().value, "beta");
+    enter();
+    await a.reads[0]!.fail();
+    await a.reads[1]!.fail();
+    a.tree(ALPHA);
+    await a.reads[2]!.land("again-TEXT");
+    expect(says()).toEqual(["Failed to read beta.md"]);
+    pressSend("Send anyway");
+    await waitFor(() => expect(a.requests()).toEqual([{ files: ["again-TEXT"], words: "one @alpha.md @beta.md" }]));
+  });
+
+  it("the × of the only file that failed is an answer too: the message leaves without it", async () => {
+    const a = await failed();
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Remove doc.md from the message" })));
+    await waitFor(() => expect(a.requests()).toHaveLength(2));
+    expect(a.requests()[1]).toEqual({ files: [], words: "two" });
+  });
+});
+
+describe("the other points of review 2", () => {
+  it("F2: after Send anyway the focus is in the field, also when a file is read still", async () => {
+    const a = app({ held: true });
+    mention("one ", "alpha");
+    mention(field().value, "beta");
+    enter();
+    await a.reads[0]!.fail();
+    pressSend("Send anyway");
+    expect(waitingFiles()).toEqual([["beta.md"]]);
+    expect(document.activeElement).toBe(field());
+    await a.reads[1]!.land();
+    await waitFor(() => expect(a.requests()).toHaveLength(1));
+    expect(a.requests()[0]!.files).toEqual(["beta.md-TEXT"]);
+  });
+
+  it("F3: an edit that comes back has the file that was taken out of the field meanwhile", async () => {
+    const a = app({ held: true });
+    const chat = a.chats.activeId()!;
+    send("one");
+    await a.answer();
+    a.tree(BETA);
+    await a.reads[0]!.land();
+    button("Edit and resend");
+    mention("other ", "alpha");
+    enter();
+    takeOut("beta.md");
+    expect(waitingFiles()).toEqual([["beta.md", "alpha.md"]]);
+    act(() => a.state.closeChat(chat));
+    act(() => a.state.openChatFromHistory(chat));
+    expect(document.querySelector(".ai-editing-bar")).not.toBeNull();
+    expect(chips()).toEqual(["beta.md"]);
+    for (const read of a.reads.slice(1)) await read.land();
+    later();
+    enter();
+    await waitFor(() => expect(a.requests(chat)).toHaveLength(2));
+    expect(a.requests(chat)[1]!.files.sort()).toEqual(["alpha.md-TEXT", "beta.md-TEXT"]);
+    // It came for the edit, and leaves with it.
+    expect(chips()).toEqual([]);
+  });
+
+  it("F4: a read that failed with no chat open is not of the next chat, also when it ends late", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const a = app({ held: true });
+    act(() => a.state.openSpecial("toc"));
+    act(() => a.state.closeChat(a.chats.activeId()!));
+    a.tree(ALPHA);
+    await vi.advanceTimersByTimeAsync(10_100);
+    act(() => a.state.focusAiComposer());
+    send("unrelated");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(queue()).toEqual([]);
+    expect(a.requests()).toEqual([{ files: [], words: "unrelated" }]);
+    const landed = a.reads[0]!.land();
+    await vi.advanceTimersByTimeAsync(10);
+    await landed;
+    expect(chips()).toEqual([]);
   });
 });

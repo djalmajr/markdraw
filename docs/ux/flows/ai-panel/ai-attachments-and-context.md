@@ -88,5 +88,11 @@ O que nenhuma das duas faz: impedir que a pessoa abra um link que tem a chave, o
 
 Os valores ficam só na memória. Depois de reiniciar o aplicativo, um marcador de uma conversa antiga aparece como "[expired secret]", e o assistente não consegue gravá-lo num arquivo.
 
+9. Variação: **enviar logo depois de escolher um arquivo com `@`** → a mensagem espera com o selo "Queued" e "Reading {nome}", também sem resposta em curso, e sai com o arquivo quando ele foi lido. As mensagens saem na ordem em que foram enviadas. Se a leitura falha ou passa de 10 s, a mensagem fica, diz "Failed to read {nome}" e segura as de trás: **"Send anyway"** a envia sem o arquivo, e o × a tira da fila. Uma mensagem que disse que falhou nunca sai sozinha: se o arquivo volta (o documento é aberto de novo, ou o arquivo é anexado outra vez), o aviso some, o arquivo aparece como pronto e o botão vira **"Send"**, que a envia com o texto daquele momento. Se o documento abre vazio, ou é fechado de novo antes do clique, o aviso continua.
+10. Variação: **enviar durante uma resposta e trocar o documento aberto** → a mensagem leva o documento que estava aberto quando foi enviada, com o texto que ele tem quando ela sai (o da tela, também sem salvar; se foi fechado, o do disco; renomeado, é o mesmo). Um rascunho salvo enquanto a mensagem espera é o mesmo documento. Se o arquivo sumiu, vale a regra do passo 9.
+11. **Clicar no × de um arquivo na linha de uma mensagem que espera** ("Remove {nome} from the message") → ela sai sem ele, e a menção fica como texto. O × dos chips do campo ("Remove from context") não muda as mensagens que esperam.
+
+12. Variação: **sem nenhum chat aberto, "Add to chat" num arquivo da árvore** → um chat abre, a mensagem enviada nele espera o arquivo, e o arquivo fica nesse chat, mesmo com outro na tela quando a leitura termina.
+
 ## Resultado esperado
 Menções, seleção, comandos e skills entram como chips de contexto, na ordem textual, e vão só com a mensagem e o chat para os quais foram anexados. O arrastar-e-soltar sobre o composer é a parte ainda não confirmada.

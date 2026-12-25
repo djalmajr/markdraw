@@ -41,5 +41,7 @@ Corrigir uma pergunta enviada ou pedir outra resposta.
 5. Variação: **com a edição aberta, ir para outra aba, um chat novo, o histórico ou o "Outline" e voltar** → a edição continua no mesmo chat, com o texto alterado. Se a mensagem não existe mais, o texto editado vira rascunho, antes do que estava atrás dele, com uma linha em branco entre os dois.
 6. Variação: **num chat duplicado** → os dois botões enviam os arquivos que a mensagem tinha; na edição, os anexos aparecem como chips e saem com ela.
 
+7. Variação: **reenviar uma edição com um arquivo ainda sendo lido e fechar o chat** → ao abrir de novo pelo histórico, a edição volta aberta, com o rascunho atrás dela, e reenviar substitui a mensagem.
+
 ## Resultado esperado
 A pergunta editada substitui o turno, e nenhum texto digitado se perde; regenerar produz uma resposta nova.

@@ -5340,10 +5340,22 @@ button.settings-models-group-name:hover {
 }
 
 /* ── Steering queue bar (one for each message that waits for the reply) ───────── */
+/* The messages that wait. Many of them scroll, so that the field stays. */
+.ai-queued-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(40vh, 260px);
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+
 .ai-queued-bar {
   display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   padding: 4px 8px;
   border-radius: 5px;
   background: hsl(var(--muted));
@@ -5366,6 +5378,73 @@ button.settings-models-group-name:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: hsl(var(--foreground));
+}
+
+/* A line of its own under the text. */
+.ai-queued-files,
+.ai-queued-state {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.ai-queued-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ai-queued-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(100%, 180px);
+  padding: 1px 3px 1px 6px;
+  border-radius: 5px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+}
+
+.ai-queued-file > svg,
+.ai-queued-bar .ai-context-chip-x {
+  flex-shrink: 0;
+}
+
+.ai-queued-file-reading {
+  border-style: dashed;
+  color: hsl(var(--muted-foreground));
+}
+
+.ai-queued-file-failed {
+  border-color: hsl(var(--destructive));
+}
+
+.ai-queued-file-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-queued-state {
+  overflow-wrap: anywhere;
+}
+
+.ai-queued-state-failed {
+  color: hsl(var(--destructive));
+}
+
+.ai-queued-send {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  cursor: pointer;
+}
+
+.ai-queued-send:hover {
+  background: hsl(var(--accent));
 }
 
 /* ── Edit-and-resend bar (a past user turn loaded into the composer) ─────── */

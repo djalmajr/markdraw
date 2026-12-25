@@ -452,6 +452,14 @@ export function App() {
     // The rows of the files that a reply created or changed.
     locateChatFile: (path, inApp) => chatFiles.locate(restoreAi(path), inApp),
     openChatFile: (file) => { void chatFiles.open(file); },
+    // The open document of a message that waited, when it was closed since.
+    // Its folder can be open by another path: the root id IS the absolute path.
+    readChatDocument: async ({ path, rootId, saved }) => {
+      const file = `${rootId}/${path}`;
+      const isInside = (root: string) => file.startsWith(root.endsWith("/") ? root : `${root}/`);
+      if (!saved && !Array.from(rootPaths().values()).some(isInside)) throw new Error("the folder is closed");
+      return scrubAi(await readFileContent(file));
+    },
     // Chat tab "Export" → native Save As, defaulting to .markdraw/chats.
     onExportChat: handleExportChat,
   });
@@ -2493,13 +2501,17 @@ export function App() {
     if (!api) return false;
     const file = state.paneManager.activePane().selectedFile();
     if (!file) return false;
-    const chat = state.aiSessions.activeId();
-    const item = excalidrawSelectionToContext(await api.getScene(), file);
-    if (!item) return false;
+    const read = state.beginAiRead({ kind: "selection", label: file.name, path: file.path });
+    const item = excalidrawSelectionToContext(await api.getScene().catch(() => null), file);
+    if (!item) {
+      read.drop();
+      return false;
+    }
     // Diagram text elements can carry pasted keys — scrub like any other chip.
-    state.addAiContext({ ...item, content: scrubAi(item.content) }, chat);
+    // A message sent meanwhile took it: the next one gets no reference.
+    if (!read.land({ ...item, content: scrubAi(item.content) })) return true;
     // The person went to another chat meanwhile: its field gets no reference.
-    if (chat !== null && state.aiSessions.activeId() !== chat) return true;
+    if (!state.aiContextItems().some(({ id }) => id === item.id)) return true;
     // Inline composer token: the chip label ("name · N el") reads poorly as a
     // token, so the reference uses the short "<file>:sel" form instead.
     state.requestAiInlineReference(
@@ -3008,13 +3020,16 @@ export function App() {
     file: { kind?: "dir" | "file"; label: string; path: string; rootId: string },
   ) {
     // The file is for this chat, also when another one is on the screen by the
-    // time it was read.
-    const chat = state.aiSessions.activeId();
+    // time it was read, and for the messages sent in it meanwhile.
+    const read = state.beginAiRead(
+      { kind: file.kind === "dir" ? "folder" : "file", label: file.label, path: file.path, rootId: file.rootId },
+      file,
+    );
     const rootPath = rootPaths().get(file.rootId);
     const absolutePath = joinWorkspacePath(rootPath, file.path);
     if (file.kind === "dir") {
       const content = buildFolderListing(file.rootId, file.path, file.label);
-      if (content === null) return;
+      if (content === null) return read.fail();
       state.addFileMention({
         content,
         kind: "folder",
@@ -3023,15 +3038,15 @@ export function App() {
         rootId: file.rootId,
         ...(rootPath ? { rootPath } : {}),
         ...(absolutePath ? { absolutePath } : {}),
-      });
+      }, undefined, read);
       return;
     }
-    if (!rootPath) return;
+    if (!rootPath) return read.fail();
     // MRK-55/Q10: the tree menu no longer offers "Add to chat" for files
     // the chat cannot read, but the shared predicate guards the handler too
     // (stale menus, programmatic mentions): the AI layer sends no image
     // parts, so an image never becomes a chip.
-    if (!isChatReadableFile(file.path)) return;
+    if (!isChatReadableFile(file.path)) return read.fail();
     // PDFs aren't readable as UTF-8 — route them through pdf.js extraction.
     // Chip content goes straight into the prompt, so scrub it here (folder
     // listings above are names only and stay unscrubbed).
@@ -3044,7 +3059,7 @@ export function App() {
         rootId: file.rootId,
         rootPath,
         ...(absolutePath ? { absolutePath } : {}),
-      }, chat);
+      }, undefined, read);
       return;
     }
     try {
@@ -3056,8 +3071,9 @@ export function App() {
         rootId: file.rootId,
         rootPath,
         ...(absolutePath ? { absolutePath } : {}),
-      }, chat);
+      }, undefined, read);
     } catch {
+      read.fail();
       // MRK-55/F2: unreadable (binary no classifier marks, deleted, …) —
       // name the file in an error toast instead of skipping in silence.
       // Covers the menu, the Ctrl/Cmd+Shift+A shortcut and @-mentions:
@@ -3482,6 +3498,7 @@ export function App() {
   async function saveScratchAs(content: string, defaultName: string, pane: PaneStore, tab: TabState): Promise<boolean | "kept"> {
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
+    state.noteDraftSaved(tab, dest); // the chat messages that wait with the draft follow it
     try {
       const paneIndex = state.paneManager.panes().indexOf(pane);
       if (paneIndex >= 0) {
