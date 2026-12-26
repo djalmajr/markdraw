@@ -777,6 +777,18 @@ describe("a page that comes back after its process ended", () => {
     expect(writes).toEqual([]);
   }, TIMEOUT);
 
+  it("a drawing that had no tab when the page ended opens in one, with its strokes", async () => {
+    disk.set(PLAN, EMPTY);
+    const drawing = keptDrawing();
+    endedWith({ ...drawing, place: { ...drawing.place as object, index: 1, active: false, tabId: "" } });
+    await mount(["alpha.md"]);
+    expect(tabsOf()).toEqual(["[alpha.md]", "plan.excalidraw"]);
+    await show("plan.excalidraw");
+    expect(drawnIn()).toEqual(["box"]);
+    await wait(3_000);
+    expect(writes).toEqual([]);
+  }, TIMEOUT);
+
   it("a drawing whose file is gone is on the screen, and Save makes the file again", async () => {
     const path = `${ONE}/plan.excalidraw`;
     disk.set(path, '{"type":"excalidraw","elements":[],"x-program":["kept"]}');
@@ -1019,6 +1031,21 @@ describe("a drawing that came back waits for the person", () => {
     await close();
     await wait(3_000);
     expect(disk.get(PLAN)).toBe(SAVED_BOX);
+  }, TIMEOUT);
+});
+
+describe("a drawing that came back and whose file is gone", () => {
+  it("closing its tab asks, and does not make the file again", async () => {
+    endedWith(keptDrawing());
+    disk.delete(PLAN);
+    await mount(["plan.excalidraw"]);
+    await click(tabEl("plan.excalidraw").querySelector<HTMLElement>(".tab-bar-item-close")!);
+    await wait(3_000);
+    expect(dialog()!.textContent).toContain("plan.excalidraw");
+    expect([writes, disk.has(PLAN)]).toEqual([[], false]);
+    await click(button("Save and close", dialog()!)!);
+    await wait(3_000);
+    expect(JSON.parse(disk.get(PLAN)!).elements).toMatchObject([{ id: "box" }]);
   }, TIMEOUT);
 });
 

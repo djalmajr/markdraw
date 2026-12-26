@@ -232,7 +232,8 @@ import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
 import { selectedCreatePlace } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
-import { createSaveFailures, openCopiesWhere, saveDraft, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
+import { CHANGED_ELSEWHERE } from "./lib/file-on-disk.ts";
+import { createSaveFailures, NO_ANSWER, openCopiesWhere, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -1861,8 +1862,7 @@ export function App() {
       // The root whose tab could not be saved stays open; name the file so
       // the user knows what to retry (folder.ts requestCloseRoot/All).
       console.error("Failed to save before closing the workspace:", error);
-      if (saveFailures.reportClose(error, tab)) return;
-      showToast({ title: m.tree_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
+      tellCloseFailure(m.tree_close_unsaved_save_failed({ name: tab.fileName }), error, tab);
     },
   });
 
@@ -2022,6 +2022,7 @@ export function App() {
     activePane: () => state.paneManager.activePane(),
     editOrder,
     scratchHasContent: paneScratchHasContent,
+    drawingOf: (tab) => drawingOf(tab),
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
     disk: folder.documentDisk,
@@ -2513,7 +2514,40 @@ export function App() {
     // Not after "Keep mine", which is an answer the person waits for.
     if (excalidrawSaveErrorsAlerted.has(filePath) && !drawingFiles.isHeld(filePath)) return;
     excalidrawSaveErrorsAlerted.add(filePath);
-    void confirm(drawingSaveFailure(filePath, message));
+    let isAnswered = false;
+    let stop = () => {};
+    // The end of the question before this message is still being told now.
+    queueMicrotask(() => { stop = onConfirmSettled(() => { isAnswered = true; }); });
+    void confirm(drawingSaveFailure(filePath, message)).finally(() => {
+      stop();
+      // Another question took its place: nobody closed it, so it is told again.
+      if (isAnswered || !isConfirmOpen()) return;
+      excalidrawSaveErrorsAlerted.delete(filePath);
+      drawingFiles.tellAgain(filePath);
+    });
+  }
+
+  // Only one dialog shows: a failure waits for the answer of the one that is open.
+  createEffect(isConfirmOpen, (open) => {
+    if (!open) return;
+    const speak = drawingFiles.silence();
+    return () => speak();
+  });
+
+  /** "Save and close" could not write `tab`, which stays open. The text of a file has
+   *  a notice with the reason; a drawing has none, so the message says it. */
+  function tellCloseFailure(title: string, error: unknown, tab: UnsavedTab): void {
+    let description: string | undefined;
+    if (fileKind(tab.fileName) === "excalidraw") {
+      description = saveFailureReasonText(error, navigator.platform);
+      // The first message of a failure is this one. That the disk is slow, or has the
+      // change of somebody else, is not one.
+      const told = error instanceof Error ? error.message : String(error);
+      if (told !== NO_ANSWER && told !== CHANGED_ELSEWHERE) excalidrawSaveErrorsAlerted.add(tab.path);
+    } else if (saveFailures.reportClose(error, tab)) {
+      return;
+    }
+    showToast({ title, description, variant: "error", duration: 8000 });
   }
 
   /** Absolute path of the `.excalidraw` shown in the ACTIVE pane, or null when
@@ -2714,6 +2748,7 @@ export function App() {
     );
     if (!written.ok) {
       setExcalidrawSavesSuppressed([target.absPath], false);
+      drawingFiles.handBack(target.absPath);
       return written;
     }
     drawingFiles.replaced(target.absPath);
@@ -3914,8 +3949,7 @@ export function App() {
         // The tab whose write failed stays open; name the file so the user
         // knows what to retry (the workspace gesture toasts the same way).
         console.error("Failed to save before closing tabs:", error);
-        if (saveFailures.reportClose(error, tab)) return;
-        showToast({ title: m.tab_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
+        tellCloseFailure(m.tab_close_unsaved_save_failed({ name: tab.fileName }), error, tab);
       },
     });
   }

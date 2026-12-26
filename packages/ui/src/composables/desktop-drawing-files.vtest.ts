@@ -1043,8 +1043,9 @@ describe("what stays as it was", () => {
     });
   }
 
-  it("a drawing closed while its file is locked shows the file when it opens again", async () => {
-    before = (command) => { if (command === "write_file") throw "locked"; };
+  it("a drawing closed while its file is locked shows the strokes when it opens again, and is saved when the lock ends", async () => {
+    let locked = true;
+    before = (command) => { if (command === "write_file" && locked) throw "locked"; };
     const t = await app();
     await t.open(one);
     await t.pane.guest()!.save(scene("one", "refused"));
@@ -1053,7 +1054,11 @@ describe("what stays as it was", () => {
     await written();
     expect(t.saveErrors.length).toBe(2);
     await t.open(one);
-    expect(t.pane.shapes()).toEqual(["one"]);
+    expect(t.pane.shapes()).toEqual(["one", "refused"]);
+    await t.open(two);
+    locked = false;
+    await pass(6_000);
+    expect(onDisk("/a/one.excalidraw")).toEqual(["one", "refused"]);
   });
 
   it("a write that fails twice is reported, and closing the drawing tries again", async () => {

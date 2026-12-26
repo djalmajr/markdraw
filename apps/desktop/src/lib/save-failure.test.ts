@@ -5,7 +5,7 @@ import { setLocale } from "@markdraw/i18n/runtime";
 import { flush } from "solid-js";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
-import { saveDraft, saveFailureText, saveTextAs } from "./save-failure.ts";
+import { NO_ANSWER, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs } from "./save-failure.ts";
 import { makeScratchEntry, SCRATCH_ROOT_ID } from "./scratch.ts";
 
 installLocalStorageMock();
@@ -65,6 +65,14 @@ describe("saveFailureText", () => {
     speak("es");
     expect(saveFailureText("a.md", "x (os error 28)", "Linux"))
       .toBe("No se pudo guardar “a.md”. No queda espacio en el disco. Tu texto sigue aquí.");
+  });
+
+  it("says in the three languages that the disk did not answer", () => {
+    const said = (["en", "pt-BR", "es"] as const).map((locale) => {
+      speak(locale);
+      return saveFailureReasonText(new Error(NO_ANSWER), "Linux");
+    });
+    expect(said).toEqual(["The disk did not answer.", "O disco não respondeu.", "El disco no respondió."]);
   });
 });
 

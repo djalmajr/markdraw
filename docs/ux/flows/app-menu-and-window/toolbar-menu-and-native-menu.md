@@ -8,7 +8,7 @@ preconditions:
 walkable: partial
 coverage:
   - `apps/desktop/src/lib/tray.test.ts`
-  - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
+  - `packages/ui/src/composables/desktop-leaving.vtest.ts`
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
@@ -50,6 +50,8 @@ Alcançar as ações de nível de aplicativo.
 6. Variação: com um rascunho com texto, **sair pelo botão de fechar (preferência "Quit app"), pelo "Quit" da bandeja ou pelo "Quit" do menu nativo** (`Cmd+Q` no macOS) → o aplicativo faz a mesma pergunta; se a janela estava escondida ou minimizada, ela aparece antes. **Clicar em "Cancel"** → ele continua aberto, com a janela à vista. Pedir para sair outra vez com a pergunta aberta não abre uma segunda pergunta nem fecha o aplicativo.
 7. Variação: sem rascunho com texto e com tudo escrito no disco, sair não pergunta nada nem mostra a janela; o texto e o desenho mudados logo antes são escritos primeiro, por no máximo 2 segundos.
 8. Variação: com um texto não salvo de um arquivo que mudou no disco, sumiu, não aceitou a escrita ou está aberto com outro texto no outro painel, **sair** → a pergunta "Unsaved changes" diz o nome do arquivo, e o disco não é tocado. **Clicar em "Cancel"** → o texto continua na aba, sem salvar. **Clicar em "Quit"** → o aplicativo termina sem escrever esse arquivo.
+   - Um desenho entra na mesma pergunta, pelo nome do arquivo, quando outro programa mudou o arquivo, o disco não aceitou a escrita ou ela não terminou em 2 segundos. **Clicar em "Cancel"** → o desenho continua no aplicativo; se o disco ainda recusa, um aviso diz o motivo, uma vez por arquivo, e o desenho é salvo sem outro traço quando o disco voltar a aceitar (uma nova tentativa a cada 5 segundos, também depois de outro traço, de `Ctrl+S` ou com outra aba na tela). Se outro programa apagou o arquivo, ele só é criado de novo com um gesto da pessoa: um traço, `Ctrl+S` ou "Save and close". Com o arquivo mudado por outro programa, a faixa sobre o desenho continua esperando a escolha.
+   - Traços feitos em um rascunho de desenho com a pergunta aberta não estavam nela: depois de **"Quit"**, o aplicativo pergunta outra vez.
 
 ## Resultado esperado
 Os itens de menu disparam os mesmos comandos da paleta. O menu da barra é caminhável; a barra de menu nativa, a bandeja e os controles da janela são superfícies do sistema operacional, não dirigíveis pela ponte e2e — por isso o fluxo é parcial.

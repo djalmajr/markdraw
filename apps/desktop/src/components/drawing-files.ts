@@ -9,6 +9,10 @@
 // or that the app wrote since. A change that would replace another text is held
 // until the person chooses, or until the file has the old text again.
 //
+// A change stays here until it is on the disk, or the person gives it up by name:
+// "Discard", "Quit", "Use the one on disk", or the delete of the file (MRK-199).
+// The end of its canvas does not forget it.
+//
 // The page of the drawing tells only a part of the file (MRK-294). The rest comes
 // from the text the file has at the moment of the write.
 import { createSignal } from "solid-js";
@@ -18,12 +22,17 @@ import { sceneIntoFile } from "@markdraw/diagram/scene.ts";
 import type { Scene } from "./excalidraw-frame.tsx";
 import { readFileOnDisk, type FileOnDisk } from "../lib/file-on-disk.ts";
 import { joinRelative } from "../lib/fs-paths.ts";
+import { NO_ANSWER } from "../lib/save-failure.ts";
 
 const WRITE_DELAY_MS = 400;
 const RETRY_DELAY_MS = 400;
 /** Longer than the 80 ms the drawing page waits before it reports a change. */
 const PAGE_DELAY_MS = 120;
 const QUIT_LIMIT_MS = 2_000;
+/** From a write that failed to the next try of the same change. */
+const FAILED_RETRY_MS = 5_000;
+/** A write that takes longer is not an ordinary one. */
+const LATE_MS = 1_000;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -193,7 +202,8 @@ export interface DrawingFile {
   /** Forgets a change that was not written yet. One that the disk refused stays
    *  in memory, but is not written by itself. */
   discard: () => void;
-  /** The canvas is gone: writes what is pending at once. */
+  /** The canvas is gone: writes what is pending at once. What the disk refuses
+   *  waits here, and is tried again. */
   close: () => void;
 }
 
@@ -217,6 +227,23 @@ interface Change {
   held: boolean;
   /** The person chose this change: it is written over whatever the file has. */
   chosen: boolean;
+  /** What the disk said to the last write that failed. */
+  failure?: string;
+  /** Nobody was told about that failure yet. */
+  untold?: boolean;
+  /** The last failure that the host was told about. */
+  told?: string;
+  /** The write that runs is the next try by itself: it says nothing twice. */
+  retrying?: boolean;
+  /** The person asked for the next write: it makes the file again if somebody
+   *  deleted it. After a write that failed, only another gesture does. */
+  makes: boolean;
+  /** It did not reach the disk as an ordinary change does: refused, held, or its
+   *  write takes long. Its tabs must stay (unsaved-back.ts). */
+  late: boolean;
+  /** The person accepted to lose this change, and the app may still end: nothing
+   *  writes it by itself. A new stroke, or `resume`, ends that. */
+  refused?: boolean;
   /** A page that ended had it. */
   cameBack: boolean;
   /** It came back, and the person neither changed nor saved it since: nothing
@@ -225,6 +252,7 @@ interface Change {
   /** What was handed to the disk without a good answer: the file may have it, or
    *  only its start. */
   tried: string[];
+  /** The next write: of a new stroke, or the next try after one that failed. */
   timer?: ReturnType<typeof setTimeout>;
   writing?: Promise<void>;
   onError: (path: string, message: string) => void;
@@ -260,6 +288,9 @@ export function createDrawingFiles(disk: {
   const open = new Set<OpenDrawing>();
   const relocations = new Set<Relocation>();
   let lastOrder = 0;
+  /** Questions that are open, or about to be: see `silence`. */
+  let quiet = 0;
+  let telling = false;
   /** Writes that reached the disk. */
   let landings = 0;
   /** The files that have what was drawn in this page. */
@@ -293,9 +324,25 @@ export function createDrawingFiles(disk: {
     change.content = undefined;
   }
 
+  /** Tells the host about the failures that nobody heard of, one at a time: its
+   *  message is a question like the others, and holds the next one. */
+  function tell(): void {
+    if (quiet > 0 || telling) return;
+    const change = [...changes.values()].find(({ failed, untold }) => failed && untold);
+    if (!change) return;
+    change.untold = false;
+    change.told = change.failure;
+    telling = true;
+    change.onError(change.path, change.failure ?? "");
+    queueMicrotask(() => {
+      telling = false;
+      tell();
+    });
+  }
+
   /** What to do with a change when the file has `found`. */
   function verdictOf(change: Change, found: FileOnDisk): "write" | "same" | "hold" {
-    // Deleted by somebody else: the file is made again, as always.
+    // Deleted by somebody else: `write` tells whether the file is made again.
     if ("error" in found) return found.missing ? "write" : "hold";
     if (isSameDrawing(found.raw, contentOf(change))) return "same";
     const { seen } = change.source;
@@ -319,7 +366,14 @@ export function createDrawingFiles(disk: {
     return found;
   }
 
+  function setLate(change: Change) {
+    if (change.late) return;
+    change.late = true;
+    publish();
+  }
+
   function hold(change: Change) {
+    change.late = true;
     change.dirty = false;
     change.failed = false;
     change.held = true;
@@ -357,8 +411,14 @@ export function createDrawingFiles(disk: {
           }
         } else {
           const found = await readDisk(change);
-          // Dropped by the host during the read.
-          if (!isCurrent(change) || !change.dirty) return;
+          // Dropped by the host during the read, or accepted as lost.
+          if (!isCurrent(change) || !change.dirty || change.refused) return;
+          if ("error" in found && found.missing && !change.makes) {
+            // The strokes stay, and are tried again: the file may come back.
+            change.dirty = false;
+            change.failed = true;
+            return tryLater(change);
+          }
           const verdict = verdictOf(change, found);
           if (verdict === "hold") return hold(change);
           if (verdict === "same") {
@@ -375,6 +435,12 @@ export function createDrawingFiles(disk: {
         if (!change.dirty) forget(change);
         return;
       } catch (error) {
+        setLate(change);
+        // `resume` tries again.
+        if (change.refused) {
+          change.dirty = true;
+          return;
+        }
         // Retry once: the common cause on Windows is a short lock (antivirus or
         // OneDrive scanning a new file). Then tell the host.
         if (retries > 0) {
@@ -384,14 +450,19 @@ export function createDrawingFiles(disk: {
           continue;
         }
         if (!isCurrent(change)) return;
+        // Of a stroke made meanwhile.
         change.dirty = change.order !== order;
+        change.makes = change.dirty;
         // The notice is there already, and stays.
         if (change.held && !change.chosen) return;
         change.chosen = false;
         change.failed = true;
         const message = messageOf(error);
+        change.failure = message;
         console.error(`[excalidraw] failed to save ${change.path}: ${message}`);
-        change.onError(change.path, message);
+        tryLater(change);
+        if (!change.retrying || change.told !== message) change.untold = true;
+        tell();
         return;
       }
     }
@@ -400,10 +471,14 @@ export function createDrawingFiles(disk: {
   /** Writes `change` now, after the write that is already running. One write at
    *  a time per file: an older one can never land after a newer one. */
   async function writeNow(change: Change): Promise<void> {
-    clearTimeout(change.timer);
     while (change.writing) await change.writing;
     if (!change.dirty || !isCurrent(change)) return;
-    change.writing = write(change).finally(() => { change.writing = undefined; });
+    clearTimeout(change.timer);
+    const late = setTimeout(() => setLate(change), LATE_MS);
+    change.writing = write(change).finally(() => {
+      clearTimeout(late);
+      change.writing = undefined;
+    });
     await change.writing;
   }
 
@@ -423,6 +498,17 @@ export function createDrawingFiles(disk: {
     change.waits = false;
     if (change.failed || change.held) change.dirty = true;
     return save(change);
+  }
+
+  function tryLater(change: Change): void {
+    clearTimeout(change.timer);
+    change.timer = setTimeout(() => void retry(change), FAILED_RETRY_MS);
+  }
+
+  async function retry(change: Change): Promise<void> {
+    change.retrying = true;
+    await saveAgain(change);
+    change.retrying = false;
   }
 
   /** Holds a change that waits, if the file has the text of somebody else. It
@@ -469,6 +555,7 @@ export function createDrawingFiles(disk: {
     while (change.writing) await change.writing;
     if (!isCurrent(change) || !change.held) return;
     change.chosen = true;
+    change.refused = false;
     change.waits = false;
     change.dirty = true;
     await writeNow(change);
@@ -540,11 +627,11 @@ export function createDrawingFiles(disk: {
         let change = changes.get(file.path);
         if (!change) {
           change = {
-            path: file.path, scene, order, dirty: true, failed: false, source: file, held: false, chosen: false, cameBack: false, waits: false, tried: [], onError,
+            path: file.path, scene, order, dirty: true, failed: false, source: file, held: false, chosen: false, makes: true, late: false, cameBack: false, waits: false, tried: [], onError,
           };
           changes.set(file.path, change);
         }
-        Object.assign(change, { scene, content: undefined, order, dirty: true, waits: false, source: file, onError });
+        Object.assign(change, { scene, content: undefined, order, dirty: true, makes: true, refused: false, waits: false, source: file, onError });
         // While it is held, the text to keep is the one of somebody else.
         if (!change.held) setBase(change, file.seen);
         clearTimeout(change.timer);
@@ -555,17 +642,14 @@ export function createDrawingFiles(disk: {
       discard() {
         const change = changes.get(file.path);
         if (!change) return;
+        clearTimeout(change.timer);
         if (change.failed || change.held) change.dirty = false;
         else forget(change);
       },
       close() {
         if (!open.delete(file)) return;
         const change = changes.get(file.path);
-        if (!change || change.waits) return;
-        void saveAgain(change).then(() => {
-          // Nobody is left to try again; the host was told about the failure.
-          if (change.failed && ![...open].some(({ path }) => path === change.path)) forget(change);
-        });
+        if (change && !change.waits) void saveAgain(change);
       },
     };
   }
@@ -621,16 +705,116 @@ export function createDrawingFiles(disk: {
   async function saveAll(limitMs: number): Promise<void> {
     const work = async () => {
       if (open.size > 0) await delay(PAGE_DELAY_MS);
-      await Promise.all([...changes.values()].map(saveAgain));
+      await Promise.all([...changes.values()].filter(({ refused }) => !refused).map(saveAgain));
     };
     await Promise.race([work(), delay(limitMs)]);
   }
 
+  // The exit of the app (quit.ts). It creates and ends each of these states.
+
+  /** The host took the file over (`discard`), and wrote nothing: a change that the
+   *  disk refused before is tried again. */
+  function handBack(path: string): void {
+    const change = changes.get(path);
+    if (change?.failed && !change.waits) tryLater(change);
+  }
+
+  /** Every change that is not on the disk: it waits, is being written, was refused
+   *  by the disk or is held. `isNew` when no write of it was tried. */
+  const unsavedChanges = () => [...changes.values()].map((change) => ({
+    path: change.path, content: contentOf(change), scene: change.scene,
+    isNew: change.dirty && !change.refused && !change.writing,
+  }));
+
+  /** Whether a file has a change that is not on the disk. */
+  const isUnsaved = (path: string): boolean => changes.has(path);
+
+  /** Saves a file for a close, which asks about what it could not save. It waits
+   *  `limitMs` at most, and resolves to what went wrong. `isAnswer`: the person
+   *  chose "Save and close", which also makes again a file that is gone. */
+  async function trySave(path: string, limitMs: number, isAnswer: boolean): Promise<string | undefined> {
+    let over = false;
+    const save = async () => {
+      // Again for a stroke made during the write.
+      do await (isAnswer ? saveFile(path) : saveOpen(path));
+      while (!over && changes.get(path)?.dirty);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([save(), new Promise((resolve) => { timer = setTimeout(resolve, limitMs); })]);
+    } finally {
+      over = true;
+      clearTimeout(timer);
+    }
+    const change = changes.get(path);
+    if (!change) return undefined;
+    // One that is still being written may have failed before.
+    return change.failed && change.failure && !change.writing ? change.failure : NO_ANSWER;
+  }
+
+  /** A write that fails opens no message, which would take the place of a question,
+   *  until the function it returns runs. That one tells what is still unsaved then,
+   *  but for the files in `asked`: the question named them. */
+  function silence(): (asked?: Iterable<string>) => void {
+    quiet += 1;
+    let over = false;
+    return (asked = []) => {
+      if (over) return;
+      over = true;
+      for (const path of asked) {
+        const change = changes.get(path);
+        if (change) change.untold = false;
+      }
+      quiet -= 1;
+      tell();
+    };
+  }
+
+  /** The person accepted to lose `scene`. A write that is running may still land. */
+  function refuse(path: string, scene: string): void {
+    const change = changes.get(path);
+    if (change?.scene !== scene) return;
+    clearTimeout(change.timer);
+    change.refused = true;
+    // `resume` writes it.
+    if (change.failed) Object.assign(change, { failed: false, dirty: true });
+  }
+
+  /** The app stays: what was refused, by the person or by the disk, is saved after
+   *  all, as soon as the disk takes it. */
+  function resume(): void {
+    for (const change of changes.values()) {
+      if (!change.refused && !change.failed) continue;
+      change.refused = false;
+      void saveAgain(change);
+    }
+  }
+
   /** Writes the pending change of one file, if there is one, also when its last
    *  write failed. */
+  async function saveOpen(path: string): Promise<void> {
+    const change = changes.get(path);
+    if (!change) return;
+    change.refused = false;
+    await saveAgain(change);
+  }
+
+  /** Like `saveOpen`, for a person who asks for this file: it is made again if it
+   *  is gone. */
   async function saveFile(path: string): Promise<void> {
     const change = changes.get(path);
-    if (change) await saveAgain(change);
+    if (change) change.makes = true;
+    await saveOpen(path);
+  }
+
+  /** Another question took the place of the message about the failure of a file. */
+  function tellAgain(path: string): void {
+    const change = changes.get(path);
+    if (!change?.failed) return;
+    change.untold = true;
+    // If the question names the file, the next try that fails tells it.
+    change.told = undefined;
+    tell();
   }
 
   /** The change of a file that is not on disk yet, if there is one. */
@@ -642,10 +826,10 @@ export function createDrawingFiles(disk: {
   /** Every change that is not on disk yet: only what the person drew, and the text
    *  it was drawn over, which has the rest. `to` is the name that its file is
    *  getting: a tab can have it already. */
-  const waiting = (): { path: string; to?: string; scene: string; seen: string; cameBack: boolean }[] =>
-    (version(), [...changes.values()].map(({ path, scene, source, cameBack }) => {
+  const waiting = (): { path: string; to?: string; scene: string; seen: string; cameBack: boolean; late: boolean }[] =>
+    (version(), [...changes.values()].map(({ path, scene, source, cameBack, late }) => {
       const moving = [...relocations].find(({ from, to }) => to !== null && isWithin(path, from));
-      return { path, to: moving && moving.to + path.slice(moving.from.length), scene, seen: source.seen ?? "", cameBack };
+      return { path, to: moving && moving.to + path.slice(moving.from.length), scene, seen: source.seen ?? "", cameBack, late };
     }));
 
   /** Something that the person drew in this page is in the file, or on its way. */
@@ -656,7 +840,7 @@ export function createDrawingFiles(disk: {
   async function giveBack(path: string, scene: string, seen: string, onError: Change["onError"]): Promise<void> {
     if (changes.has(path)) return;
     const change: Change = {
-      path, scene, order: ++lastOrder, dirty: false, failed: true, source: { path, seen, reload: () => {} }, held: false, chosen: false, cameBack: true, waits: true, tried: [], onError,
+      path, scene, order: ++lastOrder, dirty: false, failed: true, source: { path, seen, reload: () => {} }, held: false, chosen: false, makes: false, late: true, cameBack: true, waits: true, tried: [], onError,
     };
     if ("scene" in parseDrawing(seen)) setBase(change, seen);
     changes.set(path, change);
@@ -674,7 +858,8 @@ export function createDrawingFiles(disk: {
   }
 
   return {
-    open: openFile, changedOnDisk, giveBack, hasUnseenText, heldChanges, isDrawnHere, isHeld, keep, relocate, replaced, saveAll, saveFile, unsaved, useDisk, waiting,
+    open: openFile, changedOnDisk, giveBack, handBack, hasUnseenText, heldChanges, isDrawnHere, isHeld, isUnsaved, keep, refuse, relocate,
+    replaced, resume, saveAll, saveFile, silence, tellAgain, trySave, unsaved, unsavedChanges, useDisk, waiting,
   };
 }
 

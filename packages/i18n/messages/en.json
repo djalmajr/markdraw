@@ -227,6 +227,7 @@
   "save_failed_no_space": "There is no space left on the disk.",
   "save_failed_no_permission": "The file or its folder is read-only, or you do not have permission to write there.",
   "save_failed_missing": "The file or its folder is no longer there.",
+  "save_failed_no_answer": "The disk did not answer.",
   "save_failed_other": "The system answered: {message}.",
   "save_failed_text_kept": "Your text is still here.",
   "save_failed_retry": "Try again",

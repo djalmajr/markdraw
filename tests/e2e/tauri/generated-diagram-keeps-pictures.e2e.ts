@@ -4,7 +4,7 @@
 // Here is the real page of the drawing, which must not write over the file
 // after it shows the diagram. The other cases (closed, two panes, unsaved, changed
 // by somebody else, `replace-all`) are in
-// packages/ui/src/composables/desktop-tab-actions.vtest.ts. The call comes from
+// packages/ui/src/composables/desktop-leaving.vtest.ts. The call comes from
 // the scripted mock (packages/ai/src/mock-provider.ts).
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
