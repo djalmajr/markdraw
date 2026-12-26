@@ -64,9 +64,9 @@ async function openFolder(
 }
 
 /** Polls the live DOM until `body` holds true (closes and dialog transitions
- *  are async). Each probe is one short bridge call (the bridge times a call
- *  out at 4.5s, so the loop lives here, not inside the page); the 10s
- *  deadline stays above the 1s autosave debounce. */
+ *  are async). Each probe is one short call, so a page loaded again in
+ *  between does not end the wait; the 10s deadline stays above the 1s autosave
+ *  debounce. */
 async function waitForDom(
   tauri: TauriFixtures["tauri"],
   body: string,
