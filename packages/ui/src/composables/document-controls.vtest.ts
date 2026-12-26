@@ -362,7 +362,8 @@ describe("what goes out of the app", () => {
 describe("the chat", () => {
   const session = (id: string, isOpen: boolean) => ({ id, title: id, createdAt: 1, lastActiveAt: Date.now(), isArchived: false, isOpen });
 
-  it("a new name of a chat is kept when the focus goes to a document that says it is a menu", async () => {
+  /** A document that says it is a menu, and the name of the chat being typed. */
+  async function renameChat() {
     setChatSessionsIndex({ sessions: [session("now", true)], activeId: "now" });
     await mount(['<ul role="menu" tabindex="0"><li>text</li></ul>']);
     await press("l", document.body, { ctrlKey: true, code: "KeyL" });
@@ -373,6 +374,20 @@ describe("the chat", () => {
     field.focus();
     fireEvent.input(field, { target: { value: "new name" } });
     await settle();
+  }
+
+  it("a new name of a chat waits while the menu of its tab is open", async () => {
+    await renameChat();
+    fireEvent.contextMenu(document.querySelector('[data-rp-tab="chat:now"]')!, { button: 2 });
+    await settle(300);
+    const menu = all('[role="menu"]').find((el) => !el.closest(".doc-body"))!;
+    if (!menu.contains(document.activeElement)) menu.querySelector<HTMLElement>('[role="menuitem"]')!.focus();
+    await settle(50);
+    expect(document.querySelector<HTMLInputElement>(".rp-tab-rename")?.value).toBe("new name");
+  }, TIMEOUT);
+
+  it("a new name of a chat is kept when the focus goes to a document that says it is a menu", async () => {
+    await renameChat();
     documentAt(0).querySelector("ul")!.focus();
     await settle(50);
     expect(document.querySelector(".rp-tab-rename")).toBeNull();

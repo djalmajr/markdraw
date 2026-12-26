@@ -71,7 +71,7 @@ const RELEASE: Record<string, Record<string, string>> = {
   "object-src": { "'none'": "nothing uses it" },
   "base-uri": { "'none'": "a document cannot move the addresses of the page" },
   "form-action": { "'none'": "no form of the app is sent to an address" },
-  "frame-ancestors": { "'self'": "the drawing is in a frame of the app; no other page can show the app in one" },
+  "frame-ancestors": { "'self'": "the drawing is in a frame of the app. On Windows no other page can show the app in one; WebKitGTK does not apply this to `tauri:`" },
 };
 
 /** What only the development server needs. */
