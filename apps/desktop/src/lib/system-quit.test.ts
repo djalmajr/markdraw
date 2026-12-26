@@ -16,6 +16,8 @@ let refused = new Set<string>();
 let held: Promise<void> | undefined;
 /** The system waits for an answer. */
 let waits = true;
+/** The command that answers the system fails. */
+let broken = false;
 let listeners: ((event: { payload: number }) => void)[] = [];
 
 async function write(path: string, content: string) {
@@ -35,6 +37,7 @@ mock.module("@tauri-apps/api/core", () => ({
     if (command === "read_file") return disk.get(args.path!);
     if (command === "write_file") return write(args.path!, args.content!);
     if (command !== "system_quit_answer") throw new Error(`unexpected ${command}`);
+    if (broken) throw new Error("no command");
     log.push(`${args.said} ${args.request}`);
     return waits;
   },
@@ -127,6 +130,7 @@ beforeEach(async () => {
   refused = new Set();
   held = undefined;
   waits = true;
+  broken = false;
   listeners = [];
   question = Promise.withResolvers();
   dialogOpen = false;
@@ -250,6 +254,22 @@ describe("the system asks the app to end", () => {
     systemAsks(1);
     await settled();
     expect(log).toEqual(["working 1", "ready 1", "exit 0"]);
+  });
+
+  it("ends the app by itself when the system cannot be answered", async () => {
+    broken = true;
+    app.type("/work", "notes.md", "new", "old");
+    systemAsks(1);
+    await settled();
+    expect(log).toEqual([`write ${NOTES}`, "exit 0"]);
+  });
+
+  it("a question that fails stops the update before the download", async () => {
+    app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "only here", "");
+    question.promise.catch(() => {});
+    question.reject(new Error("no question"));
+    await app.update(async () => { log.push("download"); });
+    expect(log).toEqual(["show", "ask drafts"]);
   });
 
   it("a Quit of the app that already runs answers the system, and nothing ends twice", async () => {

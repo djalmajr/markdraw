@@ -54,12 +54,21 @@ const portIsOpen = () => new Promise<boolean>((done) => {
   socket.once("error", () => done(false));
 });
 
-/** Asks the process to end, as the Dock does. Resolves to "true" when it was sent. */
-async function askToEnd(pid: number): Promise<string> {
+/** Asks the process to end, as the Dock does. Resolves to "true" when it was sent.
+ *  `justBefore` runs when only the request is left: `osascript` takes its time to
+ *  start, and the autosave writes one second after a key. */
+async function askToEnd(pid: number, justBefore?: () => Promise<void>): Promise<string> {
   const script = `ObjC.import("AppKit");
+    $.NSFileHandle.fileHandleWithStandardInput.availableData;
     const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});
     app.isNil() ? "unknown" : String(app.terminate);`;
-  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdout: "pipe", stderr: "inherit" });
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+  if (justBefore) {
+    await Bun.sleep(2_000);
+    await justBefore();
+  }
+  child.stdin.write("now\n");
+  await child.stdin.end();
   const said = (await new Response(child.stdout).text()).trim();
   await child.exited;
   return said;
@@ -104,11 +113,13 @@ class App {
     const folder = resolve(this.file, "..");
     storage.clear();
     setOpenRoots([{ id: folder, path: folder }]);
-    const tab = { id: `${folder}::notes.md`, filePath: "notes.md", rootId: folder, fileName: "notes.md", isPinned: true, editorMode: "edit" as const };
+    const tab = { id: `${folder}::notes.md`, filePath: "notes.md", rootId: folder, fileName: "notes.md", isPinned: true, editorMode: "preview" as const };
     setTabSession({ tabs: [tab], activeTabId: tab.id }, "markdraw-tab-session-pane-0");
     const entries = Array.from({ length: storage.length }, (_, i) => storage.key(i)!).map((key) => [key, storage.getItem(key)]);
-    await this.read(`localStorage.clear(); for (const [key, value] of ${JSON.stringify(entries)}) localStorage.setItem(key, value); window.__before = true; setTimeout(() => location.reload(), 0); return true;`);
-    await until("notes.md in the editor", READY_MS, () => this.read(`return !window.__before && ${EDITOR}?.textContent === "old";`));
+    // As the page leaves: until then its own start still writes "no folder open".
+    await this.read(`addEventListener("pagehide", () => { localStorage.clear(); for (const [key, value] of ${JSON.stringify(entries)}) localStorage.setItem(key, value); }); window.__before = true; setTimeout(() => location.reload(), 0); return true;`);
+    // A file comes back in Preview, whatever mode it was left in.
+    await until("notes.md in the editor", READY_MS, () => this.read(`if (window.__before) return false; if (${EDITOR}?.textContent === "old") return true; [...document.querySelectorAll('[role="tab"]')].find((el) => el.textContent.trim() === "Edit" && !el.disabled && el.getAttribute("aria-disabled") !== "true" && el.getAttribute("aria-selected") !== "true")?.click(); return false;`));
   }
 
   /** Types at the end of the editor on the screen. */
@@ -132,14 +143,16 @@ class App {
     if (found !== true) throw new Error(`The question has no "${label}" button`);
   }
 
-  async ask(): Promise<void> {
-    const said = await askToEnd(this.process.pid);
+  async ask(justBefore?: () => Promise<void>): Promise<void> {
+    const said = await askToEnd(this.process.pid, justBefore);
     if (said !== "true") throw new Error(`The system did not send the request: ${said}`);
   }
 
   async ends(): Promise<number> {
     const before = Date.now();
     await until("the end of the process", END_MS, () => !this.isRunning);
+    const { exitCode, signalCode } = this.process;
+    if (exitCode !== 0) throw new Error(`the process did not end by itself: code ${exitCode}, signal ${signalCode}`);
     return Date.now() - before;
   }
 
@@ -154,6 +167,12 @@ class App {
     if (!this.isRunning) throw new Error("the process ended with the question open");
     const questions = await this.questions();
     if (questions.length !== 1 || !questions[0]!.includes(text)) throw new Error(`questions: ${JSON.stringify(questions)}`);
+  }
+
+  /** What the page shows and keeps, for the log of a failure. */
+  async seen(): Promise<string> {
+    if (!this.isRunning) return `the process ended: code ${this.process.exitCode}, signal ${this.process.signalCode}`;
+    return String(await this.read(`return JSON.stringify({ url: location.href, state: document.readyState, visibility: document.visibilityState, before: window.__before, storage: { ...localStorage }, editors: [...document.querySelectorAll(".cm-content")].map((el) => [el.textContent, el.getClientRects().length, getComputedStyle(el).visibility]), text: document.body.innerText.slice(0, 800) });`));
   }
 
   async stop(): Promise<void> {
@@ -176,8 +195,10 @@ const cases: Record<string, (app: App) => Promise<string>> = {
   },
   async "last-text"(app) {
     await app.open();
-    await app.type("typed just now");
-    await app.ask();
+    await app.ask(async () => {
+      await app.type("typed just now");
+      if (readFileSync(app.file, "utf8") !== "old\n") throw new Error("the autosave came first: this proves nothing");
+    });
     const ms = await app.ends();
     const text = readFileSync(app.file, "utf8");
     if (!text.includes("typed just now")) throw new Error(`the disk has ${JSON.stringify(text)}`);
@@ -250,6 +271,7 @@ for (const [name, run] of Object.entries(cases)) {
   } catch (error) {
     failures += 1;
     console.log(`FAIL ${name}: ${(error as Error).message}`);
+    if (app) console.log(`  ${await Promise.race([app.seen(), Bun.sleep(5_000).then(() => "the page says nothing")]).catch(String)}`);
   } finally {
     await app?.stop();
   }
