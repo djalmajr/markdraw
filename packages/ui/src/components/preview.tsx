@@ -794,7 +794,7 @@ function isSupportedHref(href: string): boolean {
   // Relative path where the last segment has no extension — could be a directory
   if (!path.includes("://")) {
     const lastSegment = path.split("/").pop() ?? "";
-    if (!lastSegment.includes(".")) return true;
+    if (!lastSegment.includes(".") || lastSegment === "." || lastSegment === "..") return true;
   }
   return false;
 }
@@ -817,9 +817,12 @@ function normalizeHref(href: string): { path: string; fragment: string | null } 
 }
 
 /**
- * Resolve a relative link target against the current file's directory.
+ * Resolve a relative link target against the current file's directory. One that
+ * climbs out of the open folder keeps its `..`, and a whole path stays whole: the
+ * host asks the person about what is outside.
  */
 function resolveRelativePath(currentFilePath: string, target: string): string {
+  if (target.startsWith("/")) return target;
   const dirParts = currentFilePath.includes("/")
     ? currentFilePath.substring(0, currentFilePath.lastIndexOf("/")).split("/")
     : [];
@@ -827,7 +830,7 @@ function resolveRelativePath(currentFilePath: string, target: string): string {
   const targetParts = target.split("/");
 
   for (const part of targetParts) {
-    if (part === "..") {
+    if (part === ".." && dirParts.length > 0 && dirParts.at(-1) !== "..") {
       dirParts.pop();
     } else if (part !== "." && part !== "") {
       dirParts.push(part);
@@ -1545,7 +1548,8 @@ export function Preview(props: PreviewProps) {
       }
       // file:// → navigate if supported document
       if (href.startsWith("file://") && isSupportedHref(href.replace(/^file:\/\//, ""))) {
-        props.onNavigate(href);
+        const hash = href.indexOf("#");
+        props.onNavigate(hash < 0 ? href : href.slice(0, hash), normalizeHref(href).fragment);
       }
       // All other schemes (ftp, tel, slack, etc.) → blocked silently
       return;

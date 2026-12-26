@@ -442,6 +442,25 @@ describe("AppState — navigation slice (DJA-42)", () => {
     });
   });
 
+  it("the file that is open already is not a new entry, and what is ahead of it stays (MRK-70)", () => {
+    withState((state) => {
+      const push = (path: string, rootId = "r") => {
+        state.pushNavHistory({ entry: fsentry(path), rootId });
+        return [state.navStack().map((e) => `${e.rootId}:${e.path}`), state.navIndex()];
+      };
+      push("a.md");
+      expect(push("a.md")).toEqual([["r:a.md"], 0]);
+      push("b.md");
+      push("c.md");
+      state.setNavIndex(1);
+      expect(push("b.md")).toEqual([["r:a.md", "r:b.md", "r:c.md"], 1]);
+      expect(state.canGoForward()).toBe(true);
+      // The same path in another folder, and a file seen before, are new entries.
+      expect(push("b.md", "other")).toEqual([["r:a.md", "r:b.md", "other:b.md"], 2]);
+      expect(push("a.md")).toEqual([["r:a.md", "r:b.md", "other:b.md", "r:a.md"], 3]);
+    });
+  });
+
   it("canGoBack / canGoForward reflect the position inside the stack", () => {
     // Mutation captured: swapping `>` for `>=` in canGoBack would
     // allow back-stepping past index 0; the empty-stack branch above

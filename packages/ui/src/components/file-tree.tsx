@@ -12,7 +12,7 @@ import {
   createFileTreeExpansion,
   type FileTreeExpansion,
 } from "../composables/create-file-tree-expansion.ts";
-import { findEntryInTree } from "../composables/create-app-state.ts";
+import { computeVisiblePaths, findEntryInTree } from "../composables/create-app-state.ts";
 import { MenuCheckboxItem } from "@ui-sdk/solid/menu";
 import {
   DropdownMenu,
@@ -43,7 +43,6 @@ import IconClipboard from "~icons/lucide/clipboard-copy";
 import IconClipboardPaste from "~icons/lucide/clipboard-paste";
 import IconSparkles from "~icons/lucide/sparkles";
 import IconFolderX from "~icons/lucide/folder-x";
-import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 
 const TEXT_EDITING_KEYS = new Set([
@@ -124,69 +123,6 @@ interface FileTreeProps {
   showItemMenu?: boolean;
 }
 
-/**
- * Walk the tree and produce a Set of paths that should be visible given the
- * current filter flags and search text.
- *
- * The search text matches each entry's NAME or its workspace-relative PATH
- * (MRK-98), so a query containing "/" ("media/sample.png") finds the file;
- * the ancestor folders of a match stay visible through the `childrenVisible`
- * propagation below, exactly as they do for name matches.
- *
- * Returning a Set instead of transforming the entries keeps every FSEntry
- * reference stable across toggles — Solid's `<For>` reuses the existing
- * `FileTreeItem` instances, and we just flip a `Show` per item. Without
- * this, toggling Show All Files unmounts/remounts every visible item plus
- * its Kobalte ContextMenu/DropdownMenu, which is what made the screen
- * freeze on large trees.
- */
-function computeVisiblePaths(
-  entries: FSEntry[],
-  showAllDirs: boolean,
-  showAllFiles: boolean,
-  search: string,
-): Set<string> {
-  const result = new Set<string>();
-  const lowerSearch = search ? search.toLowerCase() : "";
-
-  function walk(list: FSEntry[]): boolean {
-    let anyVisible = false;
-    for (const entry of list) {
-      if (entry.kind === "directory") {
-        const childrenVisible = entry.children ? walk(entry.children) : false;
-        const dirAllowed = showAllDirs || childrenVisible;
-        const lowerPath = entry.path.toLowerCase();
-        const dirMatchesSearch =
-          !lowerSearch ||
-          entry.name.toLowerCase().includes(lowerSearch) ||
-          lowerPath.includes(lowerSearch);
-        if (dirAllowed && (!lowerSearch || childrenVisible || dirMatchesSearch)) {
-          result.add(entry.path);
-          anyVisible = true;
-        }
-      } else {
-        // MRK-96: the visible-type rule lives in the shared predicate so
-        // Quick Open (app-shell.tsx `quickOpenFiles`) honours the same
-        // "Show All Files" preference instead of re-listing extensions.
-        const typeAllowed = showAllFiles || isTreeVisibleFileType(entry.name);
-        const lowerPath = entry.path.toLowerCase();
-        const matchesSearch =
-          !lowerSearch ||
-          entry.name.toLowerCase().includes(lowerSearch) ||
-          lowerPath.includes(lowerSearch);
-        if (typeAllowed && matchesSearch) {
-          result.add(entry.path);
-          anyVisible = true;
-        }
-      }
-    }
-    return anyVisible;
-  }
-
-  walk(entries);
-  return result;
-}
-
 /** The folders of a tree, at every level. */
 function folderPaths(entries: FSEntry[]): string[] {
   return entries.flatMap((entry) =>
@@ -241,8 +177,8 @@ function fromRootDndId(dndId: unknown): string | null {
   return dndId.slice(ROOT_DND_PREFIX.length);
 }
 
-/** The requests for a name field whose place was already opened. Outside the
- *  tree: hiding and showing the sidebar mounts a new one. */
+/** The requests for a name field, and for a folder, whose place was already
+ *  opened. Outside the tree: hiding and showing the sidebar mounts a new one. */
 const openedRequests = new WeakSet<object>();
 
 /** The document the tree followed last. Outside the tree, for the same reason:
@@ -985,6 +921,33 @@ export function FileTree(props: FileTreeProps) {
       if (another || isBackAtDocument(root, selected)) setOpenedFolder(null);
       else if (focusedPath() !== null) return; // only a folder was selected
       selectNode(sel, root ?? activeRootId(), true);
+    },
+  );
+
+  // A link to a folder. After the effects of the document: with the sidebar just
+  // shown, they take the tree to the document first.
+  createEffect(
+    () => app.folderToShow?.() ?? null,
+    (target) => {
+      if (!target || openedRequests.has(target)) return;
+      openedRequests.add(target);
+      untrack(() => {
+        const { rootId, path } = target;
+        const root = findRoot(rootId);
+        if (!root) return;
+        if (path && isFiltering() && !computeVisiblePaths(
+          root.entries, props.showAllDirs ?? false, props.showAllFiles ?? false, filterText(),
+        ).has(path)) setFilterText("");
+        if (root.collapsed) props.onToggleRootCollapsed?.(rootId);
+        const folders = path ? path.split("/") : [];
+        expansion.expandPaths(rootId, folders.map((_, i) => folders.slice(0, i + 1).join("/")));
+        selectNode(path, rootId);
+      });
+      // After the row is on the page.
+      queueMicrotask(() => {
+        navRef?.querySelector(".tree-item.focused, .workspace-root-header.workspace-root-active")
+          ?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+      });
     },
   );
 

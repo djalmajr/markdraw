@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, flush, onSettled, runWithOwner, untrack, type Setter } from "solid-js";
+import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
@@ -291,6 +292,69 @@ export function findEntryInTree(entries: FSEntry[], path: string): FSEntry | nul
     }
   }
   return null;
+}
+
+/**
+ * Walk the tree and produce a Set of paths that should be visible given the
+ * current filter flags and search text.
+ *
+ * The search text matches each entry's NAME or its workspace-relative PATH
+ * (MRK-98), so a query containing "/" ("media/sample.png") finds the file;
+ * the ancestor folders of a match stay visible through the `childrenVisible`
+ * propagation below, exactly as they do for name matches.
+ *
+ * Returning a Set instead of transforming the entries keeps every FSEntry
+ * reference stable across toggles — Solid's `<For>` reuses the existing
+ * `FileTreeItem` instances, and we just flip a `Show` per item. Without
+ * this, toggling Show All Files unmounts/remounts every visible item plus
+ * its Kobalte ContextMenu/DropdownMenu, which is what made the screen
+ * freeze on large trees.
+ */
+export function computeVisiblePaths(
+  entries: FSEntry[],
+  showAllDirs: boolean,
+  showAllFiles: boolean,
+  search: string,
+): Set<string> {
+  const result = new Set<string>();
+  const lowerSearch = search ? search.toLowerCase() : "";
+
+  function walk(list: FSEntry[]): boolean {
+    let anyVisible = false;
+    for (const entry of list) {
+      if (entry.kind === "directory") {
+        const childrenVisible = entry.children ? walk(entry.children) : false;
+        const dirAllowed = showAllDirs || childrenVisible;
+        const lowerPath = entry.path.toLowerCase();
+        const dirMatchesSearch =
+          !lowerSearch ||
+          entry.name.toLowerCase().includes(lowerSearch) ||
+          lowerPath.includes(lowerSearch);
+        if (dirAllowed && (!lowerSearch || childrenVisible || dirMatchesSearch)) {
+          result.add(entry.path);
+          anyVisible = true;
+        }
+      } else {
+        // MRK-96: the visible-type rule lives in the shared predicate so
+        // Quick Open (app-shell.tsx `quickOpenFiles`) honours the same
+        // "Show All Files" preference instead of re-listing extensions.
+        const typeAllowed = showAllFiles || isTreeVisibleFileType(entry.name);
+        const lowerPath = entry.path.toLowerCase();
+        const matchesSearch =
+          !lowerSearch ||
+          entry.name.toLowerCase().includes(lowerSearch) ||
+          lowerPath.includes(lowerSearch);
+        if (typeAllowed && matchesSearch) {
+          result.add(entry.path);
+          anyVisible = true;
+        }
+      }
+    }
+    return anyVisible;
+  }
+
+  walk(entries);
+  return result;
 }
 
 /** One ordered right-panel strip tab (an open special pane or a chat session). */
@@ -1864,6 +1928,10 @@ export function createAppState(config: AppStateConfig) {
   }
 
   function pushNavHistory({ entry, rootId }: PushNavHistoryParams) {
+    // The entry of now, asked for again: "Go back" would lead to where the person
+    // is, and what is ahead would be lost (MRK-70).
+    const current = navStack()[navIndex()];
+    if (current && current.path === entry.path && current.rootId === rootId) return;
     const stack = navStack().slice(0, navIndex() + 1);
     stack.push({ path: entry.path, rootId });
     setNavStack(stack);
@@ -2100,6 +2168,25 @@ export function createAppState(config: AppStateConfig) {
       return;
     }
     setRootOrder(validIds);
+  }
+
+  const [folderToShow, setFolderToShow] = createSignal<QualifiedPath | null>(null);
+
+  /** Leads the person to a folder in the tree: `path` is "" for the open folder
+   *  itself. False, with nothing changed, when the tree does not list it. The tree
+   *  can be off the page, so it follows the request when it is there. */
+  function showFolder({ rootId, path }: QualifiedPath): boolean {
+    const root = roots().get(rootId);
+    if (!root) return false;
+    if (path) {
+      const listed = computeVisiblePaths(root.entries, showAllDirs(), showAllFiles(), "");
+      if (findEntryInTree(root.entries, path)?.kind !== "directory" || !listed.has(path)) return false;
+    }
+    // Reader mode hides the side bar too.
+    if (readerMode()) setReaderMode(false);
+    setSidebarVisible(true);
+    setFolderToShow({ rootId, path });
+    return true;
   }
 
   /**
@@ -3290,6 +3377,8 @@ export function createAppState(config: AppStateConfig) {
     onTocResizeReset,
     onTocResizeStart,
     pushNavHistory,
+    folderToShow,
+    showFolder,
     rewriteTabPaths,
     followDocument,
     pushRecentFile,

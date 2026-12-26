@@ -1026,5 +1026,9 @@
   "reply_link_file_and_folder": "The assistant's reply links to this file:\n{path}\nIts folder joins your open folders, and the assistant can then read everything in it.",
   "reply_link_folder_title": "Open a folder outside your folders?",
   "reply_link_folder": "The assistant's reply links to this folder:\n{path}\nIt joins your open folders, and the assistant can then read everything in it.",
-  "reply_link_open": "Open"
+  "reply_link_open": "Open",
+  "folder_link_hidden": "The folder “{name}” is hidden in the list.",
+  "document_link_file": "This link leads to this file:\n{path}\nOnce it is open, it can go to your AI provider with your next message.",
+  "document_link_file_and_folder": "This link leads to this file:\n{path}\nIts folder joins your open folders, and the assistant can then read everything in it.",
+  "document_link_folder": "This link leads to this folder:\n{path}\nIt joins your open folders, and the assistant can then read everything in it."
 }
