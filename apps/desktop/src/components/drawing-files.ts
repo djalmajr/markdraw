@@ -224,6 +224,11 @@ interface Change {
   /** The person accepted to lose this change, and the app may still end: nothing
    *  writes it by itself. A new stroke, or `resume`, ends that. */
   refused?: boolean;
+  /** A page that ended had it. */
+  cameBack: boolean;
+  /** It came back, and the person neither changed nor saved it since: nothing
+   *  writes it by itself, and nothing forgets it. */
+  waits: boolean;
   /** What was handed to the disk without a good answer: the file may have it, or
    *  only its start. */
   tried: string[];
@@ -266,6 +271,8 @@ export function createDrawingFiles(disk: {
   let quiet = 0;
   /** Writes that reached the disk. */
   let landings = 0;
+  /** The files that have what was drawn in this page. */
+  const drawnHere = new Set<string>();
   // `held` changes outside of any computation; this tells the readers.
   const [version, setVersion] = createSignal(0);
   const publish = () => queueMicrotask(() => setVersion((value) => value + 1));
@@ -280,7 +287,7 @@ export function createDrawingFiles(disk: {
     clearTimeout(change.timer);
     if (!isCurrent(change)) return;
     changes.delete(change.path);
-    if (change.held) publish();
+    publish();
   }
 
   /** The whole text that a change writes. */
@@ -332,6 +339,7 @@ export function createDrawingFiles(disk: {
    *  for all of them when the person chose it. */
   function landed(change: Change, content: string) {
     landings += 1;
+    drawnHere.add(change.path);
     const before = change.source.seen;
     for (const file of open) {
       if (file.path === change.path && (change.chosen || before === undefined || file.seen === before)) file.seen = content;
@@ -427,19 +435,29 @@ export function createDrawingFiles(disk: {
   /** Also a change that the disk refused, or that was held: the file may have
    *  changed since. */
   function saveAgain(change: Change): Promise<void> {
+    change.waits = false;
     if (change.failed || change.held) change.dirty = true;
     return save(change);
   }
 
   /** Holds a change that waits, if the file has the text of somebody else. It
    *  writes nothing: our own writes bring us here too, and the person may be
-   *  drawing. */
+   *  drawing. One that came back also learns that the file has it, or has again the
+   *  text it was drawn over. */
   async function check(change: Change): Promise<void> {
     await relocated(change);
     while (change.writing) await change.writing;
     if (!isCurrent(change)) return;
     change.writing = readDisk(change).then((found) => {
-      if (isCurrent(change) && verdictOf(change, found) === "hold") hold(change);
+      if (!isCurrent(change)) return;
+      const verdict = verdictOf(change, found);
+      if (verdict === "hold") return hold(change);
+      if (!change.waits) return;
+      if (verdict === "same") return forget(change);
+      if (!change.held) return;
+      change.held = false;
+      change.failed = true;
+      publish();
     }, () => {}).finally(() => { change.writing = undefined; });
     await change.writing;
   }
@@ -447,7 +465,7 @@ export function createDrawingFiles(disk: {
   /** The watcher saw changes in the files that `matches` accepts. */
   function changedOnDisk(matches: (path: string) => boolean): void {
     for (const change of changes.values()) {
-      if (matches(change.path)) void (change.held ? saveAgain(change) : check(change));
+      if (matches(change.path)) void (change.held && !change.waits ? saveAgain(change) : check(change));
     }
   }
 
@@ -467,6 +485,7 @@ export function createDrawingFiles(disk: {
     if (!isCurrent(change) || !change.held) return;
     change.chosen = true;
     change.refused = false;
+    change.waits = false;
     change.dirty = true;
     await writeNow(change);
   }
@@ -537,14 +556,15 @@ export function createDrawingFiles(disk: {
         let change = changes.get(file.path);
         if (!change) {
           change = {
-            path: file.path, scene, order, dirty: true, failed: false, source: file, held: false, chosen: false, tried: [], onError,
+            path: file.path, scene, order, dirty: true, failed: false, source: file, held: false, chosen: false, cameBack: false, waits: false, tried: [], onError,
           };
           changes.set(file.path, change);
         }
-        Object.assign(change, { scene, content: undefined, order, dirty: true, refused: false, source: file, onError });
+        Object.assign(change, { scene, content: undefined, order, dirty: true, refused: false, waits: false, source: file, onError });
         // While it is held, the text to keep is the one of somebody else.
         if (!change.held) setBase(change, file.seen);
         clearTimeout(change.timer);
+        publish();
         const pending = change;
         change.timer = setTimeout(() => void save(pending), WRITE_DELAY_MS);
       },
@@ -558,7 +578,7 @@ export function createDrawingFiles(disk: {
       close() {
         if (!open.delete(file)) return;
         const change = changes.get(file.path);
-        if (!change) return;
+        if (!change || change.waits) return;
         void saveAgain(change).then(() => {
           // Nobody is left to try again; the host was told about the failure.
           if (change.failed && ![...open].some(({ path }) => path === change.path)) forget(change);
@@ -592,7 +612,7 @@ export function createDrawingFiles(disk: {
         forget(change);
         if (to === null) continue;
         change.path = to + change.path.slice(from.length);
-        change.dirty = true;
+        change.dirty = !change.waits;
         // Two canvases can change the file while it moves, one under each name.
         // The newer change stays.
         const other = changes.get(change.path);
@@ -704,16 +724,43 @@ export function createDrawingFiles(disk: {
     return change && contentOf(change);
   };
 
+  /** Every change that is not on disk yet: only what the person drew, and the text
+   *  it was drawn over, which has the rest. `to` is the name that its file is
+   *  getting: a tab can have it already. */
+  const waiting = (): { path: string; to?: string; scene: string; seen: string; cameBack: boolean }[] =>
+    (version(), [...changes.values()].map(({ path, scene, source, cameBack }) => {
+      const moving = [...relocations].find(({ from, to }) => to !== null && isWithin(path, from));
+      return { path, to: moving && moving.to + path.slice(moving.from.length), scene, seen: source.seen ?? "", cameBack };
+    }));
+
+  /** Something that the person drew in this page is in the file, or on its way. */
+  const isDrawnHere = (path: string): boolean => changes.has(path) || drawnHere.has(path);
+
+  /** A change of a page that ended is here again, also on the canvas that shows its
+   *  file. The person is asked if the file has another text. */
+  async function giveBack(path: string, scene: string, seen: string, onError: Change["onError"]): Promise<void> {
+    if (changes.has(path)) return;
+    const change: Change = {
+      path, scene, order: ++lastOrder, dirty: false, failed: true, source: { path, seen, reload: () => {} }, held: false, chosen: false, cameBack: true, waits: true, tried: [], onError,
+    };
+    if ("scene" in parseDrawing(seen)) setBase(change, seen);
+    changes.set(path, change);
+    publish();
+    for (const file of open) if (file.path === path) file.reload();
+    await check(change);
+  }
+
   /** The host replaced the file, or the person gave the change up: it is not
    *  written any more. */
   function replaced(path: string): void {
     const change = changes.get(path);
     if (change) forget(change);
+    drawnHere.delete(path);
   }
 
   return {
-    open: openFile, changedOnDisk, hasUnseenText, heldChanges, isHeld, isStuck, keep, refuse, relocate, replaced, resume, saveAll,
-    saveFile, silence, trySave, unsaved, unsavedChanges, useDisk,
+    open: openFile, changedOnDisk, giveBack, hasUnseenText, heldChanges, isDrawnHere, isHeld, isStuck, keep, refuse, relocate,
+    replaced, resume, saveAll, saveFile, silence, trySave, unsaved, unsavedChanges, useDisk, waiting,
   };
 }
 

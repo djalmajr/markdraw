@@ -111,6 +111,9 @@ export interface OpenCopy {
   unsaved: boolean;
   /** Nothing writes this tab (create-tab-store.ts). */
   held: boolean;
+  /** The text came back from a page that ended, and the person neither changed nor
+   *  saved it: only they write it. */
+  asItCame: boolean;
   /** The pane shows another file than its tab: the text may be of that one. */
   inTransition: boolean;
 }
@@ -132,6 +135,7 @@ export function openCopiesWhere(panes: readonly PaneStore[], which: (tab: TabSta
           saved,
           unsaved: text !== saved,
           held: tab.held ?? false,
+          asItCame: !!tab.cameBack && text === tab.cameBack.text && saved === tab.cameBack.base,
           inTransition: shown && pane.selectedFile()?.path !== tab.filePath,
         };
       });
@@ -176,7 +180,8 @@ export interface SaveFailuresDeps {
   panes: () => readonly PaneStore[];
   rootPathOf: (rootId: string) => string | undefined;
   /** Saves the text of one tab; null when it has none to save (folder.ts). */
-  saveTab: (tab: TabRef) => Promise<SaveResult | null>;
+  /** `caller`: "look" when nobody asked (folder.ts). */
+  saveTab: (tab: TabRef, caller?: "look") => Promise<SaveResult | null>;
   /** The two choices of a held tab (folder.ts). */
   keepText: (tab: TabRef) => Promise<unknown>;
   useDiskText: (tab: TabRef) => Promise<unknown>;
@@ -487,7 +492,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
       // because of the answer: with reads that fail it would never end.
       if (tabs === looked) return;
       looked = tabs;
-      queueMicrotask(() => { for (const { ref } of unsettled()) void deps.saveTab(ref); });
+      queueMicrotask(() => { for (const { ref } of unsettled()) void deps.saveTab(ref, "look"); });
     },
   );
 

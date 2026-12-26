@@ -100,6 +100,8 @@ mod file_queue;
 use file_queue::Place;
 mod files_to_open;
 use files_to_open::{FilesToOpen, SentFile};
+mod unsaved_text;
+use unsaved_text::{Kept, Unsaved, UnsavedText};
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
 mod window_caps;
@@ -1824,6 +1826,26 @@ fn file_opened(files: tauri::State<'_, FilesToOpen>, path: String) {
     files.opened(&path);
 }
 
+/// The unsaved text of the page before this one. Null where nothing brings a
+/// page back (`page_ends.rs` is Linux only): the page then sends no list.
+#[tauri::command]
+fn unsaved_text_read(app: tauri::AppHandle) -> Option<Kept> {
+    #[cfg(target_os = "linux")]
+    let came_back = app.state::<page_ends::PageEnds>().take_came_back();
+    #[cfg(not(target_os = "linux"))]
+    let came_back = false;
+    cfg!(target_os = "linux").then(|| app.state::<UnsavedText>().read(came_back))
+}
+
+#[tauri::command]
+fn unsaved_text_replace(
+    kept: tauri::State<'_, UnsavedText>,
+    page: u64,
+    tabs: Vec<Unsaved>,
+) -> bool {
+    kept.replace(page, tabs)
+}
+
 /// An e2e run keeps its window out of the way. `scripts/run-e2e.sh` always
 /// exports this port; `bun run dev:app` does not. `MARKDRAW_BACKGROUND=0`
 /// opens the window in front, to watch a run or walk through the app by hand.
@@ -2250,6 +2272,7 @@ pub fn run() {
         .manage(Mutex::new(None::<mcp_server::AppEndpoint>))
         .manage(WindowMemory::default())
         .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
+        .manage(UnsavedText::default())
         .manage(WatcherHolder(WatchSlot::new()))
         .manage(DirWatcherHolder(WatchSlot::new()))
         .manage(McpManager::default())
@@ -2275,6 +2298,8 @@ pub fn run() {
             get_startup_args,
             files_sent_to_open,
             file_opened,
+            unsaved_text_read,
+            unsaved_text_replace,
             set_dock_visible,
             toggle_maximize_instant,
             window_is_maximized,

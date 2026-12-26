@@ -986,5 +986,9 @@
   "save_changed_drawing_drop_confirm": "Drop the changes",
   "safe_opening_title": "The window stopped several times",
   "safe_opening_files": "Your tabs were not opened, because one of these files may be the cause: {files}. Open them from the file tree.",
-  "safe_opening_no_files": "No file was open."
+  "safe_opening_no_files": "No file was open.",
+  "window_back_title": "The window came back",
+  "window_back_stopped": "The part of the window that shows your documents stopped, and was opened again.",
+  "window_back_unsaved": "What you had not saved is open again. It is still not saved.",
+  "safe_opening_unsaved": "Open the unsaved text"
 }

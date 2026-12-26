@@ -286,6 +286,7 @@ function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeH
         includePaths: tab.includePaths,
         needsLoad: false,
         ...(tab.held ? { held: true } : {}),
+        cameBack: tab.cameBack,
         ...(survivor.needsLoad ? { diskChange: tab.diskChange } : {}),
       });
       // A clean survivor may be the pane's preview tab (single-click open):
@@ -348,6 +349,7 @@ function openMergedTab(source: PaneStore, target: PaneStore, tab: TabState, buff
     needsLoad: tab.needsLoad,
     diskChange: tab.diskChange,
     held: tab.held,
+    cameBack: tab.cameBack,
   });
   return id;
 }

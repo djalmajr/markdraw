@@ -35,6 +35,24 @@ describe("Toaster + showToast — public API", () => {
     expect(item.querySelector('[data-slot="toast-description"]')!.textContent).toBe("/docs/missing.md");
   });
 
+  it("has a button only when it has an action, which runs once and closes the toast", () => {
+    const { baseElement } = render(() => <Toaster />);
+    showToast({ title: "Plain", duration: Infinity });
+    flush();
+    expect(baseElement.querySelector('[data-slot="toast-action"]')).toBeNull();
+    let runs = 0;
+    showToast({ title: "Kept", duration: Infinity, action: { label: "Open it", onAction: () => { runs += 1; } } });
+    flush();
+    const button = baseElement.querySelector<HTMLElement>('[data-slot="toast-action"]')!;
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.textContent).toBe("Open it");
+    fireEvent.click(button);
+    flush();
+    expect(runs).toBe(1);
+    expect(baseElement.querySelector('[data-slot="toast-action"]')).toBeNull();
+    expect(baseElement.textContent).toContain("Plain");
+  });
+
   it("maps variants to SDK types with text-only title and description", () => {
     const { baseElement } = render(() => <Toaster />);
     showToast({

@@ -45,6 +45,8 @@ struct Rule {
     ends: Vec<Instant>,
     safe: Option<Safe>,
     leaving: bool,
+    /// It ended, and the page that comes next did not ask yet.
+    came_back: bool,
 }
 
 impl Rule {
@@ -53,6 +55,7 @@ impl Rule {
         if self.leaving || reason == WebProcessTerminationReason::TerminatedByApi {
             return None;
         }
+        self.came_back = true;
         let recent = |then: Instant| now.saturating_duration_since(then) < WINDOW;
         if let Some(Safe { opens, ended }) = self.safe.take() {
             if recent(opens) {
@@ -88,6 +91,11 @@ pub struct PageEnds(Arc<Mutex<Rule>>);
 impl PageEnds {
     fn rule(&self) -> MutexGuard<'_, Rule> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the page that asks came after one that ended by itself.
+    pub fn take_came_back(&self) -> bool {
+        std::mem::take(&mut self.rule().came_back)
     }
 
     /// From the moment the app leaves, the end of the page is wanted.
@@ -239,6 +247,17 @@ mod tests {
     fn a_safe_page_that_lived_a_minute_starts_the_count_again() {
         let found = ends_at(&mut Rule::default(), Instant::now(), [0, 0, 0, 60, 61, 62]);
         assert_eq!(found[2..], [safe_after(0), AGAIN, AGAIN, safe_after(0)]);
+    }
+
+    #[test]
+    fn only_the_page_after_an_end_is_told_that_it_came_back() {
+        let ends = PageEnds::default();
+        assert!(!ends.take_came_back());
+        ends.rule().ended(TerminatedByApi, Instant::now());
+        assert!(!ends.take_came_back());
+        ends.rule().ended(Crashed, Instant::now());
+        assert!(ends.take_came_back());
+        assert!(!ends.take_came_back());
     }
 
     #[test]
