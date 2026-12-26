@@ -227,6 +227,7 @@
   "save_failed_no_space": "No queda espacio en el disco.",
   "save_failed_no_permission": "El archivo o la carpeta es de solo lectura, o no tienes permiso para escribir ahí.",
   "save_failed_missing": "El archivo o la carpeta ya no está ahí.",
+  "save_failed_no_answer": "El disco no respondió.",
   "save_failed_other": "El sistema respondió: {message}.",
   "save_failed_text_kept": "Tu texto sigue aquí.",
   "save_failed_retry": "Reintentar",

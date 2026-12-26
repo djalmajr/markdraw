@@ -2,6 +2,7 @@ import "../lib/happy-dom-nodes.ts";
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
+import { toast } from "@ui-sdk/solid/toast";
 import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import type { AIProvider } from "@markdraw/ai/types.ts";
@@ -5335,6 +5336,11 @@ describe("the mounted app restores the saved session at startup", () => {
           return disk.get(arg.path);
         });
         case "trash_path": return run(() => { disk.delete(`${arg.root}/${arg.relative}`); });
+        case "rename_file": return run(() => {
+          const from = `${arg.root}/${arg.oldRelative}`;
+          disk.set(`${arg.root}/${arg.newRelative}`, disk.get(from)!);
+          disk.delete(from);
+        });
         case "write_file":
           return run(async () => {
             await held.get(`write ${arg.path}`);
@@ -6114,6 +6120,710 @@ describe("the mounted app restores the saved session at startup", () => {
       }, APP_TIMEOUT);
     });
 
+    // The review of MRK-199: a change that is not on the disk stays in the queue
+    // until it lands, or the person gives it up by name.
+    describe("a drawing that is not on the disk stays until the person gives it up (MRK-199)", () => {
+      const TWO = `${workspace}/two.excalidraw`;
+      const NEW = `${workspace}/new.excalidraw`;
+      const CLOSE = "Save and close";
+      const DENIED = "The file or its folder is read-only, or you do not have permission to write there.";
+      const SILENT = "The disk did not answer.";
+      const CHANGED = "The file was changed somewhere else after the last save.";
+      const TAB_STAYED = "Could not save one.excalidraw — the tab stayed open.";
+      const FOLDER_STAYED = "Could not save one.excalidraw — the workspace stayed open.";
+
+      let releases: (() => void)[] = [];
+      /** The writes of `path` do not end until the test lets them. */
+      function hang(path: string) {
+        const write = Promise.withResolvers<void>();
+        releases.push(write.resolve);
+        held.set(`write ${path}`, write.promise);
+        return write;
+      }
+      // The queue and the messages are shared by all the tests of this file.
+      afterEach(async () => {
+        held.clear();
+        for (const release of releases) release();
+        releases = [];
+        await pass(1_000);
+        while (dialogs(FAILED).length > 0) await press(FAILED, "OK");
+        toast.dismiss();
+        await settleApp();
+      });
+
+      const toasts = () => document.querySelector('[aria-label="Notifications"]')?.textContent ?? "";
+      const questions = () => Array.from(document.querySelectorAll<HTMLElement>('[role="alertdialog"]'), (el) =>
+        el.querySelector("h2")?.textContent ?? el.textContent);
+      const waiting = () => drawingFiles.unsavedChanges().map(({ path }) => path.slice(workspace.length + 1));
+      const names = (pane: number) => Array.from(document.querySelectorAll(`[data-pane-index="${pane}"] [data-tab-id]`), (el) =>
+        el.getAttribute("data-tab-id")!.split("::")[1]!);
+      const shown = (pane: number) =>
+        (document.querySelector(`[data-pane-index="${pane}"] z-frame`) as unknown as { drawingData?: { elements: { id: string }[] } } | null)
+          ?.drawingData?.elements.map(({ id }) => id);
+      const closeTab = async (pane = 1, name = "one.excalidraw") => {
+        document.querySelector<HTMLElement>(`[data-pane-index="${pane}"] [data-tab-id$="${name}"] .tab-bar-item-close`)!.click();
+        await settleApp();
+      };
+      const clickOn = async (el: HTMLElement) => {
+        for (const type of ["pointerdown", "pointerup", "click"]) el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }));
+        await pass(50);
+      };
+      const closeFolder = async () => {
+        await clickOn(document.querySelector<HTMLElement>('[aria-label="Workspace actions"]')!);
+        await clickOn(Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((el) => el.textContent?.trim() === "Close Workspace")!);
+      };
+      const close = { tab: () => closeTab(), folder: closeFolder };
+      const treeRow = () => Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
+        .find((el) => el.textContent === "one.excalidraw")!.closest<HTMLElement>(".tree-item")!;
+      const save = async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
+        await settleApp();
+      };
+      const rename = async () => {
+        const row = treeRow();
+        row.dispatchEvent(new Event("tree-rename"));
+        await settleApp();
+        const label = row.querySelector<HTMLElement>(".tree-name")!;
+        label.textContent = "new.excalidraw";
+        label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await settleApp();
+      };
+      /** Longer than the wait for a write and its second try. */
+      const failed = () => pass(1_000);
+      /** The message about the first failure of a file. */
+      const readFailure = async () => {
+        await failed();
+        expect(dialogs(FAILED)[0]!.textContent).toContain("Permission denied (os error 13)");
+        await press(FAILED, "OK");
+      };
+      async function refusedDrawing() {
+        await mount("one.excalidraw");
+        refuse(DRAWING);
+        await draw(1, ["one", "last"]);
+        await readFailure();
+      }
+      /** Two drawings on the screen: `two` on the left, `one` on the right. */
+      async function mountBoth() {
+        await mount("one.excalidraw");
+        disk.set(TWO, disk.get(DRAWING)!);
+        await treeEvent(TWO);
+        await openTreeFile(0, "two.excalidraw");
+        await pass(300);
+      }
+      /** The page before ended with a stroke in `one`, whose tab nobody opened yet. */
+      async function mountCameBack() {
+        // This page has drawn nothing yet, whatever the tests before did.
+        drawingFiles.replaced(DRAWING);
+        const [left, beta, one] = ["alpha.md", "beta.md", "one.excalidraw"].map((name) => persistedTab(workspace, name));
+        const place = {
+          kind: "drawing", pane: 1, index: 1, active: false, mode: "preview", tabId: one!.id,
+          rootId: workspace, rootPath: workspace, path: "one.excalidraw", name: "one.excalidraw", held: false,
+        };
+        const content = { text: JSON.stringify({ type: "excalidraw", elements: [box("one"), box("last")] }), base: JSON.stringify({ type: "excalidraw", elements: [box("one")] }) };
+        localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+        setOpenRoots([{ id: workspace, path: workspace }]);
+        setTabSession({ tabs: [left!], activeTabId: left!.id }, sessionKey);
+        setTabSession({ tabs: [beta!, one!], activeTabId: beta!.id }, "markdraw-tab-session-pane-1");
+        await mountApp({
+          answer: (command, args) => command === "unsaved_text_read"
+            ? Promise.resolve({ page: 2, cameBack: true, tabs: [{ key: 1, place, content }] })
+            : answerSystem(command, args),
+          transformCallback: (callback) => callbacks.push(callback),
+        });
+        await pass(50);
+        await systemReady();
+        await pass(1_000);
+        toast.dismiss();
+        await settleApp();
+        expect([waiting(), names(1)]).toEqual([["one.excalidraw"], ["beta.md", "one.excalidraw"]]);
+      }
+
+      // F1, F8.
+      describe.each([["tab", TAB_STAYED], ["folder", FOLDER_STAYED]] as const)("the close of the %s says why it stays open", (what, title) => {
+        it("the disk refuses it, also when the stroke came just before", async () => {
+          await mount("one.excalidraw");
+          refuse(DRAWING);
+          await draw(1, ["one", "last"]);
+          await close[what]();
+          await tried();
+          await press(FILES, CLOSE);
+          await tried();
+          expect(toasts()).toContain(title + DENIED);
+          expect([questions(), names(1), waiting()]).toEqual([[], ["one.excalidraw"], ["one.excalidraw"]]);
+          // The person read the reason: the next try does not tell it again.
+          await pass(12_000);
+          expect(questions()).toEqual([]);
+          held.clear();
+          await pass(5_500);
+          expect([drawn(), waiting()]).toEqual([["one", "last"], []]);
+        }, APP_TIMEOUT);
+
+        it("its write hangs, and the tab stays until the disk answers", async () => {
+          await mount("one.excalidraw");
+          const write = hang(DRAWING);
+          await draw(1, ["one", "last"]);
+          await close[what]();
+          await pass(2_100);
+          await press(FILES, CLOSE);
+          await pass(1_800);
+          expect(toasts()).toBe("");
+          await pass(300);
+          expect(toasts()).toContain(title + SILENT);
+          expect([questions(), names(1), waiting()]).toEqual([[], ["one.excalidraw"], ["one.excalidraw"]]);
+          write.resolve();
+          await settleApp();
+          await close[what]();
+          await pass(300);
+          expect([questions(), drawn(), document.querySelector('[data-tab-id$="one.excalidraw"]'), calls("write_file").length])
+            .toEqual([[], ["one", "last"], null, 1]);
+        }, APP_TIMEOUT);
+
+        it("the file has the change of somebody else", async () => {
+          await mount("one.excalidraw");
+          await draw(1, ["one", "last"]);
+          disk.set(DRAWING, JSON.stringify({ type: "excalidraw", elements: [box("theirs")] }));
+          await close[what]();
+          await tried();
+          await press(FILES, CLOSE);
+          await tried();
+          expect(toasts()).toContain(title + CHANGED);
+          expect([names(1), drawn()]).toEqual([["one.excalidraw"], ["theirs"]]);
+        }, APP_TIMEOUT);
+
+        // F3.
+        it.each(["a write that hung landed", "a new try saved it"])("%s while the question was open: it closes with no message", async (how) => {
+          await mount("one.excalidraw");
+          const write = hang(DRAWING);
+          if (how === "a new try saved it") refuse(DRAWING);
+          await draw(1, ["one", "last"]);
+          await close[what]();
+          await pass(2_100);
+          held.clear();
+          write.resolve();
+          await pass(5_000);
+          expect([questions(), drawn(), waiting()]).toEqual([[FILES], ["one", "last"], []]);
+          const writes = calls("write_file").length;
+          await press(FILES, CLOSE);
+          await tried();
+          expect([questions(), toasts(), document.querySelector('[data-tab-id$="one.excalidraw"]')]).toEqual([[], "", null]);
+          expect([drawn(), calls("write_file").length]).toEqual([["one", "last"], writes]);
+        }, APP_TIMEOUT);
+      });
+
+      // F2.
+      it.each(["nothing", "a stroke", "a close and Cancel", "Save", "another tab"])("after Cancelar of the exit and %s, it is still tried every 5 seconds", async (what) => {
+        await mount("one.excalidraw");
+        refuse(DRAWING);
+        await draw(1, ["one", "last"]);
+        await leave("tray");
+        await tried();
+        await press(FILES, "Cancel");
+        await readFailure();
+        await focusPane(1);
+        if (what === "a stroke") await draw(1, ["one", "last", "more"]);
+        if (what === "a close and Cancel") {
+          await closeTab();
+          await tried();
+          await press(FILES, "Cancel");
+        }
+        if (what === "Save") await save();
+        if (what === "another tab") await openTreeFile(1, "beta.md");
+        await tried();
+        const writes = calls("write_file").length;
+        await pass(20_000);
+        // Two writes for each try, 400 ms apart: three or four tries in 20 seconds.
+        const tries = (calls("write_file").length - writes) / 2;
+        expect(tries).toBeGreaterThanOrEqual(3);
+        expect(tries).toBeLessThanOrEqual(4);
+        expect(questions()).toEqual([]);
+        held.clear();
+        await pass(5_500);
+        expect([drawn(), waiting()]).toEqual([what === "a stroke" ? ["one", "last", "more"] : ["one", "last"], []]);
+      }, APP_TIMEOUT);
+
+      it("a rename that the system refuses does not end the new tries", async () => {
+        await refusedDrawing();
+        const no = Promise.reject("Permission denied (os error 13)");
+        no.catch(() => {});
+        held.set("rename_file", no);
+        await rename();
+        await pass(200);
+        expect([disk.has(NEW), waiting()]).toEqual([false, ["one.excalidraw"]]);
+        held.clear();
+        await pass(5_500);
+        expect([drawn(), waiting()]).toEqual([["one", "last"], []]);
+      }, APP_TIMEOUT);
+
+      it("the close waits for a stroke made during its write, and asks nothing", async () => {
+        await mount("one.excalidraw");
+        const write = hang(DRAWING);
+        await draw(1, ["one", "last"]);
+        await closeTab();
+        await pass(300);
+        await draw(1, ["one", "last", "more"]);
+        held.clear();
+        write.resolve();
+        await settleApp();
+        expect([questions(), names(1), drawn(), waiting()]).toEqual([[], [], ["one", "last", "more"], []]);
+      }, APP_TIMEOUT);
+
+      it("a disk that refused before, and does not answer now, is told as it is now", async () => {
+        await refusedDrawing();
+        hang(DRAWING);
+        await closeTab();
+        await pass(2_100);
+        await press(FILES, CLOSE);
+        await pass(2_100);
+        expect(toasts()).toContain(TAB_STAYED + SILENT);
+      }, APP_TIMEOUT);
+
+      it("a generation of the assistant that the disk refuses too leaves the change to be tried again", async () => {
+        await refusedDrawing();
+        const tool = (await mounted.config!.getAITools!()).find(({ name }) => name === "app__excalidraw_generate")!;
+        const spec = { nodes: [{ id: "a", lane: "left", title: "Generated" }], edges: [] };
+        let result: unknown;
+        void Promise.resolve(tool.execute({ spec, path: "one.excalidraw", mode: "append" })).then((value) => { result = value; });
+        await pass(2_000);
+        expect(result).toMatchObject({ ok: false });
+        expect([drawn(), waiting()]).toEqual([["one"], ["one.excalidraw"]]);
+        held.clear();
+        await pass(5_500);
+        expect([drawn(), waiting()]).toEqual([["one", "last"], []]);
+      }, APP_TIMEOUT);
+
+      // F4.
+      it.each(["refused", "hanging", "held"])("closing one of two panes asks nothing and drops nothing: %s", async (how) => {
+        await mount("one.excalidraw");
+        await openTreeFile(0, "one.excalidraw");
+        await pass(500);
+        const write = Promise.withResolvers<void>();
+        if (how === "refused") refuse(DRAWING);
+        if (how === "hanging") held.set(`write ${DRAWING}`, write.promise);
+        releases.push(write.resolve);
+        await draw(0, ["one", "last"]);
+        if (how === "held") disk.set(DRAWING, JSON.stringify({ type: "excalidraw", elements: [box("theirs")] }));
+        if (how === "refused") await readFailure();
+        else await tried();
+        await closeTab();
+        expect([questions(), document.querySelector('[data-pane-index="1"] [data-tab-id$="one.excalidraw"]')]).toEqual([[], null]);
+        await tried();
+        expect([questions(), toasts(), waiting()]).toEqual([[], "", ["one.excalidraw"]]);
+        // The pane that stays is the last one with the file: now it asks.
+        await closeTab(0);
+        await pass(2_100);
+        expect(questions()).toEqual([FILES]);
+        await press(FILES, "Cancel");
+        if (how === "held") {
+          Array.from(document.querySelectorAll<HTMLElement>('[data-slot="pane-notice"] button')).find((el) => el.textContent === "Keep mine")!.click();
+        }
+        held.clear();
+        write.resolve();
+        await pass(5_500);
+        expect([drawn(), waiting()]).toEqual([["one", "last"], []]);
+      }, APP_TIMEOUT);
+
+      // F5.
+      it.each(["the close", "the exit"])("a write that fails while the question of %s is open does not take its place", async (what) => {
+        await mount("one.excalidraw");
+        const write = hang(DRAWING);
+        await draw(1, ["one", "last"]);
+        await (what === "the close" ? closeTab() : leave("tray"));
+        await pass(2_100);
+        expect(questions()).toEqual([FILES]);
+        refuse(DRAWING);
+        write.reject("The network path was not found");
+        await pass(12_000);
+        expect([questions(), log.includes("exit 0"), names(1)]).toEqual([[FILES], false, ["one.excalidraw"]]);
+        await press(FILES, what === "the close" ? "Discard" : "Quit");
+        await pass(3_000);
+        expect([questions(), drawn()]).toEqual([[], ["one"]]);
+        if (what === "the close") expect([names(1), waiting()]).toEqual([[], []]);
+        else expect(log.at(-1)).toBe("exit 0");
+      }, APP_TIMEOUT);
+
+      it("Sair in the tray while the question of a close is open leaves that question alone", async () => {
+        await mount("one.excalidraw");
+        refuse(DRAWING);
+        await draw(1, ["one", "last"]);
+        await closeTab();
+        await tried();
+        await leave("tray");
+        await pass(8_000);
+        expect([questions(), log.includes("exit 0")]).toEqual([[FILES], false]);
+        await press(FILES, "Cancel");
+        // Nobody told the reason yet: the next try does.
+        await pass(5_500);
+        expect(questions()).toEqual([FAILED]);
+      }, APP_TIMEOUT);
+
+      it("a failure waits for the answer of any other question", async () => {
+        await mount("one.excalidraw");
+        refuse(DRAWING);
+        const other = confirm({ title: "Another question" });
+        await settleApp();
+        await draw(1, ["one", "last"]);
+        await failed();
+        expect(questions()).toEqual(["Another question"]);
+        await press("Another question", "Confirm");
+        expect(await other).toBe(true);
+        expect(questions()).toEqual([FAILED]);
+      }, APP_TIMEOUT);
+
+      it("a failure that waited says nothing when the drawing was saved meanwhile", async () => {
+        await mount("one.excalidraw");
+        refuse(DRAWING);
+        void confirm({ title: "Another question" });
+        await settleApp();
+        await draw(1, ["one", "last"]);
+        await failed();
+        held.clear();
+        await pass(5_500);
+        expect([questions(), drawn()]).toEqual([["Another question"], ["one", "last"]]);
+        await press("Another question", "Cancel");
+        await pass(1_000);
+        expect(questions()).toEqual([]);
+      }, APP_TIMEOUT);
+
+      // F6.
+      it.each(["Cancel", "Discard"])("a drawing that fails during the close of another one is told after the answer: %s", async (answer) => {
+        await mountBoth();
+        hang(DRAWING);
+        refuse(TWO);
+        await draw(1, ["one", "last"]);
+        await closeTab();
+        await draw(0, ["one", "lost"]);
+        await pass(2_100);
+        expect([questions(), dialogs(FILES)[0]!.textContent!.includes("two.excalidraw")]).toEqual([[FILES], false]);
+        await press(FILES, answer);
+        expect(questions()).toEqual([FAILED]);
+        expect(dialogs(FAILED)[0]!.textContent).toContain(TWO);
+        await press(FAILED, "OK");
+        await pass(12_000);
+        expect(questions()).toEqual([]);
+      }, APP_TIMEOUT);
+
+      it("a drawing that fails during a close that asks nothing is told at its end", async () => {
+        await mountBoth();
+        const write = hang(DRAWING);
+        refuse(TWO);
+        await draw(0, ["one", "lost"]);
+        await draw(1, ["one", "last"]);
+        await closeTab();
+        await pass(1_000);
+        expect(questions()).toEqual([]);
+        write.resolve();
+        await settleApp();
+        expect([names(1), drawn(), questions()]).toEqual([[], ["one", "last"], [FAILED]]);
+        expect(dialogs(FAILED)[0]!.textContent).toContain(TWO);
+      }, APP_TIMEOUT);
+
+      it("a failure that was told before does not keep the one of another drawing silent", async () => {
+        await mountBoth();
+        refuse(DRAWING);
+        await draw(1, ["one", "last"]);
+        await readFailure();
+        refuse(TWO);
+        void confirm({ title: "Another question" });
+        await settleApp();
+        await draw(1, ["one", "last", "more"]);
+        await draw(0, ["one", "lost"]);
+        await failed();
+        await press("Another question", "Cancel");
+        expect(questions()).toEqual([FAILED]);
+        expect(dialogs(FAILED)[0]!.textContent).toContain(TWO);
+      }, APP_TIMEOUT);
+
+      it("two drawings that fail in the same moment are both told", async () => {
+        await mountBoth();
+        for (const path of [DRAWING, TWO]) refuse(path);
+        await Promise.all([draw(0, ["one", "left"]), draw(1, ["one", "right"])]);
+        await pass(600);
+        // The second try of both hangs, and one answer of the disk ends the two.
+        const answer = Promise.withResolvers<void>();
+        for (const path of [DRAWING, TWO]) held.set(`write ${path}`, answer.promise);
+        await pass(400);
+        expect([calls("write_file").length, questions()]).toEqual([4, []]);
+        answer.reject("Permission denied (os error 13)");
+        await settleApp();
+        const told: string[] = [];
+        for (let i = 0; i < 2; i += 1) {
+          told.push(...[TWO, DRAWING].filter((path) => dialogs(FAILED)[0]?.textContent!.includes(path)));
+          await press(FAILED, "OK");
+        }
+        expect([told, questions()]).toEqual([[TWO, DRAWING], []]);
+      }, APP_TIMEOUT);
+
+      it("Cancelar of the exit tells nothing when the disk takes the drawing by then", async () => {
+        await mount("one.excalidraw");
+        refuse(DRAWING);
+        await draw(1, ["one", "last"]);
+        await leave("tray");
+        await tried();
+        held.clear();
+        await press(FILES, "Cancel");
+        expect(questions()).toEqual([]);
+        await pass(1_000);
+        expect([questions(), drawn()]).toEqual([[], ["one", "last"]]);
+      }, APP_TIMEOUT);
+
+      it("two failures are told one after the other", async () => {
+        await mountBoth();
+        for (const path of [DRAWING, TWO]) refuse(path);
+        void confirm({ title: "Another question" });
+        await settleApp();
+        await draw(0, ["one", "left"]);
+        await draw(1, ["one", "right"]);
+        await failed();
+        await press("Another question", "Cancel");
+        const told: boolean[][] = [];
+        for (let i = 0; i < 2; i += 1) {
+          expect(questions()).toEqual([FAILED]);
+          told.push([TWO, DRAWING].map((path) => dialogs(FAILED)[0]!.textContent!.includes(path)));
+          await press(FAILED, "OK");
+        }
+        expect([told, questions()]).toEqual([[[true, false], [false, true]], []]);
+      }, APP_TIMEOUT);
+
+      // F7.
+      it.each(["refused", "held"])("closing the tab of a drawing that came back, and that nobody opened, asks: %s", async (how) => {
+        if (how === "held") disk.set(DRAWING, JSON.stringify({ type: "excalidraw", elements: [box("theirs")] }));
+        await mountCameBack();
+        if (how === "refused") refuse(DRAWING);
+        const before = drawn();
+        await closeTab();
+        await tried();
+        expect(questions()).toEqual([FILES]);
+        await press(FILES, "Cancel");
+        expect([names(1), waiting(), drawn()]).toEqual([["beta.md", "one.excalidraw"], ["one.excalidraw"], before]);
+        await closeTab();
+        await tried();
+        await press(FILES, "Discard");
+        await pass(6_000);
+        expect([names(1), waiting(), drawn(), questions()]).toEqual([["beta.md"], [], before, []]);
+      }, APP_TIMEOUT);
+
+      it("closing the tab of a drawing that came back saves it, with no question, when the disk takes it", async () => {
+        await mountCameBack();
+        await closeTab();
+        await tried();
+        expect([questions(), names(1), waiting(), drawn()]).toEqual([[], ["beta.md"], [], ["one", "last"]]);
+      }, APP_TIMEOUT);
+
+      // The switch of a tab.
+      describe("another tab takes the place of a refused drawing", () => {
+        async function switched() {
+          await refusedDrawing();
+          await openTreeFile(1, "beta.md");
+          await tried();
+          expect([names(1), waiting(), shown(1)]).toEqual([["one.excalidraw", "beta.md"], ["one.excalidraw"], undefined]);
+        }
+
+        it("it opens again with the strokes, and is saved when the disk works again", async () => {
+          await switched();
+          await showTab(1, "one.excalidraw");
+          await pass(100);
+          expect(shown(1)).toEqual(["one", "last"]);
+          await showTab(1, "beta.md");
+          held.clear();
+          await pass(5_500);
+          expect([drawn(), waiting(), questions()]).toEqual([["one", "last"], [], []]);
+        }, APP_TIMEOUT);
+
+        it("the close of its tab asks", async () => {
+          await switched();
+          await closeTab();
+          await tried();
+          expect([questions(), names(1)]).toEqual([[FILES], ["one.excalidraw", "beta.md"]]);
+        }, APP_TIMEOUT);
+
+        it("the exit asks", async () => {
+          await switched();
+          await leave("tray");
+          await tried();
+          expect(dialogs(FILES)[0]!.textContent).toContain(filesText("one.excalidraw"));
+        }, APP_TIMEOUT);
+
+        it("somebody else changes the file meanwhile: the notice asks, and nothing is written over it", async () => {
+          await switched();
+          disk.set(DRAWING, JSON.stringify({ type: "excalidraw", elements: [box("theirs")] }));
+          held.clear();
+          await pass(5_500);
+          expect([drawn(), waiting()]).toEqual([["theirs"], ["one.excalidraw"]]);
+          await showTab(1, "one.excalidraw");
+          await pass(100);
+          expect(document.querySelector('[data-pane-index="1"] [data-slot="pane-notice"]')?.textContent).toContain(CHANGED);
+          expect(shown(1)).toEqual(["one", "last"]);
+        }, APP_TIMEOUT);
+      });
+
+      it("with everything saved, the close and the exit ask nothing and do not wait", async () => {
+        await mountBoth();
+        await draw(1, ["one", "last"]);
+        await pass(500);
+        expect(waiting()).toEqual([]);
+        await closeTab();
+        expect([questions(), names(1)]).toEqual([[], []]);
+        await leave("tray");
+        // Only the wait for the page of a drawing.
+        await pass(150);
+        expect([questions(), log.at(-1)]).toEqual([[], "exit 0"]);
+      }, APP_TIMEOUT);
+
+      // Each state against each gesture. `kept`: the changes that still wait.
+      describe("every state in every gesture", () => {
+        const states = {
+          refused: async () => { await refusedDrawing(); },
+          hanging: async () => {
+            await mount("one.excalidraw");
+            hang(DRAWING);
+            await draw(1, ["one", "last"]);
+            await failed();
+          },
+          held: async () => {
+            await mount("one.excalidraw");
+            await draw(1, ["one", "last"]);
+            disk.set(DRAWING, JSON.stringify({ type: "excalidraw", elements: [box("theirs")] }));
+            await tried();
+          },
+          "came back": async () => {
+            await mountCameBack();
+            refuse(DRAWING);
+          },
+        };
+        /** What the person was asked, and what was told, since the last call. */
+        const seen = () => {
+          const result = { asked: questions().filter((title) => title === FILES).length, told: [...questions().filter((title) => title !== FILES), toasts()].filter(Boolean) };
+          toast.dismiss();
+          return result;
+        };
+        const gestures = {
+          "another tab": async () => {
+            await showTab(1, "one.excalidraw");
+            await pass(100);
+            await openTreeFile(1, "beta.md");
+            await pass(2_100);
+            return [seen()];
+          },
+          "close the tab": async () => {
+            await closeTab();
+            await pass(2_100);
+            const first = seen();
+            await press(FILES, CLOSE);
+            await pass(2_100);
+            return [first, seen()];
+          },
+          "close the folder": async () => {
+            await closeFolder();
+            await pass(2_100);
+            const first = seen();
+            await press(FILES, CLOSE);
+            await pass(2_100);
+            return [first, seen()];
+          },
+          "close one of two panes": async () => {
+            await openTreeFile(0, "one.excalidraw");
+            await pass(500);
+            await closeTab();
+            await pass(2_100);
+            return [seen()];
+          },
+          "exit, Cancel": async () => {
+            await leave("tray");
+            await pass(2_100);
+            const first = seen();
+            await press(FILES, "Cancel");
+            await pass(2_100);
+            return [first, seen()];
+          },
+          "exit, Quit": async () => {
+            await leave("tray");
+            await pass(2_100);
+            const first = seen();
+            await press(FILES, "Quit");
+            await pass(2_100);
+            return [first, seen(), log.at(-1)];
+          },
+          rename: async () => {
+            await rename();
+            await pass(2_100);
+            return [seen(), disk.has(NEW) ? "renamed" : "not renamed"];
+          },
+          delete: async () => {
+            treeRow().dispatchEvent(new Event("tree-trash"));
+            await settleApp();
+            await press("one.excalidraw", "Move to Trash");
+            await pass(2_100);
+            return [seen(), disk.has(DRAWING) ? "not deleted" : "deleted"];
+          },
+        };
+        const nothing = { asked: 0, told: [] };
+        const question = { asked: 1, told: [] };
+        const says = (message: string) => ({ asked: 0, told: [message] });
+        // Where the strokes are: `kept` in memory, `file` on the disk.
+        const old = { kept: ["one.excalidraw"], file: ["one"] };
+        const theirs = { kept: ["one.excalidraw"], file: ["theirs"] };
+        const expected: Record<keyof typeof gestures, Record<keyof typeof states, unknown>> = {
+          "another tab": {
+            refused: { steps: [nothing], ...old }, hanging: { steps: [nothing], ...old },
+            held: { steps: [nothing], ...theirs }, "came back": { steps: [nothing], ...old },
+          },
+          "close the tab": {
+            refused: { steps: [question, says(TAB_STAYED + DENIED)], ...old }, hanging: { steps: [question, says(TAB_STAYED + SILENT)], ...old },
+            held: { steps: [question, says(TAB_STAYED + CHANGED)], ...theirs }, "came back": { steps: [question, says(TAB_STAYED + DENIED)], ...old },
+          },
+          "close the folder": {
+            refused: { steps: [question, says(FOLDER_STAYED + DENIED)], ...old }, hanging: { steps: [question, says(FOLDER_STAYED + SILENT)], ...old },
+            held: { steps: [question, says(FOLDER_STAYED + CHANGED)], ...theirs }, "came back": { steps: [question, says(FOLDER_STAYED + DENIED)], ...old },
+          },
+          "close one of two panes": {
+            refused: { steps: [nothing], ...old }, hanging: { steps: [nothing], ...old },
+            held: { steps: [nothing], ...theirs }, "came back": { steps: [nothing], ...old },
+          },
+          // The reason is told once for each file: only the one that came back was never refused before.
+          "exit, Cancel": {
+            refused: { steps: [question, nothing], ...old }, hanging: { steps: [question, nothing], ...old },
+            held: { steps: [question, nothing], ...theirs }, "came back": { steps: [question, says(FAILED)], ...old },
+          },
+          "exit, Quit": {
+            refused: { steps: [question, nothing, "exit 0"], ...old }, hanging: { steps: [question, nothing, "exit 0"], ...old },
+            held: { steps: [question, nothing, "exit 0"], ...theirs }, "came back": { steps: [question, nothing, "exit 0"], ...old },
+          },
+          // The disk refuses only the old name.
+          rename: {
+            refused: { steps: [nothing, "renamed"], kept: [], file: ["one", "last"] },
+            hanging: { steps: [nothing, "not renamed"], ...old },
+            held: { steps: [nothing, "renamed"], kept: ["new.excalidraw"], file: ["theirs"] },
+            "came back": { steps: [nothing, "renamed"], kept: ["new.excalidraw"], file: ["one"] },
+          },
+          delete: {
+            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [nothing, "not deleted"], ...old },
+            held: { steps: [nothing, "deleted"], kept: [], file: null }, "came back": { steps: [nothing, "deleted"], kept: [], file: null },
+          },
+        };
+        for (const gesture of Object.keys(gestures) as (keyof typeof gestures)[]) {
+          it.each(Object.keys(states) as (keyof typeof states)[])(`${gesture}: %s`, async (state) => {
+            await states[state]();
+            const steps = await gestures[gesture]();
+            const file = disk.get(disk.has(NEW) ? NEW : DRAWING);
+            expect({
+              steps, kept: waiting(),
+              file: file === undefined ? null : JSON.parse(file).elements.map(({ id }: { id: string }) => id),
+            }).toEqual(expected[gesture][state]);
+          }, APP_TIMEOUT);
+        }
+
+        it.each(["rename", "delete"] as const)("a %s that waited for a write that hung goes on when the disk answers", async (gesture) => {
+          await states.hanging();
+          await gestures[gesture]();
+          held.clear();
+          for (const release of releases) release();
+          await pass(1_000);
+          expect([disk.has(DRAWING), disk.has(NEW), waiting()]).toEqual([false, gesture === "rename", []]);
+          if (gesture === "rename") expect(JSON.parse(disk.get(NEW)!).elements).toHaveLength(2);
+        }, APP_TIMEOUT);
+      });
+    });
+
     describe("with a draft of a drawing (MRK-199)", () => {
       async function draftAndLeave() {
         await mount();
@@ -6602,10 +7312,11 @@ describe("the mounted app restores the saved session at startup", () => {
       await settleApp();
       // The drawing is in the question too: its write did not end.
       expect(dialogs(FILES)).toHaveLength(1);
-      write.reject("The network path was not found");
-      await vi.advanceTimersByTimeAsync(1_000);
+      void confirm({ title: "Another question" });
       await settleApp();
-      await press("The drawing could not be saved", "OK");
+      expect(dialogs(FILES)).toHaveLength(0);
+      write.reject("The network path was not found");
+      await press("Another question", "Cancel");
       held.delete("write_file");
       await vi.advanceTimersByTimeAsync(1_000);
       expect(log).not.toContain("exit 0");

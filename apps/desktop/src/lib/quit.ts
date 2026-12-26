@@ -217,7 +217,8 @@ export function createQuit(deps: QuitDeps) {
   }
 
   /** Writes what is safe, for two seconds at most, and returns the texts that
-   *  are still only in memory and that nobody accepted to lose. */
+   *  are still only in memory and that nobody accepted to lose. The caller keeps
+   *  the messages about the drawings silent: the question names them. */
   async function save(accepted: Set<string>): Promise<Loss[]> {
     const pass = { over: false };
     saving += 1;
@@ -228,20 +229,14 @@ export function createQuit(deps: QuitDeps) {
       limit,
     ]);
     const text = write();
-    // The question names what could not be saved: a message would take its place.
-    const over = drawingFiles.silence();
-    try {
-      await quitAfterSavingDrawings(async () => {
-        await text;
-        // What the person typed, or drew, while the drawings were written.
-        await write();
-        if (drawingFiles.unsavedChanges().some(({ isNew }) => isNew)) {
-          await Promise.race([drawingFiles.saveAll(TEXT_LIMIT_MS), limit]);
-        }
-      });
-    } finally {
-      over();
-    }
+    await quitAfterSavingDrawings(async () => {
+      await text;
+      // What the person typed, or drew, while the drawings were written.
+      await write();
+      if (drawingFiles.unsavedChanges().some(({ isNew }) => isNew)) {
+        await Promise.race([drawingFiles.saveAll(TEXT_LIMIT_MS), limit]);
+      }
+    });
     pass.over = true;
     saving -= 1;
     publish();
@@ -274,7 +269,8 @@ export function createQuit(deps: QuitDeps) {
     await deps.showWindow().catch((error: unknown) => console.warn("Failed to show the window:", error));
   }
 
-  async function mayLose(lost: Loss[]): Promise<boolean> {
+  /** `asked` gets the files that the question names. */
+  async function mayLose(lost: Loss[], asked: Set<string>): Promise<boolean> {
     asking = true;
     const files = lost.flatMap(({ file }) => file ?? []);
     // Nothing else writes them until the answer.
@@ -282,6 +278,7 @@ export function createQuit(deps: QuitDeps) {
     try {
       await show();
       if (deps.isDialogOpen()) return false;
+      for (const { path } of files) asked.add(path);
       const accepted = await deps.ask({ drafts: lost.some(({ file }) => file === null), files });
       if (accepted) {
         for (const { id, file, scene } of lost) {
@@ -308,13 +305,30 @@ export function createQuit(deps: QuitDeps) {
    *  Text that changed while the question was open is written, or asked about:
    *  the answer was not about it. */
   async function settle(accepted: Set<string>): Promise<boolean> {
-    for (;;) {
-      const lost = await save(accepted);
-      // The install may have started meanwhile: it does its own writes.
-      if (deps.isInstalling()) return false;
-      if (lost.length === 0) return true;
-      if (!(await mayLose(lost)) || deps.isInstalling()) return false;
-      for (const { id } of lost) accepted.add(id);
+    const asked = new Set<string>();
+    const speak = drawingFiles.silence();
+    try {
+      for (;;) {
+        const lost = await save(accepted);
+        // The install may have started meanwhile: it does its own writes.
+        if (deps.isInstalling()) return false;
+        if (lost.length === 0) return true;
+        if (!(await mayLose(lost, asked)) || deps.isInstalling()) return false;
+        for (const { id } of lost) accepted.add(id);
+      }
+    } finally {
+      speak(asked);
+    }
+  }
+
+  /** Before the install, with no question: what is not on the disk stops it, and
+   *  its message says why. */
+  async function saveBeforeInstall(accepted: Set<string>): Promise<boolean> {
+    const speak = drawingFiles.silence();
+    try {
+      return (await save(accepted)).length === 0;
+    } finally {
+      speak();
     }
   }
 
@@ -353,7 +367,7 @@ export function createQuit(deps: QuitDeps) {
     }
     // Text or a draft made during the download was in no question.
     try {
-      await install(async () => (await save(accepted)).length === 0);
+      await install(() => saveBeforeInstall(accepted));
     } finally {
       // Not when the app restarts now.
       if (!deps.isInstalling()) stay();
