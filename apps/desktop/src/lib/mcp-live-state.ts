@@ -1,6 +1,7 @@
 import type { PaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { EditorApi } from "@markdraw/ui/components/editor.tsx";
+import { closestInApp } from "@markdraw/ui/lib/app-elements.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
 export type McpStateKind = "tabs" | "active_document" | "selection";
@@ -72,7 +73,7 @@ export function captureMcpState(
   let selection: Selection | null = null;
   const focus = dom.activeElement;
   const focusPane = focus?.closest("[data-pane-index]");
-  if (focus?.closest(".cm-editor") && focusPane?.getAttribute("data-pane-index") === String(activeIndex)) {
+  if (closestInApp(focus, ".cm-editor") && focusPane?.getAttribute("data-pane-index") === String(activeIndex)) {
     const range = (active.pane as PaneStore & { editorApi?: EditorApi }).editorApi?.getSelection();
     // The offsets are only sent when they describe this very text.
     if (range?.text.trim() && active.text.slice(range.from, range.to) === range.text) {
@@ -83,9 +84,9 @@ export function captureMcpState(
     const asElement = (node: Node | null | undefined) => node?.nodeType === 1 ? node as Element : node?.parentElement;
     const anchor = asElement(selectedText?.anchorNode);
     const end = asElement(selectedText?.focusNode);
-    const body = anchor?.closest(".doc-body");
+    const body = closestInApp(anchor, ".doc-body");
     if (selectedText && !selectedText.isCollapsed && selectedText.rangeCount && body &&
-        end?.closest(".doc-body") === body &&
+        closestInApp(end, ".doc-body") === body &&
         body.closest("[data-pane-index]")?.getAttribute("data-pane-index") === String(activeIndex)) {
       const text = selectedText.toString();
       if (text.trim()) selection = { source: "preview", tabId: tab.id, documentText: active.text, text };

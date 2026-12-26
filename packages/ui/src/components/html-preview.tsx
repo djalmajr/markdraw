@@ -3,6 +3,14 @@ import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { allowHeld, heldInPage, keepHeldFocus, showNotice } from "../lib/held-address.ts";
+import { showToast } from "./ui/toast.tsx";
+
+interface PreviewTarget {
+  token: string;
+  origin?: string;
+  entryRel: string;
+  ownRoot: boolean;
+}
 
 /** Desktop folder-rooted preview host. When provided, a directory is served as
  *  an isolated `markdraw-preview://<token>` origin. The Rust side picks WHICH
@@ -17,15 +25,16 @@ export interface HtmlPreviewFolderRoot {
    *  router matches `location.pathname` see their root route. WKWebView/
    *  WebKitGTK navigate the bare scheme (`markdraw-preview://<token>` — the
    *  token IS the host), but WebView2 can't — on Windows Tauri serves the
-   *  scheme as `http://markdraw-preview.localhost` and the token rides the
-   *  query alone. */
+   *  scheme as an `http://` host, the same for every preview, and the token
+   *  rides the query alone. Used only when `register` gives no `origin`. */
   docOrigin: (token: string) => string;
-  /** Register the previewed file; resolves to its token, the entry path
+  /** Register the previewed file; resolves to its token, the `origin` that the
+   *  Rust side serves it from (it alone decides the address), the entry path
    *  relative to the SERVED directory, and `ownRoot` — true when the file is a
    *  self-rooted SPA served from its own dir at `/`, false when it's a relative
    *  document served from the workspace folder at its true path. Null on
    *  failure. */
-  register: () => Promise<{ token: string; entryRel: string; ownRoot: boolean } | null>;
+  register: () => Promise<PreviewTarget | null>;
   /** Serve `content` for `relPath` instead of the disk file (live buffer). */
   setOverlay: (token: string, relPath: string, content: string) => void | Promise<void>;
   /** Drop this file's overlay so requests for it fall back to disk. */
@@ -49,6 +58,79 @@ export interface HtmlPreviewProps {
 const OVERLAY_DEBOUNCE_MS = 350;
 const SANDBOX_FOLDER = "allow-scripts allow-same-origin allow-popups allow-forms allow-modals";
 const SANDBOX_SRCDOC = "allow-scripts allow-popups allow-forms allow-modals";
+
+const MAX_LINK_LENGTH = 2048;
+/** No longer name of a site exists. */
+const MAX_SITE_LENGTH = 253;
+/** Nobody reads the site and answers in less. */
+const TOO_FAST_MS = 500;
+
+/** From when a page may ask again, and the notices closed since the last yes. */
+let mayAskAt = -Infinity;
+let closed = 0;
+
+/** The page asks the app to open a link in the browser: it has no command for
+ *  that (`PREVIEW_LINKS` in html_preview.rs). The app cannot tell a click in the
+ *  page from a request that the page makes by itself, so the person always says
+ *  it. The notice has the site first, whole and alone in its line: the page
+ *  chooses the rest of the address. One notice at a time, and after two closed
+ *  without a yes the next one waits a minute. */
+function askToOpenLink(event: MessageEvent, pageUrl: string): void {
+  const data = event.data as { type?: unknown; url?: unknown } | null;
+  if (data?.type !== "markdraw-open-link" || typeof data.url !== "string") return;
+  if (!pageUrl.startsWith(`${event.origin}/`)) return;
+  if (data.url.length > MAX_LINK_LENGTH || !/^(https?|mailto):/i.test(data.url) || !URL.canParse(data.url)) return;
+  // Nobody touched the window lately.
+  if (navigator.userActivation?.isActive === false || performance.now() < mayAskAt) return;
+  // As the browser reads it: a host with letters that look like others is plain.
+  const url = new URL(data.url);
+  // A name before the site only makes it look like another.
+  url.username = url.password = "";
+  const isMail = url.protocol === "mailto:";
+  if (isMail ? url.host : url.host.length > MAX_SITE_LENGTH) return;
+  const first = isMail ? peopleOf(url).join(", ") : url.host;
+  const rest = (isMail ? "" : url.pathname) + url.search + url.hash;
+  let accepted = false;
+  const shownAt = performance.now();
+  mayAskAt = Infinity;
+  showToast({
+    title: m.preview_link_title(),
+    description: `${first}\n${rest.length > 120 ? `${rest.slice(0, 120)}…` : rest}`,
+    duration: 10_000,
+    action: {
+      label: m.preview_link_open(),
+      onAction: () => {
+        // The second of two fast clicks in the page is not a yes.
+        if (performance.now() - shownAt < TOO_FAST_MS) return;
+        accepted = true;
+        openInBrowser(url.href);
+      },
+    },
+    onDismiss: () => {
+      closed = accepted ? 0 : closed + 1;
+      mayAskAt = performance.now() + (closed < 2 ? 1000 : 60_000);
+    },
+  });
+}
+
+/** Everybody who gets the mail. Other letters stay as the address has them (`%0A`):
+ *  some of them would change how the line looks. */
+function peopleOf(url: URL): string[] {
+  const copies = [...url.search.matchAll(/[?&](?:to|cc|bcc)=([^&]*)/gi)].map(([, people]) => people!);
+  return [url.pathname, ...copies].filter(Boolean).map((people) => people.replace(/%40/g, "@").replace(/%2c/gi, ","));
+}
+
+/** The opener plugin takes the click on a link of the app, and checks it again. */
+function openInBrowser(url: string): void {
+  const link = document.createElement("a");
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
 
 /** Inject a `<base href>` so relative resources resolve against the file's
  *  directory — after an existing `<head>` when present, else prepended. */
@@ -125,7 +207,7 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
   // boundary while a registration is in flight is a NotReadyError, so the
   // effects and the unmount cleanup work from this copy (the 1.x resource
   // handed out the stale value the same way).
-  let current: { token: string; entryRel: string; ownRoot: boolean } | null = null;
+  let current: PreviewTarget | null = null;
   let overlayTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Push the current buffer as the overlay, then reveal/reload the frame. The
@@ -180,14 +262,13 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
     const fr = props.folderRoot;
     const v = version();
     if (!t || !fr || v < 0) return undefined;
-    const origin = fr.docOrigin(t.token);
+    const origin = t.origin ?? fr.docOrigin(t.token);
     const token = encodeURIComponent(t.token);
     const hash = props.fragment ? `#${encodeURIComponent(props.fragment)}` : "";
     if (t.ownRoot) {
       // Self-rooted SPA: load at path `/` (entry resolved server-side from
       // `am-entry`) so path routers match their root route. `am-token`
-      // identifies the preview on Windows, where the fixed
-      // `markdraw-preview.localhost` host can't carry it.
+      // identifies the preview on Windows, where the fixed host can't carry it.
       const q = `am-token=${token}&am-entry=${encodeURIComponent(t.entryRel)}`;
       return `${origin}/?${q}&v=${v}${hash}`;
     }
@@ -234,6 +315,9 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
         <For each={src() ? [src()!] : []}>
           {(url) => {
             const [loaded, setLoaded] = createSignal(false);
+            const onMessage = (event: MessageEvent) => askToOpenLink(event, url);
+            window.addEventListener("message", onMessage);
+            onCleanup(() => window.removeEventListener("message", onMessage));
             return (
               <iframe
                 ref={frameRef}

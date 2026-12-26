@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -16,7 +15,6 @@ import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.t
 import { SCRATCH_ROOT_ID, isScratchPath } from "../../../../apps/desktop/src/lib/scratch.ts";
 import { setLocale } from "@markdraw/i18n/runtime";
 import { switchLocale } from "@markdraw/i18n/solid";
-import { _devSetDownloadProgress, _devSetPendingUpdate } from "../../../../apps/desktop/src/lib/updater.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { createAppState, type AppState } from "./create-app-state.ts";
 import { createPaneManager } from "./create-pane-manager.ts";

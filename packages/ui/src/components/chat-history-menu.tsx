@@ -10,6 +10,7 @@ import IconEllipsis from "~icons/lucide/ellipsis";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { groupChatSessions, searchChatSessions } from "@markdraw/core/ai-chat-sessions.ts";
+import { findInApp } from "../lib/app-elements.ts";
 import type { AiChatSessionMeta } from "../composables/create-ai-chat-sessions.ts";
 import { ContextMenuTrigger } from "./ui/context-menu.tsx";
 import {
@@ -205,7 +206,7 @@ export function ChatHistoryMenu(props: ChatHistoryMenuProps): JSX.Element {
   }
 
   const focusAfterHistory = (): HTMLElement | "trigger" =>
-    (opened && document.querySelector<HTMLElement>(".ai-panel .ai-composer-input")) || "trigger";
+    (opened && findInApp(document, ".ai-panel .ai-composer-input")) || "trigger";
 
   // ── Keys ─────────────────────────────────────────────────────────────────
   const focusRow = (id: string | undefined): void => rowOf(id)?.querySelector<HTMLElement>(OPEN)?.focus();

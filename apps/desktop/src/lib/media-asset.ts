@@ -1,13 +1,12 @@
 /**
  * Routes a workspace file (image / PDF) to the right loader.
  *
- * The Tauri asset protocol scope is `**`, and that glob needs a literal
- * leading dot, so a path with a dot component (`.docs/img.png`, or a root such
- * as `~/.notes`) is refused by `convertFileSrc`. Widening the scope would
- * expose `~/.ssh` and the like to the webview, so such files — and only when
- * they sit inside an opened root — are read as bytes through the confined
- * `read_file_bytes_confined` command and shown from a `blob:` URL. Everything
- * else keeps using `convertFileSrc`.
+ * The address of a file (`fileAddress`) is answered by `local_files.rs`, with
+ * media only, and never from a path with a dot component (`.docs/img.png`, or a
+ * root such as `~/.notes`), so that `~/.ssh` and the like stay out of the
+ * webview. Such files — and only when they sit inside an opened root — are read
+ * as bytes through the confined `read_file_bytes_confined` command and shown
+ * from a `blob:` URL. Everything else uses the address.
  *
  * `@tauri-apps/cli` is pinned to 2.12.6 in package.json for the same reason:
  * from 2.13 on it puts a GStreamer plugin in the Linux packages that plays any
@@ -22,8 +21,15 @@ export interface MediaAssetDeps {
   invoke: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
 }
 
+/** The address of a file for an image or a `fetch` of the app. On Windows the
+ *  plain host of the protocol would count as a page of the app, so it has a
+ *  label more (`local_files.rs`). */
+export function fileAddress(path: string): string {
+  return convertFileSrc(path, navigator.platform.startsWith("Win") ? "asset.page" : "asset");
+}
+
 const defaultDeps: MediaAssetDeps = {
-  convertFileSrc,
+  convertFileSrc: fileAddress,
   invoke: <T>(command: string, args: Record<string, unknown>) => invoke<T>(command, args),
 };
 
@@ -130,7 +136,7 @@ export function splitUnderRoots(
  * Fetch the bytes of an absolute path (chat PDF mention): through the asset
  * protocol, except for a dot-component path inside an opened root, which goes
  * through the confined command. Outside every root the old behavior stays
- * (`convertFileSrc`, which the scope will refuse for dot paths).
+ * (the address, which is refused for dot paths).
  */
 export async function fetchMediaBytes(
   absolutePath: string,

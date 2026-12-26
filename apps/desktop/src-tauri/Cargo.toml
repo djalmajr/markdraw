@@ -13,7 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 subtle = "2.6.1"
-tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 # Required by `tauri::generate_context!()` macro expansion at compile time —
@@ -97,6 +97,9 @@ futures-util = "0.3"
 # Percent-decode the path of `htmlpreview://` requests (the custom scheme that
 # serves an HTML file's directory as an isolated origin for SPA previews).
 percent-encoding = "2"
+# The part of a video that the player asks for (local_files.rs, which takes the
+# place of the feature `protocol-asset` of Tauri: do not turn that one on).
+http-range = "0.1"
 # Rewrite CSS-module imports (`import x from "y.css" with { type: "css" }`) in
 # served JS — WKWebView doesn't support CSS module scripts, so the preview
 # transpiles them to a constructable-stylesheet shim (see html_preview.rs).

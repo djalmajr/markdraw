@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, For, onSettled, createEffect } from "solid-js";
+import { Show, createMemo, createSignal, createUniqueId, For, onSettled, createEffect } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
@@ -63,6 +63,7 @@ export interface PaletteProps<T> {
  * compose this primitive instead of duplicating the keyboard handler.
  */
 export function Palette<T>(props: PaletteProps<T>) {
+  const listId = createUniqueId();
   const [query, setQuery] = createSignal("");
   const [activeIndex, setActiveIndex] = createSignal(0);
   let inputRef: HTMLInputElement | undefined;
@@ -203,8 +204,8 @@ export function Palette<T>(props: PaletteProps<T>) {
                 value={query()}
                 role="combobox"
                 aria-expanded={props.notice ? "false" : "true"}
-                aria-controls={props.notice ? undefined : "palette-list"}
-                aria-activedescendant={props.notice ? undefined : `palette-row-${activeIndex()}`}
+                aria-controls={props.notice ? undefined : listId}
+                aria-activedescendant={props.notice ? undefined : `${listId}-${activeIndex()}`}
                 onInput={(event) => setQuery(event.currentTarget.value)}
                 onKeyDown={handleKeyDown}
               />
@@ -235,7 +236,7 @@ export function Palette<T>(props: PaletteProps<T>) {
             <Show when={!props.notice}>
               <ul
                 ref={listRef}
-                id="palette-list"
+                id={listId}
                 class="quick-open-list"
                 role="listbox"
               >
@@ -252,7 +253,7 @@ export function Palette<T>(props: PaletteProps<T>) {
                   <For each={filtered() as T[]}>
                     {(item, index) => (
                       <li
-                        id={`palette-row-${index()}`}
+                        id={`${listId}-${index()}`}
                         data-palette-index={index()}
                         data-palette-key={props.getKey(item)}
                         role="option"

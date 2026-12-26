@@ -20,7 +20,12 @@ coverage:
   - `tests/e2e/tauri/changed-on-disk.e2e.ts`
   - `tests/e2e/tauri/media-keeps-its-zoom.e2e.ts`
   - `tests/e2e/tauri/bugbash/pdf-displays.e2e.ts`
+  - `tests/e2e/tauri/window-policy.e2e.ts`
+  - `apps/desktop/src/lib/window-policy.test.ts`
+  - `apps/desktop/scripts/prepare-excalidraw-guest.test.ts`
   - `packages/ui/src/components/media-viewer.vtest.tsx`
+  - `packages/ui/src/components/html-preview.vtest.tsx`
+  - `tests/e2e/tauri/preview-has-no-commands.e2e.ts`
 files:
   - packages/ui/src/components/media-viewer.tsx
   - packages/ui/src/components/html-preview.tsx
@@ -68,6 +73,12 @@ Conferir os recursos que moram ao lado das notas.
 18. Variação: **desenhar em um desenho que tem grade, tema ou campos de outro programa** → o arquivo recebe as formas, as imagens e a cor de fundo da tela, e todo o resto fica como estava, na mesma ordem e com o mesmo recuo (menos `source` e `version`, que dizem quem gravou por último). Vale também quando o assistente desenha no desenho aberto. O tema do app nunca vai para o arquivo.
    - Se o arquivo mudou por fora, "Keep mine" e "Save a copy…" usam as formas, as imagens e o fundo da tela com o resto do arquivo novo.
    - Conhecido: ligar, desligar ou mudar a grade no editor, ou trocar o tema dele, não chega ao arquivo, nem no primeiro salvamento de um rascunho: a página do desenho só informa a cor de fundo (MRK-309).
+19. Variação: **abrir um desenho com um quadro de outro site** → aparecem os do YouTube, Vimeo, Figma, Giphy, StackBlitz, Val Town e Excalidraw. Um post do X ou do Reddit e um Gist aparecem como um cartão vazio, com o ícone de link no canto, que leva ao endereço; um documento do SimplePDF também não abre no quadro. O resto do desenho abre igual, e nada muda no arquivo.
+20. Variação: **abrir um desenho com texto, sem internet** → o texto aparece com a fonte dele: as fontes vêm com o app.
+
+19. Variação: **abrir um `.html` recebido de outra pessoa** → a página funciona com os seus scripts, estilos, imagens, arquivos da pasta e dados guardados, mas não dá nenhum comando ao app e não lê, por ele, o conteúdo de um arquivo de fora das pastas abertas. No Windows, ela ainda pode mostrar uma imagem do computador cujo caminho conheça, sem ler o que há nela.
+   - **Clicar num link da página que abre em outra janela, para um site (`http`, `https`) ou um e-mail (`mailto`)** → um aviso mostra o site inteiro (ou quem recebe o e-mail) e, abaixo, o resto do endereço, com o botão "Open", por 10 segundos. **Clicar em "Open"** → o endereço abre no navegador ou no programa de e-mail. Há um aviso por vez; depois de dois fechados sem "Open", o próximo só aparece um minuto depois. Sem clique nem tecla na janela, não há aviso.
+   - A janela do app nunca vai para outro endereço.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

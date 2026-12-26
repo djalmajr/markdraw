@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { createSignal } from "solid-js";
-import { render } from "@solidjs/testing-library";
+import { cleanup, render } from "@solidjs/testing-library";
+import { toast } from "@ui-sdk/solid/toast";
 import { HtmlPreview, type HtmlPreviewFolderRoot } from "./html-preview.tsx";
+import { Toaster } from "./ui/toast.tsx";
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
@@ -101,6 +104,203 @@ describe("HtmlPreview", () => {
         "markdraw-preview://r0/?am-token=r0&am-entry=index.html&v=0",
       );
       expect(iframe.getAttribute("srcdoc")).toBeNull();
+    });
+
+    it("loads from the address that the app gives, when it gives one", async () => {
+      const origin = "http://markdraw-preview.page.localhost";
+      const host = makeHost({ register: async () => ({ token: "r0", origin, entryRel: "a/b.html", ownRoot: false }) });
+      const { container } = render(() => <HtmlPreview content="<p>x</p>" folderRoot={host} />);
+      await tick();
+      expect(frame(container).getAttribute("src")).toBe(`${origin}/a/b.html?am-token=r0&v=0`);
+    });
+
+    describe("a link of the page to a site", () => {
+      const PAGE = "markdraw-preview://r0";
+      const SITE = "https://example.com/a?b=c";
+      const LINK = { type: "markdraw-open-link", url: SITE };
+
+      let now = 1_000_000;
+      /** What the engine tells of the window: a click or a key in the app or in any page. */
+      let engine: { isActive: boolean } | undefined;
+      /** The links that the app itself was asked to open, as the opener plugin sees them. */
+      let opened: string[] = [];
+      const onClick = (event: Event) => {
+        const link = event.target as HTMLAnchorElement;
+        if (link.target === "_blank") opened.push(link.href);
+        event.preventDefault();
+      };
+
+      const say = async (data: unknown, origin = PAGE) => {
+        window.dispatchEvent(new MessageEvent("message", { data, origin }));
+        await tick();
+      };
+      const notices = () => Array.from(document.querySelectorAll('[data-slot="toast"]'));
+      /** The lines of the notice after its title. */
+      const asked = () => notices().flatMap((el) => el.querySelector('[data-slot="toast-description"]')!.textContent!.split("\n"));
+      const accept = async (after = 500) => {
+        now += after;
+        document.querySelector<HTMLElement>('[data-slot="toast-action"]')!.click();
+        await tick();
+      };
+      const close = async () => {
+        toast.dismiss();
+        await tick();
+      };
+      const show = async (content = "<p>x</p>") => {
+        render(() => <><HtmlPreview content={content} folderRoot={makeHost()} /><Toaster /></>);
+        await tick();
+      };
+
+      beforeEach(async () => {
+        engine = { isActive: true };
+        opened = [];
+        window.addEventListener("click", onClick);
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => engine });
+        // A yes: the test starts with no closed notice.
+        await show();
+        now += 60_000;
+        await say(LINK);
+        await accept();
+        now += 60_000;
+        opened = [];
+      });
+      afterEach(async () => {
+        await close();
+        cleanup();
+        window.removeEventListener("click", onClick);
+        vi.restoreAllMocks();
+        delete (navigator as { userActivation?: unknown }).userActivation;
+      });
+
+      it("opens only when the person says yes", async () => {
+        await say(LINK);
+        expect(asked()).toEqual(["example.com", "/a?b=c"]);
+        expect((notices()[0] as HTMLElement).style.getPropertyValue("--toast-duration")).toBe("10000ms");
+        expect(opened).toEqual([]);
+        await accept();
+        expect(opened).toEqual([SITE]);
+        expect(notices()).toHaveLength(0);
+        expect(document.querySelectorAll("a")).toHaveLength(0);
+        now += 1000;
+        await say(LINK);
+        await close();
+        expect(opened).toEqual([SITE]);
+      });
+
+      it("asks nothing for another page, nor another kind of address, nor a very long one", async () => {
+        const long = `${SITE}&d=`.padEnd(2048, "x");
+        for (const origin of ["https://example.com", "markdraw-preview://r", "null", ""]) await say(LINK, origin);
+        for (const url of ["file:///etc/hosts", "javascript:void 0", "tel:123", "/a", "", 1, null, "https://", `${long}x`]) await say({ ...LINK, url });
+        for (const data of [null, "markdraw-open-link", { url: SITE }]) await say(data);
+        for (const url of [`https://${"a.".repeat(130)}test/`, "mailto://who@site.test/other@example.com"]) await say({ ...LINK, url });
+        expect(notices()).toHaveLength(0);
+        await say({ ...LINK, url: long });
+        expect(notices()).toHaveLength(1);
+      });
+
+      it("does not take the second of two fast clicks for a yes", async () => {
+        await say(LINK);
+        await accept(499);
+        expect(opened).toEqual([]);
+        now += 1000;
+        await say(LINK);
+        await accept();
+        expect(opened).toEqual([SITE]);
+      });
+
+      it("asks nothing after the page is gone", async () => {
+        cleanup();
+        render(() => <Toaster />);
+        await say(LINK);
+        expect(notices()).toHaveLength(0);
+      });
+
+      it("asks nothing when nobody touched the window, and asks when the engine cannot tell", async () => {
+        engine = { isActive: false };
+        await say(LINK);
+        expect(notices()).toHaveLength(0);
+        engine = undefined;
+        await say(LINK);
+        expect(notices()).toHaveLength(1);
+      });
+
+      it("asks one thing at a time, and waits a minute after two notices closed", async () => {
+        for (let i = 0; i < 200; i++) window.dispatchEvent(new MessageEvent("message", { data: { ...LINK, url: `https://example.com/${i}` }, origin: PAGE }));
+        await tick();
+        expect(asked()).toEqual(["example.com", "/0"]);
+        await close();
+        const isAsked = async () => {
+          await say(LINK);
+          return notices().length === 1;
+        };
+        expect(await isAsked()).toBe(false); // The click that closed the first.
+        now += 1000;
+        expect(await isAsked()).toBe(true);
+        await close();
+        now += 59_000;
+        expect(await isAsked()).toBe(false);
+        now += 1000;
+        expect(await isAsked()).toBe(true);
+        await close();
+        now += 59_000;
+        expect(await isAsked()).toBe(false);
+        now += 1000;
+        expect(await isAsked()).toBe(true);
+        await accept(); // A yes: the next one does not wait.
+        now += 1000;
+        expect(await isAsked()).toBe(true);
+        expect(opened).toEqual([SITE]);
+      });
+
+      it.each([
+        ["letters that look like others", "https://exam\u0440le.com/", ["xn--examle-erf.com", "/"], "https://xn--examle-erf.com/"],
+        ["a name before the site", "https://accounts.example.com%2Fsignin%2Fv2:x@site.test/a?b#c", ["site.test", "/a?b#c"], "https://site.test/a?b#c"],
+        ["a long site", `https://accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080/`, [`accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080`, "/"], undefined],
+        ["a long address", `https://site.test/${"c".repeat(300)}`, ["site.test", `/${"c".repeat(119)}…`], undefined],
+        ["a mail", "mailto:who@site.test?subject=accounts.example.com", ["who@site.test", "?subject=accounts.example.com"], undefined],
+        ["a mail to others too", `mailto:a%40site.test?subject=${"s".repeat(200)}&Bcc=b+1@site.test%2Cd@site.test&cc=c@site.test&to=e@site.test`, ["a@site.test, b+1@site.test,d@site.test, c@site.test, e@site.test", `?subject=${"s".repeat(111)}…`], undefined],
+        ["a mail with letters that change the line", "mailto:%E2%80%AEa%0A@site.test", ["%E2%80%AEa%0A@site.test", ""], undefined],
+      ])("tells first who the address goes to: %s", async (_name, url, lines, opens) => {
+        await say({ ...LINK, url });
+        expect(asked()).toEqual(lines);
+        await accept();
+        expect(opened).toEqual([opens ?? url]);
+      });
+
+      // The script of html_preview.rs itself.
+      it("is told to the app only for a plain click that the page left alone", () => {
+        const rust = readFileSync("../../apps/desktop/src-tauri/src/html_preview.rs", "utf8");
+        const script = /const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\\\n([^]*?)<\/script>";/.exec(rust)![1]!.replace(/\\\n/g, "");
+        const sent: unknown[] = [];
+        const page = document.implementation.createHTMLDocument();
+        let hears!: (event: unknown) => void;
+        const doc = {
+          currentScript: { remove() {} },
+          addEventListener: (_type: string, listener: (event: unknown) => void) => { hears = listener; },
+          querySelector: (selector: string) => page.querySelector(selector),
+        };
+        const app = { postMessage: (data: unknown) => sent.push(data) };
+        new Function("window", "document", "location", script)({ top: app }, doc, { origin: PAGE });
+        const click = (href: string, target: string | null, over: object = {}) => {
+          const link = { nodeName: "A", href, origin: href.startsWith(PAGE) ? PAGE : "https://example.com", getAttribute: () => target };
+          const event = { defaultPrevented: false, button: 0, composedPath: () => [{ nodeName: "B" }, link], preventDefault() { this.defaultPrevented = true; }, ...over };
+          sent.length = 0;
+          hears(event);
+          return [sent.length, event.defaultPrevented];
+        };
+        expect(click(SITE, "_blank")).toEqual([1, true]);
+        click(SITE, "_blank");
+        expect(sent).toEqual([{ type: "markdraw-open-link", url: SITE }]);
+        expect(click(SITE, null, { ctrlKey: true })).toEqual([1, true]);
+        // As before, these stay with the page.
+        expect(click(SITE, null)).toEqual([0, false]);
+        expect(click(`${PAGE}/other.html`, "_blank")).toEqual([0, false]);
+        expect(click("javascript:void 0", "_blank")).toEqual([0, false]);
+        expect(click("tel:123", "_blank")).toEqual([0, false]);
+        expect(click(SITE, "_blank", { button: 1 })).toEqual([0, false]);
+        expect(click(SITE, "_blank", { defaultPrevented: true })).toEqual([0, true]);
+      });
     });
 
     it("is ready to be exported only while the loaded page has the text of now", async () => {

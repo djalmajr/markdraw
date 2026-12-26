@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [
       {
         "title": "Markdraw",
@@ -26,13 +26,79 @@
       }
     ],
     "security": {
-      "csp": null,
-      "assetProtocol": {
-        "enable": true,
-        "scope": [
-          "**"
-        ]
-      }
+      "csp": {
+        "default-src": ["'self'"],
+        "script-src": ["'self'"],
+        "worker-src": ["'self'"],
+        "style-src": ["'self'", "'unsafe-inline'"],
+        "img-src": ["'self'", "asset:", "data:", "blob:", "http:", "https:"],
+        "media-src": ["'self'", "asset:", "data:", "blob:", "http:", "https:"],
+        "font-src": ["'self'", "data:"],
+        "connect-src": [
+          "'self'",
+          "ipc:",
+          "http://ipc.localhost",
+          "asset:",
+          "http://asset.page.localhost",
+          "blob:",
+          "data:",
+          "https://kroki.io"
+        ],
+        "frame-src": [
+          "'self'",
+          "markdraw-preview:",
+          "http://markdraw-preview.page.localhost",
+          "https://www.youtube.com",
+          "https://player.vimeo.com",
+          "https://www.figma.com",
+          "https://giphy.com",
+          "https://stackblitz.com",
+          "https://www.val.town",
+          "https://val.town",
+          "https://link.excalidraw.com"
+        ],
+        "object-src": ["'none'"],
+        "base-uri": ["'none'"],
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'self'"]
+      },
+      "devCsp": {
+        "default-src": ["'self'"],
+        "script-src": ["'self'"],
+        "worker-src": ["'self'", "blob:"],
+        "style-src": ["'self'", "'unsafe-inline'"],
+        "img-src": ["'self'", "asset:", "data:", "blob:", "http:", "https:"],
+        "media-src": ["'self'", "asset:", "data:", "blob:", "http:", "https:"],
+        "font-src": ["'self'", "data:"],
+        "connect-src": [
+          "'self'",
+          "ipc:",
+          "http://ipc.localhost",
+          "asset:",
+          "http://asset.page.localhost",
+          "blob:",
+          "data:",
+          "https://kroki.io"
+        ],
+        "frame-src": [
+          "'self'",
+          "markdraw-preview:",
+          "http://markdraw-preview.page.localhost",
+          "https://www.youtube.com",
+          "https://player.vimeo.com",
+          "https://www.figma.com",
+          "https://giphy.com",
+          "https://stackblitz.com",
+          "https://www.val.town",
+          "https://val.town",
+          "https://link.excalidraw.com"
+        ],
+        "object-src": ["'none'"],
+        "base-uri": ["'none'"],
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'self'"]
+      },
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {

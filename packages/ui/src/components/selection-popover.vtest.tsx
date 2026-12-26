@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSignal, flush } from "solid-js";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";

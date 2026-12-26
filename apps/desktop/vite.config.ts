@@ -1,5 +1,6 @@
 import path from "path";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import solidPlugin from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
@@ -35,6 +36,14 @@ function buildCommitSha(): string | undefined {
 }
 
 const buildCommit = buildCommitSha();
+
+// Tauri puts the content policy on the pages of a build only. In development the
+// window opens this server, so the server sends it (MRK-290).
+const { devCsp } = JSON.parse(readFileSync(path.resolve(__dirname, "src-tauri/tauri.conf.json"), "utf8")).app.security;
+const windowPolicy = Object.entries(devCsp as Record<string, string[]>)
+  // `'self'` has the socket of Vite, except with a host of its own: then the port is the next one.
+  .map(([directive, sources]) => [directive, ...sources, ...(host && directive === "connect-src" ? [`ws://${host}:${vitePort + 1}`] : [])].join(" "))
+  .join("; ");
 
 export default defineConfig({
   // Only define the key when a SHA was found: with no SHA the expression stays
@@ -81,6 +90,7 @@ export default defineConfig({
     port: vitePort,
     strictPort: true,
     host: host || "127.0.0.1",
+    headers: { "Content-Security-Policy": windowPolicy },
     hmr: host ? { protocol: "ws", host, port: vitePort + 1 } : undefined,
     watch: {
       // Don't let the dev server full-reload the webview when a document opened

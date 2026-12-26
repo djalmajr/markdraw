@@ -1,6 +1,5 @@
 // The real `App`, mounted: an open drawing, and every way out of the app. Apart from
 // `desktop-tab-actions.vtest.ts`, because one process keeps too much memory for both.
-import "../lib/happy-dom-nodes.ts";
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -13,7 +12,7 @@ import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.ts";
 import type { OwnWrites } from "../../../../apps/desktop/src/lib/external-reload.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
-import { _devSetDownloadProgress, _devSetPendingUpdate } from "../../../../apps/desktop/src/lib/updater.ts";
+import { _devSetDownloadProgress, _devSetPendingUpdate, _devSetUpdating } from "../../../../apps/desktop/src/lib/updater.ts";
 import { drawingFiles } from "../../../../apps/desktop/src/components/drawing-files.ts";
 import { createQuit, type Losses } from "../../../../apps/desktop/src/lib/quit.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
@@ -844,7 +843,7 @@ describe("the mounted app, its drawings and its exit", () => {
       _devSetPendingUpdate(null);
       workerAnswers = false;
       vi.unstubAllEnvs();
-      delete (window as unknown as { __markdraw_updating?: boolean }).__markdraw_updating;
+      _devSetUpdating(false);
     });
 
     function answerSystem(command: string, args: Record<string, unknown>): Promise<unknown> | undefined {

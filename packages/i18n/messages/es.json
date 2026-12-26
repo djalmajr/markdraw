@@ -1004,5 +1004,7 @@
   "window_back_title": "La ventana volvió",
   "window_back_stopped": "La parte de la ventana que muestra tus documentos se detuvo y se abrió de nuevo.",
   "window_back_unsaved": "Lo que no habías guardado está abierto de nuevo. Todavía no se guardó.",
-  "safe_opening_unsaved": "Abrir el texto sin guardar"
+  "safe_opening_unsaved": "Abrir el texto sin guardar",
+  "preview_link_title": "La página quiere abrir:",
+  "preview_link_open": "Abrir"
 }
