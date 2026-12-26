@@ -645,6 +645,7 @@ function renderPrivacy(t) {
       "privacy_network_kroki",
       "privacy_network_updater",
       "privacy_network_ai",
+      "privacy_network_mcp",
       "privacy_network_models",
     ])(t),
     `## ${mdx(t("privacy_section_sharing"))}`,

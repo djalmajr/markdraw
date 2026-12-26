@@ -52,11 +52,12 @@ O Markdraw persiste estado controlado pelo usuário no <code>localStorage</code>
 ## Requisições de rede
 
 - <strong>URLs de documento (extensão)</strong>: quando a extensão renderiza uma URL remota <code>.adoc</code> ou <code>.md</code>, ela busca o arquivo nessa URL do mesmo jeito que o navegador buscaria — diretamente entre sua máquina e o host do documento.
-- <strong>Conteúdo que um documento aponta</strong>: quando um documento ou uma página <code>.html</code> pré-visualizada usa imagens ou outro conteúdo de um site, esse conteúdo é carregado diretamente desse site, como num navegador.
-- <strong>Renderização Kroki</strong>: blocos de diagrama (<code>plantuml</code>, <code>graphviz</code>, <code>mermaid</code>, etc.) são enviados como texto puro para <code>https://kroki.io</code> via POST e a resposta é um SVG estático. Nenhum JavaScript é baixado. Pulado se o documento não contém blocos de diagrama.
+- <strong>Conteúdo para o qual um documento aponta</strong>: quando um documento ou uma página <code>.html</code> pré-visualizada usa imagens ou outro conteúdo de um site, esse conteúdo é carregado diretamente desse site, como num navegador.
+- <strong>Renderização Kroki</strong>: blocos de diagrama (<code>plantuml</code>, <code>graphviz</code>, etc.) são enviados como texto puro para <code>https://kroki.io</code> via POST e a resposta é um SVG estático. Nenhum JavaScript é baixado. Pulado se o documento não contém blocos de diagrama.
 - <strong>Auto-updater (desktop)</strong>: na inicialização o app desktop consulta <code>https://github.com/djalmajr/markdraw/releases/latest/download/latest.json</code> para verificar uma versão mais nova. Se você aceitar o prompt de atualização, o binário assinado é baixado do mesmo repositório público do GitHub. A verificação não envia conteúdo de documento — só consulta o GitHub.
-- <strong>Assistente de IA (desktop)</strong>: desligado até você conectar um provedor. A partir daí, suas mensagens, o contexto anexado e o que o assistente lê com as ferramentas vão diretamente da sua máquina para o provedor que você escolheu. As ferramentas de um servidor MCP que você adicionar recebem o que o assistente enviar a elas. O Markdraw esconde as senhas e chaves que reconhece, mas não reconhece todas. As conversas ficam na sua máquina, e as chaves de API, no chaveiro do sistema operacional.
-- <strong>Lista de modelos (desktop)</strong>: na inicialização, o app desktop baixa a lista pública de modelos de IA de <code>https://models.dev</code>. O pedido não envia conteúdo de documentos.
+- <strong>Assistente de IA (desktop)</strong>: desligado até você conectar um provedor. A partir daí, suas mensagens, o contexto anexado e o que o assistente lê com as ferramentas vão diretamente da sua máquina para o provedor que você escolheu. Com uma assinatura, quem envia as mensagens é o programa do próprio provedor na sua máquina, que pode fazer outros pedidos por conta própria. Com o nível <strong>Completo</strong> da indexação, o texto das notas das pastas abertas também vai para o provedor que você escolheu para ela. O Markdraw esconde as senhas e chaves que reconhece, mas não reconhece todas. As conversas ficam na sua máquina, e as chaves de API, no chaveiro do sistema operacional.
+- <strong>Servidores MCP (desktop)</strong>: na inicialização, o Markdraw se conecta aos servidores MCP que você adicionou e, conforme o que você conectou ou ligou, aos que o Claude, o Codex ou o OpenCode usam em todos os seus projetos. Os de um só projeto esperam a sua aprovação. As ferramentas deles recebem o que o assistente enviar a elas.
+- <strong>Lista de modelos (desktop)</strong>: na inicialização, o app desktop baixa a lista pública de modelos de IA de <code>https://models.dev</code>. O pedido não envia conteúdo de documentos. Ele também pede a lista de cada provedor que você conectou, com a sua chave.
 
 
 ## Segurança ao compartilhar (extensão)
@@ -83,7 +84,7 @@ O Markdraw empacota pacotes open-source, todos rodando localmente:
 
 - <strong>Kroki</strong> (<code>https://kroki.io</code>) — apenas quando seu documento contém blocos de diagrama Kroki suportados.
 - <strong>GitHub</strong> (<code>github.com/djalmajr/markdraw</code>) — apenas para auto-updates do desktop e downloads de artefatos de instalação/atualização.
-- <strong>Provedores de IA e servidores MCP</strong> — apenas os que você conectar, segundo os termos de cada um.
+- <strong>Provedores de IA e servidores MCP</strong> — os que você conectar, e os servidores MCP já configurados no Claude, no Codex ou no OpenCode, segundo os termos de cada um.
 - <strong>models.dev</strong> — apenas para a lista pública de modelos de IA (desktop).
 
 
