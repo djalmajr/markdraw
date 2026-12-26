@@ -2915,10 +2915,10 @@ export function createAppState(config: AppStateConfig) {
     const pane = paneManager.activePane();
     const path = pane.selectedFile()?.path;
     const text = pane.editorContent();
-    if (path === undefined || isBlank(text)) return NO_WORDS;
+    // Until the file is read, also when that failed, the text is the one of the
+    // file before.
+    if (path === undefined || pane.tabs.getActiveTab()?.needsLoad || isBlank(text)) return NO_WORDS;
     if (!isSupportedFile(path)) {
-      // Until the file is read, the text is the one of the file before.
-      if (pane.loading()) return NO_WORDS;
       return isHtmlFile(path) ? computeReadingMetricsFromPage(text) : computeReadingMetrics(text);
     }
     const key = editKey(pane.tabs.activeTabId(), documentRootId(pane), path);

@@ -460,7 +460,7 @@ export function PaneView(props: PaneViewProps) {
     // In Edit the panel is gone, and what is left of it measures nothing.
     if (!content?.isConnected) return {};
     const article = content.querySelector<HTMLElement>(".doc-body");
-    // While a file loads the old article remains hidden in the DOM. Only a
+    // While a file loads the article is empty, and has no place to keep. Only a
     // drawn article tagged with this very tab may update its saved position.
     if (!article || article.children.length === 0 || article.dataset.previewTabId !== tabId) {
       return {};

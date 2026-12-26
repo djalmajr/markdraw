@@ -23,11 +23,10 @@ import ins from "markdown-it-ins";
 import mark from "markdown-it-mark";
 import multimdTable from "markdown-it-multimd-table";
 import container from "markdown-it-container";
+import { includeName, preprocessXrefs, restoreXrefNames } from "./asciidoc-names.ts";
 import { escapeHtml } from "./utils.ts";
 
 // ─── AsciiDoc ───────────────────────────────────────────────────────────────
-
-const ADOC_EXT_PATTERN = /\.(adoc|asciidoc|asc|ad)$/;
 
 function resolvePath(baseDirPath: string, target: string): string {
   if (target.startsWith("/")) return target.slice(1);
@@ -41,36 +40,6 @@ function resolvePath(baseDirPath: string, target: string): string {
 
 function dirOf(path: string): string {
   return path.includes("/") ? path.substring(0, path.lastIndexOf("/")) : "";
-}
-
-function preprocessXrefs(content: string): string {
-  content = content.replace(
-    /xref:([^\[#\s]+(?:\.(?:adoc|asciidoc|asc|ad)))(#[^\[\s]*)?\[([^\]]*)\]/g,
-    (_match, path: string, fragment: string | undefined, text: string) => {
-      const displayText = text || path.split("/").pop()!.replace(ADOC_EXT_PATTERN, "");
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(displayText)}</a>]`;
-    },
-  );
-  content = content.replace(
-    /<<([^\s,>#]+\.(?:adoc|asciidoc|asc|ad))(#[^,>]*)?,\s*([^>]+)>>/g,
-    (_match, path: string, fragment: string | undefined, text: string) => {
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(text)}</a>]`;
-    },
-  );
-  content = content.replace(
-    /<<([^\s,>#]+\.(?:adoc|asciidoc|asc|ad))(#[^,>]*)?>>/g,
-    (_match, path: string, fragment: string | undefined) => {
-      const displayText = path.split("/").pop()!.replace(ADOC_EXT_PATTERN, "");
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(displayText)}</a>]`;
-    },
-  );
-  return content;
 }
 
 async function convertAdocSync(
@@ -129,7 +98,7 @@ async function convertAdocSync(
 
       if (resolved !== null && content !== undefined) {
         dirStack.push(dirOf(resolved));
-        return reader.pushInclude(content, target, resolved, 1, attrs);
+        return reader.pushInclude(content, includeName(target), resolved, 1, attrs);
       }
 
       const currentDir = dirStack[dirStack.length - 1] ?? "";
@@ -143,7 +112,7 @@ async function convertAdocSync(
 
   const processedContent = preprocessXrefs(fileContent);
 
-  return (await convertAdocSource(processedContent, {
+  return restoreXrefNames((await convertAdocSource(processedContent, {
     extension_registry: registry,
     standalone: false,
     safe: "unsafe",
@@ -157,7 +126,7 @@ async function convertAdocSync(
       toc: "left",
       toclevels: 4,
     },
-  })) as string;
+  })) as string);
 }
 
 // ─── Markdown ───────────────────────────────────────────────────────────────

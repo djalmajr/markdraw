@@ -78,7 +78,7 @@ Corrigir um trecho de uma nota e manter a correção.
    - **Abrir a pasta de novo** → a aba volta a ser dela: o salvamento automático continua, e se o arquivo mudou enquanto isso a faixa do item 7 aparece logo.
 12. Variação: **no Windows, digitar e pressionar `F5`, `Ctrl+R`, `Alt+←` ou `Alt+→`, com o foco no editor, na árvore, na conversa, em um diálogo ou em um desenho** → o app não é carregado de novo, e o texto não salvo continua na tela.
 13. Variação: em "Edit & Preview", **apagar todo o texto** → a prévia, o sumário e o contador de palavras ficam vazios, também em "Preview". **Clicar em "Undo"** → tudo volta.
-14. Variação: **olhar o contador de palavras na barra de status e editar** → ele conta o texto do documento, sem o sumário gerado, o código, as fórmulas e os diagramas. Num arquivo `.html`, conta as palavras que a página mostra. Desfazer a edição traz o mesmo número de volta.
+14. Variação: **olhar o contador de palavras na barra de status e editar** → ele conta o texto do documento, sem o sumário gerado, os blocos de código, as fórmulas do Markdown e os diagramas. O código no meio de uma frase e as fórmulas do AsciiDoc contam. Num arquivo `.html`, conta as palavras que a página mostra. Desfazer a edição traz o mesmo número de volta.
 
 ## Resultado esperado
 A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.

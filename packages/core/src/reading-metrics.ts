@@ -94,8 +94,9 @@ export function computeReadingMetricsFromSource(
  * document: includes are expanded, and front matter, attributes and comments
  * are gone. What the converters add is not text of the document and does not
  * count: the table of contents with its title, and the marks of footnotes and
- * of code callouts. Code, diagrams (their source is not what a reader sees)
- * and formulas are not prose and do not count either.
+ * of code callouts. Blocks of code, diagrams (their source is not what a reader
+ * sees) and the formulas of Markdown are not prose and do not count either. Code
+ * inside a sentence and the formulas of AsciiDoc do: they are text in the HTML.
  */
 export function computeReadingMetricsFromHtml(
   html: string,

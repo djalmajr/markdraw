@@ -10,7 +10,7 @@ import IconFileText from "~icons/lucide/file-text";
 import IconFolder from "~icons/lucide/folder";
 import IconTextSelect from "~icons/lucide/text-select";
 import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
-import { isSupportedFile } from "@markdraw/core/utils.ts";
+import { isHtmlFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
 import type { AiChatStore, ChatTurn, QueuedMessage } from "../composables/create-ai-chat-store.ts";
@@ -206,7 +206,7 @@ function isSupportedChatDocumentHref(href: string): boolean {
   const path = stripDocumentLocationSuffix(href.split("#")[0] ?? "");
   if (!path) return false;
   if (isSupportedFile(path)) return true;
-  if (path.endsWith(".html")) return true;
+  if (isHtmlFile(path)) return true;
   if (path.includes("://")) return false;
   const lastSegment = path.split("/").pop() ?? "";
   return path.includes("/") && !lastSegment.includes(".");
@@ -1462,7 +1462,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       if (target.path) props.onNavigateDocument?.(target.path, target.fragment);
       return;
     }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return;
+    // `guide.adoc:18` is a line of a file, and not an address of the kind "guide.adoc".
+    if (/^[a-z][a-z0-9+.-]*:/i.test(stripDocumentLocationSuffix(href.split("#")[0] ?? ""))) return;
     if (!isSupportedChatDocumentHref(href)) return;
 
     const target = normalizeChatDocumentHref(href);

@@ -40,14 +40,12 @@ describe("isTreeVisibleFileType", () => {
     }
   });
 
-  it("keeps the tree's case quirk: an uppercase .md name is hidden", () => {
-    // Pins the exact existing tree behavior: the inline rule called
-    // isSupportedFile(entry.name) case-sensitively while fileKind()
-    // lowercases, so "NOTE.MD" is hidden when the pref is off. Quick Open
-    // inherits the same rule (MRK-96: reuse the tree's own predicate). If
-    // the extension matching ever becomes case-insensitive, this test must
-    // be revisited together with the tree.
-    expect(isTreeVisibleFileType("NOTE.MD")).toBe(false);
-    expect(isTreeVisibleFileType("notes.md")).toBe(true);
+  it("does not look at the case of the extension", () => {
+    for (const name of ["NOTE.MD", "GUIDE.ADOC", "Guide.Adoc", "X.ADOC.TXT", "BOARD.EXCALIDRAW", "PAGE.HTM"]) {
+      expect([name, isTreeVisibleFileType(name)]).toEqual([name, true]);
+    }
+    for (const name of ["PHOTO.PNG", "NOTES.TXT", "MANUAL.PDF"]) {
+      expect([name, isTreeVisibleFileType(name)]).toEqual([name, false]);
+    }
   });
 });

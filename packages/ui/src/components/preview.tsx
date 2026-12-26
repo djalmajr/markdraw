@@ -789,7 +789,7 @@ function isSupportedHref(href: string): boolean {
   const path = href.split("#")[0]!;
   if (isSupportedFile(path)) return true;
   // AsciiDoc xref converts .adoc to .html — treat .html links as navigable
-  if (path.endsWith(".html")) return true;
+  if (path.toLowerCase().endsWith(".html")) return true;
   // Relative path where the last segment has no extension — could be a directory
   if (!path.includes("://")) {
     const lastSegment = path.split("/").pop() ?? "";
@@ -807,7 +807,8 @@ function normalizeHref(href: string): { path: string; fragment: string | null } 
   const hashIdx = href.indexOf("#");
   let path = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
   const fragment = hashIdx >= 0 ? decodeURIComponent(href.slice(hashIdx + 1)) : null;
-  // AsciiDoc xref: convert .html back to .adoc
+  // AsciiDoc xref: convert .html back to .adoc. The converter writes it in small
+  // letters: `PAGE.HTML` is the name of a file.
   if (path.endsWith(".html")) {
     path = path.slice(0, -5) + ".adoc";
   }
@@ -1573,8 +1574,8 @@ export function Preview(props: PreviewProps) {
   // Highlight new documents in a detached buffer, then attach them before
   // diagram rendering so Mermaid can measure the live layout.
   //
-  // When html becomes empty (file switch), old content stays hidden (opacity:0)
-  // to preserve layout dimensions and prevent content shrink/grow shift.
+  // When html becomes empty (a file switch, a document without text), the article
+  // is emptied, and stays transparent until the next content is in it.
   //
   // Note: props.html can come from local or remote documents.
   // Always sanitize before injecting into the DOM.

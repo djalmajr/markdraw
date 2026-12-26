@@ -6,7 +6,7 @@
 // registry and its DSL (block/includeProcessor with `named`/`onContext`/
 // `process`) are unchanged.
 import { convert, Extensions } from "@asciidoctor/core";
-import { escapeHtml } from "./utils.ts";
+import { includeName, preprocessXrefs, restoreXrefNames } from "./asciidoc-names.ts";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
 
 export interface ConvertResult {
@@ -113,61 +113,6 @@ export async function collectIncludes(
   }
 
   return result;
-}
-
-/** AsciiDoc file extensions pattern for regex matching */
-const ADOC_EXT_PATTERN = /\.(adoc|asciidoc|asc|ad)$/;
-
-/**
- * Pre-process inter-document xref macros into pass-through HTML links.
- *
- * Asciidoctor.js with `standalone: false` can't resolve inter-document xrefs
- * (generates `href="#"`). We convert them into `pass:[]` inline macros that
- * output proper `<a>` tags which our Preview click handler can intercept.
- *
- * Handles:
- * - `xref:path/file.adoc[Text]`
- * - `xref:path/file.adoc#section[Text]`
- * - `<<path/file.adoc#section,Text>>`
- * - `<<path/file.adoc,Text>>`
- * - `<<path/file.adoc>>`
- */
-function preprocessXrefs(content: string): string {
-  // xref: macro syntax — xref:path.adoc[text] or xref:path.adoc#frag[text]
-  content = content.replace(
-    /xref:([^\[#\s]+(?:\.(?:adoc|asciidoc|asc|ad)))(#[^\[\s]*)?\[([^\]]*)\]/g,
-    (_match, path: string, fragment: string | undefined, text: string) => {
-      const displayText = text || path.split("/").pop()!.replace(ADOC_EXT_PATTERN, "");
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(displayText)}</a>]`;
-    },
-  );
-
-  // <<path.adoc#frag,text>> shorthand with explicit text
-  // NOTE: This must run before the no-text variant below, otherwise
-  // the simpler regex would partially match inputs with comma+text.
-  content = content.replace(
-    /<<([^\s,>#]+\.(?:adoc|asciidoc|asc|ad))(#[^,>]*)?,\s*([^>]+)>>/g,
-    (_match, path: string, fragment: string | undefined, text: string) => {
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(text)}</a>]`;
-    },
-  );
-
-  // <<path.adoc>> or <<path.adoc#frag>> shorthand without text
-  content = content.replace(
-    /<<([^\s,>#]+\.(?:adoc|asciidoc|asc|ad))(#[^,>]*)?>>/g,
-    (_match, path: string, fragment: string | undefined) => {
-      const displayText = path.split("/").pop()!.replace(ADOC_EXT_PATTERN, "");
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(displayText)}</a>]`;
-    },
-  );
-
-  return content;
 }
 
 export interface ConvertOptions {
@@ -316,7 +261,7 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
         // Push this file's directory onto the stack so nested includes
         // resolve relative to it
         dirStack.push(dirOf(resolved));
-        const result = reader.pushInclude(content, target, resolved, 1, attrs);
+        const result = reader.pushInclude(content, includeName(target), resolved, 1, attrs);
         // Note: we can't pop here because the content hasn't been processed yet.
         // Instead, we leave the stack growing. This is acceptable because we
         // search the stack from top to bottom, so the most recent dir wins.
@@ -355,7 +300,7 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
     },
   })) as string;
 
-  return { html, frontmatter };
+  return { html: restoreXrefNames(html), frontmatter };
 }
 
 /**
