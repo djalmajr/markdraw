@@ -193,6 +193,7 @@ const guideSections = [
       p("guide_search_tree_p"),
       h3("guide_search_preview_h3"),
       p("guide_search_preview_p"),
+      p("guide_search_document_p"),
     ],
   },
   {
@@ -203,6 +204,7 @@ const guideSections = [
       p("guide_editor_split_p"),
       h3("guide_editor_save_h3"),
       list(["guide_editor_save_item1", "guide_editor_save_item2", "guide_editor_save_item3"]),
+      p("guide_editor_count_p"),
     ],
   },
   {
