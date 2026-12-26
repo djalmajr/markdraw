@@ -1765,6 +1765,8 @@ export function App() {
     onActivateTab: (tabId) => handleActivateTab(tabId),
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
+    onOpenFolder: (path) => folder.openFolderPath(path),
+    confirm,
   });
 
   const tabActions = createTabActions({
@@ -4358,6 +4360,7 @@ export function App() {
       onAddFileMention={addFileMention}
       onDoubleClickFile={handleOpenInNewTab}
       onNavigate={navigation.handleNavigate}
+      onOpenReplyLink={navigation.handleReplyLink}
       onUnresolvedFragment={(_id, source?: FragmentSource) => {
         if (source) void handleUnresolvedFragment(source);
       }}

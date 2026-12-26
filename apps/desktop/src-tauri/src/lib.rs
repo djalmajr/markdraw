@@ -102,6 +102,9 @@ mod page_ends;
 // Takes Refresh out of the menu of the right button.
 #[cfg(any(windows, test))]
 mod page_menu;
+// Where a link of a reply of the assistant leads, before it opens.
+mod reply_link;
+use reply_link::reply_link_destination;
 mod safe_write;
 // One operation at a time on a file, in the order the frontend asked.
 mod file_queue;
@@ -2314,6 +2317,7 @@ pub fn run() {
             read_file_relative,
             read_files_relative,
             read_file_bytes_confined,
+            reply_link_destination,
             find_in_files,
             get_startup_args,
             files_sent_to_open,
