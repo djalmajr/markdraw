@@ -859,6 +859,7 @@ describe("the mounted app, its drawings and its exit", () => {
         case "read_dir":
           return run(() => [...disk.keys()].map((path) => path.slice(workspace.length + 1))
             .map((path) => ({ kind: "file", name: path, path })));
+        case "session_unsaved": return Promise.resolve(true);
         case "read_file": return run(() => {
           if (!disk.has(arg.path)) throw "No such file or directory (os error 2)";
           return disk.get(arg.path);
@@ -1000,6 +1001,75 @@ describe("the mounted app, its drawings and its exit", () => {
       button!.click();
       await settleApp();
     }
+
+    // MRK-193: the event of `mac_quit.rs` reaches `systemQuit` in the mounted app.
+    describe("by the system", () => {
+      const systemAsks = async (request: number) => {
+        const listener = calls("plugin:event|listen").findLast((args) => args.event === "system-quit")!;
+        callbacks[(listener.handler as number) - 1]!({ event: "system-quit", id: 1, payload: request });
+        await settleApp();
+      };
+      const said = () => calls("system_quit_answer").map((args) => [args.request, args.said]);
+
+      it("a draft keeps the app and is asked about, and Sair ends it once", async () => {
+        await mount();
+        await openDraft(0, "only in memory");
+        await systemAsks(7);
+        await vi.advanceTimersByTimeAsync(300);
+        await settleApp();
+        expect(said()).toEqual([[7, "working"], [7, "keep"]]);
+        expect(dialogs(QUESTION)).toHaveLength(1);
+        expect(log).not.toContain("exit 0");
+        await press(QUESTION, "Quit");
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(log.filter((step) => /exit|destroy/.test(step))).toEqual(["exit 0"]);
+      }, APP_TIMEOUT);
+
+      it("writes the text typed just before, and then lets the system end the app", async () => {
+        await mount();
+        type(0, "typed ");
+        await systemAsks(8);
+        await vi.advanceTimersByTimeAsync(300);
+        await settleApp();
+        expect(disk.get(NOTES)).toBe("typed alpha");
+        expect(said()).toEqual([[8, "working"], [8, "ready"]]);
+      }, APP_TIMEOUT);
+
+      // MRK-336: the event of `linux_quit.rs` and `win_quit.rs`.
+      it("the last request writes the text, asks nothing about the draft, and is ready", async () => {
+        // The app ends after it, so nothing gives the messages of drawings their voice back.
+        const silence = vi.spyOn(drawingFiles, "silence");
+        onTestFinished(() => { for (const { value: speak } of silence.mock.results) speak(); });
+        await mount();
+        type(0, "typed ");
+        await openDraft(0, "only in memory");
+        const listener = calls("plugin:event|listen").findLast((args) => args.event === "system-end")!;
+        callbacks[(listener.handler as number) - 1]!({ event: "system-end", id: 1, payload: 9 });
+        await settleApp();
+        await vi.advanceTimersByTimeAsync(300);
+        await settleApp();
+        expect(disk.get(NOTES)).toBe("typed alpha");
+        expect(said()).toEqual([[9, "ready"]]);
+        expect(dialogs(QUESTION)).toHaveLength(0);
+        expect([...disk.values()].join()).not.toContain("only in memory");
+      }, APP_TIMEOUT);
+
+      // MRK-335: Windows reads it when the session ends.
+      it("knows about unsaved text and drafts at once, with no timer", async () => {
+        await mount();
+        const told = () => calls("session_unsaved").map((args) => args.reason !== null);
+        expect(told()).toEqual([false]);
+        type(0, "typed ");
+        await settleApp();
+        expect(told()).toEqual([false, true]);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await settleApp();
+        expect(disk.get(NOTES)).toBe("typed alpha");
+        expect(told()).toEqual([false, true, false]);
+        await openDraft(0, "only in memory");
+        expect(told()).toEqual([false, true, false, true]);
+      }, APP_TIMEOUT);
+    });
 
     describe.each(ways)("by the %s", (way) => {
       it("asks about a draft: Cancelar keeps the app, Sair ends it once", async () => {
@@ -2816,6 +2886,17 @@ describe("the mounted app, its drawings and its exit", () => {
         await pass(300);
         expect(dialogs(QUESTION)).toHaveLength(1);
       }
+
+      // MRK-335: Windows reads it when the session ends.
+      it("tells the system about it at the first stroke", async () => {
+        await mount();
+        await openDraft(0, "", /new scratch.*excalidraw/i);
+        const told = () => calls("session_unsaved").map((args) => args.reason !== null);
+        expect(told()).toEqual([false]);
+        await draw(0, ["a"]);
+        await settleApp();
+        expect(told()).toEqual([false, true]);
+      }, APP_TIMEOUT);
 
       it("asks again about strokes made while the question was open", async () => {
         await draftAndLeave();

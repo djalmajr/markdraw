@@ -1,0 +1,120 @@
+# For windows.ts: sends the messages of the end of a session to every top-level window of
+# one process, as Windows does, one command per line, and answers each with one line.
+# The order of Windows is not known, so the command says it: the main window is the
+# first one or the last one.
+param([Parameter(Mandatory)][int]$AppId)
+$ErrorActionPreference = "Stop"
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Session {
+  delegate bool Each(IntPtr window, IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr data);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int size);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint limit, out IntPtr answer);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool ShutdownBlockReasonQuery(IntPtr window, StringBuilder text, ref uint size);
+
+  // The one with the title of the app: a process has others, which nobody sees.
+  public static IntPtr Find(uint process) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((window, data) => {
+      uint owner;
+      GetWindowThreadProcessId(window, out owner);
+      var title = new StringBuilder(200);
+      GetWindowTextW(window, title, title.Capacity);
+      if (owner != process || !title.ToString().StartsWith("Markdraw")) return true;
+      found = window;
+      return false;
+    }, IntPtr.Zero);
+    return found;
+  }
+
+  // All of the process, those that nobody sees too.
+  public static IntPtr[] All(uint process, IntPtr main, bool mainFirst) {
+    var others = new List<IntPtr>();
+    EnumWindows((window, data) => {
+      uint owner;
+      GetWindowThreadProcessId(window, out owner);
+      if (owner == process && window != main) others.Add(window);
+      return true;
+    }, IntPtr.Zero);
+    others.Insert(mainFirst ? 0 : others.Count, main);
+    return others.ToArray();
+  }
+
+  public static string Class(IntPtr window) {
+    var name = new StringBuilder(256);
+    GetClassNameW(window, name, name.Capacity);
+    return name.ToString();
+  }
+
+  // Null when the window was gone, or silent for ten seconds.
+  public static long? Send(IntPtr window, uint message, int w, int l) {
+    IntPtr answer;
+    var sent = SendMessageTimeoutW(window, message, new IntPtr(w), new IntPtr(l), 0, 10000, out answer);
+    return sent == IntPtr.Zero ? (long?)null : answer.ToInt64();
+  }
+
+  public static string Reason(IntPtr window) {
+    uint size = 300;
+    var text = new StringBuilder((int)size);
+    return ShutdownBlockReasonQuery(window, text, ref size) ? text.ToString() : "";
+  }
+}
+"@
+
+$window = [IntPtr]::Zero
+$clock = [Diagnostics.Stopwatch]::StartNew()
+while ($window -eq [IntPtr]::Zero -and $clock.Elapsed.TotalSeconds -lt 60) {
+  $window = [Session]::Find($AppId)
+  if ($window -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 50 }
+}
+if ($window -eq [IntPtr]::Zero) { [Console]::Out.WriteLine("error: no window"); exit 1 }
+[Console]::Out.WriteLine("ready")
+
+$taken = $null
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  $name, $rest = $line -split " ", 2
+  try {
+    $said = switch ($name) {
+      "query" {
+        $order, $flags = $rest -split " "
+        $all = [Session]::All($AppId, $window, $order -eq "first")
+        $clock.Restart()
+        # One no is enough. The message goes to all the same.
+        $may = 1
+        $silent = $null
+        foreach ($each in $all) {
+          $answer = [Session]::Send($each, 0x11, 0, [int]$flags)
+          if ($null -eq $answer) {
+            if ([Session]::IsWindow($each)) { $silent = [Session]::Class($each) }
+          } elseif ($answer -eq 0) { $may = 0 }
+        }
+        if ($null -ne $silent) { "error: no answer from $silent" } else { "$may $($clock.ElapsedMilliseconds)" }
+      }
+      "end" {
+        $order, $isEnding, $flags = $rest -split " "
+        # The process ends inside one of these, so no answer is expected.
+        foreach ($each in [Session]::All($AppId, $window, $order -eq "first")) {
+          [void][Session]::Send($each, 0x16, [int]$isEnding, [int]$flags)
+        }
+        "sent"
+      }
+      "classes" { ([Session]::All($AppId, $window, $true) | ForEach-Object { [Session]::Class($_) }) -join "|" }
+      "reason" { "=" + [Session]::Reason($window) }
+      "visible" { if ([Session]::IsWindowVisible($window)) { "1" } else { "0" } }
+      # The app can read the file, and not replace it, until this program ends.
+      "take" { $taken = [IO.File]::Open($rest, "Open", "Read", "Read"); "taken" }
+      default { "error: unknown command" }
+    }
+  } catch { $said = "error: $($_.Exception.Message)" }
+  [Console]::Out.WriteLine($said)
+}
+if ($taken) { $taken.Dispose() }

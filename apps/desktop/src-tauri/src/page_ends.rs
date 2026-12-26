@@ -11,6 +11,7 @@
 //! opens in the same way, after a wait that doubles each time.
 
 use gtk::glib::{self, prelude::*};
+use std::io::Write;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{Manager, RunEvent, Runtime, Url, WebviewWindow};
@@ -170,7 +171,9 @@ fn connect(view: &WebView, address: Url, ends: PageEnds) {
     });
     view.connect_web_process_terminated(move |view, reason| {
         let load = ends.rule().ended(reason, Instant::now());
-        eprintln!("{}", log_line(reason, load.as_ref()));
+        // The terminal can be gone, and that is when the app ends: `eprintln!` would
+        // panic, and a panic in a signal of GTK is a crash.
+        let _ = writeln!(std::io::stderr(), "{}", log_line(reason, load.as_ref()));
         let Some(Load { safe, wait }) = load else {
             return;
         };
