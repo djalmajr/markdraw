@@ -59,90 +59,65 @@ const OVERLAY_DEBOUNCE_MS = 350;
 const SANDBOX_FOLDER = "allow-scripts allow-same-origin allow-popups allow-forms allow-modals";
 const SANDBOX_SRCDOC = "allow-scripts allow-popups allow-forms allow-modals";
 
-/** How long an engine counts a click or a key as recent (5 s), and a bit more. */
-const CLICK_LASTS_MS = 6000;
 const MAX_LINK_LENGTH = 2048;
-
-/** When the app itself last got a click or a key, or used one of the page. */
-let clickOfApp = -Infinity;
-const noteClickOfApp = () => {
-  clickOfApp = performance.now();
-};
-
-/** Whether the person just clicked, or pressed a key, inside `frame`. The engine
- *  tells it of the whole window only, so there is a doubt right after a click in
- *  the app, and when the click may be of another frame. */
-function clickedInside(frame: HTMLIFrameElement): "yes" | "no" | "doubt" {
-  if (navigator.userActivation?.isActive !== true) return "no";
-  if (performance.now() - clickOfApp < CLICK_LASTS_MS) return "doubt";
-  const isOfFrame = Array.from(document.querySelectorAll("iframe")).every((other) => {
-    if (other === frame) return true;
-    try {
-      return other.contentWindow!.navigator.userActivation.isActive === false;
-    } catch {
-      return false; // Of another origin: it does not tell.
-    }
-  });
-  return isOfFrame ? "yes" : "doubt";
-}
-
-/** From when a page may ask again. */
-let mayAskAt = -Infinity;
-
-/** The notices of a page that the person closed, since a yes or a click in it. */
-const refused = new WeakMap<HTMLIFrameElement, number>();
-const MAX_REFUSED = 2;
 /** No longer name of a site exists. */
 const MAX_SITE_LENGTH = 253;
 
-/** In doubt, the person says it. The notice has the site (or who gets the mail)
- *  first, whole and alone in its line: the page chooses the rest of the address.
- *  One notice at a time, none for the click that closed the last, and no more
- *  after two without a yes. */
-function askToOpen(url: URL, frame: HTMLIFrameElement): void {
-  const times = refused.get(frame) ?? 0;
-  if (performance.now() < mayAskAt || times >= MAX_REFUSED) return;
-  const isMail = url.protocol === "mailto:";
-  const site = isMail ? url.pathname : url.host;
-  if (site.length > MAX_SITE_LENGTH) return;
-  const rest = isMail ? url.search : url.pathname + url.search + url.hash;
-  mayAskAt = Infinity;
-  refused.set(frame, times + 1);
-  showToast({
-    title: m.preview_link_title(),
-    description: `${site}\n${rest.length > 120 ? `${rest.slice(0, 120)}…` : rest}`,
-    duration: 10_000,
-    action: {
-      label: m.preview_link_open(),
-      onAction: () => {
-        refused.delete(frame);
-        openInBrowser(url.href);
-      },
-    },
-    onDismiss: () => {
-      mayAskAt = performance.now() + CLICK_LASTS_MS;
-    },
-  });
-}
+/** From when a page may ask again, and the notices closed since the last yes. */
+let mayAskAt = -Infinity;
+let closed = 0;
 
 /** The page asks the app to open a link in the browser: it has no command for
- *  that (`PREVIEW_LINKS` in html_preview.rs). Only for a click inside the page,
- *  and one link for each, so a page cannot open sites by itself. */
-function openLinkOfPage(event: MessageEvent, pageUrl: string, frame: HTMLIFrameElement): void {
+ *  that (`PREVIEW_LINKS` in html_preview.rs). The app cannot tell a click in the
+ *  page from a request that the page makes by itself, so the person always says
+ *  it. The notice has the site first, whole and alone in its line: the page
+ *  chooses the rest of the address. One notice at a time, and after two closed
+ *  without a yes the next one waits a minute. */
+function askToOpenLink(event: MessageEvent, pageUrl: string): void {
   const data = event.data as { type?: unknown; url?: unknown } | null;
   if (data?.type !== "markdraw-open-link" || typeof data.url !== "string") return;
   if (!pageUrl.startsWith(`${event.origin}/`)) return;
-  if (data.url.length > MAX_LINK_LENGTH || !/^(https?|mailto):/i.test(data.url)) return;
-  const clicked = clickedInside(frame);
-  if (clicked === "no" || !URL.canParse(data.url)) return;
+  if (data.url.length > MAX_LINK_LENGTH || !/^(https?|mailto):/i.test(data.url) || !URL.canParse(data.url)) return;
+  // Nobody touched the window lately.
+  if (navigator.userActivation?.isActive === false || performance.now() < mayAskAt) return;
   // As the browser reads it: a host with letters that look like others is plain.
   const url = new URL(data.url);
   // A name before the site only makes it look like another.
   url.username = url.password = "";
-  if (clicked === "doubt") return askToOpen(url, frame);
-  noteClickOfApp();
-  refused.delete(frame);
-  openInBrowser(url.href);
+  const isMail = url.protocol === "mailto:";
+  if (isMail ? url.host : url.host.length > MAX_SITE_LENGTH) return;
+  const first = isMail ? peopleOf(url).join(", ") : url.host;
+  const rest = (isMail ? "" : url.pathname) + url.search + url.hash;
+  let accepted = false;
+  mayAskAt = Infinity;
+  showToast({
+    title: m.preview_link_title(),
+    description: `${first}\n${rest.length > 120 ? `${rest.slice(0, 120)}…` : rest}`,
+    duration: 10_000,
+    action: {
+      label: m.preview_link_open(),
+      onAction: () => {
+        accepted = true;
+        openInBrowser(url.href);
+      },
+    },
+    onDismiss: () => {
+      closed = accepted ? 0 : closed + 1;
+      mayAskAt = performance.now() + (closed < 2 ? 1000 : 60_000);
+    },
+  });
+}
+
+/** Everybody who gets the mail. */
+function peopleOf(url: URL): string[] {
+  const copies = [...url.searchParams].filter(([name]) => /^(to|cc|bcc)$/i.test(name)).map(([, value]) => value);
+  let to = url.pathname;
+  try {
+    to = decodeURIComponent(to);
+  } catch {
+    // Shown as it is written.
+  }
+  return [to, ...copies].filter(Boolean);
 }
 
 /** The opener plugin takes the click on a link of the app, and checks it again. */
@@ -340,25 +315,12 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
         <For each={src() ? [src()!] : []}>
           {(url) => {
             const [loaded, setLoaded] = createSignal(false);
-            let shown: HTMLIFrameElement | undefined;
-            const onMessage = (event: MessageEvent) => {
-              if (shown) openLinkOfPage(event, url, shown);
-            };
+            const onMessage = (event: MessageEvent) => askToOpenLink(event, url);
             window.addEventListener("message", onMessage);
-            // What opened the page was a click in the app, from before these.
-            noteClickOfApp();
-            const inputs = ["pointerdown", "pointerup", "keydown"] as const;
-            for (const input of inputs) window.addEventListener(input, noteClickOfApp, true);
-            onCleanup(() => {
-              window.removeEventListener("message", onMessage);
-              for (const input of inputs) window.removeEventListener(input, noteClickOfApp, true);
-            });
+            onCleanup(() => window.removeEventListener("message", onMessage));
             return (
               <iframe
-                ref={(frame) => {
-                  shown = frame;
-                  frameRef(frame);
-                }}
+                ref={frameRef}
                 class="html-preview-frame"
                 // The page is loaded, with the text of now: it can be exported.
                 data-ready={loaded() && pushed() === props.content ? "" : undefined}

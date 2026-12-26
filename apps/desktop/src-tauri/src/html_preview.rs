@@ -486,9 +486,8 @@ port.onmessage=function(){stop();print()};port.postMessage('ready')},true)})()\
 </script>";
 
 /// A link to another window or a site opens in the browser of the person. The page
-/// cannot start a program, so it tells the page of the app, which opens the link
-/// if the person just clicked in the page (`openLinkOfPage` in html-preview.tsx). On the
-/// document, so that it comes after the listeners of the link and before the one
+/// cannot start a program, so it tells the page of the app, which asks
+/// the person (`askToOpenLink` in html-preview.tsx). On the document, so that it comes after the listeners of the link and before the one
 /// that the opener plugin puts on the window.
 const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
 (function(){var top=window.top;document.currentScript.remove();if(top===window)return;\
