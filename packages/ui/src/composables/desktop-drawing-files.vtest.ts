@@ -1209,8 +1209,16 @@ describe("a drawing that would load from an address (MRK-286)", () => {
     const older = report(t.pane.guest());
     const { save } = t.pane.guest()!;
     const next = { ...DRAWING, elements: [{ ...FRAME, id: "next", customData: { generationData: { status: "done", html: "<b>next</b>" } } }], files: { other: picture("other", "http://evil.test/o") } };
+    /** The assistant is about to replace the drawing: that reads the new text into the canvas. */
+    const look = async () => {
+      const host = drawingFiles.takeOver(PATH);
+      await host.ready;
+      const found = await host.look(async () => disk.get(PATH) ?? null, true);
+      host.end({ wrote: false });
+      return found;
+    };
     disk.set(PATH, JSON.stringify(next));
-    expect(await drawingFiles.hasUnseenText(PATH)).toBe(true);
+    expect(await look()).toBe("unseen");
     await settle();
     expect(JSON.stringify(given(t.pane.guest()))).not.toMatch(/evil\.test|<b>/);
     await save(report(t.pane.guest()));
@@ -1223,7 +1231,7 @@ describe("a drawing that would load from an address (MRK-286)", () => {
     expect(saved().elements[1]!.customData).toEqual(FRAME.customData);
     // And a drawing with nothing to keep takes the notice away.
     disk.set(PATH, text("plain"));
-    await drawingFiles.hasUnseenText(PATH);
+    expect(await look()).toBe("unseen");
     await settle();
     expect([strip(), t.pane.shapes()]).toEqual([null, ["plain"]]);
   });

@@ -1559,7 +1559,10 @@ describe("the mounted app, its drawings and its exit", () => {
 
       it("asks about a write that hangs after two seconds; Sair leaves at once", async () => {
         await mount("one.excalidraw");
-        held.set(`write ${DRAWING}`, new Promise(() => {}));
+        const write = Promise.withResolvers<void>();
+        // The queue is shared by the tests: this write must not stay on its way.
+        onTestFinished(write.resolve);
+        held.set(`write ${DRAWING}`, write.promise);
         await draw(1, ["one", "last"]);
         await leave("tray");
         await pass(1_900);
@@ -1595,7 +1598,12 @@ describe("the mounted app, its drawings and its exit", () => {
         await mount("one.excalidraw");
         for (const path of [NOTES, DRAWING]) {
           if (how === "refused") refuse(path);
-          else held.set(`write ${path}`, new Promise(() => {}));
+          else {
+            const write = Promise.withResolvers<void>();
+            // The queue is shared by the tests: this write must not stay on its way.
+            onTestFinished(write.resolve);
+            held.set(`write ${path}`, write.promise);
+          }
         }
         type(0, "typed ");
         await draw(1, ["one", "last"]);
@@ -1667,6 +1675,8 @@ describe("the mounted app, its drawings and its exit", () => {
         held.clear();
         for (const release of releases) release();
         releases = [];
+        // A rename that gave up leaves its field open, and the end of the field says a word.
+        document.querySelector(".tree-item [contenteditable]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         await pass(1_000);
         while (dialogs(FAILED).length > 0) await press(FAILED, "OK");
         toast.dismiss();
@@ -2759,7 +2769,7 @@ describe("the mounted app, its drawings and its exit", () => {
             "came back": { steps: [nothing, "renamed"], kept: ["new.excalidraw"], file: ["one"] },
           },
           delete: {
-            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [nothing, "not deleted"], ...old },
+            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [says(`“one.excalidraw” could not be saved.${SILENT}`), "not deleted"], ...old },
             held: { steps: [nothing, "deleted"], kept: [], file: null }, "came back": { steps: [nothing, "deleted"], kept: [], file: null },
           },
         };
@@ -2775,12 +2785,16 @@ describe("the mounted app, its drawings and its exit", () => {
           }, APP_TIMEOUT);
         }
 
-        it.each(["rename", "delete"] as const)("a %s that waited for a write that hung goes on when the disk answers", async (gesture) => {
+        it.each(["rename", "delete"] as const)("a %s that gave up on a write that hung does nothing later, and works once the disk answers", async (gesture) => {
           await states.hanging();
           await gestures[gesture]();
           held.clear();
           for (const release of releases) release();
           await pass(1_000);
+          expect([drawn(), disk.has(NEW), waiting()]).toEqual([["one", "last"], false, []]);
+          document.querySelector(".tree-item [contenteditable]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          await settleApp();
+          await gestures[gesture]();
           expect([disk.has(DRAWING), disk.has(NEW), waiting()]).toEqual([false, gesture === "rename", []]);
           if (gesture === "rename") expect(JSON.parse(disk.get(NEW)!).elements).toHaveLength(2);
         }, APP_TIMEOUT);
