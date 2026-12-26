@@ -184,6 +184,7 @@ import { createAnchorNavigation, type AnchorIndexState } from "./lib/anchor-navi
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
+import { imageAddress } from "./lib/image-address.ts";
 import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
 import {
   buildWorkspaceSymbols,
@@ -2362,42 +2363,9 @@ export function App() {
     }
   }
 
-  /**
-   * Resolve a relative `<img>` src from the current document into a Tauri
-   * asset URL the webview can load. Returns `null` for already-absolute URLs
-   * (http(s)://, data:, file:) so they pass through untouched.
-   */
-  function resolveImageSrc(src: string): string | null {
-    // Already-absolute URL: leave it alone
-    if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return null;
-
-    const file = state.selectedFile();
-    const rootId = documentRootId(state.paneManager.activePane());
-    if (!file || !rootId) return null;
-    const rootPath = rootPaths().get(rootId);
-    if (!rootPath) return null;
-
-    // Resolve `src` against the current file's directory.
-    // Workspace-rooted absolute (`/foo/bar.png`) is treated as relative to
-    // the workspace root.
-    const fileDir = file.path.includes("/")
-      ? file.path.slice(0, file.path.lastIndexOf("/"))
-      : "";
-
-    let relativeFromRoot: string;
-    if (src.startsWith("/")) {
-      relativeFromRoot = src.slice(1);
-    } else {
-      const parts = fileDir ? fileDir.split("/") : [];
-      for (const part of src.split("/")) {
-        if (part === "..") parts.pop();
-        else if (part !== "" && part !== ".") parts.push(part);
-      }
-      relativeFromRoot = parts.join("/");
-    }
-
-    const absolutePath = `${rootPath}/${relativeFromRoot}`;
-    return fileAddress(absolutePath);
+  /** The address of an image that the document of `pane` shows. */
+  function resolveImageSrc(src: string, pane: PaneStore): string | null {
+    return imageAddress(src, pane, rootPaths());
   }
 
   /**

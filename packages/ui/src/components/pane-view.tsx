@@ -96,7 +96,8 @@ export interface PaneViewProps {
   recentFolders?: RecentFolder[];
   favorites?: FavoriteFile[];
   contentWrapper?: (content: JSX.Element) => JSX.Element;
-  resolveImageSrc?: (src: string) => string | null;
+  /** The pane is the one that shows the document, which can be the one without focus. */
+  resolveImageSrc?: (src: string, pane: PaneStore) => string | null;
   /** Resolve a workspace-relative file path into an asset URL the webview
    *  can load (desktop via `convertFileSrc`). Used by the media viewer to
    *  display images/PDFs. Returns null when the host can't resolve it. */
@@ -543,7 +544,7 @@ export function PaneView(props: PaneViewProps) {
           findTrigger={s.previewFindTrigger()}
           html={pane().html()}
           frontmatter={pane().frontmatter()}
-          resolveImageSrc={props.resolveImageSrc}
+          resolveImageSrc={(src) => props.resolveImageSrc?.(src, pane()) ?? null}
           loading={pane().loading()}
           searchOpen={s.previewSearchOpen()}
           syncScrollActive={syncScrollActive()}
