@@ -24,7 +24,7 @@
 // run without it builds the pinned commit again.
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -49,8 +49,25 @@ function log(msg) {
   console.log(`[excalidraw-guest] ${msg}`);
 }
 
+// The guest looks for its fonts from `./`, which Excalidraw reads as the root of
+// the app. They are under /excalidraw/, so it took them from a CDN, and the policy
+// of the window refuses that (MRK-290). Here they get the address they have.
+function useOwnFonts() {
+  const assets = join(outDir, "assets");
+  let isDone = false;
+  for (const name of existsSync(assets) ? readdirSync(assets) : []) {
+    if (!name.endsWith(".js")) continue;
+    const text = readFileSync(join(assets, name), "utf8");
+    const own = text.replace(/(\bEXCALIDRAW_ASSET_PATH\s*=\s*)(["'`])\.\/\2/g, "$1$2/excalidraw/$2");
+    if (own !== text) writeFileSync(join(assets, name), own);
+    isDone ||= /\bEXCALIDRAW_ASSET_PATH\s*=\s*(["'`])\/excalidraw\/\1/.test(own);
+  }
+  if (!isDone) log("WARNING: the guest does not say where its fonts are, and its texts can have another font");
+}
+
 const presentCommit = existsSync(stampFile) ? readFileSync(stampFile, "utf8").trim() : null;
 if (existsSync(join(outDir, "index.html")) && presentCommit === REPO_COMMIT && !force) {
+  useOwnFonts();
   log(`guest ${REPO_COMMIT.slice(0, 8)} already present in public/excalidraw — skipping (use --force to refresh)`);
   process.exit(0);
 }
@@ -125,6 +142,7 @@ if (!existsSync(join(builtDist, "index.html"))) {
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(dirname(outDir), { recursive: true });
 cpSync(builtDist, outDir, { recursive: true });
+useOwnFonts();
 // Last: an output that was copied only in part has no commit, and is built again.
 writeFileSync(stampFile, `${localDir ? "local" : REPO_COMMIT}\n`);
 

@@ -140,9 +140,12 @@ describe("open-media-and-diagram-files: the page of the drawing", () => {
       // On the disk too: the stroke from before the diagram stays.
       await press(tauri, "z");
       await expect.poll(() => tauri.evalJs(SHAPES_ON_SCREEN), { timeout: 10_000 }).toBe(3);
+      // First the write, which a busy computer can delay, then that nothing changes it.
+      await expect.poll(() => elementIds(sketch), { timeout: 10_000 }).toEqual(before);
       expect(await settled(async () => elementIds(sketch), { quietMs: 2_000 })).toEqual(before);
       await press(tauri, "Z");
       await expect.poll(() => tauri.evalJs(SHAPES_ON_SCREEN), { timeout: 10_000 }).toBe(after.length);
+      await expect.poll(() => elementIds(sketch), { timeout: 10_000 }).toEqual(after);
       expect(await settled(async () => elementIds(sketch), { quietMs: 2_000 })).toEqual(after);
     },
   );

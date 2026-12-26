@@ -55,7 +55,7 @@ const builds = () => (existsSync(join(root, "builds")) ? readFileSync(join(root,
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "excalidraw-guest-"));
   write(join(root, "bin/bun"), "#!/bin/sh\nexit 0\n");
-  write(join(root, "bin/bunx"), `#!/bin/sh\nprintf x >> "${join(root, "builds")}"\nmkdir -p dist && cp page.txt dist/index.html\n`);
+  write(join(root, "bin/bunx"), `#!/bin/sh\nprintf x >> "${join(root, "builds")}"\nmkdir -p dist && cp page.txt dist/index.html\nif [ -f guest.js ]; then mkdir -p dist/assets && cp guest.js dist/assets/index-1.js; fi\n`);
   for (const name of ["bun", "bunx"]) chmodSync(join(root, "bin", name), 0o755);
   mkdirSync(join(root, "frame"));
   git("init", "-q", "-b", "main");
@@ -113,4 +113,26 @@ posix("a local checkout is built as it is, and the next run without it is the pi
   expect(page()).toBe("not committed");
   prepare(commits.pinned);
   expect(page()).toBe("pinned");
+});
+
+// MRK-290: the policy of the window has no address of a CDN.
+const guest = () => readFileSync(join(root, "desktop/public/excalidraw/assets/index-1.js"), "utf8");
+const FONTS_AT = (path: string) => `a();window.EXCALIDRAW_ASSET_PATH="${path}";typeof window.EXCALIDRAW_ASSET_PATH=="string"&&b("./")`;
+
+posix("the guest gets its fonts from where they are, also a page that was already there", () => {
+  write(join(root, "frame/apps/app-excalidraw/guest.js"), FONTS_AT("./"));
+  const pinned = commit("with fonts");
+  const { output } = prepare(pinned);
+  expect(guest()).toBe(FONTS_AT("/excalidraw/"));
+  expect(output).not.toContain("WARNING");
+
+  // Prepared before this rule: the commit is the same, so nothing is built.
+  write(join(root, "desktop/public/excalidraw/assets/index-1.js"), FONTS_AT("./"));
+  expect(prepare(pinned).output).not.toContain("WARNING");
+  expect(guest()).toBe(FONTS_AT("/excalidraw/"));
+  expect(builds()).toBe(1);
+});
+
+posix("a guest that does not say where its fonts are gives a warning", () => {
+  expect(prepare(commits.pinned).output).toContain("WARNING");
 });
