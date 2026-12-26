@@ -4644,6 +4644,287 @@ describe("the mounted app restores the saved session at startup", () => {
       await loadedApp();
     };
 
+    // Two handlers of the tree in one event, with no flush between them (MRK-68).
+    describe("a file opened twice in one event has one tab", () => {
+      const openTwice = async (path: string, order: "fixed first" | "click first" = "fixed first") => {
+        const fixed = () => item(path).dispatchEvent(new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true }));
+        const opens = [fixed, () => item(path).click()];
+        for (const open of order === "fixed first" ? opens : opens.reverse()) open();
+        await loadedApp();
+      };
+      const shown = () => document.querySelector(".tab-bar-item-active .tab-bar-item-name")?.textContent?.trim();
+      const isTemporary = (id: string) => document.querySelector(`[data-tab-id="${id}"] [data-preview]`) !== null;
+
+      it.each(["fixed first", "click first"] as const)("beside a temporary tab, %s", async (order) => {
+        await openApp();
+        await click("alpha.md");
+        await openTwice("beta.md", order);
+        // The click alone takes the place of the temporary tab.
+        expect(tabIds()).toEqual(order === "fixed first" ? [alphaId, betaId] : [betaId]);
+        expect([shown(), isTemporary(betaId)]).toEqual(["beta.md", false]);
+        expect(document.querySelector(".preview-panel")!.textContent).toContain("content");
+      }, APP_TIMEOUT);
+
+      it("from the tab of \"+\"", async () => {
+        await openApp();
+        await doubleClick("alpha.md");
+        await pressKey("t");
+        await openTwice("beta.md");
+        expect(tabIds().filter((id) => id === betaId)).toEqual([betaId]);
+        expect([shown(), new Set(tabIds()).size]).toEqual(["beta.md", tabIds().length]);
+      }, APP_TIMEOUT);
+
+      it("fixed twice, with another file between", async () => {
+        await openApp();
+        const fix = (path: string) => item(path).dispatchEvent(new MouseEvent("mousedown", { button: 1, bubbles: true, cancelable: true }));
+        fix("alpha.md");
+        fix("beta.md");
+        fix("alpha.md");
+        await loadedApp();
+        expect([tabIds(), shown()]).toEqual([[alphaId, betaId], "alpha.md"]);
+      }, APP_TIMEOUT);
+
+      it("and its tab closes alone: another one is on the screen", async () => {
+        await openApp();
+        await click("alpha.md");
+        await openTwice("beta.md");
+        await pressKey("w");
+        expect([tabIds(), shown()]).toEqual([[alphaId], "alpha.md"]);
+      }, APP_TIMEOUT);
+    });
+
+    describe("Move to Trash closes what left, in the two panes (MRK-47)", () => {
+      const deepId = `${workspace}::sub/deep.md`;
+      const askTrash = async (path: string, root = workspace) => {
+        document.querySelector<HTMLElement>(`.tree-item[data-path="${path}"][data-root-id="${root}"]`)!.dispatchEvent(new Event("tree-trash"));
+        await settleApp();
+      };
+      const trash = async (path: string, root?: string) => {
+        await askTrash(path, root);
+        await answerDialog("Move to Trash");
+      };
+      const split = async (left: string[], right: string[], active: 0 | 1 = 1, first?: AppAnswer) => {
+        await mountSplit(left, right, active, (command, args) => first?.(command, args) ?? answer(command, args));
+        await loadedApp();
+      };
+      const editIn = async (index: number, text: string) => {
+        Array.from(document.querySelectorAll<HTMLButtonElement>(`[data-pane-index="${index}"] [role="tab"]`))
+          .find((el) => el.textContent?.trim() === "Edit")?.click();
+        await loadedApp();
+        editorIn(index).dispatch({ changes: { from: 0, insert: text } });
+        await loadedApp();
+      };
+      /** The disk takes no text: what is typed stays unsaved. */
+      const diskIsFull = () => {
+        writes = Promise.reject("No space left on device (os error 28)");
+        writes.catch(() => {});
+      };
+      const noticeIn = (index: number) =>
+        document.querySelector(`[data-pane-index="${index}"] [data-slot="pane-notice"] .pane-notice-text`)?.textContent ?? null;
+      const TRASHED = "“alpha.md” was moved to the Trash. What you type is not being saved.";
+
+      it.each([0, 1] as const)("a file open in both, asked with the pane %i active", async (active) => {
+        await split(["alpha.md", "beta.md"], ["alpha.md", "gamma.md"], active);
+        await trash("alpha.md");
+        expect(files.has(`${workspace}/alpha.md`)).toBe(false);
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[betaId], [`${workspace}::gamma.md`]]);
+        // Each pane shows the tab that it still has.
+        expect(Array.from(document.querySelectorAll(".tab-bar-item-active"), (el) => el.closest("[data-tab-id]")!.getAttribute("data-tab-id")))
+          .toEqual([betaId, `${workspace}::gamma.md`]);
+        expect([noticeIn(0), noticeIn(1)]).toEqual([null, null]);
+      }, APP_TIMEOUT);
+
+      it("a file open only in the pane that is not active, on the screen or behind", async () => {
+        await split(["alpha.md", "beta.md"], ["gamma.md"]);
+        await trash("beta.md");
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[alphaId], [`${workspace}::gamma.md`]]);
+        await trash("alpha.md");
+        expect([paneTabs(0), paneTabs(1), activePanes()]).toEqual([[], [`${workspace}::gamma.md`], ["1"]]);
+      }, APP_TIMEOUT);
+
+      it("a folder with files open in both, and nothing of a folder that only starts like it", async () => {
+        for (const name of ["sub/other.md", "sub2/deep.md"]) files.set(`${workspace}/${name}`, "# content");
+        await split(["sub/deep.md", "sub2/deep.md"], ["sub/other.md", "sub/deep.md", "beta.md"]);
+        await trash("sub");
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[`${workspace}::sub2/deep.md`], [betaId]]);
+      }, APP_TIMEOUT);
+
+      it("the same path in two open folders: only the one of the folder it left", async () => {
+        files.set(`${otherRoot}/alpha.md`, "# other");
+        setOpenRoots([workspace, otherRoot].map((path) => ({ id: path, path })));
+        await split(["alpha.md"], ["beta.md"]);
+        document.querySelector<HTMLElement>(`.tree-item[data-path="alpha.md"][data-root-id="${otherRoot}"]`)!.click();
+        await loadedApp();
+        expect(paneTabs(1)).toEqual([betaId, `${otherRoot}::alpha.md`]);
+        await trash("alpha.md");
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[], [betaId, `${otherRoot}::alpha.md`]]);
+      }, APP_TIMEOUT);
+
+      it("a folder that is open inside another one: the tab of the inner folder closes too", async () => {
+        const inner = `${workspace}/sub`;
+        setOpenRoots([workspace, inner].map((path) => ({ id: path, path })));
+        await split(["alpha.md"], ["beta.md"]);
+        document.querySelector<HTMLElement>(`.tree-item[data-path="deep.md"][data-root-id="${inner}"]`)!.click();
+        await loadedApp();
+        expect(paneTabs(1)).toEqual([betaId, `${inner}::deep.md`]);
+        item("sub").dispatchEvent(new Event("tree-expand"));
+        await loadedApp();
+        await trash("sub/deep.md");
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[alphaId], [betaId]]);
+      }, APP_TIMEOUT);
+
+      it("a temporary tab, a renamed file, an empty tab and a draft", async () => {
+        await split(["alpha.md"], ["beta.md"]);
+        await click("gamma.md");
+        await pressKey("t");
+        const [, , empty] = paneTabs(1);
+        item("alpha.md").dispatchEvent(new Event("tree-rename"));
+        await settleApp();
+        const label = item("alpha.md").querySelector<HTMLElement>(".tree-name")!;
+        label.textContent = "renamed.md";
+        label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        await loadedApp();
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[`${workspace}::renamed.md`], [betaId, `${workspace}::gamma.md`, empty]]);
+        await trash("renamed.md");
+        await trash("gamma.md");
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[], [betaId, empty]]);
+      }, APP_TIMEOUT);
+
+      it.each([0, 1] as const)("text not saved stays with its notice, and the copy without it closes: the text is in the pane %i", async (typed) => {
+        await split(["alpha.md", "beta.md"], ["alpha.md", "gamma.md"], 1);
+        diskIsFull();
+        await editIn(typed, "typed ");
+        await trash("alpha.md");
+        const kept = [[betaId], [`${workspace}::gamma.md`]];
+        kept[typed]!.unshift(alphaId);
+        expect([paneTabs(0), paneTabs(1)]).toEqual(kept);
+        expect(editorTextIn(typed)).toBe("typed # content");
+        expect(noticeIn(typed)).toBe(TRASHED);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(files.has(`${workspace}/alpha.md`)).toBe(false);
+        // To close it asks, as for any text that is not saved.
+        document.querySelector<HTMLElement>(`[data-pane-index="${typed}"] [data-tab-id="${alphaId}"] .tab-bar-item-close`)!.click();
+        await loadedApp();
+        expect(dialog()).not.toBeNull();
+        expect(paneTabs(typed)).toContain(alphaId);
+      }, APP_TIMEOUT);
+
+      it("text not saved in a tab behind another one, in the pane that is not active", async () => {
+        await split(["alpha.md", "beta.md"], ["gamma.md"]);
+        diskIsFull();
+        await editIn(0, "typed ");
+        tabIn(0, betaId).click();
+        await loadedApp();
+        await trash("alpha.md");
+        expect(paneTabs(0)).toEqual([alphaId, betaId]);
+        tabIn(0, alphaId).click();
+        await loadedApp();
+        expect(editorTextIn(0)).toBe("typed # content");
+      }, APP_TIMEOUT);
+
+      it.each([0, 1] as const)("the tab that comes to the screen of the pane %i has its own unsaved text", async (index) => {
+        const lists = [["beta.md", "alpha.md"], ["gamma.md"]];
+        await split(lists[index]!, lists[1 - index]!, 0);
+        diskIsFull();
+        await editIn(index, "typed ");
+        tabIn(index, alphaId).click();
+        await loadedApp();
+        await trash("alpha.md");
+        expect([paneTabs(index), editorTextIn(index)]).toEqual([[betaId], "typed # content"]);
+      }, APP_TIMEOUT);
+
+      it("the question about unsaved text is open when the file leaves: Cancel keeps the text", async () => {
+        const slowTrash = Promise.withResolvers<void>();
+        await split(["alpha.md"], ["gamma.md"], 1, (command, args) =>
+          command === "trash_path" ? slowTrash.promise.then(() => answer(command, args)) : undefined);
+        diskIsFull();
+        await editIn(0, "typed ");
+        await trash("alpha.md");
+        document.querySelector<HTMLElement>(`[data-pane-index="0"] [data-tab-id="${alphaId}"] .tab-bar-item-close`)!.click();
+        await loadedApp();
+        expect(dialog()).not.toBeNull();
+        slowTrash.resolve();
+        await loadedApp();
+        expect([files.has(`${workspace}/alpha.md`), dialog() !== null, paneTabs(0)]).toEqual([false, true, [alphaId]]);
+        await answerDialog("Cancel");
+        expect([paneTabs(0), editorTextIn(0)]).toEqual([[alphaId], "typed # content"]);
+      }, APP_TIMEOUT);
+
+      it("a file still being read when it leaves: its tab closes, and the read shows nothing later", async () => {
+        const reads = hold("alpha.md");
+        await split(["alpha.md", "beta.md"], ["gamma.md"]);
+        await trash("alpha.md");
+        expect(paneTabs(0)).toEqual([betaId]);
+        await reads["alpha.md"]!();
+        expect([paneTabs(0), noticeIn(0)]).toEqual([[betaId], null]);
+        expect(document.querySelector('[data-pane-index="0"]')!.textContent).toContain("beta.md");
+        expect(document.querySelector('[data-pane-index="0"]')!.textContent).not.toContain("alpha.md");
+      }, APP_TIMEOUT);
+
+      it("the active pane changes while the system takes the file", async () => {
+        const slowTrash = Promise.withResolvers<void>();
+        await split(["alpha.md", "beta.md"], ["alpha.md", "gamma.md"], 1, (command, args) =>
+          command === "trash_path" ? slowTrash.promise.then(() => answer(command, args)) : undefined);
+        await trash("alpha.md");
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[alphaId, betaId], [alphaId, `${workspace}::gamma.md`]]);
+        tabIn(0, betaId).click();
+        await loadedApp();
+        await press(tabIn(0, betaId), 0);
+        slowTrash.resolve();
+        await loadedApp();
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[betaId], [`${workspace}::gamma.md`]]);
+        expect(activePanes()).toEqual(["0"]);
+      }, APP_TIMEOUT);
+
+      it("a file saved again while the tree is read stays open", async () => {
+        const slowTree = Promise.withResolvers<void>();
+        let left = false;
+        await split(["alpha.md"], ["gamma.md"], 1, (command, args) => {
+          if (command === "trash_path") left = true;
+          return command === "read_dir" && left ? slowTree.promise.then(() => answer(command, args)) : undefined;
+        });
+        diskIsFull();
+        await editIn(0, "typed ");
+        await trash("alpha.md");
+        writes = Promise.resolve();
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[data-pane-index="0"] [data-slot="pane-notice"] button'))
+          .find((el) => el.textContent?.trim() === "Save it again")!.click();
+        await loadedApp();
+        expect(files.get(`${workspace}/alpha.md`)).toBe("typed # content");
+        slowTree.resolve();
+        await loadedApp();
+        expect([paneTabs(0), editorTextIn(0)]).toEqual([[alphaId], "typed # content"]);
+      }, APP_TIMEOUT);
+
+      it.each(["the system refuses", "the person cancels"])("%s: every tab stays", async (how) => {
+        await split(["alpha.md"], ["alpha.md", "gamma.md"], 1, (command) =>
+          command === "trash_path" ? Promise.reject("Permission denied (os error 13)") : undefined);
+        const refusals: unknown[] = [];
+        const refusal = (error: unknown) => { refusals.push(error); };
+        process.on("unhandledRejection", refusal);
+        onTestFinished(() => { process.off("unhandledRejection", refusal); });
+        await askTrash("alpha.md");
+        await answerDialog(how === "the person cancels" ? "Cancel" : "Move to Trash");
+        expect([paneTabs(0), paneTabs(1)]).toEqual([[alphaId], [alphaId, `${workspace}::gamma.md`]]);
+        expect([files.has(`${workspace}/alpha.md`), calls("trash_path").length]).toEqual([true, how === "the person cancels" ? 0 : 1]);
+      }, APP_TIMEOUT);
+
+      it("a file in the Trash comes back to no pane by Ctrl+Shift+T as a second tab", async () => {
+        await split(["alpha.md", "beta.md"], ["alpha.md", "gamma.md"]);
+        await trash("alpha.md");
+        await pressKey("T", { shiftKey: true });
+        await pressKey("T", { shiftKey: true });
+        expect(new Set(paneTabs(1)).size).toBe(paneTabs(1).length);
+      }, APP_TIMEOUT);
+
+      it("a folder deeper in the tree with its file only in the pane that is not active", async () => {
+        await split(["sub/deep.md", "alpha.md"], ["gamma.md"]);
+        expect(paneTabs(0)).toEqual([deepId, alphaId]);
+        await trash("sub");
+        expect(paneTabs(0)).toEqual([alphaId]);
+      }, APP_TIMEOUT);
+    });
+
     describe("the searches with nothing to look in (MRK-262)", () => {
       const NEEDS_FOLDER = "Open a folder to search its files.";
       const NEEDS_DOCUMENT = "Open a document to see its symbols.";

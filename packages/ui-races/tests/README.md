@@ -783,62 +783,42 @@ test (local host, no browser): it drives the REAL tab store — the real
 `createTabActions` (`apps/desktop/src/lib/tab-actions.ts`: openFile,
 activateTab, closeTabs, moveTab) over the real `createPaneManager`/pane
 stores — through the user actions of the finding: open (tree click),
-"Open in New Tab" (pinned, and the PV-10 bubbled compound as today's app
-delivers it), load into active, activate, close one, Close Others, Close to
+"Open in New Tab" (pinned, alone and together with a second open of the same
+file in one event), New Tab ("+"), activate, close one, Close Others, Close to
 the Right, close by root, Move to Other Pane, reopen closed.
 
 Invariants (named asserts, asserted in every regime): `close-exact`,
 `close-active-resolves` (the PV-13 orphaned-pane half), `bulk-by-identity`,
-`ids-unique`, `reopen-restores`, `move-delivers`. The distinct-id regime is
+`ids-unique`, `opened-once` (two opens of one file in one event give one fixed
+tab, on the screen), `empty-gives-place` (a file opened from the tab of "+" takes
+its place), `reopen-restores`, `move-delivers`. The distinct-id regime is
 additionally pinned by the fast-check stateful suite
 (`packages/ui/src/composables/__property__/create-tab-store.stateful.test.ts`);
 this test complements it with tear's search, shrinking and replay tokens.
 
-### The reachability finding (MRK-68 is reachable — the gate must run the browser build)
+### The defect it found, and the build it needs
 
-**The same-id twin regime is reachable through the store's public actions,
-and the producer is inside the store — provided the test runs the build the
-app actually runs.** `bunx tear test` with no export condition makes Bun
-resolve `solid-js` to its SERVER (SSR) build (`dist/server.js`), where
-every signal write is synchronous and the stale-read window never opens —
-under that build the test is vacuously green and the regime looks
-unreachable. That earlier conclusion was an artifact of the wrong build
-(review F1, 2026-12-16). The desktop app runs Solid's BROWSER build (the
-`["development","browser"]` conditions of `packages/ui-races/vite.config.ts:21`
-and `packages/ui/vitest.config.ts:17`); there, signal writes are staged
-until Solid's flush and a read in the same task can miss a write queued
+`bunx tear test` with no export condition makes Bun resolve `solid-js` to its
+SERVER (SSR) build (`dist/server.js`), where every signal write is synchronous:
+there the test is vacuously green (review F1, 2026-12-16). The desktop app runs
+Solid's BROWSER build (the `["development","browser"]` conditions of
+`packages/ui-races/vite.config.ts` and `packages/ui/vitest.config.ts`), where
+writes wait for the flush, and a read in the same task can miss a write made
 earlier in that task.
 
-Under `--conditions browser` the producer is the stale-read compound in
-`loadInActiveTab` (`create-tab-store.ts:247-296`): it judges with reads
-that miss tabs queued earlier in the SAME task (the `setTabList` updaters
-chain on the staged values, but direct reads stay stale until the flush),
-then replaces a tab in place by id, colliding with the queued tab's id.
-The real app opens that window with the PV-10 compound (the "Open in New
-Tab" menu item does not stop propagation — `file-tree-item.tsx:509`
-onSelect + the row's `onClick` handleClick at `:696` — so one click runs
-`openFile(pinned)` (`app.tsx:2680`) and then the bubbled row click runs
-`openFile(unpinned)`; both sync parts run in one task, which is exactly
-what the model's `openPinnedBubbled` does — one DOM event dispatch is one
-task, no flush is inserted or removed inside a gesture). Shrunk
-reproduction — 2 steps: `open file1` (b.adoc), then `openPinnedBubbled
-file0` (a.adoc) → the pane ends with `["r1::a.adoc","r1::a.adoc"]`. The
-token is pinned (`tear.pins.json`, id
-`duplicate-tab-ids-mrk-68-ids-unique`, conditions recorded) and replayed
-by `gate-duplicate-tab-ids.sh`.
+`loadInActiveTab` (`create-tab-store.ts`) decided with such reads: it missed the
+tabs queued earlier in the same task, and then replaced a tab in place by an id
+that a queued tab already had. The app opened that window while the click of a
+menu item also reached the row of the tree (until MRK-46): one click ran
+`openFile(pinned)` and then `openFile`. Shrunk reproduction, 2 steps: `open
+file1` (b.adoc), then `openPinnedBubbled file0` (a.adoc) → the pane ended with
+`["r1::a.adoc","r1::a.adoc"]`. That token is pinned (`tear.pins.json`, id
+`duplicate-tab-ids-mrk-68-ids-unique`, conditions recorded) and replayed by
+`gate-duplicate-tab-ids.sh`.
 
-Masking policy: the `ids-unique` tripwire fires in every regime; a twin
-created by `openPinnedBubbled` is MRK-68 itself and ends the trial through
-`knownBug("MRK-68-duplicate-tab-ids:ids-unique", { issue: "MRK-68" })` so
-the gate stays green until the fix slice lands. A twin from ANY OTHER
-producer is not MRK-68 and fails the gate hard — that narrowing is what
-keeps other duplicate-id regressions killable (the suffix-loop regression's
-move-onto-a-pinned-same-file twins are not masked; the search reaches them
-via the identity-op bias the test applies when a `#` id or a cross-pane
-same-file state exists). `--masks run` turns a hit back into a failure;
-with the store-side hardening planted (re-check under the updater's `prev`
-in `loadInActiveTab`'s recycle paths — the fix's own direction) the gate is
-green with ZERO mask hits (the flip proof, 2026-12-16 fix report).
+The store now decides with the list that has the queued writes. Nothing is
+masked: a repeated id fails the gate, whatever action made it. The cases one by
+one are in `packages/ui/src/composables/create-tab-store.vtest.ts`.
 
 ### Run
 
@@ -853,7 +833,7 @@ makes it vacuously green (F1).
 
 ### Files
 
-- `duplicate-tab-ids.tear.ts` — the model test (header documents the finding, the masking policy and the task-boundary rules).
+- `duplicate-tab-ids.tear.ts` — the model test (header documents the finding and the task-boundary rules).
 - `gate-duplicate-tab-ids.sh` — fast gate: pinned replay (PASS|stale) + 100 runs, `--conditions browser`.
 - `tear.pins.json` — pinned token record (`tear pin`), with the recorded conditions.
 

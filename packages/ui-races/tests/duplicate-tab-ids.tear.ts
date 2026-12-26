@@ -20,28 +20,14 @@
 // of the wrong build (review F1, 2026-12-16): under --conditions browser
 // the producer IS inside the store's public action algebra.
 //
-// FINDING (2026-12-16, browser build): the store produces same-id twins
-// through its own public actions. The producer is the stale-read compound
-// in loadInActiveTab (create-tab-store.ts:247-296): it judges with reads
-// that miss tabs queued earlier in the SAME task (Solid 2.0.1 browser
-// build stages signal writes; the setTabList updaters chain on the staged
-// values, but direct reads stay stale until the flush), then replaces a tab
-// in place by id, colliding with the queued tab's id. The real app opens
-// that window with the PV-10 compound (the "Open in New Tab" menu item does
-// not stop propagation — file-tree-item.tsx:509 onSelect + the row's
-// onClick handleClick at :696 — so one click runs openFile(pinned) and then
-// the bubbled row click runs openFile(unpinned); app.tsx handleOpenInNewTab
-// at :2680). Shrunk reproduction (2 steps, replay token pinned in
-// tear.pins.json): open file1 (b.adoc), then openPinnedBubbled file0
-// (a.adoc) → pane holds ["r1::a.adoc","r1::a.adoc"].
-//
-// Masking policy: the ids-unique tripwire fires in every regime, but a
-// twin created BY openPinnedBubbled (the documented PV-10 producer) is
-// MRK-68 itself and ends the trial through knownBug(..., { issue:
-// "MRK-68" }) so the gate stays green until the fix slice lands (store-side
-// hardening: re-check under the updater's prev in loadInActiveTab's recycle
-// paths — the plant-flip in the 2026-12-16 fix report proves the flip).
-// A twin from ANY OTHER producer is not MRK-68 and fails the gate hard.
+// WHAT IT FOUND (2026-12-16, browser build): loadInActiveTab decided with the
+// published list, which misses the tabs queued earlier in the SAME task, and
+// replaced a tab in place by an id that a queued tab already had. Two steps:
+// open one file, then openPinnedBubbled another one -> the pane held
+// ["r1::a.adoc","r1::a.adoc"]. The store now decides with the list that has the
+// queued writes (create-tab-store.ts, latestTabs), so nothing is masked here: a
+// repeated id fails the gate, whatever made it. The token in tear.pins.json is
+// that two-step reproduction.
 //
 // Actions (each one user gesture = one task, as the app runtime delivers
 // it — one DOM event dispatch is one task and Solid flushes staged writes
@@ -50,15 +36,13 @@
 // or removed inside a gesture):
 //   open                 tree single click  — tabActions.openFile(entry, root)
 //   openPinned           "Open in New Tab" as intended — openFile(entry, root, true)
-//   openPinnedBubbled    "Open in New Tab" as today's app delivers it (PV-10):
-//                        openFile(pinned) + the bubbled row click in ONE task
-//                        — the menu handler and the row click run in the same
-//                        event dispatch (file-tree-item.tsx:509/:696), both
-//                        sync parts run before any await resumes, so both
-//                        openFile calls run in this tick with no flush between
-//                        them, exactly like the DOM event dispatch. This is
-//                        the documented twin producer; under the browser build
-//                        it reproduces MRK-68 in two steps.
+//   openPinnedBubbled    two opens of one file in ONE task: openFile(pinned) and
+//                        openFile, with no flush between them. The menu item of
+//                        a row did that while its click also reached the row
+//                        (PV-10, until MRK-46). It made the twins of MRK-68.
+//   newTab               the "+" of the tab bar — as app.tsx handleNewTab: a
+//                        snapshot, then openTab of an entry with no path. The
+//                        next open takes the place of that tab.
 //   activate             tab bar click — tabActions.activateTab
 //   close                tab close button — pane.tabs.closeTabs([id]) (one id)
 //   closeOthers          tab context menu — pane.tabs.closeOtherTabs(id)
@@ -74,9 +58,11 @@
 //   bulk-by-identity     bulk ops keep/remove exactly the intended entries —
 //                        never the wrong same-path sibling (and never a
 //                        `base#N`-suffixed twin of the intended tab)
-//   ids-unique           tab ids are unique within a pane's store (MRK-68
-//                        masking applies only to twins the openPinnedBubbled
-//                        producer creates — see above)
+//   ids-unique           tab ids are unique within a pane's store
+//   opened-once          after openPinnedBubbled the file is on the screen, in a
+//                        fixed tab, and no tab of it was added beside another
+//   empty-gives-place    a file opened by a click with the tab of "+" on the
+//                        screen takes the place of that tab
 //   reopen-restores      reopening restores the closed tab (identity-checked
 //                        against the recorded close; the record is cleared in
 //                        reply AFTER the comparison, so a consecutive reopen
@@ -86,7 +72,7 @@
 // The distinct-id regime is additionally pinned by the fast-check stateful
 // suite (create-tab-store.stateful.test.ts); this test complements it with
 // tear's search, shrinking and replay tokens.
-import { assert, choice, host, knownBug, test, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { createRoot, flush } from "solid-js";
 import { installLocalStorageMock } from "../../core/src/test-utils.ts";
 import { createPaneManager } from "../../ui/src/composables/create-pane-manager.ts";
@@ -109,6 +95,7 @@ type Act =
   | { op: "open"; file: number }
   | { op: "openPinned"; file: number }
   | { op: "openPinnedBubbled"; file: number }
+  | { op: "newTab" }
   | { op: "activate"; pane: number; index: number }
   | { op: "close"; pane: number; index: number }
   | { op: "closeOthers"; pane: number; index: number }
@@ -158,6 +145,7 @@ interface Pending {
   pane: number | null;
   index: number | null;
   root: string | null;
+  file: number | null;
   prePanes: PaneSnap[];
   preActivePaneIndex: number;
 }
@@ -256,14 +244,17 @@ const tabsHost = host<App, Act, HostReply, Snap>({
       }
       case "openPinnedBubbled": {
         const { entry, rootId } = fileOf(a.file);
-        // The PV-10 chain as one click delivers it: the menu item's handler
-        // runs first and queues openTab before suspending at its first await;
-        // the same click then bubbles to the row's handleClick, whose reads
-        // would miss the queued tab under staged writes. Both sync parts run
-        // in this tick — no flush between them — like the DOM event dispatch.
+        // Both synchronous parts run in this tick, with no flush between them:
+        // the second one starts while the tab of the first is only queued.
         const first = app.tabActions.openFile(entry, rootId, true);
         const second = app.tabActions.openFile(entry, rootId, false);
         await Promise.all([first, second]);
+        return { op: a.op };
+      }
+      case "newTab": {
+        const pane = app.manager.activePane();
+        pane.tabs.snapshotActiveTab();
+        pane.tabs.openTab({ name: "New Tab", kind: "file", path: "" }, pane.selectedRootId() ?? "");
         return { op: a.op };
       }
       case "activate": {
@@ -316,7 +307,7 @@ const tabsHost = host<App, Act, HostReply, Snap>({
   observe: (app): Snap => {
     // Publish pending writes first: the snapshot is what the real tab bar
     // shows at rest (the app's own reads land after a flush). The stale-read
-    // window MRK-68 hunts lives INSIDE a single act, never across steps.
+    // window of MRK-68 lives INSIDE a single act, never across steps.
     flush();
     const panes = app.manager.panes().map(paneSnap);
     return { panes, activePaneIndex: app.manager.activePaneIndex() };
@@ -368,6 +359,7 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
       out.push(choice<Act>({ op: "openPinned", file: f }, 3));
       out.push(choice<Act>({ op: "openPinnedBubbled", file: f }, 3));
     }
+    out.push(choice<Act>({ op: "newTab" }, 3));
     snap.panes.forEach((pane, pi) => {
       // Review F3: when a pane holds a `base#N` suffixed id, up-weight the
       // identity ops (close/move and the bulk closes) — the prefix-removal
@@ -386,7 +378,7 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
         // the cross-pane collision a pane store must survive (control: a
         // suffixed id; a suffix-loop regression: a same-id twin). Up-weight
         // the identity ops on exactly those tabs so the search reaches the
-        // state instead of drowning in masked PV-10 trials.
+        // state often enough.
         const crossPane = other?.tabs.some((o) => o.filePath === t.filePath && o.rootId === t.rootId) ?? false;
         const w = hashBias * (crossPane ? 4 : 1);
         out.push(choice<Act>({ op: "activate", pane: pi, index: i }, 2));
@@ -416,6 +408,7 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
       pane: t.pane,
       index: t.index,
       root: t.root,
+      file: "file" in a ? a.file : null,
       prePanes: JSON.parse(JSON.stringify(snap.panes)) as PaneSnap[],
       preActivePaneIndex: snap.activePaneIndex,
     };
@@ -457,6 +450,16 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
     const snap = w.snapshots.tabs;
     const p = w.state.pending;
     if (!p) return;
+
+    // First: the other checks read the tabs by their id.
+    for (const pane of snap.panes) {
+      assert(
+        pane.twinCount === 0,
+        "ids-unique",
+        `pane holds duplicate tab ids ${JSON.stringify(pane.twinIds)}: ${JSON.stringify(pane.tabs.map((t) => t.id))} (created by "${p.op}")`,
+      );
+      assert(activeResolves(pane), "close-active-resolves", `after ${p.op}, activeTabId ${JSON.stringify(pane.activeTabId)} is not a live tab: ${JSON.stringify(pane.tabs.map((t) => t.id))}`);
+    }
 
     if (p.op === "closeByRoot" && p.root !== null) {
       const ti = p.preActivePaneIndex;
@@ -505,7 +508,10 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
           break;
         }
         case "move": {
-          if (target) {
+          if (target && target.filePath === "") {
+            // The tab of "+" has no file to show in the other pane: it stays.
+            assert(jsonEq(project(post.tabs), project(pre.tabs)), "close-exact", `Move to Other Pane of an empty tab must change nothing: post=${JSON.stringify(project(post.tabs))}`);
+          } else if (target) {
             const expected = pre.tabs.filter((_, i) => i !== p.index).map(PROJECT);
             assert(
               jsonEq(post.tabs.map(PROJECT), expected),
@@ -536,21 +542,27 @@ export default test<Act, State, { tabs: typeof tabsHost }>({
       );
     }
 
-    // ids-unique — the tripwire for twins from ANY producer, in ANY regime.
-    // A twin created by this step's openPinnedBubbled is MRK-68 itself (the
-    // documented PV-10 producer under the browser build): end the trial
-    // through knownBug so the gate stays green until the fix slice lands.
-    // Twins cannot survive a step (the check runs every step), so a twin
-    // found here was created by THIS step; a twin from any other producer
-    // is a new defect and fails hard. (Twins from a previous step are
-    // impossible: this check would already have ended that trial.)
-    for (const paneSnapNow of snap.panes) {
-      if (paneSnapNow.twinCount === 0) continue;
-      const detail = `pane holds duplicate tab ids ${JSON.stringify(paneSnapNow.twinIds)}: ${JSON.stringify(paneSnapNow.tabs.map((t) => t.id))}`;
-      if (p?.op === "openPinnedBubbled") {
-        knownBug("MRK-68-duplicate-tab-ids:ids-unique", { issue: "MRK-68" });
+    if (p.file !== null) {
+      const file = FILES[p.file]!;
+      const pre = p.prePanes[p.preActivePaneIndex]!;
+      const post = snap.panes[p.preActivePaneIndex]!;
+      const isOfFile = (t: TabSnap) => t.filePath === file.path && t.rootId === file.rootId;
+      const shownBefore = pre.tabs.find((t) => t.id === pre.activeTabId);
+      const shown = post.tabs.find((t) => t.id === post.activeTabId);
+      const lists = `pre=${JSON.stringify(project(pre.tabs))} post=${JSON.stringify(project(post.tabs))} active=${JSON.stringify(post.activeTabId)}`;
+      if (p.op === "openPinnedBubbled") {
+        assert(shown !== undefined && isOfFile(shown) && shown.isPinned, "opened-once", `${file.path} must be on the screen, in a fixed tab: ${lists}`);
+        // A move can leave two tabs of one file, with two ids: they stay two.
+        assert(
+          post.tabs.filter(isOfFile).length === Math.max(1, pre.tabs.filter(isOfFile).length),
+          "opened-once",
+          `opening ${file.path} twice in one event must add one tab at most: ${lists}`,
+        );
       }
-      assert(false, "ids-unique", `${detail} (created by "${p?.op ?? "?"}", not the PV-10 producer)`);
+      if (p.op === "open" && shownBefore?.filePath === "") {
+        assert(shown !== undefined && isOfFile(shown), "empty-gives-place", `${file.path} must be on the screen: ${lists}`);
+        assert(!post.tabs.some((t) => t.id === shownBefore.id), "empty-gives-place", `the empty tab must be gone: ${lists}`);
+      }
     }
   },
 });

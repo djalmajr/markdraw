@@ -46,6 +46,7 @@ const test = base.extend<{ doc: string }>({
 
 const NOTICE = `[data-pane-index="0"] [data-slot="pane-notice"]`;
 const CHANGED = "“notes.md” could not be saved. The file was changed somewhere else after the last save. Your text is still here.";
+const SLOW = "“notes.md” is still being saved. The disk is taking longer than usual.";
 
 /** The lines the editor shows. */
 const lines = async (tauri: Tauri) =>
@@ -85,16 +86,20 @@ describe("edit-save-document: the file changed on the disk (MRK-198, MRK-239)", 
     { platforms: ["tauri"] },
     async ({ tauri, doc }) => {
       await tauri.evalJs(`(() => {
-        window.__notices = 0;
-        new MutationObserver(() => { if (document.querySelector('[data-slot="pane-notice"]')) window.__notices += 1; })
-          .observe(document.body, { childList: true, subtree: true });
+        window.__notices = [];
+        new MutationObserver(() => {
+          const text = document.querySelector('[data-slot="pane-notice"] .pane-notice-text')?.textContent;
+          if (text && !window.__notices.includes(text)) window.__notices.push(text);
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
         return 'watching';
       })()`);
       for (const key of ["a", "b", "c"]) {
         await type(tauri, key);
         await expect.poll(async () => readFileSync(doc, "utf8") === `${await firstLine(tauri)}\r\ntwo\r\n`, { timeout: 10_000 }).toBe(true);
       }
-      expect(await tauri.evalJs("window.__notices")).toBe(0);
+      // A write that takes over 5 s on a busy computer says so, and it is right.
+      const notices = JSON.parse(String(await tauri.evalJs("JSON.stringify(window.__notices)"))) as string[];
+      expect(notices.filter((text) => text !== SLOW)).toEqual([]);
     },
   );
 

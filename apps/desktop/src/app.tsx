@@ -1857,6 +1857,7 @@ export function App() {
     onRootClosed: (rootId, pane) => tabActions.closeRootTabs(rootId, pane),
     onDocumentsBack: (paths) => { void refreshWatchedFiles(paths, "recursive"); },
     onFileRenamed: tabActions.renameOpenTab,
+    onTrashed: tabActions.closeTrashedTabs,
     confirmUnsavedRootClose,
     onRootCloseSaveFailed: (error, tab) => {
       // The root whose tab could not be saved stays open; name the file so
@@ -4374,34 +4375,7 @@ export function App() {
           confirmLabel: m.tree_move_to_trash(),
         });
         if (confirmed) {
-          // Close ALL tabs for deleted files (including duplicates)
-          const pane = state.paneManager.activePane();
-          const tabsToClose = pane.tabs.tabs().filter((t) =>
-            t.rootId === rootId && (
-              t.filePath === entry.path ||
-              (entry.kind === "directory" && t.filePath.startsWith(entry.path + "/"))
-            ),
-          );
-          // A drawing shown in another pane closes too: its canvas would stay
-          // on screen with nowhere to save.
-          const drawingsElsewhere = state.paneManager.panes()
-            .filter((other) => other !== pane)
-            .map((other) => ({
-              pane: other,
-              tabs: other.tabs.tabs().filter((t) =>
-                t.rootId === rootId && fileKind(t.filePath) === "excalidraw" && (
-                  t.filePath === entry.path ||
-                  (entry.kind === "directory" && t.filePath.startsWith(entry.path + "/"))
-                ),
-              ),
-            }));
           await drawings.delete(entry, rootId);
-          // Text that is not in the Trash stays, with its notice.
-          const unsaved = openCopiesWhere([pane], (tab) => tabsToClose.some(({ id }) => id === tab.id)).filter((copy) => copy.unsaved);
-          tabActions.closeTabs(pane, tabsToClose.map((tab) => tab.id).filter((id) => !unsaved.some((copy) => copy.tab.id === id)));
-          for (const other of drawingsElsewhere) {
-            if (other.tabs.length > 0) tabActions.closeTabs(other.pane, other.tabs.map((tab) => tab.id));
-          }
         }
       }}
       resolveImageSrc={resolveImageSrc}

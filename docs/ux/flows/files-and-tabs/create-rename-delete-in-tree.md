@@ -21,6 +21,9 @@ coverage:
   - `packages/ui/src/components/file-tree-commands.vtest.tsx:522`
   - `packages/ui/src/components/file-tree-commands.vtest.tsx:734`
   - `tests/e2e/tauri/tree-keyboard.e2e.ts:62`
+  - `tests/e2e/tauri/bugbash/trash-leaves-tab-in-inactive-pane.e2e.ts`
+  - `tests/e2e/tauri/typing-after-the-trash.e2e.ts`
+  - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
 files:
   - packages/ui/src/components/file-tree.tsx
   - packages/ui/src/components/file-tree-item.tsx
@@ -41,7 +44,7 @@ Criar e organizar arquivos sem sair do aplicativo.
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. No menu de ações do workspace ("Workspace actions"), **clicar em "New File"** → campo inline com o placeholder "name.md"; **digitar `idea.md` e pressionar Enter** → o arquivo é criado e aberto.
 2. No menu ⋯ da linha, **clicar em "Rename"** → renomeação inline do arquivo. Depois de outro comando desse menu, ou de Esc nele, o foco vai para a árvore com essa linha como atual: "Copy" e depois `Ctrl+V` cola, e o arquivo da linha não abre. "Close" no menu do workspace mantém marcado o arquivo aberto.
-3. No menu da linha, **clicar em "Move to Trash"** → após confirmar, a entrada sai da árvore. Pelo teclado, com a linha como atual, **pressionar `Delete`** ou `Ctrl+Delete` (no macOS, `⌘⌫`) → a mesma pergunta. `Backspace` sozinho não faz nada. No filtro e no campo de nome, `Delete` edita o texto.
+3. No menu da linha, **clicar em "Move to Trash"** → após confirmar, a entrada sai da árvore, e as abas do arquivo (ou dos arquivos da pasta) fecham nos dois painéis. Uma aba com texto não salvo fica aberta, com a faixa que diz que o arquivo foi para a lixeira. Se o sistema recusar a lixeira, nenhuma aba fecha. Pelo teclado, com a linha como atual, **pressionar `Delete`** ou `Ctrl+Delete` (no macOS, `⌘⌫`) → a mesma pergunta. `Backspace` sozinho não faz nada. No filtro e no campo de nome, `Delete` edita o texto.
 4. **Clicar em "New Folder"** → cria uma pasta pelo mesmo campo inline. Em "New File" e "New Folder", **digitar um caminho como `notes/today.md`** → as pastas que faltam são criadas, e o arquivo novo aparece na árvore e abre.
 5. Variação: **`Ctrl+N` cria arquivo e `Ctrl+Shift+N` cria pasta**; nome vazio cancela; **Esc cancela** a criação inline, sem mensagem. O campo abre dentro da pasta selecionada na árvore, ou ao lado do arquivo selecionado, mesmo com outro documento aberto. Sem seleção na árvore, vale o documento aberto.
 6. Variação: com **duas pastas abertas que têm um arquivo de mesmo nome**, selecionar o da segunda pasta e **pressionar `F2`** → só essa linha entra em edição; **digitar o novo nome e pressionar Enter** → só o arquivo da segunda pasta muda na árvore e em disco.
