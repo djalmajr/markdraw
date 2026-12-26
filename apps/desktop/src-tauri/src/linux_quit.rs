@@ -261,10 +261,10 @@ mod tests {
                     if let Some(signal) = ignored {
                         libc::signal(signal, libc::SIG_IGN);
                     }
+                    // Only these: with SIGCHLD blocked too, an older GLib (2.72) never
+                    // hears that a program ended.
                     if blocked {
-                        let mut all: libc::sigset_t = std::mem::zeroed();
-                        libc::sigfillset(&mut all);
-                        libc::sigprocmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
+                        mask(libc::SIG_BLOCK)?;
                     }
                     Ok(())
                 });
