@@ -21,6 +21,8 @@ coverage:
   - `tests/e2e/tauri/media-keeps-its-zoom.e2e.ts`
   - `tests/e2e/tauri/bugbash/pdf-displays.e2e.ts`
   - `packages/ui/src/components/media-viewer.vtest.tsx`
+  - `packages/ui/src/components/html-preview.vtest.tsx`
+  - `tests/e2e/tauri/preview-has-no-commands.e2e.ts`
 files:
   - packages/ui/src/components/media-viewer.tsx
   - packages/ui/src/components/html-preview.tsx
@@ -61,6 +63,8 @@ Conferir os recursos que moram ao lado das notas.
 18. Variação: **desenhar em um desenho que tem grade, tema ou campos de outro programa** → o arquivo recebe as formas, as imagens e a cor de fundo da tela, e todo o resto fica como estava, na mesma ordem e com o mesmo recuo (menos `source` e `version`, que dizem quem gravou por último). Vale também quando o assistente desenha no desenho aberto. O tema do app nunca vai para o arquivo.
    - Se o arquivo mudou por fora, "Keep mine" e "Save a copy…" usam as formas, as imagens e o fundo da tela com o resto do arquivo novo.
    - Conhecido: ligar, desligar ou mudar a grade no editor, ou trocar o tema dele, não chega ao arquivo, nem no primeiro salvamento de um rascunho: a página do desenho só informa a cor de fundo (MRK-309).
+
+19. Variação: **abrir um `.html` recebido de outra pessoa** → a página funciona com os seus scripts, estilos, imagens, arquivos da pasta e dados guardados, mas não dá nenhum comando ao app: não lê nem grava arquivos por ele. **Clicar em um link dela que abre em outra janela** → o site abre no navegador da pessoa, e a página continua no lugar. A janela do app nunca vai para outro endereço.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

@@ -77,6 +77,8 @@ use ai_index::{
 // imported by simple name so the IPC-contract check sees them registered.
 mod html_preview;
 use html_preview::{html_preview_clear_overlay, html_preview_register, html_preview_set_overlay};
+// Which pages may give commands, and where the window may go.
+mod page_access;
 
 #[cfg(test)]
 mod http_body_reads;
@@ -2089,7 +2091,7 @@ pub fn run() {
     }
 
     #[allow(unused_mut)]
-    let mut builder = tauri::Builder::default();
+    let mut builder = page_access::guard(tauri::Builder::default());
 
     // Dev-only: bind on 127.0.0.1 so the MCP bridge isn't exposed on the LAN.
     // Uses the plugin's default port (9223) so `@hypothesi/tauri-mcp-server`
@@ -2262,12 +2264,6 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin_boxed(link_opener())
         .plugin(tauri_plugin_http::init())
-        // Serve `markdraw-preview://<token>/<path>` from a registered HTML
-        // file's directory (isolated origin; path-traversal guarded). See
-        // html_preview.rs for the isolation model.
-        .register_uri_scheme_protocol(html_preview::SCHEME, |ctx, request| {
-            html_preview::serve(ctx.app_handle(), request)
-        })
         .manage(std::sync::Arc::new(mcp_server::Registry::default()))
         .manage(Mutex::new(None::<mcp_server::AppEndpoint>))
         .manage(WindowMemory::default())
@@ -2279,7 +2275,6 @@ pub fn run() {
         .manage(HttpStreamManager::default())
         .manage(CliStreamManager::default())
         .manage(IndexManager::default())
-        .manage(html_preview::HtmlPreviewState::default())
         .invoke_handler(file_queue::in_order(tauri::generate_handler![
             mcp_set_roots,
             mcp_state_respond,

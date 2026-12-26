@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { createSignal } from "solid-js";
-import { render } from "@solidjs/testing-library";
+import { cleanup, render } from "@solidjs/testing-library";
 import { HtmlPreview, type HtmlPreviewFolderRoot } from "./html-preview.tsx";
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
@@ -101,6 +102,93 @@ describe("HtmlPreview", () => {
         "markdraw-preview://r0/?am-token=r0&am-entry=index.html&v=0",
       );
       expect(iframe.getAttribute("srcdoc")).toBeNull();
+    });
+
+    it("loads from the address that the app gives, when it gives one", async () => {
+      const origin = "http://markdraw-preview.page.localhost";
+      const host = makeHost({ register: async () => ({ token: "r0", origin, entryRel: "a/b.html", ownRoot: false }) });
+      const { container } = render(() => <HtmlPreview content="<p>x</p>" folderRoot={host} />);
+      await tick();
+      expect(frame(container).getAttribute("src")).toBe(`${origin}/a/b.html?am-token=r0&v=0`);
+    });
+
+    describe("a link of the page to a site", () => {
+      const PAGE = "markdraw-preview://r0";
+      const SITE = "https://example.com/a?b=c";
+
+      /** The links that the app itself was asked to open, as the opener plugin sees them. */
+      async function opened(steps: (say: (data: unknown, origin?: string) => void) => void, active = true) {
+        cleanup(); // The pages of the tests before.
+        const links: string[] = [];
+        const onClick = (event: Event) => {
+          const link = event.target as HTMLAnchorElement;
+          if (link.target === "_blank") links.push(link.href);
+          event.preventDefault();
+        };
+        window.addEventListener("click", onClick);
+        vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { userActivation: { isActive: active } }));
+        const { unmount } = render(() => <HtmlPreview content="<p>x</p>" folderRoot={makeHost()} />);
+        const say = (data: unknown, origin = PAGE) => window.dispatchEvent(new MessageEvent("message", { data, origin }));
+        try {
+          await tick();
+          steps(say);
+          const whileShown = links.length;
+          unmount();
+          say({ type: "markdraw-open-link", url: SITE });
+          expect(links).toHaveLength(whileShown);
+          expect(document.querySelectorAll("a")).toHaveLength(0);
+          return links;
+        } finally {
+          window.removeEventListener("click", onClick);
+          vi.unstubAllGlobals();
+        }
+      }
+
+      it("opens in the browser when the person clicks it", async () => {
+        expect(await opened((say) => say({ type: "markdraw-open-link", url: SITE }))).toEqual([SITE]);
+      });
+
+      it("opens nothing that the person did not click, nor for another page, nor another kind of address", async () => {
+        expect(await opened((say) => say({ type: "markdraw-open-link", url: SITE }), false)).toEqual([]);
+        expect(await opened((say) => {
+          for (const origin of ["https://example.com", "markdraw-preview://r", "null", ""]) say({ type: "markdraw-open-link", url: SITE }, origin);
+          for (const url of ["file:///etc/hosts", "javascript:void 0", "/a", "", 1, null]) say({ type: "markdraw-open-link", url });
+          for (const data of [null, "markdraw-open-link", { url: SITE }]) say(data);
+        })).toEqual([]);
+      });
+
+      // The script of html_preview.rs itself.
+      it("is told to the app only for a plain click that the page left alone", () => {
+        const rust = readFileSync("../../apps/desktop/src-tauri/src/html_preview.rs", "utf8");
+        const script = /const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\\\n([^]*?)<\/script>";/.exec(rust)![1]!.replace(/\\\n/g, "");
+        const sent: unknown[] = [];
+        const page = document.implementation.createHTMLDocument();
+        let hears!: (event: unknown) => void;
+        const doc = {
+          currentScript: { remove() {} },
+          addEventListener: (_type: string, listener: (event: unknown) => void) => { hears = listener; },
+          querySelector: (selector: string) => page.querySelector(selector),
+        };
+        const app = { postMessage: (data: unknown) => sent.push(data) };
+        new Function("window", "document", "location", script)({ top: app }, doc, { origin: PAGE });
+        const click = (href: string, target: string | null, over: object = {}) => {
+          const link = { nodeName: "A", href, origin: href.startsWith(PAGE) ? PAGE : "https://example.com", getAttribute: () => target };
+          const event = { defaultPrevented: false, button: 0, composedPath: () => [{ nodeName: "B" }, link], preventDefault() { this.defaultPrevented = true; }, ...over };
+          sent.length = 0;
+          hears(event);
+          return [sent.length, event.defaultPrevented];
+        };
+        expect(click(SITE, "_blank")).toEqual([1, true]);
+        click(SITE, "_blank");
+        expect(sent).toEqual([{ type: "markdraw-open-link", url: SITE }]);
+        expect(click(SITE, null, { ctrlKey: true })).toEqual([1, true]);
+        // As before, these stay with the page.
+        expect(click(SITE, null)).toEqual([0, false]);
+        expect(click(`${PAGE}/other.html`, "_blank")).toEqual([0, false]);
+        expect(click("javascript:void 0", "_blank")).toEqual([0, false]);
+        expect(click(SITE, "_blank", { button: 1 })).toEqual([0, false]);
+        expect(click(SITE, "_blank", { defaultPrevented: true })).toEqual([0, true]);
+      });
     });
 
     it("is ready to be exported only while the loaded page has the text of now", async () => {

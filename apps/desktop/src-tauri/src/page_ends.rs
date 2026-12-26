@@ -189,7 +189,7 @@ fn connect(view: &WebView, address: Url, ends: PageEnds) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
     use webkit2gtk::{
@@ -316,7 +316,7 @@ mod tests {
     ///
     /// In a program of its own: WebKit aborts the exit of a program that did not
     /// use it on the main thread, and `_exit` is how that one leaves.
-    fn in_its_own_program(test: impl FnOnce()) {
+    pub(crate) fn in_its_own_program(test: impl FnOnce()) {
         const CHILD: &str = "MARKDRAW_TEST_PAGE_ENDS";
         if std::env::var_os(CHILD).is_none() {
             let name = std::thread::current().name().unwrap().to_owned();

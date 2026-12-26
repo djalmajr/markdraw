@@ -2432,13 +2432,13 @@ export function App() {
   // src-tauri/src/html_preview.rs for the isolation model.
   const htmlPreviewHost = {
     // WebView2 can't navigate bare custom schemes — on Windows Tauri serves
-    // them as http://<scheme>.localhost, a FIXED host that can't carry the
-    // token (it rides the `am-token` query instead). On macOS/Linux the
-    // token IS the host. Either way the doc loads at path `/` so SPA path
-    // routers match their root route.
+    // them at one FIXED host that can't carry the token (it rides the
+    // `am-token` query instead). On macOS/Linux the token IS the host. Either
+    // way the doc loads at path `/` so SPA path routers match their root
+    // route. `register` answers with the same address, and that one is used.
     docOrigin: (token: string) =>
       navigator.platform.startsWith("Win")
-        ? "http://markdraw-preview.localhost"
+        ? "http://markdraw-preview.page.localhost"
         : `markdraw-preview://${token}`,
     async register(rootId: string, fileRelPath: string) {
       const rootPath = rootPaths().get(rootId);
@@ -2447,7 +2447,7 @@ export function App() {
       // self-rooted SPA, the workspace folder for a relative document) by
       // inspecting the entry on disk, and returns the entry path relative to it.
       try {
-        return await invoke<{ token: string; entryRel: string; ownRoot: boolean }>(
+        return await invoke<{ token: string; entryRel: string; ownRoot: boolean; origin?: string }>(
           "html_preview_register",
           { root: rootPath, rel: fileRelPath },
         );
