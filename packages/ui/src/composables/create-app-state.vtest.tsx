@@ -844,6 +844,19 @@ describe("AppState — AI multi-chat tab routing", () => {
     }, aiConfig);
   });
 
+  it("a selection goes to the chat as the host hides it, with the document and its place there", () => {
+    const calls: unknown[][] = [];
+    const scrubSelection = (...args: [string, string, number?]) => { calls.push(args); return `safe ${args[0]}`; };
+    withState((state) => {
+      state.setEditorContent("the document");
+      state.addSelectionToContext({ from: 4, to: 7, text: "doc" });
+      state.addPreviewSelectionToContext("document");
+      expect(state.aiContextItems().map((item) => item.content)).toEqual(["safe doc", "safe document"]);
+      expect(state.aiContextItems()[1]!.id).toBe("selection:preview:safe document:13");
+    }, { ...aiConfig, scrubSelection });
+    expect(calls).toEqual([["doc", "the document", 4], ["document", "the document"]]);
+  });
+
   it("ignores a blank/whitespace selection", () => {
     withState((state) => {
       state.addSelectionToContext({ from: 0, to: 3, text: "   " });
