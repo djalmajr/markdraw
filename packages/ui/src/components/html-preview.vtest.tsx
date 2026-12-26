@@ -99,19 +99,19 @@ describe("HtmlPreview", () => {
       expect(sandbox).toContain("allow-scripts");
       expect(sandbox).toContain("allow-same-origin");
       // src points at the registered origin's ROOT — path `/` so SPA path
-      // routers match; the entry + token travel in the query. No srcdoc.
+      // routers match; the entry travels in the query. No srcdoc.
       expect(iframe.getAttribute("src")).toBe(
-        "markdraw-preview://r0/?am-token=r0&am-entry=index.html&v=0",
+        "markdraw-preview://r0/?am-entry=index.html&v=0",
       );
       expect(iframe.getAttribute("srcdoc")).toBeNull();
     });
 
     it("loads from the address that the app gives, when it gives one", async () => {
-      const origin = "http://markdraw-preview.page.localhost";
+      const origin = "http://markdraw-preview.r0.preview.localhost";
       const host = makeHost({ register: async () => ({ token: "r0", origin, entryRel: "a/b.html", ownRoot: false }) });
       const { container } = render(() => <HtmlPreview content="<p>x</p>" folderRoot={host} />);
       await tick();
-      expect(frame(container).getAttribute("src")).toBe(`${origin}/a/b.html?am-token=r0&v=0`);
+      expect(frame(container).getAttribute("src")).toBe(`${origin}/a/b.html?v=0`);
     });
 
     describe("a link of the page to a site", () => {
@@ -146,8 +146,8 @@ describe("HtmlPreview", () => {
         toast.dismiss();
         await tick();
       };
-      const show = async (content = "<p>x</p>") => {
-        render(() => <><HtmlPreview content={content} folderRoot={makeHost()} /><Toaster /></>);
+      const show = async (host = makeHost()) => {
+        render(() => <><HtmlPreview content="<p>x</p>" folderRoot={host} /><Toaster /></>);
         await tick();
       };
 
@@ -207,6 +207,16 @@ describe("HtmlPreview", () => {
         await say(LINK);
         await accept();
         expect(opened).toEqual([SITE]);
+      });
+
+      it("on Windows, asks for the one of this page and not for the one of the page of another folder", async () => {
+        cleanup();
+        const at = (token: string) => `http://markdraw-preview.${token}.preview.localhost`;
+        await show(makeHost({ register: async () => ({ token: "0a1b", origin: at("0a1b"), entryRel: "a.html", ownRoot: false }) }));
+        for (const other of [at("0a1c"), at("0a1"), `${at("0a1b")}.example`, "http://markdraw-preview.preview.localhost"]) await say(LINK, other);
+        expect(notices()).toHaveLength(0);
+        await say(LINK, at("0a1b"));
+        expect(asked()).toEqual(["example.com", "/a?b=c"]);
       });
 
       it("asks nothing after the page is gone", async () => {
@@ -331,7 +341,7 @@ describe("HtmlPreview", () => {
       ));
       await tick();
       expect(frame(container).getAttribute("src")).toBe(
-        "markdraw-preview://r0/?am-token=r0&am-entry=index.html&v=0#a%20b%23c",
+        "markdraw-preview://r0/?am-entry=index.html&v=0#a%20b%23c",
       );
     });
 
@@ -346,7 +356,7 @@ describe("HtmlPreview", () => {
       ));
       await tick();
       expect(frame(container).getAttribute("src")).toBe(
-        "markdraw-preview://r3/course/lessons/0001.html?am-token=r3&v=0#secao",
+        "markdraw-preview://r3/course/lessons/0001.html?v=0#secao",
       );
     });
 
@@ -420,14 +430,14 @@ describe("HtmlPreview", () => {
       ));
       await tick();
       expect(frame(container).getAttribute("src")).toBe(
-        "markdraw-preview://r0/?am-token=r0&am-entry=index.html&v=0",
+        "markdraw-preview://r0/?am-entry=index.html&v=0",
       );
 
       setContent("<p>v2</p>");
       await tick(450);
       expect(host.setOverlay).toHaveBeenLastCalledWith("r0", "index.html", "<p>v2</p>");
       expect(frame(container).getAttribute("src")).toBe(
-        "markdraw-preview://r0/?am-token=r0&am-entry=index.html&v=1",
+        "markdraw-preview://r0/?am-entry=index.html&v=1",
       );
     });
 
@@ -454,7 +464,7 @@ describe("HtmlPreview", () => {
       ));
       await tick();
       expect(frame(container).getAttribute("src")).toBe(
-        "markdraw-preview://r3/course/lessons/0001.html?am-token=r3&v=0",
+        "markdraw-preview://r3/course/lessons/0001.html?v=0",
       );
       // The overlay is keyed by the FULL relative path in document mode.
       expect(host.setOverlay).toHaveBeenCalledWith("r3", "course/lessons/0001.html", "<p>doc</p>");
@@ -485,7 +495,7 @@ describe("HtmlPreview", () => {
         <HtmlPreview content="<p>x</p>" folderRoot={folderRoot()} />
       ));
       await tick();
-      expect(frame(container).getAttribute("src")).toContain("am-token=r0");
+      expect(frame(container).getAttribute("src")).toContain("markdraw-preview://r0/");
 
       // Switch files while the new registration is still in flight: the old
       // iframe must be GONE immediately — the resource still hands out the
@@ -497,7 +507,7 @@ describe("HtmlPreview", () => {
       resolveB({ token: "r9", entryRel: "other.html", ownRoot: true });
       await tick();
       expect(frame(container).getAttribute("src")).toBe(
-        "markdraw-preview://r9/?am-token=r9&am-entry=other.html&v=0",
+        "markdraw-preview://r9/?am-entry=other.html&v=0",
       );
     });
   });

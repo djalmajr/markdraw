@@ -47,7 +47,7 @@
         "frame-src": [
           "'self'",
           "markdraw-preview:",
-          "http://markdraw-preview.page.localhost",
+          "http://*.preview.localhost",
           "https://www.youtube.com",
           "https://player.vimeo.com",
           "https://www.figma.com",
@@ -83,7 +83,7 @@
         "frame-src": [
           "'self'",
           "markdraw-preview:",
-          "http://markdraw-preview.page.localhost",
+          "http://*.preview.localhost",
           "https://www.youtube.com",
           "https://player.vimeo.com",
           "https://www.figma.com",

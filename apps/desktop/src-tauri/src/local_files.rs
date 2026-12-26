@@ -20,7 +20,10 @@ use percent_encoding::percent_decode;
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::utils::mime_type::MimeType;
 
-use crate::html_preview::WINDOWS_HOST;
+/// The host of a file on Windows, as `serve` gets it: the engine opens
+/// `http://<scheme>.<host>` there. It is not one of the preview, which the policy
+/// of the window lets into a frame.
+const WINDOWS_HOST: &str = "page.localhost";
 
 /// The most that one answer to a range has. The player asks for the rest.
 const MAX_RANGE: u64 = 1000 * 1024;
@@ -317,6 +320,37 @@ mod tests {
         }
     }
 
+    /// Without these the window of the app shows no preview, or reads no PDF, on Windows.
+    #[test]
+    fn the_policy_of_the_window_has_the_addresses_of_both_schemes() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        for policy in ["csp", "devCsp"] {
+            let allows = |list: &str, address: &str| {
+                let sources = config["app"]["security"][policy][list].as_array();
+                sources.unwrap().iter().any(|source| {
+                    let source = source.as_str().unwrap();
+                    match source.strip_prefix("http://*") {
+                        Some(end) => address.starts_with("http://") && address.ends_with(end),
+                        None => address == source || address.starts_with(&format!("{source}//")),
+                    }
+                })
+            };
+            for windows in [true, false] {
+                let page = crate::html_preview::origin("0a1b", windows);
+                assert!(allows("frame-src", &page), "{policy}: {page}");
+                assert!(!allows("connect-src", &page), "{policy}: {page}");
+                let file = if windows {
+                    format!("http://asset.{WINDOWS_HOST}")
+                } else {
+                    "asset://localhost".into()
+                };
+                assert!(allows("connect-src", &file), "{policy}: {file}");
+                assert!(!allows("frame-src", &file), "{policy}: {file}");
+            }
+        }
+    }
+
     /// The plain host is one that Tauri takes for the app on Windows.
     #[test]
     fn a_file_has_one_address_on_each_system() {
@@ -325,6 +359,9 @@ mod tests {
         for (host, windows, others) in [
             ("localhost", 404, 200),
             ("page.localhost", 200, 404),
+            // The names of the preview.
+            ("0a1b.preview.localhost", 404, 404),
+            ("preview.localhost", 404, 404),
             ("example", 404, 404),
         ] {
             assert_eq!(ask_at(host, &path, None, true).status(), windows, "{host}");

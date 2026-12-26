@@ -13,20 +13,15 @@ interface PreviewTarget {
 }
 
 /** Desktop folder-rooted preview host. When provided, a directory is served as
- *  an isolated `markdraw-preview://<token>` origin. The Rust side picks WHICH
+ *  an isolated origin, with its token in the host. The Rust side picks WHICH
  *  directory from the entry on disk: a self-rooted SPA (importmap / root-
  *  absolute paths) serves from its OWN dir at `/` so ES modules, importmaps and
  *  path routers work; a relative document serves from the WORKSPACE folder at
  *  the entry's true path so `../shared` climbs to sibling dirs like `file://`.
  *  The live editor buffer is pushed as an overlay so unsaved edits preview. */
 export interface HtmlPreviewFolderRoot {
-  /** Platform-correct origin the entry DOCUMENT is served from — no path:
-   *  the doc loads at `/` (entry + token travel in the query) so SPAs whose
-   *  router matches `location.pathname` see their root route. WKWebView/
-   *  WebKitGTK navigate the bare scheme (`markdraw-preview://<token>` — the
-   *  token IS the host), but WebView2 can't — on Windows Tauri serves the
-   *  scheme as an `http://` host, the same for every preview, and the token
-   *  rides the query alone. Used only when `register` gives no `origin`. */
+  /** Origin of the pages of `token`, with no path, on this system. Used only
+   *  when `register` gives no `origin`. */
   docOrigin: (token: string) => string;
   /** Register the previewed file; resolves to its token, the `origin` that the
    *  Rust side serves it from (it alone decides the address), the entry path
@@ -144,7 +139,7 @@ function withBase(html: string, baseHref?: string): string {
  * Live, SANDBOXED preview of an HTML file. Two modes:
  *
  * - **folderRoot (desktop):** the file's directory is served as a dedicated,
- *   isolated origin (`markdraw-preview://<token>`); the iframe loads the entry
+ *   isolated origin, which no other directory has; the iframe loads the entry
  *   via `src` so root-absolute URLs, ES modules and importmaps resolve — real
  *   SPAs render. The live buffer is pushed as an overlay and the frame reloads
  *   (debounced) so unsaved edits preview. The origin is distinct from the app's
@@ -263,20 +258,17 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
     const v = version();
     if (!t || !fr || v < 0) return undefined;
     const origin = t.origin ?? fr.docOrigin(t.token);
-    const token = encodeURIComponent(t.token);
     const hash = props.fragment ? `#${encodeURIComponent(props.fragment)}` : "";
     if (t.ownRoot) {
       // Self-rooted SPA: load at path `/` (entry resolved server-side from
-      // `am-entry`) so path routers match their root route. `am-token`
-      // identifies the preview on Windows, where the fixed host can't carry it.
-      const q = `am-token=${token}&am-entry=${encodeURIComponent(t.entryRel)}`;
-      return `${origin}/?${q}&v=${v}${hash}`;
+      // `am-entry`) so path routers match their root route.
+      return `${origin}/?am-entry=${encodeURIComponent(t.entryRel)}&v=${v}${hash}`;
     }
     // Relative document: load at the entry's TRUE path so the browser resolves
     // relative URLs (`./`, `../`) against the file's real location within the
     // workspace origin — exactly like opening the file via `file://`.
     const path = t.entryRel.split("/").map(encodeURIComponent).join("/");
-    return `${origin}/${path}?am-token=${token}&v=${v}${hash}`;
+    return `${origin}/${path}?v=${v}${hash}`;
   };
 
   let focusFrame = false;
