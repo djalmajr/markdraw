@@ -178,8 +178,8 @@ How the engine is used and what it does:
 ### On Windows
 
 `.github/workflows/windows-app.yml` is the pilot: on `windows-latest`, spawn
-mode runs `golden-path`, `shell`, `rename-same-name-in-two-folders` and
-`document-keeps-its-folder`. The other files have not run on Windows yet; start
+mode runs `golden-path`, `shell`, `rename-same-name-in-two-folders`,
+`document-keeps-its-folder` and `preview-has-no-commands`. The other files have not run on Windows yet; start
 the workflow by hand to try them.
 
 There the engine starts `bun scripts/run-e2e-windows.ts` instead of

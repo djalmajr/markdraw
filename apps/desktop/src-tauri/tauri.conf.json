@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [
       {
         "title": "Markdraw",
@@ -39,7 +39,7 @@
           "ipc:",
           "http://ipc.localhost",
           "asset:",
-          "http://asset.localhost",
+          "http://asset.page.localhost",
           "blob:",
           "data:",
           "https://kroki.io"
@@ -75,7 +75,7 @@
           "ipc:",
           "http://ipc.localhost",
           "asset:",
-          "http://asset.localhost",
+          "http://asset.page.localhost",
           "blob:",
           "data:",
           "https://kroki.io"
@@ -98,13 +98,7 @@
         "form-action": ["'none'"],
         "frame-ancestors": ["'self'"]
       },
-      "dangerousDisableAssetCspModification": ["style-src"],
-      "assetProtocol": {
-        "enable": true,
-        "scope": [
-          "**"
-        ]
-      }
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {

@@ -50,7 +50,7 @@ const RELEASE: Record<string, Record<string, string>> = {
     "ipc:": "the inner channel, on Linux and macOS",
     "http://ipc.localhost": "the inner channel, on Windows",
     "asset:": "a PDF of the folder is read by the page, on Linux and macOS",
-    "http://asset.localhost": "the same, on Windows",
+    "http://asset.page.localhost": "the same, on Windows",
     "blob:": "a PDF of a folder that starts with a dot",
     "data:": "the drawing reads a pasted image with a request, and nothing leaves",
     "https://kroki.io": "it draws PlantUML, Graphviz and the like, and the page asks it (packages/core/src/kroki.ts)",

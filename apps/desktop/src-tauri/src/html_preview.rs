@@ -12,14 +12,19 @@
 //! and ES modules / importmaps / hash routing all work.
 //!
 //! ## Isolation
-//! The previewed page lives in the `markdraw-preview://<token>` origin,
-//! distinct from the app's `tauri://localhost`. The frontend frames it sandboxed
-//! (`allow-scripts allow-same-origin`, where "same-origin" means the preview's
-//! OWN origin, not the app's). Tauri injects its IPC bridge per top-level
-//! webview, not into page-created sub-frames, and no capability grants this
-//! origin any command — so the previewed page cannot reach the Tauri IPC or the
-//! host DOM. Only directories explicitly registered via `html_preview_register`
-//! are servable (an allowlist), and each request is path-traversal-guarded both
+//! The previewed page lives in an origin of its own (`origin`), distinct from
+//! the app's. The frontend frames it sandboxed (`allow-scripts
+//! allow-same-origin`, where "same-origin" means the preview's OWN origin, not
+//! the app's), so it cannot reach the page of the app.
+//!
+//! It gets no answer from any command, on any system: Tauri takes it for a page
+//! from outside, by its address, and no capability gives commands to those. This
+//! does not depend on which scripts an engine runs in a frame. It holds while the
+//! address does not match the name the scheme is registered with; see
+//! `registered_name`, `origin` and `page_access.rs`, whose tests ask as this page.
+//!
+//! Only directories explicitly registered via `html_preview_register` are
+//! servable (an allowlist), and each request is path-traversal-guarded both
 //! lexically and via canonicalization.
 
 use std::collections::HashMap;
@@ -34,6 +39,33 @@ use tauri::{AppHandle, Manager, Runtime};
 /// The custom URI scheme. App-namespaced to avoid collisions; the frontend
 /// builds `markdraw-preview://<token>/<file>` URLs against this.
 pub const SCHEME: &str = "markdraw-preview";
+
+/// The host of every preview on Windows, as `serve` gets it: the engine opens
+/// `http://<scheme>.<host>` there. The extra label keeps the address apart from
+/// the ones of the app. Keep it (`page_access.rs`).
+pub const WINDOWS_HOST: &str = "page.localhost";
+
+/// The name to register the scheme with. Tauri compares it with the scheme of a
+/// page letter by letter, and an engine does not: it serves the page all the same
+/// and writes the scheme in lower case. The capitals keep the address of a
+/// preview apart from the ones of the app. On Windows the name is part of a host,
+/// compared as written, and `WINDOWS_HOST` does this work.
+pub const fn registered_name() -> &'static str {
+    if cfg!(windows) {
+        SCHEME
+    } else {
+        "Markdraw-Preview"
+    }
+}
+
+/// Where the pages of `token` are, with no path.
+pub fn origin(token: &str, windows: bool) -> String {
+    if windows {
+        format!("http://{SCHEME}.{WINDOWS_HOST}")
+    } else {
+        format!("{SCHEME}://{token}")
+    }
+}
 
 /// Query marker the CSS-module transform appends to a rewritten import so the
 /// handler serves that `.css` as a constructable-stylesheet JS module instead
@@ -69,12 +101,13 @@ struct Inner {
 }
 
 /// What `html_preview_register` hands back to the frontend: the directory's
-/// token, the entry file's path RELATIVE TO THE SERVED ROOT, and whether the
-/// page is served from its own directory (`own_root`).
+/// token, the origin of its pages, the entry file's path RELATIVE TO THE SERVED
+/// ROOT, and whether the page is served from its own directory (`own_root`).
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewTarget {
     token: String,
+    origin: String,
     entry_rel: String,
     own_root: bool,
 }
@@ -166,6 +199,7 @@ pub fn html_preview_register(
     };
     inner.active_token = Some(token.clone());
     Ok(PreviewTarget {
+        origin: origin(&token, cfg!(windows)),
         token,
         entry_rel,
         own_root,
@@ -213,7 +247,7 @@ pub fn html_preview_clear_overlay(
 
 /// Split a cleaned path into (first segment, rest) — the Windows/WebView2
 /// request shape, where the custom scheme folds into a fixed host
-/// (`http://markdraw-preview.localhost/...` or plain `localhost`) and the
+/// (`http://markdraw-preview.page.localhost/...`) and the
 /// preview token travels as the FIRST path segment instead of the host.
 fn token_from_path(cleaned: &str) -> (String, String) {
     match cleaned.split_once('/') {
@@ -331,6 +365,10 @@ pub fn serve<R: Runtime>(app: &AppHandle<R>, request: Request<Vec<u8>>) -> Respo
     let (token, rel) = {
         let inner = state.inner.lock().unwrap();
         let is_registered = |t: &str| inner.by_token.contains_key(t);
+        // No page at any other host.
+        if host != WINDOWS_HOST && !is_registered(&host) {
+            return not_found();
+        }
         resolve_request(
             &is_registered,
             &host,
@@ -447,7 +485,24 @@ e.stopImmediatePropagation();var port=e.ports[0];\
 port.onmessage=function(){stop();print()};port.postMessage('ready')},true)})()\
 </script>";
 
-/// Insert `PREVIEW_SCROLLBAR_CSS` and `PREVIEW_PRINT` right after the opening `<head>` (so the page
+/// A link to another window or a site opens in the browser of the person. The page
+/// cannot start a program, so it tells the page of the app, which opens the link
+/// if the person just clicked in the page (`openLinkOfPage` in html-preview.tsx). On the
+/// document, so that it comes after the listeners of the link and before the one
+/// that the opener plugin puts on the window.
+const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
+(function(){var top=window.top;document.currentScript.remove();if(top===window)return;\
+document.addEventListener('click',function(e){\
+if(e.defaultPrevented||e.button!==0||e.metaKey||e.altKey)return;\
+var link=e.composedPath().find(function(n){return n.nodeName==='A'&&n.href});if(!link)return;\
+var base=document.querySelector('base[target]');\
+var target=link.getAttribute('target')||(base&&base.getAttribute('target'));\
+if(target!=='_blank'&&!e.ctrlKey&&!e.shiftKey)return;\
+if(!/^(https?|mailto):/.test(link.href)||link.origin===location.origin)return;\
+e.preventDefault();top.postMessage({type:'markdraw-open-link',url:link.href},'*')})})()\
+</script>";
+
+/// Insert `PREVIEW_SCROLLBAR_CSS`, `PREVIEW_PRINT` and `PREVIEW_LINKS` right after the opening `<head>` (so the page
 /// can still override it), or prepend it when there's no head.
 fn inject_preview_chrome(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
@@ -455,13 +510,13 @@ fn inject_preview_chrome(html: &str) -> String {
         if let Some(gt) = lower[h..].find('>') {
             let pos = h + gt + 1;
             return format!(
-                "{}{PREVIEW_SCROLLBAR_CSS}{PREVIEW_PRINT}{}",
+                "{}{PREVIEW_SCROLLBAR_CSS}{PREVIEW_PRINT}{PREVIEW_LINKS}{}",
                 &html[..pos],
                 &html[pos..]
             );
         }
     }
-    format!("{PREVIEW_SCROLLBAR_CSS}{PREVIEW_PRINT}{html}")
+    format!("{PREVIEW_SCROLLBAR_CSS}{PREVIEW_PRINT}{PREVIEW_LINKS}{html}")
 }
 
 /// True for files the browser loads as ES modules (where CSS-module imports may
@@ -587,14 +642,7 @@ mod tests {
         // Root-served document: empty path, token in the query. The path stays
         // `/` so SPA path routers match their root route.
         assert_eq!(
-            resolve_request(
-                &is_reg,
-                "markdraw-preview.localhost",
-                "",
-                Some("r0"),
-                &[],
-                None
-            ),
+            resolve_request(&is_reg, "page.localhost", "", Some("r0"), &[], None),
             ("r0".to_string(), String::new())
         );
         // An UNREGISTERED query token must not hijack resolution.
@@ -606,7 +654,7 @@ mod tests {
         assert_eq!(
             resolve_request(
                 &is_reg,
-                "markdraw-preview.localhost",
+                "page.localhost",
                 "r0/assets/app.js",
                 None,
                 &[],
@@ -619,10 +667,10 @@ mod tests {
         assert_eq!(
             resolve_request(
                 &is_reg,
-                "markdraw-preview.localhost",
+                "page.localhost",
                 "index.css",
                 None,
-                &["markdraw-preview.localhost".to_string(), "r1".to_string()],
+                &["page.localhost".to_string(), "r1".to_string()],
                 None,
             ),
             ("r1".to_string(), "index.css".to_string())
@@ -645,13 +693,10 @@ mod tests {
         assert_eq!(
             resolve_request(
                 &is_reg,
-                "markdraw-preview.localhost",
+                "page.localhost",
                 "pages/user-edit.js",
                 None,
-                &[
-                    "markdraw-preview.localhost".to_string(),
-                    "index.js".to_string()
-                ],
+                &["page.localhost".to_string(), "index.js".to_string()],
                 Some("r1"),
             ),
             ("r1".to_string(), "pages/user-edit.js".to_string())
@@ -699,7 +744,7 @@ mod tests {
         let mut headers = tauri::http::HeaderMap::new();
         headers.insert(
             "referer",
-            "http://markdraw-preview.localhost/?am-token=r7&am-entry=index.html&v=2"
+            "http://markdraw-preview.page.localhost/?am-token=r7&am-entry=index.html&v=2"
                 .parse()
                 .unwrap(),
         );
@@ -707,7 +752,7 @@ mod tests {
         // The explicit am-token is the most precise source — it must come
         // before the host/path-head guesses.
         assert_eq!(candidates.first().map(String::as_str), Some("r7"));
-        assert!(candidates.contains(&"markdraw-preview.localhost".to_string()));
+        assert!(candidates.contains(&"markdraw-preview.page.localhost".to_string()));
     }
 
     #[test]
@@ -891,5 +936,44 @@ mod tests {
         assert!(is_html("a/b.htm"));
         assert!(!is_html("app.js"));
         assert!(!is_html("style.css"));
+    }
+
+    /// Registers a page as the frontend does, and asks for it at `address`.
+    fn status_at(address: &str) -> u16 {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("page.html"), "<p>text</p>").unwrap();
+        let app = crate::page_access::guard(tauri::test::mock_builder())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let root = folder.path().to_string_lossy().into_owned();
+        let page = html_preview_register(app.state(), root, "page.html".into()).unwrap();
+        assert_eq!(page.token, "r0");
+        let request = Request::builder().uri(address).body(Vec::new()).unwrap();
+        serve(app.handle(), request).status().as_u16()
+    }
+
+    #[test]
+    fn a_page_is_served_at_its_own_address_and_at_no_other() {
+        // What each engine hands over for the address that `origin` gives.
+        assert_eq!(status_at("markdraw-preview://r0/page.html"), 200);
+        let on_windows = "markdraw-preview://page.localhost/page.html?am-token=r0";
+        assert_eq!(status_at(on_windows), 200);
+        for other in ["localhost", "localhost:81", "r1", "other.localhost"] {
+            let address = format!("markdraw-preview://{other}/page.html?am-token=r0");
+            assert_eq!(status_at(&address), 404, "{address}");
+        }
+    }
+
+    #[test]
+    fn the_origin_of_a_page_on_each_system() {
+        assert_eq!(origin("r0", false), "markdraw-preview://r0");
+        assert_eq!(origin("r0", true), "http://markdraw-preview.page.localhost");
+    }
+
+    #[test]
+    fn the_link_script_runs_before_any_script_of_the_page() {
+        let out = inject_preview_chrome("<head><script>own()</script></head>");
+        let ours = out.find("'markdraw-open-link'").expect("no listener");
+        assert!(ours < out.find("own()").unwrap(), "{out}");
     }
 }
