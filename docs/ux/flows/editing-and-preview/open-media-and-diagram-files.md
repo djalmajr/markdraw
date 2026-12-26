@@ -26,6 +26,7 @@ coverage:
   - `packages/ui/src/components/media-viewer.vtest.tsx`
   - `packages/ui/src/components/html-preview.vtest.tsx`
   - `tests/e2e/tauri/preview-has-no-commands.e2e.ts`
+  - `tests/e2e/tauri/windows-keys-load-nothing-again.e2e.ts`
 files:
   - packages/ui/src/components/media-viewer.tsx
   - packages/ui/src/components/html-preview.tsx
@@ -79,6 +80,7 @@ Conferir os recursos que moram ao lado das notas.
 21. Variação: **abrir um `.html` recebido de outra pessoa** → a página funciona com os seus scripts, estilos, imagens, arquivos da pasta e dados guardados, mas não dá nenhum comando ao app e não lê, por ele, o conteúdo de um arquivo de fora das pastas abertas. Cada pasta mostrada na prévia tem um endereço só dela, nos três sistemas: a página não lê os arquivos nem os dados guardados de outra pasta. No Linux, o que ela guarda dura enquanto o app está aberto; no Windows, continua lá quando ele abre de novo. (No Windows, um cookie que ela grave de propósito para todas as prévias é visto pelas outras.) No Windows, ela ainda pode mostrar uma imagem do computador cujo caminho conheça, sem ler o que há nela.
    - **Clicar num link da página que abre em outra janela, para um site (`http`, `https`) ou um e-mail (`mailto`)** → um aviso mostra o site inteiro (ou quem recebe o e-mail) e, abaixo, o resto do endereço, com o botão "Open", por 10 segundos. **Clicar em "Open"** → o endereço abre no navegador ou no programa de e-mail. Há um aviso por vez; depois de dois fechados sem "Open", o próximo só aparece um minuto depois. Sem clique nem tecla na janela, não há aviso.
    - A janela do app nunca vai para outro endereço.
+   - **No Windows, com o foco na página, pressionar `F5`, `Ctrl+R`, `Alt+←` ou `Alt+→`** → o app não é carregado de novo, e o texto não salvo continua. A tecla vai para a página, que pode usá-la. O menu do botão direito sobre a página não tem "Back", "Forward" nem "Refresh"; "Copy" aparece quando há texto selecionado. Com o foco na página, `Ctrl+F` e `Ctrl+P` também são só dela: a busca e a impressão do navegador não abrem.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

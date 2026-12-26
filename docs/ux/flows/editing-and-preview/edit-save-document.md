@@ -23,6 +23,7 @@ coverage:
   - `tests/e2e/tauri/newest-text-of-two-panes.e2e.ts`
   - `packages/ui/src/composables/desktop-draft-without-folder.vtest.ts`
   - `tests/e2e/tauri/unsaved-after-folder-close.e2e.ts`
+  - `tests/e2e/tauri/windows-keys-load-nothing-again.e2e.ts`
 files:
   - packages/ui/src/components/editor.tsx
   - packages/ui/src/components/editor-toolbar.tsx
@@ -71,6 +72,7 @@ Corrigir um trecho de uma nota e manter a correção.
    - **Pressionar `Ctrl+S`** → o texto vai para o mesmo arquivo, sem abrir a pasta. Se o arquivo mudou por fora, vale o item 7; se foi excluído ou renomeado por fora, ele é criado de novo com o nome da aba.
    - **Fechar a aba ou sair** → o app pergunta, com o nome do arquivo.
    - **Abrir a pasta de novo** → a aba volta a ser dela: o salvamento automático continua, e se o arquivo mudou enquanto isso a faixa do item 7 aparece logo.
+12. Variação: **no Windows, digitar e pressionar `F5`, `Ctrl+R`, `Alt+←` ou `Alt+→`, com o foco no editor, na árvore, na conversa, em um diálogo ou em um desenho** → o app não é carregado de novo, e o texto não salvo continua na tela.
 
 ## Resultado esperado
 A alteração persiste em disco e aparece na prévia. Se não puder persistir, o app diz isso e o texto não se perde.
