@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -16,7 +15,7 @@ import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.t
 import { SCRATCH_ROOT_ID, isScratchPath } from "../../../../apps/desktop/src/lib/scratch.ts";
 import { setLocale } from "@markdraw/i18n/runtime";
 import { switchLocale } from "@markdraw/i18n/solid";
-import { _devSetDownloadProgress, _devSetPendingUpdate } from "../../../../apps/desktop/src/lib/updater.ts";
+import { _devSetDownloadProgress, _devSetPendingUpdate, _devSetUpdating } from "../../../../apps/desktop/src/lib/updater.ts";
 import { createQuit, type Losses } from "../../../../apps/desktop/src/lib/quit.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { createAppState, type AppState } from "./create-app-state.ts";
@@ -5317,7 +5316,7 @@ describe("the mounted app restores the saved session at startup", () => {
       _devSetPendingUpdate(null);
       workerAnswers = false;
       vi.unstubAllEnvs();
-      delete (window as unknown as { __markdraw_updating?: boolean }).__markdraw_updating;
+      _devSetUpdating(false);
     });
 
     function answerSystem(command: string, args: Record<string, unknown>): Promise<unknown> | undefined {

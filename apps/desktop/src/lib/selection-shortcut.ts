@@ -1,3 +1,5 @@
+import { closestInApp } from "@markdraw/ui/lib/app-elements.ts";
+
 /** Where a selection shortcut (Ctrl/⌘+I, Ctrl/⌘+L) came from. Both shortcuts
  *  share this decision so a remembered CodeMirror range is only used when the
  *  keystroke actually came from the editor. */
@@ -19,12 +21,15 @@ function asElement(target: EventTarget | null): ClosestCapableTarget | null {
   return target as ClosestCapableTarget;
 }
 
+const isInApp = (element: ClosestCapableTarget | null, selector: string) =>
+  !!closestInApp(element as unknown as Element | null, selector);
+
 export function selectionShortcutOrigin(target: EventTarget | null): SelectionShortcutOrigin {
   const element = asElement(target);
   // Chat first, matching the existing Ctrl+L guard: a composer nested in any
   // other container still means "focus only, don't re-attach a stale chip".
-  if (element?.closest(".ai-panel")) return { chatOnly: true, editor: false };
-  return { chatOnly: false, editor: !!element?.closest(".cm-editor") };
+  if (isInApp(element, ".ai-panel")) return { chatOnly: true, editor: false };
+  return { chatOnly: false, editor: isInApp(element, ".cm-editor") };
 }
 
 /** A shortcut the menu runs has no keystroke of its own — the command palette

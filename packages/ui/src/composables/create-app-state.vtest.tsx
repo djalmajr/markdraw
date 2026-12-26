@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { appendFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal, createComponent, flush, runWithOwner } from "solid-js";

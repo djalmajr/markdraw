@@ -5,7 +5,6 @@
 // by tests/e2e/tauri/export-whole-document.e2e.ts. What it does see, in CI, is
 // any box around a document that is clipped again, which is how the end of the
 // text was lost, and any piece of the window that is printed again.
-import "../lib/happy-dom-nodes.ts";
 import { readFileSync } from "node:fs";
 import { EditorView } from "@codemirror/view";
 import { createComponent, flush } from "solid-js";

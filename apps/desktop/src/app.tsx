@@ -219,6 +219,7 @@ import {
   _devSetPendingUpdate,
   checkForAppUpdates,
   dismissUpdate,
+  isUpdating,
   useDownloadProgress,
   useUpdate,
 } from "./lib/updater.ts";
@@ -2144,9 +2145,7 @@ export function App() {
             closeBehavior: state.closeBehavior(),
             trayAvailable,
             platform: navigator.platform,
-            isUpdating:
-              (window as unknown as { __markdraw_updating?: boolean }).__markdraw_updating ??
-              false,
+            isUpdating: isUpdating(),
           });
       if (action === "let-close") {
         // Updater bypass: relaunch() handles the actual exit of

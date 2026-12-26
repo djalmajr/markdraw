@@ -1,6 +1,6 @@
 // For the tests only. DOMPurify reads the page through two functions that
-// happy-dom does in another way than a browser. Import this file in a test that
-// shows a document, or the cleaning keeps what it should take out.
+// happy-dom does in another way than a browser, and would keep what it should take
+// out. `vitest.config.ts` loads this file before every test.
 
 const getterOf = (proto: object, name: string) => Object.getOwnPropertyDescriptor(proto, name)?.get;
 

@@ -4,6 +4,7 @@ import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
 import { documentRootId, type PaneStore } from "./create-pane-store.ts";
+import { findInApp } from "../lib/app-elements.ts";
 import { heldText } from "../lib/held-address.ts";
 import type { EditorApi } from "../components/editor.tsx";
 import {
@@ -2199,19 +2200,21 @@ export function createAppState(config: AppStateConfig) {
     }
   }
 
+  const paperTexts: HTMLElement[] = [];
+
   /** Puts beside the document, for the paper alone, what the page does not have:
    *  the whole text of each pane that shows only its editor, which keeps in the
    *  page only the lines near its view, and `source`, for the pane in use. It stays
    *  until the next export, because on some systems `printPage` answers before
    *  the paper is drawn. */
   function preparePaper(asked: PaneStore, source: string | null): void {
-    document.querySelectorAll(".print-text").forEach((old) => old.remove());
+    for (const old of paperTexts.splice(0)) old.remove();
     for (const pane of paneManager.panes()) {
       const hasSource = pane === asked && source !== null;
       const element = paneElement(pane);
       // Only the visible part of these can go beside another document. The pane
       // in use can have changed since the export was asked for.
-      const leftOut = pane !== asked && (showsPage(pane) || !!element?.querySelector(".media-viewer-pdf"));
+      const leftOut = pane !== asked && (showsPage(pane) || (!!element && !!findInApp(element, ".media-viewer-pdf")));
       element?.toggleAttribute("data-not-printed", leftOut);
       if (leftOut || (!hasSource && effectivePaneEditorMode(pane) !== "edit")) continue;
       const text = document.createElement("pre");
@@ -2219,6 +2222,7 @@ export function createAppState(config: AppStateConfig) {
       text.style.display = "none";
       text.textContent = hasSource ? source : pane.editorContent();
       element?.querySelector(hasSource ? ".preview-panel" : ".editor-container")?.append(text);
+      paperTexts.push(text);
     }
   }
 
