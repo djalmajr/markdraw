@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, createEffect, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { PointerSensor } from "@dnd-kit/dom";
+import { closestInApp } from "../lib/app-elements.ts";
 import { useDragOperation, useDraggable, useDroppable } from "../lib/dnd/index.ts";
 import IconCircleQuestionMark from "~icons/lucide/circle-question-mark";
 import IconPin from "~icons/lucide/pin";
@@ -356,7 +357,7 @@ export function RightPanelTabs(props: RightPanelTabsProps): JSX.Element {
                 // Don't commit if focus is moving into a menu/popover (e.g.
                 // right-clicking the tab while editing) — that isn't "done".
                 const next = e.relatedTarget;
-                if (next instanceof HTMLElement && next.closest('[role="menu"]')) return;
+                if (next instanceof HTMLElement && closestInApp(next, '[role="menu"]')) return;
                 commitRename();
               }}
               onKeyDown={(e) => {

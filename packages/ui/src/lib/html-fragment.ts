@@ -68,7 +68,7 @@ export function documentId(name: string): string {
 
 /** The attributes with ids of other elements. */
 const REFERENCES = [
-  "for", "list",
+  "for", "headers", "list",
   "aria-activedescendant", "aria-controls", "aria-describedby", "aria-details",
   "aria-errormessage", "aria-flowto", "aria-labelledby", "aria-owns",
 ];
@@ -176,13 +176,15 @@ export function followLabel(event: MouseEvent): void {
   const label = target.closest<HTMLLabelElement>("label[for]");
   if (!label || !article.contains(label)) return;
   // What is inside a label and has its own action does not press the label.
-  const inner = target.closest(`a[href], img, ${CONTROLS}`);
+  const inner = target.closest(`a[href], img, summary, audio[controls], video[controls], ${CONTROLS}`);
   if (inner && label.contains(inner)) return;
-  const control = article.querySelector<HTMLElement>(`[id="${CSS.escape(label.htmlFor)}"]`);
-  if (!control?.matches(CONTROLS) || label.control === control) return;
+  const named = article.querySelector<HTMLElement>(`[id="${CSS.escape(label.htmlFor)}"]`);
+  const control = named?.matches(CONTROLS) ? named : null;
+  if (label.control === control) return;
+  // Also with none of its own: the browser would press the one of the other pane.
   event.preventDefault();
-  control.focus({ preventScroll: true });
-  control.click();
+  control?.focus({ preventScroll: true });
+  control?.click();
 }
 
 /** Follows the links of an outline with `follow`. The browser itself only

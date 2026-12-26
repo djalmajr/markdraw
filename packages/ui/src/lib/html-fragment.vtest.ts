@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { UpdateAvailableDialog } from "../components/update-available-dialog.tsx";
 import { renderChatMarkdown } from "./chat-markdown.ts";
 import { showHtml } from "./held-address.ts";
-import { documentId, extractTocFromHtml, sanitizeDrawing, sanitizeHtml } from "./html-fragment.ts";
+import { followLabel, documentId, extractTocFromHtml, sanitizeDrawing, sanitizeHtml } from "./html-fragment.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -106,7 +106,7 @@ describe("a document beside the elements of the app", () => {
   });
 
   const REFERENCES = [
-    "for", "list",
+    "for", "headers", "list",
     "aria-activedescendant", "aria-controls", "aria-describedby", "aria-details",
     "aria-errormessage", "aria-flowto", "aria-labelledby", "aria-owns",
   ];
@@ -118,6 +118,40 @@ describe("a document beside the elements of the app", () => {
 
   it("a list of references keeps the ones of the document, also of an element that comes later", () => {
     expect(beside('<i aria-labelledby="own app other">a</i><b id="own">b</b><b id="other">c</b>').firstElementChild!.getAttribute("aria-labelledby")).toBe("own other");
+  });
+
+  /** A document in each of two panes. */
+  const panes = (...documents: string[]) => {
+    const articles = documents.map((html) => {
+      const article = document.createElement("article");
+      article.append(document.importNode(sanitizeHtml(html), true));
+      article.addEventListener("click", followLabel, true);
+      return article;
+    });
+    document.body.replaceChildren(...articles);
+    return articles.map((article) => ({ article, box: article.querySelector("input") }));
+  };
+
+  // Here happy-dom also presses the control of the first pane, which no browser does.
+  it("a control inside its own label is pressed once, also in the second pane", () => {
+    const text = '<label for="a">text <input type="checkbox" id="a"></label>';
+    const [, right] = panes(text, text);
+    right!.box!.click();
+    expect(right!.box!.checked).toBe(true);
+  });
+
+  it("a label with no control in its document presses none of the other pane", () => {
+    const [left, right] = panes('<input type="checkbox" id="a">', '<p id="a">a</p><label for="a">text</label>');
+    right!.article.querySelector("label")!.click();
+    expect(left!.box!.checked).toBe(false);
+  });
+
+  it.each(["<details><summary>more</summary>text</details>", "<audio controls></audio>", "<video controls></video>"])("what has its own action in a label does not press the control: %s", (own) => {
+    const text = `<input type="checkbox" id="a"><label for="a">${own}</label>`;
+    const [, right] = panes(text, text);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    right!.article.querySelector("summary, audio, video")!.dispatchEvent(click);
+    expect([right!.box!.checked, click.defaultPrevented]).toEqual([false, false]);
   });
 
   it("a click on a label of nothing presses nothing of the app", () => {

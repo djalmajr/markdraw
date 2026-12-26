@@ -361,6 +361,23 @@ describe("what goes out of the app", () => {
 
 describe("the chat", () => {
   const session = (id: string, isOpen: boolean) => ({ id, title: id, createdAt: 1, lastActiveAt: Date.now(), isArchived: false, isOpen });
+
+  it("a new name of a chat is kept when the focus goes to a document that says it is a menu", async () => {
+    setChatSessionsIndex({ sessions: [session("now", true)], activeId: "now" });
+    await mount(['<ul role="menu" tabindex="0"><li>text</li></ul>']);
+    await press("l", document.body, { ctrlKey: true, code: "KeyL" });
+    await settle(300);
+    fireEvent.dblClick(document.querySelector('[data-rp-tab="chat:now"] .rp-tab-name') ?? document.querySelector('[data-rp-tab="chat:now"]')!);
+    await settle(50);
+    const field = document.querySelector<HTMLInputElement>(".rp-tab-rename")!;
+    field.focus();
+    fireEvent.input(field, { target: { value: "new name" } });
+    await settle();
+    documentAt(0).querySelector("ul")!.focus();
+    await settle(50);
+    expect(document.querySelector(".rp-tab-rename")).toBeNull();
+    expect(document.querySelector('[data-rp-tab="chat:now"]')!.textContent).toContain("new name");
+  }, TIMEOUT);
   const composer = () => all<HTMLTextAreaElement>(".ai-composer-input").find((el) => !el.closest(".doc-body"))!;
   const question = () => all('[role="alertdialog"]').filter((el) => /Delete chat/.test(el.textContent!));
 
