@@ -2,8 +2,12 @@ import { describe, expect, it } from "bun:test";
 import {
   computeReadingMetrics,
   computeReadingMetricsFromHtml,
+  computeReadingMetricsFromPage,
+  computeReadingMetricsFromSource,
   formatReadingTime,
 } from "./reading-metrics.ts";
+import { convertAdoc } from "./asciidoc.ts";
+import { convertMarkdown } from "./markdown.ts";
 
 /**
  * Coverage shape — the goal is to prove the metric, not the regex.
@@ -69,6 +73,19 @@ describe("computeReadingMetrics", () => {
     // reader-preference setting silently no-op.
     const m = computeReadingMetrics("a ".repeat(110).trim(), 110);
     expect(m.readingTimeMs).toBe(60_000);
+  });
+});
+
+describe("what separates words", () => {
+  it("is every space of Unicode and every mark of formatting, and nothing else", () => {
+    const separators: number[] = [];
+    for (let code = 0; code <= 0xffff; code++) {
+      if (computeReadingMetrics(`a${String.fromCharCode(code)}b`).words === 2) separators.push(code);
+    }
+    const spaces = [9, 10, 11, 12, 13, 32, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
+      0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff];
+    const marks = Array.from("*_~#>`[]", (char) => char.charCodeAt(0));
+    expect(separators).toEqual([...spaces, ...marks].sort((a, b) => a - b));
   });
 });
 
@@ -153,5 +170,73 @@ describe("formatReadingTime", () => {
     // Mutation: returning "0 min" instead would clutter the status
     // bar when no file is open.
     expect(formatReadingTime(0)).toBe("");
+  });
+});
+
+describe("words of a converted document (MRK-81)", () => {
+  const readFile = async () => null;
+  const md = async (fileContent: string) =>
+    computeReadingMetricsFromHtml((await convertMarkdown({ filePath: "a.md", fileContent, readFile })).html).words;
+  const adoc = async (fileContent: string) =>
+    computeReadingMetricsFromHtml((await convertAdoc({ filePath: "a.adoc", fileContent, readFile })).html).words;
+
+  it.each([
+    ["front matter and headings", "---\ntitle: hidden words\n---\n# One two\n\n## Three\n\nfour\n", 4],
+    ["a list of links written by hand", "# One\n\n- [Two](#two)\n- [Three](#three)\n\n## Two\n\n## Three\n", 5],
+    ["a block with the id of the outline written by hand", '<div id="toc">my own list</div>\n', 3],
+    ["a footnote, once and without its marks", "one[^1] two\n\n[^1]: the note\n", 4],
+    ["a code block", "one two\n\n```js\nlet no = 1;\n```\n\nthree\n", 3],
+    ["formulas", "one $x^2 + 1$ two\n\n$$\ny = 2\n$$\n\nthree\n", 3],
+    ["the source of a diagram", "one\n\n```mermaid\ngraph TD; A --> B\n```\n\n```plantuml\nA -> B\n```\n\ntwo\n", 2],
+    ["a table", "|a|b|\n|-|-|\n|c|d e|\n", 5],
+    ["an image, whose alternative text is not on the page", "one ![no such > words](a.png) two\n", 2],
+    ["a comment", "one <!-- no such words --> two\n", 2],
+  ])("Markdown: %s", async (_name, text, words) => {
+    expect(await md(text)).toBe(words);
+  });
+
+  it.each([
+    ["attributes and :toc:", "= One\n:toc:\n:hidden: some value\n\ntwo\n\n== Three\n\nfour\n", 4],
+    ["the place of the outline", "= One\n:toc: macro\n\ntoc::[]\n\n== Two\n\nthree\n", 3],
+    ["a footnote, once and without its marks", "onefootnote:[the note] two\n", 4],
+    ["code with callouts", "one\n\n----\nputs 1 <1>\n----\n<1> two three\n\nfour\n", 4],
+    ["the source of a diagram", "one\n\n[mermaid]\n----\ngraph TD\n----\n\n[plantuml]\n----\nA -> B\n----\n\ntwo\n", 2],
+    ["a table", "|===\n|a |b\n|c |d e\n|===\n", 5],
+    ["an image with a caption, with the number that the preview shows", ".Big cat\nimage::a.png[no such words]\n", 4],
+  ])("AsciiDoc: %s", async (_name, text, words) => {
+    expect(await adoc(text)).toBe(words);
+  });
+
+  it("a sentence of a language without spaces is one word, as before", async () => {
+    expect(await md("日本語の文章です。次の文。\n\n二つ目\n")).toBe(2);
+  });
+});
+
+describe("computeReadingMetricsFromPage (MRK-82)", () => {
+  it.each([
+    ["hidden elements", "<head><title>no</title><style>no { no: no }</style></head><body><p>one two</p><script>if (a<b && c>'</p>') no();</script><p>three</p></body>", 3],
+    ["code, which the page shows", "<pre>one two</pre><p>three</p>", 3],
+    ["a > in an attribute", '<p title="no > no">one</p>', 1],
+    ["spaces written as entities", "one&#32;two&#x20;three&ensp;four&amp;nbsp;", 4],
+    ["an entity of no character", "one &#99999999; two", 3],
+    ["a tag that is not closed", "one two <p class=no", 2],
+    ["text that is not HTML", "# Probe heading\nHello from the probe file.", 7],
+  ])("%s", (_name, html, words) => {
+    expect(computeReadingMetricsFromPage(html).words).toBe(words);
+  });
+
+  it("reads each part of a broken page only once", () => {
+    // Mutation: a tag that must be closed to match makes this quadratic.
+    const started = performance.now();
+    for (const piece of ['<a "', "<a ", "<!--", "<script>"]) computeReadingMetricsFromPage(piece.repeat(250_000));
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("computeReadingMetricsFromSource", () => {
+  it("leaves out what the preview of the document would not show", () => {
+    const front = "---\ntitle: no\n---\n";
+    expect(computeReadingMetricsFromSource(`${front}one <!-- no\nno --> two\n:three: four`, "markdown").words).toBe(4);
+    expect(computeReadingMetricsFromSource(`${front}:toc:\n:no: no\n\n// no\none\n\n////\nno\n////\n\ntwo\n`, "asciidoc").words).toBe(2);
   });
 });

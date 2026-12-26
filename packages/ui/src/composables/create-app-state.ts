@@ -48,6 +48,8 @@ import {
 import {
   computeReadingMetrics,
   computeReadingMetricsFromHtml,
+  computeReadingMetricsFromPage,
+  computeReadingMetricsFromSource,
   formatReadingTime,
   type ReadingMetrics,
 } from "@markdraw/core/reading-metrics.ts";
@@ -125,7 +127,7 @@ import {
   isFavorite,
   removeFavorite,
 } from "@markdraw/core/favorites.ts";
-import { fileKind, isMdFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
+import { fileKind, isHtmlFile, isMdFile, isSupportedFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import { extractTocFromHtml } from "../lib/html-fragment.ts";
 import * as m from "@markdraw/i18n";
 import type { DocumentNotice } from "../components/pane-notice.tsx";
@@ -646,18 +648,6 @@ export function createAppState(config: AppStateConfig) {
           : tab.editorContent !== tab.savedContent;
       });
     });
-  /** Word count + reading-time pill for the status bar. Counts the
-   *  rendered HTML when available (asciidoc `include::` / markdown
-   *  transcludes are expanded by then — the user reads the result,
-   *  not the literal directive in the source). Falls back to raw
-   *  `editorContent` while a load is in flight or for non-preview
-   *  formats with no rendered output. */
-  const readingMetrics = (): ReadingMetrics => {
-    const renderedHtml = html();
-    if (renderedHtml) return computeReadingMetricsFromHtml(renderedHtml);
-    return computeReadingMetrics(editorContent());
-  };
-  const readingTimeLabel = (): string => formatReadingTime(readingMetrics().readingTimeMs);
   // Reader / Zen mode — collapses every chrome surface (toolbar,
   // sidebar, TOC, status bar) so only the rendered preview shows.
   // Restored from localStorage so a reload preserves the focus
@@ -2532,7 +2522,12 @@ export function createAppState(config: AppStateConfig) {
     if (reader) registerReader(pane, rootId, filePath, reader);
   }
 
-  function convertWith(filePath: string, content: string, reader: DocReader): Promise<ConvertResult> {
+  const isBlank = (text: string) => !/\S/.test(text);
+
+  /** Only Markdown and AsciiDoc have a converter. Any other text, and a document
+   *  with nothing in it, has no converted HTML. */
+  async function convertWith(filePath: string, content: string, reader: DocReader): Promise<ConvertResult> {
+    if (isBlank(content) || !isSupportedFile(filePath)) return { html: "", frontmatter: null };
     const convertOpts = { filePath, fileContent: content, readFile: reader.readFile, readFiles: reader.readFiles };
     return isMdFile(filePath) ? config.convertMarkdown(convertOpts) : config.convertAdoc(convertOpts);
   }
@@ -2570,6 +2565,10 @@ export function createAppState(config: AppStateConfig) {
   // carries the record along. The echo of an autosave is skipped only when the
   // record says the saved text is on screen: any other state converts again.
   const published = new WeakMap<PaneStore, Map<string, string | null>>();
+  // Goes up when a record or a waiting conversion changes: the maps say nothing
+  // by themselves to what is computed from them.
+  const [previewRecords, setPreviewRecords] = createSignal(0);
+  const previewRecordChanged = () => { setPreviewRecords((count) => count + 1); };
   const editKey = (tabId: string | null, rootId: string | null, filePath: string) =>
     `${tabId ?? ""}\0${docKey(rootId, filePath)}`;
   const publishedMap = (pane: PaneStore) => {
@@ -2700,6 +2699,22 @@ export function createAppState(config: AppStateConfig) {
       : undefined;
   };
 
+  /** Puts the result of the newest edit where its document is: the pane, or the
+   *  snapshot of a tab in the background. */
+  function publishEdit(pane: PaneStore, key: string, job: EditJob, result: ConvertResult, reader: DocReader | undefined, consulted: ReadonlySet<string>) {
+    const tab = stillShown(pane, job) ? undefined : backgroundTab(pane, job);
+    if (tab) {
+      if (tab.editorContent !== job.content) return;
+      pane.tabs.updateTabContent(tab.id, { html: result.html, frontmatter: result.frontmatter });
+    } else {
+      if (!stillShown(pane, job) || pane.editorContent() !== job.content) return;
+      pane.setHtml(result.html);
+      pane.setFrontmatter(result.frontmatter);
+    }
+    publishedMap(pane).set(key, job.content);
+    reader?.converted?.(pane, job.content, { filePath: job.filePath, rootId: job.rootId, tabId: job.tabId }, consulted);
+  }
+
   async function runEditConverts(pane: PaneStore, key: string, doc: EditConvert, first: EditJob) {
     doc.running = true;
     let job: EditJob | null = first;
@@ -2728,31 +2743,17 @@ export function createAppState(config: AppStateConfig) {
             converted: shared.converted,
           };
           const result = await convertWith(current.filePath, current.content, reader);
-          if (current.gen === doc.gen) {
-            const converted: ConvertedDoc = { filePath: current.filePath, rootId: current.rootId, tabId: current.tabId };
-            if (stillShown(pane, current)) {
-              if (pane.editorContent() === current.content) {
-                pane.setHtml(result.html);
-                pane.setFrontmatter(result.frontmatter);
-                publishedMap(pane).set(key, current.content);
-                reader.converted?.(pane, current.content, converted, consulted);
-              }
-            } else {
-              const tab = backgroundTab(pane, current);
-              if (tab && tab.editorContent === current.content) {
-                pane.tabs.updateTabContent(tab.id, { html: result.html, frontmatter: result.frontmatter });
-                publishedMap(pane).set(key, current.content);
-                reader.converted?.(pane, current.content, converted, consulted);
-              }
-            }
-          }
+          if (current.gen === doc.gen) publishEdit(pane, key, current, result, reader, consulted);
         } catch (e) {
           // The screen keeps what it showed: the record keeps saying so, and the
           // text that failed is not in it.
           console.error("Failed to convert editor content:", e);
         }
       }
-      if (current.gen === doc.gen) doc.pending = null;
+      if (current.gen === doc.gen) {
+        doc.pending = null;
+        previewRecordChanged();
+      }
       job = doc.queued;
       doc.queued = null;
     }
@@ -2789,7 +2790,13 @@ export function createAppState(config: AppStateConfig) {
     const target = doc;
     target.timer = setTimeout(() => {
       target.timer = undefined;
-      if (target.running) target.queued = job; // replaces an older waiting job
+      if (target.running && isBlank(content)) {
+        // Nothing to convert: the old text does not stay on screen until the
+        // conversion that runs (of an older text, dropped when it ends) is done.
+        publishEdit(pane, key, job, { html: "", frontmatter: null }, readerFor(pane, rootId, filePath), new Set());
+        target.pending = null;
+        previewRecordChanged();
+      } else if (target.running) target.queued = job; // replaces an older waiting job
       else void runEditConverts(pane, key, target, job);
     }, 300);
   }
@@ -2878,6 +2885,7 @@ export function createAppState(config: AppStateConfig) {
    *  path (the loader's refresh). */
   function notePreviewed(pane: PaneStore, rootId: string | null, filePath: string, content: string) {
     publishedMap(pane).set(editKey(pane.tabs.activeTabId(), rootId, filePath), content);
+    previewRecordChanged();
   }
 
   /** The screen now holds an error, or nothing, instead of a preview (the
@@ -2886,7 +2894,46 @@ export function createAppState(config: AppStateConfig) {
    *  the loader names it. */
   function notePreviewFailed(pane: PaneStore, rootId: string | null, filePath: string, tabId: string | null = pane.tabs.activeTabId()) {
     publishedMap(pane).set(editKey(tabId, rootId, filePath), null);
+    previewRecordChanged();
   }
+
+  // ── Word count ─────────────────────────────────────────────────────────
+  // One source per kind of file, so the number of a text does not change when
+  // its conversion ends. A Markdown or AsciiDoc document counts its converted
+  // HTML (includes are expanded there): while an edit waits for its conversion
+  // the last number stays, and with no HTML yet there is no number. A `.html`
+  // file counts what its page shows, and any other text is counted as it is.
+  const NO_WORDS: ReadingMetrics = { words: 0, readingTimeMs: 0 };
+  // Apart from the text, so that a key typed does not count the HTML again.
+  const convertedMetrics = createMemo<ReadingMetrics>(() => {
+    const pane = paneManager.activePane();
+    const file = pane.selectedFile();
+    return file && isSupportedFile(file.path) ? computeReadingMetricsFromHtml(pane.html()) : NO_WORDS;
+  });
+  const readingMetrics = createMemo<ReadingMetrics>(() => {
+    previewRecords();
+    const pane = paneManager.activePane();
+    const path = pane.selectedFile()?.path;
+    const text = pane.editorContent();
+    if (path === undefined || isBlank(text)) return NO_WORDS;
+    if (!isSupportedFile(path)) {
+      // Until the file is read, the text is the one of the file before.
+      if (pane.loading()) return NO_WORDS;
+      return isHtmlFile(path) ? computeReadingMetricsFromPage(text) : computeReadingMetrics(text);
+    }
+    const key = editKey(pane.tabs.activeTabId(), documentRootId(pane), path);
+    // The text of the HTML on screen; null for the notice of a failure.
+    const shown = published.get(pane)?.get(key);
+    const waiting = !!editConverts.get(pane)?.get(key)?.pending;
+    const failed = !!pane.html() && shown === null;
+    if (!failed) {
+      if (pane.html() && (waiting || shown === undefined || shown === text)) return convertedMetrics();
+      if (waiting || pane.loading() || shown === text) return NO_WORDS;
+    }
+    // The conversion failed: only the source tells how long the document is.
+    return computeReadingMetricsFromSource(text, isMdFile(path) ? "markdown" : "asciidoc");
+  });
+  const readingTimeLabel = (): string => formatReadingTime(readingMetrics().readingTimeMs);
 
   async function convert(
     filePath: string,

@@ -1731,6 +1731,9 @@ export function Preview(props: PreviewProps) {
     if (!_html) {
       setRenderedHtml(null);
       articleRef.style.opacity = "0";
+      // Transparent is not empty: the old text could still be read, found,
+      // clicked and scrolled.
+      articleRef.replaceChildren();
       cleanupToc?.();
       cleanupToc = undefined;
       tocNode = undefined;
