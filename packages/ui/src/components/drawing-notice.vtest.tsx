@@ -201,7 +201,9 @@ async function press(name: string, index = 0) {
   [...strip(index)!.querySelectorAll("button")].find((el) => el.textContent === name)!.click();
   await settle();
 }
-const draw = (index: number, ...ids: string[]) => guest(index).save(scene(...ids));
+/** The page also tells the pictures of the last scene that it got. */
+const draw = (index: number, ...ids: string[]) =>
+  guest(index).save({ ...scene(...ids), files: (guest(index).drawingData as { files?: object } | undefined)?.files ?? {} } as never);
 /** The event of the watcher for a file. */
 async function event(path = ONE) {
   drawingFiles.changedOnDisk(pathMatcher([path]).matches);
