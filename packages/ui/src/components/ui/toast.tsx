@@ -61,7 +61,7 @@ const Toaster = (props: ToasterProps) => {
     >
       {(item) => (
         <Toast variant={(item.data as { variant?: ToastVariant } | undefined)?.variant}>
-          <div class="grid gap-1">
+          <div class="grid gap-1 [overflow-wrap:anywhere]">
             <ToastTitle />
             <ToastDescription />
             {item.action && <ToastAction />}
@@ -126,7 +126,7 @@ type ToastDescriptionProps = ComponentProps<typeof ToastDescriptionPrimitive> & 
 
 const ToastDescription = (props: ToastDescriptionProps) => {
   const others = omit(props, "class");
-  return <ToastDescriptionPrimitive class={cn("text-xs opacity-90", props.class)} {...others} />;
+  return <ToastDescriptionPrimitive class={cn("whitespace-pre-line text-xs opacity-90", props.class)} {...others} />;
 };
 
 type ToastActionProps = ComponentProps<typeof ToastActionPrimitive> & { class?: string };

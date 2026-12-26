@@ -89,16 +89,36 @@ function clickedInside(frame: HTMLIFrameElement): "yes" | "no" | "doubt" {
 /** From when a page may ask again. */
 let mayAskAt = -Infinity;
 
-/** In doubt, the person says it, and sees the address. One notice at a time, so
- *  that no page fills the screen; and none for the click that closed the last. */
-function askToOpen(url: string): void {
-  if (performance.now() < mayAskAt) return;
+/** The notices of a page that the person closed, since a yes or a click in it. */
+const refused = new WeakMap<HTMLIFrameElement, number>();
+const MAX_REFUSED = 2;
+/** No longer name of a site exists. */
+const MAX_SITE_LENGTH = 253;
+
+/** In doubt, the person says it. The notice has the site (or who gets the mail)
+ *  first, whole and alone in its line: the page chooses the rest of the address.
+ *  One notice at a time, none for the click that closed the last, and no more
+ *  after two without a yes. */
+function askToOpen(url: URL, frame: HTMLIFrameElement): void {
+  const times = refused.get(frame) ?? 0;
+  if (performance.now() < mayAskAt || times >= MAX_REFUSED) return;
+  const isMail = url.protocol === "mailto:";
+  const site = isMail ? url.pathname : url.host;
+  if (site.length > MAX_SITE_LENGTH) return;
+  const rest = isMail ? url.search : url.pathname + url.search + url.hash;
   mayAskAt = Infinity;
+  refused.set(frame, times + 1);
   showToast({
     title: m.preview_link_title(),
-    description: url.length > 200 ? `${url.slice(0, 200)}…` : url,
+    description: `${site}\n${rest.length > 120 ? `${rest.slice(0, 120)}…` : rest}`,
     duration: 10_000,
-    action: { label: m.preview_link_open(), onAction: () => openInBrowser(url) },
+    action: {
+      label: m.preview_link_open(),
+      onAction: () => {
+        refused.delete(frame);
+        openInBrowser(url.href);
+      },
+    },
     onDismiss: () => {
       mayAskAt = performance.now() + CLICK_LASTS_MS;
     },
@@ -116,10 +136,13 @@ function openLinkOfPage(event: MessageEvent, pageUrl: string, frame: HTMLIFrameE
   const clicked = clickedInside(frame);
   if (clicked === "no" || !URL.canParse(data.url)) return;
   // As the browser reads it: a host with letters that look like others is plain.
-  const url = new URL(data.url).href;
-  if (clicked === "doubt") return askToOpen(url);
+  const url = new URL(data.url);
+  // A name before the site only makes it look like another.
+  url.username = url.password = "";
+  if (clicked === "doubt") return askToOpen(url, frame);
   noteClickOfApp();
-  openInBrowser(url);
+  refused.delete(frame);
+  openInBrowser(url.href);
 }
 
 /** The opener plugin takes the click on a link of the app, and checks it again. */

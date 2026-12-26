@@ -1004,6 +1004,6 @@
   "window_back_stopped": "The part of the window that shows your documents stopped, and was opened again.",
   "window_back_unsaved": "What you had not saved is open again. It is still not saved.",
   "safe_opening_unsaved": "Open the unsaved text",
-  "preview_link_title": "The page wants to open an address",
+  "preview_link_title": "The page wants to open:",
   "preview_link_open": "Open"
 }

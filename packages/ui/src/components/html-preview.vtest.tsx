@@ -132,6 +132,8 @@ describe("HtmlPreview", () => {
       let now = 1_000_000;
       /** The notice that asks the person, when there is one. */
       const notices = () => Array.from(document.querySelectorAll('[data-type="default"]')).filter((el) => el.textContent!.includes("wants to open"));
+      /** The lines of the notice after its title. */
+      const asked = () => notices()[0]!.querySelector('[data-slot="toast-description"]')!.textContent!.split("\n");
       const button = (name: string) => Array.from(document.querySelectorAll("button")).find((el) => el.textContent === name)!;
 
       /** The links that the app itself was asked to open, as the opener plugin sees
@@ -209,7 +211,7 @@ describe("HtmlPreview", () => {
           await tick();
           expect(notices()).toHaveLength(1);
           // The host as the browser goes to it, and not letters that look like others.
-          expect(notices()[0]!.textContent).toContain("https://xn--examle-erf.com/0");
+          expect(asked()).toEqual(["xn--examle-erf.com", "/0"]);
           button("Open").click();
           await tick(400);
           expect(notices()).toHaveLength(0);
@@ -223,6 +225,49 @@ describe("HtmlPreview", () => {
           await tick();
           expect(notices()).toHaveLength(1);
         })).toEqual(["https://xn--examle-erf.com/0"]);
+      });
+
+      it.each([
+        ["a name before the site", "https://accounts.example.com%2Fsignin%2Fv2:x@site.test/a?b#c", "site.test", "/a?b#c", "https://site.test/a?b#c"],
+        ["a long site", `https://accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080/`, `accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080`, "/", undefined],
+        ["a long address", `https://site.test/${"c".repeat(300)}`, "site.test", `/${"c".repeat(119)}…`, undefined],
+        ["a mail", "mailto:who@site.test?subject=accounts.example.com", "who@site.test", "?subject=accounts.example.com", undefined],
+      ])("tells the whole site before all the rest: %s", async (_name, url, site, rest, opens) => {
+        expect(await opened(async ({ say, clickApp }) => {
+          clickApp();
+          say({ ...LINK, url });
+          await tick();
+          expect(asked()).toEqual([site, rest]);
+          button("Open").click();
+        })).toEqual([opens ?? url]);
+      });
+
+      it("does not ask for a site whose name is too long to exist", async () => {
+        expect(await opened(async ({ say, clickApp }) => {
+          clickApp();
+          say({ ...LINK, url: `https://${"a.".repeat(130)}test/` });
+          await tick();
+          expect(notices()).toHaveLength(0);
+        })).toEqual([]);
+      });
+
+      it("asks no more after two notices closed, until a click in the page", async () => {
+        expect(await opened(async ({ say, clickApp, pass }) => {
+          const ask = async () => {
+            pass(60_000);
+            clickApp();
+            say(LINK);
+            await tick();
+            const shown = notices().length;
+            toast.dismiss();
+            await tick(400);
+            return shown;
+          };
+          expect([await ask(), await ask(), await ask(), await ask()]).toEqual([1, 1, 0, 0]);
+          pass(60_000);
+          say(LINK); // The click in the page.
+          expect(await ask()).toBe(1);
+        })).toEqual([SITE]);
       });
 
       it("asks nothing when nobody clicked", async () => {
@@ -276,11 +321,16 @@ describe("HtmlPreview", () => {
         document.body.append(frame);
         try {
           // The page of a drawing, which the person clicked.
+          const asks = async ({ say }: Steps) => {
+            say(LINK);
+            await tick();
+            expect(notices()).toHaveLength(1);
+          };
           other(() => ({ userActivation: { isActive: true } }));
-          expect(await opened(({ say }) => say(LINK))).toEqual([]);
+          expect(await opened(asks)).toEqual([]);
           // A page of another origin, which does not tell.
           other(() => { throw new DOMException("Blocked", "SecurityError"); });
-          expect(await opened(({ say }) => say(LINK))).toEqual([]);
+          expect(await opened(asks)).toEqual([]);
           // One that the person did not click.
           other(() => ({ userActivation: { isActive: false } }));
           expect(await opened(({ say }) => say(LINK))).toEqual([SITE]);

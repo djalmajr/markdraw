@@ -1004,6 +1004,6 @@
   "window_back_stopped": "A parte da janela que mostra seus documentos parou e foi aberta de novo.",
   "window_back_unsaved": "O que você não tinha salvado está aberto de novo. Ainda não foi salvo.",
   "safe_opening_unsaved": "Abrir o texto não salvo",
-  "preview_link_title": "A página quer abrir um endereço",
+  "preview_link_title": "A página quer abrir:",
   "preview_link_open": "Abrir"
 }
