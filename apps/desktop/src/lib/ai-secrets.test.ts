@@ -351,6 +351,59 @@ describe("a search", () => {
   });
 });
 
+describe("a piece that a search gives (MRK-289)", () => {
+  const PASSWORD = ["pass", "word"].join("");
+  const plain = (text: string) => text.replace(/\[secret-[a-z0-9]{8}-\d+\]/g, "[secret]");
+  const WORDS = "one two three four five six seven eight nine ten eleven twelve";
+  /** What the model gets for one hit of the index in a file. */
+  async function hit(file: string | undefined, text: string): Promise<string> {
+    const { call } = setup(file === undefined ? {} : { "a.md": file }, {
+      getIndexingTier: () => "lite",
+      indexSearch: async () => [{ path: "a.md", line: 1, text }],
+    });
+    const { matches } = await call("search_workspace", { query: "x" }) as { matches: { text: string }[] };
+    return plain(matches[0]!.text);
+  }
+
+  it.each([
+    ["10 characters", `intro ${PASSWORD}: hunter2!x9 ${WORDS}`, `…hunter2!x9 ${WORDS}`, `…[secret] ${WORDS}`],
+    ["YAML", `db:\n  ${PASSWORD}: Zx81!Qw92\n${WORDS}`, `…Zx81!Qw92\n${WORDS}`, `…[secret]\n${WORDS}`],
+    ["8 characters, a word", `${PASSWORD.toUpperCase()}=swordfish ${WORDS}`, `…swordfish ${WORDS}`, `…[secret] ${WORDS}`],
+    ["the end of a value", `${PASSWORD}: hunter2!x9 ${WORDS}`, `…x9 ${WORDS}`, `…[secret] ${WORDS}`],
+    ["the start of a value", `${WORDS} ${PASSWORD}: hunter2!x9 a`, `${WORDS} ${PASSWORD}: hunter2…`, `${WORDS} ${PASSWORD}: [secret]…`],
+    ["the word that was looked for", `${PASSWORD}: hunter2!x9 ${WORDS}`, `…<mark>hunter2</mark>!x9 ${WORDS}`, `…[secret] ${WORDS}`],
+    ["other white space", `${PASSWORD}: Zx81!Qw92\r\n\r\n${WORDS}`, `…Zx81!Qw92\n\n${WORDS}`, `…[secret]\n\n${WORDS}`],
+    ["no secret", `${PASSWORD}: hunter2!x9 ${WORDS}`, `…three <mark>four</mark> five…`, `…three <mark>four</mark> five…`],
+  ])("the name was cut, or half of the value: %s", async (_name, file, text, expected) => {
+    expect(await hit(file, text)).toBe(expected);
+  });
+
+  it.each([5, 7, 10])("the first 160 characters, with %d of the value", async (keep) => {
+    const name = `DB_${PASSWORD.toUpperCase()}=`;
+    const start = "é".repeat(160 - keep - name.length) + name;
+    const value = "hunter2!x9";
+    expect(await hit(`${start}${value}\nend`, start + value.slice(0, keep))).toBe(`${start}[secret]`);
+  });
+
+  it("the file changed or is gone: what can be half of a value at the cut is not given", async () => {
+    for (const file of [undefined, "other"]) {
+      expect(await hit(file, `${WORDS} DB_${PASSWORD}=hunt…`)).toBe(`${WORDS} DB_${PASSWORD}=…`);
+      const excerpt = `${"a ".repeat(74)}DB_${PASSWORD}=hun`;
+      expect(excerpt).toHaveLength(163);
+      expect(await hit(file, excerpt)).toBe(`${excerpt.slice(0, -3)}…`);
+      // Not cut: the type of a field at the end of a short text.
+      expect(await hit(file, `DB_${PASSWORD}: string`)).toBe(`DB_${PASSWORD}: string`);
+    }
+  });
+
+  it("a line of the search with no index: a short value that has its name in another line", async () => {
+    const { call } = setup({ "a.md": `login Zx81!Qw92\n${PASSWORD}: Zx81!Qw92` });
+    grep = [{ path: "a.md", line_number: 1, line_text: "login Zx81!Qw92" }];
+    const { matches } = await call("search_workspace", { query: "login" }) as { matches: { text: string }[] };
+    expect(plain(matches[0]!.text)).toBe("login [secret]");
+  });
+});
+
 it("a skill is scrubbed before it is cut", () => {
   const vault = createSecretVault();
   const skill = { id: "s", name: "deploy", content: `${"word ".repeat(2_380)}\n${PEM}\n${"word ".repeat(40)}`, slashCommands: [], scope: "global" as const, contentHash: "", sources: [] };
@@ -388,6 +441,19 @@ describe("the providers that app.tsx builds", () => {
     return { texts, scope };
   }
   const resolved = (kind: string) => ({ providerId: "p", modelId: "m", provider: { kind, embeddingModels: { m: { dim: 1 } } } });
+
+  it("a selection goes to the chat as it is in the document, with the gate that hides it", async () => {
+    const added: unknown[] = [];
+    const state = {
+      paneManager: { activePane: () => ({ editorApi: { getSelection: () => ({ from: 3, to: 7, text: "word" }) } }) },
+      addSelectionToContext: (sel: unknown) => { added.push(sel); },
+    };
+    expect((await cut<() => boolean>("addSelectionToChat", { state }))()).toBe(true);
+    // The place counts in the text of the document, so nothing changes it before.
+    expect(added).toEqual([{ from: 3, to: 7, text: "word" }]);
+    const source = await Bun.file(new URL("../app.tsx", import.meta.url)).text();
+    expect(source).toContain("scrubSelection: aiSecrets.scrubPiece,");
+  });
 
   it.each([["an API", resolved("openai")], ["a program", resolved("claude-cli")], ["the one of development", null]])(
     "%s gets no key", async (_name, target) => {

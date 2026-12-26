@@ -120,7 +120,17 @@ const SIGN = /[!@#$%^&*+=~?|]/;
 /** The first names, which also have a narrow form of before: 12 characters or more,
  *  taken out with the name. */
 const FIRST_NAMES = String.raw`api[_-]?key|secret|token|password`;
-const NAMES = String.raw`${FIRST_NAMES}|secret[_-]?access[_-]?key|private[_-]?key|passwd|pwd`;
+const NAMES = String.raw`${FIRST_NAMES}|secret[_-]?access[_-]?key|secret[_-]?key(?:[_-]?base)?|private[_-]?key|passwd|pwd`;
+/** The keys of a cloud: names of a secret in the text of a connection only. */
+const CLOUD_NAMES = "accountkey|sharedaccesskey";
+const IS_CLOUD_NAME = new RegExp(`(?:${CLOUD_NAMES})$`, "i");
+const IS_PASSWORD_NAME = /(?:password|passwd|pwd)$/i;
+/** The other names of a connection, from the pages of SQL Server (SqlClient, ODBC,
+ *  JDBC), PostgreSQL, MySQL and Azure. */
+const CONNECTION_NAME = new RegExp(
+  String.raw`(?:^|[^A-Za-z0-9_.$-])((?:server|host|database|user) ?name|server|host|database|initial catalog|data ?source|network address|addr(?:ess)?|user(?: ?id)?|uid|port|dsn|driver|provider|accountname|defaultendpointsprotocol|(?:blob)?endpoint|endpointsuffix|sharedaccesskeyname|entitypath)[ \t]{0,8}=`,
+  "gi",
+);
 const IS_FIRST_NAME = new RegExp(`^(?:${FIRST_NAMES})$`, "i");
 /** `pwd` is also the folder of now. */
 const FOLDER = /^(?:[/~.]|[A-Za-z]:[\\/])/;
@@ -146,7 +156,8 @@ function isPassword(value: string, name: string, quoted: boolean): boolean {
   if (!quoted) {
     // `PASSWORD=swordfish`, as in a file of variables. In code it is a word.
     if (/^[a-z]+$/.test(value)) return words && /^[A-Z0-9_]+$/.test(name);
-    return /[A-Za-z][!@#$%^&*][A-Za-z]/.test(value) && !/[()[\]{}|<>=]/.test(value);
+    if (/[()[\]{}|<>=]/.test(value)) return false;
+    return /[A-Za-z][!@#$%^&*][A-Za-z]/.test(value) || (letter && IS_PASSWORD_NAME.test(name) && hasSignAtEdge(value));
   }
   if (digit) return true;
   if (!letter || /[^\x20-\x7e]/.test(value)) return false;
@@ -155,6 +166,23 @@ function isPassword(value: string, name: string, quoted: boolean): boolean {
   // Words: `correct-horse-battery`. With dots it is a name in code, and with a
   // capital only at its start a label (`Contraseña`, `Password`).
   return /^[a-z]+(?:[_-][a-z]+)*$/.test(value) || (lengthOf(value) >= TODAY_LENGTH && /^[A-Za-z]+$/.test(value) && /.[A-Z]/.test(value));
+}
+
+/** `Swordfish!`, `#swordfish`. Not a `*` at the end, which is bold in Markdown, nor a
+ *  variable, a tag or an anchor of YAML (`$name`, `!name`, `&name`), nor a name in
+ *  code that is not null (`form.password!`, `userName!`). */
+function hasSignAtEdge(value: string): boolean {
+  if (/^[!$&]+[A-Za-z_][A-Za-z0-9_.:?-]*$/.test(value)) return false;
+  if (/^[!@#$%^&]+[A-Za-z0-9]/.test(value)) return true;
+  const word = value.replace(/[!@#$%^&]+$/, "");
+  return word !== value && !/[a-z][A-Z]|\./.test(word) && !ENDS_AS_NAME.test(word);
+}
+
+/** The value of a password in the text of a connection. Its place says what it is:
+ *  only a place to fill, a call, and the name again are no password. */
+function isConnectionPassword(value: string): boolean {
+  if (isStandIn(value) || lengthOf(value) < LENGTH || !/[A-Za-z0-9]/.test(value)) return false;
+  return !(/^[A-Za-z_]+$/.test(value) && ENDS_AS_NAME.test(value)) && !(CODE_START.test(value) && value.endsWith(")"));
 }
 
 /** Words joined as in code, with a number: `Uint8Array`, `Summer2026`. */
@@ -180,8 +208,9 @@ export function isDistinctive(value: string): boolean {
 export const GLUED_LENGTH = 12;
 
 /** A name, its closing quote (with its bars, in JSON inside JSON), and what is
- *  between it and the value. */
-const NAMED = new RegExp(String.raw`(${NAMES})(\\*["'])?(\s*)(=>|:=|[:=])(\s*)`, "gi");
+ *  between it and the value. In Markdown the name can be bold or code, and the value
+ *  the next cell of a table. */
+const NAMED = new RegExp(String.raw`(${NAMES}|${CLOUD_NAMES})(\\*["']|${"`"}|\*{1,2})?(\s*)(=>|:=|[:=|])(\*{1,2}\s)?(\s*)`, "gi");
 const isWord = (char: string): boolean => /^[A-Za-z0-9_]$/.test(char);
 
 /** The name with what is glued before it (`DB_PASSWORD`, `config.accessToken`). */
@@ -214,8 +243,46 @@ function readQuoted(text: string, at: number, quote: string, bars: number): { en
   return { end: text.length, closed: false, space: false };
 }
 
+/** Where the names of a connection are in the line of a value. Each line is read
+ *  once, however many values it has. */
+class ConnectionLine {
+  #end = -1;
+  #first = Infinity;
+  /** The last one that has a `;` before it. */
+  #last = -1;
+
+  constructor(readonly text: string) {}
+
+  /** Whether the name at `from`, with its value at `at`, is in the text of a
+   *  connection: another name is before it or after it, with a `;` between. */
+  has(from: number, at: number): boolean {
+    if (at > this.#end) this.#read(from);
+    return (this.#first < from && this.#isAfterSemicolon(from)) || this.#last > at;
+  }
+
+  #isAfterSemicolon(at: number): boolean {
+    return /;[ \t]{0,8}$/.test(this.text.slice(Math.max(0, at - 9), at));
+  }
+
+  #read(from: number): void {
+    const start = this.text.lastIndexOf("\n", from - 1) + 1;
+    const end = this.text.indexOf("\n", from);
+    this.#end = end < 0 ? this.text.length : end;
+    this.#first = Infinity;
+    this.#last = -1;
+    for (const match of this.text.slice(start, this.#end).matchAll(CONNECTION_NAME)) {
+      const at = start + match.index + match[0].indexOf(match[1]!);
+      // `==` and `=>` are code.
+      if (/[=>]/.test(this.text[start + match.index + match[0].length] ?? "")) continue;
+      this.#first = Math.min(this.#first, at);
+      if (this.#isAfterSemicolon(at)) this.#last = at;
+    }
+  }
+}
+
 /** The values that have a name before them. */
 export function* namedIn(text: string): Generator<Span> {
+  const line = new ConnectionLine(text);
   NAMED.lastIndex = 0;
   let from = 0;
   for (;;) {
@@ -223,21 +290,32 @@ export function* namedIn(text: string): Generator<Span> {
     const match = NAMED.exec(text);
     if (!match) return;
     from = NAMED.lastIndex;
-    const found = readNamed(text, match, from);
+    const found = readNamed(text, match, from, line);
     if (!found) continue;
     yield found;
     from = Math.max(from, found.end);
   }
 }
 
-function readNamed(text: string, match: RegExpExecArray, at: number): Span | null {
-  const [, word, closing, before, sign, after] = match as unknown as [string, string, string | undefined, string, string, string];
+function readNamed(text: string, match: RegExpExecArray, at: number, line: ConnectionLine): Span | null {
+  const [, word, closing, before, sign, bold, after] = match as unknown as [string, string, string | undefined, string, string, string | undefined, string];
   const { from, name } = wholeName(text, match.index, match.index + word.length);
-  const plain = closing === undefined && IS_FIRST_NAME.test(word) && (from === match.index || !isWord(text[match.index - 1]!));
-  if (closing !== undefined && text.slice(from - closing.length, from) !== closing) return null;
+  const plain = closing === undefined && bold === undefined && IS_FIRST_NAME.test(word) && (from === match.index || !isWord(text[match.index - 1]!));
+  const markdown = closing !== undefined && /[*`]/.test(closing);
+  // `**Name of it: password**: x`: what opens a bold can be before other words.
+  if (closing !== undefined && closing[0] !== "*" && text.slice(from - closing.length, from) !== closing) return null;
   if (sign === "=>" && closing === undefined) return null;
-  const sameLine = !/[\n\r\u2028\u2029]/.test(before + after);
+  const sameLine = !/[\n\r\u2028\u2029]/.test(before + (bold ?? "") + after);
   const alone = (start: number, end: number): Span => ({ start, end });
+  if ((markdown || bold !== undefined) && sign !== ":" && sign !== "|") return null;
+  if (sign === "|") return sameLine && !IS_CLOUD_NAME.test(word) ? readCell(text, from, at, name) : null;
+  // In an address, `&` starts the next one (`&amp;` in HTML). In the text of a
+  // connection, `;` does: `Server=a;Password=…;Database=b`.
+  const inAddress = /(?:[?&]|&amp;)$/.test(text.slice(Math.max(0, from - 5), from));
+  const inConnection =
+    sign === "=" && closing === undefined && sameLine && !inAddress && !name.includes(".") &&
+    (IS_CLOUD_NAME.test(word) || IS_PASSWORD_NAME.test(word)) && line.has(from, at);
+  if (IS_CLOUD_NAME.test(word) && !inConnection) return null;
   // `password = "…"` was always one secret with its name, and stays so.
   const whole = (end: number): Span => ({
     start: match.index,
@@ -265,11 +343,15 @@ function readNamed(text: string, match: RegExpExecArray, at: number): Span | nul
   if (sign.length > 1) return null;
 
   if (/[=>:]/.test(text[at] ?? "")) return null;
-  // In an address, `&` starts the next one (`&amp;` in HTML). In the text of a
-  // connection, `;` does: `Server=a;Password=…;Database=b`.
-  const previous = text[from - 1];
-  const inAddress = previous === "?" || previous === "&" || (previous === ";" && text.slice(Math.max(0, from - 5), from) === "&amp;");
-  const inConnection = previous === ";" && !inAddress;
+  if (inConnection) {
+    // ODBC has a value with signs in braces.
+    const start = text[at] === "{" ? at + 1 : at;
+    const value = readAt(start > at ? BRACES_AT : CONNECTION_AT, text, start).replace(/<(?:\/|br).*$/, "");
+    if (isOnlyMarkers(value)) return null;
+    if (hasMarker(value)) return isAroundMarker(value) ? alone(start, start + value.length) : null;
+    const today = readAt(TODAY_AT, text, at).length;
+    if (isConnectionPassword(value)) return plain && today >= TODAY_LENGTH && today >= value.length ? whole(at + today) : alone(start, start + value.length);
+  }
   const run = readAt(inAddress ? QUERY_AT : inConnection ? CONNECTION_AT : RUN_AT, text, at).replace(/(?:<(?:\/|br)|&[A-Za-z0-9_.-]+=).*$/, "");
   const long = run.length > LONGEST;
   if (!long && (isStandIn(run) || CODE_START.test(run))) return null;
@@ -283,13 +365,56 @@ function readNamed(text: string, match: RegExpExecArray, at: number): Span | nul
   if (plain && today >= TODAY_LENGTH && today >= value.length) return whole(at + today);
   if (sameLine && !isOnlyMarkers(value)) {
     if (hasMarker(value)) return isAroundMarker(value) ? alone(at, at + value.length) : null;
-    const code = CODE_AFTER.test(value) || (next === ";" || next === ")") && IDENTIFIER.test(value)
-      // Code has no capital at the start of such a name, and a connection does.
-      && !(inConnection && /^[A-Z]/.test(name));
+    const code = CODE_AFTER.test(value) || (next === ";" || next === ")") && IDENTIFIER.test(value);
     if (!code && isPassword(value, name, false)) return alone(at, at + value.length);
   }
   return plain && today >= TODAY_LENGTH ? whole(at + today) : null;
 }
+
+/** The value in the cell after the one of the name: `| Password | … |`. */
+function readCell(text: string, from: number, at: number, name: string): Span | null {
+  if (!/\|[ \t]{1,8}(?:`|\*{1,2})?$/.test(text.slice(Math.max(0, from - 11), from))) return null;
+  // A row starts with its bar. In `type A = B | Password | C1 |` there is none.
+  const near = text.slice(Math.max(0, from - 256), from);
+  if ((from > 256 && !near.includes("\n")) || !/^[ \t]*\|/.test(near.slice(near.lastIndexOf("\n") + 1))) return null;
+  CELL_AT.lastIndex = at;
+  const cell = CELL_AT.exec(text);
+  if (!cell || !/\s/.test(text[at - 1]!)) return null;
+  const value = cell[2]!;
+  const start = at + cell[1]!.length;
+  if (isOnlyMarkers(value)) return null;
+  if (hasMarker(value)) return isAroundMarker(value) ? { start, end: start + value.length } : null;
+  // The name of a variable (`S3_TOKEN`), also with its value, is what a manual has here.
+  if (/[()[\]{}<>]|^[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:=|$)/.test(value) || !isPassword(value, name, false)) return null;
+  return { start, end: start + value.length };
+}
+
+/** Where a secret starts that a text stops in the middle of, at its end, or -1. Below
+ *  the length of the other rules: a cut leaves any part of it. */
+export function cutSecretAt(text: string): number {
+  let at = -1;
+  for (const tails of [OLD_TAILS, TAILS]) {
+    const rest = at < 0 ? text : text.slice(0, at);
+    for (const tail of tails) {
+      const match = tail.exec(rest);
+      const secret = match?.[1] ?? match?.[0];
+      if (secret === undefined || isOnlyMarkers(secret)) continue;
+      at = rest.length - secret.length;
+      break;
+    }
+  }
+  return at;
+}
+/** The first ones with their name, as {@link readNamed} takes them out. */
+const OLD_TAILS = [
+  /\b(?:sk-[A-Za-z0-9_-]*|gh[pousr]_[A-Za-z0-9]*|xox[baprs]-[A-Za-z0-9-]*|AIza[A-Za-z0-9_-]*|AKIA[0-9A-Z]*|Bearer\s+[A-Za-z0-9._~+/-]*={0,2})$/,
+  new RegExp(String.raw`\b(?:${FIRST_NAMES})\s*[:=]\s*["']?[A-Za-z0-9._~+/-]*["']?$`, "i"),
+];
+const TAILS = [
+  new RegExp(String.raw`${BEFORE}((?:github_pat_|gl[a-z]{2,5}-|[sr]k_(?:org_)?(?:live|test)_|whsec_|npm_|x(?:oxe|app|wfp)-|GOCSPX-|ASIA|hf_|SG\.|pypi-|do[opr]_v1_|shp(?:at|ca|pa|ss)_|lin_api_|ntn_|eyJ)[A-Za-z0-9_.+/=-]*)$`),
+  /:\/\/[^\s:@/?#"'`<>\\]*:([^\s/?#"'`<>\\]+)$/,
+  new RegExp(String.raw`(?:${NAMES}|${CLOUD_NAMES})(?:\\*["']|${"`"}|\*{1,2})?\s*(?:=>|:=|[:=|])(?:\*{1,2}\s)?\s*(?:\\*["'${"`"}])?([^\s\x85"'${"`"}]+)$`, "i"),
+];
 
 /** The rest of a value that had a key in it. A marker after another name is the
  *  value of that one: taken here too, a chain of names would go one by one. */
@@ -299,7 +424,9 @@ const hasMarker = (value: string): boolean => value.replace(MARKER, "") !== valu
 const TODAY_AT = /[A-Za-z0-9._~+/-]*/y;
 const RUN_AT = /[^\s"'`\\]{0,257}/y;
 const QUERY_AT = /[^\s"'`\\&#]{0,257}/y;
-const CONNECTION_AT = /[^\s"'`\\;]{0,257}/y;
+const CONNECTION_AT = /[^\s"'`\\;]{0,1024}/y;
+const BRACES_AT = /[^\s"'`\\}]{0,1024}/y;
+const CELL_AT = /(`?)([^\s|"'`\\]{1,256})`?[ \t]{1,64}\|/y;
 function readAt(pattern: RegExp, text: string, at: number): string {
   pattern.lastIndex = at;
   return pattern.exec(text)![0];

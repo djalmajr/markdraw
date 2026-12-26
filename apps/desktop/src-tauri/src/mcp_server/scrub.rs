@@ -383,7 +383,8 @@ mod tests {
             .iter()
             .filter_map(|case| {
                 let input = case["input"].as_str().unwrap().replace('¦', "");
-                let output = block(true, &input, false);
+                let cut = case["cut"] == true;
+                let output = block(true, &input, cut);
                 let again = block(true, &output, false);
                 let expected = case["expected"].as_str().unwrap();
                 (output != expected || again != output || (output != input) != case["masked"])
@@ -513,6 +514,10 @@ mod security_fix_tests {
             ("use ", "github_pat_a"),
             ("MY_", "eyJhbG"),
             ("use ", "sk_live_a"),
+            ("DB_PWD=", "h"),
+            ("PASSWD=", "h"),
+            ("private_key: ", "0x"),
+            ("AWS_SECRET_ACCESS_KEY=", "qT"),
         ] {
             let text = format!("{before}{start}");
             let output = Stream::default().line_with_cut(&text, true);

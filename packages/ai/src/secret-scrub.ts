@@ -9,7 +9,7 @@
 // scrub map. Without the nonce a user file that legitimately contains the
 // literal "[secret-1]" would be rewritten to a REAL secret on restore, and a
 // model could fabricate placeholders that happen to hit map entries.
-import { addressPasswordsIn, GLUED_LENGTH, isDistinctive, isMarked, isStandIn, markedIn, MARKS, namedIn, type Span } from "./secret-forms.ts";
+import { addressPasswordsIn, cutSecretAt, GLUED_LENGTH, isDistinctive, isMarked, isStandIn, markedIn, MARKS, namedIn, type Span } from "./secret-forms.ts";
 
 /** A token after its word, in a header. */
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}/g;
@@ -413,11 +413,98 @@ export function scrubSecrets(text: string, map: Map<string, string> = new Map())
   return { map, text: out };
 }
 
+/** The text without what can be the start of a secret at its end: for a piece that
+ *  stops anywhere. No marker stands for half of a secret, so nothing puts it back. */
+export function withoutCutSecret(text: string): string {
+  const at = cutSecretAt(text);
+  return at < 0 ? text : text.slice(0, at);
+}
+
+/** A piece of a text with each secret of the text that it touches as the marker of
+ *  the whole one, also when the piece has only a part of it or not its name. `whole`
+ *  is the text after {@link scrubSecrets}, and `restore` puts its secrets back.
+ *  `at` is where the piece is, when it is known: else every place that has the same
+ *  text counts. White space can differ. Null when the text does not have the piece. */
+export function hideInPiece(
+  piece: string,
+  whole: string,
+  restore: (text: string) => string,
+  at?: number,
+): string | null {
+  const hidden: (Span & { marker: string })[] = [];
+  let real = "";
+  let from = 0;
+  for (const match of whole.matchAll(PLACEHOLDER_SHAPE)) {
+    real += whole.slice(from, match.index);
+    from = match.index + match[0].length;
+    const secret = restore(match[0]);
+    if (secret !== match[0]) hidden.push({ start: real.length, end: real.length + secret.length, marker: match[0] });
+    real += secret;
+  }
+  real += whole.slice(from);
+
+  // With no white space, and where each character of it was.
+  const [text, places] = withoutSpace(real);
+  const [part, inPiece] = withoutSpace(piece);
+  if (part === "") return piece;
+  const known = at !== undefined && real.startsWith(piece, at) ? firstFrom(places, at) : -1;
+  const found: (Span & { marker: string })[] = [];
+  let place = known >= 0 ? known : text.indexOf(part);
+  if (place < 0) return null;
+  let next = 0;
+  while (place >= 0) {
+    const start = places[place]!;
+    const last = places[place + part.length - 1]!;
+    while (next < hidden.length && hidden[next]!.end <= start) next += 1;
+    for (let i = next; i < hidden.length && hidden[i]!.start <= last; i += 1) {
+      const { start: secretStart, end: secretEnd, marker } = hidden[i]!;
+      const a = Math.max(0, firstFrom(places, secretStart) - place);
+      const b = Math.min(part.length, firstFrom(places, secretEnd) - place);
+      if (b > a) found.push({ start: inPiece[a]!, end: inPiece[b - 1]! + 1, marker });
+    }
+    place = known >= 0 ? -1 : text.indexOf(part, place + 1);
+  }
+  let out = "";
+  let done = 0;
+  for (const { start, end, marker } of found.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    // Two places of the piece can hide two parts of it that overlap.
+    if (start >= done) out += piece.slice(done, start) + marker;
+    done = Math.max(done, end);
+  }
+  return out + piece.slice(done);
+}
+
+/** The index of the first number that is not below `least`, in numbers in order. */
+function firstFrom(numbers: readonly number[], least: number): number {
+  let low = 0;
+  let high = numbers.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (numbers[middle]! < least) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function withoutSpace(text: string): [string, number[]] {
+  const places: number[] = [];
+  let out = "";
+  for (const run of text.matchAll(/\S+/g)) {
+    out += run[0];
+    for (let i = 0; i < run[0].length; i += 1) places.push(run.index + i);
+  }
+  return [out, places];
+}
+
 /** {@link scrubSecrets} for texts that are parts of one source, in order (the
  *  chunks of a file): a private key block cut between them is taken out of each
- *  part. Always returns as many texts as it got. */
+ *  part, and so is a value that has its name in a later one. Always returns as many
+ *  texts as it got. */
 export function scrubSecretParts(texts: readonly string[], map: Map<string, string>): string[] {
-  const out = texts.map((text) => scrubSecrets(text, map).text);
+  const scrub = () => texts.map((text) => scrubSecrets(text, map).text);
+  const known = map.size;
+  let out = scrub();
+  if (map.size > known) out = scrub();
   for (let first = 0; first < out.length; first += 1) {
     const from = [...out[first]!.matchAll(PEM_OPEN)].at(-1)?.index;
     if (from === undefined) continue;

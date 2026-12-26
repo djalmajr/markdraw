@@ -10,6 +10,8 @@ use std::{
 };
 
 const BYTE_LIMIT: usize = 1024 * 1024;
+/// Above this, `read_file` reads a file once: two times would not fit in `WORK_TIME`.
+const TWICE_LIMIT: u64 = 16 * 1024 * 1024;
 const LINE_LIMIT: usize = 2000;
 const LIST_LIMIT: usize = 500;
 const SEARCH_LIMIT: usize = 200;
@@ -440,12 +442,13 @@ fn read_file(root: &File, a: ReadArgs, deadline: Instant, mask: bool) -> Result<
         return Err("invalid arguments");
     }
     let file = resolve(root, &a.path, false)?;
-    if !file.metadata().map_err(fs_error)?.is_file() {
+    let metadata = file.metadata().map_err(fs_error)?;
+    if !metadata.is_file() {
         return Err("not allowed");
     }
     let mut reader = BufReader::new(file);
     let mut stream = scrub::Stream::default();
-    if mask {
+    if mask && metadata.len() <= TWICE_LIMIT {
         // A password that has its name further down is hidden from the start.
         while let Some((text, overflow)) = line(&mut reader, deadline)? {
             if overflow {

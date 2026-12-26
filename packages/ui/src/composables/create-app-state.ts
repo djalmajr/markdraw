@@ -264,6 +264,9 @@ interface AppStateConfig {
   onExportChat?: (payload: { title: string; markdown: string }) => void;
   /** Display copy of the arguments of a tool that waits for Accept/Reject. */
   displayToolArgs?: (args: unknown) => unknown;
+  /** The text of a selection for the chat, with no password or key of `document`,
+   *  which has it. `at` is its offset there, when it is known. */
+  scrubSelection?: (text: string, document: string, at?: number) => string;
 }
 
 export { FontFamilies, FontSizes };
@@ -1159,7 +1162,7 @@ export function createAppState(config: AppStateConfig) {
       kind: "selection",
       label,
       ...placeOnScreen(),
-      content: sel.text,
+      content: config.scrubSelection?.(sel.text, content, sel.from) ?? sel.text,
     });
     requestAiInlineReference(id, label);
   }
@@ -1168,7 +1171,8 @@ export function createAppState(config: AppStateConfig) {
    *  request its inline composer token. No editor offsets exist for the
    *  rendered article, so the label is a short token-friendly
    *  "<file>:sel"(-N) — the selected text itself lives in `content`. */
-  function addPreviewSelectionToContext(text: string): void {
+  function addPreviewSelectionToContext(selected: string): void {
+    const text = config.scrubSelection?.(selected, editorContent()) ?? selected;
     const flat = text.trim().replace(/\s+/g, " ");
     if (!flat) return;
     const id = `selection:preview:${flat.slice(0, 60)}:${text.length}`;

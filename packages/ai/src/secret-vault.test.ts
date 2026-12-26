@@ -555,3 +555,30 @@ it("mapStrings goes through a cycle and an object of a class once", () => {
   class Reply { text = "x"; }
   expect(mapStrings(new Reply(), (s) => `${s}!`)).toEqual({ text: "x!" });
 });
+
+describe("a part of a text (MRK-289)", () => {
+  const plain = (text: string) => text.replace(/\[secret-[a-z0-9]{8}-\d+\]/g, "[secret]");
+
+  it("a selection is hidden by the document around it, and the way back is the whole password", () => {
+    const vault = createSecretVault();
+    const text = "PASSWORD=swordfish\nlogin Zx81!Qw92\npassword: Zx81!Qw92\n";
+    expect(plain(vault.scrubPiece("swordfish", text, 9))).toBe("[secret]");
+    expect(plain(vault.scrubPiece("login Zx81", text, 19))).toBe("login [secret]");
+    expect(vault.restore(vault.scrubPiece("Qw92\n", text))).toBe("Zx81!Qw92\n");
+    // Not as the source has it, as in a preview: the known ones are hidden.
+    expect(plain(vault.scrubPiece("a login - Zx81!Qw92", text))).toBe("a login - [secret]");
+    expect(vault.scrubPiece("login", text, 19)).toBe("login");
+  });
+
+  it("the result of a tool: a password in an earlier part than its name", async () => {
+    const vault = createSecretVault();
+    let result: unknown;
+    const provider = vault.guard({
+      async *chat(_messages, options) { result = await options!.tools![0]!.execute({}); yield { type: "done" }; },
+      complete: async () => "", embed: async () => [],
+    });
+    const tool = { name: "t", inputSchema: {}, execute: async () => ({ parts: ["use Zx81!Qw92", "password: Zx81!Qw92"] }) };
+    for await (const _ of provider.chat([], { tools: [tool as never] }));
+    expect(plain(JSON.stringify(result))).toBe('{"parts":["use [secret]","password: [secret]"]}');
+  });
+});

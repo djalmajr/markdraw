@@ -793,3 +793,41 @@ fn a_password_is_hidden_wherever_it_is_in_the_file() {
     }
     assert_eq!(search("login")[0]["text"], "login [secret] swordfish");
 }
+
+/// Two readings of a large file do not fit in the time of the tool. Then a value is
+/// hidden beside its name and after it, and not before.
+#[test]
+fn a_file_above_the_limit_is_read_once() {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let f = Fixture::new();
+    let head = "login Zx81!Qw92\npassword: \"Zx81!Qw92\"\nagain Zx81!Qw92\n";
+    let line = format!("{}\n", " ".repeat(1_000_000));
+    let mut text = head.to_owned();
+    while text.len() + line.len() <= LIMIT {
+        text.push_str(&line);
+    }
+    text.push_str(&" ".repeat(LIMIT - text.len()));
+    let root = confined::root(&f.dir.path().canonicalize().unwrap()).unwrap();
+    // The time of the tool is for the optimized program: here it takes longer.
+    let read = |name: &str| {
+        let args = ReadArgs {
+            _root_id: f.id.clone(),
+            path: name.into(),
+            start_line: Some(1),
+            end_line: Some(3),
+        };
+        read_file(&root, args, Instant::now() + Duration::from_secs(300), true).unwrap()["content"]
+            .clone()
+    };
+    f.write("at.md", &text);
+    assert_eq!(
+        read("at.md"),
+        "login [secret]\npassword: \"[secret]\"\nagain [secret]\n"
+    );
+    text.push(' ');
+    f.write("above.md", &text);
+    assert_eq!(
+        read("above.md"),
+        "login Zx81!Qw92\npassword: \"[secret]\"\nagain [secret]\n"
+    );
+}

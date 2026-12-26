@@ -11,7 +11,7 @@ import type {
   ExcalidrawWriteInput,
   ExcalidrawWriteResult,
 } from "../components/excalidraw-frame.tsx";
-import { replaceMarkers } from "@markdraw/ai/secret-scrub.ts";
+import { hideInPiece, replaceMarkers, withoutCutSecret } from "@markdraw/ai/secret-scrub.ts";
 import { mapStrings } from "@markdraw/ai/secret-vault.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
 import { normalizeLineEnds, restoreLineEnds } from "@markdraw/core/line-ends.ts";
@@ -180,6 +180,9 @@ interface DirEntryLite {
 
 const APP = "app";
 const SEARCH_RESULT_CAP = 50;
+/** How long the start of a chunk is that the index gives when no word matched
+ *  (`chunk_excerpt` in ai_index/mod.rs). It says nothing of the cut. */
+const INDEX_EXCERPT = 160;
 
 // Shared sentence for every path-taking tool so the model learns the
 // multi-root namespace once instead of per tool.
@@ -268,27 +271,38 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
   };
 
   /** The hits as the model gets them. A hit is a piece of a file, so it can hold
-   *  a piece of a key that no pattern knows (a line of a private key). The
-   *  bridge scrubs all of a file that it reads, and from then on its pieces are
-   *  known too. */
+   *  a piece of a key that no pattern knows (a line of a private key), a password
+   *  without its name, or half of one. The bridge scrubs all of a file that it
+   *  reads: from then on its secrets are known. The index also cuts inside a line
+   *  (`cut`), so there the place in the file says what is hidden. */
   const scrubHits = async (
     hits: { root: string; rel: string; path: string; line: number; text: string }[],
+    cut = false,
   ): Promise<{ path: string; line: number; text: string }[]> => {
-    const files = new Map(
-      hits
-        .filter((hit) => deps.scrubSecretsIn && /[A-Za-z0-9+/=_-]{16,}/.test(withoutMarks(hit.text)))
-        .map((hit) => [`${hit.root}/${hit.rel}`, hit]),
-    );
+    if (!deps.scrubSecretsIn) return hits.map(({ path, line, text }) => ({ path, line, text }));
+    const files = new Map<string, string | null>();
     await Promise.all(
-      [...files.values()].map((hit) =>
+      [...new Map(hits.map((hit) => [`${hit.root}/${hit.rel}`, hit]))].map(async ([key, hit]) => {
         // Not there any more: the text of the hit is scrubbed as it is.
-        deps.fs?.readFileRelative(hit.root, hit.rel).catch(() => null),
-      ),
+        files.set(key, (await deps.fs?.readFileRelative(hit.root, hit.rel).catch(() => null)) ?? null);
+      }),
     );
-    return hits.map(({ path, line, text }) => {
+    /** A piece that the index cut out, with `…` where it did. */
+    const scrubPiece = (piece: string, whole: string | null): string => {
+      const before = piece.startsWith("…") ? "…" : "";
+      const after = piece.length > 1 && piece.endsWith("…") ? "…" : "";
+      const inside = piece.slice(before.length, piece.length - after.length);
+      const hidden = whole === null ? null : hideInPiece(inside, whole, restore);
+      if (hidden !== null) return before + scrub(hidden) + after;
+      // The file changed since it was indexed.
+      const safe = scrub(inside);
+      const kept = after || [...inside].length >= INDEX_EXCERPT ? withoutCutSecret(safe) : safe;
+      return before + kept + (kept === safe ? after : "…");
+    };
+    return hits.map(({ root, rel, path, line, text }) => {
       // The index puts tags around the words it found, also inside a key.
       const plain = withoutMarks(text);
-      const clean = scrub(plain);
+      const clean = cut ? scrubPiece(plain, files.get(`${root}/${rel}`) ?? null) : scrub(plain);
       return { path, line, text: clean === plain ? text : clean };
     });
   };
@@ -340,7 +354,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         // through to grep so search keeps working before the first index pass.
         if (merged.length > 0) {
           return {
-            matches: await scrubHits(merged.slice(0, SEARCH_RESULT_CAP)),
+            matches: await scrubHits(merged.slice(0, SEARCH_RESULT_CAP), true),
             truncated: merged.length > SEARCH_RESULT_CAP,
             mode: indexTier,
           };

@@ -124,6 +124,22 @@ fn is_ordinary(value: &str) -> bool {
     FORMS.iter().any(|form| form.is_match(value))
 }
 
+const FIRST_NAMES: &str = "api[_-]?key|secret|token|password";
+const NAMES: &str = "api[_-]?key|secret|token|password|secret[_-]?access[_-]?key|secret[_-]?key(?:[_-]?base)?|private[_-]?key|passwd|pwd";
+/// The keys of a cloud: names of a secret in the text of a connection only.
+const CLOUD_NAMES: &str = "accountkey|sharedaccesskey";
+static CLOUD_NAME: LazyLock<Regex> =
+    LazyLock::new(|| expression(&format!("(?i-u:{CLOUD_NAMES})$")));
+static PASSWORD_NAME: LazyLock<Regex> =
+    LazyLock::new(|| expression(r"(?i-u:password|passwd|pwd)$"));
+static ENDS_AS_NAME: LazyLock<Regex> =
+    LazyLock::new(|| expression(&format!("(?i-u:{NAMES}|key)$")));
+static CODE_START: LazyLock<Regex> = LazyLock::new(|| {
+    expression(
+        r"^[&*!]*[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|\?\.|::|->)[A-Za-z0-9_$]+)*[!?]?\.?[(\[<{]",
+    )
+});
+
 const TODAY_LENGTH: usize = 12;
 const LENGTH: usize = 8;
 const LONGEST: usize = 256;
@@ -148,7 +164,7 @@ fn is_lower_word(value: &str) -> bool {
 
 /// Whether a value that has a name before it is a password, and not a word.
 fn is_password(value: &str, name: &str, quoted: bool) -> bool {
-    static PASSWORD_NAME: LazyLock<Regex> =
+    static WORDS_NAME: LazyLock<Regex> =
         LazyLock::new(|| expression(r"(?i-u:secret|password|passwd|pwd)$"));
     // `pwd` is also the folder of now.
     static FOLDER_NAME: LazyLock<Regex> = LazyLock::new(|| expression(r"(?i-u:pwd)$"));
@@ -156,8 +172,6 @@ fn is_password(value: &str, name: &str, quoted: bool) -> bool {
     static CAPITALS: LazyLock<Regex> = LazyLock::new(|| expression(r"^[A-Z0-9_]+$"));
     static SIGN_INSIDE: LazyLock<Regex> =
         LazyLock::new(|| expression(r"[A-Za-z][!@#$%^&*][A-Za-z]"));
-    static ENDS_AS_NAME: LazyLock<Regex> =
-        LazyLock::new(|| expression(r"(?i-u:api[_-]?key|secret|token|password|passwd|pwd|key)$"));
     static WORDS: LazyLock<Regex> = LazyLock::new(|| expression(r"^[a-z]+(?:[_-][a-z]+)*$"));
     static CAPITAL_INSIDE: LazyLock<Regex> =
         LazyLock::new(|| expression(r"^[A-Za-z]+[A-Z][A-Za-z]*$"));
@@ -172,13 +186,14 @@ fn is_password(value: &str, name: &str, quoted: bool) -> bool {
     if letter && digit {
         return true;
     }
-    let words = PASSWORD_NAME.is_match(name) && plain_name(value) != plain_name(name);
+    let words = WORDS_NAME.is_match(name) && plain_name(value) != plain_name(name);
     if !quoted {
         if is_lower_word(value) {
             return words && CAPITALS.is_match(name);
         }
-        return SIGN_INSIDE.is_match(value)
-            && !value.contains(['(', ')', '[', ']', '{', '}', '|', '<', '>', '=']);
+        return !value.contains(['(', ')', '[', ']', '{', '}', '|', '<', '>', '='])
+            && (SIGN_INSIDE.is_match(value)
+                || (letter && PASSWORD_NAME.is_match(name) && has_sign_at_edge(value)));
     }
     if digit {
         return true;
@@ -196,6 +211,34 @@ fn is_password(value: &str, name: &str, quoted: bool) -> bool {
         return false;
     }
     WORDS.is_match(value) || (length >= TODAY_LENGTH && CAPITAL_INSIDE.is_match(value))
+}
+
+fn has_sign_at_edge(value: &str) -> bool {
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| expression(r"^[!$&]+[A-Za-z_][A-Za-z0-9_.:?-]*$"));
+    static AT_START: LazyLock<Regex> = LazyLock::new(|| expression(r"^[!@#$%^&]+[A-Za-z0-9]"));
+    static CODE: LazyLock<Regex> = LazyLock::new(|| expression(r"[a-z][A-Z]|\."));
+    if TAG.is_match(value) {
+        return false;
+    }
+    if AT_START.is_match(value) {
+        return true;
+    }
+    let word = value.trim_end_matches(['!', '@', '#', '$', '%', '^', '&']);
+    word != value && !CODE.is_match(word) && !ENDS_AS_NAME.is_match(word)
+}
+
+/// The value of a password in the text of a connection.
+fn is_connection_password(value: &str) -> bool {
+    if is_stand_in(value)
+        || value.chars().count() < LENGTH
+        || !value.contains(|c: char| c.is_ascii_alphanumeric())
+    {
+        return false;
+    }
+    let is_name = value.chars().all(|c| c.is_ascii_alphabetic() || c == '_');
+    !(is_name && ENDS_AS_NAME.is_match(value))
+        && !(CODE_START.is_match(value) && value.ends_with(')'))
 }
 
 /// Whether a value is hidden also with no name before it.
@@ -246,16 +289,82 @@ struct Before<'a> {
     connection: bool,
 }
 
+/// Where the names of a connection are in the line of a value. Each line is read
+/// once, however many values it has.
+struct ConnectionLine<'a> {
+    text: &'a str,
+    end: Option<usize>,
+    first: usize,
+    /// The last one that has a `;` before it.
+    last: Option<usize>,
+}
+impl<'a> ConnectionLine<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            end: None,
+            first: usize::MAX,
+            last: None,
+        }
+    }
+    fn has(&mut self, from: usize, at: usize) -> bool {
+        if self.end.is_none_or(|end| at > end) {
+            self.read(from);
+        }
+        (self.first < from && self.is_after_semicolon(from))
+            || self.last.is_some_and(|last| last > at)
+    }
+    fn is_after_semicolon(&self, at: usize) -> bool {
+        let before = &self.text.as_bytes()[at.saturating_sub(9)..at];
+        let spaces = before
+            .iter()
+            .rev()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        spaces <= 8 && before[..before.len() - spaces].last() == Some(&b';')
+    }
+    fn read(&mut self, from: usize) {
+        static NAME: LazyLock<Regex> = LazyLock::new(|| {
+            expression(
+                r"(?:^|[^A-Za-z0-9_.$-])((?i-u:(?:server|host|database|user) ?name|server|host|database|initial catalog|data ?source|network address|addr(?:ess)?|user(?: ?id)?|uid|port|dsn|driver|provider|accountname|defaultendpointsprotocol|(?:blob)?endpoint|endpointsuffix|sharedaccesskeyname|entitypath))[ \t]{0,8}=",
+            )
+        });
+        let start = self.text[..from].rfind('\n').map_or(0, |at| at + 1);
+        let end = self.text[from..]
+            .find('\n')
+            .map_or(self.text.len(), |at| from + at);
+        self.end = Some(end);
+        self.first = usize::MAX;
+        self.last = None;
+        let line = &self.text[start..end];
+        for found in NAME.captures_iter(line) {
+            let (Some(all), Some(name)) = (found.get(0), found.get(1)) else {
+                continue;
+            };
+            // `==` and `=>` are code.
+            if line[all.end()..].starts_with(['=', '>']) {
+                continue;
+            }
+            let at = start + name.start();
+            self.first = self.first.min(at);
+            if self.is_after_semicolon(at) {
+                self.last = Some(at);
+            }
+        }
+    }
+}
+
 /// The values that have a name before them.
 pub(super) fn named_in(text: &str) -> Vec<Named> {
     static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-        expression(
-            r#"((?i-u:api[_-]?key|secret|token|password|secret[_-]?access[_-]?key|private[_-]?key|passwd|pwd))(\\*["'])?(\s*)(=>|:=|[:=])(\s*)"#,
-        )
+        expression(&format!(
+            r#"((?i-u:{NAMES}|{CLOUD_NAMES}))(\\*["']|`|\*{{1,2}})?(\s*)(=>|:=|[:=|])(\*{{1,2}}\s)?(\s*)"#
+        ))
     });
     // The first names, which also have the narrow form.
     static FIRST_NAME: LazyLock<Regex> =
-        LazyLock::new(|| expression(r"^(?i-u:api[_-]?key|secret|token|password)$"));
+        LazyLock::new(|| expression(&format!("^(?i-u:{FIRST_NAMES})$")));
+    let mut line = ConnectionLine::new(text);
     let mut out = Vec::new();
     let mut from = 0;
     while let Some(found) = NAMED.captures_at(text, from) {
@@ -266,11 +375,17 @@ pub(super) fn named_in(text: &str) -> Vec<Named> {
         let sign = found.get(4).expect("sign").as_str();
         let name_start = whole_name(text, word.start);
         let previous = text.as_bytes()[..word.start].last().copied();
+        let bold = found.get(5).is_some();
         let plain = closing.is_none()
+            && !bold
             && FIRST_NAME.is_match(&text[word.clone()])
             && (name_start == word.start
                 || !previous.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_'));
-        if closing.is_some_and(|quote| !text[..name_start].ends_with(quote))
+        let markdown = closing.is_some_and(|quote| quote.ends_with(['*', '`']));
+        let name = &text[name_start..word.end];
+        let cloud = CLOUD_NAME.is_match(name);
+        if closing
+            .is_some_and(|quote| !quote.starts_with('*') && !text[..name_start].ends_with(quote))
             || (sign == "=>" && closing.is_none())
         {
             continue;
@@ -282,15 +397,42 @@ pub(super) fn named_in(text: &str) -> Vec<Named> {
                     .contains(['\n', '\r', '\u{2028}', '\u{2029}'])
             })
         };
+        let same_line = !line_break(3) && !line_break(5) && !line_break(6);
+        if (markdown || bold) && !matches!(sign, ":" | "|") {
+            continue;
+        }
+        if sign == "|" {
+            if same_line && !cloud {
+                if let Some(value) = read_cell(text, name_start, from, name) {
+                    from = from.max(value.end);
+                    out.push(Named {
+                        hidden: value.clone(),
+                        value,
+                    });
+                }
+            }
+            continue;
+        }
+        let query =
+            text[..name_start].ends_with(['?', '&']) || text[..name_start].ends_with("&amp;");
+        let connection = sign == "="
+            && closing.is_none()
+            && same_line
+            && !query
+            && !name.contains('.')
+            && (cloud || PASSWORD_NAME.is_match(name))
+            && line.has(name_start, from);
+        if cloud && !connection {
+            continue;
+        }
         let before = Before {
-            name: &text[name_start..word.end],
+            name,
             start: word.start,
             plain,
-            same_line: !line_break(3) && !line_break(5),
+            same_line,
             long_sign: sign.len() > 1,
-            query: text[..name_start].ends_with(['?', '&'])
-                || text[..name_start].ends_with("&amp;"),
-            connection: text[..name_start].ends_with(';') && !text[..name_start].ends_with("&amp;"),
+            query,
+            connection,
         };
         if let Some(named) = read_value(text, from, &before) {
             from = from.max(named.hidden.end);
@@ -298,6 +440,55 @@ pub(super) fn named_in(text: &str) -> Vec<Named> {
         }
     }
     out
+}
+
+/// The value in the cell after the one of the name: `| Password | … |`.
+fn read_cell(text: &str, from: usize, at: usize, name: &str) -> Option<Range<usize>> {
+    static CELL: LazyLock<Regex> =
+        LazyLock::new(|| expression(r#"^`?([^\s|"'`\\]{1,256})`?[ \t]{1,64}\|"#));
+    static VARIABLE: LazyLock<Regex> =
+        LazyLock::new(|| expression(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:=|$)"));
+    let bytes = text.as_bytes();
+    let mut open = from;
+    while from - open < 2 && open > 0 && bytes[open - 1] == b'*' {
+        open -= 1;
+    }
+    if open == from && open > 0 && bytes[open - 1] == b'`' {
+        open -= 1;
+    }
+    let spaces = bytes[..open]
+        .iter()
+        .rev()
+        .take(9)
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count();
+    if !(1..=8).contains(&spaces) || !bytes[..open - spaces].ends_with(b"|") {
+        return None;
+    }
+    // A row starts with its bar.
+    let near = &bytes[from.saturating_sub(256)..from];
+    let row = match near.iter().rposition(|b| *b == b'\n') {
+        Some(line) => &near[line + 1..],
+        None if from <= 256 => near,
+        None => return None,
+    };
+    if row.iter().find(|b| !matches!(b, b' ' | b'\t')) != Some(&b'|')
+        || !text[..at].ends_with(js_space)
+    {
+        return None;
+    }
+    let found = CELL.captures(&text[at..])?.get(1)?;
+    let value = found.as_str();
+    let hidden = if is_only_markers(value) {
+        false
+    } else if has_marker(value) {
+        is_around_marker(value)
+    } else {
+        !value.contains(['(', ')', '[', ']', '{', '}', '<', '>'])
+            && !VARIABLE.is_match(value)
+            && is_password(value, name, false)
+    };
+    hidden.then(|| at + found.start()..at + found.end())
 }
 
 /// The value at `at`, when its name and sign are at the end of an earlier line.
@@ -398,11 +589,6 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
     static OPENING: LazyLock<Regex> = LazyLock::new(|| expression(r#"^(\\{0,14})(["'`])"#));
     static CUT: LazyLock<Regex> =
         LazyLock::new(|| expression(r"(?:<(?:/|br)|&[A-Za-z0-9_.-]+=).*$"));
-    static CODE_START: LazyLock<Regex> = LazyLock::new(|| {
-        expression(
-            r"^[&*!]*[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|\?\.|::|->)[A-Za-z0-9_$]+)*[!?]?\.?[(\[<{]",
-        )
-    });
     static CODE_AFTER: LazyLock<Regex> =
         LazyLock::new(|| expression(r"[,;)}\]].*[=:(]|===|=>|&&|\|\|"));
     static TYPE_NAME: LazyLock<Regex> =
@@ -474,6 +660,42 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
         return None;
     }
 
+    if before.connection {
+        static TAG: LazyLock<Regex> = LazyLock::new(|| expression(r"<(?:/|br).*$"));
+        // ODBC has a value with signs in braces.
+        let start = at + usize::from(rest.starts_with('{'));
+        let last = if start > at { '}' } else { ';' };
+        let mut units = 0;
+        let mut end = start;
+        for c in text[start..].chars() {
+            units += c.len_utf16();
+            if units > 1024 || js_space(c) || matches!(c, '"' | '\'' | '`' | '\\') || c == last {
+                break;
+            }
+            end += c.len_utf8();
+        }
+        let value = &text[start..end];
+        let value = TAG.find(value).map_or(value, |tag| &value[..tag.start()]);
+        if is_only_markers(value) {
+            return None;
+        }
+        if has_marker(value) {
+            return if is_around_marker(value) {
+                alone(start..start + value.len())
+            } else {
+                None
+            };
+        }
+        if is_connection_password(value) {
+            let narrow = today_length(rest);
+            return if before.plain && narrow >= TODAY_LENGTH && narrow >= value.len() {
+                whole(at, at + narrow)
+            } else {
+                alone(start..start + value.len())
+            };
+        }
+    }
+
     let mut units = 0;
     let mut end = 0;
     for c in rest.chars() {
@@ -526,11 +748,8 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
                 None
             };
         }
-        // Code has no capital at the start of such a name, and a connection does.
-        let in_connection =
-            before.connection && before.name.starts_with(|c: char| c.is_ascii_uppercase());
         let code = CODE_AFTER.is_match(value)
-            || (matches!(next, Some(';' | ')')) && IDENTIFIER.is_match(value) && !in_connection);
+            || (matches!(next, Some(';' | ')')) && IDENTIFIER.is_match(value));
         if !code && is_password(value, before.name, false) {
             return alone(found);
         }
@@ -545,10 +764,13 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
 /// In a line that stops anywhere, what can be the start of a secret at its end.
 pub(super) fn cut_secret(text: &str) -> Option<Range<usize>> {
     static TAILS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        let named = format!(
+            r#"(?i-u:{NAMES}|{CLOUD_NAMES})(?:\\*["']|`|\*{{1,2}})?\s*(?:=>|:=|[:=|])(?:\*{{1,2}}\s)?\s*(?:\\*["'`])?([^\s\x{{85}}"'`]+)$"#
+        );
         all(&[
             r"(?:(?-u:\b)|_|\\[nrtbfv]|\\u[0-9a-fA-F]{4})((?:github_pat_|gl[a-z]{2,5}-|[sr]k_(?:org_)?(?:live|test)_|whsec_|npm_|x(?:oxe|app|wfp)-|GOCSPX-|ASIA|hf_|SG\.|pypi-|do[opr]_v1_|shp(?:at|ca|pa|ss)_|lin_api_|ntn_|eyJ)[A-Za-z0-9_.+/=-]*)$",
             r#"://[^\s:@/?#"'`<>\\]*:([^\s/?#"'`<>\\]+)$"#,
-            r#"(?i-u:api[_-]?key|secret|token|password|secret[_-]?access[_-]?key|private[_-]?key|passwd|pwd)(?:\\*["'])?\s*(?:=>|:=|[:=])\s*(?:\\*["'`])?([^\s\x{85}"'`]+)$"#,
+            &named,
         ])
     });
     TAILS
