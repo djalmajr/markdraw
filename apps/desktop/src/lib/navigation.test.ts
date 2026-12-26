@@ -34,8 +34,23 @@ mock.module("@markdraw/ui/components/ui/toast.tsx", () => ({
   },
 }));
 
+/** The questions, the answers that wait for them, and what Rust says of a link. */
+const questions: Array<{ title: string; description?: string }> = [];
+const answers: boolean[] = [];
+const followed: Array<Record<string, unknown>> = [];
+let destinations: unknown[] = [];
+mock.module("./chaos-invoke.ts", () => ({
+  invoke: async (command: string, args: Record<string, unknown>) => {
+    if (command !== "reply_link_destination") throw new Error(command);
+    followed.push(args);
+    const next = destinations.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  },
+}));
+
 // Dynamic import so the module-level mocks above are installed first.
-const { createNavigation } = await import("./navigation.ts");
+const { createNavigation, visiblePath } = await import("./navigation.ts");
 
 function makeNavigation(
   entriesByRoot: Record<string, string[]>,
@@ -46,6 +61,7 @@ function makeNavigation(
   const loaded: Array<{ entry: FSEntry; rootId?: string }> = [];
   const opened: Array<{ entry: FSEntry; rootId: string; pinned: boolean; pushHistory: boolean }> = [];
   const fragments: Array<{ fragment: string | null; paneId?: string | null }> = [];
+  const foldersOpened: string[] = [];
   const htmlTargets: Array<{ paneId: string; target: { rootId: string; path: string; fragment: string } | null }> = [];
   const rootsAdded: Array<{ id: string; name: string; collapsed: boolean; entries: FSEntry[] }> = [];
   const selectedRoots: Array<string | null> = [];
@@ -91,8 +107,13 @@ function makeNavigation(
       opened.push({ entry, rootId, pinned, pushHistory });
       return Promise.resolve();
     },
+    onOpenFolder: async (path) => { foldersOpened.push(path); return !path.includes("refused"); },
+    confirm: async ({ title, description }) => {
+      questions.push({ title, description });
+      return answers.shift() ?? false;
+    },
   });
-  return { navigation, loaded, opened, fragments, htmlTargets, rootsAdded, selectedRoots };
+  return { foldersOpened, navigation, loaded, opened, fragments, htmlTargets, rootsAdded, selectedRoots };
 }
 
 describe("createNavigation.handleNavigate — links .html sem irmão .adoc", () => {
@@ -352,5 +373,173 @@ describe("resolveNavigationTarget", () => {
         path: "apps/site/public/demo-folder/docs/architecture.adoc",
         rootId: "repo",
       });
+  });
+});
+
+// What Rust answers is given here; `reply_link.rs` proves it on a real disk, and
+// desktop-reply-link.vtest.tsx the question on the screen.
+describe("createNavigation.handleReplyLink", () => {
+  const outside = (path: string, more: Record<string, unknown> = {}) => ({
+    path, folder: false, exists: true, inside: false, spelled: null,
+    place: { root: 0, path: `../..${path}` }, ...more,
+  });
+  const inside = (path: string, more: Record<string, unknown> = {}) => ({
+    path: `/work/root/${path}`, folder: false, exists: true, inside: true, spelled: null,
+    place: { root: 0, path }, ...more,
+  });
+  const NOT_FOUND = (description: string) => [{ title: "File not found", description, duration: 4000 }];
+  beforeEach(() => {
+    for (const list of [toasts, fsCalls, questions, answers, followed]) list.length = 0;
+    destinations = [];
+  });
+  const openedOf = (made: ReturnType<typeof makeNavigation>) =>
+    made.opened.map(({ entry, rootId }) => [rootId, entry.path]);
+
+  it("opens what is inside with no question, by the name of the tree, with its anchor", async () => {
+    const made = makeNavigation({ root: ["link.md", "real.md"], docs: ["a.md"] });
+    destinations = [
+      inside("real.md", { spelled: "link.md" }), inside("hidden.md", { spelled: "x/../hidden.md" }),
+      inside("a.md", { place: { root: 1, path: "a.md" } }),
+    ];
+    await made.navigation.handleReplyLink("link.md", "part");
+    await made.navigation.handleReplyLink("x/../hidden.md");
+    await made.navigation.handleReplyLink("/work/docs/a.md");
+    expect(openedOf(made)).toEqual([["root", "link.md"], ["root", "hidden.md"], ["docs", "a.md"]]);
+    expect(made.fragments.map(({ fragment }) => fragment)).toEqual(["part", null, null]);
+    expect([questions, toasts]).toEqual([[], []]);
+    expect(followed.map(({ base, links }) => [base, links])).toEqual([
+      [0, ["link.md"]], [0, ["x/../hidden.md"]], [1, ["a.md"]],
+    ]);
+    expect(followed[0]!.roots).toEqual(["/work/root", "/work/docs"]);
+  });
+
+  it("a folder inside opens as a folder, and the open one itself is selected", async () => {
+    const made = makeNavigation({ root: [] });
+    destinations = [inside("docs", { folder: true }), inside("", { folder: true })];
+    await made.navigation.handleReplyLink("docs");
+    await made.navigation.handleReplyLink("/work/root");
+    expect(made.foldersOpened).toEqual(["/work/root/docs", "/work/root"]);
+    expect(questions).toEqual([]);
+  });
+
+  it("what is outside waits for the answer, and No leaves everything as it was", async () => {
+    const made = makeNavigation({ root: [] });
+    destinations = [outside("/other/s.md"), outside("/other", { folder: true }), outside("/other/no.md", { exists: false })];
+    for (const link of ["../s.md", "../other", "../no.md"]) await made.navigation.handleReplyLink(link, "part");
+    expect(questions).toHaveLength(3);
+    expect([made.opened, made.foldersOpened, made.fragments, made.htmlTargets, made.rootsAdded, fsCalls, toasts])
+      .toEqual([[], [], [], [], [], [], []]);
+  });
+
+  it("looks again after Yes, with what was approved, and opens that", async () => {
+    const made = makeNavigation({ root: [] });
+    answers.push(true, true);
+    destinations = [
+      outside("/other/s.md"), outside("/other/s.md"),
+      outside("/other", { folder: true }), outside("/other", { folder: true }),
+    ];
+    await made.navigation.handleReplyLink("../../other/s.md", "part");
+    await made.navigation.handleReplyLink("../../other");
+    expect([openedOf(made), made.foldersOpened]).toEqual([[["root", "../../other/s.md"]], ["/other"]]);
+    expect(made.fragments).toEqual([{ fragment: "part", paneId: "pane-0" }]);
+    expect(followed.map(({ approved }) => approved)).toEqual([[], ["/other/s.md"], [], ["/other"]]);
+  });
+
+  it.each([
+    ["leads elsewhere", outside("/third/t.md")],
+    ["is a folder now", outside("/other/s.md", { folder: true })],
+    ["needs its folder now", outside("/other/s.md", { place: null })],
+  ])("a path that changed during the question is asked about again: it %s", async (_, changed) => {
+    const made = makeNavigation({ root: [] });
+    answers.push(true, false);
+    destinations = [outside("/other/s.md"), changed];
+    await made.navigation.handleReplyLink("../s.md");
+    expect(questions).toHaveLength(2);
+    expect([made.opened, made.foldersOpened]).toEqual([[], []]);
+  });
+
+  it("nothing there: the question first, and only then the answer", async () => {
+    const made = makeNavigation({ root: [] });
+    answers.push(true);
+    const gone = outside("/other/no.md", { exists: false });
+    destinations = [gone, gone, outside("/other/no.md")];
+    await made.navigation.handleReplyLink("../no.md");
+    expect(toasts).toEqual(NOT_FOUND("../no.md"));
+    // The same words as when it is there.
+    await made.navigation.handleReplyLink("../no.md");
+    expect(questions[1]).toEqual(questions[0]!);
+    expect(made.opened).toEqual([]);
+  });
+
+  it("nothing there inside, no folder to start from, or no answer from the disk: not found", async () => {
+    const made = makeNavigation({ root: [] });
+    const failed = console.error;
+    console.error = () => {};
+    try {
+      destinations = [inside("no.md", { exists: false }), null, new Error("down")];
+      for (const link of ["no.md", "b.md", "c.md"]) await made.navigation.handleReplyLink(link);
+    } finally {
+      console.error = failed;
+    }
+    expect(toasts).toEqual(["no.md", "b.md", "c.md"].flatMap(NOT_FOUND));
+    expect([questions, made.opened]).toEqual([[], []]);
+
+    // What hides in the name is shown there too.
+    toasts.length = 0;
+    destinations = [null];
+    await made.navigation.handleReplyLink("a\u202Edm.exe");
+    expect(toasts).toEqual(NOT_FOUND("a\\u{202E}dm.exe"));
+  });
+
+  it.each([
+    ["/top.md", "/", "top.md"],
+    ["D:\\top.md", "D:/", "top.md"],
+    ["\\\\server\\share\\a\\b.md", "//server/share/a", "b.md"],
+  ])("%s, which no open folder can reach, opens with its folder, and the question says so", async (path, folder, name) => {
+    const made = makeNavigation({ root: [] });
+    answers.push(true, true);
+    destinations = [outside(path, { place: null }), outside(path, { place: null })];
+    await made.navigation.handleReplyLink("x.md");
+    expect(questions[0]!.description).toContain("Its folder joins your open folders");
+    expect([made.foldersOpened, openedOf(made)]).toEqual([[folder], [[folder, name]]]);
+  });
+
+  it("a folder that does not open is told, and its file does not open", async () => {
+    const made = makeNavigation({ root: [] });
+    answers.push(true);
+    destinations = [outside("/refused/a.md", { place: null }), outside("/refused/a.md", { place: null })];
+    await made.navigation.handleReplyLink("/refused/a.md");
+    expect([made.opened, toasts]).toEqual([[], NOT_FOUND("/refused/a.md")]);
+  });
+
+  it("the last click is the one that opens", async () => {
+    const made = makeNavigation({ root: [] });
+    const slow = Promise.withResolvers<unknown>();
+    destinations = [slow.promise, inside("b.md")];
+    const first = made.navigation.handleReplyLink("a.md");
+    await made.navigation.handleReplyLink("b.md");
+    slow.resolve(inside("a.md"));
+    await first;
+    expect(openedOf(made)).toEqual([["root", "b.md"]]);
+  });
+
+  it("a link to a page tries the document and then the page", async () => {
+    const made = makeNavigation({ root: [] });
+    destinations = [inside("p.html")];
+    await made.navigation.handleReplyLink("p.adoc");
+    expect(followed[0]!.links).toEqual(["p.adoc", "p.html"]);
+    expect(openedOf(made)).toEqual([["root", "p.html"]]);
+  });
+
+  it("a path is shown as it is, and what hides in it is shown as a code", () => {
+    const shown: Array<[string, string]> = [
+      ["/home/ana/Notas de aula/São João.md", "/home/ana/Notas de aula/São João.md"],
+      ["/a/\u202Edm.txt", "/a/\\u{202E}dm.txt"],
+      ["/a\n/b\u0000\u001b.md", "/a\\u{A}/b\\u{0}\\u{1B}.md"],
+      ["/a\u200B\u2066\u3164\u2800\u00A0b", "/a\\u{200B}\\u{2066}\\u{3164}\\u{2800}\\u{A0}b"],
+      ["/safe.md   /x ", "/safe.md \\u{20}\\u{20}/x\\u{20}"],
+      ["/\u05D0/\u05D1.md", "\u200E/\u200E\u05D0\u200E/\u200E\u05D1.md"],
+    ];
+    expect(shown.map(([path]) => visiblePath(path))).toEqual(shown.map(([, seen]) => seen));
   });
 });

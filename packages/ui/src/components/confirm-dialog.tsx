@@ -119,7 +119,11 @@ export function ConfirmDialog() {
       <AlertDialogContent>
         <AlertDialogTitle>{options().title}</AlertDialogTitle>
         <Show when={options().description}>
-          <AlertDialogDescription>{options().description}</AlertDialogDescription>
+          {/* The whole of a long path is read before the answer: it wraps, and scrolls
+              alone, with the buttons always on the screen. */}
+          <AlertDialogDescription class="max-h-[50dvh] overflow-y-auto whitespace-pre-line wrap-anywhere">
+            {options().description}
+          </AlertDialogDescription>
         </Show>
         <div class="flex justify-end gap-2 mt-2">
           <Button variant="outline" size="sm" onClick={() => settle("cancel")}>

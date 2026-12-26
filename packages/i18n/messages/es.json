@@ -1020,5 +1020,11 @@
   "window_back_unsaved": "Lo que no habías guardado está abierto de nuevo. Todavía no se guardó.",
   "safe_opening_unsaved": "Abrir el texto sin guardar",
   "preview_link_title": "La página quiere abrir:",
-  "preview_link_open": "Abrir"
+  "preview_link_open": "Abrir",
+  "reply_link_file_title": "¿Abrir un archivo fuera de tus carpetas?",
+  "reply_link_file": "La respuesta del asistente enlaza a este archivo:\n{path}\nUna vez abierto, puede ir a tu proveedor de IA con el próximo mensaje.",
+  "reply_link_file_and_folder": "La respuesta del asistente enlaza a este archivo:\n{path}\nSu carpeta se une a tus carpetas abiertas, y el asistente podrá leer todo lo que hay en ella.",
+  "reply_link_folder_title": "¿Abrir una carpeta fuera de tus carpetas?",
+  "reply_link_folder": "La respuesta del asistente enlaza a esta carpeta:\n{path}\nSe une a tus carpetas abiertas, y el asistente podrá leer todo lo que hay en ella.",
+  "reply_link_open": "Abrir"
 }

@@ -1020,5 +1020,11 @@
   "window_back_unsaved": "What you had not saved is open again. It is still not saved.",
   "safe_opening_unsaved": "Open the unsaved text",
   "preview_link_title": "The page wants to open:",
-  "preview_link_open": "Open"
+  "preview_link_open": "Open",
+  "reply_link_file_title": "Open a file outside your folders?",
+  "reply_link_file": "The assistant's reply links to this file:\n{path}\nOnce it is open, it can go to your AI provider with your next message.",
+  "reply_link_file_and_folder": "The assistant's reply links to this file:\n{path}\nIts folder joins your open folders, and the assistant can then read everything in it.",
+  "reply_link_folder_title": "Open a folder outside your folders?",
+  "reply_link_folder": "The assistant's reply links to this folder:\n{path}\nIt joins your open folders, and the assistant can then read everything in it.",
+  "reply_link_open": "Open"
 }

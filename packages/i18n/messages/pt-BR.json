@@ -1020,5 +1020,11 @@
   "window_back_unsaved": "O que você não tinha salvado está aberto de novo. Ainda não foi salvo.",
   "safe_opening_unsaved": "Abrir o texto não salvo",
   "preview_link_title": "A página quer abrir:",
-  "preview_link_open": "Abrir"
+  "preview_link_open": "Abrir",
+  "reply_link_file_title": "Abrir um arquivo fora das suas pastas?",
+  "reply_link_file": "A resposta do assistente aponta para este arquivo:\n{path}\nDepois de aberto, ele pode ir ao seu provedor de IA com a próxima mensagem.",
+  "reply_link_file_and_folder": "A resposta do assistente aponta para este arquivo:\n{path}\nA pasta dele entra nas suas pastas abertas, e o assistente passa a poder ler tudo o que há nela.",
+  "reply_link_folder_title": "Abrir uma pasta fora das suas pastas?",
+  "reply_link_folder": "A resposta do assistente aponta para esta pasta:\n{path}\nEla entra nas suas pastas abertas, e o assistente passa a poder ler tudo o que há nela.",
+  "reply_link_open": "Abrir"
 }
