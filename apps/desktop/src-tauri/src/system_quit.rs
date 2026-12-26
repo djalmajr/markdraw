@@ -393,7 +393,8 @@ mod tests {
     /// windows ends the process.
     #[test]
     fn tao_ends_the_process_in_the_window_that_this_app_watches() {
-        let lock = include_str!("../Cargo.lock");
+        // Git gives the file the line ends of Windows there.
+        let lock = include_str!("../Cargo.lock").replace("\r\n", "\n");
         let version = lock
             .split("[[package]]")
             .find_map(|package| package.split_once("name = \"tao\"\nversion = \""))

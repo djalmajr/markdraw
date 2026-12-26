@@ -86,7 +86,8 @@ export class App {
   async open(): Promise<void> {
     this.bridge = await until("the bridge", READY_MS, () => connectBridge({ port: PORT, handshakeTimeoutMs: 5_000 }));
     await until("the page", READY_MS, () => this.read("return document.querySelector('[data-pane-index]') !== null;"));
-    const folder = resolve(this.file, "..");
+    // The app keeps the path of a folder with these slashes on Windows too.
+    const folder = resolve(this.file, "..").replaceAll("\\", "/");
     storage.clear();
     setOpenRoots([{ id: folder, path: folder }]);
     const tab = { id: `${folder}::notes.md`, filePath: "notes.md", rootId: folder, fileName: "notes.md", isPinned: true, editorMode: "preview" as const };
