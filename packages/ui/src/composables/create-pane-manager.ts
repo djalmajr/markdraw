@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabId } from "@markdraw/core/tabs.ts";
-import { createPaneStore, type EditorMode, type OnPaneTabSelected, type PaneStore } from "./create-pane-store.ts";
+import { createPaneStore, type EditorMode, type OnPaneDocumentMoved, type OnPaneTabSelected, type PaneStore } from "./create-pane-store.ts";
 import type { TabState } from "./create-tab-store.ts";
 
 /**
@@ -75,6 +75,17 @@ export interface PaneManagerConfig {
 }
 
 export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
+  /** A search stays in its pane when the tab of its document goes to the other
+   *  one, and follows it from there. A pane with its own tab of the document gets
+   *  the new id from that tab. */
+  const documentMoved: OnPaneDocumentMoved = (owner, from, to) => {
+    for (const pane of paneList()) {
+      if (pane === owner || pane.tabs.getTab(from)) continue;
+      pane.editorSearch.follow(from, to);
+      pane.previewSearch.follow(from, to);
+    }
+  };
+
   // Restore the persisted layout (pane count + active index) so the
   // user comes back to a 2-pane workspace if they had one. Each pane's
   // tab list is restored independently by its own `createPaneStore`
@@ -83,7 +94,7 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
   const initialPaneCount = Math.min(2, Math.max(1, persistedLayout?.paneCount ?? 1));
   const initialPanes: PaneStore[] = [];
   for (let i = 0; i < initialPaneCount; i += 1) {
-    initialPanes.push(createPaneStore(`pane-${i}`, config.onTabSelected));
+    initialPanes.push(createPaneStore(`pane-${i}`, config.onTabSelected, documentMoved));
   }
   const initialActive = persistedLayout
     ? Math.min(Math.max(0, persistedLayout.activePaneIndex), initialPaneCount - 1)
@@ -126,7 +137,7 @@ export function createPaneManager(config: PaneManagerConfig = {}): PaneManager {
     const list = paneList();
     if (list.length >= MAX_PANES) return;
 
-    const newPane = createPaneStore(`pane-${list.length}`, config.onTabSelected);
+    const newPane = createPaneStore(`pane-${list.length}`, config.onTabSelected, documentMoved);
     const next = [...list, newPane];
     setPaneList(next);
     // The newly opened pane becomes active so subsequent file-tree

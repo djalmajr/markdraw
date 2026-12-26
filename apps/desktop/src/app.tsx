@@ -2180,13 +2180,23 @@ export function App() {
     });
   });
 
+  /** A draft just written to a file, which opens in its place. */
+  interface SavedDraft {
+    pane: PaneStore;
+    tab: TabState;
+    /** Before the file is on the screen, in the tab `tabId`. */
+    onOpening: (tabId: string) => void;
+    /** Before the draft goes back on the screen. */
+    onBack: () => void;
+  }
+
   // ── File open via OS file associations ──────────────────────────────────
   // Handles both cold start (argv) and already-running (single-instance event).
   // With `draft` the file is that draft, just saved: it opens in the pane of the
   // draft, as a fixed tab, and the draft goes back on the screen if it cannot.
   // Tells if the file is on the screen, or ready to be, and why the app does not
   // show it at all: its type, or a tree without it.
-  async function openFileByAbsolutePath(absolutePath: string, draft?: { pane: PaneStore; tab: TabState }): Promise<boolean | "type" | "hidden"> {
+  async function openFileByAbsolutePath(absolutePath: string, draft?: SavedDraft): Promise<boolean | "type" | "hidden"> {
     const normalized = absolutePath.replace(/\\/g, "/");
     const lastSlash = normalized.lastIndexOf("/");
     if (lastSlash < 0) return false;
@@ -2204,6 +2214,7 @@ export function App() {
     const pane = draft && state.paneManager.panes().includes(draft.pane) ? draft.pane : state.paneManager.activePane();
     const before = pane.tabs.findTabByFile(entry.path, rootId);
     const saved = Symbol();
+    draft?.onOpening(before?.id ?? makeTabId(rootId, entry.path));
     if (draft && before) {
       // It was open, and has the text from before this save until it is read.
       pane.tabs.updateTabContent(before.id, { diskChange: saved });
@@ -2226,6 +2237,7 @@ export function App() {
     }
     if (draft && tab && pane.tabs.activeTabId() === tab.id) {
       if (!before) pane.tabs.closeTabsWithoutReopen([tab.id]);
+      draft.onBack();
       tabActions.activateTab(pane, draft.tab.id);
     }
     return false;
@@ -3656,7 +3668,8 @@ export function App() {
    *  false, and the caller keeps the draft, when the user cancels the dialog, the
    *  write fails, which a toast tells, or the saved file does not open. A file the
    *  app does not show is "kept": a toast tells where the text is (MRK-273). */
-  async function saveScratchAs(content: string, defaultName: string, pane: PaneStore, tab: TabState): Promise<boolean | "kept"> {
+  async function saveScratchAs(content: string, defaultName: string, draft: SavedDraft): Promise<boolean | "kept"> {
+    const { pane, tab } = draft;
     const work = drawingOf(tab) ?? content;
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
@@ -3671,7 +3684,7 @@ export function App() {
         // Opening the folder selects it in the active pane: publish it first.
         flush();
       }
-      const opened = await openFileByAbsolutePath(dest, { pane, tab });
+      const opened = await openFileByAbsolutePath(dest, draft);
       if (typeof opened === "boolean") return opened;
       const told = opened === "type" ? m.draft_saved_type_not_shown : m.draft_saved_hidden;
       showToast({ title: told({ path: dest }), duration: 8000 });
@@ -3683,12 +3696,20 @@ export function App() {
   }
 
   /** Save-as of a scratch tab of `pane`, which closes when its text is on disk. */
-  function saveScratchAndClose(pane: PaneStore, tab: TabState): Promise<void> {
+  async function saveScratchAndClose(pane: PaneStore, tab: TabState): Promise<void> {
     const drawn = drawingOf(tab);
-    return saveDraft({
+    // The searches follow the draft before its file is on the screen, to keep the
+    // current result, and go back to it when it stays open.
+    let searchesBack: ReturnType<typeof state.followDocument> = () => {};
+    await saveDraft({
       panes: () => state.paneManager.panes(),
       textOf: (owner, draft) => scratchContent(draft, owner),
-      saveAs: (text, defaultName) => saveScratchAs(text, defaultName, pane, tab),
+      saveAs: (text, defaultName) => saveScratchAs(text, defaultName, {
+        pane,
+        tab,
+        onOpening: (tabId) => { searchesBack = state.followDocument(tab.id, tabId); },
+        onBack: () => searchesBack(true),
+      }),
       keep: ({ filePath }, text) => {
         if (drawn !== undefined) {
           keptDrawings.set(filePath, drawn);
@@ -3705,6 +3726,8 @@ export function App() {
         owner.tabs.closeTab(draft.id); // raw close — content is already saved, no prompt
       },
     }, pane, tab);
+    flush();
+    if (state.paneManager.panes().some((owner) => owner.tabs.getTab(tab.id))) searchesBack();
   }
 
   /** Serialize the current content of a scratch tab of `pane` for save-as. */

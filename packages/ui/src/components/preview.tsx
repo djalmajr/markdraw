@@ -23,6 +23,7 @@ import "prismjs/components/prism-markdown";
 import "prismjs/components/prism-toml";
 import "prismjs/components/prism-ini";
 import { SearchOverlay } from "./search-overlay.tsx";
+import type { SearchState } from "../composables/create-search-state.ts";
 import { DiagramViewer } from "./diagram-viewer.tsx";
 import { ImageLightbox } from "./image-lightbox.tsx";
 import IconScan from "~icons/lucide/scan";
@@ -941,6 +942,8 @@ interface PreviewProps {
   resolveImageSrc?: (src: string) => string | null;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
+  /** What the find bar looks for, kept by the pane. */
+  search?: SearchState;
   /** Fired after a mouseup over a non-collapsed DOM selection anchored inside
    *  the rendered article (`.doc-body`), and with `null` when that selection
    *  collapses (click elsewhere / Escape). Mirrors the editor's
@@ -979,6 +982,9 @@ export function Preview(props: PreviewProps) {
   const [viewerImage, setViewerImage] = createSignal<string | null>(null);
   // HTML currently attached to the article, not the previous document.
   const [renderedHtml, setRenderedHtml] = createSignal<string | null>(null);
+  /** Grows when text of the article is replaced, a diagram drawn included: `renderedHtml` goes to null
+   *  and back in one update, which nobody sees (MRK-203). */
+  const [contentVersion, setContentVersion] = createSignal(0);
   /** Grows when the person lets a held address load: the document renders again. */
   const [allowedVersion, setAllowedVersion] = createSignal(0);
 
@@ -1017,8 +1023,11 @@ export function Preview(props: PreviewProps) {
         if (!closestInApp(ev.target as HTMLElement, ".img-size-menu")) close();
       };
       const onKey = (ev: KeyboardEvent) => {
-        if (ev.key === "Escape") close();
-        else onLeave(ev);
+        if (ev.key === "Escape") {
+          // Taken here: the find bar under the menu stays.
+          ev.preventDefault();
+          close();
+        } else onLeave(ev);
       };
       const t = setTimeout(() => {
         document.addEventListener("mousedown", onDown, true);
@@ -1755,11 +1764,15 @@ export function Preview(props: PreviewProps) {
     const highlight = async (article: HTMLElement) => {
       if (preview.highlighted) return;
       await highlightCodeBlocks(article, gen, isStale);
-      if (!isStale(gen)) preview.highlighted = true;
+      if (isStale(gen)) return;
+      preview.highlighted = true;
+      // The colors replace the text of the code, with the marks of a search in it.
+      setContentVersion((version) => version + 1);
     };
 
     const onDiagramDrawn = (block: HTMLElement) => {
       if (isStale(gen)) return;
+      setContentVersion((version) => version + 1);
       retryPendingScrollTarget(block);
       repositionAnchor?.();
     };
@@ -1879,6 +1892,7 @@ export function Preview(props: PreviewProps) {
       articleRef!.dataset.previewTabId = tabId ?? "";
       articleRef!.style.opacity = "";
       setRenderedHtml(_html);
+      setContentVersion((version) => version + 1);
     }
 
     const renderDiagrams = [
@@ -2036,6 +2050,9 @@ export function Preview(props: PreviewProps) {
           container={renderedHtml() ? activeArticle() : undefined}
           class="search-overlay-preview"
           portalHost={props.previewOverlayHost ?? overlayHost()}
+          contentVersion={contentVersion()}
+          documentKey={props.currentTabId}
+          search={props.search}
           visible={props.searchOpen}
           onClose={() => props.onSearchOpenChange(false)}
         />
