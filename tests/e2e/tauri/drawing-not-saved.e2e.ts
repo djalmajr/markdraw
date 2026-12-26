@@ -2,7 +2,7 @@
 //
 // The strokes stay until the disk takes them or the person gives them up: another tab,
 // the close of the tab and "Save and close" keep them, and only "Discard" drops them.
-// The mounted tests (packages/ui/src/composables/desktop-tab-actions.vtest.ts) have the
+// The mounted tests (packages/ui/src/composables/desktop-leaving.vtest.ts) have the
 // other states and gestures, over a disk that they make up.
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

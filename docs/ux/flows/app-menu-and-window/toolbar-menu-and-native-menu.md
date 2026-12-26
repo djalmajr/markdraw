@@ -8,7 +8,7 @@ preconditions:
 walkable: partial
 coverage:
   - `apps/desktop/src/lib/tray.test.ts`
-  - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
+  - `packages/ui/src/composables/desktop-leaving.vtest.ts`
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx

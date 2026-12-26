@@ -11,7 +11,7 @@ coverage:
   - `apps/desktop/src/lib/updater-install.test.ts`
   - `apps/desktop/src/lib/updater-progress.test.ts`
   - `apps/desktop/src/lib/updater-window.test.ts`
-  - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
+  - `packages/ui/src/composables/desktop-leaving.vtest.ts`
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
 files:
   - packages/ui/src/components/about-dialog.tsx
