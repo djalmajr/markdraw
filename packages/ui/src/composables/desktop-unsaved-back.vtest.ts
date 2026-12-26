@@ -17,6 +17,8 @@ const ONE = "/one";
 const PLAN = `${ONE}/plan.excalidraw`;
 const EMPTY = '{"type":"excalidraw","elements":[]}';
 const BOX = '{"type":"excalidraw","elements":[{"id":"box"}]}';
+/** The file, once the app wrote BOX into it. */
+const SAVED_BOX = '{"type":"excalidraw","elements":[{"id":"box"}],"version":2,"source":"markdraw","appState":{},"files":{}}';
 const TIMEOUT = 60_000;
 const MISSING = "No such file or directory (os error 2)";
 
@@ -761,7 +763,7 @@ describe("a page that comes back after its process ended", () => {
 
   it.each([
     ["asks when another program changed it", '{"type":"excalidraw","elements":[{"id":"other"}]}', true, 1],
-    ["is not unsaved when the file already has it", '{"type":"excalidraw","elements":[{"id":"box"}]}', false, 0],
+    ["is not unsaved when the file already has it", SAVED_BOX, false, 0],
   ])("a drawing of a file %s", async (_what, now, asks, count) => {
     const path = `${ONE}/plan.excalidraw`;
     disk.set(path, '{"type":"excalidraw","elements":[]}');
@@ -777,7 +779,7 @@ describe("a page that comes back after its process ended", () => {
 
   it("a drawing whose file is gone is on the screen, and Save makes the file again", async () => {
     const path = `${ONE}/plan.excalidraw`;
-    disk.set(path, '{"type":"excalidraw","elements":[]}');
+    disk.set(path, '{"type":"excalidraw","elements":[],"x-program":["kept"]}');
     await mount(["plan.excalidraw"]);
     hold = (command) => (command === "write_file" ? Promise.reject(new Error("No space left on device")) : undefined);
     await guestIn().save({ elements: [{ id: "box" }] });
@@ -794,7 +796,7 @@ describe("a page that comes back after its process ended", () => {
     expect(writes).toEqual([]);
     await key("s");
     await wait(100);
-    expect(JSON.parse(disk.get(path)!).elements).toEqual([{ id: "box" }]);
+    expect(JSON.parse(disk.get(path)!)).toMatchObject({ elements: [{ id: "box" }], "x-program": ["kept"] });
   }, TIMEOUT);
 
   it("opens as always when the list cannot be read", async () => {
@@ -899,6 +901,24 @@ describe("a drawing that came back waits for the person", () => {
     expect(rust.tabs).toEqual([]);
   }, TIMEOUT);
 
+  it("saved, it keeps the grid and the fields of another program that its file has (MRK-294)", async () => {
+    const rest = { type: "excalidraw", appState: { gridSize: 20, viewBackgroundColor: "#ffffff" }, "x-program": ["kept"] };
+    disk.set(PLAN, JSON.stringify({ ...rest, elements: [] }));
+    await mount(["plan.excalidraw", "beta.md"]);
+    hold = (command) => (command === "write_file" ? new Promise(() => {}) : undefined);
+    await guestIn().save({ elements: [{ id: "box" }], appState: { viewBackgroundColor: "#fff9db" } });
+    await wait(1_000);
+    // The list has only what was drawn.
+    expect(kept().join()).not.toContain("x-program");
+    hold = undefined;
+    end();
+    await comeBack();
+    expect(drawnIn()).toEqual(["box"]);
+    await key("s");
+    await wait(100);
+    expect(JSON.parse(disk.get(PLAN)!)).toMatchObject({ ...rest, elements: [{ id: "box" }], appState: { gridSize: 20, viewBackgroundColor: "#fff9db" } });
+  }, TIMEOUT);
+
   it("in a tab that nobody looked at yet, it is in the list all the time, and a second end gives it back", async () => {
     disk.set(PLAN, EMPTY);
     endedWith(keptDrawing());
@@ -926,7 +946,7 @@ describe("a drawing that came back waits for the person", () => {
     expect(kept()).toEqual([BOX]);
     await key("s");
     await wait(100);
-    expect(disk.get(PLAN)).toBe(BOX);
+    expect(disk.get(PLAN)).toBe(SAVED_BOX);
   }, TIMEOUT);
 
   it("its file gets another name: nothing is written, and the list has it all the time, with the new name", async () => {
@@ -945,7 +965,7 @@ describe("a drawing that came back waits for the person", () => {
     expect(rust.tabs[0]!.place.path).toBe("renamed.excalidraw");
     await key("s");
     await wait(100);
-    expect(disk.get(`${ONE}/renamed.excalidraw`)).toBe(BOX);
+    expect(disk.get(`${ONE}/renamed.excalidraw`)).toBe(SAVED_BOX);
   }, TIMEOUT);
 
   it.each([
@@ -998,7 +1018,7 @@ describe("a drawing that came back waits for the person", () => {
     await mountDrawing();
     await close();
     await wait(3_000);
-    expect(disk.get(PLAN)).toBe(BOX);
+    expect(disk.get(PLAN)).toBe(SAVED_BOX);
   }, TIMEOUT);
 });
 

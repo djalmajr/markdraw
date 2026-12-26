@@ -14,6 +14,7 @@ import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { createDrawingFiles, createDrawingGuard, drawingFiles, quitAfterSavingDrawings, withOpenDrawings } from "../../../../apps/desktop/src/components/drawing-files.ts";
+import { createDrawingNotices } from "../../../../apps/desktop/src/components/drawing-notice.ts";
 import { ExcalidrawFrame, type ExcalidrawFrameApi, type Scene } from "../../../../apps/desktop/src/components/excalidraw-frame.tsx";
 import { createSecretVault } from "@markdraw/ai/secret-vault.ts";
 import { setSecretFinder } from "../lib/held-address.ts";
@@ -1416,4 +1417,325 @@ describe("a drawing that would load from an address (MRK-286)", () => {
     expect((reported[0]!.elements![1] as Shape).customData).toEqual(FRAME.customData);
     expect(reported[0]!.files).toEqual(FILES);
   });
+});
+
+// The page tells the shapes, the pictures and the background colour. The rest of
+// the file is of the person, or of another program.
+describe("what the page does not tell stays as in the file (MRK-294)", () => {
+  const PATH = "/a/one.excalidraw";
+  const THEIRS = { gridSize: 40, gridStep: 5, gridModeEnabled: true, theme: "dark", fromAnotherApp: [1, null], ["__proto__"]: { own: 1 }, constructor: "x" };
+  const PICTURE = { id: "pic", mimeType: "image/png", dataURL: "data:image/png;base64,AAAA", created: 1 };
+  /** `__proto__` is a field like any other in the text of a file. */
+  const FILE = `{
+  "tags": ["x", null],
+  "elements": [{"id": "one"}],
+  "__proto__": {"polluted": true},
+  "type": "excalidraw",
+  "constructor": "somebody",
+  "version": 2,
+  "appState": {"viewBackgroundColor": "#fff9db", "gridSize": 40, "gridStep": 5, "gridModeEnabled": true, "theme": "dark", "fromAnotherApp": [1, null], "__proto__": {"own": 1}, "constructor": "x"},
+  "source": "https://excalidraw.com",
+  "files": {"pic": ${JSON.stringify(PICTURE)}}
+}
+`;
+  /** What the page reports after a stroke. */
+  const stroke = (background: string, ...ids: string[]): Scene =>
+    ({ elements: ids.map((id) => ({ id })), appState: { viewBackgroundColor: background }, files: { pic: PICTURE } });
+  /** The file with these shapes and this background, and all the rest as in `FILE`. */
+  const fileWith = (background: string, ...ids: string[]) => Object.fromEntries([
+    ["tags", ["x", null]], ["elements", ids.map((id) => ({ id }))], ["__proto__", { polluted: true }], ["type", "excalidraw"],
+    ["constructor", "somebody"], ["version", 2], ["appState", Object.fromEntries([["viewBackgroundColor", background], ...Object.entries(THEIRS)])],
+    ["source", "markdraw"], ["files", { pic: PICTURE }],
+  ]);
+  const read = (path = PATH) => JSON.parse(disk.get(path)!) as Record<string, unknown>;
+  /** The text too: an equality of objects does not look at `__proto__`, nor at the order. */
+  const expectFile = (path: string, expected: Record<string, unknown>) =>
+    expect(JSON.stringify(read(path), null, 1)).toBe(JSON.stringify(expected, null, 1));
+
+  beforeEach(() => { disk.set(PATH, FILE); });
+
+  it("after a stroke, and after another one", async () => {
+    const t = await app();
+    await t.open(one);
+    await t.pane.guest()!.save(stroke("#ffc9c9", "one", "drawn"));
+    await written();
+    expectFile(PATH, fileWith("#ffc9c9", "one", "drawn"));
+    await t.pane.guest()!.save(stroke("#ffffff", "drawn"));
+    await written();
+    expectFile(PATH, fileWith("#ffffff", "drawn"));
+    expect(writes()).toEqual([PATH, PATH]);
+  });
+
+  it("the indentation and the last line end too", async () => {
+    const t = await app();
+    await t.open(one);
+    await t.pane.guest()!.save(stroke("#ffc9c9", "one", "drawn"));
+    await written();
+    expect(disk.get(PATH)).toBe(`${JSON.stringify(fileWith("#ffc9c9", "one", "drawn"), null, 2)}\n`);
+  });
+
+  it("the page tells the grid: it wins, and the theme of the app does not go into the file", async () => {
+    const t = await app();
+    await t.open(one);
+    const told = { viewBackgroundColor: "#fff9db", gridSize: 10, gridModeEnabled: false, theme: "light" };
+    await t.pane.guest()!.save({ ...stroke("", "one", "drawn"), appState: told });
+    await written();
+    expect(read().appState).toMatchObject({ gridSize: 10, gridStep: 5, gridModeEnabled: false, theme: "dark" });
+    disk.set("/a/two.excalidraw", text("two"));
+    await t.open(two);
+    await t.pane.guest()!.save({ ...stroke("", "two", "drawn"), appState: told });
+    await written();
+    expect(read("/a/two.excalidraw").appState).toEqual({ viewBackgroundColor: "#fff9db", gridSize: 10, gridModeEnabled: false });
+  });
+
+  it("a drawing that is only opened is not written", async () => {
+    const t = await app();
+    await t.open(one);
+    await written();
+    await t.open(two);
+    await written();
+    expect([disk.get(PATH), writes()]).toEqual([FILE, []]);
+  });
+
+  it("when the assistant draws in the open drawing", async () => {
+    const t = await app();
+    await t.open(one);
+    const guest = t.pane.guest()!;
+    Object.assign(guest, {
+      applyMermaid: async () => {
+        await guest.save(stroke("#fff9db", "one", "mermaid"));
+        return { ok: true };
+      },
+    });
+    expect(await t.apis.get(PATH)!.applyMermaid({ mermaid: "graph TD", mode: "append" })).toEqual({ ok: true });
+    await written();
+    expectFile(PATH, fileWith("#fff9db", "one", "mermaid"));
+  });
+
+  it("a change that waits is whole for who reads it: another canvas, and the assistant", async () => {
+    const t = await app();
+    await t.open(one);
+    await t.pane.guest()!.save(stroke("#ffc9c9", "one", "drawn"));
+    expect(JSON.stringify(JSON.parse(drawingFiles.unsaved(PATH)!))).toBe(JSON.stringify(fileWith("#ffc9c9", "one", "drawn")));
+    before = (command) => { if (command === "write_file") throw "locked"; };
+    await t.open(two);
+    await t.open(one);
+    expect(t.pane.guest()!.drawingData).toMatchObject({ appState: { gridSize: 40, theme: "dark" } });
+  });
+
+  /** The drawing in both panes. */
+  async function twoPanes() {
+    const t = await app();
+    await t.open(one);
+    t.paneManager.splitFromActive();
+    await settle();
+    const other = t.show(1);
+    await t.open(one);
+    expect([t.pane.shapes(), other.shapes()]).toEqual([["one"], ["one"]]);
+    return { t, other };
+  }
+
+  it("two panes with the drawing: each one draws, and nothing is lost", async () => {
+    const { t, other } = await twoPanes();
+    await t.pane.guest()!.save(stroke("#fff9db", "one", "left"));
+    await other.guest()!.save(stroke("#ffc9c9", "one", "right"));
+    await written();
+    expectFile(PATH, fileWith("#ffc9c9", "one", "right"));
+    await t.pane.guest()!.save(stroke("#ffffff", "one", "left", "right"));
+    await written();
+    expectFile(PATH, fileWith("#ffffff", "one", "left", "right"));
+  });
+
+  it("a deleted file, and one that a cut write left blank, get the whole drawing again", async () => {
+    const t = await app();
+    await t.open(one);
+    disk.delete(PATH);
+    await t.pane.guest()!.save(stroke("#ffc9c9", "one", "drawn"));
+    await written();
+    expectFile(PATH, fileWith("#ffc9c9", "one", "drawn"));
+    let cuts = 1;
+    before = (command) => {
+      if (command !== "write_file" || cuts-- <= 0) return;
+      disk.set(PATH, "");
+      throw "no space left";
+    };
+    await t.pane.guest()!.save(stroke("#ffffff", "drawn"));
+    await written();
+    expectFile(PATH, fileWith("#ffffff", "drawn"));
+  });
+
+  describe("the file changes on the disk", () => {
+    const NEXT = '{"type":"excalidraw","version":2,"elements":[{"id":"theirs"}],"appState":{"gridSize":7,"viewBackgroundColor":"#000000"},"license":"MIT","files":{}}';
+    /** My shapes and background, and the rest of the new file: nothing of the old one. */
+    const mine = (background: string, ...ids: string[]) => ({
+      type: "excalidraw", version: 2, elements: ids.map((id) => ({ id })), appState: { gridSize: 7, viewBackgroundColor: background },
+      license: "MIT", files: { pic: PICTURE }, source: "markdraw",
+    });
+    /** The notice over the drawing, with its three buttons. */
+    function buttons(t: Awaited<ReturnType<typeof app>>, copyTo = "") {
+      const notice = createDrawingNotices({
+        rootPathOf: (id) => t.rootPaths().get(id), confirmDrop: async () => true,
+        saveAs: { pick: async () => copyTo, write: async (path, content) => { disk.set(path, content); }, tell: () => {}, platform: "Linux x86_64" },
+      })(t.paneManager.panes()[0]!)!;
+      const [keep, useDisk, copy] = notice.actions;
+      return { keep: keep!, useDisk: useDisk!, copy: copy! };
+    }
+    /** The person draws, and the file is another one before it is written. */
+    async function held() {
+      const t = await app();
+      await t.open(one);
+      await t.pane.guest()!.save(stroke("#ffc9c9", "one", "drawn"));
+      disk.set(PATH, NEXT);
+      await written();
+      expect([disk.get(PATH), drawingFiles.isHeld(PATH)]).toEqual([NEXT, true]);
+      // The question of the exit has the text that would be lost.
+      expect(drawingFiles.heldChanges().map(({ content }) => JSON.parse(content))).toEqual([mine("#ffc9c9", "one", "drawn")]);
+      return t;
+    }
+
+    it("Save a copy takes the rest of the new file", async () => {
+      const t = await held();
+      buttons(t, "/a/copy.excalidraw").copy.run();
+      await settle();
+      expectFile("/a/copy.excalidraw", mine("#ffc9c9", "one", "drawn"));
+      expect([disk.get(PATH), drawingFiles.isHeld(PATH)]).toEqual([NEXT, true]);
+      drawingFiles.replaced(PATH);
+    });
+
+    it("Keep mine takes the rest of the file of that moment, also after more strokes", async () => {
+      const t = await held();
+      await t.pane.guest()!.save(stroke("#ffffff", "one", "more"));
+      const expectWaiting = () =>
+        expect(JSON.stringify(JSON.parse(drawingFiles.unsaved(PATH)!))).toBe(JSON.stringify(mine("#ffffff", "one", "more")));
+      // At once, and after the next look at the file.
+      expectWaiting();
+      await written();
+      expectWaiting();
+      // No event tells about this one.
+      disk.set(PATH, NEXT.replace("MIT", "GPL"));
+      buttons(t).keep.run();
+      await written();
+      expectFile(PATH, { ...mine("#ffffff", "one", "more"), license: "GPL" });
+      expect(drawingFiles.isHeld(PATH)).toBe(false);
+    });
+
+    it("Keep mine over a file that is broken by then, or cannot be read, still writes", async () => {
+      const t = await held();
+      disk.set(PATH, "{ cut");
+      buttons(t).keep.run();
+      await written();
+      expectFile(PATH, mine("#ffc9c9", "one", "drawn"));
+      disk.set(PATH, NEXT);
+      await t.pane.guest()!.save(stroke("#ffffff", "again"));
+      await written();
+      before = (command) => { if (command === "read_file") throw "locked"; };
+      buttons(t).keep.run();
+      await written();
+      expectFile(PATH, mine("#ffffff", "again"));
+    });
+
+    it("a change dropped while Keep mine reads the file does not come back, and the next one asks again", async () => {
+      const t = await held();
+      const reading = gate();
+      before = (command) => (command === "read_file" ? reading.promise : undefined);
+      buttons(t).keep.run();
+      await settle();
+      drawingFiles.replaced(PATH);
+      reading.open();
+      await written();
+      expect([disk.get(PATH), writes()]).toEqual([NEXT, []]);
+      await t.pane.guest()!.save(stroke("#ffffff", "next"));
+      await written();
+      expect([disk.get(PATH), drawingFiles.isHeld(PATH)]).toEqual([NEXT, true]);
+      drawingFiles.replaced(PATH);
+    });
+
+    it("the host takes the file while Keep mine reads it: nothing is written, and the choice is over", async () => {
+      const t = await held();
+      const reading = gate();
+      before = (command) => (command === "read_file" ? reading.promise : undefined);
+      buttons(t).keep.run();
+      await settle();
+      const host = drawingFiles.open(PATH, () => {});
+      host.discard();
+      reading.open();
+      await written();
+      expect([disk.get(PATH), writes()]).toEqual([NEXT, []]);
+      await t.pane.guest()!.save(stroke("#ffffff", "next"));
+      await written();
+      expect([disk.get(PATH), drawingFiles.isHeld(PATH)]).toEqual([NEXT, true]);
+      host.close();
+      await written();
+      drawingFiles.replaced(PATH);
+    });
+
+    it("while a save reads it, with the drawing in two panes: the choice covers both", async () => {
+      const { t, other } = await twoPanes();
+      const reading = gate();
+      before = (command) => (command === "read_file" ? reading.promise : undefined);
+      await t.pane.guest()!.save(stroke("#fff9db", "one", "left"));
+      await pass(450);
+      disk.set(PATH, NEXT);
+      await other.guest()!.save(stroke("#ffc9c9", "one", "right"));
+      reading.open();
+      await written();
+      expect([disk.get(PATH), drawingFiles.isHeld(PATH), writes()]).toEqual([NEXT, true, []]);
+      buttons(t).keep.run();
+      await written();
+      expectFile(PATH, mine("#ffc9c9", "one", "right"));
+      await t.pane.guest()!.save(stroke("#ffffff", "one", "left"));
+      await written();
+      expectFile(PATH, mine("#ffffff", "one", "left"));
+    });
+
+    it("the canvas read the new file: the next stroke keeps the rest of that one", async () => {
+      const t = await held();
+      buttons(t).useDisk.run();
+      await settle();
+      expect(t.pane.shapes()).toEqual(["theirs"]);
+      await t.pane.guest()!.save(stroke("#ffffff", "theirs", "drawn"));
+      await written();
+      expectFile(PATH, mine("#ffffff", "theirs", "drawn"));
+    });
+
+    it("the file has the old text again: the rest is of the old one", async () => {
+      await held();
+      disk.set(PATH, FILE);
+      drawingFiles.changedOnDisk((path) => path === PATH);
+      await written();
+      expectFile(PATH, fileWith("#ffc9c9", "one", "drawn"));
+    });
+  });
+
+  it("the first file of a draft has what the canvas does not tell about it", async () => {
+    vi.stubGlobal("Worker", class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} });
+    const system = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "save_file_dialog") return "/a/draft.excalidraw";
+      if (command === "plugin:window|is_visible") return true;
+      return ["get_startup_args", "ai_mcp_list_servers", "mcp_discover", "skills_discover"].includes(command) ? [] : system(command, args);
+    });
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke, transformCallback: () => 1, convertFileSrc: (path: string) => path,
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+    });
+    const { App } = await import("../../../../apps/desktop/src/app.tsx");
+    disposers.push(render(() => createComponent(App, {}), document.body.appendChild(document.createElement("div"))));
+    const key = async (init: KeyboardEventInit) => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, ...init }));
+      for (let i = 0; i < 5; i += 1) await settle();
+    };
+    await key({ key: "p", shiftKey: true });
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes("New Scratch: Excalidraw"))!
+      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    for (let i = 0; i < 5; i += 1) await settle();
+    const guest = document.querySelector("z-frame") as unknown as Guest;
+    await guest.save({ ...stroke("#ffc9c9", "drawn"), appState: { viewBackgroundColor: "#ffc9c9", theme: "dark" } });
+    await key({ key: "s" });
+    await written();
+    expect(read("/a/draft.excalidraw")).toEqual({
+      type: "excalidraw", version: 2, source: "markdraw", elements: [{ id: "drawn" }],
+      appState: { gridSize: null, viewBackgroundColor: "#ffc9c9" }, files: { pic: PICTURE },
+    });
+  }, 60_000);
 });

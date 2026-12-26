@@ -131,7 +131,7 @@ import {
 // Spec-based diagram generation (host-side, DOM-free): build + validate + merge
 // into the open project's .excalidraw files.
 import { generate } from "@markdraw/diagram/generate.ts";
-import { sceneToFile } from "@markdraw/diagram/scene.ts";
+import { sceneIntoFile, sceneToFile } from "@markdraw/diagram/scene.ts";
 import { loadCustomInstructions, loadSlashCommands } from "./lib/ai-commands.ts";
 import {
   buildMemoryScopesInstruction,
@@ -3600,6 +3600,9 @@ export function App() {
     scratchScenes.delete(path);
     savedDrafts.delete(path);
   }
+  /** What a new drawing starts from. Its file has these settings too, unless the
+   *  canvas tells others. */
+  const newDrawing = (): ExcalidrawSceneData => ({ appState: { gridSize: null, viewBackgroundColor: "#ffffff" }, elements: [], files: {} });
 
   /** What was drawn in each drawing when a file the app does not show got it. */
   const keptDrawings = new Map<string, string>();
@@ -3630,7 +3633,7 @@ export function App() {
     state.setEditorContent("");
     state.setSavedContent("");
     if (kind === "excalidraw") {
-      setScratchScene(entry.path, { appState: { gridSize: null, viewBackgroundColor: "#ffffff" }, elements: [], files: {} });
+      setScratchScene(entry.path, newDrawing());
     } else {
       state.setEditorMode("edit");
     }
@@ -3698,7 +3701,7 @@ export function App() {
     if (fileKind(tab.fileName) === "excalidraw") {
       const scene = scratchScenes.get(tab.filePath);
       return scene
-        ? sceneToFile({ elements: scene.elements ?? [], appState: scene.appState, files: scene.files })
+        ? sceneIntoFile(sceneToFile(newDrawing()), scene)
         : EMPTY_EXCALIDRAW_SCENE;
     }
     return tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;

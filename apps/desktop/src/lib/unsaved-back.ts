@@ -88,16 +88,16 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     // Also the tabs that were not read yet: the drawing is not in the tab.
     const tabs = panes().flatMap((pane) => pane.tabs.tabs().map((tab) => ({ pane, tab })));
     for (const change of drawings.waiting()) {
-      const { path, to, content, seen } = change;
+      const { path, to, scene, seen } = change;
       const shown = tabs.find(({ tab }) => [path, to].includes(`${deps.rootPathOf(tab.rootId)}/${tab.filePath}`));
       if (!shown) continue;
       items.push({
         owner: drawings,
         id: path,
         place: placeOf("drawing", shown.pane, shown.tab),
-        stamp: [content, seen],
-        length: content.length + seen.length,
-        content: () => ({ text: content, base: seen }),
+        stamp: [scene, seen],
+        length: scene.length + seen.length,
+        content: () => ({ text: scene, base: seen }),
       });
     }
     return { items, between: copies.filter((copy) => copy.inTransition) };

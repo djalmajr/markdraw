@@ -249,9 +249,10 @@ export function createQuit(deps: QuitDeps) {
   });
 
   /** The drawings whose file somebody else changed. Their tab can be closed. */
-  const heldDrawings = (): Loss[] => drawingFiles.heldChanges().map(({ path, content }) => {
+  const heldDrawings = (): Loss[] => drawingFiles.heldChanges().map(({ path, content, scene }) => {
     const [parent = "", fileName = ""] = path.split("/").slice(-2);
-    return { id: JSON.stringify([path, content]), file: { rootId: "", rootName: parent, filePath: path, fileName, path, content } };
+    // By what the person drew: another save of the other program is no new loss.
+    return { id: JSON.stringify([path, scene]), file: { rootId: "", rootName: parent, filePath: path, fileName, path, content } };
   });
 
   /** The window is shown first: the question must be seen. */
