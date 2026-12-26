@@ -1930,9 +1930,10 @@ export function App() {
     // events that drive the edit + fs-change path the way the user's
     // keystrokes would, so memlab can compare baseline vs end-of-run
     // heap and detect retention regressions. We register the
-    // listeners ONCE per process (no add/remove on each iteration —
-    // that would muddy the very leak signal we're trying to measure).
-    window.addEventListener("e2e:simulate-edit", (event) => {
+    // listeners once per mounted app (no add/remove on each iteration —
+    // that would muddy the very leak signal we're trying to measure) and
+    // take them out with it: `window` would keep the whole app alive.
+    const simulateEdit = (event: Event) => {
       const detail = (event as CustomEvent<{ iter: number; content: string }>).detail;
       const pane = state.paneManager.activePane();
       // Push content through the same code path the editor uses, so
@@ -1940,11 +1941,17 @@ export function App() {
       // fs-change watcher's listeners are exercised.
       pane.setEditorContent(detail.content);
       pane.tabs.updateActiveTabContent({ editorContent: detail.content });
-    });
-    window.addEventListener("e2e:reset", () => {
+    };
+    const resetEdit = () => {
       const pane = state.paneManager.activePane();
       pane.setEditorContent("");
       pane.tabs.updateActiveTabContent({ editorContent: "" });
+    };
+    window.addEventListener("e2e:simulate-edit", simulateEdit);
+    window.addEventListener("e2e:reset", resetEdit);
+    onCleanup(() => {
+      window.removeEventListener("e2e:simulate-edit", simulateEdit);
+      window.removeEventListener("e2e:reset", resetEdit);
     });
   }
 
