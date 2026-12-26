@@ -995,6 +995,40 @@ describe("the mounted app, its drawings and its exit", () => {
       await settleApp();
     }
 
+    // MRK-193: the event of `mac_quit.rs` reaches `systemQuit` in the mounted app.
+    describe("by the system", () => {
+      const systemAsks = async (request: number) => {
+        const listener = calls("plugin:event|listen").findLast((args) => args.event === "system-quit")!;
+        callbacks[(listener.handler as number) - 1]!({ event: "system-quit", id: 1, payload: request });
+        await settleApp();
+      };
+      const said = () => calls("system_quit_answer").map((args) => [args.request, args.said]);
+
+      it("a draft keeps the app and is asked about, and Sair ends it once", async () => {
+        await mount();
+        await openDraft(0, "only in memory");
+        await systemAsks(7);
+        await vi.advanceTimersByTimeAsync(300);
+        await settleApp();
+        expect(said()).toEqual([[7, "working"], [7, "keep"]]);
+        expect(dialogs(QUESTION)).toHaveLength(1);
+        expect(log).not.toContain("exit 0");
+        await press(QUESTION, "Quit");
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(log.filter((step) => /exit|destroy/.test(step))).toEqual(["exit 0"]);
+      }, APP_TIMEOUT);
+
+      it("writes the text typed just before, and then lets the system end the app", async () => {
+        await mount();
+        type(0, "typed ");
+        await systemAsks(8);
+        await vi.advanceTimersByTimeAsync(300);
+        await settleApp();
+        expect(disk.get(NOTES)).toBe("typed alpha");
+        expect(said()).toEqual([[8, "working"], [8, "ready"]]);
+      }, APP_TIMEOUT);
+    });
+
     describe.each(ways)("by the %s", (way) => {
       it("asks about a draft: Cancelar keeps the app, Sair ends it once", async () => {
         await mount();

@@ -10,9 +10,19 @@ on:
       - "apps/desktop/src-tauri/**"
       - ".github/workflows/native-checks.yml"
   workflow_dispatch:
+    inputs:
+      mac_quit:
+        description: Run only the check of how the real app ends on macOS (MRK-193), not the matrix.
+        type: boolean
+        default: false
+      mac_quit_code:
+        description: Branch, tag or commit whose apps/ and packages/ that check builds. Empty builds this branch.
+        type: string
+        default: ""
 
+# The check on another code is a run of its own: neither cancels the other.
 concurrency:
-  group: native-checks-${{ github.event.pull_request.number || github.ref }}
+  group: native-checks-${{ github.event.pull_request.number || github.ref }}-${{ inputs.mac_quit }}-${{ inputs.mac_quit_code }}
   cancel-in-progress: true
 
 permissions:
@@ -20,6 +30,7 @@ permissions:
 
 jobs:
   native:
+    if: ${{ !inputs.mac_quit }}
     name: Native Rust (${{ matrix.platform }})
     strategy:
       fail-fast: false
@@ -69,3 +80,67 @@ jobs:
         shell: bash
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked --test mcp_stdio
+
+  # Asks the real app to end as the Dock does, with a draft, with text typed just
+  # before, hidden, hung. By hand, for it builds and opens the whole app:
+  #   gh workflow run native-checks.yml --ref <branch> -f mac_quit=true
+  mac-quit:
+    if: ${{ inputs.mac_quit }}
+    name: Quit of the Dock (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # The check itself always comes from this branch.
+      - name: Take the code of another branch
+        if: inputs.mac_quit_code != ''
+        shell: bash
+        env:
+          CODE: ${{ inputs.mac_quit_code }}
+        run: |
+          set -euo pipefail
+          git fetch --depth 1 origin -- "$CODE"
+          git checkout FETCH_HEAD -- apps packages
+          git rev-parse FETCH_HEAD
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2.9.1
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: bun install
+
+      # A debug build has the bridge the check drives the page with. The address of
+      # the updates leads nowhere: an offer would cover the screen.
+      - name: Build the app
+        shell: bash
+        working-directory: apps/desktop
+        run: >-
+          bunx tauri build --debug --no-bundle
+          --config src-tauri/tauri.e2e.conf.json
+          --config '{"plugins":{"updater":{"endpoints":["https://127.0.0.1:9/latest.json"]}}}'
+          -- --locked
+
+      - name: Ask the app to end
+        shell: bash
+        run: bun tests/e2e/mac/system-quit.ts apps/desktop/src-tauri/target/debug/markdraw
+
+      - name: Keep the logs of a failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac-quit-logs
+          retention-days: 7
+          include-hidden-files: true
+          path: .tmp/mac-quit/**/*.log

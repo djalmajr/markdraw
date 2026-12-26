@@ -127,6 +127,9 @@ tauri-plugin-mcp-bridge = "0.13.3"
 # v3 requires picking a native backend per platform via features.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# The time limit and the answer when the system ends the app (mac_quit.rs).
+# Already in the tree via tao.
+dispatch2 = "0.3"
 # Dev-only "DEV" dock badge (set in lib.rs under debug_assertions).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSDockTile"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }

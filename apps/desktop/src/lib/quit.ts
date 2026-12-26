@@ -1,7 +1,7 @@
 // Every way out of the app goes through here (MRK-160): the window's close
-// button, "Quit" in the tray and in the native menu, and the restart of an
-// update. Each one writes what is safe to write, asks once about what would be
-// lost, and only then ends the app.
+// button, "Quit" in the tray and in the native menu, the restart of an update,
+// and the system itself on macOS (system-quit.ts). Each one writes what is safe to
+// write, asks once about what would be lost, and only then ends the app.
 
 import { createSignal } from "solid-js";
 import type { TabState } from "@markdraw/core/tabs.ts";
@@ -48,6 +48,12 @@ export interface QuitDeps {
   isInstalling: () => boolean;
   exit: (code: number) => Promise<void>;
 }
+
+/** Tells the system about the end it asked for: `working` while the app writes,
+ *  `ready` when nothing would be lost, `keep` when there is something to ask. It
+ *  resolves to whether the system still waited; after `ready`, it then ends the
+ *  app. The words are the ones of `Said` in `system_quit.rs`. */
+export type SystemAnswer = (said: "working" | "ready" | "keep") => Promise<boolean>;
 
 /** One tab that holds the text of a file, or a draft. */
 interface Copy {
@@ -105,6 +111,8 @@ export function createQuit(deps: QuitDeps) {
   /** From the first write to the exit, or to the answer that keeps the app. */
   let busy = false;
   let asking = false;
+  /** The system waits for the answer of the pass that is running. */
+  let system: SystemAnswer | undefined;
   /** Writes that did not end yet, by file, also of an earlier Quit: a second
    *  one beside it could land first and be replaced by the older text. */
   const writing = new Map<string, Promise<unknown>>();
@@ -264,6 +272,20 @@ export function createQuit(deps: QuitDeps) {
     return { id: JSON.stringify([path, scene]), scene, file: { rootId: "", rootName: parent, filePath: path, fileName, path, content } };
   });
 
+  /** The system does not wait for a person: it hears that the app stays, and the
+   *  question comes after that. */
+  function keepFromSystem(): void {
+    void system?.("keep");
+    system = undefined;
+  }
+
+  /** Everything is on the disk, or given up. */
+  async function leave(): Promise<void> {
+    const answer = system;
+    system = undefined;
+    if (!(await answer?.("ready"))) await deps.exit(0);
+  }
+
   /** The window is shown first: the question must be seen. */
   async function show(): Promise<void> {
     await deps.showWindow().catch((error: unknown) => console.warn("Failed to show the window:", error));
@@ -313,6 +335,7 @@ export function createQuit(deps: QuitDeps) {
         // The install may have started meanwhile: it does its own writes.
         if (deps.isInstalling()) return false;
         if (lost.length === 0) return true;
+        keepFromSystem();
         if (!(await mayLose(lost, asked)) || deps.isInstalling()) return false;
         for (const { id } of lost) accepted.add(id);
       }
@@ -340,14 +363,30 @@ export function createQuit(deps: QuitDeps) {
     }
     busy = true;
     try {
-      if (await settle(new Set())) await deps.exit(0);
+      if (await settle(new Set())) await leave();
       else stay();
     } catch (error) {
       console.error("Failed to quit:", error);
       stay();
     } finally {
       busy = false;
+      keepFromSystem();
     }
+  }
+
+  /** The system asks the app to end, and waits two seconds at most
+   *  (`system_quit.rs`). The same as `quit`, with one more to be told. */
+  async function systemQuit(answer: SystemAnswer): Promise<void> {
+    // The install restarts the app; the open question is the one that answers.
+    if (deps.isInstalling() || asking) {
+      void answer("keep");
+      if (asking) await show();
+      return;
+    }
+    void answer("working");
+    system = answer;
+    // A pass that already runs answers for this one too.
+    if (!busy) await quit();
   }
 
   /** Starts an update, which ends in a restart: the question comes before the
@@ -362,8 +401,18 @@ export function createQuit(deps: QuitDeps) {
         stay();
         return;
       }
+      // The system ends the app: the update is offered again at the next start.
+      if (system) {
+        await leave();
+        return;
+      }
+    } catch (error) {
+      console.error("Failed to start the update:", error);
+      stay();
+      return;
     } finally {
       busy = false;
+      keepFromSystem();
     }
     // Text or a draft made during the download was in no question.
     try {
@@ -386,5 +435,5 @@ export function createQuit(deps: QuitDeps) {
     return saving === 0 && !copies.some((copy) => copy.pane === pane && copy.tab.id === tabId && refused.has(textId(copy)));
   }
 
-  return { quit, update, mayAutosave };
+  return { quit, systemQuit, update, mayAutosave };
 }
