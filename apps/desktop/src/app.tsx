@@ -2513,7 +2513,17 @@ export function App() {
     // Not after "Keep mine", which is an answer the person waits for.
     if (excalidrawSaveErrorsAlerted.has(filePath) && !drawingFiles.isHeld(filePath)) return;
     excalidrawSaveErrorsAlerted.add(filePath);
-    void confirm(drawingSaveFailure(filePath, message));
+    let isAnswered = false;
+    let stop = () => {};
+    // The end of the question before this message is still being told now.
+    queueMicrotask(() => { stop = onConfirmSettled(() => { isAnswered = true; }); });
+    void confirm(drawingSaveFailure(filePath, message)).finally(() => {
+      stop();
+      // Another question took its place: nobody closed it, so it is told again.
+      if (isAnswered || !isConfirmOpen()) return;
+      excalidrawSaveErrorsAlerted.delete(filePath);
+      drawingFiles.tellAgain(filePath);
+    });
   }
 
   // Only one dialog shows: a failure waits for the answer of the one that is open.
