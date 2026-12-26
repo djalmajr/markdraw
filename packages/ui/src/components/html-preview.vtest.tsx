@@ -137,7 +137,8 @@ describe("HtmlPreview", () => {
       const notices = () => Array.from(document.querySelectorAll('[data-slot="toast"]'));
       /** The lines of the notice after its title. */
       const asked = () => notices().flatMap((el) => el.querySelector('[data-slot="toast-description"]')!.textContent!.split("\n"));
-      const accept = async () => {
+      const accept = async (after = 500) => {
+        now += after;
         document.querySelector<HTMLElement>('[data-slot="toast-action"]')!.click();
         await tick();
       };
@@ -175,6 +176,7 @@ describe("HtmlPreview", () => {
       it("opens only when the person says yes", async () => {
         await say(LINK);
         expect(asked()).toEqual(["example.com", "/a?b=c"]);
+        expect((notices()[0] as HTMLElement).style.getPropertyValue("--toast-duration")).toBe("10000ms");
         expect(opened).toEqual([]);
         await accept();
         expect(opened).toEqual([SITE]);
@@ -195,6 +197,16 @@ describe("HtmlPreview", () => {
         expect(notices()).toHaveLength(0);
         await say({ ...LINK, url: long });
         expect(notices()).toHaveLength(1);
+      });
+
+      it("does not take the second of two fast clicks for a yes", async () => {
+        await say(LINK);
+        await accept(499);
+        expect(opened).toEqual([]);
+        now += 1000;
+        await say(LINK);
+        await accept();
+        expect(opened).toEqual([SITE]);
       });
 
       it("asks nothing after the page is gone", async () => {
@@ -247,8 +259,8 @@ describe("HtmlPreview", () => {
         ["a long site", `https://accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080/`, [`accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080`, "/"], undefined],
         ["a long address", `https://site.test/${"c".repeat(300)}`, ["site.test", `/${"c".repeat(119)}…`], undefined],
         ["a mail", "mailto:who@site.test?subject=accounts.example.com", ["who@site.test", "?subject=accounts.example.com"], undefined],
-        ["a mail to others too", `mailto:a%40site.test?subject=${"s".repeat(200)}&Bcc=b@site.test&cc=c@site.test`, ["a@site.test, b@site.test, c@site.test", `?subject=${"s".repeat(111)}…`], undefined],
-        ["a mail with letters that cannot be read", "mailto:%ff@site.test", ["%ff@site.test", ""], undefined],
+        ["a mail to others too", `mailto:a%40site.test?subject=${"s".repeat(200)}&Bcc=b+1@site.test%2Cd@site.test&cc=c@site.test&to=e@site.test`, ["a@site.test, b+1@site.test,d@site.test, c@site.test, e@site.test", `?subject=${"s".repeat(111)}…`], undefined],
+        ["a mail with letters that change the line", "mailto:%E2%80%AEa%0A@site.test", ["%E2%80%AEa%0A@site.test", ""], undefined],
       ])("tells first who the address goes to: %s", async (_name, url, lines, opens) => {
         await say({ ...LINK, url });
         expect(asked()).toEqual(lines);

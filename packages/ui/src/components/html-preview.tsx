@@ -62,6 +62,8 @@ const SANDBOX_SRCDOC = "allow-scripts allow-popups allow-forms allow-modals";
 const MAX_LINK_LENGTH = 2048;
 /** No longer name of a site exists. */
 const MAX_SITE_LENGTH = 253;
+/** Nobody reads the site and answers in less. */
+const TOO_FAST_MS = 500;
 
 /** From when a page may ask again, and the notices closed since the last yes. */
 let mayAskAt = -Infinity;
@@ -89,6 +91,7 @@ function askToOpenLink(event: MessageEvent, pageUrl: string): void {
   const first = isMail ? peopleOf(url).join(", ") : url.host;
   const rest = (isMail ? "" : url.pathname) + url.search + url.hash;
   let accepted = false;
+  const shownAt = performance.now();
   mayAskAt = Infinity;
   showToast({
     title: m.preview_link_title(),
@@ -97,6 +100,8 @@ function askToOpenLink(event: MessageEvent, pageUrl: string): void {
     action: {
       label: m.preview_link_open(),
       onAction: () => {
+        // The second of two fast clicks in the page is not a yes.
+        if (performance.now() - shownAt < TOO_FAST_MS) return;
         accepted = true;
         openInBrowser(url.href);
       },
@@ -108,16 +113,11 @@ function askToOpenLink(event: MessageEvent, pageUrl: string): void {
   });
 }
 
-/** Everybody who gets the mail. */
+/** Everybody who gets the mail. Other letters stay as the address has them (`%0A`):
+ *  some of them would change how the line looks. */
 function peopleOf(url: URL): string[] {
-  const copies = [...url.searchParams].filter(([name]) => /^(to|cc|bcc)$/i.test(name)).map(([, value]) => value);
-  let to = url.pathname;
-  try {
-    to = decodeURIComponent(to);
-  } catch {
-    // Shown as it is written.
-  }
-  return [to, ...copies].filter(Boolean);
+  const copies = [...url.search.matchAll(/[?&](?:to|cc|bcc)=([^&]*)/gi)].map(([, people]) => people!);
+  return [url.pathname, ...copies].filter(Boolean).map((people) => people.replace(/%40/g, "@").replace(/%2c/gi, ","));
 }
 
 /** The opener plugin takes the click on a link of the app, and checks it again. */
