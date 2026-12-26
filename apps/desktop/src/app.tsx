@@ -131,7 +131,7 @@ import {
 // Spec-based diagram generation (host-side, DOM-free): build + validate + merge
 // into the open project's .excalidraw files.
 import { generate } from "@markdraw/diagram/generate.ts";
-import { sceneToFile } from "@markdraw/diagram/scene.ts";
+import { sceneIntoFile, sceneToFile } from "@markdraw/diagram/scene.ts";
 import { loadCustomInstructions, loadSlashCommands } from "./lib/ai-commands.ts";
 import {
   buildMemoryScopesInstruction,
@@ -428,6 +428,8 @@ export function App() {
     convertMarkdown,
     getStoredTheme,
     printPage: () => invoke("print_webview"),
+    // WKWebView gives `window.print()` to a delegate that wry does not have.
+    printsFrames: !navigator.platform.startsWith("Mac"),
     saveFileCopy,
     // Real engine driven by ai-prefs + keychain, with a mock fallback (DJA-11F).
     createAIProvider: () => buildAIProvider(),
@@ -3538,6 +3540,9 @@ export function App() {
   // store); an Excalidraw scene lives here in `scratchScenes`, fed by the frame's
   // ephemeral mode. Disk is touched only on an explicit save-as (close/quit).
   const scratchScenes = new Map<string, ExcalidrawSceneData>();
+  /** What a new drawing starts from. Its file has these settings too, unless the
+   *  canvas tells others. */
+  const newDrawing = (): ExcalidrawSceneData => ({ appState: { gridSize: null, viewBackgroundColor: "#ffffff" }, elements: [], files: {} });
 
   /** What was drawn in each drawing when a file the app does not show got it. */
   const keptDrawings = new Map<string, string>();
@@ -3568,7 +3573,7 @@ export function App() {
     state.setEditorContent("");
     state.setSavedContent("");
     if (kind === "excalidraw") {
-      scratchScenes.set(entry.path, { appState: { gridSize: null, viewBackgroundColor: "#ffffff" }, elements: [], files: {} });
+      scratchScenes.set(entry.path, newDrawing());
     } else {
       state.setEditorMode("edit");
     }
@@ -3632,7 +3637,7 @@ export function App() {
     if (fileKind(tab.fileName) === "excalidraw") {
       const scene = scratchScenes.get(tab.filePath);
       return scene
-        ? sceneToFile({ elements: scene.elements ?? [], appState: scene.appState, files: scene.files })
+        ? sceneIntoFile(sceneToFile(newDrawing()), scene)
         : EMPTY_EXCALIDRAW_SCENE;
     }
     return tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;

@@ -4172,23 +4172,38 @@ describe("AppState — exportação PDF com diagramas pendentes", () => {
     }
   });
 
-  it("drena os diagramas com o tema vigente e só remove dark para imprimir", async () => {
+  it("o tema da tela não muda em nenhum momento da exportação", async () => {
     const seen: string[] = [];
-    document.documentElement.classList.add("dark");
-    const unregister = registerMermaidFlush(async () => {
-      seen.push(document.documentElement.classList.contains("dark") ? "dark" : "light");
-    });
+    const root = document.documentElement;
+    root.classList.add("dark");
+    const theme = () => (root.classList.contains("dark") ? "dark" : "light");
+    const changes: MutationRecord[] = [];
+    const watch = new MutationObserver((records) => changes.push(...records));
+    watch.observe(root, { attributes: true, attributeFilter: ["class"] });
+    const unregister = registerMermaidFlush(async () => { seen.push(theme()); });
     try {
-      await withState((state) => state.handleExportPdf(), {
-        printPage: () => {
-          seen.push(document.documentElement.classList.contains("dark") ? "dark" : "light");
-        },
-      });
-      expect(seen).toEqual(["dark", "light"]);
-      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      await withState((state) => state.handleExportPdf(), { printPage: () => { seen.push(theme()); } });
+      expect(seen).toEqual(["dark", "dark"]);
+      expect([...changes, ...watch.takeRecords()]).toEqual([]);
     } finally {
+      watch.disconnect();
       unregister();
-      document.documentElement.classList.remove("dark");
+      root.classList.remove("dark");
+    }
+  });
+
+  it("sem nada a esperar, imprime sem depender de nenhum relógio", async () => {
+    vi.useFakeTimers();
+    try {
+      const printPage = vi.fn();
+      await withState(async (state) => {
+        const timers = vi.getTimerCount();
+        await state.handleExportPdf();
+        expect(vi.getTimerCount()).toBe(timers);
+      }, { printPage });
+      expect(printPage).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

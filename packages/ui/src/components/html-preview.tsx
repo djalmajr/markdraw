@@ -119,6 +119,8 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
   // version < 0 → not yet loaded (no src). Bumped after each overlay push so
   // the frame reloads to reflect the live buffer.
   const [version, setVersion] = createSignal(-1);
+  // The text that the frame was last told to show (see `data-ready`).
+  const [pushed, setPushed] = createSignal<string | null>(null);
   // Last SETTLED registration. Reading the async memo outside a <Loading>
   // boundary while a registration is in flight is a NotReadyError, so the
   // effects and the unmount cleanup work from this copy (the 1.x resource
@@ -140,6 +142,7 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
         return;
       }
       await fr.setOverlay(t.token, t.entryRel, content);
+      setPushed(content);
       setVersion((v) => (v < 0 ? 0 : v + 1));
     };
     if (immediate) void run();
@@ -229,18 +232,24 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
           ATTRIBUTE alone would leave the previous document rendered. */}
       <Loading on={props.folderRoot} fallback={<div class="html-preview-frame" />}>
         <For each={src() ? [src()!] : []}>
-          {(url) => (
-            <iframe
-              ref={frameRef}
-              class="html-preview-frame"
-              title={(useLocale(), m.preview_html_title())}
-              sandbox={SANDBOX_FOLDER}
-              src={url}
-              onLoad={(event) => {
-                if (event.currentTarget.isConnected && untrack(src) === url) props.onFragmentHandled?.();
-              }}
-            />
-          )}
+          {(url) => {
+            const [loaded, setLoaded] = createSignal(false);
+            return (
+              <iframe
+                ref={frameRef}
+                class="html-preview-frame"
+                // The page is loaded, with the text of now: it can be exported.
+                data-ready={loaded() && pushed() === props.content ? "" : undefined}
+                title={(useLocale(), m.preview_html_title())}
+                sandbox={SANDBOX_FOLDER}
+                src={url}
+                onLoad={(event) => {
+                  setLoaded(true);
+                  if (event.currentTarget.isConnected && untrack(src) === url) props.onFragmentHandled?.();
+                }}
+              />
+            );
+          }}
         </For>
       </Loading>
     </Show>
