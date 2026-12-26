@@ -145,6 +145,12 @@ impl HtmlPreviewState {
         let _ = self.key_file.set(folder.join("preview-key"));
     }
 
+    /// The previewed folder can have the settings of the app inside.
+    fn is_key(&self, file: &Path) -> bool {
+        let is_key = |key| crate::safe_write::is_same_file(file, key);
+        self.key_file.get().is_some_and(|key| is_key(key))
+    }
+
     fn token(&self, dir: &Path) -> Result<String, String> {
         let key = match self.key.get() {
             Some(key) => *key,
@@ -379,7 +385,7 @@ pub fn serve<R: Runtime>(
     let Ok(canon) = std::fs::canonicalize(&candidate) else {
         return not_found();
     };
-    if !canon.starts_with(&root) {
+    if !canon.starts_with(&root) || state.is_key(&canon) {
         return not_found();
     }
     let Ok(bytes) = std::fs::read(&canon) else {
@@ -974,12 +980,40 @@ mod tests {
         let again = state(&settings).token(&one).unwrap();
         assert_ne!(again, token);
         assert_eq!(state(&settings).token(&one).unwrap(), again);
+        let kept = std::fs::read(settings.join("preview-key")).unwrap();
+        assert_eq!(kept.len(), 32);
 
         // The preview opens also when nothing can be kept.
         let blocked = state(&settings.join("preview-key"));
         let of_now = blocked.token(&one).unwrap();
         assert_eq!(blocked.token(&one).unwrap(), of_now);
         assert_ne!(of_now, again);
+    }
+
+    #[test]
+    fn no_page_reads_the_key() {
+        let session = Session::new();
+        let settings = session.folders.path().join("home/settings");
+        let of_session = session.app.state::<HtmlPreviewState>();
+        of_session.keep_key_in(&settings);
+        let home = session.open("home");
+        std::fs::hard_link(settings.join("preview-key"), settings.join("other name")).unwrap();
+        std::fs::write(settings.join("other"), "text").unwrap();
+        for windows in [false, true] {
+            let ask = |name: &str| {
+                let address = format!("{}/settings/{name}", origin(&home, windows));
+                session.ask(&address, "", windows)
+            };
+            assert_eq!(ask("other"), (200, "text".into()));
+            for key in [
+                "preview-key",
+                "PREVIEW-KEY",
+                "other%20name",
+                "./preview-key?a",
+            ] {
+                assert_eq!(ask(key), (404, "Not Found".into()), "{key}");
+            }
+        }
     }
 
     #[test]
