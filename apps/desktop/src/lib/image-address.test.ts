@@ -96,6 +96,7 @@ describe("the images of a converted document", () => {
     ["![a](<foto 100%.png>)", "foto 100%.png"],
     ["![a](<50%desconto natal.png>)", "50%desconto natal.png"],
     ["![a](<50%café.png>)", "50%café.png"],
+    ["![a](<foto – 1.png>)", "foto – 1.png"],
     ["![a](<praia 🏖 50%f0.png>)", "praia 🏖 50%f0.png"],
     ["![a](a%2520b.png)", "a%20b.png"],
     ["![a](a%23b.png)", "a#b.png"],
