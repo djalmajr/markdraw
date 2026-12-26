@@ -64,7 +64,9 @@ Conferir os recursos que moram ao lado das notas.
    - Se o arquivo mudou por fora, "Keep mine" e "Save a copy…" usam as formas, as imagens e o fundo da tela com o resto do arquivo novo.
    - Conhecido: ligar, desligar ou mudar a grade no editor, ou trocar o tema dele, não chega ao arquivo, nem no primeiro salvamento de um rascunho: a página do desenho só informa a cor de fundo (MRK-309).
 
-19. Variação: **abrir um `.html` recebido de outra pessoa** → a página funciona com os seus scripts, estilos, imagens, arquivos da pasta e dados guardados, mas não dá nenhum comando ao app: não lê nem grava arquivos por ele. **Clicar em um link dela que abre em outra janela** → o site abre no navegador da pessoa, e a página continua no lugar. A janela do app nunca vai para outro endereço.
+19. Variação: **abrir um `.html` recebido de outra pessoa** → a página funciona com os seus scripts, estilos, imagens, arquivos da pasta e dados guardados, mas não dá nenhum comando ao app e não lê, por ele, o conteúdo de um arquivo de fora das pastas abertas. No Windows, ela ainda pode mostrar uma imagem do computador cujo caminho conheça, sem ler o que há nela. **Clicar em um link dela que abre em outra janela** → o site (`http`, `https`) ou o e-mail (`mailto`) abre no programa da pessoa, e a página continua no lugar. Abre um endereço por clique, e nada abre sem um clique dentro da página.
+   - Às vezes o app não sabe se o clique foi na página: nos 6 segundos depois de um clique ou de uma tecla no resto do app, de abrir a página, ou do link anterior; e com outra página `.html` à mostra no outro painel. **Clicar no link** → um aviso mostra o endereço, com o botão "Open", por 10 segundos. **Clicar em "Open"** → o endereço abre no navegador. Há um aviso por vez, e outro só aparece 6 segundos depois de o último fechar. Sem clique nenhum, a página não abre nada nem mostra aviso.
+   - A janela do app nunca vai para outro endereço.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

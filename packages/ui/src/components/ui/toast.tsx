@@ -151,12 +151,14 @@ function showToast(props: {
   duration?: number
   /** A button, which closes the toast. */
   action?: { label: string; onAction: () => void }
+  onDismiss?: () => void
 }) {
   toast({
     title: props.title,
     description: props.description,
     duration: props.duration,
     action: props.action,
+    onDismiss: () => props.onDismiss?.(),
     type: variantToType[props.variant ?? "default"],
     data: { variant: props.variant },
   });

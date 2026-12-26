@@ -1,11 +1,12 @@
 // MRK-315: the page in the preview of an `.html` file is not the app. It gets an
 // answer from no command, and keeps what a page has: its files, its scripts and
-// its storage. MRK-290: the window stays in the app, whatever asks for another
+// its storage. MRK-317: the files outside its folder are for the app. MRK-290: the window stays in the app, whatever asks for another
 // address. The page below only writes what it got, and no address leaves this
 // computer.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -36,16 +37,52 @@ const ASK = `async () => {
   return answered;
 }`;
 
+/** Runs in the page of the app: the key that its own requests carry. */
+const KEY = `async () => {
+  const send = window.fetch;
+  try {
+    return await new Promise((done) => {
+      window.fetch = (address, request) => {
+        const key = new Headers(request?.headers).get("Tauri-Invoke-Key");
+        if (key) done(key);
+        return send(address, request);
+      };
+      void window.__TAURI_INTERNALS__.invoke("plugin:app|version");
+    });
+  } finally {
+    window.fetch = send;
+  }
+}`;
+
+/** Runs in a page: what the address of the commands says to it. A frame has no
+ *  __TAURI_INTERNALS__ on Linux and macOS, so there only this one asks. The test
+ *  gives it the key of the app: then only the address of the page can refuse. */
+const ASK_BY_ADDRESS = `async (key) => {
+  const address = navigator.platform.startsWith("Win") ? "http://ipc.localhost/" : "ipc://localhost/";
+  const headers = { "Content-Type": "application/json", "Tauri-Callback": "1", "Tauri-Error": "2", "Tauri-Invoke-Key": key };
+  const said = [];
+  for (const [command, body] of ${JSON.stringify(COMMANDS)}) {
+    const request = { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(3000) };
+    said.push(await fetch(address + encodeURIComponent(command), request).then((r) => r.headers.get("Tauri-Response"), String));
+  }
+  return said;
+}`;
+
 const PAGE = `<!doctype html><title>From outside</title><h1>From outside</h1>
 <script type="module">
 import { word } from "./word.js";
 localStorage.setItem("mrk315", "kept");
 const text = await (await fetch("./word.txt")).text();
 const answered = await (${ASK})();
-parent.postMessage({ mrk315: { answered, word, text, stored: localStorage.getItem("mrk315") } }, "*");
+const outside = await (await fetch("./outside.txt")).text();
+const read = await fetch(outside).then((r) => r.text(), () => "refused");
+const key = new Promise((done) => addEventListener("message", (event) => done(event.data.key), { once: true }));
+parent.postMessage({ mrk315: "ready" }, "*");
+const byAddress = await (${ASK_BY_ADDRESS})(await key);
+parent.postMessage({ mrk315: { answered, byAddress, read, word, text, stored: localStorage.getItem("mrk315") } }, "*");
 </script>`;
 
-const test = base.extend<{ wsRoot: string; site: string }>({
+const test = base.extend<{ wsRoot: string; outside: string; site: string }>({
   wsRoot: async ({ app, screen, tauri }, use) => {
     mkdirSync(TMP_BASE, { recursive: true });
     const root = mkdtempSync(join(TMP_BASE, "ws-"));
@@ -61,6 +98,16 @@ const test = base.extend<{ wsRoot: string; site: string }>({
       await use(root);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  },
+  /** A file outside the folder. Not under `.tmp`: in a hidden folder it has no address. */
+  outside: async ({}, use) => {
+    const folder = mkdtempSync(join(tmpdir(), "markdraw-outside-"));
+    try {
+      writeFileSync(join(folder, "page.pdf"), "%PDF-1.7 outside");
+      await use(join(folder, "page.pdf"));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   },
   site: async ({}, use) => {
@@ -82,11 +129,19 @@ describe("the page of the preview is not the app (MRK-315)", () => {
   test(
     "open-media-and-diagram-files: it gets an answer from no command, and works as a page",
     { platforms: ["tauri"] },
-    async ({ screen, tauri, wsRoot }) => {
-      void wsRoot;
+    async ({ screen, tauri, wsRoot, outside }) => {
+      const ofApp = async (script: string) => JSON.parse(String(await tauri.evalJs(`(async () => JSON.stringify(${script}))()`)));
+      const address = await ofApp(
+        `window.__TAURI_INTERNALS__.convertFileSrc(${JSON.stringify(outside)}, navigator.platform.startsWith("Win") ? "asset.page" : "asset")`,
+      );
+      writeFileSync(join(wsRoot, "outside.txt"), address);
+      const key = await ofApp(`await (${KEY})()`);
       await tauri.evalJs(`(() => {
         window.mrk315 = null;
-        window.addEventListener("message", (event) => { if (event.data?.mrk315) window.mrk315 = event.data.mrk315; });
+        window.addEventListener("message", (event) => {
+          if (event.data?.mrk315 === "ready") event.source.postMessage({ key: ${JSON.stringify(key)} }, "*");
+          else if (event.data?.mrk315) window.mrk315 = event.data.mrk315;
+        });
         return "ready";
       })()`);
       await screen.getByRole("navigation").getByText("outside.html").doubleTap();
@@ -94,10 +149,18 @@ describe("the page of the preview is not the app (MRK-315)", () => {
       await screen.getByRole("tab", "Preview").tap();
       await expect
         .poll(async () => JSON.parse(String(await tauri.evalJs("(() => JSON.stringify(window.mrk315))()"))), { timeout: 30_000 })
-        .toEqual({ answered: [], word: "module", text: "file", stored: "kept" });
-      // The same question from the page of the app.
-      const answered = JSON.parse(String(await tauri.evalJs(`(async () => JSON.stringify(await (${ASK})()))()`)));
-      expect(answered).toEqual(COMMANDS.map(([command]) => command));
+        .toEqual({
+          answered: [],
+          byAddress: COMMANDS.map(() => "error"),
+          read: "refused",
+          word: "module",
+          text: "file",
+          stored: "kept",
+        });
+      // The same questions from the page of the app.
+      expect(await ofApp(`await (${ASK})()`)).toEqual(COMMANDS.map(([command]) => command));
+      expect(await ofApp(`await (${ASK_BY_ADDRESS})(${JSON.stringify(key)})`)).toEqual(COMMANDS.map(() => "ok"));
+      expect(await ofApp(`await (await fetch(${JSON.stringify(address)})).text()`)).toBe("%PDF-1.7 outside");
     },
   );
 

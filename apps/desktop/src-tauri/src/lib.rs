@@ -78,6 +78,7 @@ use ai_index::{
 mod html_preview;
 use html_preview::{html_preview_clear_overlay, html_preview_register, html_preview_set_overlay};
 // Which pages may give commands, and where the window may go.
+mod local_files;
 mod page_access;
 
 #[cfg(test)]

@@ -6,7 +6,6 @@ import type { Command } from "@markdraw/core/command-palette.ts";
 import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { makeTabId, type TabState } from "@markdraw/core/tabs.ts";
 import { getVersion } from "@tauri-apps/api/app";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { invoke } from "./lib/chaos-invoke.ts";
 import { dragOnceMoved, installHyprlandMaximize } from "./lib/hyprland-maximize.ts";
 import {
@@ -185,7 +184,7 @@ import { createAnchorNavigation, type AnchorIndexState } from "./lib/anchor-navi
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
-import { fetchMediaBytes, routeMediaAsset } from "./lib/media-asset.ts";
+import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
 import {
   buildWorkspaceSymbols,
   type WorkspaceSymbol,
@@ -2397,7 +2396,7 @@ export function App() {
     }
 
     const absolutePath = `${rootPath}/${relativeFromRoot}`;
-    return convertFileSrc(absolutePath);
+    return fileAddress(absolutePath);
   }
 
   /**
@@ -2409,7 +2408,7 @@ export function App() {
   function resolveFileSrc(rootId: string, relativePath: string): string | null {
     const rootPath = rootPaths().get(rootId);
     if (!rootPath) return null;
-    return convertFileSrc(`${rootPath}/${relativePath}`);
+    return fileAddress(`${rootPath}/${relativePath}`);
   }
 
   /**
@@ -3117,8 +3116,7 @@ export function App() {
 
   /** Read a mentioned PDF for the chat context. PDFs aren't UTF-8 text, so
    *  instead of `readFileContent` the bytes come through the Tauri asset
-   *  protocol (`convertFileSrc` + fetch — the assetProtocol scope covers the
-   *  workspace) and run through `extractPdfText` (page-capped, `[page N]`
+   *  protocol (`fetchMediaBytes`) and run through `extractPdfText` (page-capped, `[page N]`
    *  markers). Failures — encrypted, malformed, scanned-image-only documents
    *  — yield an explanatory note so the chip is never silently empty. */
   async function buildPdfMentionContent(absolutePath: string, label: string): Promise<string> {

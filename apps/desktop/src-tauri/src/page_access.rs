@@ -10,7 +10,8 @@
 //! capability here has a `remote` part. What tells the two apart is the address,
 //! so the preview has one that Tauri never takes for the app
 //! (`html_preview::registered_name` and `html_preview::origin`). The tests below
-//! ask through that same function.
+//! ask through that same function. The address of a file of the computer has the
+//! same care (`local_files.rs`).
 //!
 //! Tauri keeps a large message of a channel until a page collects it. `deliver`
 //! hands each one to the page of the app instead, so none waits there.
@@ -27,7 +28,7 @@ use tauri::plugin::TauriPlugin;
 use tauri::webview::PageLoadEvent;
 use tauri::{Builder, Manager, Runtime, Url, Webview};
 
-use crate::html_preview;
+use crate::{html_preview, local_files};
 
 /// Everything of this module, on the builder of the app. A scheme is registered
 /// here and nowhere else: a test reads the sources for it.
@@ -36,6 +37,15 @@ pub fn guard<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         .register_uri_scheme_protocol(html_preview::registered_name(), |ctx, request| {
             html_preview::serve(ctx.app_handle(), request)
         })
+        .register_asynchronous_uri_scheme_protocol(
+            local_files::registered_name(),
+            |ctx, request, responder| {
+                let app = app_origin(dev_server(ctx.app_handle()));
+                tauri::async_runtime::spawn_blocking(move || {
+                    responder.respond(local_files::serve(&request, &app, cfg!(windows)));
+                });
+            },
+        )
         .manage(html_preview::HtmlPreviewState::default())
         .channel_interceptor(deliver)
         .plugin(window_guard())
@@ -88,10 +98,22 @@ fn is_app(url: &Url, windows: bool, dev_server: Option<&Url>) -> bool {
         || dev_server.is_some_and(|server| place(url) == place(server))
 }
 
-fn dev_server<R: Runtime>(webview: &Webview<R>) -> Option<Url> {
+fn dev_server<R: Runtime>(app: &impl Manager<R>) -> Option<Url> {
     tauri::is_dev()
-        .then(|| webview.config().build.dev_url.clone())
+        .then(|| app.config().build.dev_url.clone())
         .flatten()
+}
+
+/// Where the page of the app is, as the engine writes it.
+fn app_origin(dev_server: Option<Url>) -> String {
+    let installed = if cfg!(windows) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+    dev_server.map_or(installed.to_owned(), |server| {
+        server.origin().ascii_serialization()
+    })
 }
 
 /// What opens again when another page took the place of the app.
@@ -220,7 +242,8 @@ mod tests {
         "blob:http://markdraw-preview.page.localhost/0a",
         "data:text/html,x",
         "asset://localhost/page.html",
-        "http://asset.localhost/page.html",
+        "asset://localhost",
+        "http://asset.page.localhost/page.html",
         "http://ipc.localhost",
         "http://tauri.localhost.example",
         "http://127.0.0.1:2445",
@@ -370,8 +393,12 @@ mod tests {
         let mut found = Vec::new();
         let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
         sources(std::path::Path::new(src), &mut found);
-        let decided = ("page_access.rs", "html_preview::registered_name()");
-        assert_eq!(found, [(decided.0.to_owned(), decided.1.to_owned())]);
+        let decided = [
+            ("page_access.rs", "html_preview::registered_name()"),
+            ("page_access.rs", "local_files::registered_name()"),
+        ];
+        let found: Vec<_> = found.iter().map(|(a, b)| (&a[..], &b[..])).collect();
+        assert_eq!(found, decided);
     }
 
     /// Address, and whether it is the app: on Windows, on the other systems.
@@ -447,6 +474,19 @@ mod tests {
     }
 
     #[test]
+    fn the_app_has_the_guard_of_the_window() {
+        let (app, _window) = app();
+        assert!(app.handle().remove_plugin("window-guard"));
+    }
+
+    /// The app answers the address of a file itself (`local_files.rs`).
+    #[test]
+    fn the_protocol_of_tauri_for_files_is_off() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["app"]["security"].get("assetProtocol"), None);
+    }
+
+    #[test]
     fn the_global_object_is_for_the_tests_only() {
         let released = crate::tauri_context::<MockRuntime>();
         assert!(!released.config().app.with_global_tauri);
@@ -464,13 +504,14 @@ mod tests {
     /// In a real page, in a webview of no window.
     #[cfg(target_os = "linux")]
     mod engine {
-        use super::super::{home, html_preview, linux};
+        use super::super::{guard, home, html_preview, linux};
         use crate::page_ends::tests::in_its_own_program;
         use gtk::glib;
+        use std::borrow::Cow;
         use std::cell::Cell;
         use std::rc::Rc;
         use std::time::{Duration, Instant};
-        use tauri::Url;
+        use tauri::{Manager, Url};
         use webkit2gtk::{
             SecurityManagerExt, URISchemeRequest, URISchemeRequestExt, WebContext, WebContextExt,
             WebView, WebViewExt,
@@ -648,6 +689,183 @@ mod tests {
                 let open = Window::open(false);
                 open.script(&format!("location.href = '{site}'"));
                 open.until("the site", || open.address() == site);
+            });
+        }
+
+        /// The pages of an app that has what `guard` gives, and nothing more.
+        struct Pages;
+
+        impl tauri::Assets<tauri::Wry> for Pages {
+            fn get(&self, key: &tauri::utils::assets::AssetKey) -> Option<Cow<'_, [u8]>> {
+                (key.as_ref() == "/index.html").then(|| PAGE.as_bytes().into())
+            }
+            fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> {
+                Box::new(std::iter::empty())
+            }
+            fn csp_hashes(
+                &self,
+                _: &tauri::utils::assets::AssetKey,
+            ) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> {
+                Box::new(std::iter::empty())
+            }
+        }
+
+        /// A real app with its real schemes, in a window that is not shown. It
+        /// keeps nothing on the disk.
+        fn real_app() -> (tauri::App, Window) {
+            let mut context = crate::tauri_context();
+            context.config_mut().build.dev_url = None;
+            context.config_mut().app.windows.clear();
+            context.config_mut().identifier = "app.markdraw-test".into();
+            context.set_assets(Box::new(Pages));
+            let builder = tauri::Builder::default().any_thread();
+            let app = guard(builder).build(context).unwrap();
+            let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .incognito(true)
+                .visible(false)
+                .build()
+                .unwrap();
+            thread_local!(static VIEW: Cell<Option<WebView>> = const { Cell::new(None) });
+            window
+                .with_webview(|platform| VIEW.set(Some(platform.inner())))
+                .unwrap();
+            let window = Window {
+                view: VIEW.take().expect("this is the main thread"),
+                loads: Rc::default(),
+            };
+            window.until("the app", || window.title() == "app");
+            (app, window)
+        }
+
+        #[test]
+        #[ignore = "requires a display"]
+        fn the_window_of_the_real_app_stays_in_it() {
+            in_its_own_program(|| {
+                let site = site();
+                let (_app, window) = real_app();
+                window.script(&format!("location.href = '{site}'"));
+                window.wait(700);
+                let place = (window.address(), window.title());
+                assert_eq!(place, ("tauri://localhost/".into(), "app".into()));
+            });
+        }
+
+        const SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='6'>\
+            <style>rect{fill:rgb(0,128,0)}</style><rect width='8' height='6'/>\
+            <script>parent.postMessage('it ran', '*')</script></svg>";
+
+        /// Files of the computer, and the address of each one as the app makes it.
+        struct Files(tempfile::TempDir);
+
+        impl Files {
+            fn new() -> Self {
+                let folder = tempfile::Builder::new().prefix("media").tempdir().unwrap();
+                Self(folder)
+            }
+
+            fn add(&self, name: &str, content: impl AsRef<[u8]>) -> String {
+                use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+                let path = self.0.path().join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, content.as_ref()).unwrap();
+                let path = utf8_percent_encode(path.to_str().unwrap(), NON_ALPHANUMERIC);
+                format!("asset://localhost/{path}")
+            }
+        }
+
+        /// Runs in a page: what it gets from an address.
+        const ASK: &str = r#"
+            const read = (address, headers) => fetch(address, { headers })
+                .then(async (r) => `${r.status} ${await r.text()}`, () => "refused");
+            const image = (address, crossOrigin) => new Promise((done) => {
+                const image = new Image();
+                image.crossOrigin = crossOrigin;
+                image.onerror = () => done("no image");
+                image.onload = () => {
+                    const paint = document.createElement("canvas").getContext("2d");
+                    paint.drawImage(image, 0, 0);
+                    try {
+                        const [r, g, b] = paint.getImageData(2, 2, 1, 1).data;
+                        done(`${image.width}x${image.height} ${r},${g},${b}`);
+                    } catch { done(`${image.width}x${image.height} not read`); }
+                };
+                image.src = address;
+            });"#;
+
+        #[test]
+        #[ignore = "requires a display"]
+        fn the_real_app_shows_the_files_of_the_computer() {
+            in_its_own_program(|| {
+                let files = Files::new();
+                let svg = files.add("férias de verão/desenho #1.svg", SVG);
+                let png = files.add("photo.png", include_bytes!("../icons/32x32.png"));
+                let pdf = files.add("page.pdf", "%PDF-1.7 text");
+                let hidden = files.add(".docs/page.pdf", "%PDF-1.7 text");
+                let page = files.add("page.html", "<!doctype html>");
+                let gone = format!("{pdf}x.pdf");
+                let (_app, window) = real_app();
+                window.script(&format!(
+                    r#"(async () => {{ {ASK}
+                        document.title = [
+                            await image("{svg}", "anonymous"),
+                            await image("{svg}", null),
+                            await image("{png}", null),
+                            await read("{pdf}"),
+                            await read("{pdf}", {{ Range: "bytes=9-10" }}),
+                            await read("{hidden}"),
+                            await read("{page}"),
+                            await read("{gone}"),
+                        ].join("|");
+                    }})()"#
+                ));
+                window.until("the files", || window.title() != "app");
+                let expected = "8x6 0,128,0|8x6 not read|32x32 not read|200 %PDF-1.7 text|206 te|403 |403 |404";
+                assert_eq!(window.title(), expected);
+            });
+        }
+
+        /// The preview of a page, in the real app.
+        #[test]
+        #[ignore = "requires a display"]
+        fn the_files_of_the_computer_are_for_the_app_alone() {
+            in_its_own_program(|| {
+                let files = Files::new();
+                let svg = files.add("other/drawing.svg", SVG);
+                let pdf = files.add("other/page.pdf", "%PDF-1.7 text");
+                files.add("own/drawing.svg", SVG);
+                let page = format!(
+                    r#"<!doctype html><iframe id="own" src="drawing.svg"></iframe>
+                    <iframe id="other"></iframe><script type="module">{ASK}
+                    const ran = {{}};
+                    onmessage = (event) => {{
+                        for (const id of ["own", "other"])
+                            if (event.source === document.getElementById(id).contentWindow) ran[id] = event.data;
+                    }};
+                    const other = document.getElementById("other");
+                    const loaded = new Promise((done) => {{ other.onload = done; }});
+                    other.src = "{svg}";
+                    await loaded;
+                    // What it says may come after its load.
+                    await new Promise((done) => setTimeout(done, 500));
+                    while (!ran.own) await new Promise((done) => setTimeout(done, 10));
+                    parent.postMessage([ran.own, ran.other, await read("{pdf}"),
+                        await image("{svg}", "anonymous")].join("|"), "*");
+                    </script>"#
+                );
+                files.add("own/page.html", &page);
+                let (app, window) = real_app();
+                let target = html_preview::html_preview_register(
+                    app.state(),
+                    files.0.path().join("own").to_str().unwrap().into(),
+                    "page.html".into(),
+                );
+                let target = serde_json::to_value(target.unwrap()).unwrap();
+                let origin = target["origin"].as_str().unwrap();
+                window.script(&format!("show('{origin}/page.html')"));
+                window.until("the preview", || window.title() != "app");
+                // The image of its own folder is a page like any other.
+                let expected = "it ran||refused|no image";
+                assert_eq!(window.title(), expected);
             });
         }
     }

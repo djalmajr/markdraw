@@ -43,7 +43,7 @@ pub const SCHEME: &str = "markdraw-preview";
 /// The host of every preview on Windows, as `serve` gets it: the engine opens
 /// `http://<scheme>.<host>` there. The extra label keeps the address apart from
 /// the ones of the app. Keep it (`page_access.rs`).
-const WINDOWS_HOST: &str = "page.localhost";
+pub const WINDOWS_HOST: &str = "page.localhost";
 
 /// The name to register the scheme with. Tauri compares it with the scheme of a
 /// page letter by letter, and an engine does not: it serves the page all the same
@@ -487,7 +487,7 @@ port.onmessage=function(){stop();print()};port.postMessage('ready')},true)})()\
 
 /// A link to another window or a site opens in the browser of the person. The page
 /// cannot start a program, so it tells the page of the app, which opens the link
-/// if the person just clicked (`openLinkOfPage` in html-preview.tsx). On the
+/// if the person just clicked in the page (`openLinkOfPage` in html-preview.tsx). On the
 /// document, so that it comes after the listeners of the link and before the one
 /// that the opener plugin puts on the window.
 const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
@@ -498,7 +498,7 @@ var link=e.composedPath().find(function(n){return n.nodeName==='A'&&n.href});if(
 var base=document.querySelector('base[target]');\
 var target=link.getAttribute('target')||(base&&base.getAttribute('target'));\
 if(target!=='_blank'&&!e.ctrlKey&&!e.shiftKey)return;\
-if(!/^(https?|mailto|tel):/.test(link.href)||link.origin===location.origin)return;\
+if(!/^(https?|mailto):/.test(link.href)||link.origin===location.origin)return;\
 e.preventDefault();top.postMessage({type:'markdraw-open-link',url:link.href},'*')})})()\
 </script>";
 

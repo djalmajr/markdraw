@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import { allowHeld, heldInPage, keepHeldFocus, showNotice } from "../lib/held-address.ts";
+import { showToast } from "./ui/toast.tsx";
 
 interface PreviewTarget {
   token: string;
@@ -58,17 +59,73 @@ const OVERLAY_DEBOUNCE_MS = 350;
 const SANDBOX_FOLDER = "allow-scripts allow-same-origin allow-popups allow-forms allow-modals";
 const SANDBOX_SRCDOC = "allow-scripts allow-popups allow-forms allow-modals";
 
+/** How long an engine counts a click or a key as recent (5 s), and a bit more. */
+const CLICK_LASTS_MS = 6000;
+const MAX_LINK_LENGTH = 2048;
+
+/** When the app itself last got a click or a key, or used one of the page. */
+let clickOfApp = -Infinity;
+const noteClickOfApp = () => {
+  clickOfApp = performance.now();
+};
+
+/** Whether the person just clicked, or pressed a key, inside `frame`. The engine
+ *  tells it of the whole window only, so there is a doubt right after a click in
+ *  the app, and when the click may be of another frame. */
+function clickedInside(frame: HTMLIFrameElement): "yes" | "no" | "doubt" {
+  if (navigator.userActivation?.isActive !== true) return "no";
+  if (performance.now() - clickOfApp < CLICK_LASTS_MS) return "doubt";
+  const isOfFrame = Array.from(document.querySelectorAll("iframe")).every((other) => {
+    if (other === frame) return true;
+    try {
+      return other.contentWindow!.navigator.userActivation.isActive === false;
+    } catch {
+      return false; // Of another origin: it does not tell.
+    }
+  });
+  return isOfFrame ? "yes" : "doubt";
+}
+
+/** From when a page may ask again. */
+let mayAskAt = -Infinity;
+
+/** In doubt, the person says it, and sees the address. One notice at a time, so
+ *  that no page fills the screen; and none for the click that closed the last. */
+function askToOpen(url: string): void {
+  if (performance.now() < mayAskAt) return;
+  mayAskAt = Infinity;
+  showToast({
+    title: m.preview_link_title(),
+    description: url.length > 200 ? `${url.slice(0, 200)}…` : url,
+    duration: 10_000,
+    action: { label: m.preview_link_open(), onAction: () => openInBrowser(url) },
+    onDismiss: () => {
+      mayAskAt = performance.now() + CLICK_LASTS_MS;
+    },
+  });
+}
+
 /** The page asks the app to open a link in the browser: it has no command for
- *  that (`PREVIEW_LINKS` in html_preview.rs). Only right after a click or a key
- *  of the person, so a page cannot open sites by itself. The opener plugin takes
- *  the click on a link of the app, and checks the address again. */
-function openLinkOfPage(event: MessageEvent, pageUrl: string): void {
+ *  that (`PREVIEW_LINKS` in html_preview.rs). Only for a click inside the page,
+ *  and one link for each, so a page cannot open sites by itself. */
+function openLinkOfPage(event: MessageEvent, pageUrl: string, frame: HTMLIFrameElement): void {
   const data = event.data as { type?: unknown; url?: unknown } | null;
   if (data?.type !== "markdraw-open-link" || typeof data.url !== "string") return;
-  if (!pageUrl.startsWith(`${event.origin}/`) || navigator.userActivation?.isActive === false) return;
-  if (!/^(https?|mailto|tel):/i.test(data.url)) return;
+  if (!pageUrl.startsWith(`${event.origin}/`)) return;
+  if (data.url.length > MAX_LINK_LENGTH || !/^(https?|mailto):/i.test(data.url)) return;
+  const clicked = clickedInside(frame);
+  if (clicked === "no" || !URL.canParse(data.url)) return;
+  // As the browser reads it: a host with letters that look like others is plain.
+  const url = new URL(data.url).href;
+  if (clicked === "doubt") return askToOpen(url);
+  noteClickOfApp();
+  openInBrowser(url);
+}
+
+/** The opener plugin takes the click on a link of the app, and checks it again. */
+function openInBrowser(url: string): void {
   const link = document.createElement("a");
-  link.href = data.url;
+  link.href = url;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   link.hidden = true;
@@ -260,12 +317,25 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
         <For each={src() ? [src()!] : []}>
           {(url) => {
             const [loaded, setLoaded] = createSignal(false);
-            const onMessage = (event: MessageEvent) => openLinkOfPage(event, url);
+            let shown: HTMLIFrameElement | undefined;
+            const onMessage = (event: MessageEvent) => {
+              if (shown) openLinkOfPage(event, url, shown);
+            };
             window.addEventListener("message", onMessage);
-            onCleanup(() => window.removeEventListener("message", onMessage));
+            // What opened the page was a click in the app, from before these.
+            noteClickOfApp();
+            const inputs = ["pointerdown", "pointerup", "keydown"] as const;
+            for (const input of inputs) window.addEventListener(input, noteClickOfApp, true);
+            onCleanup(() => {
+              window.removeEventListener("message", onMessage);
+              for (const input of inputs) window.removeEventListener(input, noteClickOfApp, true);
+            });
             return (
               <iframe
-                ref={frameRef}
+                ref={(frame) => {
+                  shown = frame;
+                  frameRef(frame);
+                }}
                 class="html-preview-frame"
                 // The page is loaded, with the text of now: it can be exported.
                 data-ready={loaded() && pushed() === props.content ? "" : undefined}

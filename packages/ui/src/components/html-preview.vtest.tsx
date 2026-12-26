@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { createSignal } from "solid-js";
 import { cleanup, render } from "@solidjs/testing-library";
+import { toast } from "@ui-sdk/solid/toast";
 import { HtmlPreview, type HtmlPreviewFolderRoot } from "./html-preview.tsx";
+import { Toaster } from "./ui/toast.tsx";
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
@@ -116,8 +118,25 @@ describe("HtmlPreview", () => {
       const PAGE = "markdraw-preview://r0";
       const SITE = "https://example.com/a?b=c";
 
-      /** The links that the app itself was asked to open, as the opener plugin sees them. */
-      async function opened(steps: (say: (data: unknown, origin?: string) => void) => void, active = true) {
+      const LINK = { type: "markdraw-open-link", url: SITE };
+
+      interface Steps {
+        say: (data: unknown, origin?: string) => void;
+        /** What the engine tells of the window: a click in the app or in any page. */
+        engine: { isActive: boolean } | undefined;
+        /** A click in the app itself. */
+        clickApp: (type?: string) => void;
+        pass: (ms: number) => void;
+      }
+
+      let now = 1_000_000;
+      /** The notice that asks the person, when there is one. */
+      const notices = () => Array.from(document.querySelectorAll('[data-type="default"]')).filter((el) => el.textContent!.includes("wants to open"));
+      const button = (name: string) => Array.from(document.querySelectorAll("button")).find((el) => el.textContent === name)!;
+
+      /** The links that the app itself was asked to open, as the opener plugin sees
+       *  them. The person has the page open for a while, and clicks inside it. */
+      async function opened(run: (steps: Steps) => void | Promise<void>, wait = 60_000) {
         cleanup(); // The pages of the tests before.
         const links: string[] = [];
         const onClick = (event: Event) => {
@@ -126,35 +145,148 @@ describe("HtmlPreview", () => {
           event.preventDefault();
         };
         window.addEventListener("click", onClick);
-        vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { userActivation: { isActive: active } }));
-        const { unmount } = render(() => <HtmlPreview content="<p>x</p>" folderRoot={makeHost()} />);
-        const say = (data: unknown, origin = PAGE) => window.dispatchEvent(new MessageEvent("message", { data, origin }));
+        now += 60_000;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        const steps: Steps = {
+          say: (data, origin = PAGE) => window.dispatchEvent(new MessageEvent("message", { data, origin })),
+          engine: { isActive: true },
+          clickApp: (type = "pointerdown") => document.body.dispatchEvent(new Event(type, { bubbles: true })),
+          pass: (ms) => { now += ms; },
+        };
+        Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => steps.engine });
+        const { unmount } = render(() => <><HtmlPreview content="<p>x</p>" folderRoot={makeHost()} /><Toaster /></>);
         try {
           await tick();
-          steps(say);
+          steps.pass(wait);
+          await run(steps);
+          toast.dismiss();
           const whileShown = links.length;
           unmount();
-          say({ type: "markdraw-open-link", url: SITE });
+          steps.pass(60_000);
+          steps.say(LINK);
           expect(links).toHaveLength(whileShown);
           expect(document.querySelectorAll("a")).toHaveLength(0);
           return links;
         } finally {
           window.removeEventListener("click", onClick);
-          vi.unstubAllGlobals();
+          clock.mockRestore();
+          delete (navigator as { userActivation?: unknown }).userActivation;
         }
       }
 
       it("opens in the browser when the person clicks it", async () => {
-        expect(await opened((say) => say({ type: "markdraw-open-link", url: SITE }))).toEqual([SITE]);
+        expect(await opened(({ say }) => say(LINK))).toEqual([SITE]);
+        const mail = "mailto:a@example.com";
+        expect(await opened(({ say }) => say({ ...LINK, url: mail }))).toEqual([mail]);
       });
 
-      it("opens nothing that the person did not click, nor for another page, nor another kind of address", async () => {
-        expect(await opened((say) => say({ type: "markdraw-open-link", url: SITE }), false)).toEqual([]);
-        expect(await opened((say) => {
-          for (const origin of ["https://example.com", "markdraw-preview://r", "null", ""]) say({ type: "markdraw-open-link", url: SITE }, origin);
-          for (const url of ["file:///etc/hosts", "javascript:void 0", "/a", "", 1, null]) say({ type: "markdraw-open-link", url });
+      it("opens nothing for another page, nor another kind of address, nor a very long one", async () => {
+        const long = `${SITE}&d=`.padEnd(2048, "x");
+        expect(await opened(({ say, pass }) => {
+          for (const origin of ["https://example.com", "markdraw-preview://r", "null", ""]) say(LINK, origin);
+          for (const url of ["file:///etc/hosts", "javascript:void 0", "tel:123", "/a", "", 1, null, `${long}x`]) say({ ...LINK, url });
           for (const data of [null, "markdraw-open-link", { url: SITE }]) say(data);
+          // None of them took the place of the good one.
+          say({ ...LINK, url: long });
+          pass(60_000);
+          say(LINK);
+        })).toEqual([long, SITE]);
+      });
+
+      it("opens nothing when nobody clicked, or when the engine cannot tell", async () => {
+        expect(await opened((steps) => {
+          steps.engine = { isActive: false };
+          steps.say(LINK);
+          steps.engine = undefined;
+          steps.say(LINK);
         })).toEqual([]);
+      });
+
+      it("asks, and opens only what the person accepts, when the click may be of the app", async () => {
+        expect(await opened(async ({ say, clickApp, pass }) => {
+          clickApp();
+          for (let i = 0; i < 200; i++) say({ ...LINK, url: `https://exam\u0440le.com/${i}` });
+          await tick();
+          expect(notices()).toHaveLength(1);
+          // The host as the browser goes to it, and not letters that look like others.
+          expect(notices()[0]!.textContent).toContain("https://xn--examle-erf.com/0");
+          button("Open").click();
+          await tick(400);
+          expect(notices()).toHaveLength(0);
+          // The click that closed it does not bring another.
+          say(LINK);
+          await tick();
+          expect(notices()).toHaveLength(0);
+          pass(6000);
+          clickApp();
+          say(LINK);
+          await tick();
+          expect(notices()).toHaveLength(1);
+        })).toEqual(["https://xn--examle-erf.com/0"]);
+      });
+
+      it("asks nothing when nobody clicked", async () => {
+        expect(await opened(async (steps) => {
+          steps.clickApp();
+          steps.engine = { isActive: false };
+          steps.say(LINK);
+          await tick();
+          expect(notices()).toHaveLength(0);
+        })).toEqual([]);
+      });
+
+      it("opens nothing for the click that opened the page", async () => {
+        expect(await opened(({ say, pass }) => {
+          say(LINK);
+          pass(5000);
+          say(LINK);
+        }, 0)).toEqual([]);
+      });
+
+      it.each(["pointerdown", "pointerup", "keydown"])("opens nothing after the %s of the app, until it is over", async (type) => {
+        expect(await opened(({ say, clickApp, pass }) => {
+          clickApp(type);
+          say(LINK);
+          pass(5000);
+          say(LINK);
+          expect(document.querySelectorAll("a")).toHaveLength(0);
+          pass(5000);
+          say({ ...LINK, url: `${SITE}&after` });
+        })).toEqual([`${SITE}&after`]);
+      });
+
+      it("opens one link for each click", async () => {
+        const other = "https://example.com/other";
+        expect(await opened(({ say, pass }) => {
+          for (let i = 0; i < 200; i++) say(LINK);
+          pass(5000);
+          say(LINK);
+          pass(60_000);
+          say({ ...LINK, url: other });
+        })).toEqual([SITE, other]);
+      });
+
+      it("opens nothing when the click may be of another frame", async () => {
+        const frame = document.createElement("iframe");
+        const other = (navigatorOfFrame: () => unknown) =>
+          Object.defineProperty(frame, "contentWindow", {
+            configurable: true,
+            get: () => ({ get navigator() { return navigatorOfFrame(); } }),
+          });
+        document.body.append(frame);
+        try {
+          // The page of a drawing, which the person clicked.
+          other(() => ({ userActivation: { isActive: true } }));
+          expect(await opened(({ say }) => say(LINK))).toEqual([]);
+          // A page of another origin, which does not tell.
+          other(() => { throw new DOMException("Blocked", "SecurityError"); });
+          expect(await opened(({ say }) => say(LINK))).toEqual([]);
+          // One that the person did not click.
+          other(() => ({ userActivation: { isActive: false } }));
+          expect(await opened(({ say }) => say(LINK))).toEqual([SITE]);
+        } finally {
+          frame.remove();
+        }
       });
 
       // The script of html_preview.rs itself.
@@ -186,6 +318,7 @@ describe("HtmlPreview", () => {
         expect(click(SITE, null)).toEqual([0, false]);
         expect(click(`${PAGE}/other.html`, "_blank")).toEqual([0, false]);
         expect(click("javascript:void 0", "_blank")).toEqual([0, false]);
+        expect(click("tel:123", "_blank")).toEqual([0, false]);
         expect(click(SITE, "_blank", { button: 1 })).toEqual([0, false]);
         expect(click(SITE, "_blank", { defaultPrevented: true })).toEqual([0, true]);
       });
