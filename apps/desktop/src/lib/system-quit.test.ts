@@ -1,8 +1,9 @@
-// The system asks the app to end (MRK-193): from the event to what the system
+// The system asks the app to end (MRK-193, 335, 336): from the event to what the system
 // hears, what is on the disk and what the person is asked. What the system does
 // with each answer, and when the page says nothing, is in `system_quit.rs`.
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createRoot, flush } from "solid-js";
+import { isServer } from "@solidjs/web";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
 
@@ -18,7 +19,15 @@ let held: Promise<void> | undefined;
 let waits = true;
 /** The command that answers the system fails. */
 let broken = false;
-let listeners: ((event: { payload: number }) => void)[] = [];
+let listeners: { event: string; handler: (event: { payload: number }) => void }[] = [];
+/** The requests whose question is over. */
+let overs: number[] = [];
+/** What the system was told about unsaved text, before it asks anything. */
+let told: (string | null)[] = [];
+/** The system reads that (Windows). */
+let isRead = true;
+/** Holds the answer to it. */
+let tellHeld: Promise<void> | undefined;
 
 async function write(path: string, content: string) {
   await held;
@@ -36,6 +45,15 @@ mock.module("@tauri-apps/api/core", () => ({
   invoke: async (command: string, args: Record<string, string>) => {
     if (command === "read_file") return disk.get(args.path!);
     if (command === "write_file") return write(args.path!, args.content!);
+    if (command === "system_quit_over") {
+      overs.push(args.request as unknown as number);
+      return;
+    }
+    if (command === "session_unsaved") {
+      told.push(args.reason ?? null);
+      await tellHeld;
+      return isRead;
+    }
     if (command !== "system_quit_answer") throw new Error(`unexpected ${command}`);
     if (broken) throw new Error("no command");
     log.push(`${args.said} ${args.request}`);
@@ -45,8 +63,8 @@ mock.module("@tauri-apps/api/core", () => ({
 mock.module("@tauri-apps/api/event", () => ({
   emit: async () => {},
   listen: async (event: string, handler: (event: { payload: number }) => void) => {
-    if (event === "system-quit") listeners.push(handler);
-    return () => { listeners = listeners.filter((other) => other !== handler); };
+    listeners.push({ event, handler });
+    return () => { listeners = listeners.filter((other) => other.handler !== handler); };
   },
 }));
 mock.module("./fs.ts", () => ({
@@ -65,9 +83,10 @@ mock.module("./fs.ts", () => ({
 }));
 
 const { createQuit } = await import("./quit.ts");
-const { listenToSystemQuit } = await import("./system-quit.ts");
+const { listenToSystemQuit, tellUnsaved } = await import("./system-quit.ts");
 const { drawingFiles } = await import("../components/drawing-files.ts");
 const { SCRATCH_ROOT_ID } = await import("./scratch.ts");
+const { setLocale } = await import("@markdraw/i18n/runtime");
 
 const NOTES = "/work/notes.md";
 const DRAWING = "/work/one.excalidraw";
@@ -105,6 +124,7 @@ function start() {
       isInstalling: () => installing,
       exit: async (code) => { log.push(`exit ${code}`); },
     });
+    tellUnsaved(quit.isUnsaved);
     /** A document on the screen with `text` over the `saved` one. */
     const type = (rootId: string, name: string, text: string, saved: string) => {
       const entry = { kind: "file" as const, name, path: name };
@@ -115,12 +135,17 @@ function start() {
       pane.setEditorContent(text);
       flush();
     };
-    return { ...quit, type };
+    return { ...quit, type, manager };
   });
 }
 
 /** The system asks, as `mac_quit.rs` does. */
-const systemAsks = (request: number) => { for (const listener of listeners) listener({ payload: request }); };
+const systemSends = (name: string, request: number) => {
+  for (const { event, handler } of listeners) if (event === name) handler({ payload: request });
+};
+const systemAsks = (request: number) => systemSends("system-quit", request);
+/** The system ends the app after this, as `linux_quit.rs` and `win_quit.rs` do. */
+const systemEnds = (request: number) => systemSends("system-end", request);
 /** Longer than the wait for the page of a drawing. */
 const settled = () => pause(300);
 
@@ -132,12 +157,17 @@ beforeEach(async () => {
   waits = true;
   broken = false;
   listeners = [];
+  overs = [];
+  told = [];
+  isRead = true;
+  tellHeld = undefined;
+  setLocale("en", { reload: false });
   question = Promise.withResolvers();
   dialogOpen = false;
   installing = false;
   localStorage.clear();
   app = start();
-  listenToSystemQuit(app.systemQuit);
+  listenToSystemQuit(app);
   await pause();
 });
 afterEach(async () => {
@@ -310,5 +340,215 @@ describe("the system asks the app to end", () => {
     expect(performance.now() - before).toBeLessThan(2_500);
     await pause(20);
     expect(log).toEqual(["working 1", "keep 1", "show", `ask ${NOTES}`]);
+  });
+});
+
+describe("the reason on the screen of the system", () => {
+  it("goes away when there was nothing to ask", async () => {
+    app.type("/work", "notes.md", "new", "old");
+    systemAsks(1);
+    await settled();
+    expect(overs).toEqual([1]);
+  });
+
+  for (const answer of [false, true]) {
+    it(`stays until the person answers ${answer ? "Quit" : "Cancel"}, for each request`, async () => {
+      app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "only here", "");
+      systemAsks(1);
+      await settled();
+      systemAsks(2);
+      await settled();
+      expect(overs).toEqual([]);
+      question.resolve(answer);
+      await settled();
+      expect(overs.toSorted()).toEqual([1, 2]);
+    });
+  }
+
+  it("a second shut down, after a cancelled one, asks again", async () => {
+    app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "only here", "");
+    systemAsks(1);
+    await settled();
+    question.resolve(false);
+    await settled();
+    question = Promise.withResolvers();
+    log = [];
+    systemAsks(2);
+    await settled();
+    expect(log).toEqual(["working 2", "keep 2", "show", "ask drafts"]);
+    expect(overs).toEqual([1]);
+  });
+
+  it("waits for a Quit of the app that already runs", async () => {
+    const gate = Promise.withResolvers<void>();
+    held = gate.promise;
+    app.type("/work", "notes.md", "new", "old");
+    void app.quit();
+    await pause(20);
+    systemAsks(1);
+    await pause(20);
+    expect(overs).toEqual([]);
+    gate.resolve();
+    await settled();
+    expect(overs).toEqual([1]);
+  });
+});
+
+describe("the system ends the app whatever it says", () => {
+  it("a clean app is ready", async () => {
+    systemEnds(1);
+    await settled();
+    expect(log).toEqual(["ready 1"]);
+  });
+
+  it("writes the text of both panes and the drawing, and asks nothing", async () => {
+    disk.set("/work/other.md", "old");
+    app.type("/work", "notes.md", "new", "old");
+    app.manager.splitFromActive();
+    flush();
+    const right = app.manager.panes()[1]!;
+    const entry = { kind: "file" as const, name: "other.md", path: "other.md" };
+    right.tabs.openTab(entry, "/work");
+    right.setSelectedFile(entry);
+    right.setSelectedRootId("/work");
+    right.setSavedContent("old");
+    right.setEditorContent("right");
+    flush();
+    const drawing = drawingFiles.open(DRAWING, () => {});
+    await drawing.read();
+    drawing.change(scene("two"));
+    systemEnds(1);
+    await settled();
+    expect(log.at(-1)).toBe("ready 1");
+    expect(log.slice(0, -1).toSorted()).toEqual([`write ${NOTES}`, `write ${DRAWING}`, "write /work/other.md"].toSorted());
+    expect([disk.get(NOTES), disk.get("/work/other.md")]).toEqual(["new", "right"]);
+    expect(disk.get(DRAWING)).toContain("two");
+  });
+
+  it("a draft is neither written nor asked about", async () => {
+    app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "only here", "");
+    const before = new Map(disk);
+    systemEnds(1);
+    await settled();
+    expect(log).toEqual(["ready 1"]);
+    expect(disk).toEqual(before);
+  });
+
+  it("does not wait for a question that is open", async () => {
+    app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "only here", "");
+    systemAsks(1);
+    await settled();
+    app.type("/work", "notes.md", "new", "old");
+    log = [];
+    systemEnds(2);
+    await settled();
+    expect(log).toEqual([`write ${NOTES}`, "ready 2"]);
+  });
+
+  it("leaves alone a text that the person accepted to lose", async () => {
+    refused.add(NOTES);
+    app.type("/work", "notes.md", "new", "old");
+    systemAsks(1);
+    await settled();
+    question.resolve(true);
+    await settled();
+    refused.clear();
+    log = [];
+    systemEnds(2);
+    await settled();
+    expect(log).toEqual(["ready 2"]);
+    expect(disk.get(NOTES)).toBe("old");
+  });
+
+  it("lets an update that is being installed have all the time", async () => {
+    installing = true;
+    app.type("/work", "notes.md", "new", "old");
+    systemEnds(1);
+    await settled();
+    expect(log).toEqual([`write ${NOTES}`]);
+  });
+});
+
+const KNOWS = "the system knows about unsaved text before it asks";
+// `bun test` loads the Solid of the server, where no effect runs. As in
+// folder.test.ts, these run again with the one of the browser.
+it.skipIf(!isServer)(KNOWS, async () => {
+  const child = Bun.spawn({
+    cmd: [process.execPath, "test", "--conditions", "browser", "./src/lib/system-quit.test.ts", "-t", KNOWS],
+    cwd: `${import.meta.dir}/../..`,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+  expect(out).toContain("6 pass");
+  expect(code, out).toBe(0);
+}, 30_000);
+
+describe.skipIf(isServer)(KNOWS, () => {
+  const REASON = "There is text or a drawing that is not saved.";
+
+  it("hears first that a page that opens has nothing unsaved", () => {
+    expect(told).toEqual([null]);
+  });
+
+  it("hears about a key in the same turn, and once until it is saved", async () => {
+    app.type("/work", "notes.md", "old", "old");
+    const pane = app.manager.activePane();
+    pane.setEditorContent("old and");
+    // No timer, not even of zero: only what the page does before it lets go.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(told).toEqual([null, REASON]);
+    pane.setEditorContent("old and new");
+    await pause();
+    expect(told).toEqual([null, REASON]);
+    pane.setSavedContent("old and new");
+    await pause();
+    expect(told).toEqual([null, REASON, null]);
+  });
+
+  it("hears about a stroke in the same turn", async () => {
+    const drawing = drawingFiles.open(DRAWING, () => {});
+    await drawing.read();
+    let turnIsOver = false;
+    setTimeout(() => { turnIsOver = true; });
+    drawing.change(scene("two"));
+    for (let i = 0; i < 20 && told.length < 2; i++) await Promise.resolve();
+    expect([told, turnIsOver]).toEqual([[null, REASON], false]);
+  });
+
+  it("hears about a draft, in the language of the app, and not about an empty one", async () => {
+    app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "", "");
+    await pause();
+    expect(told).toEqual([null]);
+    setLocale("pt-BR", { reload: false });
+    app.type(SCRATCH_ROOT_ID, "Untitled-1.md", "only here", "");
+    await pause();
+    expect(told).toEqual([null, "Há texto ou desenho que não foi salvo."]);
+  });
+
+  it("an answer that is late never leaves an older state behind", async () => {
+    const gate = Promise.withResolvers<void>();
+    tellHeld = gate.promise;
+    app.type("/work", "notes.md", "new", "old");
+    await pause();
+    app.manager.activePane().setSavedContent("new");
+    await pause();
+    // The second one waits for the first.
+    expect(told).toEqual([null, REASON]);
+    gate.resolve();
+    await pause();
+    expect(told).toEqual([null, REASON, null]);
+  });
+
+  it("tells nothing more where the system does not read it", async () => {
+    dispose();
+    told = [];
+    isRead = false;
+    app = start();
+    await pause();
+    app.type("/work", "notes.md", "new", "old");
+    await pause();
+    expect(told).toEqual([null]);
   });
 });

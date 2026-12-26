@@ -11,6 +11,8 @@ coverage:
   - `packages/ui/src/composables/desktop-leaving.vtest.ts`
   - `apps/desktop/src/lib/system-quit.test.ts`
   - `tests/e2e/mac/system-quit.ts`
+  - `tests/e2e/session-end/linux.ts`
+  - `tests/e2e/session-end/windows.ts`
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
@@ -22,6 +24,9 @@ files:
   - apps/desktop/src/lib/window-close.ts
   - apps/desktop/src/lib/quit.ts
   - apps/desktop/src/lib/system-quit.ts
+  - apps/desktop/src-tauri/src/system_quit.rs
+  - apps/desktop/src-tauri/src/win_quit.rs
+  - apps/desktop/src-tauri/src/linux_quit.rs
   - apps/desktop/src/lib/window-frame.ts
   - apps/desktop/src/lib/hyprland-maximize.ts
   - apps/desktop/src/lib/navigation.ts
@@ -40,6 +45,8 @@ skip:
   - 7 it closes or hides the window
   - 8 it closes or hides the window
   - 9 it closes the app, and only macOS has it
+  - 10 it ends the session of Windows
+  - 11 it closes the app from outside of it
 ---
 
 ## Objetivo do usuário
@@ -57,6 +64,8 @@ Alcançar as ações de nível de aplicativo.
    - Um desenho entra na mesma pergunta, pelo nome do arquivo, quando outro programa mudou o arquivo, o disco não aceitou a escrita ou ela não terminou em 2 segundos. **Clicar em "Cancel"** → o desenho continua no aplicativo; se o disco ainda recusa, um aviso diz o motivo, uma vez por arquivo, e o desenho é salvo sem outro traço quando o disco voltar a aceitar (uma nova tentativa a cada 5 segundos, também depois de outro traço, de `Ctrl+S` ou com outra aba na tela). Se outro programa apagou o arquivo, ele só é criado de novo com um gesto da pessoa: um traço, `Ctrl+S` ou "Save and close". Com o arquivo mudado por outro programa, a faixa sobre o desenho continua esperando a escolha.
    - Traços feitos em um rascunho de desenho com a pergunta aberta não estavam nela: depois de **"Quit"**, o aplicativo pergunta outra vez.
 9. Variação (macOS): **"Quit" no menu do ícone do Dock**, encerrar a sessão, reiniciar ou desligar → o mesmo que o "Quit" do menu nativo. O sistema espera no máximo 2 segundos. Se algo seria perdido, o aplicativo fica aberto e faz a pergunta, e o macOS cancela o fim da sessão: depois de responder, a pessoa pede de novo. Se a página não responde, o aplicativo termina.
+10. Variação (Windows): **sair da conta, reiniciar ou desligar** → com tudo no disco, o aplicativo não atrasa nada. Se há texto ou desenho ainda não salvo, ele segura o fim da sessão, com o motivo na tela do Windows ("There is text or a drawing that is not saved.", no idioma do aplicativo), e escreve o que é seguro. Se nada mais seria perdido, ele termina sozinho. Se sobra um rascunho ou um arquivo que não pôde ser salvo, a janela aparece com a pergunta de sempre, também quando estava na bandeja; depois da resposta, o motivo sai da tela. **Escolher "desligar mesmo assim" no Windows** → o aplicativo escreve o que pode, por no máximo 2 segundos, e termina; o rascunho é perdido. Um desligamento crítico e um instalador que troca os arquivos do aplicativo nunca são segurados.
+11. Variação (Linux): **o sistema, um terminal que fecha ou `Ctrl+C` nele termina o aplicativo** (SIGTERM, SIGHUP, SIGINT) → o texto e o desenho mudados logo antes são escritos, por no máximo 2 segundos, e o aplicativo termina, também com a página travada. Isso vale também quando o sinal chega a todos os processos do aplicativo, como nesses três casos: o processo da página, que tem o texto, só termina depois de escrito o que podia ser salvo. Aqui nada pode ser cancelado: não há pergunta, e **um rascunho é perdido**, porque o texto não salvo vive só na memória e nunca vai para o disco sozinho. Um segundo SIGTERM ou SIGINT termina na hora. Quando a área de trabalho fecha as janelas antes (o Plasma 6 faz isso), vale o passo 5 ou 6: com a preferência "Quit app", a pergunta aparece antes.
 
 ## Resultado esperado
 Os itens de menu disparam os mesmos comandos da paleta. O menu da barra é caminhável; a barra de menu nativa, a bandeja e os controles da janela são superfícies do sistema operacional, não dirigíveis pela ponte e2e — por isso o fluxo é parcial.
