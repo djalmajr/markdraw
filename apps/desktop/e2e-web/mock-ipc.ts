@@ -125,6 +125,11 @@ export function installE2eWebMock(): void {
         servedOnce(cmd);
         return true;
       }
+      // False: nobody reads it here, as on Linux and macOS.
+      case "session_unsaved": {
+        servedOnce(cmd);
+        return false;
+      }
       case "files_sent_to_open":
       case "get_startup_args": {
         servedOnce(cmd);

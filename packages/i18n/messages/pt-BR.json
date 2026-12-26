@@ -169,6 +169,7 @@
   "quit_files_description": "Estes arquivos têm alterações que não foram salvas e serão perdidas ao sair: {list}. Sair mesmo assim?",
   "quit_drafts_and_files_description": "Há rascunhos não salvos, e estes arquivos têm alterações que não foram salvas: {list}. Tudo isso será perdido ao sair. Sair mesmo assim?",
   "quit_confirm": "Sair",
+  "session_end_unsaved": "Há texto ou desenho que não foi salvo.",
   "draft_save_title": "Salvar rascunho?",
   "draft_save_description": "\"{name}\" é um rascunho não salvo. Salvar antes de fechar?",
   "drawing_address_kept": "Parte deste desenho não é mostrada, porque carregaria de um endereço. Ela continua no arquivo.",

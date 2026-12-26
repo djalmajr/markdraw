@@ -169,6 +169,7 @@
   "quit_files_description": "These files have changes that were not saved and will be lost if you quit: {list}. Quit anyway?",
   "quit_drafts_and_files_description": "You have unsaved drafts, and these files have changes that were not saved: {list}. All of this will be lost if you quit. Quit anyway?",
   "quit_confirm": "Quit",
+  "session_end_unsaved": "There is text or a drawing that is not saved.",
   "draft_save_title": "Save draft?",
   "draft_save_description": "\"{name}\" is an unsaved draft. Save it before closing?",
   "drawing_address_kept": "Part of this drawing is not shown, because it would load from an address. It stays in the file.",

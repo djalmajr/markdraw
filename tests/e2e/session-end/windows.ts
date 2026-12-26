@@ -1,0 +1,250 @@
+// MRK-335, on Windows: the two messages of the end of a session go to every top-level
+// window of the built app, and this reads the answers, what is on the disk and how it
+// ends. tao ends the process in a window of its own, so the cases that end the session
+// run twice: with the main window as the first one to hear it, and as the last one.
+// The job `session-end` of `windows-app.yml` runs it.
+//
+//   bun tests/e2e/session-end/windows.ts <program> [cases]
+//
+// What <program> is: app.ts. The messages are sent by a program, not by Windows:
+// this does not prove what the screen of Windows shows, that a shut down goes on once
+// the app is gone, nor the time that Windows gives. No session ends here.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { check, DRAFT, EDITOR, until, type App } from "./app.ts";
+
+const FORCED = { closeApp: 0x1, critical: 0x4000_0000 };
+/** The answer must not wait for the page. */
+const ANSWER_MS = 500;
+/** Two seconds for the page, and the end of the process. */
+const LIMIT_MS = 3_000;
+/** A page with nothing to write answers at once: far from the two seconds of a silent
+ *  one, and enough for the end of the process. */
+const CLEAN_MS = 1_500;
+/** The window in which tao ends the process. */
+const TAO_WINDOW = "Tao Thread Event Target";
+
+/** Which place the main window has among those that hear a message. */
+type Order = "first" | "last";
+const REASON = "There is text or a drawing that is not saved.";
+
+const textOf = (app: App) => readFileSync(app.file, "utf8");
+
+/** Talks to Windows for the check: the messages, the reason, and a file that is taken. */
+class Windows {
+  private rest = "";
+  private readonly reader;
+  private constructor(private readonly child: Bun.Subprocess<"pipe", "pipe", "inherit">, private readonly order: Order) {
+    this.reader = child.stdout.getReader();
+  }
+
+  static async start(pid: number, order: Order): Promise<Windows> {
+    const script = join(import.meta.dir, "windows-messages.ps1");
+    const windows = new Windows(Bun.spawn(
+      ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, String(pid)],
+      { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
+    ), order);
+    const said = await windows.line();
+    if (said !== "ready") throw new Error(`PowerShell said ${said}`);
+    const classes = (await windows.tell("classes")).split("|");
+    if (!classes.includes(TAO_WINDOW)) throw new Error(`no window of tao: this proves nothing (${classes.join(", ")})`);
+    return windows;
+  }
+
+  private async line(): Promise<string> {
+    while (!this.rest.includes("\n")) {
+      const { value, done } = await this.reader.read();
+      if (done) throw new Error("PowerShell ended");
+      this.rest += new TextDecoder().decode(value);
+    }
+    const end = this.rest.indexOf("\n");
+    const line = this.rest.slice(0, end).trim();
+    this.rest = this.rest.slice(end + 1);
+    return line;
+  }
+
+  async tell(command: string): Promise<string> {
+    this.child.stdin.write(`${command}\n`);
+    await this.child.stdin.flush();
+    const said = await this.line();
+    if (said.startsWith("error")) throw new Error(`${command}: ${said}`);
+    return said;
+  }
+
+  /** `WM_QUERYENDSESSION`: whether the app lets the session end. */
+  async mayEnd(flags = 0, limit = ANSWER_MS): Promise<boolean> {
+    const [answer, ms] = (await this.tell(`query ${this.order} ${flags}`)).split(" ").map(Number);
+    if (ms! > limit) throw new Error(`the answer took ${ms} ms`);
+    return answer !== 0;
+  }
+
+  /** `WM_ENDSESSION`. */
+  end = (isEnding: boolean, flags = 0) => this.tell(`end ${this.order} ${isEnding ? 1 : 0} ${flags}`);
+
+  reason = async () => (await this.tell("reason")).replace(/^=/, "");
+
+  async stop(): Promise<void> {
+    await this.child.stdin.end();
+    await this.child.exited;
+  }
+}
+
+/** Opens the file, and gives the helper to `run`. */
+const withWindows = (run: (app: App, windows: Windows) => Promise<string>, order: Order = "first") => async (app: App) => {
+  await app.open();
+  const windows = await Windows.start(app.pid, order);
+  try {
+    return await run(app, windows);
+  } finally {
+    await windows.stop();
+  }
+};
+
+function expect(what: string, found: unknown, wanted: unknown): void {
+  if (found !== wanted) throw new Error(`${what}: ${JSON.stringify(found)}, not ${JSON.stringify(wanted)}`);
+}
+
+async function endsInTime(app: App, since: number, limit = LIMIT_MS): Promise<string> {
+  await app.ends();
+  const ms = Date.now() - since;
+  if (ms > limit) throw new Error(`it took ${ms} ms to end`);
+  return `ended after ${ms} ms with code 0`;
+}
+
+async function typeLast(app: App): Promise<void> {
+  await app.type("typed just now");
+  if (textOf(app) !== "old\n") throw new Error("the autosave came first: this proves nothing");
+}
+
+function savedLast(app: App): void {
+  if (!textOf(app).includes("typed just now")) throw new Error(`the disk has ${JSON.stringify(textOf(app))}`);
+}
+
+/** The system ends the app whatever it says: yes at once, and the text is written. */
+const forced = (flags: number, order: Order) => withWindows(async (app, windows) => {
+  await typeLast(app);
+  expect("the session may end", await windows.mayEnd(flags), true);
+  expect("the reason", await windows.reason(), "");
+  const since = Date.now();
+  await windows.end(true, flags);
+  const said = await endsInTime(app, since);
+  savedLast(app);
+  return `${said}, with the text on the disk`;
+}, order);
+
+const cleanApp = (order: Order) => withWindows(async (app, windows) => {
+  expect("the session may end", await windows.mayEnd(), true);
+  expect("the reason", await windows.reason(), "");
+  // Another program cancelled it.
+  await windows.end(false);
+  await Bun.sleep(1_000);
+  expect("the app runs", app.isRunning, true);
+  expect("the session may end", await windows.mayEnd(), true);
+  const since = Date.now();
+  await windows.end(true);
+  // The page is asked here too, and has nothing to write.
+  return endsInTime(app, since, CLEAN_MS);
+}, order);
+
+/** A draft holds the session, and the person ends it all the same. */
+const shutDownAnyway = (order: Order) => withWindows(async (app, windows) => {
+  await app.openDraft();
+  expect("the session may end", await windows.mayEnd(), false);
+  await app.staysWithOneQuestion("draft");
+  const since = Date.now();
+  await windows.end(true);
+  return endsInTime(app, since);
+}, order);
+
+const criticalWithPageThatHangs = (order: Order) => withWindows(async (app, windows) => {
+  await app.read("setTimeout(() => { for (;;); }, 100); return true;");
+  await Bun.sleep(500);
+  expect("the session may end", await windows.mayEnd(FORCED.critical), true);
+  const since = Date.now();
+  await windows.end(true, FORCED.critical);
+  return endsInTime(app, since);
+}, order);
+
+const stillStarting = (order: Order) => async (app: App) => {
+  const windows = await Windows.start(app.pid, order);
+  try {
+    // The thread of the window is still making the app.
+    expect("the session may end", await windows.mayEnd(0, 10_000), true);
+    const since = Date.now();
+    await windows.end(true);
+    return await endsInTime(app, since);
+  } finally {
+    await windows.stop();
+  }
+};
+
+await check("win32", "session-end", {
+  "clean-app": cleanApp("first"),
+  "clean-app-main-last": cleanApp("last"),
+  // It holds the session for as long as the write takes, and then goes by itself.
+  "last-text": withWindows(async (app, windows) => {
+    await typeLast(app);
+    const since = Date.now();
+    expect("the session may end", await windows.mayEnd(), false);
+    const said = await endsInTime(app, since);
+    savedLast(app);
+    return `${said}, with the text on the disk`;
+  }),
+  "last-text-installer": forced(FORCED.closeApp, "first"),
+  "last-text-installer-main-last": forced(FORCED.closeApp, "last"),
+  "last-text-critical": forced(FORCED.critical, "first"),
+  "last-text-critical-main-last": forced(FORCED.critical, "last"),
+  "draft": withWindows(async (app, windows) => {
+    await app.openDraft();
+    expect("the session may end", await windows.mayEnd(), false);
+    expect("the reason", await windows.reason(), REASON);
+    expect("the session may end, asked twice", await windows.mayEnd(), false);
+    await windows.end(false);
+    await app.staysWithOneQuestion("draft");
+    expect("the reason with the question open", await windows.reason(), REASON);
+    await app.press("Cancel");
+    await until("the reason to go away", 5_000, async () => (await windows.reason()) === "");
+    if (await app.read(`return ${EDITOR}.textContent;`) !== DRAFT) throw new Error("the draft is gone after Cancel");
+    // A second shut down, later.
+    expect("the session may end, later", await windows.mayEnd(), false);
+    expect("the reason, later", await windows.reason(), REASON);
+    await app.staysWithOneQuestion("draft");
+    const since = Date.now();
+    await app.press("Quit");
+    return endsInTime(app, since);
+  }),
+  "shut-down-anyway": shutDownAnyway("first"),
+  "shut-down-anyway-main-last": shutDownAnyway("last"),
+  "file-not-saved": withWindows(async (app, windows) => {
+    await windows.tell(`take ${app.file}`);
+    await app.type("refused");
+    expect("the session may end", await windows.mayEnd(), false);
+    await app.staysWithOneQuestion("notes.md");
+    expect("the reason", await windows.reason(), REASON);
+    return "asked about the file";
+  }),
+  "hidden-window": withWindows(async (app, windows) => {
+    await app.openDraft();
+    const isVisible = () => app.bridge.invoke("plugin:window|is_visible", { label: "main" });
+    await app.bridge.invoke("hide_main_window");
+    await until("the window to hide", 5_000, async () => (await isVisible()) === false);
+    expect("the session may end", await windows.mayEnd(), false);
+    // Windows does not wait for an app that shows no window.
+    expect("a window on the screen", await windows.tell("visible"), "1");
+    await app.staysWithOneQuestion("draft");
+    return "the window came back with the question";
+  }),
+  "page-that-hangs": withWindows(async (app, windows) => {
+    await app.openDraft();
+    await app.read("setTimeout(() => { for (;;); }, 100); return true;");
+    await Bun.sleep(500);
+    const since = Date.now();
+    expect("the session may end", await windows.mayEnd(), false);
+    return endsInTime(app, since);
+  }),
+  // The page says nothing, and the windows share one limit.
+  "page-that-hangs-critical": criticalWithPageThatHangs("first"),
+  "page-that-hangs-critical-main-last": criticalWithPageThatHangs("last"),
+  "still-starting": stillStarting("first"),
+  "still-starting-main-last": stillStarting("last"),
+});

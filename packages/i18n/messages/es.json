@@ -169,6 +169,7 @@
   "quit_files_description": "Estos archivos tienen cambios que no se guardaron y se perderán al salir: {list}. ¿Salir de todos modos?",
   "quit_drafts_and_files_description": "Hay borradores sin guardar, y estos archivos tienen cambios que no se guardaron: {list}. Todo esto se perderá al salir. ¿Salir de todos modos?",
   "quit_confirm": "Salir",
+  "session_end_unsaved": "Hay texto o un dibujo sin guardar.",
   "draft_save_title": "¿Guardar el borrador?",
   "draft_save_description": "\"{name}\" es un borrador sin guardar. ¿Guardarlo antes de cerrar?",
   "drawing_address_kept": "Parte de este dibujo no se muestra, porque se cargaría desde una dirección. Sigue en el archivo.",
