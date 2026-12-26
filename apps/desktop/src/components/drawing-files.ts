@@ -8,9 +8,13 @@
 // just before each write, and compared with the text the canvas was opened with
 // or that the app wrote since. A change that would replace another text is held
 // until the person chooses, or until the file has the old text again.
+//
+// The page of the drawing tells only a part of the file (MRK-294). The rest comes
+// from the text the file has at the moment of the write.
 import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { FSEntry } from "@markdraw/core/types.ts";
+import { sceneIntoFile } from "@markdraw/diagram/scene.ts";
 import type { Scene } from "./excalidraw-frame.tsx";
 import { readFileOnDisk, type FileOnDisk } from "../lib/file-on-disk.ts";
 import { joinRelative } from "../lib/fs-paths.ts";
@@ -183,8 +187,9 @@ function isSameDrawing(a: string, b: string): boolean {
 export interface DrawingFile {
   /** The text of the file, or the change that is still on its way to it. */
   read: () => Promise<string>;
-  /** Writes `content` after a short delay; a newer change replaces it. */
-  change: (content: string) => void;
+  /** Writes `scene`, the text of a drawing with only what the canvas told, after a
+   *  short delay; a newer change replaces it. */
+  change: (scene: string) => void;
   /** Forgets a change that was not written yet. One that the disk refused stays
    *  in memory, but is not written by itself. */
   discard: () => void;
@@ -194,10 +199,16 @@ export interface DrawingFile {
 
 interface Change {
   path: string;
-  content: string;
-  /** Place of `content` among all the changes: a higher one is newer. */
+  /** What the canvas told. */
+  scene: string;
+  /** The last text of the file that is a drawing: what the canvas did not tell
+   *  comes from it. */
+  base?: string;
+  /** `scene` in `base`, once somebody asked for it. */
+  content?: string;
+  /** Place of `scene` among all the changes: a higher one is newer. */
   order: number;
-  /** `content` was not handed to the disk yet. */
+  /** `scene` was not handed to the disk yet. */
   dirty: boolean;
   failed: boolean;
   /** The canvas it came from: `seen` is the text it was drawn over. */
@@ -236,6 +247,9 @@ const isWithin = (path: string, parent: string) => path === parent || path.start
 export function createDrawingFiles(disk: {
   read: (path: string) => Promise<string>;
   write: (path: string, content: string) => Promise<unknown>;
+  /** The text to write: `scene`, with what `base` has besides it. Without this,
+   *  a change is the whole text. */
+  into?: (base: string, scene: string) => string;
 }) {
   const changes = new Map<string, Change>();
   const open = new Set<OpenDrawing>();
@@ -260,11 +274,23 @@ export function createDrawingFiles(disk: {
     if (change.held) publish();
   }
 
+  /** The whole text that a change writes. */
+  function contentOf(change: Change): string {
+    const { base, scene } = change;
+    return change.content ??= base === undefined || !disk.into ? scene : disk.into(base, scene);
+  }
+
+  function setBase(change: Change, base: string | undefined) {
+    if (base === change.base) return;
+    change.base = base;
+    change.content = undefined;
+  }
+
   /** What to do with a change when the file has `found`. */
   function verdictOf(change: Change, found: FileOnDisk): "write" | "same" | "hold" {
     // Deleted by somebody else: the file is made again, as always.
     if ("error" in found) return found.missing ? "write" : "hold";
-    if (isSameDrawing(found.raw, change.content)) return "same";
+    if (isSameDrawing(found.raw, contentOf(change))) return "same";
     const { seen } = change.source;
     // Never undefined in the app: a canvas reports no change before its read.
     const ours = seen === undefined || isSameDrawing(found.raw, seen)
@@ -272,7 +298,9 @@ export function createDrawingFiles(disk: {
     return ours ? "write" : "hold";
   }
 
-  /** A read that was refused says nothing about the text of the file. */
+  /** Also takes what the change has to keep from the file. A blank or broken text
+   *  has nothing to keep: it can be a write that was cut.
+   *  A read that was refused says nothing about the text of the file. */
   async function readDisk(change: Change): Promise<FileOnDisk> {
     const found = await readFileOnDisk(change.path, disk.read);
     if ("error" in found && !found.missing && !found.notText) throw found.error;
@@ -280,6 +308,7 @@ export function createDrawingFiles(disk: {
     // from somebody else.
     const raw = "raw" in found ? found.raw : null;
     change.tried = raw !== null && change.tried.some((text) => text.startsWith(raw)) ? [raw] : [];
+    if (raw !== null && raw !== change.base && raw.trim() !== "" && "scene" in parseDrawing(raw)) setBase(change, raw);
     return found;
   }
 
@@ -310,18 +339,26 @@ export function createDrawingFiles(disk: {
     for (let retries = 1; ; retries -= 1) {
       let { order } = change;
       try {
-        if (!change.chosen) {
+        if (change.chosen) {
+          // Written whatever the file has, also when it cannot be read.
+          await readDisk(change).catch(() => {});
+          if (!isCurrent(change)) return;
+          if (!change.dirty) {
+            change.chosen = false;
+            return;
+          }
+        } else {
           const found = await readDisk(change);
           // Dropped by the host during the read.
           if (!isCurrent(change) || !change.dirty) return;
           const verdict = verdictOf(change, found);
           if (verdict === "hold") return hold(change);
           if (verdict === "same") {
-            landed(change, change.content);
+            landed(change, contentOf(change));
             return forget(change);
           }
         }
-        const { content } = change;
+        const content = contentOf(change);
         ({ order } = change);
         change.dirty = false;
         change.tried.push(content);
@@ -403,7 +440,7 @@ export function createDrawingFiles(disk: {
   const isHeld = (path: string): boolean => (version(), changes.get(path)?.held ?? false);
 
   const heldChanges = (): { path: string; content: string }[] =>
-    [...changes.values()].filter(({ held }) => held).map(({ path, content }) => ({ path, content }));
+    [...changes.values()].filter(({ held }) => held).map((change) => ({ path: change.path, content: contentOf(change) }));
 
   /** "Keep mine": writes the drawing over whatever the file has now. */
   async function keep(path: string): Promise<void> {
@@ -467,7 +504,7 @@ export function createDrawingFiles(disk: {
           const change = changes.get(file.path);
           if (change) {
             file.seen = change.source.seen;
-            return change.content;
+            return contentOf(change);
           }
           const landing = landings;
           const text = await disk.read(file.path);
@@ -477,17 +514,19 @@ export function createDrawingFiles(disk: {
           return text;
         }
       },
-      change(content) {
+      change(scene) {
         if (!open.has(file)) return;
         const order = ++lastOrder;
         let change = changes.get(file.path);
         if (!change) {
           change = {
-            path: file.path, content, order, dirty: true, failed: false, source: file, held: false, chosen: false, tried: [], onError,
+            path: file.path, scene, order, dirty: true, failed: false, source: file, held: false, chosen: false, tried: [], onError,
           };
           changes.set(file.path, change);
         }
-        Object.assign(change, { content, order, dirty: true, source: file, onError });
+        Object.assign(change, { scene, content: undefined, order, dirty: true, source: file, onError });
+        // While it is held, the text to keep is the one of somebody else.
+        if (!change.held) setBase(change, file.seen);
         clearTimeout(change.timer);
         const pending = change;
         change.timer = setTimeout(() => void save(pending), WRITE_DELAY_MS);
@@ -574,7 +613,10 @@ export function createDrawingFiles(disk: {
   }
 
   /** The change of a file that is not on disk yet, if there is one. */
-  const unsaved = (path: string): string | undefined => changes.get(path)?.content;
+  const unsaved = (path: string): string | undefined => {
+    const change = changes.get(path);
+    return change && contentOf(change);
+  };
 
   /** The host replaced the file, or the person gave the change up: it is not
    *  written any more. */
@@ -592,6 +634,7 @@ export function createDrawingFiles(disk: {
 export const drawingFiles = createDrawingFiles({
   read: (path) => invoke<string>("read_file", { path }),
   write: (path, content) => invoke("write_file", { path, content }),
+  into: (base, scene) => sceneIntoFile(base, JSON.parse(scene)),
 });
 
 /** Ends the process with the last change of every drawing on disk. A write
