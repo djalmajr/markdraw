@@ -76,6 +76,8 @@ describe("open-media-and-diagram-files: a drawing that the disk refuses (MRK-199
       const tree = screen.getByRole("navigation");
       await tree.getByText("notes.md").doubleTap();
       await expect(fileTabs(screen, "notes.md")).toHaveCount(1);
+      // The canvas went away.
+      await expect.poll(() => shapes(tauri), { timeout: 10_000 }).toBe(-1);
       await fileTabs(screen, NAME).tap();
       await expect.poll(() => shapes(tauri), { timeout: 30_000 }).toBe(1);
 
