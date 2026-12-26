@@ -41,7 +41,8 @@ const buildCommit = buildCommitSha();
 // window opens this server, so the server sends it (MRK-290).
 const { devCsp } = JSON.parse(readFileSync(path.resolve(__dirname, "src-tauri/tauri.conf.json"), "utf8")).app.security;
 const windowPolicy = Object.entries(devCsp as Record<string, string[]>)
-  .map(([directive, sources]) => [directive, ...sources].join(" "))
+  // `'self'` has the socket of Vite, except with a host of its own: then the port is the next one.
+  .map(([directive, sources]) => [directive, ...sources, ...(host && directive === "connect-src" ? [`ws://${host}:${vitePort + 1}`] : [])].join(" "))
   .join("; ");
 
 export default defineConfig({

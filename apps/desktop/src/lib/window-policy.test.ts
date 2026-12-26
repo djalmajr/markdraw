@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // What the window of the app may load and call (MRK-290): the content security
@@ -58,7 +58,7 @@ const RELEASE: Record<string, Record<string, string>> = {
   "frame-src": {
     "'self'": "the page of the drawing",
     "markdraw-preview:": "the preview of an .html file, on Linux and macOS",
-    "http://markdraw-preview.localhost": "the same, on Windows",
+    "http://markdraw-preview.page.localhost": "the same, on Windows",
     "https://www.youtube.com": PLAYER,
     "https://player.vimeo.com": PLAYER,
     "https://www.figma.com": PLAYER,
@@ -71,6 +71,7 @@ const RELEASE: Record<string, Record<string, string>> = {
   "object-src": { "'none'": "nothing uses it" },
   "base-uri": { "'none'": "a document cannot move the addresses of the page" },
   "form-action": { "'none'": "no form of the app is sent to an address" },
+  "frame-ancestors": { "'self'": "the drawing is in a frame of the app; no other page can show the app in one" },
 };
 
 /** What only the development server needs. */
@@ -91,7 +92,7 @@ describe("the content policy of the window", () => {
     expect(sorted(security("tauri.conf.json").csp)).toEqual(allowed(RELEASE));
   });
 
-  test("development adds only the address of its server", () => {
+  test("development adds only the worker that Vite waits in", () => {
     expect(sorted(security("tauri.conf.json").devCsp)).toEqual(allowed(RELEASE, DEVELOPMENT));
   });
 
@@ -101,7 +102,8 @@ describe("the content policy of the window", () => {
     expect(security("tauri.conf.json").dangerousDisableAssetCspModification).toEqual(["style-src"]);
   });
 
-  test.each(["tauri.dev.conf.json", "tauri.e2e.conf.json", "tauri.windows.conf.json"])("%s does not replace it", (file) => {
+  const others = readdirSync(RUST).filter((file) => /^tauri\..+\.conf\.json$/.test(file));
+  test.each(others)("%s does not replace it", (file) => {
     expect(security(file)).toBeUndefined();
   });
 });

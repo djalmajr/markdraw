@@ -47,7 +47,7 @@
         "frame-src": [
           "'self'",
           "markdraw-preview:",
-          "http://markdraw-preview.localhost",
+          "http://markdraw-preview.page.localhost",
           "https://www.youtube.com",
           "https://player.vimeo.com",
           "https://www.figma.com",
@@ -59,7 +59,8 @@
         ],
         "object-src": ["'none'"],
         "base-uri": ["'none'"],
-        "form-action": ["'none'"]
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'self'"]
       },
       "devCsp": {
         "default-src": ["'self'"],
@@ -82,7 +83,7 @@
         "frame-src": [
           "'self'",
           "markdraw-preview:",
-          "http://markdraw-preview.localhost",
+          "http://markdraw-preview.page.localhost",
           "https://www.youtube.com",
           "https://player.vimeo.com",
           "https://www.figma.com",
@@ -94,7 +95,8 @@
         ],
         "object-src": ["'none'"],
         "base-uri": ["'none'"],
-        "form-action": ["'none'"]
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'self'"]
       },
       "dangerousDisableAssetCspModification": ["style-src"],
       "assetProtocol": {

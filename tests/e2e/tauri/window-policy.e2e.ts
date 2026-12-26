@@ -166,7 +166,7 @@ describe("the content policy of the window (MRK-290)", () => {
   );
 
   test(
-    "open-media-and-diagram-files: every kind of document still draws, and the policy refuses nothing of it",
+    "open-media-and-diagram-files: every kind of document still draws, and the policy refuses nothing in the page of the window",
     { platforms: ["tauri"] },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

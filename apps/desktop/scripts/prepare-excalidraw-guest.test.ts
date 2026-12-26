@@ -126,7 +126,9 @@ posix("the guest gets its fonts from where they are, also a page that was alread
   expect(guest()).toBe(FONTS_AT("/excalidraw/"));
   expect(output).not.toContain("WARNING");
 
-  // Prepared before this rule: the commit is the same, so nothing is built.
+  // Prepared before this rule: the commit is the same, so nothing is built. Only
+  // one of the files says where the fonts are.
+  write(join(root, "desktop/public/excalidraw/assets/index-2.js"), "c()");
   write(join(root, "desktop/public/excalidraw/assets/index-1.js"), FONTS_AT("./"));
   expect(prepare(pinned).output).not.toContain("WARNING");
   expect(guest()).toBe(FONTS_AT("/excalidraw/"));
