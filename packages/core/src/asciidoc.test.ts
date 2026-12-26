@@ -283,3 +283,45 @@ describe("convertAdoc", () => {
     expect(html).toContain("Outer line");
   });
 });
+
+describe("the name of a document in capital letters", () => {
+  const hrefs = async (fileContent: string, files: Record<string, string> = {}) => {
+    const { html } = await convertAdoc({ filePath: "doc.adoc", fileContent, readFile: async (path) => files[path] ?? null });
+    return [...html.matchAll(/<a href="([^"]*)">([^<]*)<\/a>/g)].map((match) => [match[1], match[2]]);
+  };
+
+  // On Linux GUIDE.ADOC and guide.adoc are two files, so the link has the letters.
+  it.each([
+    ["xref:docs/GUIDE.ADOC[Go]", "docs/GUIDE.ADOC", "Go"],
+    ["xref:docs/GUIDE.ADOC#part[]", "docs/GUIDE.ADOC#part", "GUIDE"],
+    ["<<Guide.Adoc#part,Go>>", "Guide.Adoc#part", "Go"],
+    ["<<GUIDE.ADOC>>", "GUIDE.ADOC", "GUIDE"],
+    ["xref:guide.adoc[Go]", "guide.html", "Go"],
+    ["xref:GUIDE.adoc[Go]", "GUIDE.html", "Go"],
+  ])("%s goes to %s", async (source, href, text) => {
+    expect(await hrefs(source)).toEqual([[href, text]]);
+  });
+
+  it("only the extension can be in capitals, not the macro", async () => {
+    expect(await hrefs("XREF:GUIDE.ADOC[Go]")).toEqual([]);
+  });
+
+  it.each([
+    ["<<GUIDE.ADOC#part,Go>>", "GUIDE.ADOC#part"],
+    ["xref:GUIDE.ADOC#part[Go]", "GUIDE.ADOC#part"],
+    ["<<guide.adoc#part,Go>>", "guide.html#part"],
+    ["link:guide.adoc.html#part[Go]", "guide.adoc.html#part"],
+    ["https://example.org/GUIDE.ADOC.html#part[Go]", "https://example.org/GUIDE.ADOC.html#part"],
+    ["link://example.org/GUIDE.ADOC.html#part[Go]", "//example.org/GUIDE.ADOC.html#part"],
+  ])("%s in an included file goes to %s", async (source, href) => {
+    expect(await hrefs("include::part.adoc[]", { "part.adoc": source })).toEqual([[href, "Go"]]);
+  });
+
+  it.each(["part.adoc", "PART.ADOC", "Part.Adoc", "PART.ADOC.TXT"])("%s, included, has its own includes and conditions read", async (name) => {
+    const files = { [name]: "include::inner.adoc[]\n\nifdef::never[]\nhidden\nendif::[]", "inner.adoc": "inner text" };
+    const { html } = await convertAdoc({
+      filePath: "doc.adoc", fileContent: `include::${name}[]`, readFile: async (path) => files[path] ?? null,
+    });
+    expect(html.replace(/<[^>]*>/g, "").trim()).toBe("inner text");
+  });
+});

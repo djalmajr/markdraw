@@ -952,6 +952,49 @@ describe("AiPanel", () => {
     );
   });
 
+  // The reply names the file as it is on the disk, in capitals too.
+  it.each([
+    ["guide.adoc:18", "guide.adoc", null],
+    ["GUIDE.ADOC:18", "GUIDE.ADOC", null],
+    ["guide.md:18:3", "guide.md", null],
+    ["guide.adoc:18#part", "guide.adoc", "part"],
+    ["docs/NOTE.MD", "docs/NOTE.MD", null],
+    ["PAGE.HTML#part", "PAGE.HTML", "part"],
+  ])("opens %s from a chat reply by its own name", (href, path, fragment) => {
+    const store = createAiChatStore({
+      getProvider: () => null,
+      initialMessages: [{ role: "assistant", content: `see [file](${href})` }],
+    });
+    const onNavigateDocument = vi.fn();
+    const { baseElement } = render(() => (
+      <AiPanel store={store} providerLabel="Mock" onNavigateDocument={onNavigateDocument} />
+    ));
+
+    fire.click(baseElement.querySelector(".ai-markdown a")!);
+    expect(onNavigateDocument.mock.calls).toEqual([[path, fragment]]);
+  });
+
+  // The sanitizer already drops some of these: the click must not depend on it.
+  it.each(["blob:x.HTML", "blob:guide.md:18", "tauri://localhost/guide.md:1", "C:/guide.MD:3", "javascript:guide.md", "asset:guide.adoc#part"])(
+    "a chat reply that links to %s opens nothing",
+    (href) => {
+      const store = createAiChatStore({
+        getProvider: () => null,
+        initialMessages: [{ role: "assistant", content: "see [file](guide.md)" }],
+      });
+      const onNavigateDocument = vi.fn();
+      const onOpenExternal = vi.fn();
+      const { baseElement } = render(() => (
+        <AiPanel store={store} providerLabel="Mock" onNavigateDocument={onNavigateDocument} onOpenExternal={onOpenExternal} />
+      ));
+
+      const link = baseElement.querySelector(".ai-markdown a")!;
+      link.setAttribute("href", href);
+      expect(fire.click(link)).toBe(false);
+      expect([onNavigateDocument.mock.calls, onOpenExternal.mock.calls]).toEqual([[], []]);
+    },
+  );
+
   it("copies the message content to the clipboard via the hover copy action", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     // jsdom exposes `navigator.clipboard` as a getter-only accessor, so a plain

@@ -1,4 +1,4 @@
-import { fileKind, isSupportedFile } from "./utils.ts";
+import { fileKind } from "./utils.ts";
 
 /**
  * Whether a file of this name is listed by the file tree when the
@@ -9,13 +9,10 @@ import { fileKind, isSupportedFile } from "./utils.ts";
  * Single source of truth for the tree's `typeAllowed` rule (MRK-96):
  * `computeVisiblePaths` in packages/ui's file-tree.tsx and the
  * `quickOpenFiles` memo in app-shell.tsx both call this — do not
- * re-list the extensions anywhere else. The expression is exactly the
- * one the tree used inline before the move (`isSupportedFile(name) ||
- * kind === "excalidraw" || kind === "html"` with `kind = fileKind(name)`),
- * so the tree's visible set is unchanged; Quick Open simply honours the
- * same rule now.
+ * re-list the extensions anywhere else. The case of the extension does not
+ * matter: `NOTE.MD` is a document as `note.md` is.
  */
 export function isTreeVisibleFileType(name: string): boolean {
   const kind = fileKind(name);
-  return isSupportedFile(name) || kind === "excalidraw" || kind === "html";
+  return kind === "document" || kind === "excalidraw" || kind === "html";
 }

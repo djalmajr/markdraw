@@ -2211,6 +2211,33 @@ describe("conversion cost", () => {
     }
   });
 
+  it.each(["", "\n \n"])("a file changed on the disk to %j empties the preview (MRK-251)", async (empty) => {
+    const h = await makeApp();
+    try {
+      await h.app.actions.openFile(entry, ROOT, true);
+      flush();
+      const pane = h.app.paneManager.activePane();
+      const path = `${ROOT}/${MAIN}`;
+      const before = pane.editorContent();
+      expect(pane.html()).not.toBe("");
+      vi.useFakeTimers();
+      h.disk.set(path, empty);
+      await h.emitFsChange([path]);
+      flush();
+      expect(pane.editorContent()).toBe(empty);
+      expect(pane.html()).toBe("");
+      expect(h.app.state.readingMetrics().words).toBe(0);
+      h.disk.set(path, before);
+      await h.emitFsChange([path]);
+      flush();
+      expect(pane.html()).toBe(`<p>${before.length}:20</p>`);
+      // The counter reads that HTML: one word, "<length>:20".
+      expect(h.app.state.readingMetrics().words).toBe(1);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("r4 regression: a pending preview edit follows a rename before the debounce", async () => {
     const { h, pane } = await openForEditing();
     try {

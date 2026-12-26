@@ -64,6 +64,21 @@ describe("hasTextBuffer", () => {
   });
 });
 
+describe("the extension of a document in capital letters", () => {
+  it.each([
+    ["GUIDE.ADOC", true], ["Guide.Adoc", true], ["X.ADOC.TXT", true], ["A.ASC", true],
+    ["NOTE.MD", false], ["Note.Markdown", false], ["a.MDOWN", false],
+  ])("%s is AsciiDoc: %p, or else Markdown", (name, isAdoc) => {
+    expect([isAdocFile(name), isMdFile(name)]).toEqual([isAdoc, !isAdoc]);
+  });
+
+  it("is still an extension, at the end of the name", () => {
+    for (const name of ["NOTES.TXT", "ADOC", "MD", "GUIDE.ADOC.BAK", "NOTE.MD.PNG"]) {
+      expect([name, isAdocFile(name), isMdFile(name)]).toEqual([name, false, false]);
+    }
+  });
+});
+
 describe("fileKind", () => {
   it.each([...ADOC_EXTENSIONS, ...MD_EXTENSIONS])(
     "classifies %s as document",
