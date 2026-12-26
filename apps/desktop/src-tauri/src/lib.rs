@@ -111,6 +111,14 @@ mod file_queue;
 use file_queue::Place;
 mod files_to_open;
 use files_to_open::{FilesToOpen, SentFile};
+#[cfg(target_os = "macos")]
+mod mac_quit;
+#[cfg(target_os = "linux")]
+mod linux_quit;
+mod system_quit;
+#[cfg(windows)]
+mod win_quit;
+use system_quit::{session_unsaved, system_quit_answer, system_quit_over, SystemQuit};
 mod unsaved_text;
 use unsaved_text::{Kept, Unsaved, UnsavedText};
 #[cfg(target_os = "linux")]
@@ -2110,6 +2118,10 @@ pub fn run() {
         std::env::set_var("GDK_BACKEND", "wayland,x11");
     }
 
+    // After the variables, for it makes threads.
+    #[cfg(target_os = "linux")]
+    linux_quit::prepare();
+
     #[allow(unused_mut)]
     let mut builder = page_access::guard(tauri::Builder::default());
 
@@ -2265,6 +2277,8 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_decorations(false);
             }
+            #[cfg(windows)]
+            win_quit::watch(app.handle());
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(error) = page_ends::watch(&window) {
@@ -2297,6 +2311,7 @@ pub fn run() {
         .manage(WindowMemory::default())
         .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
         .manage(UnsavedText::default())
+        .manage(SystemQuit::default())
         .manage(WatcherHolder(WatchSlot::new()))
         .manage(DirWatcherHolder(WatchSlot::new()))
         .manage(McpManager::default())
@@ -2324,6 +2339,9 @@ pub fn run() {
             file_opened,
             unsaved_text_read,
             unsaved_text_replace,
+            system_quit_answer,
+            system_quit_over,
+            session_unsaved,
             set_dock_visible,
             toggle_maximize_instant,
             window_is_maximized,
@@ -2391,6 +2409,11 @@ pub fn run() {
     if in_background() {
         app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
     }
+
+    #[cfg(target_os = "macos")]
+    mac_quit::watch(app.handle());
+    #[cfg(target_os = "linux")]
+    linux_quit::watch(app.handle());
 
     app.run(|_app, _event| {
         #[cfg(target_os = "linux")]
