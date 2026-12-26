@@ -151,6 +151,8 @@ describe("the keys and the menu of the browser on Windows", () => {
         expect(await heard(tauri)).toEqual(expected);
       };
       await open(screen, "notes.md");
+      await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+      await screen.getByRole("tab", "Edit").tap();
       await focus(tauri, `document.querySelector(".cm-content")`);
       await pressed();
       await focus(tauri, `document.querySelector("nav.file-tree")`);
