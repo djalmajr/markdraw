@@ -1,8 +1,8 @@
 // MRK-315: the page in the preview of an `.html` file is not the app. It gets an
 // answer from no command, and keeps what a page has: its files, its scripts and
-// its storage. MRK-317: the files outside its folder are for the app. MRK-290: the window stays in the app, whatever asks for another
-// address. The page below only writes what it got, and no address leaves this
-// computer.
+// its storage. MRK-317: the files outside its folder are for the app. MRK-290: the
+// window stays in the app, whatever asks for another address. The page below only
+// writes what it got, and no address leaves this computer.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -161,6 +161,43 @@ describe("the page of the preview is not the app (MRK-315)", () => {
       expect(await ofApp(`await (${ASK})()`)).toEqual(COMMANDS.map(([command]) => command));
       expect(await ofApp(`await (${ASK_BY_ADDRESS})(${JSON.stringify(key)})`)).toEqual(COMMANDS.map(() => "ok"));
       expect(await ofApp(`await (await fetch(${JSON.stringify(address)})).text()`)).toBe("%PDF-1.7 outside");
+    },
+  );
+
+  test(
+    "open-media-and-diagram-files: a link of it opens nothing before a yes, and the whole site can be read",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await screen.getByRole("navigation").getByText("outside.html").doubleTap();
+      await expect(screen.getByRole("tab", "Preview")).toBeEnabled();
+      await screen.getByRole("tab", "Preview").tap();
+      const site = `accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test`;
+      // As the page tells it. The test never says yes: that would open a browser.
+      const ask = `(() => {
+        const page = document.querySelector("iframe.html-preview-frame");
+        if (!page) return "no page";
+        Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive: true } });
+        const data = { type: "markdraw-open-link", url: ${JSON.stringify(`https://${site}/${"c".repeat(300)}`)} };
+        window.dispatchEvent(new MessageEvent("message", { data, origin: page.src.split("/").slice(0, 3).join("/") }));
+        delete navigator.userActivation;
+        return "asked";
+      })()`;
+      await expect.poll(async () => String(await tauri.evalJs(ask))).toBe("asked");
+      const notice = `(() => {
+        const text = document.querySelector('[data-slot="toast-description"]');
+        const box = text?.closest('[data-slot="toast"]').getBoundingClientRect();
+        if (!box) return "no notice";
+        const range = document.createRange();
+        range.setStart(text.firstChild, 0);
+        range.setEnd(text.firstChild, ${site.length});
+        const rects = [...range.getClientRects()];
+        const isInside = rects.every((r) => r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom);
+        return JSON.stringify({ first: text.innerText.split("\\n")[0], isInside, box: box.bottom <= innerHeight && box.top >= 0 });
+      })()`;
+      await expect
+        .poll(async () => String(await tauri.evalJs(notice)))
+        .toBe(JSON.stringify({ first: site, isInside: true, box: true }));
     },
   );
 

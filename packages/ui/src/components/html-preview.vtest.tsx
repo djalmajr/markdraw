@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { createSignal } from "solid-js";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -117,226 +117,155 @@ describe("HtmlPreview", () => {
     describe("a link of the page to a site", () => {
       const PAGE = "markdraw-preview://r0";
       const SITE = "https://example.com/a?b=c";
-
       const LINK = { type: "markdraw-open-link", url: SITE };
 
-      interface Steps {
-        say: (data: unknown, origin?: string) => void;
-        /** What the engine tells of the window: a click in the app or in any page. */
-        engine: { isActive: boolean } | undefined;
-        /** A click in the app itself. */
-        clickApp: (type?: string) => void;
-        pass: (ms: number) => void;
-      }
-
       let now = 1_000_000;
-      /** The notice that asks the person, when there is one. */
-      const notices = () => Array.from(document.querySelectorAll('[data-type="default"]')).filter((el) => el.textContent!.includes("wants to open"));
+      /** What the engine tells of the window: a click or a key in the app or in any page. */
+      let engine: { isActive: boolean } | undefined;
+      /** The links that the app itself was asked to open, as the opener plugin sees them. */
+      let opened: string[] = [];
+      const onClick = (event: Event) => {
+        const link = event.target as HTMLAnchorElement;
+        if (link.target === "_blank") opened.push(link.href);
+        event.preventDefault();
+      };
+
+      const say = async (data: unknown, origin = PAGE) => {
+        window.dispatchEvent(new MessageEvent("message", { data, origin }));
+        await tick();
+      };
+      const notices = () => Array.from(document.querySelectorAll('[data-slot="toast"]'));
       /** The lines of the notice after its title. */
-      const asked = () => notices()[0]!.querySelector('[data-slot="toast-description"]')!.textContent!.split("\n");
-      const button = (name: string) => Array.from(document.querySelectorAll("button")).find((el) => el.textContent === name)!;
+      const asked = () => notices().flatMap((el) => el.querySelector('[data-slot="toast-description"]')!.textContent!.split("\n"));
+      const accept = async (after = 500) => {
+        now += after;
+        document.querySelector<HTMLElement>('[data-slot="toast-action"]')!.click();
+        await tick();
+      };
+      const close = async () => {
+        toast.dismiss();
+        await tick();
+      };
+      const show = async (content = "<p>x</p>") => {
+        render(() => <><HtmlPreview content={content} folderRoot={makeHost()} /><Toaster /></>);
+        await tick();
+      };
 
-      /** The links that the app itself was asked to open, as the opener plugin sees
-       *  them. The person has the page open for a while, and clicks inside it. */
-      async function opened(run: (steps: Steps) => void | Promise<void>, wait = 60_000) {
-        cleanup(); // The pages of the tests before.
-        const links: string[] = [];
-        const onClick = (event: Event) => {
-          const link = event.target as HTMLAnchorElement;
-          if (link.target === "_blank") links.push(link.href);
-          event.preventDefault();
-        };
+      beforeEach(async () => {
+        engine = { isActive: true };
+        opened = [];
         window.addEventListener("click", onClick);
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => engine });
+        // A yes: the test starts with no closed notice.
+        await show();
         now += 60_000;
-        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
-        const steps: Steps = {
-          say: (data, origin = PAGE) => window.dispatchEvent(new MessageEvent("message", { data, origin })),
-          engine: { isActive: true },
-          clickApp: (type = "pointerdown") => document.body.dispatchEvent(new Event(type, { bubbles: true })),
-          pass: (ms) => { now += ms; },
-        };
-        Object.defineProperty(navigator, "userActivation", { configurable: true, get: () => steps.engine });
-        const { unmount } = render(() => <><HtmlPreview content="<p>x</p>" folderRoot={makeHost()} /><Toaster /></>);
-        try {
-          await tick();
-          steps.pass(wait);
-          await run(steps);
-          toast.dismiss();
-          const whileShown = links.length;
-          unmount();
-          steps.pass(60_000);
-          steps.say(LINK);
-          expect(links).toHaveLength(whileShown);
-          expect(document.querySelectorAll("a")).toHaveLength(0);
-          return links;
-        } finally {
-          window.removeEventListener("click", onClick);
-          clock.mockRestore();
-          delete (navigator as { userActivation?: unknown }).userActivation;
-        }
-      }
-
-      it("opens in the browser when the person clicks it", async () => {
-        expect(await opened(({ say }) => say(LINK))).toEqual([SITE]);
-        const mail = "mailto:a@example.com";
-        expect(await opened(({ say }) => say({ ...LINK, url: mail }))).toEqual([mail]);
+        await say(LINK);
+        await accept();
+        now += 60_000;
+        opened = [];
+      });
+      afterEach(async () => {
+        await close();
+        cleanup();
+        window.removeEventListener("click", onClick);
+        vi.restoreAllMocks();
+        delete (navigator as { userActivation?: unknown }).userActivation;
       });
 
-      it("opens nothing for another page, nor another kind of address, nor a very long one", async () => {
+      it("opens only when the person says yes", async () => {
+        await say(LINK);
+        expect(asked()).toEqual(["example.com", "/a?b=c"]);
+        expect((notices()[0] as HTMLElement).style.getPropertyValue("--toast-duration")).toBe("10000ms");
+        expect(opened).toEqual([]);
+        await accept();
+        expect(opened).toEqual([SITE]);
+        expect(notices()).toHaveLength(0);
+        expect(document.querySelectorAll("a")).toHaveLength(0);
+        now += 1000;
+        await say(LINK);
+        await close();
+        expect(opened).toEqual([SITE]);
+      });
+
+      it("asks nothing for another page, nor another kind of address, nor a very long one", async () => {
         const long = `${SITE}&d=`.padEnd(2048, "x");
-        expect(await opened(({ say, pass }) => {
-          for (const origin of ["https://example.com", "markdraw-preview://r", "null", ""]) say(LINK, origin);
-          for (const url of ["file:///etc/hosts", "javascript:void 0", "tel:123", "/a", "", 1, null, `${long}x`]) say({ ...LINK, url });
-          for (const data of [null, "markdraw-open-link", { url: SITE }]) say(data);
-          // None of them took the place of the good one.
-          say({ ...LINK, url: long });
-          pass(60_000);
-          say(LINK);
-        })).toEqual([long, SITE]);
+        for (const origin of ["https://example.com", "markdraw-preview://r", "null", ""]) await say(LINK, origin);
+        for (const url of ["file:///etc/hosts", "javascript:void 0", "tel:123", "/a", "", 1, null, "https://", `${long}x`]) await say({ ...LINK, url });
+        for (const data of [null, "markdraw-open-link", { url: SITE }]) await say(data);
+        for (const url of [`https://${"a.".repeat(130)}test/`, "mailto://who@site.test/other@example.com"]) await say({ ...LINK, url });
+        expect(notices()).toHaveLength(0);
+        await say({ ...LINK, url: long });
+        expect(notices()).toHaveLength(1);
       });
 
-      it("opens nothing when nobody clicked, or when the engine cannot tell", async () => {
-        expect(await opened((steps) => {
-          steps.engine = { isActive: false };
-          steps.say(LINK);
-          steps.engine = undefined;
-          steps.say(LINK);
-        })).toEqual([]);
+      it("does not take the second of two fast clicks for a yes", async () => {
+        await say(LINK);
+        await accept(499);
+        expect(opened).toEqual([]);
+        now += 1000;
+        await say(LINK);
+        await accept();
+        expect(opened).toEqual([SITE]);
       });
 
-      it("asks, and opens only what the person accepts, when the click may be of the app", async () => {
-        expect(await opened(async ({ say, clickApp, pass }) => {
-          clickApp();
-          for (let i = 0; i < 200; i++) say({ ...LINK, url: `https://exam\u0440le.com/${i}` });
-          await tick();
-          expect(notices()).toHaveLength(1);
-          // The host as the browser goes to it, and not letters that look like others.
-          expect(asked()).toEqual(["xn--examle-erf.com", "/0"]);
-          button("Open").click();
-          await tick(400);
-          expect(notices()).toHaveLength(0);
-          // The click that closed it does not bring another.
-          say(LINK);
-          await tick();
-          expect(notices()).toHaveLength(0);
-          pass(6000);
-          clickApp();
-          say(LINK);
-          await tick();
-          expect(notices()).toHaveLength(1);
-        })).toEqual(["https://xn--examle-erf.com/0"]);
+      it("asks nothing after the page is gone", async () => {
+        cleanup();
+        render(() => <Toaster />);
+        await say(LINK);
+        expect(notices()).toHaveLength(0);
+      });
+
+      it("asks nothing when nobody touched the window, and asks when the engine cannot tell", async () => {
+        engine = { isActive: false };
+        await say(LINK);
+        expect(notices()).toHaveLength(0);
+        engine = undefined;
+        await say(LINK);
+        expect(notices()).toHaveLength(1);
+      });
+
+      it("asks one thing at a time, and waits a minute after two notices closed", async () => {
+        for (let i = 0; i < 200; i++) window.dispatchEvent(new MessageEvent("message", { data: { ...LINK, url: `https://example.com/${i}` }, origin: PAGE }));
+        await tick();
+        expect(asked()).toEqual(["example.com", "/0"]);
+        await close();
+        const isAsked = async () => {
+          await say(LINK);
+          return notices().length === 1;
+        };
+        expect(await isAsked()).toBe(false); // The click that closed the first.
+        now += 1000;
+        expect(await isAsked()).toBe(true);
+        await close();
+        now += 59_000;
+        expect(await isAsked()).toBe(false);
+        now += 1000;
+        expect(await isAsked()).toBe(true);
+        await close();
+        now += 59_000;
+        expect(await isAsked()).toBe(false);
+        now += 1000;
+        expect(await isAsked()).toBe(true);
+        await accept(); // A yes: the next one does not wait.
+        now += 1000;
+        expect(await isAsked()).toBe(true);
+        expect(opened).toEqual([SITE]);
       });
 
       it.each([
-        ["a name before the site", "https://accounts.example.com%2Fsignin%2Fv2:x@site.test/a?b#c", "site.test", "/a?b#c", "https://site.test/a?b#c"],
-        ["a long site", `https://accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080/`, `accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080`, "/", undefined],
-        ["a long address", `https://site.test/${"c".repeat(300)}`, "site.test", `/${"c".repeat(119)}…`, undefined],
-        ["a mail", "mailto:who@site.test?subject=accounts.example.com", "who@site.test", "?subject=accounts.example.com", undefined],
-      ])("tells the whole site before all the rest: %s", async (_name, url, site, rest, opens) => {
-        expect(await opened(async ({ say, clickApp }) => {
-          clickApp();
-          say({ ...LINK, url });
-          await tick();
-          expect(asked()).toEqual([site, rest]);
-          button("Open").click();
-        })).toEqual([opens ?? url]);
-      });
-
-      it("does not ask for a site whose name is too long to exist", async () => {
-        expect(await opened(async ({ say, clickApp }) => {
-          clickApp();
-          say({ ...LINK, url: `https://${"a.".repeat(130)}test/` });
-          await tick();
-          expect(notices()).toHaveLength(0);
-        })).toEqual([]);
-      });
-
-      it("asks no more after two notices closed, until a click in the page", async () => {
-        expect(await opened(async ({ say, clickApp, pass }) => {
-          const ask = async () => {
-            pass(60_000);
-            clickApp();
-            say(LINK);
-            await tick();
-            const shown = notices().length;
-            toast.dismiss();
-            await tick(400);
-            return shown;
-          };
-          expect([await ask(), await ask(), await ask(), await ask()]).toEqual([1, 1, 0, 0]);
-          pass(60_000);
-          say(LINK); // The click in the page.
-          expect(await ask()).toBe(1);
-        })).toEqual([SITE]);
-      });
-
-      it("asks nothing when nobody clicked", async () => {
-        expect(await opened(async (steps) => {
-          steps.clickApp();
-          steps.engine = { isActive: false };
-          steps.say(LINK);
-          await tick();
-          expect(notices()).toHaveLength(0);
-        })).toEqual([]);
-      });
-
-      it("opens nothing for the click that opened the page", async () => {
-        expect(await opened(({ say, pass }) => {
-          say(LINK);
-          pass(5000);
-          say(LINK);
-        }, 0)).toEqual([]);
-      });
-
-      it.each(["pointerdown", "pointerup", "keydown"])("opens nothing after the %s of the app, until it is over", async (type) => {
-        expect(await opened(({ say, clickApp, pass }) => {
-          clickApp(type);
-          say(LINK);
-          pass(5000);
-          say(LINK);
-          expect(document.querySelectorAll("a")).toHaveLength(0);
-          pass(5000);
-          say({ ...LINK, url: `${SITE}&after` });
-        })).toEqual([`${SITE}&after`]);
-      });
-
-      it("opens one link for each click", async () => {
-        const other = "https://example.com/other";
-        expect(await opened(({ say, pass }) => {
-          for (let i = 0; i < 200; i++) say(LINK);
-          pass(5000);
-          say(LINK);
-          pass(60_000);
-          say({ ...LINK, url: other });
-        })).toEqual([SITE, other]);
-      });
-
-      it("opens nothing when the click may be of another frame", async () => {
-        const frame = document.createElement("iframe");
-        const other = (navigatorOfFrame: () => unknown) =>
-          Object.defineProperty(frame, "contentWindow", {
-            configurable: true,
-            get: () => ({ get navigator() { return navigatorOfFrame(); } }),
-          });
-        document.body.append(frame);
-        try {
-          // The page of a drawing, which the person clicked.
-          const asks = async ({ say }: Steps) => {
-            say(LINK);
-            await tick();
-            expect(notices()).toHaveLength(1);
-          };
-          other(() => ({ userActivation: { isActive: true } }));
-          expect(await opened(asks)).toEqual([]);
-          // A page of another origin, which does not tell.
-          other(() => { throw new DOMException("Blocked", "SecurityError"); });
-          expect(await opened(asks)).toEqual([]);
-          // One that the person did not click.
-          other(() => ({ userActivation: { isActive: false } }));
-          expect(await opened(({ say }) => say(LINK))).toEqual([SITE]);
-        } finally {
-          frame.remove();
-        }
+        ["letters that look like others", "https://exam\u0440le.com/", ["xn--examle-erf.com", "/"], "https://xn--examle-erf.com/"],
+        ["a name before the site", "https://accounts.example.com%2Fsignin%2Fv2:x@site.test/a?b#c", ["site.test", "/a?b#c"], "https://site.test/a?b#c"],
+        ["a long site", `https://accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080/`, [`accounts.example.com.${"a".repeat(60)}.${"b".repeat(60)}.site.test:8080`, "/"], undefined],
+        ["a long address", `https://site.test/${"c".repeat(300)}`, ["site.test", `/${"c".repeat(119)}…`], undefined],
+        ["a mail", "mailto:who@site.test?subject=accounts.example.com", ["who@site.test", "?subject=accounts.example.com"], undefined],
+        ["a mail to others too", `mailto:a%40site.test?subject=${"s".repeat(200)}&Bcc=b+1@site.test%2Cd@site.test&cc=c@site.test&to=e@site.test`, ["a@site.test, b+1@site.test,d@site.test, c@site.test, e@site.test", `?subject=${"s".repeat(111)}…`], undefined],
+        ["a mail with letters that change the line", "mailto:%E2%80%AEa%0A@site.test", ["%E2%80%AEa%0A@site.test", ""], undefined],
+      ])("tells first who the address goes to: %s", async (_name, url, lines, opens) => {
+        await say({ ...LINK, url });
+        expect(asked()).toEqual(lines);
+        await accept();
+        expect(opened).toEqual([opens ?? url]);
       });
 
       // The script of html_preview.rs itself.
