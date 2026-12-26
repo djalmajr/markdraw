@@ -14,6 +14,7 @@ coverage:
   - `tests/e2e/tauri/save-leaves-media.e2e.ts`
   - `tests/e2e/tauri/unreadable-drawing.e2e.ts`
   - `tests/e2e/tauri/drawing-first-stroke-and-undo.e2e.ts`
+  - `apps/desktop/src/components/drawing-takeover.test.ts`
   - `tests/e2e/tauri/ai-secrets-stay-home.e2e.ts`
   - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
   - `packages/ui/src/components/drawing-notice.vtest.tsx`
@@ -36,6 +37,7 @@ files:
   - apps/desktop/src/components/excalidraw-frame.tsx
   - apps/desktop/src/components/drawing-files.ts
   - apps/desktop/src/components/drawing-notice.ts
+  - apps/desktop/src/components/generate-drawing.ts
   - apps/desktop/src/lib/media-asset.ts
   - apps/desktop/src/lib/image-address.ts
   - packages/ui/src/lib/media-notice.ts
@@ -61,7 +63,7 @@ Conferir os recursos que moram ao lado das notas.
    - Quando a escrita falha, demora mais de 1 segundo ou espera a escolha da variação 10, as abas do desenho ficam fixas nos dois painéis: abrir outro arquivo não toma o lugar delas. Elas continuam fixas depois de salvar. Uma gravação comum não fixa a aba do outro painel. Um desenho não salvo que ficou sem aba também entra na pergunta ao fechar a pasta e ao sair.
    - **Outro programa apaga o arquivo, ou renomeia a pasta dele, depois de uma escrita que falhou** → as novas tentativas não criam o arquivo nem a pasta de novo. Os traços continuam no app, e fechar a aba, fechar a pasta ou sair pergunta. Um traço novo, "Save and close" ou `Ctrl+S` grava o arquivo. Se ele voltar ao disco, as tentativas continuam.
    - O motivo de uma falha aparece em um aviso, uma vez por arquivo. Ele nunca toma o lugar de uma pergunta aberta: espera a resposta, e não aparece se o desenho já foi salvo. Se uma pergunta toma o lugar dele antes de a pessoa o fechar, ele abre de novo depois da resposta. Quando a pergunta era sobre o próprio desenho, ele só vem se uma nova tentativa falhar depois da resposta.
-   - Conhecido: enquanto uma escrita não termina, renomear, mover ou apagar o arquivo pela árvore espera por ela, sem aviso.
+   - **Renomear, mover ou apagar o arquivo pela árvore enquanto uma escrita não termina** → o app espera até 2 segundos. Se ela não terminar, nada acontece com o arquivo, e a aba e os traços ficam. No "Rename", o campo continua aberto com o motivo; ao mover ou apagar, um aviso diz que o desenho não foi salvo porque o disco não respondeu. Vale também para o diagrama que o assistente está gravando. Depois que o disco responde, a mesma ação funciona.
 10. Variação: **desenhar depois que outro programa mudou o arquivo do desenho aberto** → o traço não é gravado por cima. Uma faixa sobre o desenho oferece "Keep mine", "Use the one on disk" e "Save a copy…". "Keep mine" grava o desenho da tela, com os traços feitos depois da faixa. "Use the one on disk" sempre pergunta antes, porque os traços não voltam; se o arquivo não abre como desenho, o app diz o motivo e mantém o da tela. A faixa some sozinha quando o arquivo volta a ter o desenho anterior.
    - Com a faixa na tela, fechar a aba, fechar a pasta ou sair do app pergunta antes. Fechar uma de duas abas do mesmo desenho não pergunta.
    - Depois de "Use the one on disk", `Ctrl+Z` não traz de volta nada do desenho de antes: os passos de desfazer recomeçam no arquivo do disco. Exceção: se o arquivo do disco voltou a ser exatamente o diagrama gerado, sem nenhuma edição, ele conta como um diagrama novo do assistente, e `Ctrl+Z` traz de volta o desenho de antes.
@@ -71,6 +73,7 @@ Conferir os recursos que moram ao lado das notas.
 13. Variação: **abrir um PDF em uma tela com escala (125%, 150%, 200%), ou levar a janela para outra tela** → o texto é nítido em todas. Em um zoom muito alto de uma página grande, ele fica menos nítido, mas a página nunca fica em branco.
 14. Variação: **rolar depressa um PDF longo** → só as páginas perto da vista ficam desenhadas. Uma página que ainda não foi desenhada aparece vazia, no tamanho certo, e se desenha em seguida; a posição não pula.
 15. Variação: **desenhar no instante em que o desenho abre** → o traço é salvo, sem precisar de outra mudança. Vale também logo depois de o assistente alterar o desenho aberto e de "Use the one on disk".
+   - **Desenhar enquanto o assistente gera um diagrama no desenho aberto** → se a geração falha, o traço é salvo sozinho, sem outra mudança. Antes disso, fechar a aba, fechar a pasta ou sair pergunta, como em qualquer desenho não salvo. Se o assistente grava o diagrama, o desenho mostra o resultado, e o traço feito durante a geração sai.
 16. Variação: **abrir um desenho, mover a vista, clicar nele e fechar, sem desenhar** → o arquivo continua no disco exatamente como estava, também quando é de uma versão antiga do Excalidraw.
 17. Variação: **abrir um desenho com uma imagem que está num endereço, e não no próprio arquivo, ou com um quadro de HTML gerado** → o desenho abre sem essa parte, e uma faixa diz "Part of this drawing is not shown, because it would load from an address. It stays in the file.". Nada é gravado ao abrir. **Editar o desenho** → a parte que não aparece continua no arquivo, igual.
 18. Variação: **desenhar em um desenho que tem grade, tema ou campos de outro programa** → o arquivo recebe as formas, as imagens e a cor de fundo da tela, e todo o resto fica como estava, na mesma ordem e com o mesmo recuo (menos `source` e `version`, que dizem quem gravou por último). Vale também quando o assistente desenha no desenho aberto. O tema do app nunca vai para o arquivo.

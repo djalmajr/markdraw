@@ -173,7 +173,7 @@ import {
 } from "./components/excalidraw-frame.tsx";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
-import { outsideChange, writeGeneratedDrawing } from "./components/generate-drawing.ts";
+import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
@@ -2694,30 +2694,23 @@ export function App() {
     }
 
     // A change still on its way to the file goes first, so `append` sees it and
-    // it cannot land after the new content. If the disk refuses it, `append`
-    // reads it from memory, and it stays there until the new content is written.
+    // it cannot land after the new content. If the disk refuses it or is slow,
+    // `append` takes it from memory, and it stays there until the new content is
+    // written.
     // Then saves of the (possibly open) target stay suppressed until the reload.
     await drawingFiles.saveFile(target.absPath);
-    const refusal = await outsideChange(target, mode);
-    if (refusal) return { ok: false, error: refusal };
     setExcalidrawSavesSuppressed([target.absPath], true);
     const written = await writeGeneratedDrawing(
       target,
       { appState: built.scene.appState, elements: built.elements },
       mode,
-      {
-        createFile,
-        readFileByPath: async (root, relative) =>
-          drawingFiles.unsaved(target.absPath) ?? readFileByPath(root, relative),
-        writeFile,
-      },
+      { createFile, readFileByPath, writeFile },
     );
     if (!written.ok) {
       setExcalidrawSavesSuppressed([target.absPath], false);
       drawingFiles.handBack(target.absPath);
       return written;
     }
-    drawingFiles.replaced(target.absPath);
     const { created } = written;
     let opened = false;
 
@@ -4343,7 +4336,10 @@ export function App() {
           confirmLabel: m.tree_move_to_trash(),
         });
         if (confirmed) {
-          await drawings.delete(entry, rootId);
+          // When it did not happen, the tabs stay: `onTrashed` closes them.
+          await drawings.delete(entry, rootId).catch((error: unknown) => {
+            console.error("Failed to move to the Trash:", error);
+          });
         }
       }}
       resolveImageSrc={resolveImageSrc}

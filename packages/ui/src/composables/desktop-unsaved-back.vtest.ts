@@ -5,7 +5,7 @@
 // tests). What this does not prove: that a real page process that ends leaves the
 // list as it was, and that WebKit loads the page again.
 import { createComponent, flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { EditorView } from "@codemirror/view";
 import { toast } from "@ui-sdk/solid/toast";
@@ -917,7 +917,10 @@ describe("a drawing that came back waits for the person", () => {
     const rest = { type: "excalidraw", appState: { gridSize: 20, viewBackgroundColor: "#ffffff" }, "x-program": ["kept"] };
     disk.set(PLAN, JSON.stringify({ ...rest, elements: [] }));
     await mount(["plan.excalidraw", "beta.md"]);
-    hold = (command) => (command === "write_file" ? new Promise(() => {}) : undefined);
+    const write = Promise.withResolvers<void>();
+    // The queue is shared by the tests: this write must not stay on its way.
+    onTestFinished(write.resolve);
+    hold = (command) => (command === "write_file" ? write.promise : undefined);
     await guestIn().save({ elements: [{ id: "box" }], appState: { viewBackgroundColor: "#fff9db" } });
     await wait(1_000);
     // The list has only what was drawn.
@@ -929,6 +932,8 @@ describe("a drawing that came back waits for the person", () => {
     await key("s");
     await wait(100);
     expect(JSON.parse(disk.get(PLAN)!)).toMatchObject({ ...rest, elements: [{ id: "box" }], appState: { gridSize: 20, viewBackgroundColor: "#fff9db" } });
+    // It lands before the cleaning, which forgets what this page drew.
+    write.resolve();
   }, TIMEOUT);
 
   it("in a tab that nobody looked at yet, it is in the list all the time, and a second end gives it back", async () => {

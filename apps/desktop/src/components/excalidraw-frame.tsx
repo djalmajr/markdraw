@@ -57,7 +57,8 @@ interface ExcalidrawFrameProps {
   /** Absolute path of the `.excalidraw` file on disk. */
   filePath: string;
   /** Temporarily disables host-side persistence while the host rewrites the
-   *  backing file. A change that was not written yet is dropped. */
+   *  backing file. While `drawingFiles.takeOver` holds the file, a change waits for
+   *  the result; at any other moment it is dropped. */
   suppressSave?: boolean;
   /** Bump to force a reload of the file from disk without changing `filePath` —
    *  used when the host rewrites the backing file (e.g. AI spec generation) and
@@ -283,7 +284,8 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
 
   // Called by the guest (RPC) on every coalesced change.
   const save = async (reported: Scene) => {
-    if (state !== "open" || host.suppressSave) return { ok: true };
+    // A stroke made while the host writes stays in the queue: the host can fail.
+    if (state !== "open" || (host.suppressSave && !file?.isTaken())) return { ok: true };
     // The theme on the canvas can be the one of the app: it is not for the file.
     const { theme: _theme, ...appState } = reported.appState ?? {};
     const s: Scene = { ...reported, appState };
