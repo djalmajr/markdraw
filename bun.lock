@@ -9,7 +9,7 @@
         "@e2e-dev/web": "0.17.2",
         "ai": "7.1.7",
         "e2e": "0.26.1",
-        "e2e-tauri": "^0.7.0",
+        "e2e-tauri": "^0.7.1",
         "istanbul-lib-instrument": "6.0.3",
         "lefthook": "^2.2.2",
         "type-coverage": "^2.31.2",
@@ -1597,7 +1597,7 @@
 
     "e2e": ["e2e@0.26.1", "", { "dependencies": { "@ai-sdk/provider": "4.0.39", "@clack/prompts": "1.9.0", "@e2e-dev/core": "0.26.1", "@jridgewell/remapping": "2.3.5", "@modelcontextprotocol/server": "2.4.0", "@oxc-project/runtime": "0.161.0", "@vitest/expect": "5.1.2", "ajv": "8.20.0", "ajv-formats": "3.0.1", "commander": "15.1.0", "exsolve": "1.2.0", "get-tsconfig": "4.14.3", "oxc-parser": "0.161.0", "oxc-transform": "0.161.0", "picocolors": "1.1.1", "toml-eslint-parser": "1.0.3", "yaml": "2.9.1", "zod": "4.6.7" }, "peerDependencies": { "@ai-sdk/anthropic": "^4.0.0", "@ai-sdk/google": "^4.0.0", "@ai-sdk/openai": "^4.0.0", "@ai-sdk/openai-compatible": "^3.0.0", "@ai-sdk/xai": "^5.0.0", "ai": "^7.0.0" }, "optionalPeers": ["@ai-sdk/anthropic", "@ai-sdk/google", "@ai-sdk/openai", "@ai-sdk/openai-compatible", "@ai-sdk/xai", "ai"], "bin": { "e2e": "./dist/cli/bin.js" } }, "sha512-21ZF5V8FtZszcxm7AcoFUb/jsfU0m2ObXz3KPArboRCyeZlLm1fvJqlCv6weCviRLnagamTjO35Uv5BmfFjzWA=="],
 
-    "e2e-tauri": ["e2e-tauri@0.7.0", "", { "peerDependencies": { "e2e": "0.26.1" } }, "sha512-dNJ8D8Hon9c31nRydWvMbo7tLMv+EIynzXia7rEtJJjUW7frRR2IHAeuJgH7TKjwjjnDef5K1nOf8pJrg5v7Mg=="],
+    "e2e-tauri": ["e2e-tauri@0.7.1", "", { "peerDependencies": { "e2e": "0.26.1" } }, "sha512-nSvBFdDQcRU/wyMboFiu9SZHSz/wCPP0GA7IsQI9ESHEH7K1z+JLbG6JSYCGIiyfWIXwxQknkj5g72NFBiYpvA=="],
 
     "electron-to-chromium": ["electron-to-chromium@1.5.286", "", {}, "sha512-9tfDXhJ4RKFNerfjdCcZfufu49vg620741MNs26a9+bhLThdB+plgMeou98CAaHu/WATj2iHOOHTp1hWtABj2A=="],
 
