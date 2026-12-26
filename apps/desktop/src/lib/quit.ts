@@ -20,7 +20,7 @@ const TEXT_LIMIT_MS = 2_000;
 export interface Losses {
   /** A draft with content. */
   drafts: boolean;
-  /** Files with text that could not be written. */
+  /** Files with text, or a drawing, that could not be written. */
   files: UnsavedTab[];
 }
 
@@ -32,6 +32,8 @@ export interface QuitDeps {
   editOrder?: (target: { pane: PaneStore; tabId: string }) => number;
   /** Whether a scratch tab of `pane` holds content worth keeping. */
   scratchHasContent: (pane: PaneStore, tab: TabState) => boolean;
+  /** What is drawn in a scratch tab. Its text says nothing about that. */
+  drawingOf?: (tab: TabState) => string | undefined;
   rootPathOf: (rootId: string) => string | undefined;
   rootNameOf: (rootId: string) => string;
   /** Holds the tabs whose text would replace what somebody else wrote: when the
@@ -77,6 +79,8 @@ interface Loss {
   id: string;
   /** Null for a draft. */
   file: UnsavedTab | null;
+  /** What was drawn, for the file of a drawing. */
+  scene?: string;
 }
 
 /** The text to write to a file, or undefined when it is not known which one is
@@ -224,18 +228,27 @@ export function createQuit(deps: QuitDeps) {
       limit,
     ]);
     const text = write();
-    await quitAfterSavingDrawings(async () => {
-      await text;
-      // What the person typed while the drawings were written.
-      await write();
-    });
+    // The question names what could not be saved: a message would take its place.
+    const over = drawingFiles.silence();
+    try {
+      await quitAfterSavingDrawings(async () => {
+        await text;
+        // What the person typed, or drew, while the drawings were written.
+        await write();
+        if (drawingFiles.unsavedChanges().some(({ isNew }) => isNew)) {
+          await Promise.race([drawingFiles.saveAll(TEXT_LIMIT_MS), limit]);
+        }
+      });
+    } finally {
+      over();
+    }
     pass.over = true;
     saving -= 1;
     publish();
     return [
-      ...drafts().map((copy) => ({ id: textId(copy), file: null })),
+      ...drafts().map((copy) => ({ id: JSON.stringify([textId(copy), deps.drawingOf?.(copy.tab)]), file: null })),
       ...unsavedFiles().flatMap(({ dirty }) => dirty).map((copy) => ({ id: textId(copy), file: fileOf(copy) })),
-      ...heldDrawings(),
+      ...lostDrawings(),
     ].filter(({ id }) => !accepted.has(id));
   }
 
@@ -248,11 +261,12 @@ export function createQuit(deps: QuitDeps) {
     content: text,
   });
 
-  /** The drawings whose file somebody else changed. Their tab can be closed. */
-  const heldDrawings = (): Loss[] => drawingFiles.heldChanges().map(({ path, content, scene }) => {
+  /** The drawings that are not on the disk: somebody else changed the file, the disk
+   *  refused them, or their write did not end. Their tab can be closed. */
+  const lostDrawings = (): Loss[] => drawingFiles.unsavedChanges().map(({ path, content, scene }) => {
     const [parent = "", fileName = ""] = path.split("/").slice(-2);
     // By what the person drew: another save of the other program is no new loss.
-    return { id: JSON.stringify([path, scene]), file: { rootId: "", rootName: parent, filePath: path, fileName, path, content } };
+    return { id: JSON.stringify([path, scene]), scene, file: { rootId: "", rootName: parent, filePath: path, fileName, path, content } };
   });
 
   /** The window is shown first: the question must be seen. */
@@ -269,7 +283,12 @@ export function createQuit(deps: QuitDeps) {
       await show();
       if (deps.isDialogOpen()) return false;
       const accepted = await deps.ask({ drafts: lost.some(({ file }) => file === null), files });
-      if (accepted) for (const { id } of lost) refused.add(id);
+      if (accepted) {
+        for (const { id, file, scene } of lost) {
+          refused.add(id);
+          if (file && scene !== undefined) drawingFiles.refuse(file.path, scene);
+        }
+      }
       return accepted;
     } finally {
       asking = false;
@@ -281,6 +300,8 @@ export function createQuit(deps: QuitDeps) {
   function stay(): void {
     refused = new Set();
     publish();
+    // A write that the install cuts would leave half a file.
+    if (!deps.isInstalling()) drawingFiles.resume();
   }
 
   /** True when everything is on disk, or the person accepts to lose the rest.

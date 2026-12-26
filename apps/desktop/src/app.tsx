@@ -2016,6 +2016,7 @@ export function App() {
     activePane: () => state.paneManager.activePane(),
     editOrder,
     scratchHasContent: paneScratchHasContent,
+    drawingOf: (tab) => drawingOf(tab),
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
     disk: folder.documentDisk,

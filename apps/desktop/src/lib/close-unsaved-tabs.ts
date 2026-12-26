@@ -26,6 +26,10 @@ import { CHANGED_ELSEWHERE, type DocumentDisk } from "./file-on-disk.ts";
 import { writeFile } from "./fs.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 
+/** How long a close waits for a drawing, as the exit does: a disk that does not
+ *  answer must not hold the tab. */
+const DRAWING_LIMIT_MS = 2_000;
+
 /** A tab the gesture would take with it that holds edits not written to disk
  *  yet — the app's existing dirty notion (editor buffer vs. the last content
  *  written to it, as the Close Tab prompt and autosave read it). `content` is
@@ -130,11 +134,12 @@ export function scanUnsavedTabs(
       const hasWritten = writtenContents?.has(key) ?? false;
       const recordDirty = hasWritten ? editor !== written : editor !== saved;
       const rootPath = gesture.rootPathOf(tab);
-      // A drawing the file does not have, because somebody else changed it.
-      const heldDrawing = rootPath !== undefined && drawingFiles.isHeld(`${rootPath}/${tab.filePath}`);
+      // A drawing the file does not have: somebody else changed it, or the disk did
+      // not take it (MRK-199).
+      const lostDrawing = rootPath !== undefined && drawingFiles.isStuck(`${rootPath}/${tab.filePath}`);
       // F2: the scene (or any other host-side content the record does not
       // show) counts as unsaved on top of the buffer comparison.
-      if (!recordDirty && !heldDrawing && !(gesture.extraUnsaved?.(tab) ?? false)) continue;
+      if (!recordDirty && !lostDrawing && !(gesture.extraUnsaved?.(tab) ?? false)) continue;
       if (!rootPath && !gesture.listDestinationless) continue;
       unsaved.push({
         rootId: tab.rootId,
@@ -194,10 +199,11 @@ export async function writeUnsavedTabs(
     if (!files.has(key)) files.set(key, unsaved);
   }
   for (const [key, unsaved] of files) {
-    if (drawingFiles.isHeld(unsaved.path)) {
+    if (drawingFiles.isStuck(unsaved.path)) {
       // Its tab has no text: the drawing is written by the one that holds it.
-      await drawingFiles.saveFile(unsaved.path);
+      const failure = await drawingFiles.trySave(unsaved.path, DRAWING_LIMIT_MS);
       if (drawingFiles.isHeld(unsaved.path)) failures.push({ error: new Error(CHANGED_ELSEWHERE), tab: unsaved });
+      else if (failure !== undefined) failures.push({ error: new Error(failure), tab: unsaved });
       continue;
     }
     const liveTabs = liveTabsOfFile(gesture, unsaved.rootId, unsaved.filePath);
@@ -555,7 +561,7 @@ export async function runUnsavedCloseGesture(
     .filter(gesture.inSnapshot)
     .map((tab) => `${gesture.rootPathOf(tab)}/${tab.filePath}`)
     .filter((path) => drawingFiles.unsaved(path) !== undefined);
-  if (drawn.length > 0) await Promise.all(drawn.map(drawingFiles.saveFile));
+  if (drawn.length > 0) await Promise.all(drawn.map((path) => drawingFiles.trySave(path, DRAWING_LIMIT_MS)));
   const tabs = scanUnsavedTabs(gesture);
   if (tabs.length === 0) {
     // Nothing to save: this scan IS the final one and nothing was awaited
@@ -612,7 +618,7 @@ async function answer(
   // pass change the post-publish sweep's Discard semantics.
   writtenContents.clear();
   // Before the close, which would keep a drawing for the next time.
-  for (const { path } of tabs) if (drawingFiles.isHeld(path)) drawingFiles.replaced(path);
+  for (const { path } of tabs) if (drawingFiles.isStuck(path)) drawingFiles.replaced(path);
   gesture.closeSnapshot({ discard: true });
   return "proceed";
 }

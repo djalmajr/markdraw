@@ -17,6 +17,7 @@ import { SCRATCH_ROOT_ID, isScratchPath } from "../../../../apps/desktop/src/lib
 import { setLocale } from "@markdraw/i18n/runtime";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { _devSetDownloadProgress, _devSetPendingUpdate } from "../../../../apps/desktop/src/lib/updater.ts";
+import { drawingFiles } from "../../../../apps/desktop/src/components/drawing-files.ts";
 import { createQuit, type Losses } from "../../../../apps/desktop/src/lib/quit.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { createAppState, type AppState } from "./create-app-state.ts";
@@ -5313,6 +5314,8 @@ describe("the mounted app restores the saved session at startup", () => {
       await vi.advanceTimersByTimeAsync(3_000);
       await settleApp();
       for (const title of [QUESTION, FILES]) if (dialogs(title).length > 0) await press(title, "Cancel");
+      // The queue of the drawings is one for all the tests of this file.
+      for (const { path } of drawingFiles.unsavedChanges()) drawingFiles.replaced(path);
       _devSetDownloadProgress(null);
       _devSetPendingUpdate(null);
       workerAnswers = false;
@@ -5333,7 +5336,11 @@ describe("the mounted app restores the saved session at startup", () => {
         });
         case "trash_path": return run(() => { disk.delete(`${arg.root}/${arg.relative}`); });
         case "write_file":
-          return run(() => { disk.set(arg.path, arg.content); log.push(`write ${arg.path}`); });
+          return run(async () => {
+            await held.get(`write ${arg.path}`);
+            disk.set(arg.path, arg.content);
+            log.push(`write ${arg.path}`);
+          });
         case "plugin:menu|new":
           items.push({ ...arg.options, handler: arg.handler.id });
           return run(() => [items.length, arg.options?.id ?? `item-${items.length}`]);
@@ -5441,11 +5448,11 @@ describe("the mounted app restores the saved session at startup", () => {
     }
 
     /** Opens a draft in the active pane through the palette, with `text`. */
-    async function openDraft(pane: number, text: string) {
+    async function openDraft(pane: number, text: string, kind = /new scratch.*markdown/i) {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
       await settleApp();
       const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
-        .find((el) => /new scratch.*markdown/i.test(el.textContent ?? ""))!;
+        .find((el) => kind.test(el.textContent ?? ""))!;
       option.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
       await settleApp();
       if (text) type(pane, text);
@@ -5987,6 +5994,156 @@ describe("the mounted app restores the saved session at startup", () => {
       expect(log.at(-1)).toBe("exit 0");
     }, APP_TIMEOUT);
 
+    /** The page of the drawing in a pane tells what is drawn. */
+    const draw = (pane: number, ids: string[], appState = {}) =>
+      (document.querySelector(`[data-pane-index="${pane}"] z-frame`) as unknown as { save: (scene: unknown) => Promise<unknown> })
+        .save({ elements: ids.map(box), appState, files: {} });
+    const drawn = () => JSON.parse(disk.get(DRAWING)!).elements.map(({ id }: { id: string }) => id);
+    const FAILED = "The drawing could not be saved";
+    const isStep = (step: string) => /^(write|exit|download|install|restart)/.test(step);
+    /** The disk refuses the writes of `path` until `held` loses them. */
+    function refuse(path: string) {
+      const refused = Promise.reject("Permission denied (os error 13)");
+      refused.catch(() => {});
+      held.set(`write ${path}`, refused);
+    }
+    const allDialogs = () => document.querySelectorAll('[role="alertdialog"]').length;
+    const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await settleApp(); };
+    /** Longer than the wait for the page and the retry of a write. */
+    const tried = () => pass(700);
+
+    describe("with a drawing that could not be saved (MRK-199)", () => {
+      it.each(ways)("asks about one the disk refuses, by its name and in no other message, and Sair ends the app: %s", async (way) => {
+        await mount("one.excalidraw");
+        refuse(DRAWING);
+        await draw(1, ["one", "last"]);
+        await leave(way);
+        await tried();
+        expect([allDialogs(), log]).toEqual([1, ["show", "focus"]]);
+        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("one.excalidraw"));
+        const writes = calls("write_file").length;
+        held.clear();
+        await press(FILES, "Quit");
+        await pass(3_000);
+        expect(log).toEqual(["show", "focus", "exit 0"]);
+        expect([calls("write_file").length, drawn()]).toEqual([writes, ["one"]]);
+      }, APP_TIMEOUT);
+
+      it("asks about a write that hangs after two seconds; Sair leaves at once", async () => {
+        await mount("one.excalidraw");
+        held.set(`write ${DRAWING}`, new Promise(() => {}));
+        await draw(1, ["one", "last"]);
+        await leave("tray");
+        await pass(1_900);
+        expect([allDialogs(), log]).toEqual([0, []]);
+        await pass(150);
+        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("one.excalidraw"));
+        await press(FILES, "Quit");
+        await pass(200);
+        expect(log).toEqual(["show", "focus", "exit 0"]);
+        expect(calls("write_file")).toHaveLength(1);
+      }, APP_TIMEOUT);
+
+      it.each(["Quit", "Cancel"])("a write that lands while the question is open loses nothing: %s", async (answer) => {
+        await mount("one.excalidraw");
+        const write = Promise.withResolvers<void>();
+        held.set(`write ${DRAWING}`, write.promise);
+        await draw(1, ["one", "last"]);
+        await leave("tray");
+        await pass(2_100);
+        write.resolve();
+        await settleApp();
+        await press(FILES, answer);
+        await pass(3_000);
+        expect([drawn(), log.includes("exit 0")]).toEqual([["one", "last"], answer === "Quit"]);
+        if (answer === "Quit") return;
+        // Nothing is left to ask about, nor to write.
+        await leave("tray");
+        await pass(300);
+        expect([allDialogs(), log.at(-1), calls("write_file").length]).toEqual([0, "exit 0", 1]);
+      }, APP_TIMEOUT);
+
+      it.each(["refused", "hanging"])("asks once about it and a text file, both %s", async (how) => {
+        await mount("one.excalidraw");
+        for (const path of [NOTES, DRAWING]) {
+          if (how === "refused") refuse(path);
+          else held.set(`write ${path}`, new Promise(() => {}));
+        }
+        type(0, "typed ");
+        await draw(1, ["one", "last"]);
+        await leave("tray");
+        await pass(2_100);
+        expect(allDialogs()).toBe(1);
+        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md, one.excalidraw"));
+        await press(FILES, "Quit");
+        await pass(3_000);
+        expect(log).toEqual(["show", "focus", "exit 0"]);
+      }, APP_TIMEOUT);
+
+      it("after Cancelar it says why once, and saves the drawing without another stroke when the disk works again", async () => {
+        await mount("one.excalidraw");
+        refuse(DRAWING);
+        await draw(1, ["one", "last"]);
+        await leave("tray");
+        await tried();
+        await press(FILES, "Cancel");
+        await tried();
+        expect(dialogs(FAILED)[0]!.textContent).toContain("Permission denied (os error 13)");
+        await press(FAILED, "OK");
+        await pass(20_000);
+        expect([allDialogs(), drawn()]).toEqual([0, ["one"]]);
+        held.clear();
+        await pass(6_000);
+        expect(drawn()).toEqual(["one", "last"]);
+        const writes = calls("write_file").length;
+        await pass(20_000);
+        expect([calls("write_file").length, log.includes("exit 0")]).toEqual([writes, false]);
+      }, APP_TIMEOUT);
+
+      it("a stroke made while a text is written is saved too, with no question", async () => {
+        await mount("one.excalidraw");
+        const write = Promise.withResolvers<void>();
+        held.set(`write ${NOTES}`, write.promise);
+        type(0, "typed ");
+        await leave("tray");
+        await pass(600);
+        await draw(1, ["one", "last"]);
+        write.resolve();
+        await pass(300);
+        expect([allDialogs(), drawn(), log.at(-1)]).toEqual([0, ["one", "last"], "exit 0"]);
+      }, APP_TIMEOUT);
+    });
+
+    describe("with a draft of a drawing (MRK-199)", () => {
+      async function draftAndLeave() {
+        await mount();
+        await openDraft(0, "", /new scratch.*excalidraw/i);
+        await draw(0, ["a"]);
+        await leave("tray");
+        await pass(300);
+        expect(dialogs(QUESTION)).toHaveLength(1);
+      }
+
+      it("asks again about strokes made while the question was open", async () => {
+        await draftAndLeave();
+        await draw(0, ["a", "b"]);
+        await press(QUESTION, "Quit");
+        await pass(300);
+        expect([dialogs(QUESTION).length, log.includes("exit 0")]).toEqual([1, false]);
+        await press(QUESTION, "Quit");
+        await pass(300);
+        expect([allDialogs(), log.at(-1)]).toEqual([0, "exit 0"]);
+      }, APP_TIMEOUT);
+
+      it("asks once when nothing was drawn meanwhile, also when only the view moved", async () => {
+        await draftAndLeave();
+        await draw(0, ["a"], { scrollX: 40 });
+        await press(QUESTION, "Quit");
+        await pass(300);
+        expect([allDialogs(), log]).toEqual([0, ["show", "focus", "exit 0"]]);
+      }, APP_TIMEOUT);
+    });
+
     describe("by the restart of an update", () => {
       const OFFER = "Update available";
       const INSTALL = "Install and restart";
@@ -6109,6 +6266,87 @@ describe("the mounted app restores the saved session at startup", () => {
         await leave("tray");
         expect(dialogs(QUESTION)).toHaveLength(1);
       }, APP_TIMEOUT);
+
+      describe("with a drawing the disk refuses (MRK-199)", () => {
+        async function askedBeforeDownload() {
+          await mount("one.excalidraw");
+          await offerUpdate();
+          refuse(DRAWING);
+          await draw(1, ["one", "last"]);
+          await press(OFFER, INSTALL);
+          await tried();
+          expect(dialogs(FILES)[0]!.textContent).toContain(filesText("one.excalidraw"));
+          expect(log).not.toContain("download");
+        }
+
+        it("asks before the download, and does not write the accepted one behind the person", async () => {
+          await askedBeforeDownload();
+          await press(FILES, "Quit");
+          await pass(300);
+          expect(log).toContain("download");
+          held.clear();
+          // Longer than every wait of the queue.
+          await pass(10_000);
+          download.resolve(91);
+          install.resolve();
+          await pass(3_000);
+          expect(log.filter(isStep)).toEqual(["download", "install", "restart"]);
+          expect(drawn()).toEqual(["one"]);
+        }, APP_TIMEOUT);
+
+        it("Cancelar downloads nothing, and the drawing is saved after all", async () => {
+          await askedBeforeDownload();
+          held.clear();
+          await press(FILES, "Cancel");
+          await pass(1_000);
+          expect([log.filter(isStep), drawn()]).toEqual([[`write ${DRAWING}`], ["one", "last"]]);
+        }, APP_TIMEOUT);
+
+        it("an accepted one is saved after all when the download fails", async () => {
+          await askedBeforeDownload();
+          await press(FILES, "Quit");
+          await pass(300);
+          held.clear();
+          download.reject(new Error("no network"));
+          await pass(1_000);
+          expect([log.filter(isStep), drawn()]).toEqual([["download", `write ${DRAWING}`], ["one", "last"]]);
+        }, APP_TIMEOUT);
+
+        it("Cancelar in a question that is open when the install starts writes nothing: the app restarts", async () => {
+          await askedBeforeDownload();
+          await press(FILES, "Quit");
+          await pass(300);
+          await leave("tray");
+          await tried();
+          expect(dialogs(FILES)).toHaveLength(1);
+          download.resolve(91);
+          await pass(300);
+          expect(log).toContain("install");
+          held.clear();
+          await press(FILES, "Cancel");
+          await pass(3_000);
+          expect(log.filter(isStep)).toEqual(["download", "install"]);
+          expect(drawn()).toEqual(["one"]);
+        }, APP_TIMEOUT);
+
+        it("one refused after the download stops the install, and is saved when the disk works again", async () => {
+          await mount("one.excalidraw");
+          await offerUpdate();
+          await press(OFFER, INSTALL);
+          await pass(300);
+          refuse(DRAWING);
+          await draw(1, ["one", "last"]);
+          download.resolve(91);
+          install.resolve();
+          await pass(1_000);
+          expect(log.filter(isStep)).toEqual(["download"]);
+          // No question told about it.
+          await press(FAILED, "OK");
+          held.clear();
+          await pass(6_000);
+          expect([log.filter(isStep), drawn()]).toEqual([["download", `write ${DRAWING}`], ["one", "last"]]);
+        }, APP_TIMEOUT);
+      });
 
       it("does not let a Quit stop the install once it started", async () => {
         await mount();
@@ -6362,7 +6600,8 @@ describe("the mounted app restores the saved session at startup", () => {
       await leave("tray");
       await vi.advanceTimersByTimeAsync(2_100);
       await settleApp();
-      expect(dialogs(QUESTION)).toHaveLength(1);
+      // The drawing is in the question too: its write did not end.
+      expect(dialogs(FILES)).toHaveLength(1);
       write.reject("The network path was not found");
       await vi.advanceTimersByTimeAsync(1_000);
       await settleApp();
