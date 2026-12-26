@@ -1,8 +1,10 @@
-import "./happy-dom-nodes.ts";
 import DOMPurify from "dompurify";
+import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { UpdateAvailableDialog } from "../components/update-available-dialog.tsx";
+import { renderChatMarkdown } from "./chat-markdown.ts";
 import { showHtml } from "./held-address.ts";
-import { extractTocFromHtml, sanitizeDrawing, sanitizeHtml } from "./html-fragment.ts";
+import { followLabel, documentId, extractTocFromHtml, sanitizeDrawing, sanitizeHtml } from "./html-fragment.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -82,6 +84,158 @@ describe("converter output on the screen", () => {
   it("keeps the text of an image, also with an arrow", () => {
     const image = shown('<img src="a.png" alt="a --> b" title="c --> d">').querySelector("img")!;
     expect([image.alt, image.title]).toEqual(["a --> b", "c --> d"]);
+  });
+});
+
+describe("a document beside the elements of the app", () => {
+  /** The document in the page, after an element of the app with the id "app". */
+  const beside = (html: string) => {
+    const app = document.createElement("input");
+    app.id = "app";
+    const container = shown(html);
+    document.body.replaceChildren(app, container);
+    return container;
+  };
+
+  it.each([
+    "command", "commandfor", "popover", "popovertarget", "popovertargetaction", "aria-modal",
+    "form", "formaction", "formenctype", "formmethod", "formnovalidate", "formtarget",
+    "accesskey", "anchor", "autofocus", "contenteditable", "interestfor",
+  ])("has no %s, and shows the text", (name) => {
+    expect(beside(`<button ${name}="own">text</button><p id="own">a</p>`).innerHTML).toBe('<button>text</button><p id="own">a</p>');
+  });
+
+  const REFERENCES = [
+    "for", "headers", "list",
+    "aria-activedescendant", "aria-controls", "aria-describedby", "aria-details",
+    "aria-errormessage", "aria-flowto", "aria-labelledby", "aria-owns",
+  ];
+  it.each(REFERENCES)("%s is only of an element of the document", (name) => {
+    const [outside, inside] = beside(`<label ${name}="app">a</label><label ${name}="own">b</label><p id="own">c</p>`).children;
+    expect(outside!.hasAttribute(name)).toBe(false);
+    expect(inside!.getAttribute(name)).toBe("own");
+  });
+
+  it("a list of references keeps the ones of the document, also of an element that comes later", () => {
+    expect(beside('<i aria-labelledby="own app other">a</i><b id="own">b</b><b id="other">c</b>').firstElementChild!.getAttribute("aria-labelledby")).toBe("own other");
+  });
+
+  /** A document in each of two panes. */
+  const panes = (...documents: string[]) => {
+    const articles = documents.map((html) => {
+      const article = document.createElement("article");
+      article.append(document.importNode(sanitizeHtml(html), true));
+      article.addEventListener("click", followLabel, true);
+      return article;
+    });
+    document.body.replaceChildren(...articles);
+    return articles.map((article) => ({ article, box: article.querySelector("input") }));
+  };
+
+  // Here happy-dom also presses the control of the first pane, which no browser does.
+  it("a control inside its own label is pressed once, also in the second pane", () => {
+    const text = '<label for="a">text <input type="checkbox" id="a"></label>';
+    const [, right] = panes(text, text);
+    right!.box!.click();
+    expect(right!.box!.checked).toBe(true);
+  });
+
+  it("a label with no control in its document presses none of the other pane", () => {
+    const [left, right] = panes('<input type="checkbox" id="a">', '<p id="a">a</p><label for="a">text</label>');
+    right!.article.querySelector("label")!.click();
+    expect(left!.box!.checked).toBe(false);
+  });
+
+  it.each(["<details><summary>more</summary>text</details>", "<audio controls></audio>", "<video controls></video>"])("what has its own action in a label does not press the control: %s", (own) => {
+    const text = `<input type="checkbox" id="a"><label for="a">${own}</label>`;
+    const [, right] = panes(text, text);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    right!.article.querySelector("summary, audio, video")!.dispatchEvent(click);
+    expect([right!.box!.checked, click.defaultPrevented]).toEqual([false, false]);
+  });
+
+  it("a click on a label of nothing presses nothing of the app", () => {
+    const press = vi.fn();
+    const label = beside('<label for="app">a</label>').querySelector("label")!;
+    document.querySelector("#app")!.addEventListener("click", press);
+    label.click();
+    expect(press).not.toHaveBeenCalled();
+  });
+
+  it("has only the data that its converters write", () => {
+    const own = '<pre data-lang="js" data-language="js"></pre><img data-size="wide"><div data-type="plantuml"></div><i data-value="1"></i>';
+    expect(beside(own).innerHTML).toBe(own);
+    const taken = ["tauri-drag-region", "pane-index", "tab-id", "slot", "processed", "mermaid-pending", "held-address", "media-notice", "preview-tab-id"];
+    expect(beside(`<p ${taken.map((name) => `data-${name}="1"`).join(" ")}>a</p>`).innerHTML).toBe("<p>a</p>");
+  });
+
+  it("has a name of its own for each group", () => {
+    const text = '<input type="radio" name="size"><input type="RADIO" name="size"><details name="part"></details><details name="part"></details>';
+    const names = [beside(text), beside(text)].map((container) => Array.from(container.children, (el) => el.getAttribute("name")!));
+    for (const [first, second, third, fourth] of names) {
+      expect([first, third]).toEqual([second, fourth]);
+      expect(["size", "part"]).not.toContain(first);
+      expect(["size", "part"]).not.toContain(third);
+    }
+    expect(names[0]!.filter((name) => names[1]!.includes(name))).toEqual([]);
+    expect(beside('<input type="text" name="a"><a name="b"></a>').innerHTML).toBe('<input type="text" name="a"><a name="b"></a>');
+  });
+
+  it.each([["5", "0"], ["1", "0"], ["0", "0"], ["-1", "-1"]])("does not come before the app with the tab key: %s", (given, kept) => {
+    expect(beside(`<p tabindex="${given}">a</p>`).firstElementChild!.getAttribute("tabindex")).toBe(kept);
+  });
+
+  it.each(["href", "xlink:href"])("an animation runs on a shape of the document: %s", (name) => {
+    const svg = (id: string) => `<svg><circle id="own"></circle><animate attributeName="r" ${name}="#${id}" to="2"></animate></svg>`;
+    expect(beside(svg("own")).innerHTML).toBe(svg("own"));
+    expect(beside(svg("app")).querySelector("[attributeName]")!.hasAttribute(name)).toBe(false);
+  });
+
+  it("gives another id to what the app could call the same, and its links follow", () => {
+    const page = beside(
+      '<h1 id="cl-1">a</h1><a href="#cl-1">a</a><a href="#cl-1-%C3%A7">b</a><b id="cl-1-\u00e7">c</b><a href="b.md#cl-1">d</a><a href="#cl-2">e</a><label for="cl-3">f</label><input id="cl-3">',
+    );
+    expect(Array.from(page.querySelectorAll("[id]"), (el) => el.id)).toEqual(["cl-1", "cl-1-\u00e7", "cl-3"].map(documentId));
+    expect(document.getElementById("cl-1")).toBeNull();
+    const [first, second, other, missing] = page.querySelectorAll("a");
+    expect(page.querySelector(`[id="${decodeURIComponent(first!.hash.slice(1))}"]`)!.localName).toBe("h1");
+    expect(page.querySelector(`[id="${decodeURIComponent(second!.hash.slice(1))}"]`)!.localName).toBe("b");
+    // Another document, and a heading that this one does not have, keep the name.
+    expect([other, missing].map((link) => link!.getAttribute("href"))).toEqual(["b.md#cl-1", "#cl-2"]);
+    expect(page.querySelector("label")!.htmlFor).toBe(page.querySelector("input")!.id);
+  });
+
+  it.each(["cl-12", "cl-12-title", "ui-sdk-cl-12", "ui-sdk-cl-12-panel-ai", "ui-sdk-hidden", "dnd-kit-description-1", "cm-ac-1a"])("leaves the id %s to the app, and the link works", (id) => {
+    const page = beside(`<h1 id="${id}">a</h1><a href="#${id}">b</a>`);
+    expect(document.getElementById(id)).toBeNull();
+    expect(page.querySelector(page.querySelector("a")!.hash)!.localName).toBe("h1");
+  });
+
+  it("a shape follows the new id of its colours", () => {
+    const page = beside('<svg><linearGradient id="cl-1"></linearGradient><circle fill="url(#cl-1)"></circle></svg>');
+    expect(page.querySelector("circle")!.getAttribute("fill")).toBe(`url(#${documentId("cl-1")})`);
+  });
+
+  it.each(["class", "clean", "cl", "cl-notes", "root", "title"])("keeps the id %s", (id) => {
+    expect(beside(`<h1 id="${id}">a</h1><a href="#${id}">b</a>`).innerHTML).toBe(`<h1 id="${id}">a</h1><a href="#${id}">b</a>`);
+  });
+});
+
+describe("the notes of an update and the answers of the assistant", () => {
+  it("have no element nor attribute that the text writes", () => {
+    const text = '<label for="app">a</label>\n\n# Part {#app}\n\n[a](#app "t") ![b](c.png) `d`\n\n- [ ] e\n\n```js data-slot="x"\nf\n```';
+    render(() => UpdateAvailableDialog({ open: true, version: "2", currentVersion: "1", notes: text, onInstall() {}, onDismiss() {} }));
+    const notes = document.querySelector(".release-notes-body")!;
+    const chat = document.createElement("div");
+    chat.innerHTML = renderChatMarkdown(text);
+    for (const page of [notes, chat]) {
+      expect(page.querySelector("label, input, button")).toBeNull();
+      expect(page.textContent).toContain('<label for="app">a</label>');
+      const names = new Set(Array.from(page.querySelectorAll("*")).flatMap((el) => el.getAttributeNames()));
+      expect([...names].filter((name) => !["href", "title", "src", "alt", "class", "target", "rel"].includes(name))).toEqual([]);
+      expect(Array.from(page.querySelectorAll("[class]"), (el) => el.className).filter((name) => name !== "language-js")).toEqual([]);
+    }
+    cleanup();
   });
 });
 

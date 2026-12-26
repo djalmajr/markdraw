@@ -20,7 +20,7 @@ afterEach(cleanup);
 const FILE = { rootId: "r", rootName: "root", path: "a.md", name: "a.md", parentDir: "" };
 
 /** The overlays of the app over a window with a button, an editor and a document. */
-function app(options: { editor?: boolean; run?: () => void } = {}) {
+function app(options: { editor?: boolean; names?: boolean; run?: () => void } = {}) {
   const [open, setOpen] = createSignal<"command" | "quick" | "find" | "about" | "settings" | null>(null);
   const [button, setButton] = createSignal(true);
   const commands: Command[] = [
@@ -31,7 +31,7 @@ function app(options: { editor?: boolean; run?: () => void } = {}) {
   const close = () => void setOpen(null);
   const view = render(() => (
     <>
-      {button() && <button type="button">Opener</button>}
+      {button() && <button type="button" id="opener">Opener</button>}
       <DropdownMenu>
         <DropdownMenuTrigger>Menu</DropdownMenuTrigger>
         <DropdownMenuContent>
@@ -42,7 +42,15 @@ function app(options: { editor?: boolean; run?: () => void } = {}) {
       <div class="pane-view"><div class="cm-content" tabindex="0" data-testid="other-editor" /></div>
       <div class="pane-view pane-view-active">
         {options.editor !== false && <div class="cm-content" tabindex="0" data-testid="editor" />}
-        <div class="doc-body" data-testid="document">text</div>
+        <div class="doc-body" data-testid="document">
+          text
+          {options.names && (
+            <>
+              <div class="quick-open-backdrop"><button type="button">Called as a palette</button></div>
+              <ul role="menu" aria-labelledby="opener"><li><button type="button">Called as a menu</button></li></ul>
+            </>
+          )}
+        </div>
       </div>
       <CommandPalette open={open() === "command"} commands={commands} onClose={close} />
       <QuickOpen open={open() === "quick"} files={[FILE]} onSelect={close} onClose={close} />
@@ -161,6 +169,27 @@ describe("the focus after a palette", () => {
     await show("command");
     press("Escape");
     expect(document.activeElement).toBe(opener());
+  });
+});
+
+describe("with a document that has the names of the app", () => {
+  it.each(["Called as a palette", "Called as a menu"])("a palette goes back to the button that had the focus: %s", async (name) => {
+    const { show } = app({ names: true });
+    const button = screen.getByRole("button", { name });
+    button.focus();
+    await show("quick");
+    press("Escape");
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("a palette that closes leaves the focus where the person put it meanwhile", async () => {
+    const { show } = app({ names: true });
+    opener().focus();
+    await show("quick");
+    const input = field();
+    screen.getByRole("button", { name: "Called as a palette" }).focus();
+    press("Escape", input);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Called as a palette" }));
   });
 });
 

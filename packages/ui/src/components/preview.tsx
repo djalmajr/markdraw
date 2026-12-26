@@ -33,6 +33,7 @@ import IconExpand from "~icons/lucide/expand";
 import { Portal } from "@solidjs/web";
 import { FrontmatterPanel } from "./frontmatter-panel.tsx";
 import { renderKroki } from "@markdraw/core/kroki.ts";
+import { closestInApp } from "../lib/app-elements.ts";
 import { mermaidCache, mermaidCacheKey } from "../lib/mermaid-cache.ts";
 import { ensureMermaidWarm, renderInFrame, retainMermaidFrame, withMermaidLock } from "../lib/mermaid-frame.ts";
 import { createMermaidLazyRenderer, type MermaidLazyRenderer } from "../lib/mermaid-lazy.ts";
@@ -40,7 +41,7 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { clickedLink, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
+import { clickedLink, documentId, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import "katex/dist/katex.min.css";
@@ -1009,7 +1010,7 @@ export function Preview(props: PreviewProps) {
       if (!isOpen) return;
       const close = () => setSizeMenuImg(null);
       const onDown = (ev: MouseEvent) => {
-        if (!(ev.target as HTMLElement).closest(".img-size-menu")) close();
+        if (!closestInApp(ev.target as HTMLElement, ".img-size-menu")) close();
       };
       const onKey = (ev: KeyboardEvent) => {
         if (ev.key === "Escape") close();
@@ -1261,7 +1262,7 @@ export function Preview(props: PreviewProps) {
       if (e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key === "f") {
         const activeElement = document.activeElement as HTMLElement | null;
-        if (activeElement?.closest(".editor-panel")) return;
+        if (closestInApp(activeElement, ".editor-panel")) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         props.onSearchOpenChange(!props.searchOpen);
@@ -1443,7 +1444,7 @@ export function Preview(props: PreviewProps) {
   }
 
   function scrollToFragment(fragmentId: string, track = false): boolean {
-    const target = articleRef?.querySelector<HTMLElement>(`[id="${CSS.escape(fragmentId)}"]`);
+    const target = articleRef?.querySelector<HTMLElement>(`[id="${CSS.escape(documentId(fragmentId))}"]`);
     if (!target) return false;
     scrollToTarget(target, track);
     return true;
@@ -1552,7 +1553,7 @@ export function Preview(props: PreviewProps) {
     // If there's a fragment, check if it exists in the current document
     // (handles both same-file xrefs and xrefs to included files)
     if (fragment && articleRef) {
-      const existingEl = articleRef.querySelector(`[id="${CSS.escape(fragment)}"]`);
+      const existingEl = articleRef.querySelector(`[id="${CSS.escape(documentId(fragment))}"]`);
       if (existingEl) {
         scrollToFragment(fragment);
         return;
@@ -1626,6 +1627,7 @@ export function Preview(props: PreviewProps) {
 
   function watchArticle(article: HTMLElement) {
     article.addEventListener("click", handleClick);
+    article.addEventListener("click", followLabel, true);
     article.addEventListener("auxclick", followLink);
   }
 
