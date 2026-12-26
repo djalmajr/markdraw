@@ -57,6 +57,8 @@ interface FolderDeps {
   /** A folder is open again, and these documents of it stayed open without it
    *  (absolute paths): their files may have changed meanwhile. */
   onDocumentsBack?: (paths: string[]) => void;
+  /** The app wrote this text in the document at this absolute path. */
+  onWrote?: (path: string, text: string) => void;
   onFileRenamed?: (pane: PaneStore, rootId: string, oldPath: string, entry: FSEntry, newRootId?: string, tabId?: string) => void;
   /** The Trash took a file or a folder. `left` tells whether the file of a tab
    *  went with it, whatever open folder the tab is of. */
@@ -174,7 +176,7 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
 
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -1160,6 +1162,7 @@ export function createFolder(deps: FolderDeps) {
       setTrashed([path], null);
       // A document with no tab left keeps no text in memory.
       lastWrites.retain((other) => other === path || copiesAt(other).length > 0);
+      onWrote?.(path, text);
     },
     holdBack: (path, found) => holdBack(path, found, true),
     async settled(path) {
