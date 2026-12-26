@@ -128,6 +128,9 @@ export function groupUnsavedRootTabs(
 interface ColdStartDeps {
   /** Reopen the saved folders (resolves once every one has an outcome). */
   restoreOpenRoots: () => Promise<unknown>;
+  /** Put the unsaved text of a page that ended in its tabs, before one of them
+   *  is read from the disk. */
+  giveBackUnsaved?: () => Promise<void>;
   /** The saved folders are final: settle the tab session and activate. */
   settleSession: () => void;
   /** The file passed on the command line, if any. */
@@ -146,6 +149,12 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
     await deps.restoreOpenRoots();
   } catch (e) {
     console.warn("Could not restore the saved folders:", e);
+  }
+  try {
+    await deps.giveBackUnsaved?.();
+  } catch {
+    // The error can quote the text.
+    console.error("Could not give the unsaved text back");
   }
   try {
     deps.settleSession();
@@ -229,6 +238,11 @@ export function createFolder(deps: FolderDeps) {
   const closedRoots = new Map<string, string>();
   /** The place of a folder, open or closed: only the person saves in a closed one. */
   const rootPathOf = (rootId: string) => rootPaths().get(rootId) ?? closedRoots.get(rootId);
+
+  /** A text of an earlier page is of a folder that did not open in this one. */
+  function adoptClosedRoot(rootId: string, path: string): void {
+    if (!rootPaths().has(rootId)) closedRoots.set(rootId, path);
+  }
 
   function serial<T>(task: () => Promise<T>): Promise<T> {
     const run = rootUpdates.then(task);
@@ -878,7 +892,8 @@ export function createFolder(deps: FolderDeps) {
    *  `by`: the autosave and the Save command replace only the text this one was
    *  typed over: what was saved from another tab stays, and the notice asks
    *  (MRK-256). An answer to a notice also replaces that. */
-  async function saveTab(ref: TabRef, by: SaveRequest = "answer"): Promise<SaveResult | null> {
+  async function saveTab(ref: TabRef, caller: SaveCaller = "answer"): Promise<SaveResult | null> {
+    const by = caller === "look" ? "answer" : caller;
     // A rename, or a move to the other pane, can change the tab meanwhile.
     const live = { ...ref };
     waiting.add(live);
@@ -903,6 +918,7 @@ export function createFolder(deps: FolderDeps) {
         const doubt = doubtOf(copy);
         const inDoubt = doubt?.texts.includes(text) ?? false;
         if (!copy.unsaved && !inDoubt && !copy.held) return null;
+        if (caller === "look" && copy.asItCame && !copy.held) return null;
         if (!inDoubt && !copy.held) {
           const result = await saveEdit(live, copy, by);
           if (result === "again") continue;
@@ -949,6 +965,9 @@ export function createFolder(deps: FolderDeps) {
 
   /** Who asks for a save: "answer" is a button of the notice. */
   type SaveRequest = "autosave" | "command" | "answer";
+  /** "look": nobody did. A held tab only learns what the disk has now, and one
+   *  that is held no more is saved, but not a text that waits for the person. */
+  type SaveCaller = SaveRequest | "look";
 
   /** The place of a save among all of them: an older one is never written after a
    *  newer one of the same tab, whatever the order in which their reads end. */
@@ -1164,7 +1183,9 @@ export function createFolder(deps: FolderDeps) {
       if (verdict === "reload") release(copy, found.text);
       else if (verdict === "release") letGo(copy, found.text);
       else if (verdict === "hold") {
-        const ours = !copy.held
+        // One that came back was not typed here: whoever wrote the file, the person
+        // did not see both.
+        const ours = !copy.held && !copy.asItCame
           && ((refused ? isOwnWrite(refOf(copy), found.text) : isFromApp(path, found.text)) || isLeftover(found.text, refOf(copy), doubtOf(copy)));
         if (!ours) keepBoth(copy, found);
       }
@@ -1172,18 +1193,22 @@ export function createFolder(deps: FolderDeps) {
   }
 
   /** The files being looked at, and whether they changed again meanwhile. */
-  const looking = new Map<string, { again: boolean }>();
+  const looking = new Map<string, { again: boolean; isBack: boolean; end: Promise<void> }>();
 
   /** The watcher saw a change of the file at `path`: the tabs with text of their
    *  own learn it now, not at their next save. Nothing is written. One look at a
-   *  time for each file, or an older answer could come after a newer one. */
-  async function lookAtDisk(path: string): Promise<void> {
+   *  time for each file, or an older answer could come after a newer one.
+   *  `isBack`: the text came back from a page that ended, and a file that is gone
+   *  is told too. */
+  async function lookAtDisk(path: string, isBack = false): Promise<void> {
     const current = looking.get(path);
     if (current) {
       current.again = true;
-      return;
+      current.isBack ||= isBack;
+      return isBack ? current.end : undefined;
     }
-    const look = { again: true };
+    let finish = () => {};
+    const look = { again: true, isBack, end: new Promise<void>((resolve) => { finish = resolve; }) };
     looking.set(path, look);
     try {
       while (look.again) {
@@ -1198,10 +1223,13 @@ export function createFolder(deps: FolderDeps) {
         // A save that started meanwhile looks at the disk by itself, and its
         // write makes this answer an old one.
         if (saves !== before || running((ref) => absolutePath(ref) === path).length > 0) look.again = true;
-        else holdBack(path, found);
+        else if (look.isBack && "error" in found && found.missing) {
+          for (const copy of copiesAt(path)) if (copy.unsaved) keepBoth(copy, found);
+        } else holdBack(path, found);
       }
     } finally {
       looking.delete(path);
+      finish();
     }
   }
 
@@ -1825,6 +1853,8 @@ export function createFolder(deps: FolderDeps) {
     keepText,
     useDiskText,
     lookAtDisk,
+    lookAtReturned: (path: string) => lookAtDisk(path, true),
+    adoptClosedRoot,
     documentDisk,
     reading,
     handleOpenFolder,

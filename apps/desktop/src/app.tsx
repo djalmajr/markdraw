@@ -195,6 +195,7 @@ import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
 import { createFilesToOpen } from "./lib/files-to-open.ts";
 import { keepSessionClosed, takeSafeOpening } from "./lib/safe-opening.ts";
+import { createUnsavedBack } from "./lib/unsaved-back.ts";
 import {
   replayPendingOpenFiles,
   requestPendingOpenFile,
@@ -1759,6 +1760,7 @@ export function App() {
     syncWatcher: loader.syncWatcher,
     loadTabContent: loader.loadTabContent,
     loadFileContent: loader.loadFileContent,
+    cameBack: (pane, tab) => unsavedBack.cameBack(pane, tab),
   });
   // MRK-108: closing a workspace takes its tabs with it. When any of them is
   // unsaved, ask for the whole gesture — the list names every tab the close
@@ -1827,7 +1829,7 @@ export function App() {
   const saveFailures: SaveFailures = createSaveFailures({
     panes: () => state.paneManager.panes(),
     rootPathOf: (rootId) => folder.rootPathOf(rootId),
-    saveTab: (tab) => folder.saveTab(tab),
+    saveTab: (tab, caller) => folder.saveTab(tab, caller),
     keepText: (tab) => folder.keepText(tab),
     useDiskText: (tab) => folder.useDiskText(tab),
     isInTrash: (tab) => folder.isInTrash(tab),
@@ -1989,11 +1991,12 @@ export function App() {
     };
   });
 
-  const autosave = async (target: AutosaveTarget) => { if (leaving.mayAutosave(target)) await folder.handleEditorSave(target); };
+  const mayAutosave = (target: AutosaveTarget) => leaving.mayAutosave(target) && !unsavedBack.keepsFromAutosave(target);
+  const autosave = async (target: AutosaveTarget) => { if (mayAutosave(target)) await folder.handleEditorSave(target); };
   const { editOrder } = createFileAutosave(state, autosave, reindexTab, {
     writes: ownWrites,
     rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
-  }, (target) => !leaving.mayAutosave(target) || folder.keepsFromAutosave(target), folder.handleTabMoved);
+  }, (target) => !mayAutosave(target) || folder.keepsFromAutosave(target), folder.handleTabMoved);
   onCleanup(() => { void watcher.destroy(); });
 
   // Hyprland: the toolbar and the welcome screen move the window only once
@@ -2257,6 +2260,18 @@ export function App() {
   onSettled(() => {
     void runColdStart({
       restoreOpenRoots: folder.restoreOpenRoots,
+      giveBackUnsaved: async () => {
+        const kept = await unsavedBack.kept;
+        if (safeOpening || !kept) return;
+        void unsavedBack.open(false).then((unsaved) => {
+          if (unsaved === 0 && !kept.cameBack) return;
+          showToast({
+            title: m.window_back_title(),
+            description: unsaved > 0 ? m.window_back_unsaved() : m.window_back_stopped(),
+            duration: 8000,
+          });
+        }).catch(() => console.error("Failed to give the unsaved text back"));
+      },
       settleSession: () => {
         const keep = folder.savedRootIds();
         for (const { pane, restore } of sessionRestores) activateRestoredTab(pane, restore.settle(keep));
@@ -2917,6 +2932,7 @@ export function App() {
     onSettled(() => {
       closedFilesTold = tellClosedFiles()
         .catch((error: unknown) => console.error("Failed to read the files sent to the app:", error))
+        .then(() => unsavedBack.kept)
         .then(() => showToast({
           title: m.safe_opening_title(),
           description: closedFiles.size > 0
@@ -2924,6 +2940,15 @@ export function App() {
             : m.safe_opening_no_files(),
           variant: "warning",
           duration: Infinity,
+          // The text may be what ends the page: only the person opens it.
+          action: unsavedBack.count() > 0
+            ? {
+                label: m.safe_opening_unsaved(),
+                onAction: () => {
+                  unsavedBack.open(true).catch(() => console.error("Failed to give the unsaved text back"));
+                },
+              }
+            : undefined,
         }));
     });
   }
@@ -2950,6 +2975,32 @@ export function App() {
       }
     }),
   );
+
+  // ── The unsaved text of a page that ended by itself (Linux) ─────────────
+  const unsavedBack = createUnsavedBack({
+    state,
+    rootPathOf: (rootId) => folder.rootPathOf(rootId),
+    isRootOpen: (rootId) => rootPaths().has(rootId),
+    adoptClosedRoot: folder.adoptClosedRoot,
+    lookAtReturned: folder.lookAtReturned,
+    activateTab: (pane, tabId) => tabActions.activateTab(pane, tabId),
+    drafts: {
+      isOnDisk: (pane, tab) => {
+        draftsVersion();
+        const saved = tab.id === pane.tabs.activeTabId() ? pane.savedContent() : tab.savedContent;
+        const inFile = savedDrafts.get(tab.filePath);
+        // Asked at each key: a drawing is only put into words when there is a file.
+        if (inFile === undefined && saved === "") return false;
+        const work = drawingOf(tab) ?? scratchContent(tab, pane);
+        return work === inFile || (saved !== "" && work === saved);
+      },
+      sceneOf: (tab) => (fileKind(tab.fileName) === "excalidraw" ? scratchScenes.get(tab.filePath) : undefined),
+      setScene: (path, scene) => setScratchScene(path, JSON.parse(scene) as ExcalidrawSceneData),
+      recoveredPath: (name) => tabActions.recoveredPath(name),
+    },
+    drawings: drawingFiles,
+    onDrawingError: (path, message) => handleExcalidrawSaveError(path, message),
+  });
 
   // Snapshot active tab before app hides (close-to-tray)
   onSettled(() => {
@@ -3540,6 +3591,21 @@ export function App() {
   // store); an Excalidraw scene lives here in `scratchScenes`, fed by the frame's
   // ephemeral mode. Disk is touched only on an explicit save-as (close/quit).
   const scratchScenes = new Map<string, ExcalidrawSceneData>();
+  // Neither the scenes nor what is saved of a draft is a signal; this tells the
+  // copy of the unsaved text (unsaved-back.ts).
+  const [draftsVersion, setDraftsVersion] = createSignal(0);
+  const draftsChanged = () => setDraftsVersion((value) => value + 1);
+  function setScratchScene(path: string, scene: ExcalidrawSceneData): void {
+    scratchScenes.set(path, scene);
+    draftsChanged();
+  }
+  /** What a file got of each draft whose tab is still open: its text, or what
+   *  `drawingOf` tells. */
+  const savedDrafts = new Map<string, string>();
+  function forgetDraft(path: string): void {
+    scratchScenes.delete(path);
+    savedDrafts.delete(path);
+  }
   /** What a new drawing starts from. Its file has these settings too, unless the
    *  canvas tells others. */
   const newDrawing = (): ExcalidrawSceneData => ({ appState: { gridSize: null, viewBackgroundColor: "#ffffff" }, elements: [], files: {} });
@@ -3573,7 +3639,7 @@ export function App() {
     state.setEditorContent("");
     state.setSavedContent("");
     if (kind === "excalidraw") {
-      scratchScenes.set(entry.path, newDrawing());
+      setScratchScene(entry.path, newDrawing());
     } else {
       state.setEditorMode("edit");
     }
@@ -3586,8 +3652,12 @@ export function App() {
    *  write fails, which a toast tells, or the saved file does not open. A file the
    *  app does not show is "kept": a toast tells where the text is (MRK-273). */
   async function saveScratchAs(content: string, defaultName: string, pane: PaneStore, tab: TabState): Promise<boolean | "kept"> {
+    const work = drawingOf(tab) ?? content;
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
+    // At once: the file opens before the draft closes, and the page can end there.
+    savedDrafts.set(tab.filePath, work);
+    draftsChanged();
     state.noteDraftSaved(tab, dest); // the chat messages that wait with the draft follow it
     try {
       const paneIndex = state.paneManager.panes().indexOf(pane);
@@ -3626,7 +3696,7 @@ export function App() {
         }
       },
       close: (owner, draft) => {
-        scratchScenes.delete(draft.filePath);
+        forgetDraft(draft.filePath);
         owner.tabs.closeTab(draft.id); // raw close — content is already saved, no prompt
       },
     }, pane, tab);
@@ -3765,7 +3835,7 @@ export function App() {
       if (!capturedPaneStillHoldsTab(state.paneManager.panes(), pane, tabId, tab.filePath)) {
         return;
       }
-      scratchScenes.delete(tab.filePath);
+      forgetDraft(tab.filePath);
     } else {
       // MRK-134: a file tab goes through the SHARED single-close gesture —
       // runUnsavedTabsClose with the one-tab snapshot (the bulk close's
@@ -3836,7 +3906,7 @@ export function App() {
       isDestinationless: (tab) => tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath),
       scratchHasContent: paneScratchHasContent,
       extraUnsaved: scratchSceneHasContent,
-      onScratchClosed: (tab) => { scratchScenes.delete(tab.filePath); },
+      onScratchClosed: (tab) => { forgetDraft(tab.filePath); },
       reopenHistory,
       disk: folder.documentDisk,
       confirm: confirmUnsavedTabsClose,
@@ -4318,7 +4388,7 @@ export function App() {
               filePath={file.path}
               ephemeral
               initialScene={scratchScenes.get(file.path)}
-              onScene={(scene) => scratchScenes.set(file.path, scene)}
+              onScene={(scene) => setScratchScene(file.path, scene)}
               onFrameApi={registerExcalidrawFrame}
             />
           );

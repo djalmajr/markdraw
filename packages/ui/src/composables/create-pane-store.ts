@@ -120,6 +120,8 @@ export function restoreTabsForRoots(
   for (const persisted of plan.tabs) {
     const entry = findEntry(persisted.filePath, persisted.rootId);
     if (!entry || entry.kind !== "file") continue;
+    // An unsaved text of this very tab came back before its folder opened.
+    if (pane.tabs.getTab(persisted.id)) continue;
 
     const id = pane.tabs.openTab(entry, persisted.rootId, { background: true });
     pane.tabs.markTabNeedsLoad(id);

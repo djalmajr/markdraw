@@ -1,8 +1,8 @@
-import { createEffect, untrack } from "solid-js";
+import { createEffect, flush, untrack } from "solid-js";
 import { makeTabId, type TabState } from "@markdraw/core/tabs.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
-import { hasTextBuffer, isMdFile } from "@markdraw/core/utils.ts";
+import { hasTextBuffer, isMdFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
@@ -13,15 +13,17 @@ import { SCRATCH_ROOT_ID, scratchPath } from "./scratch.ts";
 interface TabActionDeps {
   state: Pick<AppState, "paneManager" | "findEntryByPath" | "roots" | "transferReader" | "rekeyReader" | "carryEdit" | "pushNavHistory" | "rebindReader" | "autoRefresh" | "flushEditorHistory" | "rekeyEditorHistory" | "transferEditorHistory">
     // Tests give a partial state, without the recent files.
-    & Partial<Pick<AppState, "handleFileKept" | "handleRecentFileFailed" | "handleRecentFileShown">>;
+    & Partial<Pick<AppState, "debouncedConvert" | "handleFileKept" | "handleRecentFileFailed" | "handleRecentFileShown">>;
   rootPaths: () => ReadonlyMap<string, string>;
   syncWatcher: ReturnType<typeof createFileLoader>["syncWatcher"];
   loadTabContent: ReturnType<typeof createFileLoader>["loadTabContent"];
   loadFileContent: ReturnType<typeof createFileLoader>["loadFileContent"];
+  /** The tab has unsaved work of a page that ended (unsaved-back.ts). */
+  cameBack?: (pane: PaneStore, tab: TabState) => boolean;
 }
 
 export function createTabActions({
-  state, rootPaths, syncWatcher, loadTabContent, loadFileContent,
+  state, rootPaths, syncWatcher, loadTabContent, loadFileContent, cameBack = () => false,
 }: TabActionDeps) {
   const manager = state.paneManager;
   // Identity a renamed tab keeps (root -> path -> entry) while the tree still
@@ -61,19 +63,27 @@ export function createTabActions({
     }
   }
 
+  /** The place of a draft with what was in the file `fileName`. */
+  function recoveredPath(fileName: string): string {
+    const dot = fileName.lastIndexOf(".");
+    const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+    const ext = dot > 0 ? fileName.slice(dot) : "";
+    // The path (and so the id) stays language-independent and carries the
+    // recovery number; `fileName` keeps the base name. The visible suffix is
+    // derived from both, in the language in use, by `tabDisplayName`.
+    let path: string;
+    // One that came back from an earlier page can have the number.
+    do path = scratchPath(`${stem} (recovered ${++draftCounter})${ext}`);
+    while (manager.panes().some((pane) => pane.tabs.findTabByFile(path, SCRATCH_ROOT_ID)));
+    return path;
+  }
+
   // The edits of a destination tab displaced by a move keep no link to the
   // file that now holds the moved content: a draft in memory, saved only by
   // an explicit save-as. A tab with no edits has nothing to keep.
   function displacedAsDraft(stale: TabState): TabState | null {
     if (stale.needsLoad || stale.editorContent === stale.savedContent) return null;
-    const dot = stale.fileName.lastIndexOf(".");
-    const stem = dot > 0 ? stale.fileName.slice(0, dot) : stale.fileName;
-    const ext = dot > 0 ? stale.fileName.slice(dot) : "";
-    const n = ++draftCounter;
-    // The path (and so the id) stays language-independent and carries the
-    // recovery number; `fileName` keeps the base name. The visible suffix is
-    // derived from both, in the language in use, by `tabDisplayName`.
-    const path = scratchPath(`${stem} (recovered ${n})${ext}`);
+    const path = recoveredPath(stale.fileName);
     return {
       ...stale,
       id: makeTabId(SCRATCH_ROOT_ID, path),
@@ -134,6 +144,18 @@ export function createTabActions({
     return isCurrent ? pane.editorContent() === pane.savedContent() : tab.editorContent === tab.savedContent;
   }
 
+  /** The preview of a text that came back with its tab, and was never converted. */
+  function convertReturned(pane: PaneStore, tab: TabState): void {
+    if (tab.html || tab.needsLoad || !isSupportedFile(tab.filePath) || !cameBack(pane, tab)) return;
+    queueMicrotask(() => {
+      // The conversion is of the tab on the screen: publish it first.
+      flush();
+      if (pane.tabs.activeTabId() !== tab.id || pane.html()) return;
+      state.rebindReader(pane, tab.rootId, tab.filePath);
+      state.debouncedConvert?.(pane.editorContent(), tab.filePath, async () => null, pane);
+    });
+  }
+
   function selectTab(pane: PaneStore, tab: TabState | null, focused = pane === manager.activePane(), pushHistory = false) {
     let entry = tab?.rootId === SCRATCH_ROOT_ID
       ? { path: tab.filePath, name: tabDisplayName(tab), kind: "file" as const }
@@ -142,8 +164,9 @@ export function createTabActions({
       // The tree recognises the destination: the fallback has done its job.
       if (entry) releasePending(tab.rootId, tab.filePath);
       else entry = pendingEntry(tab.rootId, tab.filePath);
-      // Its folder is closed, and the text of the tab is still here (MRK-278).
-      if (!entry && !tab.needsLoad && !rootPaths().has(tab.rootId)) {
+      // Its folder is closed, and the text of the tab is still here (MRK-278). Or
+      // its text came back, and the file went away meanwhile.
+      if (!entry && !tab.needsLoad && (!rootPaths().has(tab.rootId) || cameBack(pane, tab))) {
         entry = { path: tab.filePath, name: tab.fileName, kind: "file" };
       }
     }
@@ -165,6 +188,7 @@ export function createTabActions({
       pane.tabs.updateTabContent(tab.id, { needsLoad: false });
     }
     pane.setLoading(false);
+    if (tab && entry) convertReturned(pane, tab);
     if (focused) syncWatcher(entry, rootPath, tab?.includePaths);
     if (pushHistory && entry && tab) state.pushNavHistory({ entry, rootId: tab.rootId });
   }
@@ -397,6 +421,7 @@ export function createTabActions({
       needsLoad: tab.needsLoad,
       diskChange: tab.diskChange,
       held: tab.held,
+      cameBack: tab.cameBack,
       ...source.tabs.placeOf(tabId),
     };
 
@@ -431,6 +456,6 @@ export function createTabActions({
 
   return {
     selectTab, activateTab, openFile, openForAssistant, updateLoadedTabCache,
-    closeTabs, closeRootTabs, renameOpenTab, moveTab,
+    closeTabs, closeRootTabs, renameOpenTab, moveTab, recoveredPath,
   };
 }

@@ -3,18 +3,21 @@
 // Linux only: WebKitGTK draws the page in a process of its own, and nobody heard
 // when it ended, so the window stayed open and dead. The page now comes back with
 // its tabs; the third end in a minute opens it without them, and says which files
-// were open.
+// were open. What was not on the disk is kept by the app itself, and comes back
+// too (MRK-300); there, only when the person asks. Every other case of it is in
+// packages/ui/src/composables/desktop-unsaved-back.vtest.ts.
 //
 // One test, because the count belongs to the app and lasts a minute: to repeat
 // it, run the file again, and not with `--repeat-each`. It ends only
 // the page process of the app that holds the bridge port of the suite: the app is
 // found by that port, and the process among its own children.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
-import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
+import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { drawRectangle, WITH_FRAME } from "./support/drawing.ts";
 import { fileTabs } from "./support/locators.ts";
 import { markdrawApp } from "./support/markdraw-app.ts";
 import { settled } from "./support/settled.ts";
@@ -130,24 +133,129 @@ const savedTabs = async (tauri: Tauri): Promise<string[]> =>
     ),
   ) as string[]).sort();
 
+/** Once the page wrote them, which waits 500 ms. */
+const savedTabsOnceStable = (tauri: Tauri) => settled(() => savedTabs(tauri), { quietMs: 1_000 });
+
 const openTabs = async (tauri: Tauri): Promise<number> =>
   Number(await tauri.evalJs("(() => document.querySelectorAll('.tab-bar-item').length)()"));
 
-describe("the page process ends (MRK-166)", () => {
-  test("the tabs come back twice, and the third time the page opens without them", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
-    void wsRoot;
+/** Records the texts that the app has already got from this page. */
+const watchKept = (tauri: Tauri) =>
+  tauri.evalJs(
+    `(() => {
+      const original = window.fetch;
+      window.__kept = {};
+      window.fetch = async (input, init) => {
+        const answer = await original.call(window, input, init);
+        if (String(input?.url ?? input).endsWith('/unsaved_text_replace')) {
+          const body = typeof init?.body === 'string' ? init.body : new TextDecoder().decode(init?.body);
+          for (const { place, content } of JSON.parse(body).tabs) if (content) window.__kept[place.name] = content.text;
+        }
+        return answer;
+      };
+      return 'watching';
+    })()`,
+  );
+const isKept = (tauri: Tauri, name: RegExp, text: string) =>
+  expect
+    .poll(
+      () => tauri.evalJs(`(() => Object.entries(window.__kept).some(([name, text]) => ${name}.test(name) && text.includes(${JSON.stringify(text)})))()`),
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+
+/** The text of the editor on the screen; null when there is none. */
+const shownText = (tauri: Tauri) =>
+  tauri.evalJs(
+    "(() => [...document.querySelectorAll('.cm-content')].find((el) => el.getClientRects().length > 0)?.textContent ?? null)()",
+  );
+const typeAtStart = async (tauri: Tauri, text: string) =>
+  expect(
+    await tauri.evalJs(`(() => {
+      [...document.querySelectorAll('.cm-content')].find((el) => el.getClientRects().length > 0).focus();
+      return document.execCommand('insertText', false, ${JSON.stringify(text)});
+    })()`),
+  ).toBe(true);
+
+const canvasReady = (tauri: Tauri) =>
+  expect
+    .poll(() => tauri.evalJs(`(() => { ${WITH_FRAME} return !!frame?.contentDocument.querySelector('canvas.interactive'); })()`), { timeout: 30_000 })
+    .toBe(true);
+/** How many shapes the canvas on the screen has. */
+const shapes = (tauri: Tauri) =>
+  tauri.evalJs("(async () => { const canvas = document.querySelector('z-frame'); return canvas?.getScene ? (await canvas.getScene()).elements.filter((shape) => !shape.isDeleted).length : -1; })()");
+
+async function newDraft(screen: Screen, kind: "Markdown" | "Excalidraw"): Promise<void> {
+  await screen.getByRole("navigation").press("Control+Shift+p");
+  const palette = screen.getByPlaceholder("Type a command…");
+  await expect(palette).toBeVisible();
+  await palette.fill(`New Scratch: ${kind}`);
+  await screen.getByRole("option", { name: new RegExp(`New Scratch: ${kind}`) }).tap();
+  await expect(palette).toBeHidden();
+}
+
+const DRAFT = "mrk300 draft";
+const TYPED = "mrk300 typed ";
+const OUTSIDE = "written by another program\n";
+
+/** The tab of a file or draft, also with unsaved text: a dot takes the place of its
+ *  "Close Tab" then, so `fileTabs` does not find it. The row of the tree has options. */
+const anyTab = (screen: Screen, name: string) =>
+  screen.getByRole("button", name).filter({ hasNot: screen.getByRole("button", "More options") });
+
+describe("the page process ends (MRK-166, MRK-300)", () => {
+  test("the tabs and the unsaved text come back twice, and the third time the page opens without them", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
     const tree = screen.getByRole("navigation");
+    const notes = join(wsRoot, "notes.md");
     for (const name of FILES) {
       await tree.getByText(name).doubleTap();
       await expect(fileTabs(screen, name)).toBeVisible();
     }
     const notice = screen.getByText("The window stopped several times");
+    const back = screen.getByText("What you had not saved is open again. It is still not saved.");
+    const useDisk = screen.getByRole("button", "Use the one on disk");
+    await watchKept(tauri);
+
+    // A file whose save waits for an answer: the disk has the text of another program.
+    await expect(screen.getByRole("tab", "Edit")).toBeEnabled();
+    await screen.getByRole("tab", "Edit").tap();
+    await expect.poll(async () => String(await shownText(tauri)).includes("Sample notes"), { timeout: 10_000 }).toBe(true);
+    await typeAtStart(tauri, TYPED);
+    writeFileSync(notes, OUTSIDE);
+    await expect(useDisk).toBeVisible();
+    await isKept(tauri, /^notes\.md$/, TYPED);
+
+    await newDraft(screen, "Excalidraw");
+    await canvasReady(tauri);
+    await drawRectangle(tauri);
+    await isKept(tauri, /\.excalidraw$/, '"rectangle"');
+
+    await newDraft(screen, "Markdown");
+    await expect.poll(() => shownText(tauri), { timeout: 10_000 }).toBe("");
+    await typeAtStart(tauri, DRAFT);
+    await isKept(tauri, /^Untitled-\d+\.md$/, DRAFT);
+    const names = await savedTabsOnceStable(tauri);
+    expect(names).toHaveLength(4);
+    const drawing = names.find((name) => name.endsWith(".excalidraw"))!;
 
     for (const end of ["first", "second"]) {
-      await expect.poll(() => savedTabs(tauri), { timeout: 10_000 }).toEqual(FILES);
       await endPage(tauri);
-      for (const name of FILES) await expect(fileTabs(screen, name), end).toBeVisible();
+      for (const name of names) await expect(anyTab(screen, name), end).toHaveCount(1);
+      await expect(back, end).toBeVisible();
       await expect(notice, end).toBeHidden();
+      await expect.poll(() => shownText(tauri), { timeout: 10_000 }).toBe(DRAFT);
+
+      await anyTab(screen, "notes.md").tap();
+      await expect.poll(async () => String(await shownText(tauri)).includes(TYPED), { timeout: 10_000 }).toBe(true);
+      await expect(useDisk, end).toBeVisible();
+
+      await anyTab(screen, drawing).tap();
+      await canvasReady(tauri);
+      await expect.poll(() => shapes(tauri), { timeout: 10_000 }).toBe(1);
+
+      await anyTab(screen, names.find((name) => name.startsWith("Untitled") && name.endsWith(".md"))!).tap();
+      await expect.poll(() => shownText(tauri), { timeout: 10_000 }).toBe(DRAFT);
+      expect(await savedTabsOnceStable(tauri)).toEqual(names);
     }
 
     await endPage(tauri);
@@ -156,10 +264,16 @@ describe("the page process ends (MRK-166)", () => {
     await expect(tree.getByText("notes.md")).toBeVisible();
     expect(await settled(() => openTabs(tauri))).toBe(0);
     // They are only closed: the next start has them.
-    expect(await savedTabs(tauri)).toEqual(FILES);
+    expect(await savedTabs(tauri)).toEqual(names);
+
+    await screen.getByRole("button", "Open the unsaved text").tap();
+    await expect.poll(() => openTabs(tauri), { timeout: 10_000 }).toBe(3);
+    await expect.poll(() => shownText(tauri), { timeout: 10_000 }).toBe(DRAFT);
+    // Nothing of this wrote the file.
+    expect(readFileSync(notes, "utf8")).toBe(OUTSIDE);
 
     // The page works: a file opens from its tree.
-    await tree.getByText("notes.md").doubleTap();
-    await expect(screen.getByRole("heading", "Sample notes")).toBeVisible();
+    await tree.getByText("guide.adoc").doubleTap();
+    await expect(fileTabs(screen, "guide.adoc")).toHaveCount(1);
   });
 });

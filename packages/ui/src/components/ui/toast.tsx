@@ -3,6 +3,7 @@ import { omit } from "solid-js";
 
 import {
   Toast as ToastPrimitive,
+  ToastAction as ToastActionPrimitive,
   ToastClose as ToastClosePrimitive,
   ToastDescription as ToastDescriptionPrimitive,
   ToastRegion,
@@ -13,6 +14,8 @@ import type { VariantProps } from "class-variance-authority";
 import { cva } from "class-variance-authority";
 
 import { cn } from "@markdraw/core/utils.ts";
+
+import { buttonVariants } from "./button.tsx";
 
 const toastVariants = cva(
   "group pointer-events-auto relative flex w-full select-none items-center justify-between overflow-hidden rounded-md border bg-popover px-3 py-2 pr-7 text-xs text-popover-foreground shadow-none transition-all data-[swiping]:translate-x-[var(--toast-swipe-x)] data-[swiping]:transition-none data-[starting-style]:animate-in data-[ending-style]:animate-out data-[ending-style]:fade-out-80 data-[ending-style]:slide-out-to-right-full data-[starting-style]:slide-in-from-top-full data-[starting-style]:sm:slide-in-from-bottom-full motion-reduce:animate-none",
@@ -61,6 +64,7 @@ const Toaster = (props: ToasterProps) => {
           <div class="grid gap-1">
             <ToastTitle />
             <ToastDescription />
+            {item.action && <ToastAction />}
           </div>
           <ToastClose />
         </Toast>
@@ -125,6 +129,18 @@ const ToastDescription = (props: ToastDescriptionProps) => {
   return <ToastDescriptionPrimitive class={cn("text-xs opacity-90", props.class)} {...others} />;
 };
 
+type ToastActionProps = ComponentProps<typeof ToastActionPrimitive> & { class?: string };
+
+const ToastAction = (props: ToastActionProps) => {
+  const others = omit(props, "class");
+  return (
+    <ToastActionPrimitive
+      class={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-1 justify-self-start", props.class)}
+      {...others}
+    />
+  );
+};
+
 /** The SDK types toast content as JSX, but an element created outside a
  *  component renders as an empty ToastTitle in happy-dom. The only app caller
  *  passes strings; keep this imperative API text-only so announcements work. */
@@ -133,15 +149,18 @@ function showToast(props: {
   description?: string
   variant?: ToastVariant
   duration?: number
+  /** A button, which closes the toast. */
+  action?: { label: string; onAction: () => void }
 }) {
   toast({
     title: props.title,
     description: props.description,
     duration: props.duration,
+    action: props.action,
     type: variantToType[props.variant ?? "default"],
     data: { variant: props.variant },
   });
 }
 
-export { Toaster, Toast, ToastClose, ToastTitle, ToastDescription, showToast }
+export { Toaster, Toast, ToastAction, ToastClose, ToastTitle, ToastDescription, showToast }
 export type { ToastVariant }
