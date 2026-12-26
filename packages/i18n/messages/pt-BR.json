@@ -999,5 +999,9 @@
   "export_held_description": "A página tem uma senha ou chave em um endereço, por isso só um aviso sai no papel.",
   "safe_opening_title": "A janela parou várias vezes",
   "safe_opening_files": "Suas abas não foram abertas, porque um destes arquivos pode ser a causa: {files}. Abra-os pela árvore de arquivos.",
-  "safe_opening_no_files": "Nenhum arquivo estava aberto."
+  "safe_opening_no_files": "Nenhum arquivo estava aberto.",
+  "window_back_title": "A janela voltou",
+  "window_back_stopped": "A parte da janela que mostra seus documentos parou e foi aberta de novo.",
+  "window_back_unsaved": "O que você não tinha salvado está aberto de novo. Ainda não foi salvo.",
+  "safe_opening_unsaved": "Abrir o texto não salvo"
 }
