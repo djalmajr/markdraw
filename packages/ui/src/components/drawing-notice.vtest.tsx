@@ -707,6 +707,32 @@ describe("the notice is there, then", () => {
   });
 });
 
+describe("the person accepted to lose the strokes, and the other program saves again (MRK-294)", () => {
+  const again = () => disk.set(ONE, JSON.stringify({ ...JSON.parse(text("outside")), tag: "v2" }));
+
+  it("during the download of an update: it installs", async () => {
+    const app = await held();
+    app.answers.push("confirm");
+    let mayInstall: boolean | undefined;
+    void app.leaving.update(async (beforeInstall) => { again(); mayInstall = await beforeInstall(); });
+    for (let i = 0; i < 6; i += 1) await written();
+    expect([app.asked, mayInstall]).toEqual([["quit one.excalidraw"], true]);
+  });
+
+  it("while the exit asks: it leaves with one question", async () => {
+    const app = await held();
+    app.answers.push("confirm", "confirm");
+    const shift = app.answers.shift.bind(app.answers);
+    app.answers.shift = () => {
+      if (app.asked.length === 1) again();
+      return shift();
+    };
+    void app.leaving.quit();
+    for (let i = 0; i < 6; i += 1) await written();
+    expect([app.asked, app.exits]).toEqual([["quit one.excalidraw"], [0]]);
+  });
+});
+
 describe("the diagram of the assistant", () => {
   const target = { absPath: ONE, rel: one.path };
 

@@ -282,14 +282,18 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   );
 
   // Called by the guest (RPC) on every coalesced change.
-  const save = async (s: Scene) => {
+  const save = async (reported: Scene) => {
     if (state !== "open" || host.suppressSave) return { ok: true };
+    // The theme on the canvas can be the one of the app: it is not for the file.
+    const { theme: _theme, ...appState } = reported.appState ?? {};
+    const s: Scene = { ...reported, appState };
     // Ephemeral scratch: hand the scene to the host (kept in memory) instead of
     // writing it to disk. Materialized only on an explicit save-as.
     if (!file) {
       host.onScene?.(guard.giveBack(s));
       return { ok: true };
     }
+    // The queue adds what the file has and the page does not tell.
     file.change(sceneToFile(guard.giveBack(s)));
     const edited = !assistantWrites && !hasSameShapes(shapes, s.elements ?? []);
     shapes = s.elements ?? [];

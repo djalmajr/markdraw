@@ -1,4 +1,4 @@
-// MRK-187 and MRK-295 — the real page of the drawing in the real app, with the disk.
+// MRK-187, MRK-294 and MRK-295 — the real page of the drawing in the real app, with the disk.
 //
 // A stroke in the first moment after the file opens gets to the file, and a file that
 // is only opened stays as it was. One Ctrl+Z takes away the diagram of the assistant
@@ -96,6 +96,26 @@ describe("open-media-and-diagram-files: the page of the drawing", () => {
       await expect.poll(() => tauri.evalJs(SHAPES_ON_SCREEN), { timeout: 30_000 }).toBe(2);
       // Longer than the delay of the page and of the write.
       expect(await settled(async () => readFileSync(sketch, "utf8"), { quietMs: 3_000 })).toBe(DRAWING);
+    },
+  );
+
+  test(
+    "open-media-and-diagram-files: a stroke keeps the grid, the theme and the fields of another program (MRK-294)",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, sketch }) => {
+      const { elements, ...rest } = JSON.parse(DRAWING);
+      const appState = { gridSize: 20, gridStep: 5, gridModeEnabled: true, theme: "dark", viewBackgroundColor: "#fff9db", "x-other": { a: 1 } };
+      writeFileSync(sketch, `${JSON.stringify({ ...rest, elements, appState, "x-program": ["kept", 1] }, null, 2)}\n`);
+      await screen.getByRole("navigation").getByText("sketch.excalidraw").doubleTap();
+      await expect(fileTabs(screen, "sketch.excalidraw")).toHaveCount(1);
+      await drawRectangle(tauri, "", 2);
+      await expect.poll(() => elementIds(sketch).length, { timeout: 30_000 }).toBe(3);
+      const text = await settled(async () => readFileSync(sketch, "utf8"), { quietMs: 2_000 });
+      const saved = JSON.parse(text);
+      expect(saved.appState).toEqual(appState);
+      expect(saved["x-program"]).toEqual(["kept", 1]);
+      expect(saved.elements).toHaveLength(3);
+      expect(text).toMatch(/^\{\n {2}"type": "excalidraw"[^]*\}\n$/);
     },
   );
 
