@@ -4911,7 +4911,7 @@ kbd.shortcuts-help-key {
     display: none !important;
   }
 
-  .editor-container > .print-text {
+  :is(.editor-container, .preview-panel) > .print-text {
     display: block !important;
     margin: 0;
     color: black;
@@ -4923,7 +4923,7 @@ kbd.shortcuts-help-key {
   }
 
   /* In a PDF, a ligature such as the one of `</` is lost to search and copy. */
-  .editor-container > .print-text,
+  .print-text,
   .doc-body pre,
   .doc-body code {
     font-variant-ligatures: none;
@@ -4992,6 +4992,20 @@ kbd.shortcuts-help-key {
     margin-bottom: 0 !important;
   }
 
+  /* What is printed instead of a page that could not print itself. */
+  .preview-panel:has(> .print-text) > :not(.print-text) {
+    display: none !important;
+  }
+
+  /* Another pane whose document would be only its visible part (`preparePaper`). */
+  .pane-view[data-not-printed] {
+    display: none !important;
+  }
+
+  .panes-container:has(> [data-not-printed]) > .pane-view {
+    flex: 1 !important;
+  }
+
   /* The document of the pane in use is exported, and a PDF beside it is not: only
      its pages near the view are drawn, and the others would be blank paper. */
   .panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active):has(.media-viewer-pdf) {
@@ -5000,6 +5014,118 @@ kbd.shortcuts-help-key {
 
   .panes-container:has(.pane-view:not(.pane-view-active) .media-viewer-pdf) > .pane-view-active {
     flex: 1 !important;
+  }
+
+  /* === The paper is light, whatever the theme of the screen ===
+     The theme is a class on <html>, and it stays there: the system draws the
+     paper after the app was told that it printed. So each colour that `.dark`
+     changes has its light value here again. */
+  .dark {
+    --background: 0 0% 100%;
+    --foreground: 240 10% 3.9%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 3.9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 10% 3.9%;
+    --primary: 188 76% 30%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 14% 96%;
+    --secondary-foreground: 220 9% 46%;
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 9% 46%;
+    --accent: 182 56% 94%;
+    --accent-foreground: 188 58% 28%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 220 13% 91%;
+    --input: 220 13% 91%;
+    --ring: 188 76% 30%;
+    --toolbar-bg: 220 14% 97%;
+    --sidebar-bg: 220 14% 96%;
+    --bg-hover: 220 13% 93%;
+    --bg-hover-deep: 220 13% 87%;
+    --bg-selected: 220 13% 90%;
+    --brand-glow-1: 188 60% 44%;
+    --brand-glow-2: 175 67% 37%;
+    --brand-surface-start: 0 0% 100%;
+    --brand-surface-end: 180 40% 97%;
+  }
+
+  .dark .doc-body pre[class*="language-"] {
+    background: #f6f8fa;
+    border-color: #d0d7de;
+    color: #24292f;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.comment, .prolog, .doctype, .cdata) {
+    color: #6e7781;
+  }
+
+  .dark .doc-body code[class*="language-"] .token.punctuation {
+    color: #24292f;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.keyword, .atrule) {
+    color: #cf222e;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.function, .class-name) {
+    color: #8250df;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.string, .char, .attr-value, .regex, .url) {
+    color: #0a3069;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.number, .boolean, .constant) {
+    color: #0550ae;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.operator, .entity, .symbol) {
+    color: #24292f;
+  }
+
+  .dark .doc-body .admonitionblock,
+  .dark .doc-body div:not(.admonitionblock):is(.note, .info, .tip, .warning, .caution, .important) {
+    --admonition-tint: 8%;
+  }
+
+  .dark .doc-body mark {
+    background-color: #fff3bf;
+    color: black;
+  }
+
+  .dark mark.search-highlight {
+    background: hsl(188 65% 86% / 0.55);
+    color: inherit;
+  }
+
+  .dark mark.search-highlight.search-active {
+    background: hsl(188 65% 76% / 0.8);
+    outline-color: hsl(186 80% 40% / 0.7);
+  }
+
+  .dark .error,
+  .dark .doc-body .mermaid-error {
+    background: #fef2f2;
+    border-color: #fecaca;
+  }
+
+  /* A diagram has its colours inside. The export draws it again in light ones
+     beside the dark one; if that did not get ready, the dark one is turned,
+     and a picture in it is turned back (WebKit does that for an `<img>`, not for
+     an `<image>`). An SVG that the person wrote in the block keeps its colours. */
+  .doc-body .mermaid > .print-diagram {
+    display: block !important;
+  }
+
+  .doc-body .mermaid:has(> .print-diagram) > svg {
+    display: none;
+  }
+
+  .dark .doc-body .mermaid[data-processed]:not(:has(> .print-diagram)) > svg,
+  .dark .doc-body .mermaid[data-processed]:not(:has(> .print-diagram)) > svg :is(img, image) {
+    filter: invert(1) hue-rotate(180deg);
   }
 }
 

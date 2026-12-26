@@ -103,6 +103,27 @@ describe("HtmlPreview", () => {
       expect(iframe.getAttribute("srcdoc")).toBeNull();
     });
 
+    it("is ready to be exported only while the loaded page has the text of now", async () => {
+      const [content, setContent] = createSignal("<p>first</p>");
+      const host = makeHost();
+      const { container } = render(() => <HtmlPreview content={content()} folderRoot={host} />);
+      await tick();
+      const ready = () => frame(container).hasAttribute("data-ready");
+      expect(ready()).toBe(false);
+      frame(container).dispatchEvent(new Event("load"));
+      await tick();
+      expect(ready()).toBe(true);
+      setContent("<p>second</p>");
+      await tick();
+      expect(ready()).toBe(false);
+      await tick(400);
+      expect(host.setOverlay).toHaveBeenLastCalledWith("r0", "index.html", "<p>second</p>");
+      expect(ready()).toBe(false);
+      frame(container).dispatchEvent(new Event("load"));
+      await tick();
+      expect(ready()).toBe(true);
+    });
+
     it("adds the pending fragment as an encoded hash to the desktop src", async () => {
       const host = makeHost();
       const { container } = render(() => (

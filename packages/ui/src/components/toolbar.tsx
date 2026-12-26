@@ -364,7 +364,8 @@ export function Toolbar(props: ToolbarProps) {
           </DropdownMenuItem>
         </Show>
         <Show when={props.hasFile && props.onExportPdf}>
-          <DropdownMenuItem onSelect={props.onExportPdf}>
+          {/* It returns nothing: the menu would stay open until the export ends. */}
+          <DropdownMenuItem onSelect={() => { void props.onExportPdf?.(); }}>
             <IconFileDown width={14} height={14} />
             {(useLocale(), props.exportSavesCopy ? m.save_failed_copy() : m.menu_export_pdf())}
           </DropdownMenuItem>

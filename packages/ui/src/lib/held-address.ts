@@ -25,7 +25,7 @@ export function setSecretFinder(find: SecretFinder): void {
 }
 
 /** What the person let load, until the app closes. */
-const allowed = new Set<string>();
+let allowed = new Set<string>();
 /** Of the notices on the screen, by their button. */
 const findings = new WeakMap<Element, Finding>();
 
@@ -236,6 +236,20 @@ export function heldInPage(html: string): Finding | null {
   // One click lets both load.
   if (whole) found.values.push(...whole.values);
   return found;
+}
+
+/** The words of the notice of a page, for the paper in place of its source. A page
+ *  that the person let load has them too: that was for the screen, and its source
+ *  would put the password on a paper that is made to be shared. */
+export function heldText(html: string): string | null {
+  const loaded = allowed;
+  allowed = new Set();
+  try {
+    const finding = heldInPage(html);
+    return finding && `${m.preview_address_held()} ${describe(finding)}`;
+  } finally {
+    allowed = loaded;
+  }
 }
 
 /** The notice of a page, for `container`. */
