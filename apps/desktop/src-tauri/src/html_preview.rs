@@ -38,6 +38,7 @@ use std::sync::{Mutex, OnceLock};
 
 use percent_encoding::percent_decode_str;
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use tauri::http::{Request, Response};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -84,11 +85,42 @@ fn token_of(host: &str, windows: bool) -> Option<&str> {
     }
 }
 
-/// 128 random bits, in digits and lower case letters: a host has no others.
-fn new_token() -> Result<String, String> {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+/// The secret of this computer that the tokens are made with.
+type Key = [u8; 32];
+
+/// The key in `file`, or a new one that is kept there.
+fn kept_key(file: &Path) -> std::io::Result<Key> {
+    let kept = std::fs::read(file).ok().and_then(|key| key.try_into().ok());
+    if let Some(key) = kept {
+        return Ok(key);
+    }
+    let key = new_key()?;
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    crate::safe_write::write_beside_copies(file, &key, || ())?;
+    Ok(key)
+}
+
+fn new_key() -> std::io::Result<Key> {
+    let mut key = Key::default();
+    getrandom::fill(&mut key)?;
+    Ok(key)
+}
+
+/// The token of a directory: always the same one on this computer, because what a
+/// page keeps in the engine belongs to its address, and not one that a page can
+/// find out. In digits and lower case letters: a host has no others.
+fn token_for(key: &Key, dir: &Path) -> String {
+    let hash = Sha256::new()
+        .chain_update(key)
+        .chain_update(dir.as_os_str().as_encoded_bytes())
+        .finalize();
+    // Half of it. A whole one could be continued with more text without the key.
+    hash[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Query marker the CSS-module transform appends to a rewritten import so the
@@ -102,6 +134,31 @@ const CSS_MODULE_MARKER: &str = "markdraw-css-module";
 #[derive(Default)]
 pub struct HtmlPreviewState {
     inner: Mutex<Inner>,
+    key_file: OnceLock<PathBuf>,
+    key: OnceLock<Key>,
+}
+
+impl HtmlPreviewState {
+    /// `folder` is where the app keeps its settings. Without this, or when the
+    /// folder takes no file, the tokens are only of this session.
+    pub fn keep_key_in(&self, folder: &Path) {
+        let _ = self.key_file.set(folder.join("preview-key"));
+    }
+
+    fn token(&self, dir: &Path) -> Result<String, String> {
+        let key = match self.key.get() {
+            Some(key) => *key,
+            None => {
+                let kept = self.key_file.get().map(|file| kept_key(file));
+                let key = match kept {
+                    Some(Ok(key)) => key,
+                    _ => new_key().map_err(|e| e.to_string())?,
+                };
+                *self.key.get_or_init(|| key)
+            }
+        };
+        Ok(token_for(&key, dir))
+    }
 }
 
 #[derive(Default)]
@@ -158,7 +215,7 @@ fn html_is_self_rooted(html: &str) -> bool {
     importmap.is_match(html) || root_abs.is_match(html)
 }
 
-/// Register the previewed file and return its (stable, per-session) token plus
+/// Register the previewed file and return its (stable) token plus
 /// the entry path relative to whatever directory ended up serving it.
 ///
 /// `root` is the workspace folder the file was opened under; `rel` is the
@@ -207,7 +264,7 @@ pub fn html_preview_register(
     let token = if let Some(token) = inner.by_dir.get(&serve_dir).cloned() {
         token
     } else {
-        let token = new_token()?;
+        let token = state.token(&serve_dir)?;
         inner.by_token.insert(token.clone(), serve_dir.clone());
         inner.by_dir.insert(serve_dir, token.clone());
         token
@@ -891,6 +948,38 @@ mod tests {
         }
         // Each of the 128 bits was seen both ways.
         assert_eq!((all, any), (0, u128::MAX));
+    }
+
+    /// What a page keeps in the engine belongs to its address.
+    #[test]
+    fn a_folder_has_the_same_token_when_the_app_opens_again() {
+        let session = Session::new();
+        let settings = session.folders.path().join("settings").join("app");
+        let state = |folder: &Path| {
+            let state = HtmlPreviewState::default();
+            state.keep_key_in(folder);
+            state
+        };
+        let of_session = session.app.state::<HtmlPreviewState>();
+        of_session.keep_key_in(&settings);
+        let token = session.open("one");
+        let one = std::fs::canonicalize(session.folders.path().join("one")).unwrap();
+        assert_eq!(state(&settings).token(&one).unwrap(), token);
+        assert_ne!(state(&settings).token(&one.join("in")).unwrap(), token);
+        let elsewhere = session.folders.path().join("other computer");
+        assert_ne!(state(&elsewhere).token(&one).unwrap(), token);
+
+        // A key that was cut is not used: a new one takes its place.
+        std::fs::write(settings.join("preview-key"), "short").unwrap();
+        let again = state(&settings).token(&one).unwrap();
+        assert_ne!(again, token);
+        assert_eq!(state(&settings).token(&one).unwrap(), again);
+
+        // The preview opens also when nothing can be kept.
+        let blocked = state(&settings.join("preview-key"));
+        let of_now = blocked.token(&one).unwrap();
+        assert_eq!(blocked.token(&one).unwrap(), of_now);
+        assert_ne!(of_now, again);
     }
 
     #[test]

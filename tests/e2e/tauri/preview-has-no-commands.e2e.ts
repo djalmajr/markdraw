@@ -4,7 +4,8 @@
 // folder has an address and a storage of its own. MRK-290: the window stays in the
 // app, whatever asks for another address. The pages below only write what they got,
 // and no address leaves this computer.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -244,7 +245,13 @@ describe("the page of the preview is not the app (MRK-315)", () => {
 
         const address = new URL(String(await tauri.evalJs(`(() => document.querySelector("iframe.html-preview-frame").src)()`)));
         const token = address.hostname.replace(/^markdraw-preview\./, "").replace(/\.preview\.localhost$/, "");
-        expect(token).toMatch(/^[0-9a-z]{32}$/);
+        // The same one when the app opens again: it comes from a key that the app keeps.
+        const settings = String(
+          await tauri.evalJs(`(() => window.__TAURI_INTERNALS__.invoke("plugin:path|resolve_directory", { directory: 13, path: "" }))()`),
+        );
+        const folder = (process.platform === "win32" ? "\\\\?\\" : "") + realpathSync.native(wsRoot);
+        const kept = createHash("sha256").update(readFileSync(join(settings, "preview-key"))).update(folder).digest("hex");
+        expect(token).toBe(kept.slice(0, 32));
         const other = { own: "second.txt", name: "first.txt", token, origin: `${address.protocol}//${address.host}` };
         writeFileSync(join(second, "second.html"), PAGE_OF_A_FOLDER);
         writeFileSync(join(second, "second.txt"), "second.txt");

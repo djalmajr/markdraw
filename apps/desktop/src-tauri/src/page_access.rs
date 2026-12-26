@@ -750,6 +750,11 @@ pub(crate) mod tests {
                 loads: Rc::default(),
             };
             window.until("the app", || window.title() == "app");
+            // The policy of the window refuses the script in the page.
+            window.script(
+                "onmessage = (event) => { document.title = event.data; };
+                window.show = (address) => { document.querySelector('iframe').src = address; };",
+            );
             (app, window)
         }
 
