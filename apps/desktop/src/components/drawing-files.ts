@@ -439,8 +439,9 @@ export function createDrawingFiles(disk: {
   /** Whether the change of a file waits for the choice of the person. */
   const isHeld = (path: string): boolean => (version(), changes.get(path)?.held ?? false);
 
-  const heldChanges = (): { path: string; content: string }[] =>
-    [...changes.values()].filter(({ held }) => held).map((change) => ({ path: change.path, content: contentOf(change) }));
+  /** `content` also has what the file has now; `scene` is only what the person drew. */
+  const heldChanges = (): { path: string; content: string; scene: string }[] =>
+    [...changes.values()].filter(({ held }) => held).map((change) => ({ path: change.path, content: contentOf(change), scene: change.scene }));
 
   /** "Keep mine": writes the drawing over whatever the file has now. */
   async function keep(path: string): Promise<void> {
