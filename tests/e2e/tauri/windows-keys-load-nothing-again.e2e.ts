@@ -32,6 +32,9 @@ const KEYS = [
 ] as const;
 const PRESS = KEYS.map(([key]) => key);
 const HEARD = KEYS.map(([, name]) => name);
+/** In the tree Ctrl+Shift+R is of the app: it shows the file in the Explorer, which
+ *  then has the keyboard. */
+const KEYS_OF_TREE = KEYS.filter(([key]) => key !== "^+r");
 
 /** Runs in a page: tells each key and each side button of the mouse to `tell`. */
 const LISTEN = `(target, tell) => {
@@ -145,9 +148,9 @@ describe("the keys and the menu of the browser on Windows", () => {
       test.skip(process.platform !== "win32", "the real keyboard of Windows");
       void workspace;
       const expected: string[] = [];
-      const pressed = async () => {
-        await pressKeys(PRESS);
-        expected.push(...HEARD);
+      const pressed = async (keys: readonly (typeof KEYS)[number][] = KEYS) => {
+        await pressKeys(keys.map(([key]) => key));
+        expected.push(...keys.map(([, name]) => name));
         expect(await heard(tauri)).toEqual(expected);
       };
       await open(screen, "notes.md");
@@ -156,7 +159,7 @@ describe("the keys and the menu of the browser on Windows", () => {
       await focus(tauri, `document.querySelector(".cm-content")`);
       await pressed();
       await focus(tauri, `document.querySelector("nav.file-tree")`);
-      await pressed();
+      await pressed(KEYS_OF_TREE);
       await focus(tauri, `document.querySelector(".ai-panel .ai-composer-input")`);
       await pressed();
 
