@@ -11,8 +11,9 @@ import type {
   ExcalidrawWriteInput,
   ExcalidrawWriteResult,
 } from "../components/excalidraw-frame.tsx";
-import { replaceMarkers } from "@markdraw/ai/secret-scrub.ts";
+import { hideInPiece, hideValuesInPiece, replaceMarkers, secretPlaces, valuesOf, withoutCutSecret } from "@markdraw/ai/secret-scrub.ts";
 import { mapStrings } from "@markdraw/ai/secret-vault.ts";
+import type { Span } from "@markdraw/ai/secret-forms.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
 import { normalizeLineEnds, restoreLineEnds } from "@markdraw/core/line-ends.ts";
 
@@ -180,6 +181,9 @@ interface DirEntryLite {
 
 const APP = "app";
 const SEARCH_RESULT_CAP = 50;
+/** How long the start of a chunk is that the index gives when no word matched
+ *  (`chunk_excerpt` in ai_index/mod.rs). It says nothing of the cut. */
+const INDEX_EXCERPT = 160;
 
 // Shared sentence for every path-taking tool so the model learns the
 // multi-root namespace once instead of per tool.
@@ -268,27 +272,38 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
   };
 
   /** The hits as the model gets them. A hit is a piece of a file, so it can hold
-   *  a piece of a key that no pattern knows (a line of a private key). The
-   *  bridge scrubs all of a file that it reads, and from then on its pieces are
-   *  known too. */
+   *  a piece of a key that no pattern knows (a line of a private key), a password
+   *  without its name, or half of one. The bridge scrubs all of a file that it
+   *  reads: from then on its secrets are known. The index also cuts inside a line
+   *  (`cut`), so there the place in the file says what is hidden. */
   const scrubHits = async (
     hits: { root: string; rel: string; path: string; line: number; text: string }[],
+    cut = false,
   ): Promise<{ path: string; line: number; text: string }[]> => {
-    const files = new Map(
-      hits
-        .filter((hit) => deps.scrubSecretsIn && /[A-Za-z0-9+/=_-]{16,}/.test(withoutMarks(hit.text)))
-        .map((hit) => [`${hit.root}/${hit.rel}`, hit]),
-    );
+    if (!deps.scrubSecretsIn) return hits.map(({ path, line, text }) => ({ path, line, text }));
+    const files = new Map<string, string | null>();
     await Promise.all(
-      [...files.values()].map((hit) =>
+      [...new Map(hits.map((hit) => [`${hit.root}/${hit.rel}`, hit]))].map(async ([key, hit]) => {
         // Not there any more: the text of the hit is scrubbed as it is.
-        deps.fs?.readFileRelative(hit.root, hit.rel).catch(() => null),
-      ),
+        files.set(key, (await deps.fs?.readFileRelative(hit.root, hit.rel).catch(() => null)) ?? null);
+      }),
     );
-    return hits.map(({ path, line, text }) => {
+    /** A piece that the index cut out, with `…` where it did. */
+    const scrubPiece = (piece: string, whole: string | null): string => {
+      const before = piece.startsWith("…") ? "…" : "";
+      const after = piece.length > 1 && piece.endsWith("…") ? "…" : "";
+      const inside = piece.slice(before.length, piece.length - after.length);
+      const hidden = whole === null ? null : hideInPiece(inside, whole, restore);
+      if (hidden !== null) return before + scrub(hidden) + after;
+      // The file changed since it was indexed.
+      const safe = scrub(whole === null ? inside : hideValuesInPiece(inside, whole, restore));
+      const kept = after || [...inside].length >= INDEX_EXCERPT ? withoutCutSecret(safe) : safe;
+      return before + kept + (kept === safe ? after : "…");
+    };
+    return hits.map(({ root, rel, path, line, text }) => {
       // The index puts tags around the words it found, also inside a key.
       const plain = withoutMarks(text);
-      const clean = scrub(plain);
+      const clean = cut ? scrubPiece(plain, files.get(`${root}/${rel}`) ?? null) : scrub(plain);
       return { path, line, text: clean === plain ? text : clean };
     });
   };
@@ -340,7 +355,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         // through to grep so search keeps working before the first index pass.
         if (merged.length > 0) {
           return {
-            matches: await scrubHits(merged.slice(0, SEARCH_RESULT_CAP)),
+            matches: await scrubHits(merged.slice(0, SEARCH_RESULT_CAP), true),
             truncated: merged.length > SEARCH_RESULT_CAP,
             mode: indexTier,
           };
@@ -394,6 +409,43 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     },
   };
 
+  /** Where the text that the model sent is in a document. A word can also be a part of
+   *  a password: that place shows as a marker, so the model did not mean it, and the
+   *  person did not select it. */
+  function placesOf(document: string, sent: string): { real: string; find: string; starts: number[]; mixed: boolean; first: number } {
+    const plain = (text: string) => normalizeLineEnds(restore(text));
+    const find = plain(sent);
+    const { real, hidden } = secretPlaces(normalizeLineEnds(document), plain);
+    const free: number[] = [];
+    const whole: number[] = [];
+    // The hidden text can have the name too (`api_key=…`), and the person types the value alone.
+    const isValueOf = (secret: Span, start: number, end: number) => valuesOf(real.slice(secret.start, secret.end))
+      .some((value) => secret.start + value.start === start && secret.start + value.end === end);
+    const first = real.indexOf(find);
+    let next = 0;
+    for (let at = first; at >= 0; at = real.indexOf(find, at + find.length)) {
+      const end = at + find.length;
+      while (next < hidden.length && hidden[next]!.end <= at) next += 1;
+      const touched: Span[] = [];
+      for (let i = next; i < hidden.length && hidden[i]!.start < end; i += 1) touched.push(hidden[i]!);
+      if (touched.length === 0) free.push(at);
+      else if (touched.every((secret) => (secret.start >= at && secret.end <= end) || isValueOf(secret, at, end))) whole.push(at);
+    }
+    const hasMarker = find !== normalizeLineEnds(sent);
+    const starts = hasMarker ? [...free, ...whole].sort((a, b) => a - b) : free.length > 0 ? free : whole;
+    return { real, find, starts, first, mixed: hasMarker && free.length > 0 && whole.length > 0 };
+  }
+
+  /** Whether the first place, which is the one that changes, is the one that the
+   *  model can mean. */
+  function isFirstPlaceSeen(document: string, sent: string): boolean {
+    const { first, mixed, starts } = placesOf(document, sent);
+    return first < 0 || (!mixed && starts[0] === first);
+  }
+
+  const IN_A_SECRET =
+    "`find` is also part of a hidden value (`[secret-…]`) in the document. Copy more of the text around it, exactly as you read it.";
+
   const proposeEdit: AITool = {
     name: "app__propose_edit",
     source: APP,
@@ -414,6 +466,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const replace = restore(String(a?.replace ?? ""));
       if (!find) return { status: "error", message: "`find` is required." };
       const before = restore(deps.getActiveDoc());
+      if (!isFirstPlaceSeen(deps.getActiveDoc(), String(a?.find ?? ""))) return { status: "error", message: IN_A_SECRET };
       const lost = refusal(a?.replace, before.replace(find, () => replace), before, deps.getActiveDocPath() ?? "");
       if (lost) return { status: "error", message: lost };
       const status = await deps.proposeEdit({ find, replace });
@@ -962,18 +1015,18 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         // It also has nothing to do with the line ends of the file, which the
         // write gives back.
         const original = restore(raw);
-        const content = normalizeLineEnds(original);
-        const find = typeof a.find === "string" ? normalizeLineEnds(restore(a.find)) : "";
-        if (!find) {
+        if (typeof a.find !== "string" || a.find === "") {
           return { status: "error", message: "`find` is required (or pass `edits` for line-anchored mode)." };
         }
+        const { find, first, mixed, real: content, starts } = placesOf(raw, a.find);
         // `replace` must be explicit in find mode — a silently-defaulted ""
         // would DELETE the matched text on an accidental omission.
         if (typeof a.replace !== "string") {
           return { status: "error", message: "`replace` is required in find/replace mode (use \"\" to delete the match explicitly)." };
         }
         const replace = restore(a.replace);
-        const occurrences = content.split(find).length - 1;
+        const occurrences = starts.length;
+        if (mixed || (occurrences === 0 && first >= 0)) return { status: "error", message: IN_A_SECRET };
         if (occurrences === 0) {
           // Instructional no-match (omp-style): point at a near miss when one
           // exists so the model fixes its `find` instead of flailing.
@@ -990,15 +1043,17 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
             message: `\`find\` matches ${occurrences} places in ${path}. Add more surrounding lines to make it unique, or pass all: true to replace every occurrence.`,
           };
         }
-        const next =
-          a.all === true
-            ? content.split(find).join(replace)
-            // A function: "$&" in a replacement text is only text.
-            : content.replace(find, () => replace);
+        let next = "";
+        let done = 0;
+        for (const start of starts) {
+          next += content.slice(done, start) + replace;
+          done = start + find.length;
+        }
+        next += content.slice(done);
         const lost = refusal(a.replace, next, content, read.rel);
         if (lost) return { status: "error", message: lost };
         await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, original));
-        return { path, replacements: a.all === true ? occurrences : 1, status: "edited", ...edited };
+        return { path, replacements: occurrences, status: "edited", ...edited };
       },
     };
 

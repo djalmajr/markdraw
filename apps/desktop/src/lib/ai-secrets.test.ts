@@ -122,6 +122,33 @@ describe("a write of the assistant has the real key", () => {
   });
 });
 
+describe("the forms of a password or key (MRK-289)", () => {
+  const PASSWORD = ["pass", "word"].join("");
+  const FILE = [
+    `{"${PASSWORD}": "p\\"q\\\\Zx81!", "user": "bob"}`, `DB_${PASSWORD.toUpperCase()}=hunter2!x9`, "url: postgres://bob:hunter2@db/x",
+    `OPENAI_${KEY}`, "\tlast hunter2!x9 \u00e9\u{1f511}  ",
+  ].join("\r\n");
+  const SECRETS = ['p\\"q\\\\Zx81!', "hunter2", KEY];
+
+  it("each is a marker when a file is read, and what is around it is not", async () => {
+    const { call } = setup({ "a.env": FILE });
+    const { content } = await call("read_file", { path: "a.env" }) as { content: string };
+    for (const secret of SECRETS) expect(content).not.toContain(secret);
+    expect(content.replace(/\[secret-[a-z0-9]{8}-\d+\]/g, "#")).toBe([
+      `{"${PASSWORD}": "#", "user": "bob"}`, `DB_${PASSWORD.toUpperCase()}=#`, "url: postgres://bob:#@db/x", "OPENAI_#", "\tlast # \u00e9\u{1f511}  ",
+    ].join("\r\n"));
+  });
+
+  it("an edit and a copy have every byte of them", async () => {
+    const { call, disk } = setup({ "a.env": FILE });
+    const { content } = await call("read_file", { path: "a.env" }) as { content: string };
+    await call("create_file", { path: "b.env", content });
+    expect(disk.get("b.env")).toBe(FILE);
+    await call("edit_file", { path: "a.env", find: content.split("\r\n")[0]!, replace: content.split("\r\n")[0]!.replace("bob", "eve") });
+    expect(disk.get("a.env")).toBe(FILE.replace('"bob"', '"eve"'));
+  });
+});
+
 describe("a marker that no secret of this session has", () => {
   it.each([
     ["propose_edit", { find: "a", replace: LOST }],
@@ -324,6 +351,149 @@ describe("a search", () => {
   });
 });
 
+describe("a piece that a search gives (MRK-289)", () => {
+  const PASSWORD = ["pass", "word"].join("");
+  const plain = (text: string) => text.replace(/\[secret-[a-z0-9]{8}-\d+\]/g, "[secret]");
+  const WORDS = "one two three four five six seven eight nine ten eleven twelve";
+  /** What the model gets for one hit of the index in a file. */
+  async function hit(file: string | undefined, text: string): Promise<string> {
+    const { call } = setup(file === undefined ? {} : { "a.md": file }, {
+      getIndexingTier: () => "lite",
+      indexSearch: async () => [{ path: "a.md", line: 1, text }],
+    });
+    const { matches } = await call("search_workspace", { query: "x" }) as { matches: { text: string }[] };
+    return plain(matches[0]!.text);
+  }
+
+  it.each([
+    ["10 characters", `intro ${PASSWORD}: hunter2!x9 ${WORDS}`, `…hunter2!x9 ${WORDS}`, `…[secret] ${WORDS}`],
+    ["YAML", `db:\n  ${PASSWORD}: Zx81!Qw92\n${WORDS}`, `…Zx81!Qw92\n${WORDS}`, `…[secret]\n${WORDS}`],
+    ["8 characters, a word", `${PASSWORD.toUpperCase()}=swordfish ${WORDS}`, `…swordfish ${WORDS}`, `…[secret] ${WORDS}`],
+    ["the end of a value", `${PASSWORD}: hunter2!x9 ${WORDS}`, `…x9 ${WORDS}`, `…[secret] ${WORDS}`],
+    ["the start of a value", `${WORDS} ${PASSWORD}: hunter2!x9 a`, `${WORDS} ${PASSWORD}: hunter2…`, `${WORDS} ${PASSWORD}: [secret]…`],
+    ["the word that was looked for", `${PASSWORD}: hunter2!x9 ${WORDS}`, `…<mark>hunter2</mark>!x9 ${WORDS}`, `…[secret] ${WORDS}`],
+    ["other white space", `${PASSWORD}: Zx81!Qw92\r\n\r\n${WORDS}`, `…Zx81!Qw92\n\n${WORDS}`, `…[secret]\n\n${WORDS}`],
+    ["no secret", `${PASSWORD}: hunter2!x9 ${WORDS}`, `…three <mark>four</mark> five…`, `…three <mark>four</mark> five…`],
+  ])("the name was cut, or half of the value: %s", async (_name, file, text, expected) => {
+    expect(await hit(file, text)).toBe(expected);
+  });
+
+  it.each([5, 7, 10])("the first 160 characters, with %d of the value", async (keep) => {
+    const name = `DB_${PASSWORD.toUpperCase()}=`;
+    const start = "é".repeat(160 - keep - name.length) + name;
+    const value = "hunter2!x9";
+    expect(await hit(`${start}${value}\nend`, start + value.slice(0, keep))).toBe(`${start}[secret]`);
+  });
+
+  it("the file changed or is gone: what can be half of a value at the cut is not given", async () => {
+    for (const file of [undefined, "other"]) {
+      expect(await hit(file, `${WORDS} DB_${PASSWORD}=hunt…`)).toBe(`${WORDS} DB_${PASSWORD}=…`);
+      const excerpt = `${"a ".repeat(74)}DB_${PASSWORD}=hun`;
+      expect(excerpt).toHaveLength(163);
+      expect(await hit(file, excerpt)).toBe(`${excerpt.slice(0, -3)}…`);
+      // Not cut: the type of a field at the end of a short text.
+      expect(await hit(file, `DB_${PASSWORD}: string`)).toBe(`DB_${PASSWORD}: string`);
+    }
+  });
+
+  it("the file changed around the piece: the values that it still has are hidden", async () => {
+    const file = `${PASSWORD}: \`swordfish\`\nanother line`;
+    expect(await hit(file, `…the old line, swordfish ${WORDS}`)).toBe(`…the old line, [secret] ${WORDS}`);
+  });
+
+  it("a line of the search with no index: a short value that has its name in another line", async () => {
+    const { call } = setup({ "a.md": `login Zx81!Qw92\n${PASSWORD}: Zx81!Qw92` });
+    grep = [{ path: "a.md", line_number: 1, line_text: "login Zx81!Qw92" }];
+    const { matches } = await call("search_workspace", { query: "login" }) as { matches: { text: string }[] };
+    expect(plain(matches[0]!.text)).toBe("login [secret]");
+  });
+});
+
+describe("an edit with a word that is also a part of a password (MRK-289)", () => {
+  const PASSWORD = ["pass", "word"].join("");
+  const TEXT = `${PASSWORD}: admin2026!x\n\nThe admin panel.\n`;
+  const EDITED = `${PASSWORD}: admin2026!x\n\nThe administrator panel.\n`;
+  const word = (call: Record<string, unknown>) => ({ path: "a.md", find: "admin", replace: "administrator", ...call });
+
+  it("a selected word, and the edit lands where the person selected it", async () => {
+    const { call, disk, vault } = setup({ "a.md": TEXT });
+    const find = vault.scrubPiece("admin", TEXT);
+    expect(find).toBe("admin");
+    expect(await call("edit_file", word({ find }))).toMatchObject({ status: "edited", replacements: 1 });
+    expect(disk.get("a.md")).toBe(EDITED);
+  });
+
+  it("every place, but not the one in the password", async () => {
+    const { call, disk } = setup({ "a.md": `${TEXT}admin\n` });
+    expect(await call("edit_file", word({ all: true }))).toMatchObject({ replacements: 2 });
+    expect(disk.get("a.md")).toBe(`${EDITED}administrator\n`);
+  });
+
+  it("only in the password: nothing changes", async () => {
+    const text = `${PASSWORD}: admin2026!x\n`;
+    const { call, disk } = setup({ "a.md": text, "doc.md": text });
+    for (const name of ["edit_file", "propose_edit"]) {
+      const result = await call(name, word({}));
+      expect(result.status).toBe("error");
+      expect(result.message).toContain("hidden value");
+    }
+    expect(disk.get("a.md")).toBe(text);
+  });
+
+  it("the open document: only when the first place is the one that the model reads", async () => {
+    const after = setup({ "doc.md": TEXT });
+    expect(await after.call("propose_edit", word({}))).toMatchObject({ status: "error" });
+    expect(after.document()).toBe(TEXT);
+    expect(await after.call("propose_edit", word({ find: "The admin", replace: "An admin" }))).toEqual({ status: "applied" });
+    const before = setup({ "doc.md": `The admin panel.\n${PASSWORD}: admin2026!x` });
+    expect(await before.call("propose_edit", word({}))).toEqual({ status: "applied" });
+    expect(before.document()).toBe(`The administrator panel.\n${PASSWORD}: admin2026!x`);
+  });
+
+  it("a marker, when the same text is also outside of the password", async () => {
+    const text = `PASSWORD=swordfish\n\nA swordfish.\n`;
+    const { call, disk, document, vault } = setup({ "a.md": text, "doc.md": text });
+    const find = vault.scrubPiece("swordfish", text);
+    for (const name of ["edit_file", "propose_edit"]) expect((await call(name, word({ find }))).status).toBe("error");
+    expect([disk.get("a.md"), document()]).toEqual([text, text]);
+  });
+
+  // The person types the old value in the chat, without its name.
+  const VALUE = "abc123def456ghi7";
+  for (const [name, before, after] of [
+    ["a name that is hidden too", `API_KEY=${VALUE}\n`, "API_KEY=newValue99x\n"],
+    ["quotes", `token: "${VALUE}"\n`, 'token: "newValue99x"\n'],
+    ["a header", `Authorization: Bearer ${VALUE}\n`, "Authorization: Bearer newValue99x\n"],
+  ] as const) {
+    it(`a typed value changes alone, and its name stays: ${name}`, async () => {
+      for (const tool of ["edit_file", "propose_edit"]) {
+        const { call, disk, document, vault } = setup({ "a.md": before, "doc.md": before });
+        const shown = vault.scrub(before);
+        const find = /\[secret-[^\]]+\]/.exec(vault.scrub(`Change ${VALUE} to newValue99x`))?.[0] ?? VALUE;
+        expect(shown).not.toContain(VALUE);
+        expect(await call(tool, word({ find, replace: "newValue99x" }))).toMatchObject({ status: tool === "edit_file" ? "edited" : "applied" });
+        expect(tool === "edit_file" ? disk.get("a.md") : document()).toBe(after);
+      }
+    });
+  }
+
+  it("a marker with `all: true` changes no password that is also a word of the text", async () => {
+    const text = `PASSWORD=swordfish\n\nA swordfish.\n`;
+    const { call, disk, vault } = setup({ "a.md": text });
+    expect(await call("edit_file", word({ all: true, find: vault.scrubPiece("swordfish", text) }))).toMatchObject({ status: "error" });
+    expect(disk.get("a.md")).toBe(text);
+  });
+
+  it("all of a password still changes, by its marker and by its text", async () => {
+    for (const byMarker of [true, false]) {
+      const { call, disk, vault } = setup({ "a.md": "PASSWORD=swordfish\n" });
+      const find = byMarker ? vault.scrubPiece("swordfish", "PASSWORD=swordfish\n") : "swordfish";
+      expect(await call("edit_file", word({ find, replace: "trout" }))).toMatchObject({ status: "edited" });
+      expect(disk.get("a.md")).toBe("PASSWORD=trout\n");
+    }
+  });
+});
+
 it("a skill is scrubbed before it is cut", () => {
   const vault = createSecretVault();
   const skill = { id: "s", name: "deploy", content: `${"word ".repeat(2_380)}\n${PEM}\n${"word ".repeat(40)}`, slashCommands: [], scope: "global" as const, contentHash: "", sources: [] };
@@ -361,6 +531,19 @@ describe("the providers that app.tsx builds", () => {
     return { texts, scope };
   }
   const resolved = (kind: string) => ({ providerId: "p", modelId: "m", provider: { kind, embeddingModels: { m: { dim: 1 } } } });
+
+  it("a selection goes to the chat as it is in the document, with the gate that hides it", async () => {
+    const added: unknown[] = [];
+    const state = {
+      paneManager: { activePane: () => ({ editorApi: { getSelection: () => ({ from: 3, to: 7, text: "word" }) } }) },
+      addSelectionToContext: (sel: unknown) => { added.push(sel); },
+    };
+    expect((await cut<() => boolean>("addSelectionToChat", { state }))()).toBe(true);
+    // The place counts in the text of the document, so nothing changes it before.
+    expect(added).toEqual([{ from: 3, to: 7, text: "word" }]);
+    const source = await Bun.file(new URL("../app.tsx", import.meta.url)).text();
+    expect(source).toContain("scrubSelection: aiSecrets.scrubPiece,");
+  });
 
   it.each([["an API", resolved("openai")], ["a program", resolved("claude-cli")], ["the one of development", null]])(
     "%s gets no key", async (_name, target) => {

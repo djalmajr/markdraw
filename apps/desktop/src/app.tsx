@@ -454,6 +454,7 @@ export function App() {
       buildSkillContextForPrompt(discoveredSkills(), request.userMessage, { scrub: scrubAi }),
     // What the approval card shows of the arguments of a tool.
     displayToolArgs: aiSecrets.approvalArgs,
+    scrubSelection: aiSecrets.scrubPiece,
     // Plan mode persists each produced plan under the workspace's .markdraw/plans.
     onPlanComplete: handlePlanComplete,
     // The rows of the files that a reply created or changed.
@@ -2594,7 +2595,10 @@ export function App() {
     const file = state.paneManager.activePane().selectedFile();
     if (!file) return false;
     const read = state.beginAiRead({ kind: "selection", label: file.name, path: file.path });
-    const item = excalidrawSelectionToContext(await api.getScene().catch(() => null), file);
+    const scene = await api.getScene().catch(() => null);
+    // A password can have its name in a part of the drawing that is not selected.
+    scrubAi(excalidrawSceneToOutline(scene, file.name) ?? "");
+    const item = excalidrawSelectionToContext(scene, file);
     if (!item) {
       read.drop();
       return false;
@@ -3260,7 +3264,7 @@ export function App() {
     const pane = state.paneManager.activePane() as { editorApi?: EditorApi };
     const sel = pane.editorApi?.getSelection();
     if (!sel || !sel.text.trim()) return false;
-    state.addSelectionToContext({ ...sel, text: scrubAi(sel.text) });
+    state.addSelectionToContext(sel);
     return true;
   }
 
@@ -3276,7 +3280,7 @@ export function App() {
     if (!anchorEl?.closest(".doc-body")) return false;
     const text = sel.toString();
     if (!text.trim()) return false;
-    state.addPreviewSelectionToContext(scrubAi(text));
+    state.addPreviewSelectionToContext(text);
     return true;
   }
 
