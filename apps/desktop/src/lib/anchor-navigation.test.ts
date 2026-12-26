@@ -144,48 +144,4 @@ describe("createAnchorNavigation", () => {
     expect(navigations).toEqual([]);
     expect(toasts).toEqual([]);
   });
-
-  // F8: the empty branch must invalidate an in-flight workspace build.
-  it("F8 invalida a montagem ao fechar a última raiz", async () => {
-    const code = await Bun.file(new URL("../app.tsx", import.meta.url)).text();
-    const start = code.indexOf("  let anchorIndexState: AnchorIndexState");
-    const end = code.indexOf("  const handleUnresolvedFragment", start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const effectSource = new Bun.Transpiler({ loader: "ts" }).transformSync(
-      code.slice(start, end) + "\nreturn () => anchorIndexState;",
-    );
-    let apply!: (input: { roots: { id: string }[]; paths: Map<string, string> }) => void;
-    const reads = new Map<string, (content: string) => void>();
-    const latestIndex = new Function(
-      "createEffect", "state", "flattenWorkspace", "isSupportedFile", "readFileContent",
-      "buildAnchorIndex", "buildBacklinkIndex", "buildWorkspaceSymbols", "setWorkspaceSymbols", effectSource,
-    )(
-      (_compute: unknown, run: typeof apply) => { apply = run; },
-      { setBacklinkIndex() {} },
-      (roots: { id: string }[]) => roots.map(({ id }) => ({ rootId: id, rootName: id, path: "target.adoc" })),
-      () => true,
-      (path: string) => new Promise((resolve) => { reads.set(path, resolve); }),
-      buildAnchorIndex, () => new Map(), () => [], () => {},
-    );
-
-    const roots = new Map([["old", "/old"], ["new", "/new"]]);
-    apply({ roots: [{ id: "old" }], paths: roots });
-    const oldBuild = latestIndex().pending;
-    apply({ roots: [{ id: "new" }], paths: roots });
-    const newBuild = latestIndex().pending;
-    reads.get("/new/target.adoc")!("[[new-id]]\n== Novo");
-    await newBuild;
-    reads.get("/old/target.adoc")!("[[old-id]]\n== Velho");
-    await oldBuild;
-    expect([...latestIndex().index.keys()]).toEqual(["new-id"]);
-
-    apply({ roots: [{ id: "old" }], paths: roots });
-    const pendingAtClose = latestIndex().pending;
-    apply({ roots: [], paths: new Map() });
-    expect(latestIndex().index.size).toBe(0);
-    reads.get("/old/target.adoc")!("[[old-id]]\n== Velho");
-    await pendingAtClose;
-    expect([...latestIndex().index.keys()]).toEqual([]);
-  });
 });

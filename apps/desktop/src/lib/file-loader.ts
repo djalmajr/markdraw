@@ -55,8 +55,10 @@ interface WatcherRefresh {
   diskChange?: symbol;
 }
 
+/** Only to compare: a folder that ends in a slash (`D:/`, `/`) gives two of them
+ *  when a path is joined to it, and the events of the system have one. */
 function normalizeEventPath(path: string): string {
-  return path.replaceAll("\\", "/").replace(/\/+$/, "");
+  return path.replace(/[\\/]+/g, "/").replace(/\/$/, "");
 }
 
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -67,10 +69,13 @@ export function pathMatcher(paths: readonly string[]) {
   // normalized event paths, including on Windows.
   const changed = new Set(paths.map(normalizeEventPath));
   const matches = (path: string) => {
-    for (let current = normalizeEventPath(path); current; current = parentOf(current)) {
-      if (changed.has(current)) return true;
+    let current = normalizeEventPath(path);
+    // The last one is "", the root of the disk.
+    while (!changed.has(current)) {
+      if (!current) return false;
+      current = parentOf(current);
     }
-    return false;
+    return true;
   };
   return { changed, matches };
 }

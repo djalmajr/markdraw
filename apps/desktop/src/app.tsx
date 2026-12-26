@@ -177,19 +177,15 @@ import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
-import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
-import { buildAnchorIndex } from "@markdraw/core/asciidoc-anchors.ts";
 import { flattenWorkspace } from "@markdraw/core/file-index.ts";
-import { createAnchorNavigation, type AnchorIndexState } from "./lib/anchor-navigation.ts";
+import { createAnchorNavigation } from "./lib/anchor-navigation.ts";
+import { createWorkspaceIndices } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
 import { imageAddress } from "./lib/image-address.ts";
 import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
-import {
-  buildWorkspaceSymbols,
-  type WorkspaceSymbol,
-} from "@markdraw/core/workspace-symbols.ts";
+import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
 import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
@@ -1851,6 +1847,15 @@ export function App() {
     saveAs: saveAsDeps,
   });
 
+  const [workspaceSymbols, setWorkspaceSymbols] = createSignal<readonly WorkspaceSymbol[]>([]);
+  const indices = createWorkspaceIndices({
+    readFile: readFileContent,
+    publish: ({ backlinks, symbols }) => {
+      state.setBacklinkIndex(backlinks);
+      setWorkspaceSymbols(symbols);
+    },
+  });
+
   const folder = createFolder({
     rootPaths,
     setRootPaths,
@@ -1869,6 +1874,7 @@ export function App() {
     // tabs; the pane it is handed is a hint only — without one the host falls
     // back to the pane active when the close publishes.
     onRootClosed: (rootId, pane) => tabActions.closeRootTabs(rootId, pane),
+    onWrote: indices.saved,
     onDocumentsBack: (paths) => { void refreshWatchedFiles(paths, "recursive"); },
     onFileRenamed: tabActions.renameOpenTab,
     onTrashed: tabActions.closeTrashedTabs,
@@ -1988,6 +1994,7 @@ export function App() {
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
       // The focused content watcher cannot see changes to parked documents.
       void refreshWatchedFiles(event.payload.paths, "recursive");
+      indices.changedOnDisk(event.payload.paths);
       // Identify which roots were affected
       const paths = rootPaths();
       for (const changed of event.payload.paths) {
@@ -2798,66 +2805,14 @@ export function App() {
     await handleLoadFileWithTab(entry, recentFile.rootPath);
   }
 
-  // ── Workspace indices (backlinks + symbols) ───────────────────────
-  // Rebuild together whenever the roots tree changes (folder open,
-  // refresh, watcher tick that re-reads dirs). Reads each indexed
-  // `.md`/`.adoc` from disk once and feeds the same content into
-  // both index builders — re-reading per index would double the
-  // I/O for every workspace event.
-  const [workspaceSymbols, setWorkspaceSymbols] = createSignal<readonly WorkspaceSymbol[]>([]);
-  let anchorIndexState: AnchorIndexState = { index: null, pending: null };
-  let workspaceBuildToken = 0;
+  // ── Workspace indices (backlinks + symbols + anchors) ─────────────
   createEffect(
     () => ({ roots: state.rootsList(), paths: rootPaths() }),
-    ({ roots, paths }) => {
-      if (roots.length === 0 || paths.size === 0) {
-        // Invalidate an in-flight build too: otherwise a read started before
-        // the last root closed can repopulate the index afterwards.
-        workspaceBuildToken++;
-        anchorIndexState = { index: new Map(), pending: null };
-        state.setBacklinkIndex(new Map());
-        setWorkspaceSymbols([]);
-        return;
-      }
-      const token = ++workspaceBuildToken;
-      let finishBuild!: () => void;
-      const pending = new Promise<void>((resolve) => { finishBuild = resolve; });
-      anchorIndexState = { index: null, pending };
-      void (async () => {
-        const indexed = flattenWorkspace(roots).filter((f) => isSupportedFile(f.path));
-        const filesForBacklinks: { path: string; content: string }[] = [];
-        const filesForSymbols: {
-          rootId: string;
-          rootName: string;
-          path: string;
-          content: string;
-        }[] = [];
-        for (const file of indexed) {
-          const root = paths.get(file.rootId);
-          if (!root) continue;
-          try {
-            const content = await readFileContent(`${root}/${file.path}`);
-            filesForBacklinks.push({ path: file.path, content });
-            filesForSymbols.push({
-              rootId: file.rootId,
-              rootName: file.rootName,
-              path: file.path,
-              content,
-            });
-          } catch {
-            // Permission / deleted between scan and read — skip silently.
-          }
-        }
-        if (token !== workspaceBuildToken) return; // newer build started
-        anchorIndexState = { index: buildAnchorIndex(filesForSymbols), pending: null };
-        state.setBacklinkIndex(buildBacklinkIndex(filesForBacklinks));
-        setWorkspaceSymbols(buildWorkspaceSymbols(filesForSymbols));
-      })().finally(() => finishBuild());
-    },
+    ({ roots, paths }) => indices.setTree(roots, paths),
   );
 
   const handleUnresolvedFragment = createAnchorNavigation({
-    getState: () => anchorIndexState,
+    getState: indices.anchorState,
     getActivePane: state.paneManager.activePane,
     navigate: navigation.handleNavigate,
   });
@@ -3425,6 +3380,8 @@ export function App() {
         when: () => hasRoot,
         run: () => {
           void folder.refreshAllRoots();
+          // The tree says nothing about a text that changed in a file it already has.
+          indices.changedOnDisk([...rootPaths().values()]);
         },
       },
       {
