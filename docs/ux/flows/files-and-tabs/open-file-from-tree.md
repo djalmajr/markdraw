@@ -21,6 +21,8 @@ coverage:
   - `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:190`
   - `tests/e2e/tauri/close-workspace-unsaved-tabs.e2e.ts:445`
   - `packages/ui/src/composables/document-root.vtest.ts`
+  - `packages/ui/src/components/app-shell-open-document.vtest.tsx`
+  - `packages/ui/src/components/desktop-open-document.vtest.tsx`
   - `packages/ui/src/components/file-tree-commands.vtest.tsx:186`
   - `packages/ui/src/components/file-tree-commands.vtest.tsx:321`
   - `tests/e2e/tauri/bugbash/expand-all.e2e.ts:55`
@@ -52,7 +54,7 @@ Ler vários documentos num mesmo workspace.
 5. Variação: **alternar com `Ctrl+Tab` / `Ctrl+Shift+Tab`** → a aba ativa avança ou volta.
 6. Variação: **dar um duplo clique em um arquivo e, logo em seguida, clicar em outros, sem esperar** → o último arquivo clicado mostra o próprio conteúdo, com os botões "Edit", "Edit & Preview" e "Preview" habilitados.
 7. Variação: **abrir outra pasta enquanto um arquivo ainda carrega** → o arquivo termina de carregar na própria aba, e a pasta aberta fica selecionada.
-8. Variação: **com um documento ou desenho aberto, abrir outra pasta que tem um arquivo de mesmo nome e continuar editando** → a edição é salva na pasta do documento, o arquivo da outra pasta não muda, e a barra de status mostra a pasta do documento.
+8. Variação: **com um documento ou desenho aberto, abrir outra pasta que tem um arquivo de mesmo nome e continuar editando** → a edição é salva na pasta do documento, o arquivo da outra pasta não muda, e a barra de status mostra a pasta do documento. Na árvore, a linha marcada continua a do documento, na pasta dele, e a lista não rola até o arquivo de mesmo nome; um novo arquivo (`Ctrl+N`) vai para a pasta que acabou de abrir.
 9. Variação: **fechar essa outra pasta pelo menu "Workspace actions" → "Close Workspace"** → o documento aberto continua na tela com o próprio texto, e a árvore volta a selecionar a pasta dele.
 10. Variação: **com um arquivo aberto de cada pasta, clicar com o botão direito na área livre da árvore, escolher "Close All Workspaces", confirmar em "Close All" e pressionar `Ctrl+S` logo em seguida** → as pastas e as abas fecham, o painel fica vazio, e os dois arquivos continuam com o próprio texto no disco.
 11. Variação: **escolher "Expand All" em "Workspace actions"** → todas as pastas desse workspace abrem, em todos os níveis, e só então o item vira "Collapse All"; as pastas dos outros workspaces não mudam. **Fechar uma pasta** → o item volta a "Expand All". **Escolher "Collapse All"** → todas fecham.

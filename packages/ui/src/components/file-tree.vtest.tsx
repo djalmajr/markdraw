@@ -11,6 +11,7 @@ import {
   type FileTreeExpansion,
 } from "../composables/create-file-tree-expansion.ts";
 import { createPaneManager } from "../composables/create-pane-manager.ts";
+import { documentRootId } from "../composables/create-pane-store.ts";
 import { createFileLoader } from "../../../../apps/desktop/src/lib/file-loader.ts";
 import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
@@ -1741,7 +1742,7 @@ describe("FileTree inline rename while a document is open", () => {
         <FileTree
           roots={app.state.rootsList()}
           selectedPath={app.state.selectedFile()?.path ?? null}
-          selectedRootId={app.state.selectedRootId()}
+          selectedRootId={documentRootId(app.state.paneManager.activePane())}
           onSelect={(entry, rootId) => { void app.actions.openFile(entry, rootId); }}
           onRename={app.folder.handleRename}
           onCreate={createEntryHandler({
@@ -2080,6 +2081,47 @@ describe("FileTree inline rename while a document is open", () => {
     expect(app.editing()).toEqual([]);
     expect(app.names()).not.toContain("dropped");
     expect([...disk.keys()]).toEqual(before);
+  });
+
+  // The new file took the id that the tab of the first one had (MRK-181).
+  it.each(["closes", "is behind"])("ends the edit when the tab of a new file with the old name of another %s", async (how) => {
+    const app = await mountApp("/a");
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/notes.md");
+    fireEvent.keyDown(typeName("moved.md"), { key: "Enter" });
+    await settle();
+    disk.set("/a/notes.md", "a new file under the old name");
+    await app.folder.refreshAllRoots();
+    await settle();
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/docs");
+    typeName("dropped");
+    expect(app.editing()).toEqual(["/a/docs"]);
+    if (how === "closes") {
+      const pane = app.state.paneManager.activePane();
+      app.actions.closeTabs(pane, [pane.tabs.activeTabId()!]);
+      await settle();
+    } else await app.showTab("/a/moved.md");
+    expect(app.document().slice(0, 2)).toEqual(["/a/moved.md", "moved.md"]);
+    expect(app.editing()).toEqual([]);
+    expect(app.names()).not.toContain("dropped");
+    expect(disk.has("/a/docs/page.md")).toBe(true);
+  });
+
+  it("keeps the edit when the new file with the old name is renamed too", async () => {
+    const app = await mountApp("/a");
+    const pane = app.state.paneManager.activePane();
+    await app.open("/a/notes.md");
+    await app.folder.handleRename(file("notes.md"), "/a", "moved.md");
+    disk.set("/a/notes.md", "a new file under the old name");
+    await app.folder.refreshAllRoots();
+    await settle();
+    await app.open("/a/notes.md");
+    await app.chooseRename("/a/docs");
+    await app.folder.handleRename(file("notes.md"), "/a", "third.md");
+    await settle();
+    expect(pane.selectedFile()?.path).toBe("third.md");
+    expect(app.editing()).toEqual(["/a/docs"]);
   });
 
   it("ends the edit without renaming when a first document opens", async () => {

@@ -23,9 +23,15 @@ coverage:
   - `packages/ui/src/composables/collapse-while-loading.vtest.ts`
   - `packages/ui/src/composables/desktop-draft-without-folder.vtest.ts`
   - `tests/e2e/tauri/draft-without-a-folder.e2e.ts`
+  - `packages/ui/src/components/desktop-open-document.vtest.tsx`
+  - `tests/e2e/tauri/split-typing-after-focus-shortcut.e2e.ts`
 files:
   - packages/ui/src/components/app-shell.tsx
   - packages/ui/src/components/pane-splitter.tsx
+  - packages/ui/src/components/pane-focus.ts
+  - packages/ui/src/components/palette-focus.tsx
+  - packages/ui/src/components/image-lightbox.tsx
+  - packages/ui/src/components/diagram-viewer.tsx
   - packages/ui/src/components/tab-bar.tsx
   - packages/ui/src/composables/create-pane-manager.ts
   - packages/ui/src/composables/create-tab-store.ts
@@ -43,7 +49,7 @@ Comparar ou editar dois arquivos lado a lado.
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. Na barra de ferramentas, **clicar em "Split editor"** (ou pressionar `Ctrl+\`) → o segundo painel aparece.
 2. **Abrir outro arquivo no segundo painel** → cada painel tem abas e modos próprios.
-3. **Pressionar `Ctrl+1` e `Ctrl+2`** → o foco alterna entre os painéis.
+3. **Pressionar `Ctrl+1` e `Ctrl+2`** (ou escolher "Focus First Pane" e "Focus Second Pane" na paleta) → o painel fica ativo e o teclado vai para o documento dele: em "Edit" e "Edit & Preview", o que se digita em seguida entra nesse documento; em "Preview", o foco fica na prévia, e nunca no editor escondido. Vale também com o foco na árvore, no chat ou em um campo de busca. Um painel vazio, ou com imagem, PDF, desenho ou página HTML, recebe o foco no próprio painel. Se o documento ainda carrega, o editor recebe o teclado quando o texto chega, a não ser que a pessoa já tenha ido para outro lugar. Com uma paleta, "Settings" ou o visualizador de imagem ou de diagrama aberto, o teclado continua ali e vai para o painel escolhido quando ele fecha, também quando a pessoa escolhe um comando na paleta, a não ser que o próprio comando leve o foco para outro lugar. Um menu aberto fecha, e o painel recebe o teclado.
 4. No menu da aba, **clicar em "Move to Other Pane"** → a aba se move para o outro painel.
 5. **Pressionar `Ctrl+\` de novo** → o layout recolhe para um painel só; as abas do painel que fechou passam para o que ficou. Se o primeiro painel não mostrava documento, ele passa a mostrar o que estava no segundo. O botão "Split editor" e o comando "Split Editor" da paleta fazem o mesmo que a tecla. **Clicar em uma delas** → o editor mostra o texto que ela tinha, inclusive o de um rascunho ou de uma edição ainda não salva; digitar só acrescenta a esse texto, e desfazer volta apenas pelas edições daquele documento.
 6. Variação: com o foco em um painel, **clicar com o botão do meio na aba do outro painel** → a aba fecha no painel dela, mesmo quando o mesmo arquivo está aberto nos dois; o painel clicado passa a ser o ativo.

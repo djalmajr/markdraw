@@ -199,6 +199,11 @@ describe("open-file-from-tree: an open document belongs to its own folder", () =
       await expect(screen.getByRole("heading", "Page with a picture")).toBeVisible();
       await expect(screen.getByRole("tab", "Edit & Preview")).toBeEnabled();
       await screen.getByRole("tab", "Edit & Preview").tap();
+      // A row chosen before the folder opens is not where the new file goes.
+      await tree.getByText("docs").tap();
+      await expect
+        .poll(() => tauri.evalJs(`(() => document.querySelector('.tree-item.selected')?.dataset.path ?? '')()`), { timeout: 10_000 })
+        .toBe("docs");
       await openFolder(tauri, folders.b);
       await expect.poll(() => folderNames(tauri), { timeout: 10_000 }).toEqual(["folder-one", "folder-two"]);
 
@@ -221,6 +226,48 @@ describe("open-file-from-tree: an open document belongs to its own folder", () =
       await name.press("Enter");
       await expect.poll(() => existsSync(join(folders.b, "fresh.md")), { timeout: 10_000 }).toBe(true);
       expect(existsSync(join(folders.a, "docs", "fresh.md"))).toBe(false);
+    },
+  );
+
+  test(
+    "open-file-from-tree: the tree marks the open document in its own folder, and scrolls only to it (MRK-181)",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, folders }) => {
+      // Long enough for the twin of the document to be below the window.
+      for (let i = 0; i < 80; i += 1) writeFileSync(join(folders.b, `file-${String(i).padStart(2, "0")}.md`), "x\n");
+      const tree = async () =>
+        JSON.parse(
+          String(
+            await tauri.evalJs(
+              `(() => {
+                const list = document.querySelector('.file-tree-list');
+                const box = list.getBoundingClientRect();
+                return JSON.stringify(Array.from(document.querySelectorAll('.tree-item.selected')).map((el) => {
+                  const row = el.getBoundingClientRect();
+                  return {
+                    folder: el.closest('.workspace-root-block').querySelector('.workspace-root-name').textContent.trim(),
+                    file: el.dataset.path,
+                    inView: row.top >= box.top - 1 && row.bottom <= box.bottom + 1,
+                  };
+                }));
+              })()`,
+            ),
+          ),
+        ) as { folder: string; file: string; inView: boolean }[];
+
+      await screen.getByRole("navigation").getByText("notes.md").doubleTap();
+      await expect(screen.getByRole("heading", "Notes of the first folder")).toBeVisible();
+      await openFolder(tauri, folders.b);
+      await expect.poll(() => folderNames(tauri), { timeout: 10_000 }).toEqual(["folder-one", "folder-two"]);
+      // The scroll is smooth: `settled` waits for its end.
+      expect(await settled(tree)).toEqual([{ folder: "folder-one", file: "notes.md", inView: true }]);
+
+      // The other file with that path, opened: now it is the one in view.
+      await tauri.evalJs(
+        `(() => { const rows = Array.from(document.querySelectorAll('.tree-item[data-path="notes.md"]')); if (rows.length !== 2) throw new Error('expected two rows, found ' + rows.length); rows[1].click(); })()`,
+      );
+      await expect(screen.getByRole("heading", "Notes of the second folder")).toBeVisible();
+      expect(await settled(tree)).toEqual([{ folder: "folder-two", file: "notes.md", inView: true }]);
     },
   );
 });

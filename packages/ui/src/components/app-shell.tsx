@@ -485,6 +485,12 @@ export function AppShell(props: AppShellProps) {
     },
   );
 
+  // The folder of the document on the screen. The one selected in the tree can
+  // be another: opening a folder selects it. A memo, because the list of tabs it
+  // is read from changes with each edit, and the row that the person marked in
+  // the tree must not move then.
+  const openRootId = createMemo(() => documentRootId(s.paneManager.activePane()));
+
   /**
    * Single drag handler for the cross-pane DragDropProvider. Three
    * cases the user can produce by dragging a tab:
@@ -1059,7 +1065,7 @@ export function AppShell(props: AppShellProps) {
                 roots={s.rootsList()}
                 expansion={fileTreeExpansion}
                 selectedPath={s.selectedFile()?.path ?? null}
-                selectedRootId={s.selectedRootId()}
+                selectedRootId={openRootId()}
                 showHiddenEntries={s.showHiddenEntries()}
                 showAllDirs={s.showAllDirs()}
                 showAllFiles={s.showAllFiles()}
@@ -1076,13 +1082,13 @@ export function AppShell(props: AppShellProps) {
                 onCopy={props.onCopy}
                 onReorderRoots={props.onReorderRoots}
                 onSelect={(entry, rootId) => {
-                  // MRK-66: a plain tree click on the already-selected file is
+                  // MRK-66: a plain tree click on the open file itself is
                   // the only gesture that re-shows the dismissed active-file
                   // chip (owner decision 2026-12-16). Do it before the load:
                   // the loader short-circuits on the same file (and for an
                   // open .excalidraw never reaches the history push), so the
                   // click leaves no other AppState trace of itself.
-                  if (entry.path === s.selectedFile()?.path) {
+                  if (entry.path === s.selectedFile()?.path && rootId === (openRootId() ?? rootId)) {
                     s.reshowActiveFileContext();
                   }
                   props.onLoadFile(entry, rootId);
