@@ -99,6 +99,9 @@ mod media_read;
 // Loads the page again when its process ends.
 #[cfg(target_os = "linux")]
 mod page_ends;
+// Takes Refresh out of the menu of the right button.
+#[cfg(any(windows, test))]
+mod page_menu;
 mod safe_write;
 // One operation at a time on a file, in the order the frontend asked.
 mod file_queue;
@@ -1937,8 +1940,19 @@ fn print_webview(webview: tauri::Webview) -> Result<(), String> {
     webview.print().map_err(|e| e.to_string())
 }
 
+/// The configuration that every window is made from.
+///
+/// The browser keys are off: on Windows F5 and Ctrl+R load the whole app again,
+/// and the text that was not saved is lost. WebView2 keeps the keys of moving and
+/// of editing text, and gives the others to the page. Only Windows has the
+/// setting. Here and not in `tauri.conf.json`, because the files of the dev and
+/// e2e apps replace its whole list of windows.
 pub(crate) fn tauri_context<R: tauri::Runtime>() -> tauri::Context<R> {
-    tauri::generate_context!()
+    let mut context: tauri::Context<R> = tauri::generate_context!();
+    for window in &mut context.config_mut().app.windows {
+        window.browser_accelerator_keys = false;
+    }
+    context
 }
 
 /// The opener plugin. In the AppImage, links go through `child_env`, so that
@@ -2150,6 +2164,11 @@ pub fn run() {
         builder = builder
             .plugin(media_guard::plugin())
             .manage(page_ends::PageEnds::default());
+    }
+
+    #[cfg(windows)]
+    {
+        builder = builder.plugin(page_menu::plugin());
     }
 
     // macOS activates every app it opens, whatever the window's `focus` says.
@@ -2498,6 +2517,54 @@ mod tests {
 
         assert!(!config.app.windows[0].drag_drop_enabled);
         assert!(config.app.windows[1].drag_drop_enabled);
+    }
+
+    #[test]
+    fn no_window_of_the_app_has_the_keys_of_a_browser() {
+        let context = tauri_context::<tauri::test::MockRuntime>();
+        let windows = &context.config().app.windows;
+        let labels: Vec<_> = windows.iter().map(|window| &window.label[..]).collect();
+        assert_eq!(labels, ["main"]);
+        assert!(windows
+            .iter()
+            .all(|window| !window.browser_accelerator_keys));
+    }
+
+    /// A window that code makes with a builder does not come from there, and
+    /// F5 in it would load the app again.
+    #[test]
+    fn no_code_makes_another_window() {
+        fn makers(folder: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    makers(&path, found);
+                } else if name.ends_with(".rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // The tests of a file are its end.
+                    let app = text.split("mod tests {").next().unwrap();
+                    // In two parts, so that this line is not one of them.
+                    if app.contains(concat!("WindowBuilder", "::")) {
+                        found.push(name);
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        makers(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+            &mut found,
+        );
+        found.sort();
+        // Files that are only tests.
+        let only_tests = [
+            "command_tests.rs",
+            "http_body_reads.rs",
+            "save_file_copy_tests.rs",
+            "tests.rs",
+        ];
+        assert_eq!(found, only_tests);
     }
 
     #[test]
