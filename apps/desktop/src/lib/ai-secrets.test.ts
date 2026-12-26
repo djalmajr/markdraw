@@ -458,6 +458,32 @@ describe("an edit with a word that is also a part of a password (MRK-289)", () =
     expect([disk.get("a.md"), document()]).toEqual([text, text]);
   });
 
+  // The person types the old value in the chat, without its name.
+  const VALUE = "abc123def456ghi7";
+  for (const [name, before, after] of [
+    ["a name that is hidden too", `API_KEY=${VALUE}\n`, "API_KEY=newValue99x\n"],
+    ["quotes", `token: "${VALUE}"\n`, 'token: "newValue99x"\n'],
+    ["a header", `Authorization: Bearer ${VALUE}\n`, "Authorization: Bearer newValue99x\n"],
+  ] as const) {
+    it(`a typed value changes alone, and its name stays: ${name}`, async () => {
+      for (const tool of ["edit_file", "propose_edit"]) {
+        const { call, disk, document, vault } = setup({ "a.md": before, "doc.md": before });
+        const shown = vault.scrub(before);
+        const find = /\[secret-[^\]]+\]/.exec(vault.scrub(`Change ${VALUE} to newValue99x`))?.[0] ?? VALUE;
+        expect(shown).not.toContain(VALUE);
+        expect(await call(tool, word({ find, replace: "newValue99x" }))).toMatchObject({ status: tool === "edit_file" ? "edited" : "applied" });
+        expect(tool === "edit_file" ? disk.get("a.md") : document()).toBe(after);
+      }
+    });
+  }
+
+  it("a marker with `all: true` changes no password that is also a word of the text", async () => {
+    const text = `PASSWORD=swordfish\n\nA swordfish.\n`;
+    const { call, disk, vault } = setup({ "a.md": text });
+    expect(await call("edit_file", word({ all: true, find: vault.scrubPiece("swordfish", text) }))).toMatchObject({ status: "error" });
+    expect(disk.get("a.md")).toBe(text);
+  });
+
   it("all of a password still changes, by its marker and by its text", async () => {
     for (const byMarker of [true, false]) {
       const { call, disk, vault } = setup({ "a.md": "PASSWORD=swordfish\n" });

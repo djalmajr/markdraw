@@ -11,7 +11,7 @@ import type {
   ExcalidrawWriteInput,
   ExcalidrawWriteResult,
 } from "../components/excalidraw-frame.tsx";
-import { hideInPiece, hideValuesInPiece, replaceMarkers, secretPlaces, withoutCutSecret } from "@markdraw/ai/secret-scrub.ts";
+import { hideInPiece, hideValuesInPiece, replaceMarkers, secretPlaces, valuesOf, withoutCutSecret } from "@markdraw/ai/secret-scrub.ts";
 import { mapStrings } from "@markdraw/ai/secret-vault.ts";
 import type { Span } from "@markdraw/ai/secret-forms.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
@@ -418,6 +418,9 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     const { real, hidden } = secretPlaces(normalizeLineEnds(document), plain);
     const free: number[] = [];
     const whole: number[] = [];
+    // The hidden text can have the name too (`api_key=…`), and the person types the value alone.
+    const isValueOf = (secret: Span, start: number, end: number) => valuesOf(real.slice(secret.start, secret.end))
+      .some((value) => secret.start + value.start === start && secret.start + value.end === end);
     const first = real.indexOf(find);
     let next = 0;
     for (let at = first; at >= 0; at = real.indexOf(find, at + find.length)) {
@@ -426,7 +429,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const touched: Span[] = [];
       for (let i = next; i < hidden.length && hidden[i]!.start < end; i += 1) touched.push(hidden[i]!);
       if (touched.length === 0) free.push(at);
-      else if (touched.every((secret) => secret.start >= at && secret.end <= end)) whole.push(at);
+      else if (touched.every((secret) => (secret.start >= at && secret.end <= end) || isValueOf(secret, at, end))) whole.push(at);
     }
     const hasMarker = find !== normalizeLineEnds(sent);
     const starts = hasMarker ? [...free, ...whole].sort((a, b) => a - b) : free.length > 0 ? free : whole;
@@ -1015,7 +1018,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         if (typeof a.find !== "string" || a.find === "") {
           return { status: "error", message: "`find` is required (or pass `edits` for line-anchored mode)." };
         }
-        const { find, first, real: content, starts } = placesOf(raw, a.find);
+        const { find, first, mixed, real: content, starts } = placesOf(raw, a.find);
         // `replace` must be explicit in find mode — a silently-defaulted ""
         // would DELETE the matched text on an accidental omission.
         if (typeof a.replace !== "string") {
@@ -1023,7 +1026,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         }
         const replace = restore(a.replace);
         const occurrences = starts.length;
-        if (occurrences === 0 && first >= 0) return { status: "error", message: IN_A_SECRET };
+        if (mixed || (occurrences === 0 && first >= 0)) return { status: "error", message: IN_A_SECRET };
         if (occurrences === 0) {
           // Instructional no-match (omp-style): point at a near miss when one
           // exists so the model fixes its `find` instead of flailing.

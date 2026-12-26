@@ -596,6 +596,7 @@ describe("a part of a text (MRK-289)", () => {
       ["a list in a list, with marks", "- **User**: ana\n  - **Password**: `Swordfish!`\n- *end*", "User: ana\nPassword: Swordfish!\nend", "User: ana\nPassword: [secret]\nend"],
       ["a link before it", "[Login](https://a.test/x?y=1) with password: `swordfish`", "Login with password: swordfish", "Login with password: [secret]"],
       ["a link before half of it", "[Login](https://a.test/x?y=1) with password: `swordfish`", "Login with password: sword", "Login with password: [secret]"],
+      ["half of a value, when the same words come before it", "Use the password hunt.\n\n[Go](https://a.test/z) password: `hunter2!x9`", "Go password: hunt", "Go password: [secret]"],
       ["AsciiDoc", "*Login* is _ana_ and password: `swordfish`.", "Login is ana and password: swordfish.", "Login is ana and password: [secret]."],
       ["AsciiDoc, half of it", "== Access\n\n*Login*:: password: #swordfish", "Access\nLogin\npassword: #sword", "Access\nLogin\npassword: [secret]"],
       ["half of a value that goes with its name, with other white space", "**Login** password: correct-horse-battery", "Login password:\n\tcorrect-ho", "Login [secret]"],

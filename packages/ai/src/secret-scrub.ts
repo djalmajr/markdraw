@@ -493,7 +493,7 @@ export function hideInPiece(
 
 /** What of a secret can be in a text with no marks of Markdown: all of it, its value
  *  with no name, and that one with no bold or code around it. */
-function valuesOf(secret: string): Span[] {
+export function valuesOf(secret: string): Span[] {
   const all = { start: 0, end: secret.length };
   const value = VALUE_OF.exec(secret)?.[1];
   const start = value === undefined ? 0 : secret.lastIndexOf(value);
