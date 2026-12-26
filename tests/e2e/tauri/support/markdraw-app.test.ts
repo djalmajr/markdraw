@@ -96,7 +96,7 @@ function startFakeBridge(page: FakePage): number {
       return new Response("nope", { status: 404 });
     },
     websocket: {
-      message(ws, raw) {
+      async message(ws, raw) {
         const { id, command, args } = JSON.parse(String(raw)) as {
           id: string;
           command: string;
@@ -105,7 +105,7 @@ function startFakeBridge(page: FakePage): number {
         const data =
           command === "list_windows"
             ? [{ label: "main", title: "Markdraw (e2e)" }]
-            : page.run(args?.script ?? "");
+            : await page.run(args?.script ?? "");
         ws.send(JSON.stringify({ id, success: true, data }));
       },
     },

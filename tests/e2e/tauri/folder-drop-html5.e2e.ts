@@ -49,9 +49,8 @@ async function openFolder(
 }
 
 /** Polls the live DOM until `body` holds true (the open is async). Each
- * round is a short page-side poll (~2 s), under the bridge's 4.5 s
- * execute_js timeout, so a condition that never holds fails with the named
- * wait instead of a bridge timeout. Total budget: 5 rounds (~10 s). */
+ * round is a short page-side poll (~2 s), so a condition that never holds
+ * fails with the named wait and not with the time limit of a script. Total budget: 5 rounds (~10 s). */
 async function waitForDom(
   tauri: TauriFixtures["tauri"],
   body: string,
