@@ -570,6 +570,100 @@ describe("a part of a text (MRK-289)", () => {
     expect(vault.scrubPiece("login", text, 19)).toBe("login");
   });
 
+  // The texts are the ones that `Selection.toString()` gives for these pages.
+  describe("a selection in the preview, which has no marks of Markdown", () => {
+    const TABLE = "| Name | Value |\n|---|---|\n| Password | ¤ |\n| User | ana |\n";
+    const CONNECTION = "Use `Server=a;Password=swordfish;` **now**";
+    it.each([
+      ["a row of a table, with a sign", TABLE.replace("¤", "Swordfish!"), "Password\tSwordfish!", "Password\t[secret]"],
+      ["a row of a table, letters and digits", TABLE.replace("¤", "hunter2x9"), "Password\thunter2x9\nUser\tana", "Password\t[secret]\nUser\tana"],
+      ["a row of a table, words and a year", TABLE.replace("¤", "Summer2026"), "Name\tValue\nPassword\tSummer2026", "Name\tValue\nPassword\t[secret]"],
+      ["a row of a table, half of the value", TABLE.replace("¤", "Swordfish!"), "Password\tSword", "Password\t[secret]"],
+      ["a row of a table, a value in bold", TABLE.replace("¤", "**hunter2x9**"), "Password\thunter2x9", "Password\t[secret]"],
+      ["code after the name", "password: `swordfish`", "password: swordfish", "password: [secret]"],
+      ["code after the name, in a sentence", "The **login** is ana, password: `swordfish` for all.", "login is ana, password: swordfish for all.", "login is ana, password: [secret] for all."],
+      ["half of a value, after bold", "**Login** ana password: hunter2!x9", "Login ana password: hunt", "Login ana password: [secret]"],
+      ["half of a value, up to its sign", "**Login** ana password: hunter2!x9", "Login ana password: hunter2!", "Login ana password: [secret]"],
+      ["one letter of a value", "**Login** ana password: hunter2!x9", "Login ana password: h", "Login ana password: [secret]"],
+      ["the end of a value, before bold", "password: hunter2!x9 is the **login**", "!x9 is the login", "[secret] is the login"],
+      ["the end of a value, a line before", "password: `Swordfish!`\n\nThe **login**", "fish!\n\nThe login", "[secret]\n\nThe login"],
+      ["the end of a value that has bold", "| Password | **hunter2x9** |\n| **b** | c |", "2x9\nb\tc", "[secret]\nb\tc"],
+      ["bold name", "**Password**: Swordfish!", "Password: Swordfish!", "Password: [secret]"],
+      ["bold name, with underscores", "__Password:__ Summer2026", "Password: Summer2026", "Password: [secret]"],
+      ["a connection in code", CONNECTION, "Use Server=a;Password=swordfish; now", "Use Server=a;Password=[secret]; now"],
+      ["a connection in code, half of the value", CONNECTION, "Use Server=a;Password=sword", "Use Server=a;Password=[secret]"],
+      ["the value alone", "The password: `swordfish` for all.", "swordfish", "[secret]"],
+      ["a list in a list, with marks", "- **User**: ana\n  - **Password**: `Swordfish!`\n- *end*", "User: ana\nPassword: Swordfish!\nend", "User: ana\nPassword: [secret]\nend"],
+      ["a link before it", "[Login](https://a.test/x?y=1) with password: `swordfish`", "Login with password: swordfish", "Login with password: [secret]"],
+      ["a link before half of it", "[Login](https://a.test/x?y=1) with password: `swordfish`", "Login with password: sword", "Login with password: [secret]"],
+      ["AsciiDoc", "*Login* is _ana_ and password: `swordfish`.", "Login is ana and password: swordfish.", "Login is ana and password: [secret]."],
+      ["AsciiDoc, half of it", "== Access\n\n*Login*:: password: #swordfish", "Access\nLogin\npassword: #sword", "Access\nLogin\npassword: [secret]"],
+      ["half of a value that goes with its name, with other white space", "**Login** password: correct-horse-battery", "Login password:\n\tcorrect-ho", "Login [secret]"],
+      ["with other white space", TABLE.replace("¤", "Swordfish!"), "Value\r\nPassword \u00a0Swordfish!\u2028User", "Value\r\nPassword \u00a0[secret]\u2028User"],
+      ["two passwords, each at an end", "`a` password: `swordfish` and\n\n**b** password: `trout!fly`", "fish and\nb password: trout", "[secret] and\nb password: [secret]"],
+    ])("%s", (_name, text, selected, expected) => {
+      const vault = createSecretVault();
+      expect(plain(vault.scrubPiece(selected, text))).toBe(expected);
+    });
+
+    it.each([
+      ["a part of a longer word", "| Password | Swordfish1 |\n\nThe **a** xSwordfish1x and Swordfish12", "The a xSwordfish1x and Swordfish12"],
+      ["the end of a longer word", "| Password | Swordfish1 |\n\nThe **a** xSwordfish1 b", "The a xSwordfish1 b"],
+      ["an end that is only in the middle of a value", "password: `Zx-admin99`\n\n**The** end", "Another admin"],
+      ["an end that is an ordinary word", "password: `admin2026!x`\n\n**The** panel of the admin", "The panel of the admin"],
+      ["a start that is an ordinary word", "password: `Zx-admin`\n\nPWD=`zz9!fish`\n\nfish and **chips**", "fish and chips"],
+      ["another text", "password: `swordfish`\n\n**The** end", "The end"],
+    ])("stays: %s", (_name, text, selected) => {
+      expect(createSecretVault().scrubPiece(selected, text)).toBe(selected);
+    });
+
+    it("the way back of a whole value is the same text, also when its name is a part of the secret", () => {
+      const vault = createSecretVault();
+      const text = "**Login**\n\npassword: correct-horse-battery\n\n**Again** correct-horse-battery and `swordfish`\n\npassword: `swordfish`";
+      for (const selected of ["Again correct-horse-battery and swordfish", "Login\npassword: correct-horse-battery\nAgain"]) {
+        const sent = vault.scrubPiece(selected, text);
+        expect(sent).not.toContain("horse");
+        expect(sent).not.toContain("swordfish");
+        expect(vault.restore(sent)).toBe(selected);
+      }
+    });
+
+    it("a long selection with many passwords, in linear time", () => {
+      const text = Array.from({ length: 40_000 }, (_, i) => `| Password | Pass${i}word! |\n`).join("");
+      const selected = Array.from({ length: 40_000 }, (_, i) => `Password\tPass${i}word!`).join("\n");
+      const start = performance.now();
+      const sent = plain(createSecretVault().scrubPiece(selected, text));
+      expect(performance.now() - start).toBeLessThan(5_000);
+      expect(sent).toBe(Array.from({ length: 40_000 }, () => "Password\t[secret]").join("\n"));
+    });
+  });
+
+  it("a selection of one letter many times, in linear time", () => {
+    const text = `password: \`aaaaaaaaa1\`\n${"a".repeat(1_000_000)}`;
+    const selected = `b ${"a".repeat(500_000)}`;
+    const start = performance.now();
+    expect(createSecretVault().scrubPiece(selected, text)).toBe(selected);
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
+
+  describe("an ordinary word that is also a part of a password", () => {
+    it.each([
+      ["a word", "password: admin2026!x\n\nThe admin panel.", "admin"],
+      ["a heading, when the secret has its name", "# Password\n\nPassword: hunter2hunter2\n", "Password"],
+      ["a letter", "a b h\npassword: hunter2!x9", "h"],
+      ["the user, which is also the password of an address", "postgres://admin:admin@h.test/x", "admin"],
+    ])("stays: %s", (_name, text, selected) => {
+      expect(createSecretVault().scrubPiece(selected, text)).toBe(selected);
+    });
+
+    it("the secret wins: all of a password, and a part that is nowhere else", () => {
+      const vault = createSecretVault();
+      expect(plain(vault.scrubPiece("swordfish", "PASSWORD=swordfish\n\nA swordfish."))).toBe("[secret]");
+      expect(plain(vault.scrubPiece("sword", "PASSWORD=swordfish\n\nA fish."))).toBe("[secret]");
+      expect(plain(vault.scrubPiece("admin", "password: admin2026!x\n\nThe admin panel.", 10))).toBe("[secret]");
+    });
+  });
+
   it("the result of a tool: a password in an earlier part than its name", async () => {
     const vault = createSecretVault();
     let result: unknown;

@@ -13,6 +13,8 @@ import {
   aroundSecrets,
   hideInPiece,
   hideKnownSecrets,
+  hideValuesInPiece,
+  markerOf,
   replaceMarkers,
   restoreSecrets,
   scrubSecretParts,
@@ -244,7 +246,10 @@ export function createSecretVault(): SecretVault {
 
   return {
     scrub: read,
-    scrubPiece: (piece, whole, at) => read(hideInPiece(piece, read(whole), restore, at) ?? piece),
+    scrubPiece: (piece, whole, at) => {
+      const safe = read(whole);
+      return read(hideInPiece(piece, safe, restore, at) ?? hideValuesInPiece(piece, safe, restore, (value) => markerOf(value, map)));
+    },
     restore,
     wasSeen: (marker) => seen.has(marker),
     show: (text, { lost, inAddress }) =>

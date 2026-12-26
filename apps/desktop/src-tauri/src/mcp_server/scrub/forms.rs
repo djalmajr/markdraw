@@ -358,7 +358,7 @@ impl<'a> ConnectionLine<'a> {
 pub(super) fn named_in(text: &str) -> Vec<Named> {
     static NAMED: LazyLock<Regex> = LazyLock::new(|| {
         expression(&format!(
-            r#"((?i-u:{NAMES}|{CLOUD_NAMES}))(\\*["']|`|\*{{1,2}})?(\s*)(=>|:=|[:=|])(\*{{1,2}}\s)?(\s*)"#
+            r#"((?i-u:{NAMES}|{CLOUD_NAMES}))(\\*["']|`|\*{{1,2}}|_{{1,2}})?(\s*)(=>|:=|[:=|])((?:\*{{1,2}}|_{{1,2}})\s)?(\s*)"#
         ))
     });
     // The first names, which also have the narrow form.
@@ -381,13 +381,20 @@ pub(super) fn named_in(text: &str) -> Vec<Named> {
             && FIRST_NAME.is_match(&text[word.clone()])
             && (name_start == word.start
                 || !previous.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_'));
-        let markdown = closing.is_some_and(|quote| quote.ends_with(['*', '`']));
+        let markdown = closing.is_some_and(|quote| quote.ends_with(['*', '`', '_']));
         let name = &text[name_start..word.end];
         let cloud = CLOUD_NAME.is_match(name);
-        if closing
-            .is_some_and(|quote| !quote.starts_with('*') && !text[..name_start].ends_with(quote))
-            || (sign == "=>" && closing.is_none())
+        if closing.is_some_and(|quote| {
+            !quote.starts_with(['*', '_']) && !text[..name_start].ends_with(quote)
+        }) || (sign == "=>" && closing.is_none())
         {
+            continue;
+        }
+        // `password_` is a name in code: this one needs the mark that opens it.
+        let mark = closing.or(found
+            .get(5)
+            .map(|bold| bold.as_str().trim_end_matches(js_space)));
+        if mark.is_some_and(|mark| mark.starts_with('_') && !opens_with(text, word.start, mark)) {
             continue;
         }
         let line_break = |at: usize| {
@@ -529,6 +536,26 @@ fn whole_name(text: &str, at: usize) -> usize {
         }
     }
     from
+}
+
+/// Whether bold or italic with `_` starts before the name at `at`, in the same words.
+fn opens_with(text: &str, at: usize, underscores: &str) -> bool {
+    static OPENING: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        all(&[
+            r"(?:^|[^A-Za-z0-9_])_(?:[A-Za-z0-9]|$)",
+            r"(?:^|[^A-Za-z0-9_])__(?:[A-Za-z0-9]|$)",
+        ])
+    });
+    let bytes = text.as_bytes();
+    let mut from = at;
+    while from > 0
+        && at - from < 64
+        && (bytes[from - 1].is_ascii_alphanumeric()
+            || matches!(bytes[from - 1], b' ' | b'.' | b'_' | b'-'))
+    {
+        from -= 1;
+    }
+    OPENING[underscores.len() - 1].is_match(&text[from..at])
 }
 
 struct Quoted {
@@ -765,7 +792,7 @@ fn read_value(text: &str, at: usize, before: &Before) -> Option<Named> {
 pub(super) fn cut_secret(text: &str) -> Option<Range<usize>> {
     static TAILS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         let named = format!(
-            r#"(?i-u:{NAMES}|{CLOUD_NAMES})(?:\\*["']|`|\*{{1,2}})?\s*(?:=>|:=|[:=|])(?:\*{{1,2}}\s)?\s*(?:\\*["'`])?([^\s\x{{85}}"'`]+)$"#
+            r#"(?i-u:{NAMES}|{CLOUD_NAMES})(?:\\*["']|`|\*{{1,2}}|_{{1,2}})?\s*(?:=>|:=|[:=|])(?:(?:\*{{1,2}}|_{{1,2}})\s)?\s*(?:\\*["'`])?([^\s\x{{85}}"'`]+)$"#
         );
         all(&[
             r"(?:(?-u:\b)|_|\\[nrtbfv]|\\u[0-9a-fA-F]{4})((?:github_pat_|gl[a-z]{2,5}-|[sr]k_(?:org_)?(?:live|test)_|whsec_|npm_|x(?:oxe|app|wfp)-|GOCSPX-|ASIA|hf_|SG\.|pypi-|do[opr]_v1_|shp(?:at|ca|pa|ss)_|lin_api_|ntn_|eyJ)[A-Za-z0-9_.+/=-]*)$",

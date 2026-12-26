@@ -174,7 +174,7 @@ describe("a piece of a text (MRK-289)", () => {
     ["the middle of a value", "nter2", "[1]"],
     ["a value with no name, and other white space", "hunter2!x9 PASSWORD=swordfish and", "[1] PASSWORD=[2] and"],
     ["one place of two has the name", "swordfish", "[2]"],
-    ["a later place is in a value", "s", "[2]"],
+    ["a later place is in a value, and an earlier one is not", "s", "s"],
     ["nothing of a secret", "and swordfish\nend", "and swordfish\nend"],
     ["another text", "hunter3", undefined],
     ["only white space", " \n", " \n"],

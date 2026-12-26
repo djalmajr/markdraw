@@ -798,7 +798,7 @@ fn a_password_is_hidden_wherever_it_is_in_the_file() {
 /// hidden beside its name and after it, and not before.
 #[test]
 fn a_file_above_the_limit_is_read_once() {
-    const LIMIT: usize = 16 * 1024 * 1024;
+    const LIMIT: usize = 8 * 1024 * 1024;
     let f = Fixture::new();
     let head = "login Zx81!Qw92\npassword: \"Zx81!Qw92\"\nagain Zx81!Qw92\n";
     let line = format!("{}\n", " ".repeat(1_000_000));

@@ -210,7 +210,7 @@ export const GLUED_LENGTH = 12;
 /** A name, its closing quote (with its bars, in JSON inside JSON), and what is
  *  between it and the value. In Markdown the name can be bold or code, and the value
  *  the next cell of a table. */
-const NAMED = new RegExp(String.raw`(${NAMES}|${CLOUD_NAMES})(\\*["']|${"`"}|\*{1,2})?(\s*)(=>|:=|[:=|])(\*{1,2}\s)?(\s*)`, "gi");
+const NAMED = new RegExp(String.raw`(${NAMES}|${CLOUD_NAMES})(\\*["']|${"`"}|\*{1,2}|_{1,2})?(\s*)(=>|:=|[:=|])((?:\*{1,2}|_{1,2})\s)?(\s*)`, "gi");
 const isWord = (char: string): boolean => /^[A-Za-z0-9_]$/.test(char);
 
 /** The name with what is glued before it (`DB_PASSWORD`, `config.accessToken`). */
@@ -223,6 +223,13 @@ function wholeName(text: string, at: number, end: number): { from: number; name:
     if (escape) from += escape[0].length;
   }
   return { from, name: text.slice(from, end) };
+}
+
+/** Whether bold or italic with `_` starts before the name at `at`, in the same words. */
+function opensWith(text: string, at: number, underscores: string): boolean {
+  let from = at;
+  while (from > 0 && at - from < 64 && /[A-Za-z0-9 ._-]/.test(text[from - 1]!)) from -= 1;
+  return new RegExp(`(?:^|[^A-Za-z0-9_])${underscores}(?:[A-Za-z0-9]|$)`).test(text.slice(from, at));
 }
 
 /** Where a text in quotes ends. `bars` are the ones before its opening quote: in
@@ -301,9 +308,12 @@ function readNamed(text: string, match: RegExpExecArray, at: number, line: Conne
   const [, word, closing, before, sign, bold, after] = match as unknown as [string, string, string | undefined, string, string, string | undefined, string];
   const { from, name } = wholeName(text, match.index, match.index + word.length);
   const plain = closing === undefined && bold === undefined && IS_FIRST_NAME.test(word) && (from === match.index || !isWord(text[match.index - 1]!));
-  const markdown = closing !== undefined && /[*`]/.test(closing);
+  const markdown = closing !== undefined && /[*`_]/.test(closing);
+  // `password_` is a name in code: this one needs the mark that opens it.
+  const mark = closing ?? bold?.trim();
+  if (mark?.startsWith("_") && !opensWith(text, match.index, mark)) return null;
   // `**Name of it: password**: x`: what opens a bold can be before other words.
-  if (closing !== undefined && closing[0] !== "*" && text.slice(from - closing.length, from) !== closing) return null;
+  if (closing !== undefined && !/[*_]/.test(closing) && text.slice(from - closing.length, from) !== closing) return null;
   if (sign === "=>" && closing === undefined) return null;
   const sameLine = !/[\n\r\u2028\u2029]/.test(before + (bold ?? "") + after);
   const alone = (start: number, end: number): Span => ({ start, end });
@@ -413,7 +423,7 @@ const OLD_TAILS = [
 const TAILS = [
   new RegExp(String.raw`${BEFORE}((?:github_pat_|gl[a-z]{2,5}-|[sr]k_(?:org_)?(?:live|test)_|whsec_|npm_|x(?:oxe|app|wfp)-|GOCSPX-|ASIA|hf_|SG\.|pypi-|do[opr]_v1_|shp(?:at|ca|pa|ss)_|lin_api_|ntn_|eyJ)[A-Za-z0-9_.+/=-]*)$`),
   /:\/\/[^\s:@/?#"'`<>\\]*:([^\s/?#"'`<>\\]+)$/,
-  new RegExp(String.raw`(?:${NAMES}|${CLOUD_NAMES})(?:\\*["']|${"`"}|\*{1,2})?\s*(?:=>|:=|[:=|])(?:\*{1,2}\s)?\s*(?:\\*["'${"`"}])?([^\s\x85"'${"`"}]+)$`, "i"),
+  new RegExp(String.raw`(?:${NAMES}|${CLOUD_NAMES})(?:\\*["']|${"`"}|\*{1,2}|_{1,2})?\s*(?:=>|:=|[:=|])(?:(?:\*{1,2}|_{1,2})\s)?\s*(?:\\*["'${"`"}])?([^\s\x85"'${"`"}]+)$`, "i"),
 ];
 
 /** The rest of a value that had a key in it. A marker after another name is the

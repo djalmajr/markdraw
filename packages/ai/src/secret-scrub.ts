@@ -420,18 +420,15 @@ export function withoutCutSecret(text: string): string {
   return at < 0 ? text : text.slice(0, at);
 }
 
-/** A piece of a text with each secret of the text that it touches as the marker of
- *  the whole one, also when the piece has only a part of it or not its name. `whole`
- *  is the text after {@link scrubSecrets}, and `restore` puts its secrets back.
- *  `at` is where the piece is, when it is known: else every place that has the same
- *  text counts. White space can differ. Null when the text does not have the piece. */
-export function hideInPiece(
-  piece: string,
-  whole: string,
-  restore: (text: string) => string,
-  at?: number,
-): string | null {
-  const hidden: (Span & { marker: string })[] = [];
+/** A secret in the text that has it. */
+export interface HiddenPlace extends Span {
+  marker: string;
+}
+
+/** The text that `whole` was before {@link scrubSecrets}, and where its secrets are
+ *  in it, in order. `restore` puts them back. */
+export function secretPlaces(whole: string, restore: (text: string) => string): { real: string; hidden: HiddenPlace[] } {
+  const hidden: HiddenPlace[] = [];
   let real = "";
   let from = 0;
   for (const match of whole.matchAll(PLACEHOLDER_SHAPE)) {
@@ -441,55 +438,232 @@ export function hideInPiece(
     if (secret !== match[0]) hidden.push({ start: real.length, end: real.length + secret.length, marker: match[0] });
     real += secret;
   }
-  real += whole.slice(from);
+  return { real: real + whole.slice(from), hidden };
+}
+
+/** A shorter secret is the password of an address, which can be any word. */
+const PASSWORD_LENGTH = 8;
+
+/** A piece of a text with each secret of the text that it touches as the marker of
+ *  the whole one, also when the piece has only a part of it or not its name. `whole`
+ *  is the text after {@link scrubSecrets}, and `restore` puts its secrets back.
+ *  `at` is where the piece is, when it is known: else every place that has the same
+ *  text counts, and an ordinary word that is also a part of a secret stays. White
+ *  space can differ. Null when the text does not have the piece. */
+export function hideInPiece(
+  piece: string,
+  whole: string,
+  restore: (text: string) => string,
+  at?: number,
+): string | null {
+  const { real, hidden } = secretPlaces(whole, restore);
 
   // With no white space, and where each character of it was.
-  const [text, places] = withoutSpace(real);
-  const [part, inPiece] = withoutSpace(piece);
+  const [text, places] = only(NO_SPACE, real);
+  const [part, inPiece] = only(NO_SPACE, piece);
   if (part === "") return piece;
   const known = at !== undefined && real.startsWith(piece, at) ? firstFrom(places, at) : -1;
-  const found: (Span & { marker: string })[] = [];
+  const found: HiddenPlace[] = [];
   let place = known >= 0 ? known : text.indexOf(part);
   if (place < 0) return null;
   let next = 0;
+  let outside = false;
+  let hasWhole = false;
   while (place >= 0) {
     const start = places[place]!;
     const last = places[place + part.length - 1]!;
     while (next < hidden.length && hidden[next]!.end <= start) next += 1;
+    const before = found.length;
     for (let i = next; i < hidden.length && hidden[i]!.start <= last; i += 1) {
       const { start: secretStart, end: secretEnd, marker } = hidden[i]!;
       const a = Math.max(0, firstFrom(places, secretStart) - place);
       const b = Math.min(part.length, firstFrom(places, secretEnd) - place);
       if (b > a) found.push({ start: inPiece[a]!, end: inPiece[b - 1]! + 1, marker });
+      hasWhole ||= valuesOf(real.slice(secretStart, secretEnd)).some(
+        (value) => value.end - value.start >= PASSWORD_LENGTH && start <= secretStart + value.start && last >= secretStart + value.end - 1,
+      );
     }
+    outside ||= found.length === before;
     place = known >= 0 ? -1 : text.indexOf(part, place + 1);
   }
+  // `admin`, when a password has it too: no marker of all the password for a word.
+  if (outside && !hasWhole) return piece;
+  return withPlaces(piece, found);
+}
+
+/** What of a secret can be in a text with no marks of Markdown: all of it, its value
+ *  with no name, and that one with no bold or code around it. */
+function valuesOf(secret: string): Span[] {
+  const all = { start: 0, end: secret.length };
+  const value = VALUE_OF.exec(secret)?.[1];
+  const start = value === undefined ? 0 : secret.lastIndexOf(value);
+  const end = value === undefined ? secret.length : start + value.length;
+  const bare = /^[*_~]*([^]*?)[*_~]*$/.exec(secret.slice(start, end))![1]!;
+  const inside = start + secret.slice(start, end).indexOf(bare);
+  return [all, { start, end }, { start: inside, end: inside + bare.length }].filter(
+    (span, i, spans) => span.end > span.start && spans.findIndex((other) => other.start === span.start && other.end === span.end) === i,
+  );
+}
+
+/** {@link hideInPiece} for a piece that is not written the same in the text, as one
+ *  that was selected in a preview, which has no `|`, `` ` `` and `**`: the value of
+ *  each secret of the text, as a whole word, and at the two ends of the piece a part
+ *  of one. `markerOf` gives the marker of a value alone. */
+export function hideValuesInPiece(
+  piece: string,
+  whole: string,
+  restore: (text: string) => string,
+  markerOf?: (value: string) => string,
+): string {
+  const { real, hidden } = secretPlaces(whole, restore);
+  if (hidden.length === 0) return piece;
+  const markers = new Map<string, string>();
+  /** The lengths of the values that start with these characters. */
+  const heads = new Map<string, Set<number>>();
+  for (const { start, end, marker } of hidden) {
+    const secret = real.slice(start, end);
+    // The lines of a key block are looked for in pieces.
+    if (markers.has(secret) || secret.startsWith("-----BEGIN ")) continue;
+    for (const span of valuesOf(secret)) {
+      const value = secret.slice(span.start, span.end);
+      if (!markers.has(value)) markers.set(value, marker);
+      const head = value.slice(0, VALUE_HEAD);
+      heads.set(head, (heads.get(head) ?? new Set()).add(value.length));
+    }
+  }
+  const found: HiddenPlace[] = [];
+  for (let i = 0; i < piece.length; i += 1) {
+    if (isInWord(piece, i)) continue;
+    let length = 0;
+    for (let size = 1; size <= VALUE_HEAD; size += 1) {
+      for (const longer of heads.get(piece.slice(i, i + size)) ?? []) {
+        if (longer > length && !isInWord(piece, i + longer) && markers.has(piece.slice(i, i + longer))) length = longer;
+      }
+    }
+    if (length === 0) continue;
+    const value = piece.slice(i, i + length);
+    const marker = markers.get(value)!;
+    found.push({ start: i, end: i + length, marker: restore(marker) === value ? marker : (markerOf?.(value) ?? marker) });
+    i += length - 1;
+  }
+  for (const cut of cutValuesOf(piece, real, hidden)) {
+    if (!found.some(({ start, end }) => start < cut.end && cut.start < end)) found.push(cut);
+  }
+  return withPlaces(piece, found);
+}
+
+const VALUE_HEAD = 4;
+/** Whether a word goes on from the character before `at` to the one there. */
+const isInWord = (text: string, at: number): boolean =>
+  at > 0 && at < text.length && WORD.test(text[at - 1]!) && WORD.test(text[at]!);
+const WORD = /[\p{L}\p{N}_]/u;
+
+/** Enough letters to know a place by: a longer run of one letter would be read again
+ *  from each of its places. */
+const LONGEST_RUN = 256;
+
+/** The end of a secret that a piece starts with, and the start of one that it ends
+ *  with. Where the piece is in the text is known by its letters and digits, which
+ *  have no marks of Markdown between them: the longest run that the text has too. */
+function cutValuesOf(piece: string, real: string, hidden: readonly HiddenPlace[]): HiddenPlace[] {
+  const [text, places] = only(LETTERS, real);
+  const [part, inPiece] = only(LETTERS, piece);
+  const cuts: HiddenPlace[] = [];
+  for (const atEnd of [false, true]) {
+    const run = (size: number) => (atEnd ? part.slice(part.length - size) : part.slice(0, size));
+    let size = 0;
+    let over = Math.min(part.length, LONGEST_RUN) + 1;
+    while (over - size > 1) {
+      const middle = (size + over) >> 1;
+      if (text.includes(run(middle))) size = middle;
+      else over = middle;
+    }
+    if (size === 0) continue;
+    const edge = inPiece[atEnd ? part.length - 1 : 0]!;
+    const longest = run(size);
+    for (let place = text.indexOf(longest); place >= 0; place = text.indexOf(longest, place + 1)) {
+      const at = places[atEnd ? place + size - 1 : place]!;
+      const secret = hidden[firstFrom(hidden, at + 1, (one) => one.end)];
+      if (!secret || secret.start > at) continue;
+      const cut = cutAt(piece, edge, real, at, secret, atEnd);
+      if (!cut) continue;
+      cuts.push({ ...cut, marker: secret.marker });
+      break;
+    }
+  }
+  return cuts;
+}
+
+/** The part of `secret` that the piece has at its end (or at its start), when the
+ *  character at `edge` of the piece is the one at `at` of the text. */
+function cutAt(piece: string, edge: number, real: string, at: number, secret: Span, atEnd: boolean): Span | null {
+  const step = atEnd ? -1 : 1;
+  for (const value of valuesOf(real.slice(secret.start, secret.end))) {
+    const first = secret.start + value.start;
+    const last = secret.start + value.end - 1;
+    if (at < first || at > last) continue;
+    // From the edge to where the secret starts (or ends), and then to the edge of
+    // the piece, for a sign that is there.
+    const inward = sameUpTo(piece, edge, real, at, atEnd ? first : last, step);
+    if (inward.at !== (atEnd ? first : last)) continue;
+    const outward = sameUpTo(piece, edge, real, at, atEnd ? last : first, -step);
+    return atEnd ? { start: inward.edge, end: outward.edge + 1 } : { start: outward.edge, end: inward.edge + 1 };
+  }
+  return null;
+}
+
+/** How far two texts are the same, from a character that they share, up to `last`
+ *  in the second one. White space does not count. */
+function sameUpTo(piece: string, edge: number, real: string, at: number, last: number, step: number): { edge: number; at: number } {
+  const same = { edge, at };
+  let i = edge;
+  let j = at;
+  while (j !== last) {
+    do i += step; while (/\s/.test(piece[i] ?? ""));
+    do j += step; while (/\s/.test(real[j] ?? ""));
+    if (piece[i] === undefined || piece[i] !== real[j]) break;
+    same.edge = i;
+    same.at = j;
+  }
+  return same;
+}
+
+/** The text with the marker of each place. Two places can overlap. */
+function withPlaces(text: string, found: HiddenPlace[]): string {
   let out = "";
   let done = 0;
   for (const { start, end, marker } of found.sort((a, b) => a.start - b.start || b.end - a.end)) {
-    // Two places of the piece can hide two parts of it that overlap.
-    if (start >= done) out += piece.slice(done, start) + marker;
+    if (start >= done) out += text.slice(done, start) + marker;
     done = Math.max(done, end);
   }
-  return out + piece.slice(done);
+  return out + text.slice(done);
 }
 
-/** The index of the first number that is not below `least`, in numbers in order. */
-function firstFrom(numbers: readonly number[], least: number): number {
+/** The marker of a value of the map alone, with no test of what it is. */
+export const markerOf = (value: string, map: Map<string, string>): string => knownSecretsOf(map).placeholderOf(value);
+
+/** The index of the first one that is not below `least`, in numbers in order. */
+function firstFrom(numbers: readonly number[], least: number): number;
+function firstFrom<T>(items: readonly T[], least: number, numberOf: (item: T) => number): number;
+function firstFrom<T>(items: readonly T[], least: number, numberOf: (item: T) => number = Number): number {
   let low = 0;
-  let high = numbers.length;
+  let high = items.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (numbers[middle]! < least) low = middle + 1;
+    if (numberOf(items[middle]!) < least) low = middle + 1;
     else high = middle;
   }
   return low;
 }
 
-function withoutSpace(text: string): [string, number[]] {
+const NO_SPACE = /\S+/g;
+const LETTERS = /[\p{L}\p{N}]+/gu;
+
+/** Only the characters of a text that `runs` finds, and where each one was. */
+function only(runs: RegExp, text: string): [string, number[]] {
   const places: number[] = [];
   let out = "";
-  for (const run of text.matchAll(/\S+/g)) {
+  for (const run of text.matchAll(runs)) {
     out += run[0];
     for (let i = 0; i < run[0].length; i += 1) places.push(run.index + i);
   }

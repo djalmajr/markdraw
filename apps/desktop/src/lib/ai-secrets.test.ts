@@ -396,11 +396,75 @@ describe("a piece that a search gives (MRK-289)", () => {
     }
   });
 
+  it("the file changed around the piece: the values that it still has are hidden", async () => {
+    const file = `${PASSWORD}: \`swordfish\`\nanother line`;
+    expect(await hit(file, `…the old line, swordfish ${WORDS}`)).toBe(`…the old line, [secret] ${WORDS}`);
+  });
+
   it("a line of the search with no index: a short value that has its name in another line", async () => {
     const { call } = setup({ "a.md": `login Zx81!Qw92\n${PASSWORD}: Zx81!Qw92` });
     grep = [{ path: "a.md", line_number: 1, line_text: "login Zx81!Qw92" }];
     const { matches } = await call("search_workspace", { query: "login" }) as { matches: { text: string }[] };
     expect(plain(matches[0]!.text)).toBe("login [secret]");
+  });
+});
+
+describe("an edit with a word that is also a part of a password (MRK-289)", () => {
+  const PASSWORD = ["pass", "word"].join("");
+  const TEXT = `${PASSWORD}: admin2026!x\n\nThe admin panel.\n`;
+  const EDITED = `${PASSWORD}: admin2026!x\n\nThe administrator panel.\n`;
+  const word = (call: Record<string, unknown>) => ({ path: "a.md", find: "admin", replace: "administrator", ...call });
+
+  it("a selected word, and the edit lands where the person selected it", async () => {
+    const { call, disk, vault } = setup({ "a.md": TEXT });
+    const find = vault.scrubPiece("admin", TEXT);
+    expect(find).toBe("admin");
+    expect(await call("edit_file", word({ find }))).toMatchObject({ status: "edited", replacements: 1 });
+    expect(disk.get("a.md")).toBe(EDITED);
+  });
+
+  it("every place, but not the one in the password", async () => {
+    const { call, disk } = setup({ "a.md": `${TEXT}admin\n` });
+    expect(await call("edit_file", word({ all: true }))).toMatchObject({ replacements: 2 });
+    expect(disk.get("a.md")).toBe(`${EDITED}administrator\n`);
+  });
+
+  it("only in the password: nothing changes", async () => {
+    const text = `${PASSWORD}: admin2026!x\n`;
+    const { call, disk } = setup({ "a.md": text, "doc.md": text });
+    for (const name of ["edit_file", "propose_edit"]) {
+      const result = await call(name, word({}));
+      expect(result.status).toBe("error");
+      expect(result.message).toContain("hidden value");
+    }
+    expect(disk.get("a.md")).toBe(text);
+  });
+
+  it("the open document: only when the first place is the one that the model reads", async () => {
+    const after = setup({ "doc.md": TEXT });
+    expect(await after.call("propose_edit", word({}))).toMatchObject({ status: "error" });
+    expect(after.document()).toBe(TEXT);
+    expect(await after.call("propose_edit", word({ find: "The admin", replace: "An admin" }))).toEqual({ status: "applied" });
+    const before = setup({ "doc.md": `The admin panel.\n${PASSWORD}: admin2026!x` });
+    expect(await before.call("propose_edit", word({}))).toEqual({ status: "applied" });
+    expect(before.document()).toBe(`The administrator panel.\n${PASSWORD}: admin2026!x`);
+  });
+
+  it("a marker, when the same text is also outside of the password", async () => {
+    const text = `PASSWORD=swordfish\n\nA swordfish.\n`;
+    const { call, disk, document, vault } = setup({ "a.md": text, "doc.md": text });
+    const find = vault.scrubPiece("swordfish", text);
+    for (const name of ["edit_file", "propose_edit"]) expect((await call(name, word({ find }))).status).toBe("error");
+    expect([disk.get("a.md"), document()]).toEqual([text, text]);
+  });
+
+  it("all of a password still changes, by its marker and by its text", async () => {
+    for (const byMarker of [true, false]) {
+      const { call, disk, vault } = setup({ "a.md": "PASSWORD=swordfish\n" });
+      const find = byMarker ? vault.scrubPiece("swordfish", "PASSWORD=swordfish\n") : "swordfish";
+      expect(await call("edit_file", word({ find, replace: "trout" }))).toMatchObject({ status: "edited" });
+      expect(disk.get("a.md")).toBe("PASSWORD=trout\n");
+    }
   });
 });
 

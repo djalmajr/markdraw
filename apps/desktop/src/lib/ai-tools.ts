@@ -11,8 +11,9 @@ import type {
   ExcalidrawWriteInput,
   ExcalidrawWriteResult,
 } from "../components/excalidraw-frame.tsx";
-import { hideInPiece, replaceMarkers, withoutCutSecret } from "@markdraw/ai/secret-scrub.ts";
+import { hideInPiece, hideValuesInPiece, replaceMarkers, secretPlaces, withoutCutSecret } from "@markdraw/ai/secret-scrub.ts";
 import { mapStrings } from "@markdraw/ai/secret-vault.ts";
+import type { Span } from "@markdraw/ai/secret-forms.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
 import { normalizeLineEnds, restoreLineEnds } from "@markdraw/core/line-ends.ts";
 
@@ -295,7 +296,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const hidden = whole === null ? null : hideInPiece(inside, whole, restore);
       if (hidden !== null) return before + scrub(hidden) + after;
       // The file changed since it was indexed.
-      const safe = scrub(inside);
+      const safe = scrub(whole === null ? inside : hideValuesInPiece(inside, whole, restore));
       const kept = after || [...inside].length >= INDEX_EXCERPT ? withoutCutSecret(safe) : safe;
       return before + kept + (kept === safe ? after : "…");
     };
@@ -408,6 +409,40 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
     },
   };
 
+  /** Where the text that the model sent is in a document. A word can also be a part of
+   *  a password: that place shows as a marker, so the model did not mean it, and the
+   *  person did not select it. */
+  function placesOf(document: string, sent: string): { real: string; find: string; starts: number[]; mixed: boolean; first: number } {
+    const plain = (text: string) => normalizeLineEnds(restore(text));
+    const find = plain(sent);
+    const { real, hidden } = secretPlaces(normalizeLineEnds(document), plain);
+    const free: number[] = [];
+    const whole: number[] = [];
+    const first = real.indexOf(find);
+    let next = 0;
+    for (let at = first; at >= 0; at = real.indexOf(find, at + find.length)) {
+      const end = at + find.length;
+      while (next < hidden.length && hidden[next]!.end <= at) next += 1;
+      const touched: Span[] = [];
+      for (let i = next; i < hidden.length && hidden[i]!.start < end; i += 1) touched.push(hidden[i]!);
+      if (touched.length === 0) free.push(at);
+      else if (touched.every((secret) => secret.start >= at && secret.end <= end)) whole.push(at);
+    }
+    const hasMarker = find !== normalizeLineEnds(sent);
+    const starts = hasMarker ? [...free, ...whole].sort((a, b) => a - b) : free.length > 0 ? free : whole;
+    return { real, find, starts, first, mixed: hasMarker && free.length > 0 && whole.length > 0 };
+  }
+
+  /** Whether the first place, which is the one that changes, is the one that the
+   *  model can mean. */
+  function isFirstPlaceSeen(document: string, sent: string): boolean {
+    const { first, mixed, starts } = placesOf(document, sent);
+    return first < 0 || (!mixed && starts[0] === first);
+  }
+
+  const IN_A_SECRET =
+    "`find` is also part of a hidden value (`[secret-…]`) in the document. Copy more of the text around it, exactly as you read it.";
+
   const proposeEdit: AITool = {
     name: "app__propose_edit",
     source: APP,
@@ -428,6 +463,7 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
       const replace = restore(String(a?.replace ?? ""));
       if (!find) return { status: "error", message: "`find` is required." };
       const before = restore(deps.getActiveDoc());
+      if (!isFirstPlaceSeen(deps.getActiveDoc(), String(a?.find ?? ""))) return { status: "error", message: IN_A_SECRET };
       const lost = refusal(a?.replace, before.replace(find, () => replace), before, deps.getActiveDocPath() ?? "");
       if (lost) return { status: "error", message: lost };
       const status = await deps.proposeEdit({ find, replace });
@@ -976,18 +1012,18 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
         // It also has nothing to do with the line ends of the file, which the
         // write gives back.
         const original = restore(raw);
-        const content = normalizeLineEnds(original);
-        const find = typeof a.find === "string" ? normalizeLineEnds(restore(a.find)) : "";
-        if (!find) {
+        if (typeof a.find !== "string" || a.find === "") {
           return { status: "error", message: "`find` is required (or pass `edits` for line-anchored mode)." };
         }
+        const { find, first, real: content, starts } = placesOf(raw, a.find);
         // `replace` must be explicit in find mode — a silently-defaulted ""
         // would DELETE the matched text on an accidental omission.
         if (typeof a.replace !== "string") {
           return { status: "error", message: "`replace` is required in find/replace mode (use \"\" to delete the match explicitly)." };
         }
         const replace = restore(a.replace);
-        const occurrences = content.split(find).length - 1;
+        const occurrences = starts.length;
+        if (occurrences === 0 && first >= 0) return { status: "error", message: IN_A_SECRET };
         if (occurrences === 0) {
           // Instructional no-match (omp-style): point at a near miss when one
           // exists so the model fixes its `find` instead of flailing.
@@ -1004,15 +1040,17 @@ export function buildInProcessTools(deps: InProcessToolDeps): AITool[] {
             message: `\`find\` matches ${occurrences} places in ${path}. Add more surrounding lines to make it unique, or pass all: true to replace every occurrence.`,
           };
         }
-        const next =
-          a.all === true
-            ? content.split(find).join(replace)
-            // A function: "$&" in a replacement text is only text.
-            : content.replace(find, () => replace);
+        let next = "";
+        let done = 0;
+        for (const start of starts) {
+          next += content.slice(done, start) + replace;
+          done = start + find.length;
+        }
+        next += content.slice(done);
         const lost = refusal(a.replace, next, content, read.rel);
         if (lost) return { status: "error", message: lost };
         await fs.writeFileAbs(`${resolved.root.path}/${read.rel}`, restoreLineEnds(next, original));
-        return { path, replacements: a.all === true ? occurrences : 1, status: "edited", ...edited };
+        return { path, replacements: occurrences, status: "edited", ...edited };
       },
     };
 
