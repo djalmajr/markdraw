@@ -198,6 +198,11 @@ const DRAFT = "mrk300 draft";
 const TYPED = "mrk300 typed ";
 const OUTSIDE = "written by another program\n";
 
+/** The tab of a file or draft, also with unsaved text: a dot takes the place of its
+ *  "Close Tab" then, so `fileTabs` does not find it. The row of the tree has options. */
+const anyTab = (screen: Screen, name: string) =>
+  screen.getByRole("button", name).filter({ hasNot: screen.getByRole("button", "More options") });
+
 describe("the page process ends (MRK-166, MRK-300)", () => {
   test("the tabs and the unsaved text come back twice, and the third time the page opens without them", { platforms: ["tauri"] }, async ({ screen, tauri, wsRoot }) => {
     const tree = screen.getByRole("navigation");
@@ -235,20 +240,20 @@ describe("the page process ends (MRK-166, MRK-300)", () => {
 
     for (const end of ["first", "second"]) {
       await endPage(tauri);
-      for (const name of names) await expect(fileTabs(screen, name), end).toHaveCount(1);
+      for (const name of names) await expect(anyTab(screen, name), end).toHaveCount(1);
       await expect(back, end).toBeVisible();
       await expect(notice, end).toBeHidden();
       await expect.poll(() => shownText(tauri), { timeout: 10_000 }).toBe(DRAFT);
 
-      await fileTabs(screen, "notes.md").tap();
+      await anyTab(screen, "notes.md").tap();
       await expect.poll(async () => String(await shownText(tauri)).includes(TYPED), { timeout: 10_000 }).toBe(true);
       await expect(useDisk, end).toBeVisible();
 
-      await fileTabs(screen, drawing).tap();
+      await anyTab(screen, drawing).tap();
       await canvasReady(tauri);
       await expect.poll(() => shapes(tauri), { timeout: 10_000 }).toBe(1);
 
-      await fileTabs(screen, names.find((name) => name.startsWith("Untitled") && name.endsWith(".md"))!).tap();
+      await anyTab(screen, names.find((name) => name.startsWith("Untitled") && name.endsWith(".md"))!).tap();
       await expect.poll(() => shownText(tauri), { timeout: 10_000 }).toBe(DRAFT);
       expect(await savedTabsOnceStable(tauri)).toEqual(names);
     }
