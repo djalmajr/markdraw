@@ -14,6 +14,9 @@ import type { FSEntry } from "@markdraw/core/types.ts";
 import { drawingFiles } from "../../../../apps/desktop/src/components/drawing-files.ts";
 
 const ONE = "/one";
+const PLAN = `${ONE}/plan.excalidraw`;
+const EMPTY = '{"type":"excalidraw","elements":[]}';
+const BOX = '{"type":"excalidraw","elements":[{"id":"box"}]}';
 const TIMEOUT = 60_000;
 const MISSING = "No such file or directory (os error 2)";
 
@@ -29,9 +32,25 @@ let saveDialog: string | null;
 let callbacks: ((event: unknown) => void)[];
 let unmount: (() => void) | undefined;
 /** The process of the app: what it has, whatever page asks. */
-let rust: { page: number; cameBack: boolean; tabs: Sent[]; off: boolean; lists: Sent[][] };
+let rust: { page: number; cameBack: boolean; tabs: Sent[]; off: boolean; lists: Sent[][]; had: string[][] };
 /** Holds the answer to a command. */
 let hold: ((command: string, args: Record<string, unknown>) => Promise<unknown> | undefined) | undefined;
+
+function moveOnDisk(from: string, to: string): void {
+  disk.set(to, disk.get(from)!);
+  disk.delete(from);
+}
+/** Files, and folders one level deep. */
+function entriesIn(files: string[], inside = ""): FSEntry[] {
+  const folders = [...new Set(files.filter((file) => file.includes("/")).map((file) => file.split("/")[0]!))];
+  return [
+    ...folders.map((name): FSEntry => ({
+      kind: "directory", name, path: name,
+      children: entriesIn(files.filter((file) => file.startsWith(`${name}/`)).map((file) => file.slice(name.length + 1)), `${name}/`),
+    })),
+    ...files.filter((file) => !file.includes("/")).map((name): FSEntry => ({ kind: "file", name, path: inside + name })),
+  ];
+}
 
 function system(command: string, args: Record<string, unknown>): unknown {
   const path = args?.path as string;
@@ -50,11 +69,12 @@ function system(command: string, args: Record<string, unknown>): unknown {
       const before = rust.tabs;
       rust.tabs = tabs.map((tab) => ({ ...tab, content: tab.content ?? before.find(({ key }) => key === tab.key)?.content }))
         .filter(({ content }) => content);
+      rust.had.push(kept());
       return rust.tabs.length === tabs.length;
     }
     case "read_dir":
       if (inside().length === 0) throw MISSING;
-      return inside().map((file): FSEntry => ({ kind: "file", name: file.slice(path.length + 1), path: file.slice(path.length + 1) }));
+      return entriesIn(inside().map((file) => file.slice(path.length + 1)));
     case "read_file":
       if (disk.has(path)) return disk.get(path);
       throw inside().length > 0 ? "Is a directory (os error 21)" : MISSING;
@@ -62,6 +82,10 @@ function system(command: string, args: Record<string, unknown>): unknown {
       disk.set(path, args.content as string);
       writes.push(path);
       return;
+    case "rename_file":
+      return moveOnDisk(`${args.root}/${args.oldRelative}`, `${args.root}/${args.newRelative}`);
+    case "move_path":
+      return moveOnDisk(`${args.srcRoot}/${args.srcRelative}`, `${args.dstRoot}/${args.dstRelative}`);
     case "save_file_dialog": return saveDialog;
     case "get_startup_args":
     case "ai_mcp_list_servers":
@@ -79,7 +103,7 @@ beforeEach(() => {
   writes = [];
   saveDialog = null;
   hold = undefined;
-  rust = { page: 0, cameBack: false, tabs: [], off: false, lists: [] };
+  rust = { page: 0, cameBack: false, tabs: [], off: false, lists: [], had: [] };
   disk = new Map([[`${ONE}/alpha.md`, "alpha"], [`${ONE}/beta.md`, "beta"], [`${ONE}/gamma.md`, "gamma"]]);
   setOpenRoots([{ id: ONE, path: ONE }]);
   invoke.mockImplementation(async (command, args) => (await hold?.(command, args)) ?? system(command, args));
@@ -106,7 +130,7 @@ afterEach(async () => {
     unmount?.();
     cleanup();
     await settle(3);
-    for (const { path } of drawingFiles.waiting()) drawingFiles.replaced(path);
+    forgetDrawings();
     toast.dismiss();
     vi.clearAllTimers();
   } finally {
@@ -120,6 +144,9 @@ afterEach(async () => {
   }
 });
 
+function forgetDrawings() {
+  for (const path of [PLAN, `${ONE}/renamed.excalidraw`, ...drawingFiles.waiting().map((change) => change.path)]) drawingFiles.replaced(path);
+}
 async function settle(rounds = 16) {
   for (let i = 0; i < rounds; i++) {
     await vi.advanceTimersByTimeAsync(0);
@@ -167,7 +194,7 @@ function end() {
   cleanup();
   vi.clearAllTimers();
   // The modules live on here, and a new page has new ones.
-  for (const { path } of drawingFiles.waiting()) drawingFiles.replaced(path);
+  forgetDrawings();
   toast.dismiss();
   flush();
   // Nothing that the page did while it was taken away counts.
@@ -239,6 +266,57 @@ async function newDraft(kind: "Markdown" | "Excalidraw") {
   option!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
   await settle();
 }
+
+/** What the app has of a page that ended just now. */
+function endedWith(...tabs: Sent[]) {
+  rust.tabs = tabs;
+  rust.cameBack = true;
+}
+const keptDrawing = (): Sent => ({
+  key: "drawing",
+  place: { kind: "drawing", pane: 0, index: 0, active: true, mode: "preview", tabId: `${ONE}::plan.excalidraw`, rootId: ONE, rootPath: ONE, path: "plan.excalidraw", name: "plan.excalidraw", held: false },
+  content: { text: BOX, base: EMPTY },
+});
+const keptText = (text: string, over: object = {}): Sent => ({
+  key: text,
+  place: { kind: "file", pane: 0, index: 0, active: true, mode: "edit", tabId: `${ONE}::alpha.md`, rootId: ONE, rootPath: ONE, path: "alpha.md", name: "alpha.md", held: false, ...over },
+  content: { text, base: "alpha" },
+});
+const treeRow = (path: string) => document.querySelector<HTMLElement>(`.tree-item[data-path="${path}"]`)!;
+async function openFromTree(name: string) {
+  fireEvent.click(treeRow(name).querySelector(".tree-name")!);
+  await wait(400);
+}
+async function rename(from: string, to: string) {
+  treeRow(from).dispatchEvent(new Event("tree-rename"));
+  await settle();
+  const name = treeRow(from).querySelector<HTMLElement>(".tree-name")!;
+  name.textContent = to;
+  name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await wait(200);
+}
+async function cutAndPaste(file: string, folder: string) {
+  treeRow(file).dispatchEvent(new Event("tree-cut"));
+  await settle();
+  treeRow(folder).dispatchEvent(new Event("tree-paste"));
+  await wait(200);
+}
+const moveToOtherPane = (name: string, from: number) => {
+  (window as unknown as { __DEV__: { moveTab: (id: string, from: number) => void } }).__DEV__.moveTab(`${ONE}::${name}`, from);
+  return settle();
+};
+/** Another program wrote these files, and the system said so. */
+async function changedOutside(files: Record<string, string>) {
+  for (const [path, text] of Object.entries(files)) disk.set(path, text);
+  await emit("fs-tree-change", { paths: Object.keys(files) });
+  await wait(500);
+}
+function emit(event: string, payload: unknown) {
+  const { handler } = invoke.mock.calls.findLast(([command, args]) => command === "plugin:event|listen" && args.event === event)![1];
+  callbacks[(handler as number) - 1]!({ event, id: 1, payload });
+  return settle();
+}
+const asks = (pane = 0) => button("Use the one on disk", paneAt(pane)) !== undefined;
 
 describe("the copy that the app keeps", () => {
   it("gets a text 0.5 s after the last key, once, and loses it when the file is saved", async () => {
@@ -687,11 +765,7 @@ describe("a page that comes back after its process ended", () => {
   ])("a drawing of a file %s", async (_what, now, asks, count) => {
     const path = `${ONE}/plan.excalidraw`;
     disk.set(path, '{"type":"excalidraw","elements":[]}');
-    rust.tabs = [{
-      key: "k",
-      place: { kind: "drawing", pane: 0, index: 0, active: true, mode: "preview", tabId: `${ONE}::plan.excalidraw`, rootId: ONE, rootPath: ONE, path: "plan.excalidraw", name: "plan.excalidraw", held: false },
-      content: { text: '{"type":"excalidraw","elements":[{"id":"box"}]}', base: disk.get(path)! },
-    }];
+    endedWith(keptDrawing());
     disk.set(path, now);
     await mount(["plan.excalidraw"]);
     expect(drawnIn()).toEqual(["box"]);
@@ -750,7 +824,7 @@ describe("a page that comes back after its process ended", () => {
 describe("the names of the drafts", () => {
   it("a new draft never gets the name of one that comes back, also while the folders open", async () => {
     const place = { kind: "draft", pane: 0, index: 0, active: true, mode: "edit", tabId: "__scratch__::scratch://Untitled-900.md", rootId: "__scratch__", rootPath: "", path: "scratch://Untitled-900.md", name: "Untitled-900.md", held: false };
-    rust.tabs = [{ key: "k", place, content: { text: "from before", base: "" } }];
+    endedWith({ key: "k", place, content: { text: "from before", base: "" } });
     const folders = Promise.withResolvers<undefined>();
     hold = (command) => (command === "read_dir" ? folders.promise : undefined);
     await mount([]);
@@ -798,5 +872,556 @@ describe("a safe opening", () => {
     end();
     await comeBack();
     expect(textIn()).toBe("a draft");
+  }, TIMEOUT);
+});
+
+describe("a drawing that came back waits for the person", () => {
+  async function mountDrawing(...more: string[]) {
+    disk.set(PLAN, EMPTY);
+    endedWith(keptDrawing());
+    await mount(["plan.excalidraw", "beta.md", ...more]);
+    expect(drawnIn()).toEqual(["box"]);
+  }
+
+  it.each([["takes it", false], ["refuses it", true]])("another tab and back: nothing is written, and nothing is lost, on a disk that %s", async (_what, isFull) => {
+    await mountDrawing();
+    if (isFull) hold = (command) => (command === "write_file" ? Promise.reject(new Error("No space left on device")) : undefined);
+    await show("beta.md");
+    await wait(3_000);
+    expect(invoke.mock.calls.filter(([command]) => command === "write_file")).toEqual([]);
+    expect(kept()).toEqual([BOX]);
+    await show("plan.excalidraw");
+    expect(drawnIn()).toEqual(["box"]);
+    hold = undefined;
+    await guestIn().save({ elements: [{ id: "box" }, { id: "line" }] });
+    await wait(1_000);
+    expect(JSON.parse(disk.get(PLAN)!).elements).toEqual([{ id: "box" }, { id: "line" }]);
+    expect(rust.tabs).toEqual([]);
+  }, TIMEOUT);
+
+  it("in a tab that nobody looked at yet, it is in the list all the time, and a second end gives it back", async () => {
+    disk.set(PLAN, EMPTY);
+    endedWith(keptDrawing());
+    await mount(["beta.md", "plan.excalidraw"]);
+    await wait(3_000);
+    expect(kept()).toEqual([BOX]);
+    for (const texts of rust.had) expect(texts).toEqual([BOX]);
+    end();
+    await comeBack();
+    expect(tabsOf()).toEqual(["[beta.md]", "plan.excalidraw"]);
+    await show("plan.excalidraw");
+    expect(drawnIn()).toEqual(["box"]);
+    expect(writes).toEqual([]);
+  }, TIMEOUT);
+
+  it("the other pane takes its tab: nothing is written, and Save still writes it", async () => {
+    disk.set(PLAN, EMPTY);
+    endedWith(keptDrawing());
+    await mount(["plan.excalidraw", "alpha.md"], ["beta.md"]);
+    await moveToOtherPane("plan.excalidraw", 0);
+    await wait(3_000);
+    expect(tabsOf(1)).toEqual(["beta.md", "[plan.excalidraw]"]);
+    expect(drawnIn(1)).toEqual(["box"]);
+    expect(writes).toEqual([]);
+    expect(kept()).toEqual([BOX]);
+    await key("s");
+    await wait(100);
+    expect(disk.get(PLAN)).toBe(BOX);
+  }, TIMEOUT);
+
+  it("its file gets another name: nothing is written, and the list has it all the time, with the new name", async () => {
+    await mountDrawing();
+    rust.had = [];
+    // The tab has its new name while the folder is read again.
+    hold = (command) => (command === "read_dir" ? new Promise((resolve) => setTimeout(resolve, 150)) : undefined);
+    await rename("plan.excalidraw", "renamed.excalidraw");
+    await wait(3_000);
+    expect(tabsOf()).toEqual(["[renamed.excalidraw]", "beta.md"]);
+    expect(drawnIn()).toEqual(["box"]);
+    expect(writes).toEqual([]);
+    expect(disk.get(`${ONE}/renamed.excalidraw`)).toBe(EMPTY);
+    expect(rust.had.length).toBeGreaterThan(0);
+    for (const texts of rust.had) expect(texts).toEqual([BOX]);
+    expect(rust.tabs[0]!.place.path).toBe("renamed.excalidraw");
+    await key("s");
+    await wait(100);
+    expect(disk.get(`${ONE}/renamed.excalidraw`)).toBe(BOX);
+  }, TIMEOUT);
+
+  it.each([
+    ["drew in it", () => guestIn().save({ elements: [{ id: "box" }, { id: "line" }] }), '"line"'],
+    ["saved it", () => key("s"), '"box"'],
+  ])("once the person %s, one that the disk refused is saved again as any other", async (_what, act, drawn) => {
+    await mountDrawing();
+    hold = (command) => (command === "write_file" ? Promise.reject(new Error("No space left on device")) : undefined);
+    await act();
+    await wait(1_500);
+    dialog()!.querySelector("button")!.click();
+    await settle();
+    hold = undefined;
+    expect(writes).toEqual([]);
+    await show("beta.md");
+    await wait(1_000);
+    expect(disk.get(PLAN)).toContain(drawn);
+    expect(kept()).toEqual([]);
+  }, TIMEOUT);
+
+  it("the next file that is opened does not take the place of its temporary tab", async () => {
+    disk.set(PLAN, EMPTY);
+    endedWith(keptDrawing());
+    mark.__MARKDRAW_SAFE_OPENING__ = true;
+    await mount([]);
+    await openFromTree("plan.excalidraw");
+    await click(button("Open the unsaved text")!);
+    await wait(400);
+    await openFromTree("beta.md");
+    await wait(1_000);
+    expect(tabsOf()).toEqual(["plan.excalidraw", "[beta.md]"]);
+    expect(kept()).toEqual([BOX]);
+    expect(writes).toEqual([]);
+  }, TIMEOUT);
+
+  it("the file changes and gets its old text again: it asks, then waits again, and writes nothing", async () => {
+    await mountDrawing();
+    await changedOutside({ [PLAN]: '{"type":"excalidraw","elements":[{"id":"other"}]}' });
+    expect(asks()).toBe(true);
+    await changedOutside({ [PLAN]: EMPTY });
+    expect(asks()).toBe(false);
+    await wait(3_000);
+    expect(writes).toEqual([]);
+    expect(kept()).toEqual([BOX]);
+    expect(drawnIn()).toEqual(["box"]);
+  }, TIMEOUT);
+
+  it.each([["its tab", async () => { await click(tabEl("plan.excalidraw").querySelector<HTMLElement>(".tab-bar-item-close")!); }],
+    ["the app", () => emit("tauri://close-requested", null)]])("closing %s saves it, as any drawing", async (_what, close) => {
+    await mountDrawing();
+    await close();
+    await wait(3_000);
+    expect(disk.get(PLAN)).toBe(BOX);
+  }, TIMEOUT);
+});
+
+describe("a text that came back waits for the person, wherever its tab goes", () => {
+  const typedMore = async (pane: number, path: string) => {
+    type("!", pane);
+    await wait(1_100);
+    expect(disk.get(path)).toBe("alpha typed!");
+  };
+
+  it("in the other pane, with its preview", async () => {
+    endedWith(keptText("alpha typed"));
+    await mount(["alpha.md"], ["beta.md"]);
+    await moveToOtherPane("alpha.md", 0);
+    await wait(3_000);
+    expect(textIn(1)).toBe("alpha typed");
+    expect(writes).toEqual([]);
+    expect(kept()).toEqual(["alpha typed"]);
+    await toEdit(1, "Preview");
+    await wait(400);
+    expect(paneAt(1).textContent).toContain("made of alpha typed");
+    await toEdit(1);
+    await typedMore(1, `${ONE}/alpha.md`);
+  }, TIMEOUT);
+
+  it("in the first pane, when the split closes, also when its file is gone", async () => {
+    endedWith(keptText("alpha typed", { pane: 1 }));
+    disk.delete(`${ONE}/alpha.md`);
+    await mount(["beta.md"], ["alpha.md"]);
+    await key("\\");
+    await wait(3_000);
+    expect(tabsOf()).toEqual(["[beta.md]", "alpha.md"]);
+    expect(writes).toEqual([]);
+    expect(kept()).toEqual(["alpha typed"]);
+    await show("alpha.md");
+    expect(textIn()).toBe("alpha typed");
+  }, TIMEOUT);
+
+  it("in the tab that the first pane had for the file, when the split closes", async () => {
+    endedWith(keptText("alpha typed", { pane: 1 }));
+    await mount(["alpha.md"], ["alpha.md"]);
+    await key("\\");
+    await wait(3_000);
+    expect(tabsOf()).toEqual(["[alpha.md]"]);
+    expect(textIn()).toBe("alpha typed");
+    expect(writes).toEqual([]);
+    await typedMore(0, `${ONE}/alpha.md`);
+  }, TIMEOUT);
+
+  it("changed and changed back, it does not stop the other pane's autosave", async () => {
+    endedWith(keptText("alpha typed", { pane: 1 }));
+    await mount(["alpha.md"], ["alpha.md"]);
+    type(" mine", 0);
+    type("!", 1);
+    await settle();
+    replaceAll("alpha typed", 1);
+    await wait(3_000);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha mine");
+    expect(writes).toEqual([`${ONE}/alpha.md`]);
+  }, TIMEOUT);
+
+  it("under another name", async () => {
+    endedWith(keptText("alpha typed"));
+    await mount(["alpha.md"]);
+    await rename("alpha.md", "renamed.md");
+    await wait(3_000);
+    expect(tabsOf()).toEqual(["[renamed.md]"]);
+    expect([writes, disk.get(`${ONE}/renamed.md`)]).toEqual([[], "alpha"]);
+    await typedMore(0, `${ONE}/renamed.md`);
+  }, TIMEOUT);
+
+  it.each([["another folder", "sub", `${ONE}/sub/alpha.md`], ["another workspace", "two.md", "/two/alpha.md"]])("in %s", async (_what, target, path) => {
+    disk.set(`${ONE}/sub/x.md`, "x");
+    disk.set("/two/two.md", "two");
+    setOpenRoots([{ id: ONE, path: ONE }, { id: "/two", path: "/two" }]);
+    endedWith(keptText("alpha typed"));
+    await mount(["alpha.md"]);
+    await cutAndPaste("alpha.md", target);
+    await wait(3_000);
+    expect(tabsOf()).toEqual(["[alpha.md]"]);
+    expect([writes, disk.get(path)]).toEqual([[], "alpha"]);
+    expect(kept()).toEqual(["alpha typed"]);
+    await typedMore(0, path);
+  }, TIMEOUT);
+
+  it("with a question open, and the old text on the disk again: the move writes nothing", async () => {
+    disk.set(`${ONE}/alpha.md`, "of somebody else");
+    endedWith(keptText("alpha typed"));
+    await mount(["alpha.md"], ["beta.md"]);
+    expect(asks()).toBe(true);
+    disk.set(`${ONE}/alpha.md`, "alpha");
+    await moveToOtherPane("alpha.md", 0);
+    await wait(3_000);
+    expect(textIn(1)).toBe("alpha typed");
+    expect(asks(1)).toBe(false);
+    expect(writes).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe("a tab that changes its identity keeps its copy", () => {
+  const always = (text: string) => {
+    expect(rust.had.length).toBeGreaterThan(0);
+    for (const texts of rust.had) expect(texts).toContain(text);
+    expect(new Set(rust.lists.flat().filter(({ content }) => content?.text === text)).size).toBe(0);
+  };
+
+  it("a draft of the pane that closes, and it comes back when the page ends right after", async () => {
+    await mount(["alpha.md"], ["beta.md"]);
+    fireEvent.mouseDown(paneAt(1));
+    await settle();
+    await newDraft("Markdown");
+    type("a long draft", 1);
+    await wait(5_000);
+    const [{ key: before }] = rust.tabs as [Sent];
+    Object.assign(rust, { had: [], lists: [] });
+    await key("\\");
+    await wait(100);
+    always("a long draft");
+    expect(rust.tabs).toMatchObject([{ key: before, place: { pane: 0 } }]);
+    end();
+    await comeBack();
+    expect(tabsOf(0)).toContain("Draft.md");
+  }, TIMEOUT);
+
+  it.each([
+    ["the other pane", () => moveToOtherPane("alpha.md", 0), { pane: 1, path: "alpha.md" }],
+    ["another name", () => rename("alpha.md", "renamed.md"), { pane: 0, path: "renamed.md" }],
+    ["another folder", () => cutAndPaste("alpha.md", "sub"), { pane: 0, path: "sub/alpha.md" }],
+  ])("a text of a file: %s", async (_what, change, place) => {
+    disk.set(`${ONE}/sub/x.md`, "x");
+    endedWith(keptText("alpha typed"));
+    await mount(["alpha.md"], ["beta.md"]);
+    await wait(1_000);
+    Object.assign(rust, { had: [], lists: [] });
+    await change();
+    await wait(100);
+    always("alpha typed");
+    expect(rust.tabs).toMatchObject([{ key: "alpha typed", place }]);
+  }, TIMEOUT);
+
+  it("a draft that was just changed, in the pane that closes: the list always has it, old or new", async () => {
+    await mount(["alpha.md"], ["beta.md"]);
+    fireEvent.mouseDown(paneAt(1));
+    await settle();
+    await newDraft("Markdown");
+    type("one", 1);
+    await wait(500);
+    type(" two", 1);
+    await wait(100);
+    rust.had = [];
+    await key("\\");
+    await wait(600);
+    expect(rust.had[0]).toEqual(["one"]);
+    expect(rust.had.at(-1)).toEqual(["one two"]);
+    for (const texts of rust.had) expect(texts).toHaveLength(1);
+  }, TIMEOUT);
+
+  it("two tabs with one text become one: the copy that was there stays", async () => {
+    endedWith(keptText("alpha typed", { pane: 1 }));
+    await mount(["alpha.md"], ["alpha.md"]);
+    type(" typed", 0);
+    await settle();
+    Object.assign(rust, { had: [], lists: [] });
+    await key("\\");
+    await wait(100);
+    expect(tabsOf(0)).toEqual(["[alpha.md]"]);
+    always("alpha typed");
+  }, TIMEOUT);
+});
+
+describe("a text that changes without a pause", () => {
+  it("is sent 2 s after its first change that was not", async () => {
+    await mount([]);
+    await newDraft("Markdown");
+    const typeFor = async (ms: number) => {
+      for (let at = 0; at < ms; at += 100) {
+        type("x");
+        await wait(100);
+      }
+    };
+    await typeFor(1_900);
+    expect(kept()).toEqual([]);
+    await typeFor(200);
+    const first = kept()[0]!.length;
+    expect(first).toBeGreaterThanOrEqual(19);
+    await typeFor(1_500);
+    expect(kept()[0]).toHaveLength(first);
+    await typeFor(700);
+    expect(kept()[0]!.length).toBeGreaterThanOrEqual(first + 19);
+    expect(rust.lists.filter(([tab]) => tab?.content)).toHaveLength(2);
+  }, TIMEOUT);
+
+  it.each([[999_000, true], [1_000_001, false]])("with %d characters: %s", async (length, isSent) => {
+    await mount([]);
+    await newDraft("Markdown");
+    replaceAll("x".repeat(length));
+    for (let i = 0; i < 8; i++) {
+      type("y");
+      await wait(300);
+    }
+    expect(kept()).toHaveLength(isSent ? 1 : 0);
+    await wait(500);
+    expect(kept()).toEqual([`${"x".repeat(length)}yyyyyyyy`]);
+  }, TIMEOUT);
+
+  it("a drawing that is a draft too, and a very big one waits for the pause", async () => {
+    await mount([]);
+    await newDraft("Excalidraw");
+    const draw = async (files: object, from: number) => {
+      for (let i = from; i < from + 8; i++) {
+        await guestIn().save({ elements: [{ id: `s${i}` }], appState: {}, files });
+        await wait(300);
+      }
+    };
+    await draw({}, 0);
+    expect(kept()[0]).toMatch(/"s[56]"/);
+    const files = { p: { id: "p", dataURL: `data:image/png;base64,${"A".repeat(1_000_000)}` } };
+    await guestIn().save({ elements: [{ id: "big" }], appState: {}, files });
+    await wait(500);
+    expect(kept()[0]).toContain('"big"');
+    await draw(files, 10);
+    expect(kept()[0]).toContain('"big"');
+    await wait(500);
+    expect(kept()[0]).toContain('"s17"');
+  }, TIMEOUT);
+});
+
+describe("the button of a safe opening, after the person worked", () => {
+  const openSafe = async (...tabs: Sent[]) => {
+    endedWith(...tabs);
+    mark.__MARKDRAW_SAFE_OPENING__ = true;
+    await mount([]);
+  };
+  const giveBack = () => click(button("Open the unsaved text")!);
+
+  it("what they typed stays in its tab and is saved, and the kept text gets a tab of its own", async () => {
+    await openSafe(keptText("alpha typed"));
+    await openFromTree("alpha.md");
+    await toEdit();
+    type(" mine");
+    await wait(200);
+    await giveBack();
+    await wait(400);
+    expect(tabsOf()).toHaveLength(2);
+    const texts = [];
+    for (const tab of paneAt(0).querySelectorAll<HTMLElement>(".tab-bar-item")) {
+      await click(tab);
+      await wait(50);
+      texts.push(textIn());
+    }
+    expect(texts.sort()).toEqual(["alpha mine", "alpha typed"]);
+    await wait(1_000);
+    // The text that waits for the person did not stop theirs.
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha mine");
+    await wait(3_000);
+    expect(writes).toEqual([`${ONE}/alpha.md`]);
+    expect(kept()).toEqual(["alpha typed"]);
+  }, TIMEOUT);
+
+  it("the person's newer text is the one that closing the app writes", async () => {
+    await openSafe(keptText("alpha typed"));
+    await openFromTree("alpha.md");
+    await toEdit();
+    type(" mine");
+    await wait(200);
+    await giveBack();
+    await emit("tauri://close-requested", null);
+    await wait(3_000);
+    expect(writes).toEqual([`${ONE}/alpha.md`]);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha mine");
+  }, TIMEOUT);
+
+  it("asks when the app itself wrote the file since", async () => {
+    await openSafe(keptText("alpha typed"));
+    await openFromTree("alpha.md");
+    await toEdit();
+    type(" new");
+    await wait(1_500);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha new");
+    await giveBack();
+    await wait(400);
+    expect(textIn()).toBe("alpha typed");
+    expect(asks()).toBe(true);
+    await key("s");
+    await wait(3_000);
+    expect(disk.get(`${ONE}/alpha.md`)).toBe("alpha new");
+    expect(asks()).toBe(true);
+  }, TIMEOUT);
+
+  it("the drawing that is open shows what came back", async () => {
+    disk.set(PLAN, EMPTY);
+    await openSafe(keptDrawing());
+    await openFromTree("plan.excalidraw");
+    expect(drawnIn()).toEqual([]);
+    await giveBack();
+    await wait(1_000);
+    expect(tabsOf()).toEqual(["[plan.excalidraw]"]);
+    expect(drawnIn()).toEqual(["box"]);
+    expect(writes).toEqual([]);
+    await guestIn().save({ elements: [{ id: "box" }, { id: "mine" }] });
+    await wait(1_000);
+    expect(JSON.parse(disk.get(PLAN)!).elements).toEqual([{ id: "box" }, { id: "mine" }]);
+  }, TIMEOUT);
+
+  it.each([["on its way", 100], ["in the file", 1_000]])("a drawing where the person drew keeps theirs, %s, and the kept one opens apart", async (_what, pause) => {
+    disk.set(PLAN, EMPTY);
+    await openSafe(keptDrawing());
+    await openFromTree("plan.excalidraw");
+    await guestIn().save({ elements: [{ id: "mine" }] });
+    await wait(pause);
+    await giveBack();
+    await wait(1_000);
+    expect(JSON.parse(disk.get(PLAN)!).elements).toEqual([{ id: "mine" }]);
+    expect(tabsOf().map((name) => name.replace(/[[\]]/g, "")).sort()).toEqual(["plan (recovered 1).excalidraw", "plan.excalidraw"]);
+    await show("plan (recovered 1).excalidraw");
+    expect(drawnIn()).toEqual(["box"]);
+    expect(kept()).toHaveLength(1);
+    await show("plan.excalidraw");
+    expect(drawnIn()).toEqual(["mine"]);
+    // It is a draft from now on.
+    end();
+    await comeBack();
+    await show("plan (recovered 1).excalidraw");
+    expect(drawnIn()).toEqual(["box"]);
+  }, TIMEOUT);
+});
+
+describe("a page that did not come after an end", () => {
+  /** As a reload: the page goes, and the app goes on. */
+  const reload = async () => {
+    end();
+    rust.cameBack = false;
+    await comeBack();
+  };
+
+  it("starts with nothing when the storage was cleared, and the app forgets the texts", async () => {
+    await mount(["alpha.md"]);
+    await newDraft("Markdown");
+    type("a draft");
+    await wait(500);
+    expect(kept()).toEqual(["a draft"]);
+    end();
+    rust.cameBack = false;
+    localStorage.clear();
+    setOpenRoots([{ id: ONE, path: ONE }]);
+    await comeBack();
+    expect(tabsOf()).toEqual([]);
+    expect(toasts()).toBe("");
+    expect(rust.tabs).toEqual([]);
+    // What is typed from now on is kept as always.
+    await newDraft("Markdown");
+    type("another");
+    await wait(500);
+    expect(kept()).toEqual(["another"]);
+    await reload();
+    expect(textIn()).toBe("another");
+  }, TIMEOUT);
+
+  it("gives the texts back at a reload, and after an end also with the storage cleared", async () => {
+    await mount([]);
+    await newDraft("Markdown");
+    type("a draft");
+    await wait(500);
+    await reload();
+    expect(textIn()).toBe("a draft");
+    end();
+    localStorage.clear();
+    await comeBack();
+    expect(textIn()).toBe("a draft");
+  }, TIMEOUT);
+
+  it("the mark has no text, and leaves with the last one", async () => {
+    const names = () => Object.keys(localStorage).filter((name) => name.includes("unsaved"));
+    await mount(["alpha.md"]);
+    expect(names()).toEqual([]);
+    type(" typed");
+    await wait(500);
+    expect(names()).toHaveLength(1);
+    expect(localStorage.getItem(names()[0]!)).toBe("1");
+    await key("s");
+    await settle();
+    expect(rust.tabs).toEqual([]);
+    expect(names()).toEqual([]);
+  }, TIMEOUT);
+
+  it("a storage that refuses the mark takes only that reload away", async () => {
+    await mount([]);
+    vi.stubGlobal("localStorage", new Proxy(localStorage, {
+      get(storage, name) {
+        const value = Reflect.get(storage, name);
+        if (typeof value !== "function") return value;
+        return (...args: string[]) => {
+          if (name === "setItem" && args[0]!.includes("unsaved")) throw new DOMException("full", "QuotaExceededError");
+          return value.apply(storage, args);
+        };
+      },
+    }));
+    await newDraft("Markdown");
+    type("a draft");
+    await wait(500);
+    expect(kept()).toEqual(["a draft"]);
+    end();
+    await comeBack();
+    expect(textIn()).toBe("a draft");
+    await reload();
+    expect(tabsOf()).toEqual([]);
+  }, TIMEOUT);
+});
+
+describe("two texts of one file in a page with one pane", () => {
+  it("get a tab each", async () => {
+    endedWith(keptText("alpha left"), keptText("alpha right", { pane: 1 }));
+    await mount(["alpha.md"]);
+    await wait(3_000);
+    expect(tabsOf().sort()).toEqual(["[alpha.md — one]", "alpha.md — one"]);
+    const texts = [];
+    for (const tab of paneAt(0).querySelectorAll<HTMLElement>(".tab-bar-item")) {
+      await click(tab);
+      await wait(50);
+      texts.push(textIn());
+    }
+    expect(texts.sort()).toEqual(["alpha left", "alpha right"]);
+    expect(kept().sort()).toEqual(["alpha left", "alpha right"]);
+    expect(writes).toEqual([]);
   }, TIMEOUT);
 });

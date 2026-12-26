@@ -1826,7 +1826,7 @@ export function App() {
   const saveFailures: SaveFailures = createSaveFailures({
     panes: () => state.paneManager.panes(),
     rootPathOf: (rootId) => folder.rootPathOf(rootId),
-    saveTab: (tab) => folder.saveTab(tab),
+    saveTab: (tab, caller) => folder.saveTab(tab, caller),
     keepText: (tab) => folder.keepText(tab),
     useDiskText: (tab) => folder.useDiskText(tab),
     isInTrash: (tab) => folder.isInTrash(tab),
@@ -2990,6 +2990,7 @@ export function App() {
       },
       sceneOf: (tab) => (fileKind(tab.fileName) === "excalidraw" ? scratchScenes.get(tab.filePath) : undefined),
       setScene: (path, scene) => setScratchScene(path, JSON.parse(scene) as ExcalidrawSceneData),
+      recoveredPath: (name) => tabActions.recoveredPath(name),
     },
     drawings: drawingFiles,
     onDrawingError: (path, message) => handleExcalidrawSaveError(path, message),

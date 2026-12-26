@@ -63,14 +63,11 @@ export function createTabActions({
     }
   }
 
-  // The edits of a destination tab displaced by a move keep no link to the
-  // file that now holds the moved content: a draft in memory, saved only by
-  // an explicit save-as. A tab with no edits has nothing to keep.
-  function displacedAsDraft(stale: TabState): TabState | null {
-    if (stale.needsLoad || stale.editorContent === stale.savedContent) return null;
-    const dot = stale.fileName.lastIndexOf(".");
-    const stem = dot > 0 ? stale.fileName.slice(0, dot) : stale.fileName;
-    const ext = dot > 0 ? stale.fileName.slice(dot) : "";
+  /** The place of a draft with what was in the file `fileName`. */
+  function recoveredPath(fileName: string): string {
+    const dot = fileName.lastIndexOf(".");
+    const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+    const ext = dot > 0 ? fileName.slice(dot) : "";
     // The path (and so the id) stays language-independent and carries the
     // recovery number; `fileName` keeps the base name. The visible suffix is
     // derived from both, in the language in use, by `tabDisplayName`.
@@ -78,6 +75,15 @@ export function createTabActions({
     // One that came back from an earlier page can have the number.
     do path = scratchPath(`${stem} (recovered ${++draftCounter})${ext}`);
     while (manager.panes().some((pane) => pane.tabs.findTabByFile(path, SCRATCH_ROOT_ID)));
+    return path;
+  }
+
+  // The edits of a destination tab displaced by a move keep no link to the
+  // file that now holds the moved content: a draft in memory, saved only by
+  // an explicit save-as. A tab with no edits has nothing to keep.
+  function displacedAsDraft(stale: TabState): TabState | null {
+    if (stale.needsLoad || stale.editorContent === stale.savedContent) return null;
+    const path = recoveredPath(stale.fileName);
     return {
       ...stale,
       id: makeTabId(SCRATCH_ROOT_ID, path),
@@ -415,6 +421,7 @@ export function createTabActions({
       needsLoad: tab.needsLoad,
       diskChange: tab.diskChange,
       held: tab.held,
+      cameBack: tab.cameBack,
       ...source.tabs.placeOf(tabId),
     };
 
@@ -449,6 +456,6 @@ export function createTabActions({
 
   return {
     selectTab, activateTab, openFile, openForAssistant, updateLoadedTabCache,
-    closeTabs, closeRootTabs, renameOpenTab, moveTab,
+    closeTabs, closeRootTabs, renameOpenTab, moveTab, recoveredPath,
   };
 }

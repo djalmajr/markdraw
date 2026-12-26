@@ -6,12 +6,12 @@ import { createEffect, flush } from "solid-js";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabState } from "@markdraw/ui/composables/create-tab-store.ts";
-import type { createDrawingFiles } from "../components/drawing-files.ts";
+import { parseDrawing, type createDrawingFiles } from "../components/drawing-files.ts";
 import { invoke } from "./chaos-invoke.ts";
 import type { AutosaveTarget } from "./file-autosave.ts";
 import { openCopiesWhere } from "./save-failure.ts";
 import { SCRATCH_ROOT_ID, reserveScratchName } from "./scratch.ts";
-import { createUnsavedKeeper, type Content, type KeptTab, type Place, type UnsavedItem } from "./unsaved-keeper.ts";
+import { createUnsavedKeeper, hasKeptMark, type KeptTab, type Place, type UnsavedItem } from "./unsaved-keeper.ts";
 
 /** What `unsaved_text_read` answers; null where nothing brings a page back. */
 interface Kept {
@@ -36,8 +36,10 @@ export interface UnsavedBackDeps {
     /** The scene of a drawing that is a draft; undefined for a text. */
     sceneOf: (tab: TabState) => object | undefined;
     setScene: (path: string, scene: string) => void;
+    /** The place of a new draft with what was in the file `name`. */
+    recoveredPath: (name: string) => string;
   };
-  drawings: Pick<ReturnType<typeof createDrawingFiles>, "waiting" | "giveBack">;
+  drawings: Pick<ReturnType<typeof createDrawingFiles>, "waiting" | "giveBack" | "isDrawnHere">;
   onDrawingError: (path: string, message: string) => void;
 }
 
@@ -45,10 +47,6 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
   const { state, drafts, drawings } = deps;
   const panes = () => state.paneManager.panes();
   const keeper = createUnsavedKeeper();
-  /** The texts that came back, by tab, as they came. */
-  const returned = new WeakMap<PaneStore, Map<string, Content>>();
-  /** The drawings of files that came back, by path. */
-  const returnedDrawings = new Set<string>();
   let waiting: KeptTab[] = [];
 
   function placeOf(kind: Place["kind"], pane: PaneStore, tab: TabState): Place {
@@ -75,7 +73,7 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     const items = copies.filter((copy) => !copy.inTransition).flatMap(({ pane, tab, text, saved, unsaved }): UnsavedItem[] => {
       const item = { owner: pane, id: tab.id };
       if (!isDraft(tab)) {
-        return unsaved ? [{ ...item, place: placeOf("file", pane, tab), stamp: [text, saved], content: () => ({ text, base: saved }) }] : [];
+        return unsaved ? [{ ...item, place: placeOf("file", pane, tab), stamp: [text, saved], length: text.length + saved.length, content: () => ({ text, base: saved }) }] : [];
       }
       if (drafts.isOnDisk(pane, tab)) return [];
       const scene = drafts.sceneOf(tab);
@@ -83,18 +81,22 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
         ...item,
         place: placeOf("draft", pane, tab),
         stamp: scene ? [scene] : [text, saved],
+        length: scene ? undefined : text.length + saved.length,
         content: () => (scene ? { text: JSON.stringify(scene), base: "" } : { text, base: saved }),
       }];
     });
+    // Also the tabs that were not read yet: the drawing is not in the tab.
+    const tabs = panes().flatMap((pane) => pane.tabs.tabs().map((tab) => ({ pane, tab })));
     for (const change of drawings.waiting()) {
-      const { path, content, seen } = change;
-      const shown = copies.find(({ tab }) => `${deps.rootPathOf(tab.rootId)}/${tab.filePath}` === path);
+      const { path, to, content, seen } = change;
+      const shown = tabs.find(({ tab }) => [path, to].includes(`${deps.rootPathOf(tab.rootId)}/${tab.filePath}`));
       if (!shown) continue;
       items.push({
         owner: drawings,
         id: path,
         place: placeOf("drawing", shown.pane, shown.tab),
         stamp: [content, seen],
+        length: content.length + seen.length,
         content: () => ({ text: content, base: seen }),
       });
     }
@@ -108,10 +110,12 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
   // Asked at once: the folders are read meanwhile.
   const kept = invoke<Kept | null | undefined>("unsaved_text_read").then((answer) => {
     if (!answer) return null;
-    waiting = answer.tabs;
+    // The storage was cleared since: what the page before had is not for this one.
+    const isOurs = answer.cameBack || hasKeptMark();
+    waiting = isOurs ? answer.tabs : [];
     // A draft the person makes before these are open gets another name.
     for (const { place } of waiting) if (place.kind === "draft") reserveScratchName(place.path);
-    keeper.start(answer.page, waiting);
+    keeper.start(answer.page, waiting, !isOurs && answer.tabs.length > 0);
     return answer;
   }, () => {
     // The app opens as if nothing was kept.
@@ -134,6 +138,23 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     return { id, isNew: true };
   }
 
+  /** The drawing as a draft, when the person drew in its file since: theirs stays
+   *  there, and this one opens apart. */
+  function apartIfDrawnOver(kept: KeptTab): KeptTab {
+    const { place, content } = kept;
+    if (place.kind !== "drawing" || !deps.isRootOpen(place.rootId) || !drawings.isDrawnHere(`${place.rootPath}/${place.path}`)) return kept;
+    const drawing = parseDrawing(content.text);
+    if ("problem" in drawing) return kept;
+    let path: string;
+    do path = drafts.recoveredPath(place.name);
+    while (waiting.some((other) => other.place.path === path));
+    return {
+      ...kept,
+      place: { ...place, kind: "draft", rootId: SCRATCH_ROOT_ID, rootPath: "", path },
+      content: { text: JSON.stringify(drawing.scene), base: "" },
+    };
+  }
+
   function openCopiesOrUnread(pane: PaneStore): { tab: TabState; unsaved: boolean }[] {
     return pane.tabs.tabs().map((tab) => ({
       tab,
@@ -143,10 +164,11 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
 
   function fill(pane: PaneStore, tabId: string, { place, content }: KeptTab): void {
     const { text, base } = content;
+    const cameBack = { text, base };
     // The preview is made when the tab is shown (tab-actions.ts).
     pane.tabs.updateTabContent(tabId, {
       editorContent: text, savedContent: base, html: "", frontmatter: null, editorMode: place.mode,
-      needsLoad: false, diskChange: undefined, ...(place.held ? { held: true } : {}),
+      needsLoad: false, diskChange: undefined, cameBack, ...(place.held ? { held: true } : {}),
     });
     pane.tabs.pinTab(tabId);
     if (pane.tabs.activeTabId() !== tabId) return;
@@ -168,7 +190,7 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     const opened: { pane: PaneStore; id: string; active: boolean }[] = [];
     const taken = new Map<PaneStore, Set<string>>();
     const later: KeptTab[] = [];
-    for (const tab of [...waiting].sort((a, b) => a.place.index - b.place.index)) {
+    for (const tab of [...waiting].sort((a, b) => a.place.index - b.place.index).map(apartIfDrawnOver)) {
       const { key, place, content } = tab;
       const file = `${place.rootPath}/${place.path}`;
       const isDrawing = place.kind === "drawing";
@@ -183,13 +205,12 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
       taken.set(pane, used);
       if (place.kind !== "draft" && !deps.isRootOpen(place.rootId)) deps.adoptClosedRoot(place.rootId, place.rootPath);
       if (isDrawnDraft) drafts.setScene(place.path, content.text);
-      if (isDrawing) returnedDrawings.add(file);
       if (isDrawing) checks.push(drawings.giveBack(file, content.text, content.base, deps.onDrawingError));
       const { id, isNew } = tabFor(pane, tab, used);
       used.add(id);
-      if (!isDrawing) {
-        const texts = returned.get(pane) ?? new Map<string, Content>();
-        returned.set(pane, texts.set(id, content));
+      // The next file that is opened would take the place of a temporary tab.
+      if (isDrawing) pane.tabs.pinTab(id);
+      else {
         // A canvas starts from its scene, and its tab has no text.
         fill(pane, id, isDrawnDraft ? { ...tab, content: { text: "", base: "" } } : tab);
       }
@@ -217,17 +238,16 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     count: () => waiting.length,
     open,
     /** The tab has a text or a drawing that came back, still unsaved. */
-    cameBack(pane: PaneStore, { id, rootId, filePath }: Pick<TabState, "id" | "rootId" | "filePath">): boolean {
-      if (returned.get(pane)?.has(id)) return openCopiesWhere([pane], (tab) => tab.id === id)[0]?.unsaved ?? false;
-      const file = `${deps.rootPathOf(rootId)}/${filePath}`;
-      return returnedDrawings.has(file) && drawings.waiting().some(({ path }) => path === file);
+    cameBack(pane: PaneStore, tab: TabState): boolean {
+      // One that was just moved is not in the pane until the next flush.
+      if (tab.cameBack) return openCopiesWhere([pane], ({ id }) => id === tab.id)[0]?.unsaved ?? true;
+      const file = `${deps.rootPathOf(tab.rootId)}/${tab.filePath}`;
+      return drawings.waiting().some(({ path, cameBack }) => cameBack && path === file);
     },
     /** A text that came back is not written by itself, until the person changes it
      *  or saves it. */
     keepsFromAutosave({ pane, tabId }: AutosaveTarget): boolean {
-      const text = returned.get(pane)?.get(tabId);
-      const copy = text && openCopiesWhere([pane], (tab) => tab.id === tabId)[0];
-      return !!copy && copy.text === text.text && copy.saved === text.base;
+      return openCopiesWhere([pane], (tab) => tab.id === tabId)[0]?.asItCame ?? false;
     },
   };
 }

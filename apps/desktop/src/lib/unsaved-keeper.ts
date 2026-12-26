@@ -9,11 +9,39 @@ import { onCleanup } from "solid-js";
 import { invoke } from "./chaos-invoke.ts";
 
 const DELAY_MS = 500;
+/** A text that changes without a pause is sent at the latest this long after the
+ *  first change that was not. */
+const LONGEST_WAIT_MS = 2_000;
+/** Over this, in characters as below, it waits for the pause: building the message
+ *  would be felt while typing. */
+const NO_WAIT_LIMIT = 1_000_000;
+/** In `localStorage`, with no text: the list has something of this page. Who clears
+ *  the storage of the app wants a page that starts with nothing. */
+const MARK_KEY = "markdraw-unsaved-kept";
 
 /** The longest text of one tab, with the one it was typed over, in characters: a
  *  document of 5 MB. The page builds the whole message at once, and this one takes
  *  about 5 ms of the 16 ms between two frames. Over it, the tab is not kept. */
 export const KEPT_LIMIT = 10_000_000;
+
+export function hasKeptMark(): boolean {
+  try {
+    return localStorage.getItem(MARK_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Without it, only a reload that is not after an end gives nothing back. */
+function setKeptMark(isOn: boolean): void {
+  try {
+    if (isOn === hasKeptMark()) return;
+    if (isOn) localStorage.setItem(MARK_KEY, "1");
+    else localStorage.removeItem(MARK_KEY);
+  } catch {
+    // Full or off.
+  }
+}
 
 export interface Content {
   text: string;
@@ -54,6 +82,8 @@ export interface UnsavedItem {
   place: Place;
   /** Its text changed when one of these did. */
   stamp: readonly unknown[];
+  /** How long its content is, when that is known without building it. */
+  length?: number;
   /** Read only when it is sent. */
   content: () => Content;
 }
@@ -69,6 +99,10 @@ interface Entry {
   tooLong: readonly unknown[] | null;
   /** When its last change is old enough to be sent. */
   due: number;
+  /** When it first changed after the last message that had it; null when it did not. */
+  since: number | null;
+  /** How long the last content that was built is. */
+  length: number;
   /** The text of an earlier page, which the Rust side already has. */
   earlier?: KeptTab;
 }
@@ -103,30 +137,50 @@ export function createUnsavedKeeper() {
   /** What the page has now that is not on the disk. `between`: a tab whose pane is
    *  changing its file; what is known about it stays. */
   function update(items: readonly UnsavedItem[], between: (item: UnsavedItem) => boolean): void {
-    const due = Date.now() + DELAY_MS;
-    const next = entries.filter(({ item }) => item === null
-      || (between(item) && !items.some((other) => other.owner === item.owner && other.id === item.id)));
+    const now = Date.now();
+    const isOf = (item: UnsavedItem) => (entry: Entry) => entry.item?.owner === item.owner && entry.item.id === item.id;
+    const isHere = (entry: Entry) => items.some((item) => isOf(item)(entry));
+    const next = entries.filter((entry) => entry.item === null || (between(entry.item) && !isHere(entry)));
+    /** The entry of `item`. A tab that was renamed, or is in the other pane, has
+     *  another id: it is the one with its very text whose tab is not there. */
+    function entryOf(item: UnsavedItem): Entry | undefined {
+      const own = entries.find(isOf(item));
+      if (own && isSame(own.item!.stamp, item.stamp)) return own;
+      return entries.find((entry) => entry.item?.place.kind === item.place.kind && isSame(entry.item.stamp, item.stamp)
+        && !next.includes(entry) && !isHere(entry)) ?? own;
+    }
     let isChanged = false;
     for (const item of items) {
-      const known = entries.find((entry) => entry.item?.owner === item.owner && entry.item.id === item.id);
-      const entry: Entry = known ?? { key: crypto.randomUUID(), item, place: item.place, sent: null, tooLong: null, due };
+      const known = entryOf(item);
+      const entry: Entry = known ?? {
+        key: crypto.randomUUID(), item, place: item.place, sent: null, tooLong: null, due: 0, since: null, length: 0,
+      };
       if (entry.earlier) {
         // The tab has the very text that the earlier page sent.
         entry.sent = item.stamp;
         entry.earlier = undefined;
       } else if (!known || !isSame(known.item!.stamp, item.stamp)) {
-        entry.due = due;
+        entry.since ??= now;
+        const isLong = (item.length ?? entry.length) > NO_WAIT_LIMIT;
+        entry.due = Math.min(now + DELAY_MS, isLong ? Infinity : entry.since + LONGEST_WAIT_MS);
         isChanged = true;
       }
       if (JSON.stringify(entry.place) !== JSON.stringify(item.place)) {
-        moved = Math.min(moved, due);
+        // Under its old name, the text of a renamed file would be of no file.
+        moved = Math.min(moved, known && !isOf(item)(known) ? now : now + DELAY_MS);
         isChanged = true;
       }
       Object.assign(entry, { item, place: item.place });
       next.push(entry);
     }
     // Saved, discarded or closed: it must not come back, so this does not wait.
-    const isGone = entries.some((entry) => !next.includes(entry));
+    const gone = entries.filter((entry) => !next.includes(entry));
+    const isGone = gone.length > 0;
+    for (const { key, sent } of gone) {
+      // Two tabs with one text became one, whose own copy is older.
+      const same = sent && next.find((entry) => entry.item && !entry.earlier && isUnsent(entry) && isSame(sent, entry.item.stamp));
+      if (same) Object.assign(same, { key, sent, since: null });
+    }
     entries = next;
     if (isGone) void send();
     else if (isChanged) schedule();
@@ -144,7 +198,9 @@ export function createUnsavedKeeper() {
       // Still being typed: the text from before stays, if there is one.
       if (isSame(sent, stamp) || entry.due > now) return sent ? [{ key, place }] : [];
       const content = item.content();
-      if (content.text.length + content.base.length > KEPT_LIMIT) {
+      entry.since = null;
+      entry.length = content.text.length + content.base.length;
+      if (entry.length > KEPT_LIMIT) {
         // Not the shorter text from before either: it is not what the person has.
         entry.sent = null;
         entry.tooLong = stamp;
@@ -178,6 +234,7 @@ export function createUnsavedKeeper() {
         const next = message();
         moved = Infinity;
         if (!next.hasText && next.places === lastPlaces) break;
+        setKeptMark(next.tabs.length > 0);
         const hasAll = await invoke<boolean>("unsaved_text_replace", { page, tabs: next.tabs });
         if (isOver) return;
         next.sent();
@@ -206,15 +263,17 @@ export function createUnsavedKeeper() {
   return {
     update,
     /** From now on the list is sent. `earlier` stays in it until each text is in a
-     *  tab: this page can end too, before that. */
-    start(thisPage: number, earlier: readonly KeptTab[]): void {
+     *  tab: this page can end too, before that. `isOther`: the Rust side still has a
+     *  list that is not for this page. */
+    start(thisPage: number, earlier: readonly KeptTab[], isOther = false): void {
       page = thisPage;
       entries = [
-        ...earlier.map((tab): Entry => ({ key: tab.key, item: null, place: tab.place, sent: [], tooLong: null, due: 0, earlier: tab })),
+        ...earlier.map((tab): Entry => ({ key: tab.key, item: null, place: tab.place, sent: [], tooLong: null, due: 0, since: null, length: 0, earlier: tab })),
         ...entries,
       ];
-      lastPlaces = JSON.stringify(earlier.map(({ key, place }) => [key, place]));
-      schedule();
+      lastPlaces = isOther ? "" : JSON.stringify(earlier.map(({ key, place }) => [key, place]));
+      if (isOther) void send();
+      else schedule();
     },
     /** The text `key` of an earlier page is in the tab `id` of `owner` now. */
     adopt(key: string, owner: object, id: string): void {
