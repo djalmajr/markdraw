@@ -4,6 +4,7 @@ import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
 import { documentRootId, type PaneStore } from "./create-pane-store.ts";
+import { heldText } from "../lib/held-address.ts";
 import type { EditorApi } from "../components/editor.tsx";
 import {
   createEditorHistoryStore,
@@ -212,12 +213,18 @@ export interface FileToCopy {
   readonly name: string;
 }
 
+/** How long an export waits for what the document still needs. */
+const EXPORT_WAIT_MS = 5000;
+
 interface AppStateConfig {
   applyTheme: (mode: ThemeMode) => void;
   convertAdoc: (opts: ConvertOptions) => Promise<ConvertResult>;
   convertMarkdown: (opts: ConvertOptions) => Promise<ConvertResult>;
   getStoredTheme: () => ThemeMode;
   printPage?: () => void | Promise<void>;
+  /** `window.print()` inside a frame prints that frame. Without it, a `.html`
+   *  file in the preview is printed as its source. */
+  printsFrames?: boolean;
   /** Asks the person for a place and copies the file there. A host that shows PDFs
    *  gives it, and then a PDF is copied where another document is printed. */
   saveFileCopy?: (file: FileToCopy) => Promise<void>;
@@ -2109,21 +2116,146 @@ export function createAppState(config: AppStateConfig) {
   }
   const exportSavesCopy = createMemo(() => pdfToCopy() !== null);
 
-  /** Puts the whole text of each pane that shows only its editor beside that
-   *  editor, for the paper alone (`.print-text`): the editor keeps in the page
-   *  only the lines near its view. The text stays until the next export, because
-   *  on some systems `printPage` answers before the paper is drawn. */
-  function textForPaper(): void {
+  type Pending = "text" | "images" | "diagrams" | "page";
+
+  const paneElement = (pane: PaneStore) =>
+    document.querySelector<HTMLElement>(`[data-pane-index="${paneManager.panes().indexOf(pane)}"]`);
+  /** The pane shows a `.html` file as a page, in a frame of its own. With an address
+   *  held back there is no page: its notice is printed, as the one of a document. */
+  const showsPage = (pane: PaneStore) =>
+    fileKind(pane.selectedFile()?.name ?? "") === "html" && effectivePaneEditorMode(pane) !== "edit"
+    && !paneElement(pane)?.querySelector(".html-preview-held");
+
+  /** What the paper would not have if `panes` were printed now. */
+  function pendingOnPaper(panes: PaneStore[]): Set<Pending> {
+    const pending = new Set<Pending>();
+    for (const pane of panes) {
+      if (pane.loading()) pending.add("text");
+      const file = pane.selectedFile();
+      const element = paneElement(pane);
+      if (!file || effectivePaneEditorMode(pane) === "edit") continue;
+      if (showsPage(pane)) {
+        if (config.printsFrames && element && !element.querySelector(".html-preview-frame[data-ready]")) pending.add("page");
+        continue;
+      }
+      if (editConverts.get(pane)?.has(editKey(pane.tabs.activeTabId(), documentRootId(pane), file.path))) pending.add("text");
+      for (const image of imagesOf(element)) {
+        // Off the screen, it would never load by itself.
+        if (image.loading === "lazy") image.loading = "eager";
+        if (!image.complete) pending.add("images");
+      }
+      const diagrams = element?.querySelectorAll('.doc-body .mermaid[data-mermaid-pending], .doc-body .kroki:not([data-processed="true"])');
+      if (Array.from(diagrams ?? []).some((diagram) => diagram.textContent?.trim())) pending.add("diagrams");
+    }
+    return pending;
+  }
+
+  const imagesOf = (element: HTMLElement | null) =>
+    Array.from(element?.querySelectorAll<HTMLImageElement>(".doc-body img[src], .media-image[src]") ?? []);
+
+  /** What is not pending any more, and did not load. */
+  async function failedOnPaper(panes: PaneStore[]): Promise<Set<Pending>> {
+    const failed = new Set<Pending>();
+    for (const pane of panes) {
+      if (showsPage(pane) || effectivePaneEditorMode(pane) === "edit") continue;
+      const element = paneElement(pane);
+      if (element?.querySelector(".doc-body :is(.mermaid, .kroki) > .mermaid-error")) failed.add("diagrams");
+      for (const image of imagesOf(element)) {
+        // A drawing with no size of its own has no width either: `decode` tells.
+        if (image.complete && image.naturalWidth === 0 && !(await image.decode().then(() => true, () => false))) failed.add("images");
+      }
+    }
+    return failed;
+  }
+
+  /** Waits until what is on the screen is the whole document: the text of now,
+   *  its images and its diagrams. Gives what is still missing when the time is
+   *  over. With nothing to wait for it takes no time. */
+  async function untilReady(panesNow: () => PaneStore[], stopped: () => boolean): Promise<Set<Pending>> {
+    let late = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeUp = new Promise<void>((resolve) => {
+      timer = setTimeout(() => { late = true; resolve(); }, EXPORT_WAIT_MS);
+    });
+    try {
+      let html = panesNow().map((pane) => pane.html());
+      for (;;) {
+        await Promise.race([flushPendingMermaid(), timeUp]);
+        // A page that is let load meanwhile goes to the paper alone.
+        const panes = panesNow();
+        const pending = pendingOnPaper(panes);
+        // The preview gets a new text in an effect: with one that arrived while
+        // the diagrams were drawn, what is on the page is still the old one.
+        flush();
+        const drawn = html;
+        html = panes.map((pane) => pane.html());
+        const changed = html.some((text, i) => text !== drawn[i]);
+        if ((pending.size === 0 && !changed) || late || stopped()) return pending;
+        await Promise.race([new Promise((resolve) => setTimeout(resolve, 50)), timeUp]);
+        flush();
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Puts beside the document, for the paper alone, what the page does not have:
+   *  the whole text of each pane that shows only its editor, which keeps in the
+   *  page only the lines near its view, and `source`, for the pane in use. It stays
+   *  until the next export, because on some systems `printPage` answers before
+   *  the paper is drawn. */
+  function preparePaper(asked: PaneStore, source: string | null): void {
     document.querySelectorAll(".print-text").forEach((old) => old.remove());
-    paneManager.panes().forEach((pane, index) => {
-      if (effectivePaneEditorMode(pane) !== "edit") return;
+    for (const pane of paneManager.panes()) {
+      const hasSource = pane === asked && source !== null;
+      const element = paneElement(pane);
+      // Only the visible part of these can go beside another document. The pane
+      // in use can have changed since the export was asked for.
+      const leftOut = pane !== asked && (showsPage(pane) || !!element?.querySelector(".media-viewer-pdf"));
+      element?.toggleAttribute("data-not-printed", leftOut);
+      if (leftOut || (!hasSource && effectivePaneEditorMode(pane) !== "edit")) continue;
       const text = document.createElement("pre");
       text.className = "print-text";
       text.style.display = "none";
-      text.textContent = pane.editorContent();
-      document.querySelector(`[data-pane-index="${index}"] .editor-container`)?.append(text);
+      text.textContent = hasSource ? source : pane.editorContent();
+      element?.querySelector(hasSource ? ".preview-panel" : ".editor-container")?.append(text);
+    }
+  }
+
+  /** Asks the page of a `.html` file to print itself: only the frame can start
+   *  it, and what listens there is ours (`html_preview.rs`). False when nobody
+   *  answers, as in a page of the web that a link opened in the frame. */
+  function printFrame(frame: HTMLIFrameElement): Promise<boolean> {
+    return new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      const timer = setTimeout(() => {
+        port1.close();
+        resolve(false);
+      }, 500);
+      // It prints on the second message: with the answer in hand, the source is
+      // never printed too.
+      port1.onmessage = () => {
+        clearTimeout(timer);
+        port1.postMessage("print");
+        resolve(true);
+      };
+      // Nothing in the message is a secret, and the frame can be anywhere.
+      frame.contentWindow!.postMessage("markdraw-print", "*", [port2]);
     });
   }
+
+  const PENDING_NAMES: Record<Pending, () => string> = {
+    text: m.export_missing_text,
+    images: m.export_missing_images,
+    diagrams: m.export_missing_diagrams,
+    page: m.export_missing_page,
+  };
+
+  /** Loaded here: this module also runs where components do not compile (the Bun
+   *  tests of the desktop app). */
+  const showExportToast = async (options: Parameters<typeof import("../components/ui/toast.tsx").showToast>[0]) => {
+    (await import("../components/ui/toast.tsx")).showToast(options);
+  };
 
   let exportingPdf = false;
 
@@ -2131,6 +2263,15 @@ export function createAppState(config: AppStateConfig) {
     // The action is still there while its dialog is open.
     if (exportingPdf) return;
     exportingPdf = true;
+    let waiting: ReturnType<typeof setTimeout> | undefined;
+    let closeWaitingToast: (() => void) | undefined;
+    let isWaiting = true;
+    const waited = () => {
+      isWaiting = false;
+      clearTimeout(waiting);
+      closeWaitingToast?.();
+      closeWaitingToast = undefined;
+    };
     try {
       // Read now: the pane can show another file before the dialog is answered.
       const pdf = pdfToCopy();
@@ -2138,19 +2279,51 @@ export function createAppState(config: AppStateConfig) {
         await config.saveFileCopy!(pdf);
         return;
       }
-      // Draw the pending diagrams with the theme the live preview is using:
-      // removing `dark` first would give the article two diagram themes after
-      // the dialog closes. The light theme belongs to the printed page only.
-      await flushPendingMermaid();
-      textForPaper();
-      const wasDark = document.documentElement.classList.contains("dark");
-      if (wasDark) document.documentElement.classList.remove("dark");
-      try {
-        await config.printPage?.();
-      } finally {
-        if (wasDark) document.documentElement.classList.add("dark");
+      const asked = paneManager.activePane();
+      const tabId = asked.tabs.activeTabId();
+      const name = asked.selectedFile()?.name ?? "";
+      const gone = () => !paneManager.panes().includes(asked) || asked.tabs.activeTabId() !== tabId;
+      const onPaper = () => showsPage(asked) && config.printsFrames
+        ? [asked]
+        : paneManager.panes().filter((pane) => pane === asked || !showsPage(pane));
+      waiting = setTimeout(() => {
+        // Loaded here for the same reason as in `showExportToast`.
+        void import("@ui-sdk/solid/toast").then(({ toast }) => {
+          if (!isWaiting) return;
+          const id = toast.loading(m.export_waiting_title({ name }), { description: m.export_waiting_description() });
+          closeWaitingToast = () => toast.dismiss(id);
+        });
+      }, 200);
+      const missing = await untilReady(onPaper, gone);
+      if (!gone()) for (const what of await failedOnPaper(onPaper())) missing.add(what);
+      waited();
+      // Another document is there now, and nobody asked for it on paper.
+      if (gone()) {
+        await showExportToast({ title: m.export_left_title(), description: m.export_left_description({ name }), variant: "warning", duration: 8000 });
+        return;
       }
+      if (missing.size > 0) {
+        const what = Array.from(missing, (key) => PENDING_NAMES[key]()).join(", ");
+        await showExportToast({ title: m.export_missing_title({ name }), description: m.export_missing_description({ what }), variant: "warning", duration: 15_000 });
+        // A page that prints itself holds the screen: the notice is drawn first.
+        if (showsPage(asked)) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      let source: string | null = null;
+      if (showsPage(asked)) {
+        const frame = config.printsFrames ? paneElement(asked)?.querySelector<HTMLIFrameElement>("iframe.html-preview-frame") : null;
+        if (frame && await printFrame(frame)) return;
+        const held = heldText(asked.editorContent());
+        source = held ?? asked.editorContent();
+        await showExportToast(held
+          ? { title: m.export_missing_title({ name }), description: m.export_held_description(), variant: "warning", duration: 15_000 }
+          : { title: m.export_source_title({ name }), description: m.export_source_description(), variant: "warning", duration: 15_000 });
+      }
+      preparePaper(asked, source);
+      // The theme stays as it is: the light colours of the paper are rules of
+      // the style sheet, which do not depend on when the paper is drawn.
+      await config.printPage?.();
     } finally {
+      waited();
       exportingPdf = false;
     }
   }

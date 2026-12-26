@@ -210,6 +210,18 @@ describe("export-pdf with a PDF open (MRK-284)", () => {
     expect(calls("save_file_copy")).toEqual([PAPER]);
   }, TIMEOUT);
 
+  it("the menu of the toolbar closes at once, while the export still waits for an answer", async () => {
+    await mount([["docs/paper.pdf"]]);
+    const dialog = Promise.withResolvers<string | null>();
+    picked = dialog.promise;
+    await click(await inToolbarMenu());
+    await wait(300);
+    expect(calls("save_file_dialog")).toHaveLength(1);
+    expect(labels("menuitem")).toEqual([]);
+    dialog.resolve(null);
+    await settle();
+  }, TIMEOUT);
+
   it("another document and another pane while the dialog is open: the copy is of the file that was asked, once", async () => {
     await mount([["docs/paper.pdf", "other.pdf"], ["notes.md"]]);
     const dialog = Promise.withResolvers<string | null>();
