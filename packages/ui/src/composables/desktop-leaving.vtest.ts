@@ -166,6 +166,9 @@ describe("the mounted app, its drawings and its exit", () => {
   // finished conversion turn the answers on here, not on a new stub.
   let workerAnswers = false;
   let workerHtml = "<p>content</p>";
+  // The module of the converter waits for each answer, and holds the app that asked:
+  // the ones a test left without an answer get it when that app is gone.
+  const unanswered: (() => void)[] = [];
 
   /** Answers a command before the default tree does; undefined leaves it to the tree. */
   type AppAnswer = (command: string, args: Record<string, unknown>) => Promise<unknown> | undefined;
@@ -214,7 +217,9 @@ describe("the mounted app, its drawings and its exit", () => {
     vi.stubGlobal("Worker", class {
       onmessage: ((event: { data: unknown }) => void) | null = null;
       postMessage({ id }: { id: number }) {
-        if (workerAnswers) queueMicrotask(() => this.onmessage?.({ data: { id, html: workerHtml, error: null } }));
+        const reply = () => this.onmessage?.({ data: { id, html: workerHtml, error: null } });
+        if (workerAnswers) queueMicrotask(reply);
+        else unanswered.push(reply);
       }
       terminate() {}
       addEventListener() {}
@@ -224,6 +229,7 @@ describe("the mounted app, its drawings and its exit", () => {
     const view = render(() => createComponent(App, {}));
     disposeFixtures.push(async () => {
       view.unmount();
+      for (const reply of unanswered.splice(0)) reply();
       await settleApp(3);
     });
     flush();

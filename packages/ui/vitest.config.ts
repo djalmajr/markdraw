@@ -27,7 +27,7 @@ export default defineConfig({
     environment: "happy-dom",
     globals: false,
     // Without the first, the cleaning of a document keeps what it should take out.
-    setupFiles: ["src/lib/happy-dom-nodes.ts", ...(measured ? ["../../tools/coverage/vitest.setup.mjs"] : [])],
+    setupFiles: ["src/lib/happy-dom-nodes.ts", "src/lib/test-memory.ts", ...(measured ? ["../../tools/coverage/vitest.setup.mjs"] : [])],
     // .vtest.{ts,tsx} is the Vitest-only marker. Bun's test runner picks up
     // .test.* and .spec.* anywhere in the workspace, which would otherwise
     // try to evaluate JSX as React. Keeping a distinct extension avoids that

@@ -1964,6 +1964,9 @@ describe("the mounted app restores the saved session at startup", () => {
   // finished conversion turn the answers on here, not on a new stub.
   let workerAnswers = false;
   let workerHtml = "<p>content</p>";
+  // The module of the converter waits for each answer, and holds the app that asked:
+  // the ones a test left without an answer get it when that app is gone.
+  const unanswered: (() => void)[] = [];
 
   /** Answers a command before the default tree does; undefined leaves it to the tree. */
   type AppAnswer = (command: string, args: Record<string, unknown>) => Promise<unknown> | undefined;
@@ -2012,7 +2015,9 @@ describe("the mounted app restores the saved session at startup", () => {
     vi.stubGlobal("Worker", class {
       onmessage: ((event: { data: unknown }) => void) | null = null;
       postMessage({ id }: { id: number }) {
-        if (workerAnswers) queueMicrotask(() => this.onmessage?.({ data: { id, html: workerHtml, error: null } }));
+        const reply = () => this.onmessage?.({ data: { id, html: workerHtml, error: null } });
+        if (workerAnswers) queueMicrotask(reply);
+        else unanswered.push(reply);
       }
       terminate() {}
       addEventListener() {}
@@ -2022,6 +2027,7 @@ describe("the mounted app restores the saved session at startup", () => {
     const view = render(() => createComponent(App, {}));
     disposeFixtures.push(async () => {
       view.unmount();
+      for (const reply of unanswered.splice(0)) reply();
       await settleApp(3);
     });
     flush();
@@ -2690,6 +2696,74 @@ describe("the mounted app restores the saved session at startup", () => {
 
   const alphaId = `${workspace}::alpha.md`;
   const betaId = `${workspace}::beta.md`;
+
+  // MRK-338: what `window` keeps after the app closes keeps the whole app with it.
+  describe("an app taken off the page", () => {
+    const text = () => mounted.state!.paneManager.activePane().editorContent();
+    const edit = (content: string) => window.dispatchEvent(new CustomEvent("e2e:simulate-edit", { detail: { iter: 0, content } }));
+
+    it("no longer answers the events of the memory check", async () => {
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      setTabSession({ tabs: [persistedTab(workspace, "alpha.md")], activeTabId: `${workspace}::alpha.md` }, sessionKey);
+      await mountApp();
+      edit("while open");
+      flush();
+      expect(text()).toBe("while open");
+      window.dispatchEvent(new CustomEvent("e2e:reset"));
+      flush();
+      expect(text()).toBe("");
+      edit("last text");
+      flush();
+
+      cleanup();
+      await settleApp(3);
+      edit("after the end");
+      flush();
+      expect(text()).toBe("last text");
+      window.dispatchEvent(new CustomEvent("e2e:reset"));
+      flush();
+      expect(text()).toBe("last text");
+    }, APP_TIMEOUT);
+
+    it("leaves no listener of its own on the window or the document", async () => {
+      // The first app also starts what the libraries keep once for the whole page.
+      await mountApp();
+      cleanup();
+      await settleApp(3);
+      // A listener is one by its event, function and phase; `once` and `signal` take it out too.
+      type Kept = { target: EventTarget; type: string; listener: unknown; capture: boolean };
+      const kept: Kept[] = [];
+      const drop = (one: Kept) => { const at = kept.findIndex((other) => sameListener(one, other)); if (at >= 0) kept.splice(at, 1); };
+      const sameListener = (a: Kept, b: Kept) => a.target === b.target && a.type === b.type && a.listener === b.listener && a.capture === b.capture;
+      const captureOf = (options: unknown) => typeof options === "object" && options !== null ? Boolean((options as AddEventListenerOptions).capture) : Boolean(options);
+      for (const target of [window, document]) {
+        const { addEventListener, removeEventListener } = target;
+        vi.spyOn(target, "addEventListener").mockImplementation((type: string, listener: unknown, options?: unknown) => {
+          const one = { target, type, listener, capture: captureOf(options) };
+          const { once, signal } = (typeof options === "object" && options !== null ? options : {}) as AddEventListenerOptions;
+          if (!signal?.aborted && !kept.some((other) => sameListener(one, other))) kept.push(one);
+          signal?.addEventListener("abort", () => drop(one));
+          addEventListener.call(target, type, listener as EventListener, options as AddEventListenerOptions);
+          if (once) addEventListener.call(target, type, () => drop(one), { once: true, capture: one.capture });
+        });
+        vi.spyOn(target, "removeEventListener").mockImplementation((type: string, listener: unknown, options?: unknown) => {
+          drop({ target, type, listener, capture: captureOf(options) });
+          removeEventListener.call(target, type, listener as EventListener, options as EventListenerOptions);
+        });
+      }
+      // With a document open, for its editor and its preview listen too.
+      setOpenRoots([{ id: workspace, path: workspace }]);
+      setTabSession({ tabs: [persistedTab(workspace, "alpha.md")], activeTabId: alphaId }, sessionKey);
+      await mountApp();
+      expect(mounted.state!.paneManager.activePane().tabs.activeTabId()).toBe(alphaId);
+      expect(document.querySelector(".preview-panel")).not.toBeNull();
+      expect(kept.map(({ type }) => type)).toContain("keydown");
+
+      cleanup();
+      await settleApp(3);
+      expect(kept.map(({ type }) => type)).toEqual([]);
+    }, APP_TIMEOUT);
+  });
 
   // MRK-137 — the real gesture: DOM event → TabBar → PaneView → AppShell →
   // handleCloseTab (app.tsx) → pane store. A middle button closes on
