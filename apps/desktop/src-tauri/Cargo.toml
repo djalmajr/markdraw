@@ -1,6 +1,6 @@
 [package]
 name = "markdraw"
-version = "0.27.0-1"
+version = "0.27.0-2"
 description = "Markdraw Desktop - AsciiDoc & Markdown viewer"
 edition = "2021"
 
@@ -68,6 +68,7 @@ rmcp = { version = "3", default-features = false, features = [
 # For typed HTTP header names/values when passing custom MCP auth headers.
 http = "1"
 getrandom = "0.3"
+sha2 = "0.10"
 # Parse Codex's `~/.codex/config.toml` (and per-project `.codex/config.toml`)
 # when discovering MCP servers other agent tools already configure (mcp_discovery.rs).
 # Already compiled transitively; declared direct so the module can `use toml`.

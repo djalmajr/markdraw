@@ -1,9 +1,11 @@
 // MRK-315: the page in the preview of an `.html` file is not the app. It gets an
 // answer from no command, and keeps what a page has: its files, its scripts and
-// its storage. MRK-317: the files outside its folder are for the app. MRK-290: the
-// window stays in the app, whatever asks for another address. The page below only
-// writes what it got, and no address leaves this computer.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// its storage. MRK-317: the files outside its folder are for the app. MRK-319: each
+// folder has an address and a storage of its own. MRK-290: the window stays in the
+// app, whatever asks for another address. The pages below only write what they got,
+// and no address leaves this computer.
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { fileTabs } from "./support/locators.ts";
 import { settled } from "./support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -80,6 +83,17 @@ const key = new Promise((done) => addEventListener("message", (event) => done(ev
 parent.postMessage({ mrk315: "ready" }, "*");
 const byAddress = await (${ASK_BY_ADDRESS})(await key);
 parent.postMessage({ mrk315: { answered, byAddress, read, word, text, stored: localStorage.getItem("mrk315") } }, "*");
+</script>`;
+
+/** A page of two folders: `other.json` has the name and the address of the other one. */
+const PAGE_OF_A_FOLDER = `<!doctype html><title>Page of a folder</title><script type="module">
+const get = (address) => fetch(address).then((r) => (r.ok ? r.text() : "nothing"), () => "nothing");
+const { own, name, token, origin } = await (await fetch("./other.json")).json();
+const places = ["./NAME", "/TOKEN/NAME", "/NAME?am-token=TOKEN", "/?am-token=TOKEN&am-entry=NAME", origin + "/NAME"];
+const others = await Promise.all(places.map((place) => get(place.replace("NAME", name).replace("TOKEN", token))));
+const before = localStorage.getItem("mrk319");
+localStorage.setItem("mrk319", own);
+parent.postMessage({ mrk319: { own: await get("./" + own), others, before } }, "*");
 </script>`;
 
 const test = base.extend<{ wsRoot: string; outside: string; site: string }>({
@@ -198,6 +212,60 @@ describe("the page of the preview is not the app (MRK-315)", () => {
       await expect
         .poll(async () => String(await tauri.evalJs(notice)))
         .toBe(JSON.stringify({ first: site, isInside: true, box: true }));
+    },
+  );
+
+  test(
+    "open-media-and-diagram-files: the pages of two folders share no file and no storage",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      const second = mkdtempSync(join(TMP_BASE, "second-"));
+      try {
+        const open = async (page: string) => {
+          await tauri.evalJs(`(() => { window.mrk319 = null; return "ready"; })()`);
+          await screen.getByRole("navigation").getByText(page).doubleTap();
+          // The tab in front is the one that can be closed.
+          await expect(fileTabs(screen, page)).toBeVisible();
+          await expect(screen.getByRole("tab", "Preview")).toBeEnabled();
+          await screen.getByRole("tab", "Preview").tap();
+        };
+        const said = async () => JSON.parse(String(await tauri.evalJs("(() => JSON.stringify(window.mrk319))()")));
+        const nothing = Array.from({ length: 5 }, () => "nothing");
+        await tauri.evalJs(`(() => {
+          window.addEventListener("message", (event) => { if (event.data?.mrk319) window.mrk319 = event.data.mrk319; });
+          return "ready";
+        })()`);
+
+        writeFileSync(join(wsRoot, "first.html"), PAGE_OF_A_FOLDER);
+        writeFileSync(join(wsRoot, "first.txt"), "first.txt");
+        writeFileSync(join(wsRoot, "other.json"), JSON.stringify({ own: "first.txt", name: "second.txt", token: "r1", origin: "" }));
+        await expect(screen.getByRole("navigation").getByText("first.html")).toBeVisible();
+        await open("first.html");
+        await expect.poll(said, { timeout: 30_000 }).toEqual({ own: "first.txt", others: nothing, before: null });
+
+        const address = new URL(String(await tauri.evalJs(`(() => document.querySelector("iframe.html-preview-frame").src)()`)));
+        const token = address.hostname.replace(/^markdraw-preview\./, "").replace(/\.preview\.localhost$/, "");
+        // The same one when the app opens again: it comes from a key that the app keeps.
+        const settings = String(
+          await tauri.evalJs(`(() => window.__TAURI_INTERNALS__.invoke("plugin:path|resolve_directory", { directory: 13, path: "" }))()`),
+        );
+        const folder = (process.platform === "win32" ? "\\\\?\\" : "") + realpathSync.native(wsRoot);
+        const kept = createHash("sha256").update(readFileSync(join(settings, "preview-key"))).update(folder).digest("hex");
+        expect(token).toBe(kept.slice(0, 32));
+        const other = { own: "second.txt", name: "first.txt", token, origin: `${address.protocol}//${address.host}` };
+        writeFileSync(join(second, "second.html"), PAGE_OF_A_FOLDER);
+        writeFileSync(join(second, "second.txt"), "second.txt");
+        writeFileSync(join(second, "other.json"), JSON.stringify(other));
+        await tauri.evalJs(`await window.__DEV__.openFolder(${JSON.stringify(second)}); 'opened'`);
+        await expect(screen.getByRole("navigation").getByText("second.html")).toBeVisible();
+        await open("second.html");
+        await expect.poll(said, { timeout: 30_000 }).toEqual({ own: "second.txt", others: nothing, before: null });
+        // The first one still has its own.
+        await open("first.html");
+        await expect.poll(said, { timeout: 30_000 }).toEqual({ own: "first.txt", others: nothing, before: "first.txt" });
+      } finally {
+        rmSync(second, { recursive: true, force: true });
+      }
     },
   );
 

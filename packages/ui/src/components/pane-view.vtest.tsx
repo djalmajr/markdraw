@@ -304,7 +304,7 @@ describe("PaneView resolved HTML navigation", () => {
     selectFile({ name: "my página.html", path: "other/my página.html", kind: "file" });
     setRoot("root-1");
     flush();
-    await vi.waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("am-token=r0&v=0"));
+    await vi.waitFor(() => expect(container.querySelector("iframe")?.getAttribute("src")).toContain("?v=0"));
     expect(container.querySelector("iframe")!.getAttribute("src")).not.toContain("#");
     selectFile({ name: "my página.html", path: "sub/my página.html", kind: "file" });
     setRoot("root-0");

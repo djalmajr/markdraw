@@ -58,7 +58,7 @@ const RELEASE: Record<string, Record<string, string>> = {
   "frame-src": {
     "'self'": "the page of the drawing",
     "markdraw-preview:": "the preview of an .html file, on Linux and macOS",
-    "http://markdraw-preview.page.localhost": "the same, on Windows",
+    "http://*.preview.localhost": "the same, on Windows, where each folder has a host of its own",
     "https://www.youtube.com": PLAYER,
     "https://player.vimeo.com": PLAYER,
     "https://www.figma.com": PLAYER,

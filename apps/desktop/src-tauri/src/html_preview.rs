@@ -7,11 +7,16 @@
 //! encodes the whole path as one opaque segment, so a page's **root-absolute**
 //! URLs (`/index.js`, `/assets/app.css`, importmap `~/` → `/`) resolve against
 //! the asset origin root (the filesystem root), not the project folder — they
-//! 404. Here every preview gets its own origin `markdraw-preview://<token>`,
-//! whose root maps to the file's directory, so `/index.js` → `<dir>/index.js`
-//! and ES modules / importmaps / hash routing all work.
+//! 404. Here every served directory gets an origin of its own (`origin`), whose
+//! root maps to it, so `/index.js` → `<dir>/index.js` and ES modules /
+//! importmaps / hash routing all work.
 //!
 //! ## Isolation
+//! The host of a request, and nothing else in it, says which directory answers,
+//! on the three systems. So a page asks for the files of its own directory with
+//! any path and any query, and its storage is its own. The token in the host is
+//! random (`new_token`), so a page cannot guess the address of another directory.
+//!
 //! The previewed page lives in an origin of its own (`origin`), distinct from
 //! the app's. The frontend frames it sandboxed (`allow-scripts
 //! allow-same-origin`, where "same-origin" means the preview's OWN origin, not
@@ -33,23 +38,26 @@ use std::sync::{Mutex, OnceLock};
 
 use percent_encoding::percent_decode_str;
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use tauri::http::{Request, Response};
 use tauri::{AppHandle, Manager, Runtime};
 
-/// The custom URI scheme. App-namespaced to avoid collisions; the frontend
-/// builds `markdraw-preview://<token>/<file>` URLs against this.
+/// The custom URI scheme. App-namespaced to avoid collisions; the frontend adds
+/// the file to the address that `origin` makes with it.
 pub const SCHEME: &str = "markdraw-preview";
 
-/// The host of every preview on Windows, as `serve` gets it: the engine opens
-/// `http://<scheme>.<host>` there. The extra label keeps the address apart from
-/// the ones of the app. Keep it (`page_access.rs`).
-pub const WINDOWS_HOST: &str = "page.localhost";
+/// What comes after the token in the host on Windows, as `serve` gets it: the
+/// engine opens `http://<scheme>.<token>.preview.localhost` there. The extra
+/// labels keep the address apart from the ones of the app (`page_access.rs`), and
+/// from the one of a file (`local_files.rs`): the policy of the window tells the
+/// two by this name.
+const WINDOWS_HOST_END: &str = ".preview.localhost";
 
 /// The name to register the scheme with. Tauri compares it with the scheme of a
 /// page letter by letter, and an engine does not: it serves the page all the same
 /// and writes the scheme in lower case. The capitals keep the address of a
 /// preview apart from the ones of the app. On Windows the name is part of a host,
-/// compared as written, and `WINDOWS_HOST` does this work.
+/// compared as written, and `WINDOWS_HOST_END` does this work.
 pub const fn registered_name() -> &'static str {
     if cfg!(windows) {
         SCHEME
@@ -61,10 +69,58 @@ pub const fn registered_name() -> &'static str {
 /// Where the pages of `token` are, with no path.
 pub fn origin(token: &str, windows: bool) -> String {
     if windows {
-        format!("http://{SCHEME}.{WINDOWS_HOST}")
+        format!("http://{SCHEME}.{token}{WINDOWS_HOST_END}")
     } else {
         format!("{SCHEME}://{token}")
     }
+}
+
+/// The token in the host of a request: the reverse of `origin`, after the engine
+/// layer made `<scheme>://<host>` of the address on Windows.
+fn token_of(host: &str, windows: bool) -> Option<&str> {
+    if windows {
+        host.strip_suffix(WINDOWS_HOST_END)
+    } else {
+        Some(host)
+    }
+}
+
+/// The secret of this computer that the tokens are made with.
+type Key = [u8; 32];
+
+/// The key in `file`, or a new one that is kept there.
+fn kept_key(file: &Path) -> std::io::Result<Key> {
+    let kept = std::fs::read(file).ok().and_then(|key| key.try_into().ok());
+    if let Some(key) = kept {
+        return Ok(key);
+    }
+    let key = new_key()?;
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    crate::safe_write::write_beside_copies(file, &key, || ())?;
+    Ok(key)
+}
+
+fn new_key() -> std::io::Result<Key> {
+    let mut key = Key::default();
+    getrandom::fill(&mut key)?;
+    Ok(key)
+}
+
+/// The token of a directory: always the same one on this computer, because what a
+/// page keeps in the engine belongs to its address, and not one that a page can
+/// find out. In digits and lower case letters: a host has no others.
+fn token_for(key: &Key, dir: &Path) -> String {
+    let hash = Sha256::new()
+        .chain_update(key)
+        .chain_update(dir.as_os_str().as_encoded_bytes())
+        .finalize();
+    // Half of it. A whole one could be continued with more text without the key.
+    hash[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Query marker the CSS-module transform appends to a rewritten import so the
@@ -78,11 +134,41 @@ const CSS_MODULE_MARKER: &str = "markdraw-css-module";
 #[derive(Default)]
 pub struct HtmlPreviewState {
     inner: Mutex<Inner>,
+    key_file: OnceLock<PathBuf>,
+    key: OnceLock<Key>,
+}
+
+impl HtmlPreviewState {
+    /// `folder` is where the app keeps its settings. Without this, or when the
+    /// folder takes no file, the tokens are only of this session.
+    pub fn keep_key_in(&self, folder: &Path) {
+        let _ = self.key_file.set(folder.join("preview-key"));
+    }
+
+    /// The previewed folder can have the settings of the app inside.
+    fn is_key(&self, file: &Path) -> bool {
+        let is_key = |key| crate::safe_write::is_same_file(file, key);
+        self.key_file.get().is_some_and(|key| is_key(key))
+    }
+
+    fn token(&self, dir: &Path) -> Result<String, String> {
+        let key = match self.key.get() {
+            Some(key) => *key,
+            None => {
+                let kept = self.key_file.get().map(|file| kept_key(file));
+                let key = match kept {
+                    Some(Ok(key)) => key,
+                    _ => new_key().map_err(|e| e.to_string())?,
+                };
+                *self.key.get_or_init(|| key)
+            }
+        };
+        Ok(token_for(&key, dir))
+    }
 }
 
 #[derive(Default)]
 struct Inner {
-    next_id: u64,
     by_token: HashMap<String, PathBuf>,
     by_dir: HashMap<PathBuf, String>,
     /// token → (normalized rel path → live content). Nested by rel so two
@@ -91,13 +177,6 @@ struct Inner {
     /// root — can each carry their own unsaved buffer (split-pane previews) and
     /// dropping one preview's overlay never clobbers the other's.
     overlay: HashMap<String, HashMap<String, String>>,
-    /// Most recently registered/refreshed preview — the LAST fallback for
-    /// Windows requests that carry no token anywhere. A module loaded via
-    /// referer recovery (`/index.js`) refers its own imports without a token
-    /// (`/pages/a.js` ← referer `/index.js`), so import CASCADES need an
-    /// origin-wide default. One preview is active at a time in practice;
-    /// the referer path still wins for the page's direct assets.
-    active_token: Option<String>,
 }
 
 /// What `html_preview_register` hands back to the frontend: the directory's
@@ -142,7 +221,7 @@ fn html_is_self_rooted(html: &str) -> bool {
     importmap.is_match(html) || root_abs.is_match(html)
 }
 
-/// Register the previewed file and return its (stable, per-session) token plus
+/// Register the previewed file and return its (stable) token plus
 /// the entry path relative to whatever directory ended up serving it.
 ///
 /// `root` is the workspace folder the file was opened under; `rel` is the
@@ -191,13 +270,11 @@ pub fn html_preview_register(
     let token = if let Some(token) = inner.by_dir.get(&serve_dir).cloned() {
         token
     } else {
-        let token = format!("r{}", inner.next_id);
-        inner.next_id += 1;
+        let token = state.token(&serve_dir)?;
         inner.by_token.insert(token.clone(), serve_dir.clone());
         inner.by_dir.insert(serve_dir, token.clone());
         token
     };
-    inner.active_token = Some(token.clone());
     Ok(PreviewTarget {
         origin: origin(&token, cfg!(windows)),
         token,
@@ -217,7 +294,6 @@ pub fn html_preview_set_overlay(
 ) {
     let mut inner = state.inner.lock().unwrap();
     if inner.by_token.contains_key(&token) {
-        inner.active_token = Some(token.clone());
         inner
             .overlay
             .entry(token)
@@ -245,89 +321,6 @@ pub fn html_preview_clear_overlay(
     }
 }
 
-/// Split a cleaned path into (first segment, rest) — the Windows/WebView2
-/// request shape, where the custom scheme folds into a fixed host
-/// (`http://markdraw-preview.page.localhost/...`) and the
-/// preview token travels as the FIRST path segment instead of the host.
-fn token_from_path(cleaned: &str) -> (String, String) {
-    match cleaned.split_once('/') {
-        Some((token, rest)) => (token.to_string(), rest.to_string()),
-        None => (cleaned.to_string(), String::new()),
-    }
-}
-
-/// Resolve which registered token a request belongs to, plus the file path
-/// under it. Shapes, in resolution order:
-///
-/// 1. macOS/Linux navigate the bare scheme — the token IS the host.
-/// 2. The entry DOCUMENT is loaded at the origin ROOT with the token in the
-///    query (`/?am-token=r0&am-entry=index.html`), so SPAs whose router
-///    matches `location.pathname` see `/` — a token-leading path would never
-///    match their routes.
-/// 3. Windows folds the scheme into a fixed host and the token leads the
-///    path (`/r0/index.html`).
-/// 4. Windows + a page URL that is ROOT-ABSOLUTE (`/index.css`): the token
-///    never makes it into the request path, so it is recovered from the
-///    Referer (same-origin subresource requests always carry the full
-///    referring URL — including the doc's `am-token` query) and the WHOLE
-///    path is the file path.
-fn resolve_request(
-    is_registered: &dyn Fn(&str) -> bool,
-    host: &str,
-    cleaned: &str,
-    query_token: Option<&str>,
-    referer_candidates: &[String],
-    active_token: Option<&str>,
-) -> (String, String) {
-    if is_registered(host) {
-        return (host.to_string(), cleaned.to_string());
-    }
-    if let Some(qt) = query_token {
-        if is_registered(qt) {
-            return (qt.to_string(), cleaned.to_string());
-        }
-    }
-    let (head, rest) = token_from_path(cleaned);
-    if is_registered(&head) {
-        return (head, rest);
-    }
-    for candidate in referer_candidates {
-        if is_registered(candidate) {
-            return (candidate.clone(), cleaned.to_string());
-        }
-    }
-    // Import CASCADES on Windows: a module recovered via referer
-    // (`/index.js`) refers ITS imports without a token either, so the last
-    // resort is the most recently active preview.
-    if let Some(active) = active_token {
-        return (active.to_string(), cleaned.to_string());
-    }
-    (head, rest)
-}
-
-/// Candidate tokens from a Referer URL: its `am-token` query param (the
-/// root-served document shape), its host (macOS shape) and its first path
-/// segment (Windows path shape). The caller validates against the registry.
-fn referer_token_candidates(headers: &tauri::http::HeaderMap) -> Vec<String> {
-    let Some(raw) = headers.get("referer").and_then(|v| v.to_str().ok()) else {
-        return Vec::new();
-    };
-    let Ok(uri) = raw.parse::<tauri::http::Uri>() else {
-        return Vec::new();
-    };
-    let decoded = percent_decode_str(uri.path()).decode_utf8_lossy();
-    let (head, _) = token_from_path(&clean_rel(&decoded));
-    let mut out: Vec<String> = Vec::new();
-    if let Some(t) = uri.query().and_then(|q| query_param(q, "am-token")) {
-        out.push(t);
-    }
-    if let Some(h) = uri.host() {
-        out.push(h.to_string());
-    }
-    out.push(head);
-    out
-}
-
 /// Extract a query parameter's percent-decoded value from a raw query string.
 fn query_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|pair| {
@@ -337,7 +330,8 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 }
 
 /// The file to serve once the token is known: the request path when it has
-/// one, else the `am-entry` query param (the root-served document shape),
+/// one, else the `am-entry` query param (a page served at `/` so that its path router
+/// matches the root route; the frontend names its file there),
 /// else the conventional `index.html`.
 fn effective_rel(rel: String, query: &str) -> String {
     if !rel.is_empty() {
@@ -349,48 +343,35 @@ fn effective_rel(rel: String, query: &str) -> String {
         .unwrap_or_else(|| "index.html".to_string())
 }
 
-/// Serve one preview request (see `resolve_request` for the URL shapes).
+/// Serve one preview request, for the directory that its host names (`origin`).
 /// Registered on the Tauri builder; runs on Tauri's protocol thread (blocking
 /// file IO is fine — preview assets are small and local).
-pub fn serve<R: Runtime>(app: &AppHandle<R>, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+pub fn serve<R: Runtime>(
+    app: &AppHandle<R>,
+    request: Request<Vec<u8>>,
+    windows: bool,
+) -> Response<Vec<u8>> {
     let state = app.state::<HtmlPreviewState>();
     let uri = request.uri();
+    let Some(token) = uri.host().and_then(|host| token_of(host, windows)) else {
+        return not_found();
+    };
     // Path arrives percent-encoded; decode, then lexically strip `..`/`.`/root.
     let decoded = percent_decode_str(uri.path()).decode_utf8_lossy();
-    let host = uri.host().unwrap_or("").to_string();
-    let cleaned = clean_rel(&decoded);
     let query = uri.query().unwrap_or("");
-    let query_token = query_param(query, "am-token");
-    let referer_candidates = referer_token_candidates(request.headers());
-    let (token, rel) = {
-        let inner = state.inner.lock().unwrap();
-        let is_registered = |t: &str| inner.by_token.contains_key(t);
-        // No page at any other host.
-        if host != WINDOWS_HOST && !is_registered(&host) {
-            return not_found();
-        }
-        resolve_request(
-            &is_registered,
-            &host,
-            &cleaned,
-            query_token.as_deref(),
-            &referer_candidates,
-            inner.active_token.as_deref(),
-        )
-    };
-    let rel = effective_rel(rel, query);
+    let rel = effective_rel(clean_rel(&decoded), query);
 
     // A rewritten CSS-module import (see rewrite_css_module_imports) asks for
     // the `.css` as a JS module exporting a constructable stylesheet.
     let as_css_module = query.contains(CSS_MODULE_MARKER);
 
     let inner = state.inner.lock().unwrap();
-    let Some(root) = inner.by_token.get(&token).cloned() else {
+    let Some(root) = inner.by_token.get(token).cloned() else {
         return not_found();
     };
     // Live overlay wins for the open file (shows unsaved edits). The entry doc
     // is HTML, never a CSS module or JS, so serve it verbatim.
-    if let Some(content) = inner.overlay.get(&token).and_then(|m| m.get(&rel)) {
+    if let Some(content) = inner.overlay.get(token).and_then(|m| m.get(&rel)) {
         return ok(
             inject_preview_chrome(content).into_bytes(),
             content_type_for("page.html"),
@@ -404,7 +385,7 @@ pub fn serve<R: Runtime>(app: &AppHandle<R>, request: Request<Vec<u8>>) -> Respo
     let Ok(canon) = std::fs::canonicalize(&candidate) else {
         return not_found();
     };
-    if !canon.starts_with(&root) {
+    if !canon.starts_with(&root) || state.is_key(&canon) {
         return not_found();
     }
     let Ok(bytes) = std::fs::read(&canon) else {
@@ -626,96 +607,27 @@ fn not_found() -> Response<Vec<u8>> {
         .unwrap()
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod pages;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn resolve_request_handles_all_url_shapes() {
-        let is_reg = |t: &str| t == "r0" || t == "r1";
-        // macOS: token = host.
-        assert_eq!(
-            resolve_request(&is_reg, "r0", "index.html", None, &[], None),
-            ("r0".to_string(), "index.html".to_string())
-        );
-        // Root-served document: empty path, token in the query. The path stays
-        // `/` so SPA path routers match their root route.
-        assert_eq!(
-            resolve_request(&is_reg, "page.localhost", "", Some("r0"), &[], None),
-            ("r0".to_string(), String::new())
-        );
-        // An UNREGISTERED query token must not hijack resolution.
-        assert_eq!(
-            resolve_request(&is_reg, "r1", "a.js", Some("zz"), &[], None),
-            ("r1".to_string(), "a.js".to_string())
-        );
-        // Windows: token leads the path.
-        assert_eq!(
-            resolve_request(
-                &is_reg,
-                "page.localhost",
-                "r0/assets/app.js",
-                None,
-                &[],
-                None,
-            ),
-            ("r0".to_string(), "assets/app.js".to_string())
-        );
-        // Windows + ROOT-ABSOLUTE page URL (/index.css): no token in the
-        // request — recovered from the Referer; the whole path is the file.
-        assert_eq!(
-            resolve_request(
-                &is_reg,
-                "page.localhost",
-                "index.css",
-                None,
-                &["page.localhost".to_string(), "r1".to_string()],
-                None,
-            ),
-            ("r1".to_string(), "index.css".to_string())
-        );
-        // No referer match → falls through (and 404s at the registry lookup).
-        assert_eq!(
-            resolve_request(
-                &is_reg,
-                "localhost",
-                "nope.css",
-                None,
-                &["zz".to_string()],
-                None
-            ),
-            ("nope.css".to_string(), String::new())
-        );
-        // Import CASCADE: a module loaded via referer recovery refers its own
-        // imports tokenlessly (referer "/index.js") — the ACTIVE preview
-        // catches them.
-        assert_eq!(
-            resolve_request(
-                &is_reg,
-                "page.localhost",
-                "pages/user-edit.js",
-                None,
-                &["page.localhost".to_string(), "index.js".to_string()],
-                Some("r1"),
-            ),
-            ("r1".to_string(), "pages/user-edit.js".to_string())
-        );
-    }
-
-    #[test]
     fn query_param_extracts_and_decodes() {
         assert_eq!(
-            query_param("am-token=r0&am-entry=index.html&v=3", "am-token"),
-            Some("r0".to_string())
+            query_param("am-entry=index.html&v=3", "am-entry"),
+            Some("index.html".to_string())
         );
         assert_eq!(
             query_param("am-entry=sub%2Fpage.html", "am-entry"),
             Some("sub/page.html".to_string())
         );
         // Mutation: matching by `contains` instead of exact key would let
-        // `am-token` answer for `token` (or vice versa).
-        assert_eq!(query_param("am-token=r0", "token"), None);
-        assert_eq!(query_param("v=1", "am-token"), None);
+        // `am-entry` answer for `entry` (or vice versa).
+        assert_eq!(query_param("am-entry=a.html", "entry"), None);
+        assert_eq!(query_param("v=1", "am-entry"), None);
     }
 
     #[test]
@@ -727,7 +639,7 @@ mod tests {
         );
         // Root-served document: `/` + am-entry → the registered entry file.
         assert_eq!(
-            effective_rel(String::new(), "am-token=r0&am-entry=demo.html&v=0"),
+            effective_rel(String::new(), "am-entry=demo.html&v=0"),
             "demo.html"
         );
         // am-entry is traversal-guarded like any other path.
@@ -736,39 +648,6 @@ mod tests {
             "etc/passwd"
         );
         assert_eq!(effective_rel(String::new(), "v=0"), "index.html");
-    }
-
-    #[test]
-    fn referer_candidates_lead_with_the_query_token() {
-        let mut headers = tauri::http::HeaderMap::new();
-        headers.insert(
-            "referer",
-            "http://markdraw-preview.page.localhost/?am-token=r7&am-entry=index.html&v=2"
-                .parse()
-                .unwrap(),
-        );
-        let candidates = referer_token_candidates(&headers);
-        // The explicit am-token is the most precise source — it must come
-        // before the host/path-head guesses.
-        assert_eq!(candidates.first().map(String::as_str), Some("r7"));
-        assert!(candidates.contains(&"markdraw-preview.page.localhost".to_string()));
-    }
-
-    #[test]
-    fn token_from_path_splits_first_segment() {
-        // Windows folds the scheme into a fixed host and moves the token into
-        // the path — first segment is the token, the rest is the file path.
-        assert_eq!(
-            token_from_path("r0/index.html"),
-            ("r0".to_string(), "index.html".to_string())
-        );
-        assert_eq!(
-            token_from_path("r0/assets/app.js"),
-            ("r0".to_string(), "assets/app.js".to_string())
-        );
-        // Root request → empty rel (caller defaults to index.html).
-        assert_eq!(token_from_path("r0"), ("r0".to_string(), String::new()));
-        assert_eq!(token_from_path(""), (String::new(), String::new()));
     }
 
     #[test]
@@ -937,36 +816,213 @@ mod tests {
         assert!(!is_html("style.css"));
     }
 
-    /// Registers a page as the frontend does, and asks for it at `address`.
-    fn status_at(address: &str) -> u16 {
-        let folder = tempfile::tempdir().unwrap();
-        std::fs::write(folder.path().join("page.html"), "<p>text</p>").unwrap();
-        let app = crate::page_access::guard(tauri::test::mock_builder())
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
-        let root = folder.path().to_string_lossy().into_owned();
-        let page = html_preview_register(app.state(), root, "page.html".into()).unwrap();
-        assert_eq!(page.token, "r0");
-        let request = Request::builder().uri(address).body(Vec::new()).unwrap();
-        serve(app.handle(), request).status().as_u16()
+    /// Folders with a page and a text each, in one session of the app.
+    struct Session {
+        app: tauri::App<tauri::test::MockRuntime>,
+        folders: tempfile::TempDir,
+    }
+
+    impl Session {
+        fn new() -> Self {
+            let app = crate::page_access::guard(tauri::test::mock_builder())
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let folders = tempfile::tempdir().unwrap();
+            Self { app, folders }
+        }
+
+        /// Opens the page of `folder` as the frontend does, and gives its token.
+        fn open(&self, folder: &str) -> String {
+            let root = self.folders.path().join(folder);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("page.html"), "<p>text</p>").unwrap();
+            std::fs::write(root.join(format!("{folder}.txt")), folder).unwrap();
+            let root = root.to_string_lossy().into_owned();
+            html_preview_register(self.app.state(), root, "page.html".into())
+                .unwrap()
+                .token
+        }
+
+        fn ask(&self, address: &str, referer: &str, windows: bool) -> (u16, String) {
+            // On Windows wry hands `http://<scheme>.<host>` over as `<scheme>://<host>`.
+            let address = address.replace("http://markdraw-preview.", "markdraw-preview://");
+            let request = Request::builder().uri(&address).header("referer", referer);
+            let request = request.body(Vec::new()).unwrap();
+            let answer = serve(self.app.handle(), request, windows);
+            let status = answer.status().as_u16();
+            (status, String::from_utf8(answer.into_body()).unwrap())
+        }
     }
 
     #[test]
-    fn a_page_is_served_at_its_own_address_and_at_no_other() {
-        // What each engine hands over for the address that `origin` gives.
-        assert_eq!(status_at("markdraw-preview://r0/page.html"), 200);
-        let on_windows = "markdraw-preview://page.localhost/page.html?am-token=r0";
-        assert_eq!(status_at(on_windows), 200);
-        for other in ["localhost", "localhost:81", "r1", "other.localhost"] {
-            let address = format!("markdraw-preview://{other}/page.html?am-token=r0");
-            assert_eq!(status_at(&address), 404, "{address}");
+    fn a_folder_answers_at_its_own_address_and_at_no_other() {
+        let session = Session::new();
+        let token = session.open("one");
+        let upper = token.to_uppercase();
+        for windows in [false, true] {
+            let at = |origin: &str| session.ask(&format!("{origin}/one.txt"), "", windows);
+            assert_eq!(at(&origin(&token, windows)), (200, "one".into()));
+            let unknown = (404, "Not Found".to_owned());
+            for other in [
+                // The address of the other systems.
+                origin(&token, !windows),
+                origin("r0", windows),
+                "http://markdraw-preview..preview.localhost".into(),
+                origin(&format!("{token}0"), windows),
+                origin(&token[1..], windows),
+                origin(&format!("a.{token}"), windows),
+                origin(&format!("{token}.a"), windows),
+                "http://markdraw-preview.page.localhost".into(),
+                "http://markdraw-preview.preview.localhost".into(),
+                "http://markdraw-preview.localhost".into(),
+                format!("http://markdraw-preview.{token}.page.localhost"),
+                format!("http://markdraw-preview.{token}.preview.localhost.example"),
+                format!("http://markdraw-preview.{token}.example"),
+            ] {
+                assert_eq!(at(&other), unknown, "{other}, windows: {windows}");
+            }
+            // Only one spelling: an engine writes the host of Windows in lower case.
+            assert_eq!(at(&origin(&upper, windows)), unknown, "{upper}");
+        }
+    }
+
+    #[test]
+    fn nothing_but_the_host_chooses_the_folder() {
+        let session = Session::new();
+        let one = session.open("one");
+        // The last one opened, and the last one that got a text.
+        let two = session.open("two");
+        html_preview_set_overlay(
+            session.app.state(),
+            two.clone(),
+            "unsaved.html".into(),
+            "typed".into(),
+        );
+        for windows in [false, true] {
+            let (mine, other) = (origin(&one, windows), origin(&two, windows));
+            assert_eq!(
+                session.ask(&format!("{other}/two.txt"), "", windows),
+                (200, "two".into())
+            );
+            for path in [
+                "/two.txt".to_owned(),
+                "/unsaved.html".into(),
+                format!("/{two}/two.txt"),
+                format!("//{two}/two.txt"),
+                "/../two/two.txt".into(),
+                "/%2e%2e/two/two.txt".into(),
+                "/..%2Ftwo%2Ftwo.txt".into(),
+                format!("/two.txt?am-token={two}"),
+                format!("/?am-token={two}&am-entry=two.txt"),
+                format!("/?am-entry=/{two}/two.txt"),
+                "/?am-entry=..%2Ftwo%2Ftwo.txt".into(),
+            ] {
+                let referers = [
+                    String::new(),
+                    format!("{other}/page.html"),
+                    format!("{mine}/?am-token={two}"),
+                    format!("{mine}/{two}/page.html"),
+                ];
+                for referer in referers {
+                    let found = session.ask(&format!("{mine}{path}"), &referer, windows);
+                    assert_eq!(found, (404, "Not Found".into()), "{path} {referer}");
+                }
+            }
+            // The same signs do not take a page away from its own folder.
+            let own = format!("{mine}/one.txt?am-token={two}");
+            let found = session.ask(&own, &format!("{other}/page.html"), windows);
+            assert_eq!(found, (200, "one".into()));
+        }
+    }
+
+    #[test]
+    fn a_folder_keeps_its_token_and_no_token_can_be_told_before() {
+        let session = Session::new();
+        let one = session.open("one");
+        let two = session.open("two");
+        assert_eq!(session.open("one"), one);
+        assert_eq!(session.open("two"), two);
+        let (mut all, mut any) = (u128::MAX, 0);
+        for _ in 0..64 {
+            // The first of a session, every time.
+            let token = Session::new().open("one");
+            let of_a_host = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+            assert!(token.len() == 32 && token.chars().all(of_a_host), "{token}");
+            let bits = u128::from_str_radix(&token, 16).unwrap();
+            all &= bits;
+            any |= bits;
+        }
+        // Each of the 128 bits was seen both ways.
+        assert_eq!((all, any), (0, u128::MAX));
+    }
+
+    /// What a page keeps in the engine belongs to its address.
+    #[test]
+    fn a_folder_has_the_same_token_when_the_app_opens_again() {
+        let session = Session::new();
+        let settings = session.folders.path().join("settings").join("app");
+        let state = |folder: &Path| {
+            let state = HtmlPreviewState::default();
+            state.keep_key_in(folder);
+            state
+        };
+        let of_session = session.app.state::<HtmlPreviewState>();
+        of_session.keep_key_in(&settings);
+        let token = session.open("one");
+        let one = std::fs::canonicalize(session.folders.path().join("one")).unwrap();
+        assert_eq!(state(&settings).token(&one).unwrap(), token);
+        assert_ne!(state(&settings).token(&one.join("in")).unwrap(), token);
+        let elsewhere = session.folders.path().join("other computer");
+        assert_ne!(state(&elsewhere).token(&one).unwrap(), token);
+
+        // A key that was cut is not used: a new one takes its place.
+        std::fs::write(settings.join("preview-key"), "short").unwrap();
+        let again = state(&settings).token(&one).unwrap();
+        assert_ne!(again, token);
+        assert_eq!(state(&settings).token(&one).unwrap(), again);
+        let kept = std::fs::read(settings.join("preview-key")).unwrap();
+        assert_eq!(kept.len(), 32);
+
+        // The preview opens also when nothing can be kept.
+        let blocked = state(&settings.join("preview-key"));
+        let of_now = blocked.token(&one).unwrap();
+        assert_eq!(blocked.token(&one).unwrap(), of_now);
+        assert_ne!(of_now, again);
+    }
+
+    #[test]
+    fn no_page_reads_the_key() {
+        let session = Session::new();
+        let settings = session.folders.path().join("home/settings");
+        let of_session = session.app.state::<HtmlPreviewState>();
+        of_session.keep_key_in(&settings);
+        let home = session.open("home");
+        std::fs::hard_link(settings.join("preview-key"), settings.join("other name")).unwrap();
+        std::fs::write(settings.join("other"), "text").unwrap();
+        for windows in [false, true] {
+            let ask = |name: &str| {
+                let address = format!("{}/settings/{name}", origin(&home, windows));
+                session.ask(&address, "", windows)
+            };
+            assert_eq!(ask("other"), (200, "text".into()));
+            for key in [
+                "preview-key",
+                "PREVIEW-KEY",
+                "other%20name",
+                "./preview-key?a",
+            ] {
+                assert_eq!(ask(key), (404, "Not Found".into()), "{key}");
+            }
         }
     }
 
     #[test]
     fn the_origin_of_a_page_on_each_system() {
-        assert_eq!(origin("r0", false), "markdraw-preview://r0");
-        assert_eq!(origin("r0", true), "http://markdraw-preview.page.localhost");
+        assert_eq!(origin("0a1b", false), "markdraw-preview://0a1b");
+        assert_eq!(
+            origin("0a1b", true),
+            "http://markdraw-preview.0a1b.preview.localhost"
+        );
     }
 
     #[test]

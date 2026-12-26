@@ -675,7 +675,7 @@ describe("the preview of an HTML file", () => {
     expect([frame(container), pushed]).toEqual([null, []]);
     setContent("<p>one</p>");
     await settle(420);
-    expect([frame(container)?.getAttribute("src"), pushed]).toEqual(["markdraw-preview://t/?am-token=t&am-entry=a.html&v=0", ["<p>one</p>"]]);
+    expect([frame(container)?.getAttribute("src"), pushed]).toEqual(["markdraw-preview://t/?am-entry=a.html&v=0", ["<p>one</p>"]]);
     setContent(`${held}<p>two</p>`);
     await settle(420);
     expect([frame(container), pushed]).toEqual([null, ["<p>one</p>"]]);

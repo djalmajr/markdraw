@@ -35,7 +35,7 @@ use crate::{html_preview, local_files};
 pub fn guard<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder
         .register_uri_scheme_protocol(html_preview::registered_name(), |ctx, request| {
-            html_preview::serve(ctx.app_handle(), request)
+            html_preview::serve(ctx.app_handle(), request, cfg!(windows))
         })
         .register_asynchronous_uri_scheme_protocol(
             local_files::registered_name(),
@@ -200,7 +200,7 @@ mod linux {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::{json, Value};
     use tauri::ipc::{Channel, InvokeBody};
@@ -231,6 +231,12 @@ mod tests {
 
     /// The preview in the forms of both systems, the pages it can make, and others.
     const OUTSIDE: &[&str] = &[
+        "http://markdraw-preview.0a1b.preview.localhost",
+        "http://markdraw-preview.0a1b.preview.localhost/page.html?v=0",
+        "https://markdraw-preview.0a1b.preview.localhost",
+        "http://markdraw-preview.preview.localhost",
+        "blob:http://markdraw-preview.0a1b.preview.localhost/0a",
+        "http://asset.0a1b.preview.localhost/page.html",
         "http://markdraw-preview.page.localhost",
         "http://markdraw-preview.page.localhost/page.html?am-token=r0&v=0",
         "https://markdraw-preview.page.localhost",
@@ -323,9 +329,14 @@ mod tests {
 
     #[test]
     fn the_preview_and_every_other_page_give_none() {
-        let (_app, window) = app();
-        let this_system = html_preview::origin("r0", cfg!(windows));
-        for from in OUTSIDE.iter().copied().chain([this_system.as_str()]) {
+        let (app, window) = app();
+        // The address that a page really has on this system.
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_str().unwrap().to_owned();
+        let page = html_preview::html_preview_register(app.state(), root, "page.html".into());
+        let page = serde_json::to_value(page.unwrap()).unwrap();
+        let this_system = page["origin"].as_str().unwrap();
+        for from in OUTSIDE.iter().copied().chain([this_system]) {
             for (command, body) in commands() {
                 // A header is the page's to write, and changes nothing.
                 for headers in [&[][..], &[("origin", APP[0])]] {
@@ -343,7 +354,7 @@ mod tests {
         let (_app, window) = app();
         let body = json!({ "channel": "__CHANNEL__:7" });
         ask(&window, APP[0], "send_large", body, &[]).unwrap();
-        for from in ["http://markdraw-preview.page.localhost", APP[0]] {
+        for from in ["http://markdraw-preview.0a1b.preview.localhost", APP[0]] {
             let fetch = "plugin:__TAURI_CHANNEL__|fetch";
             let answer = ask(
                 &window,
@@ -416,6 +427,11 @@ mod tests {
         ("https://127.0.0.1:2444/", false, false),
         // The preview is for a frame.
         ("markdraw-preview://r0/page.html", false, false),
+        (
+            "http://markdraw-preview.0a1b.preview.localhost/",
+            false,
+            false,
+        ),
         ("http://markdraw-preview.page.localhost/", false, false),
         ("https://example.com/", false, false),
         ("file:///etc/hosts", false, false),
@@ -503,7 +519,7 @@ mod tests {
 
     /// In a real page, in a webview of no window.
     #[cfg(target_os = "linux")]
-    mod engine {
+    pub(crate) mod engine {
         use super::super::{guard, home, html_preview, linux};
         use crate::page_ends::tests::in_its_own_program;
         use gtk::glib;
@@ -535,7 +551,7 @@ mod tests {
             request.finish(&stream, body.len() as i64, Some(kind));
         }
 
-        struct Window {
+        pub(crate) struct Window {
             view: WebView,
             loads: Rc<Cell<usize>>,
         }
@@ -578,7 +594,7 @@ mod tests {
                 window
             }
 
-            fn title(&self) -> String {
+            pub(crate) fn title(&self) -> String {
                 self.view.title().unwrap_or_default().to_string()
             }
 
@@ -594,7 +610,7 @@ mod tests {
                 }
             }
 
-            fn until(&self, what: &str, done: impl Fn() -> bool) {
+            pub(crate) fn until(&self, what: &str, done: impl Fn() -> bool) {
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while !done() {
                     let (address, title) = (self.address(), self.title());
@@ -603,7 +619,7 @@ mod tests {
                 }
             }
 
-            fn script(&self, script: &str) {
+            pub(crate) fn script(&self, script: &str) {
                 let cancellable = None::<&gtk::gio::Cancellable>;
                 self.view
                     .evaluate_javascript(script, None, None, cancellable, |_| {});
@@ -712,7 +728,7 @@ mod tests {
 
         /// A real app with its real schemes, in a window that is not shown. It
         /// keeps nothing on the disk.
-        fn real_app() -> (tauri::App, Window) {
+        pub(crate) fn real_app() -> (tauri::App, Window) {
             let mut context = crate::tauri_context();
             context.config_mut().build.dev_url = None;
             context.config_mut().app.windows.clear();
@@ -734,6 +750,11 @@ mod tests {
                 loads: Rc::default(),
             };
             window.until("the app", || window.title() == "app");
+            // The policy of the window refuses the script in the page.
+            window.script(
+                "onmessage = (event) => { document.title = event.data; };
+                window.show = (address) => { document.querySelector('iframe').src = address; };",
+            );
             (app, window)
         }
 

@@ -31,7 +31,9 @@ on:
       - "tests/e2e/tauri/rename-same-name-in-two-folders.e2e.ts"
       - "tests/e2e/tauri/document-keeps-its-folder.e2e.ts"
       - "tests/e2e/tauri/preview-has-no-commands.e2e.ts"
+      - "apps/desktop/src-tauri/tauri.conf.json"
       - "apps/desktop/src-tauri/src/page_access.rs"
+      - "packages/ui/src/components/html-preview.tsx"
       - "apps/desktop/src-tauri/src/html_preview.rs"
       - "apps/desktop/src-tauri/src/local_files.rs"
 

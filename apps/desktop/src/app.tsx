@@ -2431,14 +2431,13 @@ export function App() {
   // rendering) and pushes the live editor buffer as an overlay. See
   // src-tauri/src/html_preview.rs for the isolation model.
   const htmlPreviewHost = {
-    // WebView2 can't navigate bare custom schemes — on Windows Tauri serves
-    // them at one FIXED host that can't carry the token (it rides the
-    // `am-token` query instead). On macOS/Linux the token IS the host. Either
-    // way the doc loads at path `/` so SPA path routers match their root
-    // route. `register` answers with the same address, and that one is used.
+    // Each served directory has an origin of its own, with the token in the
+    // host. WebView2 can't navigate bare custom schemes, so on Windows the
+    // scheme is a part of the host too. `register` answers with the same
+    // address, and that one is used.
     docOrigin: (token: string) =>
       navigator.platform.startsWith("Win")
-        ? "http://markdraw-preview.page.localhost"
+        ? `http://markdraw-preview.${token}.preview.localhost`
         : `markdraw-preview://${token}`,
     async register(rootId: string, fileRelPath: string) {
       const rootPath = rootPaths().get(rootId);

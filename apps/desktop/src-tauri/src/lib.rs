@@ -76,7 +76,9 @@ use ai_index::{
 // (root-absolute paths, ES modules, importmaps, hash routing). Commands
 // imported by simple name so the IPC-contract check sees them registered.
 mod html_preview;
-use html_preview::{html_preview_clear_overlay, html_preview_register, html_preview_set_overlay};
+use html_preview::{
+    html_preview_clear_overlay, html_preview_register, html_preview_set_overlay, HtmlPreviewState,
+};
 // Which pages may give commands, and where the window may go.
 mod local_files;
 mod page_access;
@@ -2179,7 +2181,10 @@ pub fn run() {
             // for live-state and approval events, before the endpoint can
             // accept a single call.
             match app.path().app_config_dir() {
-                Ok(directory) => registry.configure(&directory),
+                Ok(directory) => {
+                    registry.configure(&directory);
+                    app.state::<HtmlPreviewState>().keep_key_in(&directory);
+                }
                 Err(_) => eprintln!("Markdraw MCP settings directory unavailable; masking stays on"),
             }
             registry.attach_window(mcp_server::tauri_main(app.handle().clone()));
