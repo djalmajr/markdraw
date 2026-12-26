@@ -131,6 +131,7 @@ const guideSections = [
       image("/screenshots/desktop-image-viewer.png", "guide_media_zoom_caption", "guide_media_zoom_caption"),
       h3("guide_media_inline_h3"),
       p("guide_media_inline_p"),
+      p("guide_media_names_p"),
     ],
   },
   {
@@ -139,6 +140,7 @@ const guideSections = [
     blocks: [
       p("guide_tabs_p1"),
       p("guide_tabs_p2"),
+      p("guide_tabs_trash_p"),
       image("/screenshots/desktop-preview-tabs.png", "guide_tabs_alt", "guide_tabs_caption"),
     ],
   },
@@ -211,6 +213,7 @@ const guideSections = [
       image("/screenshots/desktop-dark-theme.png", "guide_appearance_caption", "guide_appearance_caption"),
       h3("guide_appearance_close_behavior_h3"),
       p("guide_appearance_close_behavior_p"),
+      p("guide_appearance_quit_p"),
       image("/screenshots/desktop-close-behavior.png", "guide_appearance_close_behavior_alt", "guide_appearance_close_behavior_caption"),
     ],
   },
@@ -241,6 +244,7 @@ const guideSections = [
       image("/screenshots/desktop-excalidraw.png", "guide_diagrams_excalidraw_caption", "guide_diagrams_excalidraw_caption"),
       h3("guide_diagrams_ai_h3"),
       p("guide_diagrams_ai_p"),
+      p("guide_diagrams_ai_stroke_p"),
     ],
   },
   {
