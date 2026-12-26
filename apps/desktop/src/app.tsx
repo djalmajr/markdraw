@@ -1756,7 +1756,7 @@ export function App() {
   const navigation = createNavigation({
     loadFileContent: loader.loadFileContent,
     rootPaths,
-    state: folderOpenerState,
+    state,
     tabStore,
     onActivateTab: (tabId) => handleActivateTab(tabId),
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },

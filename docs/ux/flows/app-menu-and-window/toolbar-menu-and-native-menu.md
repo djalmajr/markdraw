@@ -10,6 +10,7 @@ coverage:
   - `apps/desktop/src/lib/tray.test.ts`
   - `packages/ui/src/composables/desktop-leaving.vtest.ts`
   - `tests/e2e/tauri/quit-unsaved-draft.e2e.ts`
+  - `tests/e2e/tauri/bugbash/go-back-duplicate-entry.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - apps/desktop/src/components/window-controls.tsx
@@ -44,7 +45,7 @@ Alcançar as ações de nível de aplicativo.
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. Na barra de ferramentas, **clicar no ⋯** ("Menu") → "Open Folder", o submenu "Open Recent", o submenu "Window" ("Minimize to tray", "Quit app", "Keep the app running"), "Settings", "Export PDF" ("Save a copy…" com um PDF no painel em uso) e "Check for updates" aparecem.
 2. **Usar o menu nativo do sistema** → ele espelha o menu da barra, com os mesmos atalhos aceleradores. O item da exportação tem as mesmas palavras nos dois, no idioma do aplicativo.
-3. **Clicar nas setas de voltar e avançar** ("Go back" / "Go forward") → navegam pelo histórico do documento.
+3. **Clicar nas setas de voltar e avançar** ("Go back" / "Go forward") → navegam pelo histórico do documento. Clicar na árvore no arquivo que já está aberto não põe nada no histórico: um só "Go back" leva ao arquivo anterior.
 4. Os controles da janela minimizam, maximizam e fecham o aplicativo.
 5. Variação: o comportamento de fechar depende da preferência de janela (minimizar para a bandeja ou sair).
 6. Variação: com um rascunho com texto, **sair pelo botão de fechar (preferência "Quit app"), pelo "Quit" da bandeja ou pelo "Quit" do menu nativo** (`Cmd+Q` no macOS) → o aplicativo faz a mesma pergunta; se a janela estava escondida ou minimizada, ela aparece antes. **Clicar em "Cancel"** → ele continua aberto, com a janela à vista. Pedir para sair outra vez com a pergunta aberta não abre uma segunda pergunta nem fecha o aplicativo.
