@@ -2,14 +2,18 @@ import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-
 import { fileAddress } from "./media-asset.ts";
 import { decodeMaybe } from "./navigation-target.ts";
 
+const LETTER =
+  /%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[0-7](?:%[89ab][\da-f]){3}/gi;
+
 /** The name that one part of an address stands for. */
 function decodeName(part: string): string {
   // An escape never makes a separator or a step up: that part stays as it is
   // written, also for a file of Linux that has a `\` in its name.
   if (/%(?:2f|5c|00)/i.test(part)) return part;
-  // AsciiDoc encodes the spaces of `foto 100%.png` and leaves the `%`: one that
-  // starts no escape is itself, as in a browser, and the escapes still count.
-  const name = decodeMaybe(part.replace(/%(?![0-9a-f]{2})/gi, "%25"));
+  // AsciiDoc encodes the spaces of `foto 100%.png` and leaves the `%`, and `%de`
+  // of `50%desconto natal.png` is no letter. So each letter is decoded on its own
+  // (one to four bytes of UTF-8), and a `%` that starts none is itself.
+  const name = part.replace(LETTER, decodeMaybe);
   // Windows also ignores the dots and spaces at the end of a name.
   return name !== part && /(?:^|\\)\.\.?[ .]*(?:\\|$)/.test(name) ? part : name;
 }

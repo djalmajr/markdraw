@@ -2,11 +2,11 @@
 // `&` is found in Markdown, in HTML inside it and in AsciiDoc, and it starts at
 // the document that shows it, also in the pane without focus.
 //
-// The picture itself is not proved here. The workspace is in `.tmp`, and the app
-// refuses the address of a file in a folder that starts with a dot. Besides, the
-// page of a development build is `http:`, where WebKitGTK shows no picture from
-// `asset:` (window-policy.e2e.ts). So this asserts the address that was asked
-// for, and that it names a file that is there.
+// On Windows the picture itself is proved. On Linux and macOS it is not: the
+// workspace is in `.tmp`, and there the app refuses a file in a folder that starts
+// with a dot. Besides, the page of a development build is `http:`, where WebKitGTK
+// shows no picture from `asset:` (window-policy.e2e.ts). So there this asserts the
+// address that was asked for, and that it names a file that is there.
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,7 @@ const MARKDOWN = [
   ["![a](gráfico.png)", "gráfico.png"],
   ["![a](<foto (1).png>)", "foto (1).png"],
   ["![a](<foto 100%.png>)", "foto 100%.png"],
+  ["![a](<50%desconto natal.png>)", "50%desconto natal.png"],
   ["![a](a%23b.png)", "a#b.png"],
   ["![a](a&b.png)", "a&b.png"],
   ["![a](a+b.png)", "a+b.png"],
@@ -44,6 +45,7 @@ const ASCIIDOC = [
   ["image::gráfico.png[]", "gráfico.png"],
   ["image::foto (1).png[]", "foto (1).png"],
   ["image::foto 100%.png[]", "foto 100%.png"],
+  ["image::50%desconto natal.png[]", "50%desconto natal.png"],
   ["image::a%23b.png[]", "a#b.png"],
   ["Veja image:a&b.png[] aqui.", "a&b.png"],
   ["image::fotos da viagem/praia.png[]", "fotos da viagem/praia.png"],
@@ -93,6 +95,12 @@ const shown = async (tauri: Tauri, pane = 0): Promise<Shown> =>
       });
     })()`,
   ))) as Shown;
+/** The addresses of the pictures that are not on the screen, where the app can show them. */
+const notDrawn = async (tauri: Tauri, pane = 0): Promise<string[]> =>
+  JSON.parse(String(await tauri.evalJs(
+    `(() => JSON.stringify(Array.from(document.querySelectorAll('[data-pane-index="${pane}"] article.doc-body img'))
+      .filter((image) => image.src.startsWith('http:') && !(image.complete && image.naturalWidth > 0)).map((image) => image.src)))()`,
+  ))) as string[];
 const titleIn = async (tauri: Tauri, pane = 0) => (await shown(tauri, pane)).title;
 
 /** The file that an address of the app names. An address of another kind fails. */
@@ -121,6 +129,7 @@ describe("images whose name has a space or an accent (MRK-320)", () => {
         await expect.poll(() => titleIn(tauri), { timeout: 20_000 }).toBe(title);
         const before = await settled(() => shown(tauri));
         expectFiles(before.addresses, wsRoot, cases.map(([, name]) => name));
+        await expect.poll(() => notDrawn(tauri), { timeout: 10_000 }).toEqual([]);
 
         // The document is drawn again while the person types.
         await screen.getByRole("banner").getByRole("tab", "Edit & Preview", { exact: true }).tap();
@@ -167,6 +176,7 @@ describe("images whose name has a space or an accent (MRK-320)", () => {
       expect(await tauri.evalJs(`(() => document.querySelector('.pane-view-active')?.getAttribute('data-pane-index') ?? null)()`)).toBe("1");
       expectFiles((await settled(() => shown(tauri, 0))).addresses, wsRoot, ["lado um/foto um.png"]);
       expectFiles((await shown(tauri, 1)).addresses, wsRoot, ["lado dois/foto dois.png"]);
+      await expect.poll(() => notDrawn(tauri, 0), { timeout: 10_000 }).toEqual([]);
     },
   );
 });
