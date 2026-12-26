@@ -1,6 +1,6 @@
 [package]
 name = "markdraw"
-version = "0.26.2"
+version = "0.27.0-3"
 description = "Markdraw Desktop - AsciiDoc & Markdown viewer"
 edition = "2021"
 
@@ -13,7 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 subtle = "2.6.1"
-tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 # Required by `tauri::generate_context!()` macro expansion at compile time —
@@ -68,6 +68,7 @@ rmcp = { version = "3", default-features = false, features = [
 # For typed HTTP header names/values when passing custom MCP auth headers.
 http = "1"
 getrandom = "0.3"
+sha2 = "0.10"
 # Parse Codex's `~/.codex/config.toml` (and per-project `.codex/config.toml`)
 # when discovering MCP servers other agent tools already configure (mcp_discovery.rs).
 # Already compiled transitively; declared direct so the module can `use toml`.
@@ -97,6 +98,9 @@ futures-util = "0.3"
 # Percent-decode the path of `htmlpreview://` requests (the custom scheme that
 # serves an HTML file's directory as an isolated origin for SPA previews).
 percent-encoding = "2"
+# The part of a video that the player asks for (local_files.rs, which takes the
+# place of the feature `protocol-asset` of Tauri: do not turn that one on).
+http-range = "0.1"
 # Rewrite CSS-module imports (`import x from "y.css" with { type: "css" }`) in
 # served JS — WKWebView doesn't support CSS module scripts, so the preview
 # transpiles them to a constructable-stylesheet shim (see html_preview.rs).
@@ -131,6 +135,9 @@ keyring = { version = "3", features = ["apple-native"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 keyring = { version = "3", features = ["windows-native"] }
+# The menu of the right button (page_menu.rs). Same versions as Tauri.
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service"] }
@@ -142,6 +149,9 @@ wayland-protocols = { version = "0.32", features = ["client"] }
 # Keep the hidden menu bar's accelerators alive (hide_window_menu). Same
 # version Tauri's GTK runtime uses.
 gtk = "0.19"
+# Hear that the page process ended (page_ends.rs): Tauri does not tell it on
+# Linux. Same version and features as Tauri.
+webkit2gtk = { version = "3", features = ["v2_40"] }
 # Connect to Hyprland's IPC socket with a timeout (hyprland.rs); std's
 # UnixStream has no connect_timeout. Already in the tree via tokio.
 socket2 = "0.6"

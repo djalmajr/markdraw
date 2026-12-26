@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal, flush } from "solid-js";
 import { switchLocale } from "@markdraw/i18n/solid";
@@ -13,6 +12,7 @@ const ctl = vi.hoisted(() => {
     svg: undefined as ((id: string) => string) | undefined,
     calls: [] as string[],
     ids: [] as string[],
+    themes: [] as string[],
     events: [] as string[],
     mode: "resolve" as "resolve" | "pending" | "error",
     pending: [] as Array<() => void>,
@@ -21,6 +21,7 @@ const ctl = vi.hoisted(() => {
       this.svg = undefined;
       this.calls.length = 0;
       this.ids.length = 0;
+      this.themes.length = 0;
       this.events.length = 0;
       this.mode = "resolve";
       this.pending.length = 0;
@@ -31,8 +32,9 @@ const ctl = vi.hoisted(() => {
 vi.mock(import("../lib/mermaid-frame.ts"), async (original) => ({
   ...await original(),
   ensureMermaidWarm: async () => {},
-  renderInFrame: (id: string, source: string) => {
+  renderInFrame: (id: string, source: string, theme: string) => {
     ctl.calls.push(source);
+    ctl.themes.push(theme);
     ctl.ids.push(id);
     ctl.events.push(`render:${source}`);
     const css = ctl.fixture.replaceAll("#mermaid-1", `#${id}`);
@@ -859,7 +861,7 @@ describe("Preview — Mermaid sob demanda", () => {
     }
   });
 
-  it("F7: o flush drena só o preview ativo", async () => {
+  it("F7: o flush drena o preview de cada painel, porque os dois vão para o papel", async () => {
     ctl.mode = "pending";
     const scroller = document.createElement("div");
     scroller.className = "content";
@@ -879,10 +881,13 @@ describe("Preview — Mermaid sob demanda", () => {
       await tick(10);
       expect(done).toBe(false);
       ctl.pending.shift()!();
-      await flushed;
-      expect(done).toBe(true);
-      expect(ctl.calls).toEqual(["A"]);
+      await waitFor(() => expect(ctl.calls).toEqual(["A", "Z"]));
+      await tick(10);
+      expect(done).toBe(false);
       expect(blocks[0]!.textContent).toContain("Rendering diagram...");
+      ctl.pending.shift()!();
+      await flushed;
+      expect(blocks[0]!.querySelector("svg")?.textContent).toContain("Z");
     } finally {
       scroller.remove();
       other.remove();
@@ -1116,6 +1121,58 @@ describe("Preview — Mermaid no iframe e exportação", () => {
     } finally {
       ctl.pending.splice(0).forEach((resolve) => resolve());
       disposeState();
+      scroller.remove();
+    }
+  });
+
+  it.each([
+    ["dark", ["dark", "default"], 1],
+    ["light", ["default"], 0],
+  ] as const)("tema %s: o papel tem um desenho claro ao lado do que a tela mostra, desenhado uma vez", async (theme, themes, copies) => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    const scroller = document.createElement("div");
+    scroller.className = "content";
+    document.body.append(scroller);
+    try {
+      render(() => <Preview {...props({ html: doc("A") })} />, { container: scroller });
+      const block = scroller.querySelector<HTMLElement>("article .mermaid")!;
+      await waitFor(() => expect(block.querySelector("svg")).not.toBeNull());
+      const onScreen = block.firstElementChild;
+      await flushPendingMermaid();
+      await flushPendingMermaid();
+      expect(ctl.themes).toEqual(themes);
+      expect(block.firstElementChild).toBe(onScreen);
+      const paper = Array.from(block.querySelectorAll<HTMLElement>(":scope > .print-diagram"));
+      expect(paper.map((el) => [el.style.display, el.querySelector("svg")?.textContent?.includes("A")])).toEqual(Array(copies).fill(["none", true]));
+    } finally {
+      scroller.remove();
+    }
+  });
+
+  it.each(["dark", "light"])("tema %s: depois da exportação, a busca conta e mostra só o diagrama da tela", async (theme) => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    const scroller = document.createElement("div");
+    scroller.className = "content";
+    document.body.append(scroller);
+    try {
+      const [open, setOpen] = createSignal(false);
+      render(() => <Preview {...props({ html: `${doc("Needle")}<p>the last needle</p>` })} searchOpen={open()} onSearchOpenChange={setOpen} />, { container: scroller });
+      const block = scroller.querySelector<HTMLElement>("article .mermaid")!;
+      await waitFor(() => expect(block.querySelector("svg")).not.toBeNull());
+      await flushPendingMermaid();
+      expect(block.querySelectorAll(".print-diagram")).toHaveLength(theme === "dark" ? 1 : 0);
+      setOpen(true);
+      const input = await waitFor(() => {
+        const field = document.querySelector<HTMLInputElement>(".search-overlay input");
+        expect(field).not.toBeNull();
+        return field!;
+      });
+      input.value = "needle";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitFor(() => expect(document.querySelector(".search-count")!.textContent!.trim()).toBe("1/2"));
+      const marks = Array.from(scroller.querySelectorAll("mark.search-highlight"));
+      expect(marks.map((mark) => [mark.closest("svg, p")!.localName, mark.closest(".print-diagram")])).toEqual([["svg", null], ["p", null]]);
+    } finally {
       scroller.remove();
     }
   });

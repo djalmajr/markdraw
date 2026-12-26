@@ -104,7 +104,7 @@ afterEach(async () => {
   // The file queue belongs to the window: leave it empty for the next test.
   before = () => {};
   await vi.advanceTimersByTimeAsync(5_000);
-  for (const { path } of drawingFiles.heldChanges()) drawingFiles.replaced(path);
+  for (const { path } of drawingFiles.unsavedChanges()) drawingFiles.replaced(path);
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -704,6 +704,335 @@ describe("the notice is there, then", () => {
     void app.leaving.quit();
     await settle(100);
     expect([app.asked, app.exits, shapes()]).toEqual([["quit one.excalidraw"], [], ["outside"]]);
+  });
+});
+
+describe("the person accepted to lose the strokes, and the other program saves again (MRK-294)", () => {
+  const again = () => disk.set(ONE, JSON.stringify({ ...JSON.parse(text("outside")), tag: "v2" }));
+
+  it("during the download of an update: it installs", async () => {
+    const app = await held();
+    app.answers.push("confirm");
+    let mayInstall: boolean | undefined;
+    void app.leaving.update(async (beforeInstall) => { again(); mayInstall = await beforeInstall(); });
+    for (let i = 0; i < 6; i += 1) await written();
+    expect([app.asked, mayInstall]).toEqual([["quit one.excalidraw"], true]);
+  });
+
+  it("while the exit asks: it leaves with one question", async () => {
+    const app = await held();
+    app.answers.push("confirm", "confirm");
+    const shift = app.answers.shift.bind(app.answers);
+    app.answers.shift = () => {
+      if (app.asked.length === 1) again();
+      return shift();
+    };
+    void app.leaving.quit();
+    for (let i = 0; i < 6; i += 1) await written();
+    expect([app.asked, app.exits]).toEqual([["quit one.excalidraw"], [0]]);
+  });
+});
+
+describe("the exit with drawings that the disk refuses (MRK-199)", () => {
+  const TWO = `${ROOT}/two.excalidraw`;
+  let refused: Set<string>;
+  beforeEach(() => {
+    refused = new Set();
+    before = (command, path) => { if (command === "write_file" && refused.has(path)) throw DENIED; };
+  });
+  const long = async () => { for (let i = 0; i < 4; i += 1) await written(); };
+
+  async function twoDrawings() {
+    const app = await mountApp();
+    await open(app);
+    app.manager.splitFromActive();
+    flush();
+    await open(app, two);
+    await draw(0, "one", "left");
+    await draw(1, "two", "right");
+    return app;
+  }
+
+  /** `one` has a stroke that the person accepted to lose, and the update downloads. */
+  async function accepted() {
+    const app = await mountApp();
+    await open(app);
+    refused.add(ONE);
+    await draw(0, "one", "mine");
+    app.answers.push("confirm");
+    const download = Promise.withResolvers<void>();
+    void app.leaving.update(() => download.promise);
+    await written();
+    expect(app.asked).toEqual(["quit one.excalidraw"]);
+    refused.clear();
+    return { ...app, download };
+  }
+
+  describe.each(["tab", "folder"] as const)("the close of the %s", (gesture) => {
+    /** `one` has a stroke that the disk does not take. */
+    async function drawn() {
+      const app = await mountApp();
+      await open(app);
+      refused.add(ONE);
+      await draw(0, "one", "mine");
+      await written();
+      app.saveErrors.length = 0;
+      return app;
+    }
+    const isOpen = (app: App) => app.manager.activePane().tabs.tabs().some((tab) => tab.filePath === one.path);
+    async function close(app: App) {
+      const pane = app.manager.activePane();
+      void (gesture === "tab" ? app.closeTab(pane, pane.tabs.activeTabId()!) : app.folder.requestCloseRoot(ROOT));
+      await long();
+      return !isOpen(app);
+    }
+
+    it("asks by name, with no other message; Cancel keeps the strokes, and Save writes them later", async () => {
+      const app = await drawn();
+      expect(await close(app)).toBe(false);
+      expect([app.asked, app.saveErrors, drawingFiles.unsaved(ONE)]).toEqual([["close one.excalidraw"], [], expect.stringContaining('"mine"')]);
+      refused.clear();
+      await drawingFiles.saveFile(ONE);
+      expect(shapes()).toEqual(["one", "mine"]);
+    });
+
+    it("Save and close stays open and says why, while the disk refuses", async () => {
+      const app = await drawn();
+      app.answers.push("confirm");
+      expect(await close(app)).toBe(false);
+      expect([app.told, app.saveErrors, shapes()]).toEqual([[`one.excalidraw: Error: ${DENIED}`], [], ["one"]]);
+    });
+
+    it("Save and close saves and closes, once the disk takes it", async () => {
+      const app = await drawn();
+      app.answers.push("confirm");
+      const shift = app.answers.shift.bind(app.answers);
+      app.answers.shift = () => { refused.clear(); return shift(); };
+      expect(await close(app)).toBe(true);
+      expect([app.told, shapes()]).toEqual([[], ["one", "mine"]]);
+    });
+
+    it("Discard closes and writes nothing, also when the disk works again just then", async () => {
+      const app = await drawn();
+      app.answers.push("deny");
+      const shift = app.answers.shift.bind(app.answers);
+      app.answers.shift = () => { refused.clear(); return shift(); };
+      expect(await close(app)).toBe(true);
+      await long();
+      expect([shapes(), drawingFiles.unsavedChanges()]).toEqual([["one"], []]);
+    });
+
+    it("a write that does not end is in the question after 2 seconds", async () => {
+      const app = await mountApp();
+      await open(app);
+      before = (command) => (command === "write_file" ? new Promise(() => {}) : undefined);
+      await draw(0, "one", "mine");
+      const pane = app.manager.activePane();
+      void (gesture === "tab" ? app.closeTab(pane, pane.tabs.activeTabId()!) : app.folder.requestCloseRoot(ROOT));
+      await settle(450);
+      expect([app.asked, isOpen(app)]).toEqual([[], true]);
+      await settle(100);
+      expect([app.asked, isOpen(app)]).toEqual([["close one.excalidraw"], true]);
+    });
+  });
+
+  it("two drawings: one question with both names, and nothing is written after the answer", async () => {
+    const app = await twoDrawings();
+    refused = new Set([ONE, TWO]);
+    app.answers.push("confirm");
+    void app.leaving.quit();
+    await long();
+    expect([app.asked, app.exits]).toEqual([["quit one.excalidraw, two.excalidraw"], [0]]);
+    expect([app.saveErrors, shapes(), shapes(TWO)]).toEqual([[], ["one"], ["two"]]);
+  });
+
+  it("two drawings, one refused: the other is saved and is not in the question", async () => {
+    const app = await twoDrawings();
+    refused = new Set([TWO]);
+    void app.leaving.quit();
+    await settle(200);
+    expect([app.asked, app.exits, shapes()]).toEqual([["quit two.excalidraw"], [], ["one", "left"]]);
+  });
+
+  it("a stroke made while the question is open gets its own question", async () => {
+    const app = await mountApp();
+    await open(app);
+    refused.add(ONE);
+    await draw(0, "one", "a");
+    app.answers.push("confirm", "confirm");
+    const shift = app.answers.shift.bind(app.answers);
+    app.answers.shift = () => {
+      if (app.asked.length === 1) void draw(0, "one", "a", "b");
+      return shift();
+    };
+    void app.leaving.quit();
+    await long();
+    expect([app.asked, app.exits]).toEqual([["quit one.excalidraw", "quit one.excalidraw"], [0]]);
+  });
+
+  it("a stroke made while the question is open is saved when the disk works again by then", async () => {
+    const app = await mountApp();
+    await open(app);
+    refused.add(ONE);
+    await draw(0, "one", "a");
+    app.answers.push("confirm");
+    const shift = app.answers.shift.bind(app.answers);
+    app.answers.shift = () => {
+      refused.clear();
+      void draw(0, "one", "a", "b");
+      return shift();
+    };
+    void app.leaving.quit();
+    await long();
+    expect([app.asked, app.exits, shapes()]).toEqual([["quit one.excalidraw"], [0], ["one", "a", "b"]]);
+  });
+
+  it("an accepted drawing whose canvas closed during the download is saved when the update stops", async () => {
+    const app = await accepted();
+    await open(app, two);
+    await long();
+    expect(shapes()).toEqual(["one"]);
+    app.download.resolve();
+    await written();
+    expect(shapes()).toEqual(["one", "mine"]);
+  });
+
+  it("Save of an accepted drawing writes it: the person asked", async () => {
+    await accepted();
+    await drawingFiles.saveFile(ONE);
+    expect(shapes()).toEqual(["one", "mine"]);
+  });
+
+  it("a new stroke on an accepted drawing is saved during the download", async () => {
+    await accepted();
+    await draw(0, "one", "mine", "more");
+    await written();
+    expect(shapes()).toEqual(["one", "mine", "more"]);
+  });
+
+  it("a write that hangs, is accepted and then fails is not tried again, unless the app stays", async () => {
+    const app = await mountApp();
+    await open(app);
+    const write = Promise.withResolvers<void>();
+    let hangs = true;
+    before = (command) => (command === "write_file" && hangs ? write.promise : undefined);
+    await draw(0, "one", "mine");
+    app.answers.push("confirm");
+    const download = Promise.withResolvers<void>();
+    void app.leaving.update(() => download.promise);
+    await settle(600);
+    expect(app.asked).toEqual(["quit one.excalidraw"]);
+    hangs = false;
+    write.reject(DENIED);
+    await long();
+    expect([count("write_file"), shapes(), app.saveErrors]).toEqual([1, ["one"], []]);
+    download.resolve();
+    await written();
+    expect(shapes()).toEqual(["one", "mine"]);
+  });
+
+  for (const [what, command] of [["read", "read_file"], ["first write", "write_file"]] as const) {
+    it(`an accepted drawing is not written after a ${what} that ends late`, async () => {
+      const app = await mountApp();
+      await open(app);
+      const late = Promise.withResolvers<void>();
+      before = (called) => (called === command ? late.promise : undefined);
+      await draw(0, "one", "mine");
+      app.answers.push("confirm");
+      void app.leaving.update(() => new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(1_900);
+      expect(app.asked).toEqual([]);
+      before = () => {};
+      // The write is tried again 400 ms later, when the person has answered.
+      if (command === "write_file") late.reject(DENIED);
+      await settle(100);
+      expect(app.asked).toEqual(["quit one.excalidraw"]);
+      if (command === "read_file") late.resolve();
+      await long();
+      expect([shapes(), count("write_file")]).toEqual([["one"], command === "write_file" ? 1 : 0]);
+    });
+  }
+
+  it("the last try of a write fails after the answer: no message, and it is saved when the update stops", async () => {
+    const app = await mountApp();
+    await open(app);
+    const late = Promise.withResolvers<void>();
+    before = (command) => {
+      if (command !== "write_file") return;
+      if (count("write_file") === 1) throw DENIED;
+      return late.promise;
+    };
+    await draw(0, "one", "mine");
+    app.answers.push("confirm");
+    const download = Promise.withResolvers<void>();
+    void app.leaving.update(() => download.promise);
+    await settle(600);
+    expect([app.asked, count("write_file")]).toEqual([["quit one.excalidraw"], 2]);
+    late.reject(DENIED);
+    await open(app, two);
+    await long();
+    expect([app.saveErrors, count("write_file"), shapes()]).toEqual([[], 2, ["one"]]);
+    before = () => {};
+    download.resolve();
+    await written();
+    expect(shapes()).toEqual(["one", "mine"]);
+  });
+
+  it("another program saves the file of an accepted drawing during the download: the update installs", async () => {
+    const app = await mountApp();
+    await open(app);
+    refused.add(ONE);
+    await draw(0, "one", "mine");
+    app.answers.push("confirm");
+    let mayInstall: boolean | undefined;
+    void app.leaving.update(async (beforeInstall) => {
+      disk.set(ONE, JSON.stringify({ ...scene("outside"), tag: "v2" }));
+      drawingFiles.changedOnDisk(pathMatcher([ONE]).matches);
+      await new Promise((resolve) => { setTimeout(resolve, 500); });
+      mayInstall = await beforeInstall();
+    });
+    await long();
+    expect([app.asked, mayInstall, shapes()]).toEqual([["quit one.excalidraw"], true, ["outside"]]);
+  });
+
+  it("Keep mine on an accepted drawing writes it: the person chose", async () => {
+    const app = await held();
+    app.answers.push("confirm");
+    void app.leaving.update(() => new Promise(() => {}));
+    await written();
+    expect(app.asked).toEqual(["quit one.excalidraw"]);
+    await press("Keep mine");
+    expect([shapes(), noticeText()]).toEqual([["one", "mine"], null]);
+  });
+
+  it("Keep mine on an accepted drawing says why when the disk refuses it", async () => {
+    const app = await held();
+    app.answers.push("confirm");
+    void app.leaving.update(() => new Promise(() => {}));
+    await written();
+    refused.add(ONE);
+    await press("Keep mine");
+    await written();
+    expect([app.saveErrors, noticeText(), shapes()]).toEqual([[DENIED], NOTICE, ["outside"]]);
+  });
+
+  it("the host that takes the file over after Cancel is not written over", async () => {
+    const files = new Map([["/f", "old"]]);
+    let refuses = true;
+    const drawings = createDrawingFiles({
+      read: async (path) => files.get(path)!,
+      write: async (path, content) => { if (refuses) throw DENIED; files.set(path, content); },
+    });
+    const canvas = drawings.open("/f", () => {});
+    await canvas.read();
+    canvas.change("mine");
+    await written();
+    drawings.resume();
+    await written();
+    canvas.discard();
+    refuses = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(files.get("/f")).toBe("old");
   });
 });
 

@@ -33,6 +33,7 @@ import IconExpand from "~icons/lucide/expand";
 import { Portal } from "@solidjs/web";
 import { FrontmatterPanel } from "./frontmatter-panel.tsx";
 import { renderKroki } from "@markdraw/core/kroki.ts";
+import { closestInApp } from "../lib/app-elements.ts";
 import { mermaidCache, mermaidCacheKey } from "../lib/mermaid-cache.ts";
 import { ensureMermaidWarm, renderInFrame, retainMermaidFrame, withMermaidLock } from "../lib/mermaid-frame.ts";
 import { createMermaidLazyRenderer, type MermaidLazyRenderer } from "../lib/mermaid-lazy.ts";
@@ -40,7 +41,8 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { clickedLink, linkAddress, sanitizeDrawing, showSanitizedHtml, watchOutline } from "../lib/html-fragment.ts";
+import { clickedLink, documentId, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
+import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
@@ -362,6 +364,39 @@ async function renderOneMermaidBlock(
   }
 }
 
+/** The light drawing of a diagram that the screen shows in dark colours. Only
+ *  paper shows it (`.print-diagram`); one that is not there in time is printed
+ *  with the colours of the dark one turned around. */
+async function drawForPaper(
+  article: HTMLElement,
+  gen: number,
+  isStale: IsStaleFn,
+  styles: MermaidStyleRegistry,
+): Promise<void> {
+  if (!document.documentElement.classList.contains("dark")) return;
+  for (const block of article.querySelectorAll<HTMLElement>("div.mermaid[data-processed]")) {
+    const source = pendingMermaidSources.get(block);
+    if (!source || !block.querySelector(":scope > svg") || block.querySelector(":scope > .print-diagram")) continue;
+    const key = mermaidCacheKey(source, "default");
+    try {
+      const svg = mermaidCache.get(key) ?? (await withMermaidLock(() =>
+        renderInFrame(`mermaid-${++mermaidId}`, source, "default", article, () => isStale(gen)))).svg;
+      if (isStale(gen)) return;
+      if (!mermaidSvgLooksRenderable(svg)) continue;
+      const prepared = prepareMermaidSvg(svg);
+      if (prepared) styles.add(prepared.className, prepared.css);
+      mermaidCache.set(key, svg, prepared?.className);
+      const drawing = document.createElement("div");
+      drawing.className = "print-diagram";
+      drawing.style.display = "none";
+      drawing.append(document.importNode(sanitizeDrawing(uniqueMermaidIds(prepared?.html ?? svg, prepared?.hasLocalCss ?? true)), true));
+      block.append(drawing);
+    } catch {
+      if (isStale(gen)) return;
+    }
+  }
+}
+
 function setupMermaidBlocks(
   container: HTMLElement,
   gen: number,
@@ -529,7 +564,7 @@ async function renderKrokiBlocks(
       block.style.color = "";
       block.style.fontStyle = "";
       // renderKroki returns SVG from an external service
-      showSanitizedHtml(block, svg);
+      showHtml(block, sanitizeHtml(svg));
     } catch (e: any) {
       if (isStale(gen)) return;
       block.replaceChildren(diagramError(`Kroki error (${type}): ${e?.message || "Unknown"}\n\n${source}`));
@@ -944,6 +979,8 @@ export function Preview(props: PreviewProps) {
   const [viewerImage, setViewerImage] = createSignal<string | null>(null);
   // HTML currently attached to the article, not the previous document.
   const [renderedHtml, setRenderedHtml] = createSignal<string | null>(null);
+  /** Grows when the person lets a held address load: the document renders again. */
+  const [allowedVersion, setAllowedVersion] = createSignal(0);
 
   // Per-image display menu for inline preview images. Opened by CLICKING the
   // image (hover put the menu too far to reach before it dismissed); it floats at
@@ -973,7 +1010,7 @@ export function Preview(props: PreviewProps) {
       if (!isOpen) return;
       const close = () => setSizeMenuImg(null);
       const onDown = (ev: MouseEvent) => {
-        if (!(ev.target as HTMLElement).closest(".img-size-menu")) close();
+        if (!closestInApp(ev.target as HTMLElement, ".img-size-menu")) close();
       };
       const onKey = (ev: KeyboardEvent) => {
         if (ev.key === "Escape") close();
@@ -1050,16 +1087,14 @@ export function Preview(props: PreviewProps) {
       const renderer = mermaidRenderer;
       if (renderer) await renderer.flushAll();
       if (generationWait !== wait) continue;
+      if (articleRef) await drawForPaper(articleRef, wait.gen, isStale, ensureMermaidStyles());
+      if (generationWait !== wait) continue;
       return;
     }
   }
 
-  const unregisterMermaidFlush = registerMermaidFlush(
-    () => flushCurrentMermaid(),
-    // AppShell gives `tocContainer` only to the active pane; this is the same
-    // signal that decides which pane's TOC is shared.
-    () => !!untrack(() => props.tocContainer),
-  );
+  // Of every pane, not only the one in use: both go to the paper.
+  const unregisterMermaidFlush = registerMermaidFlush(() => flushCurrentMermaid());
 
   function disposeMermaidGeneration() {
     mermaidRenderer?.dispose();
@@ -1227,7 +1262,7 @@ export function Preview(props: PreviewProps) {
       if (e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key === "f") {
         const activeElement = document.activeElement as HTMLElement | null;
-        if (activeElement?.closest(".editor-panel")) return;
+        if (closestInApp(activeElement, ".editor-panel")) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         props.onSearchOpenChange(!props.searchOpen);
@@ -1409,7 +1444,7 @@ export function Preview(props: PreviewProps) {
   }
 
   function scrollToFragment(fragmentId: string, track = false): boolean {
-    const target = articleRef?.querySelector<HTMLElement>(`[id="${CSS.escape(fragmentId)}"]`);
+    const target = articleRef?.querySelector<HTMLElement>(`[id="${CSS.escape(documentId(fragmentId))}"]`);
     if (!target) return false;
     scrollToTarget(target, track);
     return true;
@@ -1424,6 +1459,13 @@ export function Preview(props: PreviewProps) {
   }
 
   function handleClick(e: MouseEvent) {
+    if (allowHeld(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      setAllowedVersion((version) => version + 1);
+      return;
+    }
+
     // Open the diagram viewer when clicking a rendered Mermaid or Kroki block.
     const diagram = (e.target as HTMLElement).closest<HTMLElement>(
       ".mermaid[data-processed], .kroki[data-processed]",
@@ -1511,7 +1553,7 @@ export function Preview(props: PreviewProps) {
     // If there's a fragment, check if it exists in the current document
     // (handles both same-file xrefs and xrefs to included files)
     if (fragment && articleRef) {
-      const existingEl = articleRef.querySelector(`[id="${CSS.escape(fragment)}"]`);
+      const existingEl = articleRef.querySelector(`[id="${CSS.escape(documentId(fragment))}"]`);
       if (existingEl) {
         scrollToFragment(fragment);
         return;
@@ -1585,6 +1627,7 @@ export function Preview(props: PreviewProps) {
 
   function watchArticle(article: HTMLElement) {
     article.addEventListener("click", handleClick);
+    article.addEventListener("click", followLabel, true);
     article.addEventListener("auxclick", followLink);
   }
 
@@ -1613,6 +1656,7 @@ export function Preview(props: PreviewProps) {
     if (articleRef) articles.push(articleRef);
     for (const article of articles) {
       setMediaNoticeText(article, text);
+      relabelHeld(article);
       relabelWaitingDiagrams(article);
     }
   }, { defer: true });
@@ -1632,6 +1676,7 @@ export function Preview(props: PreviewProps) {
       tabId: props.currentTabId ?? null,
       activationVersion: props.tabActivationVersion,
       theme: props.darkMode,
+      allowed: allowedVersion(),
       tabs: untrack(cacheTabs),
     }),
     ({ html: _html, tabId, activationVersion, theme, tabs }) => {
@@ -1846,7 +1891,7 @@ export function Preview(props: PreviewProps) {
     const container = isNewDocument ? document.createElement("div") : preview.article;
     const scrollContainer = articleRef.closest(".content");
     const prevScrollTop = scrollContainer?.scrollTop ?? 0;
-    showSanitizedHtml(container, _html);
+    keepHeldFocus(container, () => showHtml(container, sanitizeHtml(_html)));
     if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
     wrapTablesForScroll(container);

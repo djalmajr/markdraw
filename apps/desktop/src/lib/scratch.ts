@@ -36,6 +36,12 @@ export function isScratchPath(path: string | undefined | null): boolean {
 // Monotonic per-session counter so successive scratches get distinct names.
 let counter = 0;
 
+/** The draft at `path` came back from an earlier page: no new one gets its name. */
+export function reserveScratchName(path: string): void {
+  const number = /^scratch:\/\/Untitled-(\d+)\./.exec(path)?.[1];
+  if (number) counter = Math.max(counter, Number(number));
+}
+
 /** A fresh sentinel FSEntry for a new scratch of the given kind. */
 export function makeScratchEntry(kind: ScratchKind): FSEntry {
   counter += 1;

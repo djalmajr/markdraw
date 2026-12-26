@@ -13,14 +13,19 @@ coverage:
   - `packages/ui/src/composables/create-app-state.vtest.tsx`
   - `apps/desktop/src-tauri/src/lib.rs`
   - `tests/e2e/tauri/export-open-pdf.e2e.ts`
+  - `tests/e2e/tauri/export-whole-document.e2e.ts`
+  - `packages/ui/src/styles/print.vtest.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - packages/core/src/command-palette.ts
   - apps/desktop/src/lib/menu.ts
   - packages/ui/src/composables/create-app-state.ts
+  - packages/ui/src/components/html-preview.tsx
+  - packages/ui/src/components/preview.tsx
   - packages/ui/src/styles/index.css
   - apps/desktop/src/app.tsx
   - apps/desktop/src-tauri/src/lib.rs
+  - apps/desktop/src-tauri/src/html_preview.rs
 blocked: "it needs the save dialog of the system"
 ---
 
@@ -28,8 +33,8 @@ blocked: "it needs the save dialog of the system"
 Compartilhar um documento pronto como PDF.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. Na barra de ferramentas, **abrir o ⋯ e clicar em "Export PDF"** (ou executar "Export PDF" na paleta de comandos) → o diálogo nativo Salvar Como abre.
-2. **Escolher o destino** → o PDF é escrito nesse caminho.
+1. Na barra de ferramentas, **abrir o ⋯ e clicar em "Export PDF"** (ou executar "Export PDF" na paleta de comandos) → o diálogo de impressão do sistema abre.
+2. **Escolher a impressora que grava em arquivo e o destino** → o PDF é escrito nesse caminho, com o documento inteiro: cada parágrafo, linha de tabela e linha de código uma vez, na ordem, sem folha em branco no fim. Nada da janela sai no papel: abas, botões, sumário, chat, busca e avisos ficam de fora.
 3. Variação: sem arquivo aberto, a ação fica indisponível.
 4. Variação: **com um PDF aberto no painel em uso** → a ação se chama "Save a copy…" ("Salvar uma cópia…", "Guardar una copia…") no ⋯, na paleta de comandos e no menu nativo. **Clicar nela** → o diálogo Salvar Como abre na pasta do PDF, com o nome dele. **Escolher o destino** → o arquivo escolhido é uma cópia exata do PDF como ele está no disco naquele momento, com o texto, os links e a nitidez do original. Nada é impresso.
    - **Cancelar o diálogo** → nada é gravado, e nenhum aviso aparece.
@@ -37,10 +42,30 @@ Compartilhar um documento pronto como PDF.
    - **Trocar de aba, de documento ou de painel com o diálogo aberto** → a cópia é do PDF que foi pedido. Um segundo pedido nesse tempo não abre outro diálogo.
    - **O PDF sumiu ou não pode ser lido** → o aviso "Couldn't open “paper.pdf”" aparece, e nenhum arquivo é criado.
    - **O destino não aceita a cópia** (disco cheio, pasta sem permissão) → o aviso diz que o arquivo não pôde ser salvo e por quê. Um arquivo que já estava lá continua inteiro, com uma exceção: quando o sistema não deixa trocar o arquivo de uma vez, ele é regravado no lugar, e uma falha no meio (um disco que enche) pode deixá-lo vazio ou incompleto. Isso vale para um arquivo com mais de um hard link, um de outro dono, ou um em uma pasta que não aceita arquivos novos. O PDF original não é tocado em nenhum caso.
-5. Variação: **com a tela dividida** → a ação é a do painel em uso. Com um PDF no outro painel, o papel tem só o documento exportado, na largura toda. Um documento ou uma imagem no outro painel sai ao lado.
+5. Variação: **com a tela dividida** → a ação é a do painel em uso. Com um PDF no outro painel, o papel tem só o documento exportado, na largura toda. Um documento ou uma imagem no outro painel sai ao lado, inteiro e sem ficar esmaecido.
 6. Variação: **com uma imagem ou um desenho aberto** → a ação se chama "Export PDF" e imprime o que está na tela.
+7. Variação: **em "Edit", ou com um arquivo de código aberto** → não há preview para imprimir, então sai o texto do editor, inteiro, em preto sobre branco, sem números de linha e sem as cores do código. O texto ainda não salvo também sai. Em "Edit & Preview" sai só o preview.
+8. Variação: **com o documento ainda incompleto** (um texto que acabou de ser digitado, uma imagem carregando, um diagrama do Mermaid ou da rede sendo desenhado, em qualquer um dos painéis) → a exportação espera por ele. Se a espera passar de um instante, o aviso "Exporting “notes.md”…" aparece. Um segundo pedido nesse tempo não faz nada.
+   - **Se algo não ficar pronto em 5 segundos, ou não puder ser carregado** → o documento é impresso assim mesmo, e um aviso diz o que falta: o último texto digitado, imagens ou diagramas.
+   - **Editar o texto durante a espera** → sai o texto novo.
+   - **Fechar a aba ou mostrar outro documento no painel durante a espera** → nada é impresso, e o aviso "Nothing was exported" aparece.
+9. Variação: **com o tema escuro** → o papel sai em cores claras, igual ao do tema claro, e a tela não muda. Um diagrama do Mermaid é desenhado de novo em cores claras, só para o papel; a busca, a seleção e o visualizador de diagramas continuam só com o desenho da tela. Se esse desenho não ficar pronto a tempo, sai o escuro com as cores invertidas, menos as das imagens dentro dele. No Linux, uma imagem posta pelo Mermaid como forma do diagrama (`@{ img: … }`) também sai invertida nesse caso. Um SVG que a pessoa escreveu em `<div class="mermaid">` mantém as cores dele.
+10. Variação: **com um arquivo `.html` no preview** → a página imprime a si mesma, inteira, com os estilos dela, no diálogo de impressão do sistema. Com a tela dividida, o outro painel não sai; e, quando o documento exportado é o outro, a página `.html` é que não sai.
+   - **Se a página não terminar de carregar em 5 segundos** (uma imagem, uma fonte, um script ou um quadro que nunca responde) → ela para de carregar e é impressa como está, com o aviso de que não está completa no papel. O texto que viria depois de um script que não chegou não sai.
+   - **Com a página já carregada, um pedido dela ainda aberto** (um `fetch`, um `EventSource`, uma imagem nova) é interrompido na hora de imprimir, sem aviso: no Linux ele seguraria a impressão para sempre. Uma página que se atualiza sozinha fica parada depois disso, até ser aberta de novo.
+   - **Uma imagem que a página só carrega quando aparece na tela** (`loading="lazy"`) e que ainda não apareceu não sai no papel, sem aviso.
+   - **Com a página retida por ter uma senha ou chave num endereço** → sai o aviso que está na tela, sem o botão, e nunca o código da página. Isso vale também depois de "Load anyway" quando a página não pode imprimir a si mesma, como no macOS: o clique vale para a tela, não para o papel.
+   - **Uma página que se reescreveu depois de carregada** (`document.open()`, com ou sem `document.close()`) não responde mais ao app: sai o código-fonte, com o aviso.
+   - **No macOS** a página não pode imprimir a si mesma: sai o código-fonte, inteiro, com o aviso "“page.html” is printed as source text". O mesmo acontece quando um link levou o quadro para um site.
 
 A ação não tem um atalho de teclado.
 
+O que é mais largo que a folha se ajusta a ela, sem barra de rolagem: uma tabela sai como com "Wrap tables" ligado, com colunas iguais; uma fórmula quebra depois dos seus operadores; uma imagem em tamanho original e um diagrama encolhem; links e valores longos das propriedades quebram.
+
+## O que ainda não sai inteiro
+- **Uma fórmula larga que não tem onde quebrar** (uma fração, uma matriz, uma expressão entre `\left(` e `\right)`, linhas alinhadas): o documento inteiro encolhe para ela caber, até cerca de dois terços do tamanho do texto. Se ela passar de cerca de 1,4 vez a largura da folha, o fim dela, à direita, não sai. Dentro de uma célula de tabela, o que passar da borda da folha não sai. Com a tela dividida, o que passar do próprio painel fica escondido pelo outro. O mesmo limite vale para um diagrama do Kroki cujo SVG não tem `viewBox`.
+- **Uma caixa com rolagem própria**, escrita em HTML no documento ou dentro de um arquivo `.html`: sai só a parte visível.
+- **O que não ficou pronto em 5 segundos**: uma imagem sai em branco, e um diagrama da rede (PlantUML e outros do Kroki) sai como "Rendering diagram...". O aviso diz o que faltou.
+
 ## Resultado esperado
-O PDF aparece no caminho escolhido. A rota está provada no código; o diálogo Salvar Como é nativo, por isso o fluxo é parcial.
+O PDF aparece no caminho escolhido. O diálogo é nativo, por isso o fluxo é parcial: o teste do app imprime a página em arquivo, sem o diálogo, e conta as palavras.

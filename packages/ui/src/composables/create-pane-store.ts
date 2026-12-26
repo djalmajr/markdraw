@@ -54,6 +54,10 @@ export interface PaneStore extends PaneViewSlice {
    *  caller persists changes (as the seed for future panes). */
   tableWrap: () => boolean;
   setTableWrap: Setter<boolean>;
+  /** The saved tabs this page keeps closed, for the next start: every write of
+   *  the session has them after the open ones. Null when it restores its tabs. */
+  keptClosed: () => PersistedTabSession | null;
+  keepClosed: (session: PersistedTabSession | null) => void;
 }
 
 /**
@@ -116,6 +120,8 @@ export function restoreTabsForRoots(
   for (const persisted of plan.tabs) {
     const entry = findEntry(persisted.filePath, persisted.rootId);
     if (!entry || entry.kind !== "file") continue;
+    // An unsaved text of this very tab came back before its folder opened.
+    if (pane.tabs.getTab(persisted.id)) continue;
 
     const id = pane.tabs.openTab(entry, persisted.rootId, { background: true });
     pane.tabs.markTabNeedsLoad(id);
@@ -281,12 +287,18 @@ export function createPaneStore(paneId: string, onTabSelected?: OnPaneTabSelecte
     storageKey,
     onTabSelected: (tab) => onTabSelected?.(pane, tab),
   });
+  let kept: PersistedTabSession | null = null;
   const pane: PaneStore = {
     paneId,
     ...slice,
     tabs,
     tableWrap,
     setTableWrap,
+    keptClosed: () => kept,
+    keepClosed: (session) => {
+      kept = session;
+      tabs.holdPendingSession(session);
+    },
   };
   return pane;
 }

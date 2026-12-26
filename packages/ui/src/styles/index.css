@@ -1552,6 +1552,38 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   background: #fff;
 }
 
+/* Where an address with a password or key would load (lib/held-address.ts). */
+.held-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0;
+  padding: 12px 16px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  font-size: 14px;
+}
+
+.held-address > code {
+  overflow-wrap: anywhere;
+}
+
+.held-address > button {
+  padding: 4px 10px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  cursor: pointer;
+}
+
+.html-preview-held {
+  padding: 32px 48px;
+}
+
 /* === Media Viewer (images / PDF) === */
 .media-viewer {
   display: flex;
@@ -4792,8 +4824,11 @@ kbd.shortcuts-help-key {
 }
 
 /* === Print === */
+/* WebKitGTK takes these margins only to work out how tall a page is, inside the
+   margins of the print dialog. With the same margin on the four sides that is
+   more than fits, and the last lines of each page fall in the bottom margin. */
 @page {
-  margin: 56px;
+  margin: 72px 56px;
 }
 
 @media print {
@@ -4801,20 +4836,21 @@ kbd.shortcuts-help-key {
   .no-print,
   .sidebar,
   .resize-handle,
-  .editor-panel,
+  .editor-panel:not(:only-child),
   .search-overlay,
   .toc-panel,
+  .tab-bar,
+  .pane-notice,
+  .pane-splitter,
+  .win-controls,
   .status-bar {
     display: none !important;
   }
 
-  /* Hide Kobalte/corvu portals (dropdowns, tooltips, popovers) */
-  body>[data-kb-overlay],
-  body>[data-kb-menu],
-  body>[role="menu"],
-  body>[role="listbox"],
-  body>[role="tooltip"],
-  body>div:not(#root) {
+  /* Menus, tooltips and dialogs live beside the app, in the body; the notices
+     (toasts) are popovers. */
+  body > :not(#root),
+  [popover] {
     display: none !important;
   }
 
@@ -4848,6 +4884,51 @@ kbd.shortcuts-help-key {
     overflow: visible !important;
   }
 
+  /* No box around a document may cut it: split into pages, the text is taller
+     than the box says, and what passes the end of the box is lost. */
+  .preview-panel,
+  .editor-panel,
+  .editor-container {
+    height: auto;
+    overflow: visible;
+  }
+
+  .panes-container {
+    height: auto;
+    overflow: visible;
+    gap: 24px;
+  }
+
+  /* The pane that is not in use is dimmed on the screen only. */
+  .panes-container .pane-view {
+    opacity: 1 !important;
+  }
+
+  /* With no preview beside it (Edit, a code file), what there is to print is the
+     text of the editor. The editor itself keeps only the lines near its view, so
+     the export puts the whole text beside it (`textForPaper`). */
+  .editor-container > .cm-editor {
+    display: none !important;
+  }
+
+  :is(.editor-container, .preview-panel) > .print-text {
+    display: block !important;
+    margin: 0;
+    color: black;
+    font-family: var(--font-mono);
+    font-size: 10pt;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* In a PDF, a ligature such as the one of `</` is lost to search and copy. */
+  .print-text,
+  .doc-body pre,
+  .doc-body code {
+    font-variant-ligatures: none;
+  }
+
   .content:not(:where(.doc-body .content)) {
     overflow: visible !important;
     height: auto !important;
@@ -4862,15 +4943,189 @@ kbd.shortcuts-help-key {
     transform: none !important;
   }
 
+  /* Nothing scrolls on paper: what is wider than the page wraps or shrinks. What
+     can do neither passes the edge of its box, and the engine makes the whole
+     document a little smaller for it. Cut by its box, it would be lost. */
+  .doc-body .table-wrapper,
+  .doc-body .katex-display {
+    overflow: visible;
+  }
+
+  .frontmatter-value,
+  .frontmatter-link {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* A table that scrolls on the screen is printed as with "Wrap tables" on. */
+  .doc-body .table-wrapper > table {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  .doc-body .table-wrapper :is(th, td) {
+    overflow-wrap: anywhere;
+  }
+
+  /* A formula breaks after its operators, as one inside a line of text does. */
+  .doc-body .katex-display > .katex {
+    white-space: normal;
+  }
+
+  .doc-body img[data-size="original"] {
+    max-width: 100%;
+  }
+
+  /* A drawing with no `viewBox` cannot shrink: it would be cut. */
+  .doc-body .kroki svg[viewBox] {
+    max-width: 100%;
+    height: auto !important;
+  }
+
+  /* The margin below the last block would open one more page, blank, when the
+     text ends at the end of a page. */
+  .doc-body > :last-child,
+  .doc-body > :last-child > :last-child,
+  .doc-body > :last-child > :last-child > :last-child,
+  .doc-body > :last-child > :last-child > :last-child > :last-child {
+    margin-bottom: 0 !important;
+  }
+
+  /* What is printed instead of a page that could not print itself. */
+  .preview-panel:has(> .print-text) > :not(.print-text) {
+    display: none !important;
+  }
+
+  /* Another pane whose document would be only its visible part (`preparePaper`). */
+  .pane-view[data-not-printed] {
+    display: none !important;
+  }
+
+  .panes-container:has(> [data-not-printed]) > .pane-view {
+    flex: 1 !important;
+  }
+
   /* The document of the pane in use is exported, and a PDF beside it is not: only
      its pages near the view are drawn, and the others would be blank paper. */
-  .panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active):has(.media-viewer-pdf),
-  .panes-container:has(.pane-view:not(.pane-view-active) .media-viewer-pdf) > .pane-splitter {
+  .panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active):has(.media-viewer-pdf) {
     display: none !important;
   }
 
   .panes-container:has(.pane-view:not(.pane-view-active) .media-viewer-pdf) > .pane-view-active {
     flex: 1 !important;
+  }
+
+  /* === The paper is light, whatever the theme of the screen ===
+     The theme is a class on <html>, and it stays there: the system draws the
+     paper after the app was told that it printed. So each colour that `.dark`
+     changes has its light value here again. */
+  .dark {
+    --background: 0 0% 100%;
+    --foreground: 240 10% 3.9%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 3.9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 10% 3.9%;
+    --primary: 188 76% 30%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 14% 96%;
+    --secondary-foreground: 220 9% 46%;
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 9% 46%;
+    --accent: 182 56% 94%;
+    --accent-foreground: 188 58% 28%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 220 13% 91%;
+    --input: 220 13% 91%;
+    --ring: 188 76% 30%;
+    --toolbar-bg: 220 14% 97%;
+    --sidebar-bg: 220 14% 96%;
+    --bg-hover: 220 13% 93%;
+    --bg-hover-deep: 220 13% 87%;
+    --bg-selected: 220 13% 90%;
+    --brand-glow-1: 188 60% 44%;
+    --brand-glow-2: 175 67% 37%;
+    --brand-surface-start: 0 0% 100%;
+    --brand-surface-end: 180 40% 97%;
+  }
+
+  .dark .doc-body pre[class*="language-"] {
+    background: #f6f8fa;
+    border-color: #d0d7de;
+    color: #24292f;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.comment, .prolog, .doctype, .cdata) {
+    color: #6e7781;
+  }
+
+  .dark .doc-body code[class*="language-"] .token.punctuation {
+    color: #24292f;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.keyword, .atrule) {
+    color: #cf222e;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.function, .class-name) {
+    color: #8250df;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.string, .char, .attr-value, .regex, .url) {
+    color: #0a3069;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.number, .boolean, .constant) {
+    color: #0550ae;
+  }
+
+  .dark .doc-body code[class*="language-"] .token:is(.operator, .entity, .symbol) {
+    color: #24292f;
+  }
+
+  .dark .doc-body .admonitionblock,
+  .dark .doc-body div:not(.admonitionblock):is(.note, .info, .tip, .warning, .caution, .important) {
+    --admonition-tint: 8%;
+  }
+
+  .dark .doc-body mark {
+    background-color: #fff3bf;
+    color: black;
+  }
+
+  .dark mark.search-highlight {
+    background: hsl(188 65% 86% / 0.55);
+    color: inherit;
+  }
+
+  .dark mark.search-highlight.search-active {
+    background: hsl(188 65% 76% / 0.8);
+    outline-color: hsl(186 80% 40% / 0.7);
+  }
+
+  .dark .error,
+  .dark .doc-body .mermaid-error {
+    background: #fef2f2;
+    border-color: #fecaca;
+  }
+
+  /* A diagram has its colours inside. The export draws it again in light ones
+     beside the dark one; if that did not get ready, the dark one is turned,
+     and a picture in it is turned back (WebKit does that for an `<img>`, not for
+     an `<image>`). An SVG that the person wrote in the block keeps its colours. */
+  .doc-body .mermaid > .print-diagram {
+    display: block !important;
+  }
+
+  .doc-body .mermaid:has(> .print-diagram) > svg {
+    display: none;
+  }
+
+  .dark .doc-body .mermaid[data-processed]:not(:has(> .print-diagram)) > svg,
+  .dark .doc-body .mermaid[data-processed]:not(:has(> .print-diagram)) > svg :is(img, image) {
+    filter: invert(1) hue-rotate(180deg);
   }
 }
 

@@ -21,6 +21,10 @@ export interface TabState extends BaseTabState {
    *  a fact of the tab, so every copy of the tab keeps it; it ends when the disk
    *  has the text of the tab (folder.ts), or with the tab. */
   held?: boolean;
+  /** The text that a page that ended had in this tab, and the one it was typed
+   *  over (unsaved-back.ts). While the tab has just that, nothing writes it by
+   *  itself. As `held`, every copy of the tab keeps it. */
+  cameBack?: { text: string; base: string };
   /** Where the text is scrolled to in Edit: a CodeMirror scroll snapshot. In a
    *  text that became shorter it lands on the nearest line there is. */
   editorPlace?: StateEffect<unknown>;
@@ -104,7 +108,7 @@ export interface TabStore {
   placeOf(tabId: TabId): TabScrollPositions;
   restoreActiveTab(): void;
   updateActiveTabContent(content: TabContent): void;
-  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held" | keyof TabScrollPositions>>): void;
+  updateTabContent(tabId: TabId, content: TabContent & Partial<Pick<TabState, "editorMode" | "needsLoad" | "diskChange" | "held" | "cameBack" | keyof TabScrollPositions>>): void;
   clearTabDiskChange(tabId: TabId, change: symbol): void;
   /** `resolveCollision` lets the tab take an identity another tab already has.
    *  The tab it displaces is passed to the callback, which returns what the
@@ -472,7 +476,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       const [closed] = remaining.splice(index, 1);
       if (keepHistory) {
         // Opened again it reads the file: it is a new tab, with nothing to hold.
-        closedTabsStack.push({ ...closed!, needsLoad: true, held: undefined });
+        closedTabsStack.push({ ...closed!, needsLoad: true, held: undefined, cameBack: undefined });
         if (closedTabsStack.length > MAX_CLOSED_TABS) closedTabsStack.shift();
       }
       if (nextId === id) nextId = (remaining[index] ?? remaining.at(-1))?.id ?? null;
@@ -640,7 +644,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
         let closedId: string;
         do closedId = `${baseId}#${++tabCounter}`;
         while (prev.some((t) => t.id === closedId));
-        stale = { ...prev.find((t) => t.id === baseId)!, id: closedId, held: undefined };
+        stale = { ...prev.find((t) => t.id === baseId)!, id: closedId, held: undefined, cameBack: undefined };
       }
       renamed = { ...placed, ...content, id: newId, rootId, filePath: newFilePath, fileName: newFileName };
       return prev.filter((t) => !(collision && active && t.id === baseId))

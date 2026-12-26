@@ -13,12 +13,20 @@ coverage:
   - `tests/e2e/tauri/document-with-media.e2e.ts`
   - `tests/e2e/tauri/save-leaves-media.e2e.ts`
   - `tests/e2e/tauri/unreadable-drawing.e2e.ts`
+  - `tests/e2e/tauri/drawing-first-stroke-and-undo.e2e.ts`
+  - `tests/e2e/tauri/ai-secrets-stay-home.e2e.ts`
   - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
   - `packages/ui/src/components/drawing-notice.vtest.tsx`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts`
   - `tests/e2e/tauri/media-keeps-its-zoom.e2e.ts`
   - `tests/e2e/tauri/bugbash/pdf-displays.e2e.ts`
+  - `tests/e2e/tauri/window-policy.e2e.ts`
+  - `apps/desktop/src/lib/window-policy.test.ts`
+  - `apps/desktop/scripts/prepare-excalidraw-guest.test.ts`
   - `packages/ui/src/components/media-viewer.vtest.tsx`
+  - `packages/ui/src/components/html-preview.vtest.tsx`
+  - `tests/e2e/tauri/preview-has-no-commands.e2e.ts`
+  - `tests/e2e/tauri/windows-keys-load-nothing-again.e2e.ts`
 files:
   - packages/ui/src/components/media-viewer.tsx
   - packages/ui/src/components/html-preview.tsx
@@ -45,13 +53,34 @@ Conferir os recursos que moram ao lado das notas.
 7. Variação: **com uma imagem, um PDF ou um desenho aberto, pressionar `Ctrl+S`** (na paleta de comandos: "Save") → nada muda na tela, e o arquivo continua no disco como estava. O desenho se salva sozinho logo depois de cada alteração, e `Ctrl+S` logo após desenhar mantém o que foi desenhado.
 8. Variação: **abrir um `.excalidraw` que não pode ser lido ou cujo conteúdo não é um desenho** → um aviso ocupa o lugar do editor, com o motivo, e o arquivo continua no disco como estava. Depois de corrigido, o arquivo abre ao ser aberto de novo. Um `.excalidraw` vazio não é erro: abre como desenho em branco.
 9. Variação: **desenhar e, logo em seguida, renomear ou mover o arquivo pela árvore, ou fechar a janela com a opção de sair do app ao fechar** → fica um só arquivo, com o último traço. Um desenho apagado pela árvore não volta.
+   - Se o disco não aceita o último traço, ou a escrita não termina em 2 segundos, sair do app pergunta antes, com o nome do arquivo: veja `app-menu-and-window/toolbar-menu-and-native-menu.md`. Fechar a aba ou a pasta também pergunta: "Save and close" tenta de novo e, se o disco ainda recusa ou não responde em 2 segundos, não fecha, e o aviso diz o motivo; se o desenho já foi salvo com a pergunta aberta, fecha sem aviso; "Discard" fecha sem gravar.
+   - O traço que não foi salvo só é esquecido quando a pessoa desiste dele pelo nome ("Discard", "Quit", "Use the one on disk" ou apagar o arquivo pela árvore do app). Depois de cada escrita que falha, o app tenta de novo a cada 5 segundos, também com outra aba na tela. **Ir para outra aba e voltar** → o desenho abre com os traços. Se outro programa mudou o arquivo nesse meio-tempo, a faixa da variação 10 pergunta.
+   - Com o mesmo desenho nos dois painéis, fechar uma das abas não pergunta e não descarta nada: a outra aba continua com os traços.
+   - Quando a escrita falha, demora mais de 1 segundo ou espera a escolha da variação 10, as abas do desenho ficam fixas nos dois painéis: abrir outro arquivo não toma o lugar delas. Elas continuam fixas depois de salvar. Uma gravação comum não fixa a aba do outro painel. Um desenho não salvo que ficou sem aba também entra na pergunta ao fechar a pasta e ao sair.
+   - **Outro programa apaga o arquivo, ou renomeia a pasta dele, depois de uma escrita que falhou** → as novas tentativas não criam o arquivo nem a pasta de novo. Os traços continuam no app, e fechar a aba, fechar a pasta ou sair pergunta. Um traço novo, "Save and close" ou `Ctrl+S` grava o arquivo. Se ele voltar ao disco, as tentativas continuam.
+   - O motivo de uma falha aparece em um aviso, uma vez por arquivo. Ele nunca toma o lugar de uma pergunta aberta: espera a resposta, e não aparece se o desenho já foi salvo. Se uma pergunta toma o lugar dele antes de a pessoa o fechar, ele abre de novo depois da resposta. Quando a pergunta era sobre o próprio desenho, ele só vem se uma nova tentativa falhar depois da resposta.
+   - Conhecido: enquanto uma escrita não termina, renomear, mover ou apagar o arquivo pela árvore espera por ela, sem aviso.
 10. Variação: **desenhar depois que outro programa mudou o arquivo do desenho aberto** → o traço não é gravado por cima. Uma faixa sobre o desenho oferece "Keep mine", "Use the one on disk" e "Save a copy…". "Keep mine" grava o desenho da tela, com os traços feitos depois da faixa. "Use the one on disk" sempre pergunta antes, porque os traços não voltam; se o arquivo não abre como desenho, o app diz o motivo e mantém o da tela. A faixa some sozinha quando o arquivo volta a ter o desenho anterior.
-   - Com a faixa na tela, fechar a aba, fechar a pasta ou sair do app pergunta antes.
+   - Com a faixa na tela, fechar a aba, fechar a pasta ou sair do app pergunta antes. Fechar uma de duas abas do mesmo desenho não pergunta.
+   - Depois de "Use the one on disk", `Ctrl+Z` não traz de volta nada do desenho de antes: os passos de desfazer recomeçam no arquivo do disco. Exceção: se o arquivo do disco voltou a ser exatamente o diagrama gerado, sem nenhuma edição, ele conta como um diagrama novo do assistente, e `Ctrl+Z` traz de volta o desenho de antes.
    - Conhecido: um desenho aberto e sem traços novos não mostra sozinho a mudança feita por fora; ela aparece ao abrir o arquivo de novo.
 11. Variação: **dar zoom em uma imagem e arrastá-la, ou dar zoom em um PDF e rolar até uma página, ir para outra aba e voltar** → o zoom e a posição são os mesmos. Eles são da aba: a mesma imagem em dois painéis tem dois zooms. Uma imagem ou um PDF ajustado ("Fit to window", "Fit width") continua ajustado quando a janela ou o painel muda de tamanho.
 12. Variação: **clicar em "Zoom in" em um PDF ajustado à largura** → a página passa da largura do painel, e o painel rola para os lados até as duas bordas dela. O ponto que estava no meio da vista continua no meio. "Fit width" volta à largura do painel, sem rolagem para os lados; uma página mais larga que a primeira também cabe nela.
 13. Variação: **abrir um PDF em uma tela com escala (125%, 150%, 200%), ou levar a janela para outra tela** → o texto é nítido em todas. Em um zoom muito alto de uma página grande, ele fica menos nítido, mas a página nunca fica em branco.
 14. Variação: **rolar depressa um PDF longo** → só as páginas perto da vista ficam desenhadas. Uma página que ainda não foi desenhada aparece vazia, no tamanho certo, e se desenha em seguida; a posição não pula.
+15. Variação: **desenhar no instante em que o desenho abre** → o traço é salvo, sem precisar de outra mudança. Vale também logo depois de o assistente alterar o desenho aberto e de "Use the one on disk".
+16. Variação: **abrir um desenho, mover a vista, clicar nele e fechar, sem desenhar** → o arquivo continua no disco exatamente como estava, também quando é de uma versão antiga do Excalidraw.
+17. Variação: **abrir um desenho com uma imagem que está num endereço, e não no próprio arquivo, ou com um quadro de HTML gerado** → o desenho abre sem essa parte, e uma faixa diz "Part of this drawing is not shown, because it would load from an address. It stays in the file.". Nada é gravado ao abrir. **Editar o desenho** → a parte que não aparece continua no arquivo, igual.
+18. Variação: **desenhar em um desenho que tem grade, tema ou campos de outro programa** → o arquivo recebe as formas, as imagens e a cor de fundo da tela, e todo o resto fica como estava, na mesma ordem e com o mesmo recuo (menos `source` e `version`, que dizem quem gravou por último). Vale também quando o assistente desenha no desenho aberto. O tema do app nunca vai para o arquivo.
+   - Se o arquivo mudou por fora, "Keep mine" e "Save a copy…" usam as formas, as imagens e o fundo da tela com o resto do arquivo novo.
+   - Conhecido: ligar, desligar ou mudar a grade no editor, ou trocar o tema dele, não chega ao arquivo, nem no primeiro salvamento de um rascunho: a página do desenho só informa a cor de fundo (MRK-309).
+19. Variação: **abrir um desenho com um quadro de outro site** → aparecem os do YouTube, Vimeo, Figma, Giphy, StackBlitz, Val Town e Excalidraw. Um post do X ou do Reddit e um Gist aparecem como um cartão vazio, com o ícone de link no canto, que leva ao endereço; um documento do SimplePDF também não abre no quadro. O resto do desenho abre igual, e nada muda no arquivo.
+20. Variação: **abrir um desenho com texto, sem internet** → o texto aparece com a fonte dele: as fontes vêm com o app.
+
+21. Variação: **abrir um `.html` recebido de outra pessoa** → a página funciona com os seus scripts, estilos, imagens, arquivos da pasta e dados guardados, mas não dá nenhum comando ao app e não lê, por ele, o conteúdo de um arquivo de fora das pastas abertas. Cada pasta mostrada na prévia tem um endereço só dela, nos três sistemas: a página não lê os arquivos nem os dados guardados de outra pasta. No Linux, o que ela guarda dura enquanto o app está aberto; no Windows, continua lá quando ele abre de novo. (No Windows, um cookie que ela grave de propósito para todas as prévias é visto pelas outras.) No Windows, ela ainda pode mostrar uma imagem do computador cujo caminho conheça, sem ler o que há nela.
+   - **Clicar num link da página que abre em outra janela, para um site (`http`, `https`) ou um e-mail (`mailto`)** → um aviso mostra o site inteiro (ou quem recebe o e-mail) e, abaixo, o resto do endereço, com o botão "Open", por 10 segundos. **Clicar em "Open"** → o endereço abre no navegador ou no programa de e-mail. Há um aviso por vez; depois de dois fechados sem "Open", o próximo só aparece um minuto depois. Sem clique nem tecla na janela, não há aviso.
+   - A janela do app nunca vai para outro endereço.
+   - **No Windows, com o foco na página, pressionar `F5`, `Ctrl+R`, `Alt+←` ou `Alt+→`** → o app não é carregado de novo, e o texto não salvo continua. A tecla vai para a página, que pode usá-la. O menu do botão direito sobre a página não tem "Back", "Forward" nem "Refresh"; "Copy" aparece quando há texto selecionado. Com o foco na página, `Ctrl+F` e `Ctrl+P` também são só dela: a busca e a impressão do navegador não abrem.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

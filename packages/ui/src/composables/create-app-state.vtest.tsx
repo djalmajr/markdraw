@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { appendFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, createSignal, createComponent, flush, runWithOwner } from "solid-js";
@@ -842,6 +841,19 @@ describe("AppState — AI multi-chat tab routing", () => {
       unregisterLive();
       unregisterDetached();
     }, aiConfig);
+  });
+
+  it("a selection goes to the chat as the host hides it, with the document and its place there", () => {
+    const calls: unknown[][] = [];
+    const scrubSelection = (...args: [string, string, number?]) => { calls.push(args); return `safe ${args[0]}`; };
+    withState((state) => {
+      state.setEditorContent("the document");
+      state.addSelectionToContext({ from: 4, to: 7, text: "doc" });
+      state.addPreviewSelectionToContext("document");
+      expect(state.aiContextItems().map((item) => item.content)).toEqual(["safe doc", "safe document"]);
+      expect(state.aiContextItems()[1]!.id).toBe("selection:preview:safe document:13");
+    }, { ...aiConfig, scrubSelection });
+    expect(calls).toEqual([["doc", "the document", 4], ["document", "the document"]]);
   });
 
   it("ignores a blank/whitespace selection", () => {
@@ -4159,23 +4171,38 @@ describe("AppState — exportação PDF com diagramas pendentes", () => {
     }
   });
 
-  it("drena os diagramas com o tema vigente e só remove dark para imprimir", async () => {
+  it("o tema da tela não muda em nenhum momento da exportação", async () => {
     const seen: string[] = [];
-    document.documentElement.classList.add("dark");
-    const unregister = registerMermaidFlush(async () => {
-      seen.push(document.documentElement.classList.contains("dark") ? "dark" : "light");
-    });
+    const root = document.documentElement;
+    root.classList.add("dark");
+    const theme = () => (root.classList.contains("dark") ? "dark" : "light");
+    const changes: MutationRecord[] = [];
+    const watch = new MutationObserver((records) => changes.push(...records));
+    watch.observe(root, { attributes: true, attributeFilter: ["class"] });
+    const unregister = registerMermaidFlush(async () => { seen.push(theme()); });
     try {
-      await withState((state) => state.handleExportPdf(), {
-        printPage: () => {
-          seen.push(document.documentElement.classList.contains("dark") ? "dark" : "light");
-        },
-      });
-      expect(seen).toEqual(["dark", "light"]);
-      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      await withState((state) => state.handleExportPdf(), { printPage: () => { seen.push(theme()); } });
+      expect(seen).toEqual(["dark", "dark"]);
+      expect([...changes, ...watch.takeRecords()]).toEqual([]);
     } finally {
+      watch.disconnect();
       unregister();
-      document.documentElement.classList.remove("dark");
+      root.classList.remove("dark");
+    }
+  });
+
+  it("sem nada a esperar, imprime sem depender de nenhum relógio", async () => {
+    vi.useFakeTimers();
+    try {
+      const printPage = vi.fn();
+      await withState(async (state) => {
+        const timers = vi.getTimerCount();
+        await state.handleExportPdf();
+        expect(vi.getTimerCount()).toBe(timers);
+      }, { printPage });
+      expect(printPage).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

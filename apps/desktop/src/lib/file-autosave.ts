@@ -68,10 +68,11 @@ export function createFileAutosave(
     [...waiting].find((entry) => entry.pane === pane && entry.tabId === tabId)?.order ?? 0;
 
   /** Does another tab have other text of the file, edited later, that will be
-   *  saved? One that is held waits for the person, who may never answer. */
+   *  saved? One that is held, or that came back from a page that ended, waits for
+   *  the person, who may never answer. */
   function isBehind(copy: OpenCopy, copies: readonly OpenCopy[]): boolean {
     const orderOf = ({ pane, tab }: OpenCopy) => editOrder({ pane, tabId: tab.id });
-    return copies.some((other) => !other.held && placeOf(other) === placeOf(copy) && other.text !== copy.text && orderOf(other) > orderOf(copy));
+    return copies.some((other) => !other.held && !other.asItCame && placeOf(other) === placeOf(copy) && other.text !== copy.text && orderOf(other) > orderOf(copy));
   }
 
   function start(entry: Waiting): void {
@@ -142,7 +143,8 @@ export function createFileAutosave(
         // when the person comes back to it.
         const again = !entry.timer && (entry.saved !== saved || returned);
         Object.assign(entry, { text, saved, edited });
-        if (typed) entry.order = edits += 1;
+        // One that came back was not typed in this page.
+        if (typed && !copy.asItCame) entry.order = edits += 1;
         if (typed || again) start(entry);
       }
       for (const { copy, kept } of copies) {

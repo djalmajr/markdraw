@@ -6,7 +6,6 @@ import type { Command } from "@markdraw/core/command-palette.ts";
 import type { RecentFile } from "@markdraw/core/recent-files.ts";
 import { makeTabId, type TabState } from "@markdraw/core/tabs.ts";
 import { getVersion } from "@tauri-apps/api/app";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { invoke } from "./lib/chaos-invoke.ts";
 import { dragOnceMoved, installHyprlandMaximize } from "./lib/hyprland-maximize.ts";
 import {
@@ -36,11 +35,7 @@ import {
 } from "@markdraw/ai/models-dev.ts";
 import { resolveCredential } from "@markdraw/ai/resolve-credential.ts";
 import { createProvider as createAiProvider } from "@markdraw/ai/adapter.ts";
-import {
-  replaceUnrestoredPlaceholders,
-  restoreSecrets,
-  scrubSecrets,
-} from "@markdraw/ai/secret-scrub.ts";
+import { createSecretVault } from "@markdraw/ai/secret-vault.ts";
 import { withBuiltins } from "@markdraw/ai/builtin-providers.ts";
 import { isCliProviderKind } from "@markdraw/ai/cli-providers.ts";
 import { createCliHost, probeCliSubscription } from "./lib/cli-agent.ts";
@@ -135,7 +130,7 @@ import {
 // Spec-based diagram generation (host-side, DOM-free): build + validate + merge
 // into the open project's .excalidraw files.
 import { generate } from "@markdraw/diagram/generate.ts";
-import { sceneToFile } from "@markdraw/diagram/scene.ts";
+import { sceneIntoFile, sceneToFile } from "@markdraw/diagram/scene.ts";
 import { loadCustomInstructions, loadSlashCommands } from "./lib/ai-commands.ts";
 import {
   buildMemoryScopesInstruction,
@@ -189,7 +184,7 @@ import { createAnchorNavigation, type AnchorIndexState } from "./lib/anchor-navi
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
-import { fetchMediaBytes, routeMediaAsset } from "./lib/media-asset.ts";
+import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
 import {
   buildWorkspaceSymbols,
   type WorkspaceSymbol,
@@ -197,6 +192,9 @@ import {
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
+import { createFilesToOpen } from "./lib/files-to-open.ts";
+import { keepSessionClosed, takeSafeOpening } from "./lib/safe-opening.ts";
+import { createUnsavedBack } from "./lib/unsaved-back.ts";
 import {
   replayPendingOpenFiles,
   requestPendingOpenFile,
@@ -220,6 +218,7 @@ import {
   _devSetPendingUpdate,
   checkForAppUpdates,
   dismissUpdate,
+  isUpdating,
   useDownloadProgress,
   useUpdate,
 } from "./lib/updater.ts";
@@ -227,11 +226,14 @@ const RELEASES_INDEX_URL =
   "https://github.com/djalmajr/markdraw/releases";
 import { UpdateAvailableDialog } from "@markdraw/ui/components/update-available-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
+import { setSecretFinder } from "@markdraw/ui/lib/held-address.ts";
+import { ChatAddressGuard } from "@markdraw/ui/components/ai-message.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
 import { selectedCreatePlace } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
-import { createSaveFailures, openCopiesWhere, saveDraft, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
+import { CHANGED_ELSEWHERE } from "./lib/file-on-disk.ts";
+import { createSaveFailures, NO_ANSWER, openCopiesWhere, saveDraft, saveFailureReasonText, saveFailureText, saveTextAs, type SaveAsDeps, type SaveFailures } from "./lib/save-failure.ts";
 import { findInFiles } from "./lib/fs.ts";
 import { WindowControls } from "./components/window-controls.tsx";
 // Capture-to-Figma button is hidden for now (per request). Re-enable by
@@ -276,42 +278,28 @@ export function App() {
   // OpenCode has no first-class provider, so its discovery rides this toggle.
   const [importOpenCode, setImportOpenCode] = createSignal(getImportOpenCodeMcps());
 
-  // Deterministic secret scrubbing (omp#5), session-scoped: one map per app
-  // run keeps `[secret-<nonce>-N]` placeholders stable across every outbound
-  // scrub (file reads, active doc, context chips) so inbound tool args and the
-  // chat display can restore the real values.
-  const aiSecretMap = new Map<string, string>();
-  const scrubAi = (text: string): string => scrubSecrets(text, aiSecretMap).text;
-  const restoreAi = (text: string): string => restoreSecrets(text, aiSecretMap);
+  // Secret scrubbing, session-scoped: one vault per app run keeps the
+  // `[secret-<nonce>-N]` placeholders stable, so inbound tool args and the chat
+  // display can restore the real values. `aiSecrets.guard` is the gate: every
+  // provider is built inside it, so whatever text goes to one is scrubbed.
+  // The scrubs at the places that read a file stay: they see all of its text,
+  // before anything is cut.
+  const aiSecrets = createSecretVault();
+  setSecretFinder(aiSecrets.around);
+  const scrubAi = aiSecrets.scrub;
+  const restoreAi = aiSecrets.restore;
   /** Chat DISPLAY transform: restore, then label any placeholder the
    *  session-scoped map can no longer resolve (rehydrated chats from a
    *  previous run) as an expired secret instead of rendering it raw. Tool-args
    *  restore stays `restoreAi` — there a stale placeholder must keep failing
-   *  its find-match (fail-safe), not silently morph into a label. */
+   *  its find-match (fail-safe), not silently morph into a label.
+   *  Inside an address the placeholder stays: a click, or a load, sends it. */
   const displayAi = (text: string): string =>
-    replaceUnrestoredPlaceholders(restoreAi(text), m.ai_secret_expired());
-
-  /** Display copy of the args of a tool that waits for Accept/Reject, with
-   *  scrubbed secrets restored (Confirmation renders the copy whole).
-   *  Cyclic structures pass through untouched for Confirmation to label. */
-  function approvalDisplayArgs(args: unknown, seen = new WeakSet<object>()): unknown {
-    if (typeof args === "string") return restoreAi(args);
-    if (Array.isArray(args)) {
-      if (seen.has(args)) return args;
-      seen.add(args);
-      return args.map((value) => approvalDisplayArgs(value, seen));
-    }
-    if (args !== null && typeof args === "object") {
-      if (seen.has(args)) return args;
-      seen.add(args);
-      const restored: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(args as Record<string, unknown>)) {
-        restored[key] = approvalDisplayArgs(value, seen);
-      }
-      return restored;
-    }
-    return args;
-  }
+    aiSecrets.show(text, { lost: m.ai_secret_expired() });
+  /** The same for a file made of an answer (a plan, an exported chat). Nothing
+   *  resolves a placeholder there later, so one in an address has a label. */
+  const fileTextAi = (text: string): string =>
+    aiSecrets.show(text, { lost: m.ai_secret_expired(), inAddress: m.ai_secret_hidden() });
 
   /** Engine options read fresh per provider build: provider HTTP always goes
    *  through the Rust transport (`providerHttpFetch` — the Tauri HTTP plugin
@@ -353,14 +341,14 @@ export function App() {
     const config = aiConfig();
     const modelId = getStoredAiModel();
     const resolved = modelId ? resolveModel(config, modelId) : null;
-    if (!resolved) return import.meta.env.DEV ? createMockProvider() : null;
+    if (!resolved) return import.meta.env.DEV ? aiSecrets.guard(createMockProvider()) : null;
     // If the user put the key in ai.json (config), use it directly and skip the
     // keychain — avoids touching the OS keychain when it isn't the source.
     const hasConfigKey = !!resolved.provider.options?.apiKey;
     const engineId = isCliProviderKind(resolved.provider.kind)
       ? resolved.provider.kind
       : getStoredAiEngine();
-    return createAiProvider(
+    const provider = createAiProvider(
       engineId,
       resolved,
       () =>
@@ -377,6 +365,7 @@ export function App() {
       // CLI subscription providers use cli_agent.rs instead (cliHost).
       buildEngineOptions(resolved.provider.kind),
     );
+    return aiSecrets.guard(provider);
   }
 
   /** Build an embedder for the "Complete" index from the separately-selected
@@ -405,7 +394,7 @@ export function App() {
     );
     return {
       meta: { provider: resolved.providerId, model: resolved.modelId, dim },
-      embed: (texts) => provider.embed(texts),
+      embed: aiSecrets.guard(provider).embed,
     };
   }
 
@@ -441,6 +430,8 @@ export function App() {
     convertMarkdown,
     getStoredTheme,
     printPage: () => invoke("print_webview"),
+    // WKWebView gives `window.print()` to a delegate that wry does not have.
+    printsFrames: !navigator.platform.startsWith("Mac"),
     saveFileCopy,
     // Real engine driven by ai-prefs + keychain, with a mock fallback (DJA-11F).
     createAIProvider: () => buildAIProvider(),
@@ -460,13 +451,14 @@ export function App() {
         : { mode: "append" as const, text: note };
     },
     getSkillContext: (request) =>
-      buildSkillContextForPrompt(discoveredSkills(), request.userMessage),
+      buildSkillContextForPrompt(discoveredSkills(), request.userMessage, { scrub: scrubAi }),
     // What the approval card shows of the arguments of a tool.
-    displayToolArgs: (args) => approvalDisplayArgs(args),
+    displayToolArgs: aiSecrets.approvalArgs,
+    scrubSelection: aiSecrets.scrubPiece,
     // Plan mode persists each produced plan under the workspace's .markdraw/plans.
     onPlanComplete: handlePlanComplete,
     // The rows of the files that a reply created or changed.
-    locateChatFile: (path, inApp) => chatFiles.locate(path, inApp),
+    locateChatFile: (path, inApp) => chatFiles.locate(restoreAi(path), inApp),
     openChatFile: (file) => { void chatFiles.open(file); },
     // The open document of a message that waited, when it was closed since.
     // Its folder can be open by another path: the root id IS the absolute path.
@@ -1157,6 +1149,7 @@ export function App() {
       proposeEdit: proposeAiEdit,
       restoreSecretsIn: restoreAi,
       scrubSecretsIn: scrubAi,
+      wasSeen: aiSecrets.wasSeen,
       // Live plan (app__update_plan): full-list replace into app state, null
       // clears the card. UI-state only — the tool runs without approval.
       updatePlan: (items) => (items === null ? state.clearAiPlan() : state.setAiPlanItems(items)),
@@ -1210,7 +1203,7 @@ export function App() {
     }
     try {
       const path = await savePlanArtifact(
-        { restoreSecrets: restoreAi, writeFile },
+        { restoreSecrets: fileTextAi, writeFile },
         root,
         content,
       );
@@ -1229,7 +1222,7 @@ export function App() {
     try {
       const path = await exportChatArtifact(
         {
-          restoreSecrets: restoreAi,
+          restoreSecrets: fileTextAi,
           saveFileDialog: (defaultDir, defaultName) =>
             invoke<string | null>("save_file_dialog", { defaultDir, defaultName }),
           writeFile,
@@ -1768,6 +1761,7 @@ export function App() {
     syncWatcher: loader.syncWatcher,
     loadTabContent: loader.loadTabContent,
     loadFileContent: loader.loadFileContent,
+    cameBack: (pane, tab) => unsavedBack.cameBack(pane, tab),
   });
   // MRK-108: closing a workspace takes its tabs with it. When any of them is
   // unsaved, ask for the whole gesture — the list names every tab the close
@@ -1836,7 +1830,7 @@ export function App() {
   const saveFailures: SaveFailures = createSaveFailures({
     panes: () => state.paneManager.panes(),
     rootPathOf: (rootId) => folder.rootPathOf(rootId),
-    saveTab: (tab) => folder.saveTab(tab),
+    saveTab: (tab, caller) => folder.saveTab(tab, caller),
     keepText: (tab) => folder.keepText(tab),
     useDiskText: (tab) => folder.useDiskText(tab),
     isInTrash: (tab) => folder.isInTrash(tab),
@@ -1868,8 +1862,7 @@ export function App() {
       // The root whose tab could not be saved stays open; name the file so
       // the user knows what to retry (folder.ts requestCloseRoot/All).
       console.error("Failed to save before closing the workspace:", error);
-      if (saveFailures.reportClose(error, tab)) return;
-      showToast({ title: m.tree_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
+      tellCloseFailure(m.tree_close_unsaved_save_failed({ name: tab.fileName }), error, tab);
     },
   });
 
@@ -1998,11 +1991,12 @@ export function App() {
     };
   });
 
-  const autosave = async (target: AutosaveTarget) => { if (leaving.mayAutosave(target)) await folder.handleEditorSave(target); };
+  const mayAutosave = (target: AutosaveTarget) => leaving.mayAutosave(target) && !unsavedBack.keepsFromAutosave(target);
+  const autosave = async (target: AutosaveTarget) => { if (mayAutosave(target)) await folder.handleEditorSave(target); };
   const { editOrder } = createFileAutosave(state, autosave, reindexTab, {
     writes: ownWrites,
     rootPath: (rootId) => (rootId ? rootPaths().get(rootId) : undefined),
-  }, (target) => !leaving.mayAutosave(target) || folder.keepsFromAutosave(target), folder.handleTabMoved);
+  }, (target) => !mayAutosave(target) || folder.keepsFromAutosave(target), folder.handleTabMoved);
   onCleanup(() => { void watcher.destroy(); });
 
   // Hyprland: the toolbar and the welcome screen move the window only once
@@ -2028,6 +2022,7 @@ export function App() {
     activePane: () => state.paneManager.activePane(),
     editOrder,
     scratchHasContent: paneScratchHasContent,
+    drawingOf: (tab) => drawingOf(tab),
     rootPathOf: (rootId) => rootPaths().get(rootId),
     rootNameOf: folder.getPathName,
     disk: folder.documentDisk,
@@ -2151,9 +2146,7 @@ export function App() {
             closeBehavior: state.closeBehavior(),
             trayAvailable,
             platform: navigator.platform,
-            isUpdating:
-              (window as unknown as { __markdraw_updating?: boolean }).__markdraw_updating ??
-              false,
+            isUpdating: isUpdating(),
           });
       if (action === "let-close") {
         // Updater bypass: relaunch() handles the actual exit of
@@ -2266,17 +2259,38 @@ export function App() {
   onSettled(() => {
     void runColdStart({
       restoreOpenRoots: folder.restoreOpenRoots,
+      giveBackUnsaved: async () => {
+        const kept = await unsavedBack.kept;
+        if (safeOpening || !kept) return;
+        void unsavedBack.open(false).then((unsaved) => {
+          if (unsaved === 0 && !kept.cameBack) return;
+          showToast({
+            title: m.window_back_title(),
+            description: unsaved > 0 ? m.window_back_unsaved() : m.window_back_stopped(),
+            duration: 8000,
+          });
+        }).catch(() => console.error("Failed to give the unsaved text back"));
+      },
       settleSession: () => {
         const keep = folder.savedRootIds();
         for (const { pane, restore } of sessionRestores) activateRestoredTab(pane, restore.settle(keep));
       },
       getStartupFile: async () => {
-        const args = await invoke<string[]>("get_startup_args");
-        return args.find((a) => !a.startsWith("-") && isSupportedFile(a)) ?? null;
+        // It may be the file that ends the page: the notice names it.
+        if (safeOpening) return null;
+        return await filesToOpen.startup(isSupportedFile);
       },
-      openStartupFile: async (path) => { await openFileByAbsolutePath(path); },
-    });
+      openStartupFile: (path) => filesToOpen.open(path),
+    }).then(async () => {
+      // The safe page settles first the ones that it only names.
+      await closedFilesTold;
+      // Sent while the page was dead, or before this one listened.
+      for (const { path } of await filesToOpen.sent()) openSentFile(path);
+    }).catch((error: unknown) => console.error("Failed to open the files sent to the app:", error));
   });
+
+  const filesToOpen = createFilesToOpen((path) => openFileByAbsolutePath(path));
+  const openSentFile = (path: string) => requestPendingOpenFile(path, filesToOpen.open, isConfirmOpen);
 
   // Already running: single-instance plugin forwards file path via event
   onSettled(() => {
@@ -2285,20 +2299,13 @@ export function App() {
       // QUEUED (arrival order), not dropped — it replays once the dialog
       // settles (pending-open-files.ts); with no dialog open it opens at
       // once, as today.
-      requestPendingOpenFile(
-        event.payload,
-        (path) => openFileByAbsolutePath(path),
-        () => isConfirmOpen(),
-      );
+      openSentFile(event.payload);
     });
     // The queued requests replay on every settle: one at a time, in order,
     // while no dialog is open; a dialog reopening mid-replay leaves the
     // remaining items for the next settle.
     const stopReplay = onConfirmSettled(() => {
-      void replayPendingOpenFiles(
-        (path) => openFileByAbsolutePath(path),
-        () => isConfirmOpen(),
-      );
+      void replayPendingOpenFiles(filesToOpen.open, isConfirmOpen);
     });
     return () => { void unlisten.then((fn) => fn()); stopReplay(); };
   });
@@ -2390,7 +2397,7 @@ export function App() {
     }
 
     const absolutePath = `${rootPath}/${relativeFromRoot}`;
-    return convertFileSrc(absolutePath);
+    return fileAddress(absolutePath);
   }
 
   /**
@@ -2402,7 +2409,7 @@ export function App() {
   function resolveFileSrc(rootId: string, relativePath: string): string | null {
     const rootPath = rootPaths().get(rootId);
     if (!rootPath) return null;
-    return convertFileSrc(`${rootPath}/${relativePath}`);
+    return fileAddress(`${rootPath}/${relativePath}`);
   }
 
   /**
@@ -2424,14 +2431,13 @@ export function App() {
   // rendering) and pushes the live editor buffer as an overlay. See
   // src-tauri/src/html_preview.rs for the isolation model.
   const htmlPreviewHost = {
-    // WebView2 can't navigate bare custom schemes — on Windows Tauri serves
-    // them as http://<scheme>.localhost, a FIXED host that can't carry the
-    // token (it rides the `am-token` query instead). On macOS/Linux the
-    // token IS the host. Either way the doc loads at path `/` so SPA path
-    // routers match their root route.
+    // Each served directory has an origin of its own, with the token in the
+    // host. WebView2 can't navigate bare custom schemes, so on Windows the
+    // scheme is a part of the host too. `register` answers with the same
+    // address, and that one is used.
     docOrigin: (token: string) =>
       navigator.platform.startsWith("Win")
-        ? "http://markdraw-preview.localhost"
+        ? `http://markdraw-preview.${token}.preview.localhost`
         : `markdraw-preview://${token}`,
     async register(rootId: string, fileRelPath: string) {
       const rootPath = rootPaths().get(rootId);
@@ -2440,7 +2446,7 @@ export function App() {
       // self-rooted SPA, the workspace folder for a relative document) by
       // inspecting the entry on disk, and returns the entry path relative to it.
       try {
-        return await invoke<{ token: string; entryRel: string; ownRoot: boolean }>(
+        return await invoke<{ token: string; entryRel: string; ownRoot: boolean; origin?: string }>(
           "html_preview_register",
           { root: rootPath, rel: fileRelPath },
         );
@@ -2505,7 +2511,40 @@ export function App() {
     // Not after "Keep mine", which is an answer the person waits for.
     if (excalidrawSaveErrorsAlerted.has(filePath) && !drawingFiles.isHeld(filePath)) return;
     excalidrawSaveErrorsAlerted.add(filePath);
-    void confirm(drawingSaveFailure(filePath, message));
+    let isAnswered = false;
+    let stop = () => {};
+    // The end of the question before this message is still being told now.
+    queueMicrotask(() => { stop = onConfirmSettled(() => { isAnswered = true; }); });
+    void confirm(drawingSaveFailure(filePath, message)).finally(() => {
+      stop();
+      // Another question took its place: nobody closed it, so it is told again.
+      if (isAnswered || !isConfirmOpen()) return;
+      excalidrawSaveErrorsAlerted.delete(filePath);
+      drawingFiles.tellAgain(filePath);
+    });
+  }
+
+  // Only one dialog shows: a failure waits for the answer of the one that is open.
+  createEffect(isConfirmOpen, (open) => {
+    if (!open) return;
+    const speak = drawingFiles.silence();
+    return () => speak();
+  });
+
+  /** "Save and close" could not write `tab`, which stays open. The text of a file has
+   *  a notice with the reason; a drawing has none, so the message says it. */
+  function tellCloseFailure(title: string, error: unknown, tab: UnsavedTab): void {
+    let description: string | undefined;
+    if (fileKind(tab.fileName) === "excalidraw") {
+      description = saveFailureReasonText(error, navigator.platform);
+      // The first message of a failure is this one. That the disk is slow, or has the
+      // change of somebody else, is not one.
+      const told = error instanceof Error ? error.message : String(error);
+      if (told !== NO_ANSWER && told !== CHANGED_ELSEWHERE) excalidrawSaveErrorsAlerted.add(tab.path);
+    } else if (saveFailures.reportClose(error, tab)) {
+      return;
+    }
+    showToast({ title, description, variant: "error", duration: 8000 });
   }
 
   /** Absolute path of the `.excalidraw` shown in the ACTIVE pane, or null when
@@ -2553,7 +2592,10 @@ export function App() {
     const file = state.paneManager.activePane().selectedFile();
     if (!file) return false;
     const read = state.beginAiRead({ kind: "selection", label: file.name, path: file.path });
-    const item = excalidrawSelectionToContext(await api.getScene().catch(() => null), file);
+    const scene = await api.getScene().catch(() => null);
+    // A password can have its name in a part of the drawing that is not selected.
+    scrubAi(excalidrawSceneToOutline(scene, file.name) ?? "");
+    const item = excalidrawSelectionToContext(scene, file);
     if (!item) {
       read.drop();
       return false;
@@ -2703,6 +2745,7 @@ export function App() {
     );
     if (!written.ok) {
       setExcalidrawSavesSuppressed([target.absPath], false);
+      drawingFiles.handBack(target.absPath);
       return written;
     }
     drawingFiles.replaced(target.absPath);
@@ -2884,13 +2927,63 @@ export function App() {
   // root never steals focus from the user's current tab.
   // Every pane restores its own saved session: each reads it here, before any
   // write, and opens its tabs as their roots become available, focused or not.
-  const sessionRestores = untrack(() => state.paneManager.panes()).map((pane) => ({
-    pane,
-    restore: createSessionRestore(
+  const safeOpening = takeSafeOpening();
+  /** By absolute path (the id of a folder is its path), the name to show. */
+  const closedFiles = new Map<string, string>();
+  const sessionRestores = untrack(() => state.paneManager.panes()).map((pane) => {
+    if (safeOpening) {
+      const restore = keepSessionClosed(pane);
+      for (const { rootId, filePath } of restore.files) closedFiles.set(`${rootId}/${filePath}`, filePath);
+      return { pane, restore };
+    }
+    return {
       pane,
-      (filePath, rootId) => state.findEntryByPath(filePath, rootId),
-    ),
-  }));
+      restore: createSessionRestore(
+        pane,
+        (filePath, rootId) => state.findEntryByPath(filePath, rootId),
+      ),
+    };
+  });
+  let closedFilesTold: Promise<void> = Promise.resolve();
+  /** The safe page does not open what an earlier page was asked to open: the
+   *  notice names it with the tabs. What no page tried was sent while the page
+   *  was dead, and does open. */
+  async function tellClosedFiles(): Promise<void> {
+    const sent = await filesToOpen.sent();
+    const asked = [
+      await filesToOpen.startup(isSupportedFile),
+      ...sent.filter(({ tried }) => tried).map(({ path }) => path),
+    ];
+    for (const path of asked) {
+      if (path === null) continue;
+      filesToOpen.settle(path);
+      if (!closedFiles.has(path)) closedFiles.set(path, path);
+    }
+  }
+  if (safeOpening) {
+    onSettled(() => {
+      closedFilesTold = tellClosedFiles()
+        .catch((error: unknown) => console.error("Failed to read the files sent to the app:", error))
+        .then(() => unsavedBack.kept)
+        .then(() => showToast({
+          title: m.safe_opening_title(),
+          description: closedFiles.size > 0
+            ? m.safe_opening_files({ files: [...new Set(closedFiles.values())].join(", ") })
+            : m.safe_opening_no_files(),
+          variant: "warning",
+          duration: Infinity,
+          // The text may be what ends the page: only the person opens it.
+          action: unsavedBack.count() > 0
+            ? {
+                label: m.safe_opening_unsaved(),
+                onAction: () => {
+                  unsavedBack.open(true).catch(() => console.error("Failed to give the unsaved text back"));
+                },
+              }
+            : undefined,
+        }));
+    });
+  }
   // The roots those sessions use are parked before the folders write a list.
   folder.adoptSessionRoots(sessionRestores.flatMap(({ restore }) => restore.rootIds()));
 
@@ -2914,6 +3007,32 @@ export function App() {
       }
     }),
   );
+
+  // ── The unsaved text of a page that ended by itself (Linux) ─────────────
+  const unsavedBack = createUnsavedBack({
+    state,
+    rootPathOf: (rootId) => folder.rootPathOf(rootId),
+    isRootOpen: (rootId) => rootPaths().has(rootId),
+    adoptClosedRoot: folder.adoptClosedRoot,
+    lookAtReturned: folder.lookAtReturned,
+    activateTab: (pane, tabId) => tabActions.activateTab(pane, tabId),
+    drafts: {
+      isOnDisk: (pane, tab) => {
+        draftsVersion();
+        const saved = tab.id === pane.tabs.activeTabId() ? pane.savedContent() : tab.savedContent;
+        const inFile = savedDrafts.get(tab.filePath);
+        // Asked at each key: a drawing is only put into words when there is a file.
+        if (inFile === undefined && saved === "") return false;
+        const work = drawingOf(tab) ?? scratchContent(tab, pane);
+        return work === inFile || (saved !== "" && work === saved);
+      },
+      sceneOf: (tab) => (fileKind(tab.fileName) === "excalidraw" ? scratchScenes.get(tab.filePath) : undefined),
+      setScene: (path, scene) => setScratchScene(path, JSON.parse(scene) as ExcalidrawSceneData),
+      recoveredPath: (name) => tabActions.recoveredPath(name),
+    },
+    drawings: drawingFiles,
+    onDrawingError: (path, message) => handleExcalidrawSaveError(path, message),
+  });
 
   // Snapshot active tab before app hides (close-to-tray)
   onSettled(() => {
@@ -3034,8 +3153,7 @@ export function App() {
 
   /** Read a mentioned PDF for the chat context. PDFs aren't UTF-8 text, so
    *  instead of `readFileContent` the bytes come through the Tauri asset
-   *  protocol (`convertFileSrc` + fetch — the assetProtocol scope covers the
-   *  workspace) and run through `extractPdfText` (page-capped, `[page N]`
+   *  protocol (`fetchMediaBytes`) and run through `extractPdfText` (page-capped, `[page N]`
    *  markers). Failures — encrypted, malformed, scanned-image-only documents
    *  — yield an explanatory note so the chip is never silently empty. */
   async function buildPdfMentionContent(absolutePath: string, label: string): Promise<string> {
@@ -3142,7 +3260,7 @@ export function App() {
     const pane = state.paneManager.activePane() as { editorApi?: EditorApi };
     const sel = pane.editorApi?.getSelection();
     if (!sel || !sel.text.trim()) return false;
-    state.addSelectionToContext({ ...sel, text: scrubAi(sel.text) });
+    state.addSelectionToContext(sel);
     return true;
   }
 
@@ -3158,7 +3276,7 @@ export function App() {
     if (!anchorEl?.closest(".doc-body")) return false;
     const text = sel.toString();
     if (!text.trim()) return false;
-    state.addPreviewSelectionToContext(scrubAi(text));
+    state.addPreviewSelectionToContext(text);
     return true;
   }
 
@@ -3504,6 +3622,24 @@ export function App() {
   // store); an Excalidraw scene lives here in `scratchScenes`, fed by the frame's
   // ephemeral mode. Disk is touched only on an explicit save-as (close/quit).
   const scratchScenes = new Map<string, ExcalidrawSceneData>();
+  // Neither the scenes nor what is saved of a draft is a signal; this tells the
+  // copy of the unsaved text (unsaved-back.ts).
+  const [draftsVersion, setDraftsVersion] = createSignal(0);
+  const draftsChanged = () => setDraftsVersion((value) => value + 1);
+  function setScratchScene(path: string, scene: ExcalidrawSceneData): void {
+    scratchScenes.set(path, scene);
+    draftsChanged();
+  }
+  /** What a file got of each draft whose tab is still open: its text, or what
+   *  `drawingOf` tells. */
+  const savedDrafts = new Map<string, string>();
+  function forgetDraft(path: string): void {
+    scratchScenes.delete(path);
+    savedDrafts.delete(path);
+  }
+  /** What a new drawing starts from. Its file has these settings too, unless the
+   *  canvas tells others. */
+  const newDrawing = (): ExcalidrawSceneData => ({ appState: { gridSize: null, viewBackgroundColor: "#ffffff" }, elements: [], files: {} });
 
   /** What was drawn in each drawing when a file the app does not show got it. */
   const keptDrawings = new Map<string, string>();
@@ -3534,7 +3670,7 @@ export function App() {
     state.setEditorContent("");
     state.setSavedContent("");
     if (kind === "excalidraw") {
-      scratchScenes.set(entry.path, { appState: { gridSize: null, viewBackgroundColor: "#ffffff" }, elements: [], files: {} });
+      setScratchScene(entry.path, newDrawing());
     } else {
       state.setEditorMode("edit");
     }
@@ -3547,8 +3683,12 @@ export function App() {
    *  write fails, which a toast tells, or the saved file does not open. A file the
    *  app does not show is "kept": a toast tells where the text is (MRK-273). */
   async function saveScratchAs(content: string, defaultName: string, pane: PaneStore, tab: TabState): Promise<boolean | "kept"> {
+    const work = drawingOf(tab) ?? content;
     const dest = await saveTextAs(saveAsDeps, content, defaultName);
     if (!dest) return false;
+    // At once: the file opens before the draft closes, and the page can end there.
+    savedDrafts.set(tab.filePath, work);
+    draftsChanged();
     state.noteDraftSaved(tab, dest); // the chat messages that wait with the draft follow it
     try {
       const paneIndex = state.paneManager.panes().indexOf(pane);
@@ -3587,7 +3727,7 @@ export function App() {
         }
       },
       close: (owner, draft) => {
-        scratchScenes.delete(draft.filePath);
+        forgetDraft(draft.filePath);
         owner.tabs.closeTab(draft.id); // raw close — content is already saved, no prompt
       },
     }, pane, tab);
@@ -3598,7 +3738,7 @@ export function App() {
     if (fileKind(tab.fileName) === "excalidraw") {
       const scene = scratchScenes.get(tab.filePath);
       return scene
-        ? sceneToFile({ elements: scene.elements ?? [], appState: scene.appState, files: scene.files })
+        ? sceneIntoFile(sceneToFile(newDrawing()), scene)
         : EMPTY_EXCALIDRAW_SCENE;
     }
     return tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;
@@ -3726,7 +3866,7 @@ export function App() {
       if (!capturedPaneStillHoldsTab(state.paneManager.panes(), pane, tabId, tab.filePath)) {
         return;
       }
-      scratchScenes.delete(tab.filePath);
+      forgetDraft(tab.filePath);
     } else {
       // MRK-134: a file tab goes through the SHARED single-close gesture —
       // runUnsavedTabsClose with the one-tab snapshot (the bulk close's
@@ -3797,7 +3937,7 @@ export function App() {
       isDestinationless: (tab) => tab.rootId === SCRATCH_ROOT_ID || isScratchPath(tab.filePath),
       scratchHasContent: paneScratchHasContent,
       extraUnsaved: scratchSceneHasContent,
-      onScratchClosed: (tab) => { scratchScenes.delete(tab.filePath); },
+      onScratchClosed: (tab) => { forgetDraft(tab.filePath); },
       reopenHistory,
       disk: folder.documentDisk,
       confirm: confirmUnsavedTabsClose,
@@ -3805,8 +3945,7 @@ export function App() {
         // The tab whose write failed stays open; name the file so the user
         // knows what to retry (the workspace gesture toasts the same way).
         console.error("Failed to save before closing tabs:", error);
-        if (saveFailures.reportClose(error, tab)) return;
-        showToast({ title: m.tab_close_unsaved_save_failed({ name: tab.fileName }), variant: "error", duration: 8000 });
+        tellCloseFailure(m.tab_close_unsaved_save_failed({ name: tab.fileName }), error, tab);
       },
     });
   }
@@ -4067,7 +4206,7 @@ export function App() {
   const customWindowFrame = usesCustomWindowFrame(navigator.platform);
 
   return (
-    <>
+    <ChatAddressGuard value={aiSecrets.hide}>
       {customWindowFrame && (
         <WindowControls minimize={windowCaps().minimize} maximize={windowCaps().maximize} />
       )}
@@ -4279,7 +4418,7 @@ export function App() {
               filePath={file.path}
               ephemeral
               initialScene={scratchScenes.get(file.path)}
-              onScene={(scene) => scratchScenes.set(file.path, scene)}
+              onScene={(scene) => setScratchScene(file.path, scene)}
               onFrameApi={registerExcalidrawFrame}
             />
           );
@@ -4328,6 +4467,6 @@ export function App() {
     {/* AI edits (app__propose_edit) apply optimistically and are reviewed via a
         Cursor-style inline diff in the editor — Keep/Undo per region (⌘Y/⌘N) or
         Keep all (⌘↵). No modal here anymore. */}
-    </>
+    </ChatAddressGuard>
   );
 }

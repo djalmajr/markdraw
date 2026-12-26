@@ -20,7 +20,7 @@ const TEXT_LIMIT_MS = 2_000;
 export interface Losses {
   /** A draft with content. */
   drafts: boolean;
-  /** Files with text that could not be written. */
+  /** Files with text, or a drawing, that could not be written. */
   files: UnsavedTab[];
 }
 
@@ -32,6 +32,8 @@ export interface QuitDeps {
   editOrder?: (target: { pane: PaneStore; tabId: string }) => number;
   /** Whether a scratch tab of `pane` holds content worth keeping. */
   scratchHasContent: (pane: PaneStore, tab: TabState) => boolean;
+  /** What is drawn in a scratch tab. Its text says nothing about that. */
+  drawingOf?: (tab: TabState) => string | undefined;
   rootPathOf: (rootId: string) => string | undefined;
   rootNameOf: (rootId: string) => string;
   /** Holds the tabs whose text would replace what somebody else wrote: when the
@@ -77,6 +79,8 @@ interface Loss {
   id: string;
   /** Null for a draft. */
   file: UnsavedTab | null;
+  /** What was drawn, for the file of a drawing. */
+  scene?: string;
 }
 
 /** The text to write to a file, or undefined when it is not known which one is
@@ -213,7 +217,8 @@ export function createQuit(deps: QuitDeps) {
   }
 
   /** Writes what is safe, for two seconds at most, and returns the texts that
-   *  are still only in memory and that nobody accepted to lose. */
+   *  are still only in memory and that nobody accepted to lose. The caller keeps
+   *  the messages about the drawings silent: the question names them. */
   async function save(accepted: Set<string>): Promise<Loss[]> {
     const pass = { over: false };
     saving += 1;
@@ -226,16 +231,19 @@ export function createQuit(deps: QuitDeps) {
     const text = write();
     await quitAfterSavingDrawings(async () => {
       await text;
-      // What the person typed while the drawings were written.
+      // What the person typed, or drew, while the drawings were written.
       await write();
+      if (drawingFiles.unsavedChanges().some(({ isNew }) => isNew)) {
+        await Promise.race([drawingFiles.saveAll(TEXT_LIMIT_MS), limit]);
+      }
     });
     pass.over = true;
     saving -= 1;
     publish();
     return [
-      ...drafts().map((copy) => ({ id: textId(copy), file: null })),
+      ...drafts().map((copy) => ({ id: JSON.stringify([textId(copy), deps.drawingOf?.(copy.tab)]), file: null })),
       ...unsavedFiles().flatMap(({ dirty }) => dirty).map((copy) => ({ id: textId(copy), file: fileOf(copy) })),
-      ...heldDrawings(),
+      ...lostDrawings(),
     ].filter(({ id }) => !accepted.has(id));
   }
 
@@ -248,10 +256,12 @@ export function createQuit(deps: QuitDeps) {
     content: text,
   });
 
-  /** The drawings whose file somebody else changed. Their tab can be closed. */
-  const heldDrawings = (): Loss[] => drawingFiles.heldChanges().map(({ path, content }) => {
+  /** The drawings that are not on the disk: somebody else changed the file, the disk
+   *  refused them, or their write did not end. Their tab can be closed. */
+  const lostDrawings = (): Loss[] => drawingFiles.unsavedChanges().map(({ path, content, scene }) => {
     const [parent = "", fileName = ""] = path.split("/").slice(-2);
-    return { id: JSON.stringify([path, content]), file: { rootId: "", rootName: parent, filePath: path, fileName, path, content } };
+    // By what the person drew: another save of the other program is no new loss.
+    return { id: JSON.stringify([path, scene]), scene, file: { rootId: "", rootName: parent, filePath: path, fileName, path, content } };
   });
 
   /** The window is shown first: the question must be seen. */
@@ -259,7 +269,8 @@ export function createQuit(deps: QuitDeps) {
     await deps.showWindow().catch((error: unknown) => console.warn("Failed to show the window:", error));
   }
 
-  async function mayLose(lost: Loss[]): Promise<boolean> {
+  /** `asked` gets the files that the question names. */
+  async function mayLose(lost: Loss[], asked: Set<string>): Promise<boolean> {
     asking = true;
     const files = lost.flatMap(({ file }) => file ?? []);
     // Nothing else writes them until the answer.
@@ -267,8 +278,14 @@ export function createQuit(deps: QuitDeps) {
     try {
       await show();
       if (deps.isDialogOpen()) return false;
+      for (const { path } of files) asked.add(path);
       const accepted = await deps.ask({ drafts: lost.some(({ file }) => file === null), files });
-      if (accepted) for (const { id } of lost) refused.add(id);
+      if (accepted) {
+        for (const { id, file, scene } of lost) {
+          refused.add(id);
+          if (file && scene !== undefined) drawingFiles.refuse(file.path, scene);
+        }
+      }
       return accepted;
     } finally {
       asking = false;
@@ -280,19 +297,38 @@ export function createQuit(deps: QuitDeps) {
   function stay(): void {
     refused = new Set();
     publish();
+    // A write that the install cuts would leave half a file.
+    if (!deps.isInstalling()) drawingFiles.resume();
   }
 
   /** True when everything is on disk, or the person accepts to lose the rest.
    *  Text that changed while the question was open is written, or asked about:
    *  the answer was not about it. */
   async function settle(accepted: Set<string>): Promise<boolean> {
-    for (;;) {
-      const lost = await save(accepted);
-      // The install may have started meanwhile: it does its own writes.
-      if (deps.isInstalling()) return false;
-      if (lost.length === 0) return true;
-      if (!(await mayLose(lost)) || deps.isInstalling()) return false;
-      for (const { id } of lost) accepted.add(id);
+    const asked = new Set<string>();
+    const speak = drawingFiles.silence();
+    try {
+      for (;;) {
+        const lost = await save(accepted);
+        // The install may have started meanwhile: it does its own writes.
+        if (deps.isInstalling()) return false;
+        if (lost.length === 0) return true;
+        if (!(await mayLose(lost, asked)) || deps.isInstalling()) return false;
+        for (const { id } of lost) accepted.add(id);
+      }
+    } finally {
+      speak(asked);
+    }
+  }
+
+  /** Before the install, with no question: what is not on the disk stops it, and
+   *  its message says why. */
+  async function saveBeforeInstall(accepted: Set<string>): Promise<boolean> {
+    const speak = drawingFiles.silence();
+    try {
+      return (await save(accepted)).length === 0;
+    } finally {
+      speak();
     }
   }
 
@@ -331,7 +367,7 @@ export function createQuit(deps: QuitDeps) {
     }
     // Text or a draft made during the download was in no question.
     try {
-      await install(async () => (await save(accepted)).length === 0);
+      await install(() => saveBeforeInstall(accepted));
     } finally {
       // Not when the app restarts now.
       if (!deps.isInstalling()) stay();

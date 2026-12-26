@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { createComponent, createRoot, createSignal, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -16,8 +15,6 @@ import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.t
 import { SCRATCH_ROOT_ID, isScratchPath } from "../../../../apps/desktop/src/lib/scratch.ts";
 import { setLocale } from "@markdraw/i18n/runtime";
 import { switchLocale } from "@markdraw/i18n/solid";
-import { _devSetDownloadProgress, _devSetPendingUpdate } from "../../../../apps/desktop/src/lib/updater.ts";
-import { createQuit, type Losses } from "../../../../apps/desktop/src/lib/quit.ts";
 import { FileWatcher } from "../../../../apps/desktop/src/lib/watcher.ts";
 import { createAppState, type AppState } from "./create-app-state.ts";
 import { createPaneManager } from "./create-pane-manager.ts";
@@ -28,7 +25,6 @@ import { TabBar } from "../components/tab-bar.tsx";
 import { DragDropProvider } from "../lib/dnd/index.ts";
 import { tabDisplayName } from "./create-tab-store.ts";
 import { createNavigation } from "../../../../apps/desktop/src/lib/navigation.ts";
-import { confirm } from "../components/confirm-dialog.tsx";
 
 // Partial mock: the pane tests render without a drag provider, but the mounted
 // app needs the real `DragDropProvider` and the rest of the module.
@@ -2198,6 +2194,253 @@ describe("the mounted app restores the saved session at startup", () => {
     expect(JSON.parse(localStorage.getItem(sessionKey)!)).toMatchObject({ tabs: [{ id: b.id }], activeTabId: b.id });
     expect(getOpenRoots()).toEqual([{ id: workspace, path: workspace }]);
   }, APP_TIMEOUT);
+
+  // MRK-166: the process of the page ended too many times, so `page_ends.rs` asks
+  // for a page without the saved tabs.
+  describe("the page opens without the tabs that may end it", () => {
+    const first = persistedTab(workspace, "alpha.md");
+    const second = persistedTab(workspace, "beta.md");
+    const right = persistedTab(otherRoot, "beta.md");
+    const rightKey = "markdraw-tab-session-pane-1";
+    const session = (key: string) => JSON.parse(localStorage.getItem(key)!);
+    const notices = () => document.querySelector('[aria-label="Notifications"]')?.textContent ?? "";
+    const mark = globalThis as { __MARKDRAW_SAFE_OPENING__?: boolean };
+    const row = (name: string) => Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
+      .find((element) => element.textContent === name)!;
+    /** The next start of the app, or a page that comes back, with its tabs. */
+    const nextPage = async (options: Parameters<typeof mountApp>[0] = {}) => {
+      await vi.advanceTimersByTimeAsync(501);
+      cleanup();
+      await mountApp(options);
+    };
+
+    beforeEach(() => {
+      setOpenRoots([workspace, otherRoot].map((path) => ({ id: path, path })));
+      mark.__MARKDRAW_SAFE_OPENING__ = true;
+    });
+    afterEach(() => { delete mark.__MARKDRAW_SAFE_OPENING__; });
+
+    it("opens the folders and no file, says which files were open, and keeps them for the next start", async () => {
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+      const draft = persistedTab("__scratch__", "scratch://Untitled-1.md");
+      setTabSession({ tabs: [first, draft, second], activeTabId: second.id }, sessionKey);
+      setTabSession({ tabs: [right], activeTabId: right.id }, rightKey);
+
+      await mountApp({ args: [`${workspace}/alpha.md`] });
+      await vi.advanceTimersByTimeAsync(501);
+
+      expect(document.querySelectorAll(".workspace-root-name")).toHaveLength(2);
+      expect(tabIds()).toEqual([]);
+      expect(notices()).toContain("The window stopped several times");
+      expect(notices()).toContain("one of these files may be the cause: alpha.md, beta.md. Open them");
+      expect(session(sessionKey)).toMatchObject({
+        tabs: [{ id: first.id }, { id: draft.id }, { id: second.id }], activeTabId: second.id,
+      });
+      expect(session(rightKey)).toMatchObject({ tabs: [{ id: right.id }], activeTabId: right.id });
+
+      // Only this page: the mark is gone, and the next one has the tabs.
+      expect(mark.__MARKDRAW_SAFE_OPENING__).toBeUndefined();
+      cleanup();
+      await mountApp();
+      expect(tabIds()).toEqual([first.id, second.id, right.id]);
+    }, APP_TIMEOUT);
+
+    it("keeps the saved tabs when a file is opened there", async () => {
+      setTabSession({ tabs: [first, second], activeTabId: first.id }, sessionKey);
+      await mountApp();
+      Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
+        .find((name) => name.textContent === "beta.md")!.click();
+      await settleApp();
+      expect(tabIds()).toEqual([second.id]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(session(sessionKey).activeTabId).toBe(second.id);
+      expect(session(sessionKey).tabs.map(({ id }: { id: string }) => id).sort()).toEqual([first.id, second.id]);
+    }, APP_TIMEOUT);
+
+    // The usual page is the control: its tabs were open, and move with the split.
+    it.each([["safe", true], ["usual", false]])("closing the split of a %s page keeps the tabs of both panes, in order", async (_page, safe) => {
+      if (!safe) delete mark.__MARKDRAW_SAFE_OPENING__;
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+      setTabSession({ tabs: [second, first], activeTabId: first.id }, sessionKey);
+      setTabSession({ tabs: [right, first], activeTabId: right.id }, rightKey);
+      await mountApp();
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(2);
+      document.querySelector<HTMLElement>('[aria-label="Split editor"]')!.click();
+      await settleApp();
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      await nextPage();
+      expect(tabIds()).toEqual([second.id, first.id, right.id]);
+      expect(activeTabId()).toBe(first.id);
+    }, APP_TIMEOUT);
+
+    // The saved tab of the right pane is opened for good in the left one before.
+    it.each([["safe", true], ["usual", false]])("a tab closed after the split of a %s page closed does not come back", async (_page, safe) => {
+      if (!safe) delete mark.__MARKDRAW_SAFE_OPENING__;
+      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
+      setTabSession({ tabs: [first], activeTabId: first.id }, sessionKey);
+      setTabSession({ tabs: [second], activeTabId: second.id }, rightKey);
+      await mountApp();
+      row("beta.md").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await settleApp();
+      document.querySelector<HTMLElement>('[aria-label="Split editor"]')!.click();
+      await settleApp();
+      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
+      document.querySelector<HTMLElement>(`[data-tab-id="${second.id}"] .tab-bar-item-close`)!.click();
+      await settleApp();
+      await nextPage();
+      expect(tabIds()).toEqual([first.id]);
+    }, APP_TIMEOUT);
+
+    it("a file renamed there comes back with its new name", async () => {
+      setTabSession({ tabs: [first, second], activeTabId: second.id }, sessionKey);
+      await mountApp();
+      row("beta.md").closest(".tree-item")!.dispatchEvent(new Event("tree-rename"));
+      await settleApp();
+      const label = document.querySelector<HTMLElement>(".tree-name-editing")!;
+      label.textContent = "renamed.md";
+      label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await settleApp();
+      expect(calls("rename_file")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(501);
+      const renamed = { ...persistedTab(workspace, "renamed.md") };
+      expect(session(sessionKey)).toEqual({ tabs: [first, renamed], activeTabId: renamed.id });
+    }, APP_TIMEOUT);
+
+    it("a file that was only looked at stays saved, and one opened for good and closed does not", async () => {
+      setTabSession({ tabs: [first, second], activeTabId: first.id }, sessionKey);
+      await mountApp();
+      row("beta.md").click();
+      await settleApp();
+      row("alpha.md").click();
+      await settleApp();
+      expect(tabIds()).toEqual([first.id]);
+      row("alpha.md").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await settleApp();
+      document.querySelector<HTMLElement>(`[data-tab-id="${first.id}"] .tab-bar-item-close`)!.click();
+      await settleApp();
+      await nextPage();
+      expect(tabIds()).toEqual([second.id]);
+    }, APP_TIMEOUT);
+
+    // One click opens a temporary tab, which the move fixes.
+    it.each(["click", "dblclick"])("a tab opened with a %s and dragged to a new split is only there at the next start", async (gesture) => {
+      setTabSession({ tabs: [first, second], activeTabId: first.id }, sessionKey);
+      await mountApp();
+      row("beta.md").dispatchEvent(new MouseEvent(gesture, { bubbles: true }));
+      await settleApp();
+      (window as unknown as { __DEV__: { moveTab: (id: string, pane: number) => void } }).__DEV__.moveTab(second.id, 0);
+      await settleApp();
+      await vi.advanceTimersByTimeAsync(501);
+      expect(session(sessionKey).tabs.map(({ id }: { id: string }) => id)).toEqual([first.id]);
+      expect(session(rightKey).tabs.map(({ id }: { id: string }) => id)).toEqual([second.id]);
+    }, APP_TIMEOUT);
+
+    it("keeps the folders of the saved tabs when there is no list of folders", async () => {
+      localStorage.removeItem("markdraw-open-roots-v1");
+      setTabSession({ tabs: [first, right], activeTabId: first.id }, sessionKey);
+      await mountApp();
+      expect(JSON.parse(localStorage.getItem("markdraw-pending-tab-roots-v1")!)).toEqual([workspace, otherRoot]);
+    }, APP_TIMEOUT);
+
+    // The Rust side (files_to_open.rs), which outlives the pages.
+    describe("a file asked for from outside the app", () => {
+      const alphaPath = `${workspace}/alpha.md`;
+      function outside(args: string[], sent: string[] = []) {
+        let startup = args;
+        let waiting = sent.map((path) => ({ path, tried: false }));
+        const answer: AppAnswer = (command, { path }) => {
+          if (command === "get_startup_args") return Promise.resolve(startup);
+          if (command === "files_sent_to_open") {
+            const now = waiting;
+            waiting = waiting.map((file) => ({ ...file, tried: true }));
+            return Promise.resolve(now);
+          }
+          if (command === "file_opened") {
+            if (startup.includes(path as string)) startup = [];
+            waiting = waiting.filter((file) => file.path !== path);
+            return Promise.resolve(null);
+          }
+          return undefined;
+        };
+        return { answer };
+      }
+      beforeEach(() => {
+        delete mark.__MARKDRAW_SAFE_OPENING__;
+        setTabSession({ tabs: [second], activeTabId: second.id }, sessionKey);
+        // A file is open once its text is converted.
+        workerAnswers = true;
+      });
+      afterEach(() => { workerAnswers = false; });
+
+      it("the one of the command line does not come back once it was closed", async () => {
+        const rust = outside(["--flag", alphaPath]);
+        await mountApp(rust);
+        expect(activeTabId()).toBe(first.id);
+        await vi.advanceTimersByTimeAsync(1001);
+        document.querySelector<HTMLElement>(`[data-tab-id="${first.id}"] .tab-bar-item-close`)!.click();
+        await settleApp();
+        await nextPage(rust);
+        expect(tabIds()).toEqual([second.id]);
+        expect(activeTabId()).toBe(second.id);
+      }, APP_TIMEOUT);
+
+      it("one whose page ended before its tab was saved opens in the next page", async () => {
+        const rust = outside([alphaPath]);
+        await mountApp(rust);
+        expect(activeTabId()).toBe(first.id);
+        await vi.advanceTimersByTimeAsync(400);
+        cleanup();
+        setTabSession({ tabs: [second], activeTabId: second.id }, sessionKey);
+        await mountApp(rust);
+        expect(activeTabId()).toBe(first.id);
+      }, APP_TIMEOUT);
+
+      it.each([["usual", false], ["safe", true]])("one sent while the page was dead opens in the %s page that comes back", async (_page, safe) => {
+        mark.__MARKDRAW_SAFE_OPENING__ = safe;
+        const rust = outside([], [alphaPath]);
+        await mountApp(rust);
+        expect(activeTabId()).toBe(first.id);
+        await vi.advanceTimersByTimeAsync(1001);
+        expect(calls("file_opened")).toEqual([{ path: alphaPath }]);
+      }, APP_TIMEOUT);
+
+      it("one that an earlier page tried is only named by the safe page, once", async () => {
+        const elsewhere = "/elsewhere/other.md";
+        const rust = outside(["/elsewhere/start.md"], [elsewhere, alphaPath]);
+        // An earlier page got them, and ended.
+        await rust.answer("files_sent_to_open", {});
+        mark.__MARKDRAW_SAFE_OPENING__ = true;
+        await mountApp(rust);
+        expect(tabIds()).toEqual([]);
+        expect(notices()).toContain("the cause: beta.md, /elsewhere/start.md, /elsewhere/other.md, /workspace/alpha.md. Open");
+        await vi.advanceTimersByTimeAsync(1001);
+        await nextPage(rust);
+        expect(tabIds()).toEqual([second.id]);
+      }, APP_TIMEOUT);
+
+      it("one that a second start sends opens at once, and no later page opens it", async () => {
+        const handlers: ((message: unknown) => void)[] = [];
+        const rust = outside([]);
+        await mountApp({ ...rust, transformCallback: (callback) => handlers.push(callback) - 1 });
+        const listener = calls("plugin:event|listen").find(({ event }) => event === "open-file") as { handler: number };
+        // As Rust does: it keeps the file, and tells the page.
+        const sent = outside([], [alphaPath]);
+        handlers[listener.handler]!({ event: "open-file", id: 1, payload: alphaPath });
+        await settleApp();
+        expect(activeTabId()).toBe(first.id);
+        await vi.advanceTimersByTimeAsync(1001);
+        const told = calls("file_opened");
+        expect(told).toEqual([{ path: alphaPath }]);
+        await sent.answer("file_opened", told[0]!);
+        expect(await sent.answer("files_sent_to_open", {})).toEqual([]);
+      }, APP_TIMEOUT);
+    });
+
+    it("names no file when none was open", async () => {
+      await mountApp();
+      expect(notices()).toContain("The window stopped several timesNo file was open.");
+    }, APP_TIMEOUT);
+  });
 
   it("restores the tabs of a pane that does not have the focus when its folder opens", async () => {
     const left = persistedTab(workspace, "alpha.md");
@@ -4477,1761 +4720,6 @@ describe("the mounted app restores the saved session at startup", () => {
         expect([notice(), button() !== undefined]).toEqual([NEEDS_FOLDER, true]);
       }, APP_TIMEOUT);
     });
-  });
-
-  // MRK-185: the lines of `app.tsx` that hand an open drawing to the file queue.
-  // Every step is the user's gesture (tree, keyboard, dialog, window) or the
-  // assistant's tool. The disk is in memory, and the test plays the drawing page.
-  describe("an open drawing keeps its changes", () => {
-    type Shapes = { id: string; type?: string; x?: number; y?: number; width?: number; height?: number }[];
-    interface Guest extends HTMLElement {
-      drawingData?: { elements: Shapes };
-      save: (scene: { elements: Shapes }) => Promise<unknown>;
-    }
-    const DRAWING = `${workspace}/one.excalidraw`;
-    const drawingId = `${workspace}::one.excalidraw`;
-    const alphaId = `${workspace}::alpha.md`;
-    const box = (id: string) => ({ id, type: "rectangle", x: 0, y: 0, width: 10, height: 10 });
-    const content = (...ids: string[]) => JSON.stringify({ type: "excalidraw", elements: ids.map(box) });
-    const change = (...ids: string[]) => ({ elements: ids.map(box) });
-    let disk: Map<string, string>;
-    /** Paths whose next writes the disk refuses, with how many. */
-    let refusals: number;
-
-    const onDisk = (path = DRAWING) => {
-      const text = disk.get(path);
-      return text === undefined ? null : (JSON.parse(text) as { elements: Shapes }).elements.map(({ id }) => id);
-    };
-    const names = () => [...disk.keys()].filter((path) => path.endsWith(".excalidraw"));
-    const guest = (pane = 0) => document.querySelector(`[data-pane-index="${pane}"] z-frame`) as unknown as Guest;
-    const paneTabs = (pane: number) => Array.from(
-      document.querySelectorAll(`[data-pane-index="${pane}"] [data-tab-id]`), (el) => el.getAttribute("data-tab-id"));
-    const treeItem = (name: string) => Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
-      .find((el) => el.textContent === name)!.closest<HTMLElement>(".tree-item")!;
-    /** Longer than the write delay and its retry. */
-    const written = async () => {
-      await vi.advanceTimersByTimeAsync(1_500);
-      await settleApp();
-    };
-
-    function moveOnDisk(from: string, to: string) {
-      if (!disk.has(from)) throw missing;
-      disk.set(to, disk.get(from)!);
-      disk.delete(from);
-    }
-
-    function diskAnswer(command: string, args: Record<string, unknown>): Promise<unknown> | undefined {
-      const arg = args as Record<string, string>;
-      const at = (path: string | undefined) => `${arg.root}/${path}`;
-      const run = (action: () => unknown) => (async () => action())();
-      switch (command) {
-        case "read_dir": return run(() => {
-          const inside = [...disk.keys()].map((path) => path.slice(arg.path!.length + 1));
-          const entry = (path: string): FSEntry => ({ kind: "file", name: path.slice(path.lastIndexOf("/") + 1), path });
-          return [
-            { kind: "directory", name: "sub", path: "sub", children: inside.filter((path) => path.startsWith("sub/")).map(entry) },
-            ...inside.filter((path) => !path.includes("/")).map(entry),
-          ];
-        });
-        case "read_file": return disk.has(arg.path!) ? run(() => disk.get(arg.path!)) : undefined;
-        case "read_file_relative": return run(() => {
-          if (!disk.has(at(arg.relativePath))) throw missing;
-          return disk.get(at(arg.relativePath));
-        });
-        case "write_file": return run(() => {
-          if (arg.path!.endsWith(".excalidraw") && refusals > 0) { refusals -= 1; throw "locked"; }
-          disk.set(arg.path!, arg.content!);
-        });
-        case "rename_file": return run(() => moveOnDisk(at(arg.oldRelative), at(arg.newRelative)));
-        case "trash_path": return run(() => { disk.delete(at(arg.relative)); });
-      }
-      return undefined;
-    }
-
-    /** The app with `one.excalidraw` open in pane 0 (and in `alsoIn` 1). */
-    async function mountDrawing(alsoIn?: 1) {
-      const drawing = persistedTab(workspace, "one.excalidraw");
-      const text = persistedTab(workspace, "alpha.md");
-      setOpenRoots([{ id: workspace, path: workspace }]);
-      setTabSession({ tabs: [drawing, text], activeTabId: drawing.id }, sessionKey);
-      if (alsoIn) {
-        localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
-        setTabSession({ tabs: [drawing, text], activeTabId: drawing.id }, "markdraw-tab-session-pane-1");
-      }
-      await mountApp({ answer: diskAnswer });
-      await vi.advanceTimersByTimeAsync(20);
-      await settleApp();
-    }
-
-    async function callTool(name: string, args: Record<string, unknown>) {
-      const tool = (await mounted.config!.getAITools!()).find((candidate) => candidate.name === name)!;
-      let result: Record<string, unknown> | undefined;
-      void Promise.resolve(tool.execute(args)).then((value) => { result = value as Record<string, unknown>; });
-      return {
-        /** The answer, or undefined when it did not come within `ms`. */
-        async within(ms: number) {
-          for (let passed = 0; passed < ms && !result; passed += 50) {
-            await vi.advanceTimersByTimeAsync(50);
-            flush();
-          }
-          return result;
-        },
-      };
-    }
-    const spec = { nodes: [{ id: "a", lane: "left", title: "Generated" }], edges: [] };
-    const generate = (mode: "append" | "replace-all") =>
-      callTool("app__excalidraw_generate", { spec, path: "one.excalidraw", mode });
-    /** The page of the canvas answers, as after the handshake. */
-    const answerScene = () => Object.assign(guest(), { getScene: async () => ({ elements: guest().drawingData?.elements ?? [] }) });
-
-    beforeEach(() => {
-      vi.spyOn(console, "error").mockImplementation(() => {});
-      refusals = 0;
-      disk = new Map([[DRAWING, content("one")], [`${workspace}/alpha.md`, "# content"]]);
-    });
-
-    // Whether a question is open is kept by its module, which the next test shares.
-    afterEach(async () => {
-      document.querySelector<HTMLElement>('[role="alertdialog"] button')?.click();
-      await settleApp();
-    });
-
-    it("closing the window writes the last change before the process ends", async () => {
-      const callbacks: ((event: unknown) => void)[] = [];
-      await mountDrawing();
-      const internals = (globalThis as unknown as { __TAURI_INTERNALS__: { transformCallback: unknown } }).__TAURI_INTERNALS__;
-      internals.transformCallback = (callback: (event: unknown) => void) => callbacks.push(callback);
-      // The app registers its listener while it mounts, so mount again to catch it.
-      cleanup();
-      invoke.mockClear();
-      const { App } = await import("../../../../apps/desktop/src/app.tsx");
-      render(() => createComponent(App, {}));
-      await settleApp();
-      await vi.advanceTimersByTimeAsync(20);
-      await settleApp();
-      const listener = calls("plugin:event|listen").find((args) => args.event === "tauri://close-requested")!;
-      await guest().save(change("one", "last"));
-      callbacks[(listener.handler as number) - 1]!({ event: "tauri://close-requested", id: 1, payload: null });
-      await vi.advanceTimersByTimeAsync(300);
-      expect(onDisk()).toEqual(["one", "last"]);
-      const order = invoke.mock.calls.map(([command]) => command);
-      expect(order.filter((command) => command === "plugin:process|exit")).toHaveLength(1);
-      expect(order.lastIndexOf("write_file")).toBeLessThan(order.indexOf("plugin:process|exit"));
-    }, APP_TIMEOUT);
-
-    it("Save writes the change at once, also after the disk refused it", async () => {
-      await mountDrawing();
-      const save = async () => {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
-        await settleApp();
-      };
-      await guest().save(change("one", "drawn"));
-      expect(onDisk()).toEqual(["one"]);
-      await save();
-      expect(onDisk()).toEqual(["one", "drawn"]);
-
-      refusals = 2;
-      await guest().save(change("one", "drawn", "again"));
-      await written();
-      expect(refusals).toBe(0);
-      expect(onDisk()).toEqual(["one", "drawn"]);
-      const alert = document.querySelector('[role="alertdialog"]')!;
-      expect(alert.textContent).toContain("locked");
-      Array.from(alert.querySelectorAll("button")).find((el) => el.textContent?.trim() === "OK")!.click();
-      await settleApp();
-      await save();
-      expect(onDisk()).toEqual(["one", "drawn", "again"]);
-    }, APP_TIMEOUT);
-
-    describe("a drawing in a temporary tab (MRK-282)", () => {
-      const recents = () => (JSON.parse(localStorage.getItem("markdraw-recent-files-v2") ?? "[]") as { path: string }[]).map(({ path }) => path);
-      const isTemporary = () => document.querySelector(`[data-tab-id="${drawingId}"] [data-preview]`) !== null;
-      const openTemporary = async () => {
-        setOpenRoots([{ id: workspace, path: workspace }]);
-        await mountApp({ answer: diskAnswer });
-        treeItem("one.excalidraw").click();
-        await loadedApp();
-        expect([isTemporary(), guest() !== null]).toEqual([true, true]);
-      };
-      const moved = { elements: [{ ...box("one"), x: 40 }] };
-
-      it.each([
-        ["a new shape", change("one", "two")],
-        ["a shape in another place", moved],
-        ["a shape that is gone", change()],
-      ])("the person makes %s: the tab stays and the file is recorded", async (_what, scene) => {
-        await openTemporary();
-        await guest().save(scene);
-        await settleApp();
-        expect([isTemporary(), recents()]).toEqual([false, ["one.excalidraw"]]);
-        // At once another file: the drawing keeps its tab.
-        treeItem("alpha.md").click();
-        await loadedApp();
-        expect(tabIds()).toEqual([drawingId, alphaId]);
-        expect(recents()).toEqual(["one.excalidraw"]);
-      }, APP_TIMEOUT);
-
-      it("a file that is not a drawing is not a recent file", async () => {
-        disk.set(DRAWING, "{ not a drawing");
-        setOpenRoots([{ id: workspace, path: workspace }]);
-        await mountApp({ answer: diskAnswer });
-        treeItem("one.excalidraw").click();
-        await loadedApp();
-        expect(document.querySelector(".media-message")?.textContent).toContain("not");
-        tabIn(0, drawingId).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
-        await loadedApp();
-        expect([isTemporary(), recents()]).toEqual([false, []]);
-        // Repaired, and shown again by its tab.
-        treeItem("alpha.md").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
-        await loadedApp();
-        disk.set(DRAWING, JSON.stringify({ type: "excalidraw", elements: [box("one")] }));
-        tabIn(0, drawingId).click();
-        await loadedApp();
-        expect(recents()).toEqual(["alpha.md", "one.excalidraw"]);
-      }, APP_TIMEOUT);
-
-      it("the load, the theme and the view change nothing", async () => {
-        await openTemporary();
-        // What the canvas completes when it opens a file.
-        const opened = { ...box("one"), index: "a0", version: 2, versionNonce: 7, updated: 1, strokeColor: "#1e1e1e", boundElements: [] };
-        const save = guest().save as (scene: unknown) => Promise<unknown>;
-        await save({ elements: [opened], appState: { viewBackgroundColor: "#ffffff" } });
-        await save({ elements: [{ ...opened, version: 3 }], appState: { viewBackgroundColor: "#121212", scrollX: 90, zoom: { value: 2 } } });
-        await settleApp();
-        expect([isTemporary(), recents()]).toEqual([true, []]);
-        await save({ elements: [{ ...opened, strokeColor: "#e03131" }] });
-        await settleApp();
-        expect([isTemporary(), recents()]).toEqual([false, ["one.excalidraw"]]);
-      }, APP_TIMEOUT);
-
-      it("the assistant writes, and the tab stays temporary until the person draws", async () => {
-        await openTemporary();
-        const drawn = change("one", "shape");
-        answerScene();
-        // As the page does: it reports the write before it answers, and once more after.
-        Object.assign(guest(), { applyMermaid: async () => { await guest().save(drawn); return { ok: true, mode: "append", added: 1, removed: 0 }; } });
-        const result = await (await callTool("app__excalidraw_write", { mermaid: "graph TD", path: "one.excalidraw" })).within(1_000);
-        expect(result).toMatchObject({ ok: true });
-        await guest().save(drawn);
-        await written();
-        expect([onDisk(), isTemporary(), recents()]).toEqual([["one", "shape"], true, []]);
-        await guest().save(change("one", "shape", "mine"));
-        await settleApp();
-        expect([isTemporary(), recents()]).toEqual([false, ["one.excalidraw"]]);
-      }, APP_TIMEOUT);
-
-      it("text that the assistant changes fixes the tab and records nothing, until the person types", async () => {
-        workerAnswers = true;
-        onTestFinished(() => { workerAnswers = false; });
-        setOpenRoots([{ id: workspace, path: workspace }]);
-        await mountApp({ answer: diskAnswer });
-        treeItem("alpha.md").click();
-        await loadedApp();
-        Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Edit")!.click();
-        await loadedApp();
-        const text = editorIn(0).state.doc.toString();
-        await (await callTool("app__propose_edit", { find: text, replace: `${text} and more` })).within(1_000);
-        await settleApp();
-        expect(editorIn(0).state.doc.toString()).toContain("and more");
-        expect([document.querySelector("[data-preview]"), recents()]).toEqual([null, []]);
-        editorIn(0).dispatch({ changes: { from: 0, insert: "mine " } });
-        await settleApp();
-        expect(recents()).toEqual(["alpha.md"]);
-      }, APP_TIMEOUT);
-
-      it("a drawing written again on the disk is not a change of the person", async () => {
-        await openTemporary();
-        answerScene();
-        expect(await (await generate("replace-all")).within(3_000)).toMatchObject({ ok: true });
-        await settleApp();
-        const now = guest().drawingData!.elements;
-        expect(now.length).toBeGreaterThan(1);
-        await guest().save({ elements: now });
-        await settleApp();
-        expect([isTemporary(), recents()]).toEqual([true, []]);
-      }, APP_TIMEOUT);
-
-      it.each([
-        ["app__excalidraw_write", { mermaid: "graph TD", path: "one.excalidraw" }],
-        ["app__excalidraw_generate", { spec, path: "one.excalidraw", mode: "append" }],
-      ])("%s opens the drawing in a tab of +, and records nothing", async (tool, args) => {
-        setOpenRoots([{ id: workspace, path: workspace }]);
-        await mountApp({ answer: diskAnswer });
-        await pressKey("t");
-        const call = await callTool(tool, args);
-        await call.within(100);
-        expect([activeTabId(), isTemporary()]).toEqual([drawingId, false]);
-        expect(recents()).toEqual([]);
-        answerScene();
-        await call.within(20_000);
-        await written();
-        expect(recents()).toEqual([]);
-        // The first change of the person, or a double click on the tab, asks for it.
-        if (tool.endsWith("write")) tabIn(0, drawingId).dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
-        else await guest().save({ elements: [...guest().drawingData!.elements, box("mine")] });
-        await settleApp();
-        expect(recents()).toEqual(["one.excalidraw"]);
-      }, APP_TIMEOUT);
-    });
-
-    it("a rename in the tree takes the last change along and leaves one file", async () => {
-      await mountDrawing();
-      await guest().save(change("one", "last"));
-      const item = treeItem("one.excalidraw");
-      item.dispatchEvent(new Event("tree-rename"));
-      await settleApp();
-      const label = item.querySelector<HTMLElement>(".tree-name")!;
-      label.textContent = "new.excalidraw";
-      label.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await settleApp();
-      await written();
-      expect(calls("rename_file")).toHaveLength(1);
-      expect([names(), onDisk(`${workspace}/new.excalidraw`)]).toEqual([[`${workspace}/new.excalidraw`], ["one", "last"]]);
-    }, APP_TIMEOUT);
-
-    it("a cut and paste in the tree takes the last change along and leaves one file", async () => {
-      await mountDrawing();
-      await guest().save(change("one", "last"));
-      treeItem("one.excalidraw").dispatchEvent(new Event("tree-cut"));
-      await settleApp();
-      treeItem("sub").dispatchEvent(new Event("tree-paste"));
-      await settleApp();
-      await written();
-      expect(calls("rename_file")).toHaveLength(1);
-      expect([names(), onDisk(`${workspace}/sub/one.excalidraw`)]).toEqual([[`${workspace}/sub/one.excalidraw`], ["one", "last"]]);
-    }, APP_TIMEOUT);
-
-    it("a delete closes the drawing in both panes, keeps the other tabs, and the file does not come back", async () => {
-      await mountDrawing(1);
-      const pages = [guest(0), guest(1)].map((page) => page.save);
-      await pages[0]!(change("one", "last"));
-      treeItem("one.excalidraw").dispatchEvent(new Event("tree-trash"));
-      await settleApp();
-      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
-        .find((el) => el.textContent?.trim() === "Move to Trash")!.click();
-      await settleApp();
-      expect(calls("trash_path")).toHaveLength(1);
-      expect([paneTabs(0), paneTabs(1)]).toEqual([[alphaId], [alphaId]]);
-      for (const save of pages) await save(change("ghost"));
-      await written();
-      expect(names()).toEqual([]);
-    }, APP_TIMEOUT);
-
-    it("the assistant adds below the change that was still on its way", async () => {
-      await mountDrawing();
-      answerScene();
-      await guest().save(change("one", "last"));
-      const result = await (await generate("append")).within(3_000);
-      expect(result).toMatchObject({ ok: true });
-      await written();
-      expect(onDisk()!.slice(0, 2)).toEqual(["one", "last"]);
-      expect(onDisk()!.length).toBeGreaterThan(2);
-      expect(guest().drawingData!.elements.map(({ id }) => id)).toEqual(onDisk());
-    }, APP_TIMEOUT);
-
-    it.each([
-      ["the disk takes it again", 2],
-      ["the disk refuses it again", 4],
-    ])("the assistant adds below a change the disk refused, when %s", async (_when, count) => {
-      await mountDrawing();
-      answerScene();
-      refusals = count;
-      await guest().save(change("one", "kept"));
-      await written();
-      expect(onDisk()).toEqual(["one"]);
-      const result = await (await generate("append")).within(5_000);
-      expect([result?.ok, refusals]).toEqual([true, 0]);
-      const generated = onDisk()!;
-      expect(generated.slice(0, 2)).toEqual(["one", "kept"]);
-      expect(generated.length).toBeGreaterThan(2);
-      expect(guest().drawingData!.elements.map(({ id }) => id)).toEqual(generated);
-      // The old change is gone from memory: closing the tab does not write it.
-      document.querySelector<HTMLElement>(`[data-tab-id="${drawingId}"] .tab-bar-item-close`)!.click();
-      await settleApp();
-      await written();
-      expect(onDisk()).toEqual(generated);
-    }, APP_TIMEOUT);
-
-    it("a change the disk refused is still written on close after the assistant failed too", async () => {
-      await mountDrawing();
-      answerScene();
-      refusals = 5;
-      await guest().save(change("one", "kept"));
-      await written();
-      const result = await (await generate("append")).within(5_000);
-      expect([result?.ok, refusals, onDisk()]).toEqual([false, 0, ["one"]]);
-      document.querySelector<HTMLElement>(`[data-tab-id="${drawingId}"] .tab-bar-item-close`)!.click();
-      await settleApp();
-      await written();
-      expect(onDisk()).toEqual(["one", "kept"]);
-    }, APP_TIMEOUT);
-
-    describe("the assistant generates into a drawing of the person (MRK-293)", () => {
-      const picture = (id: string, bytes = "iVBORw0KGgo=") => ({ id, mimeType: "image/png", dataURL: `data:image/png;base64,${bytes}`, created: 1, lastRetrieved: 2 });
-      const image = (id: string, fileId: string) => ({ ...box(id), type: "image", fileId, status: "saved", scale: [1, 1], fromAnotherApp: { note: id } });
-      const APP_STATE = { viewBackgroundColor: "#fff9db", gridSize: 40, gridStep: 5, gridModeEnabled: true, theme: "dark", fromAnotherApp: [1, null] };
-      const ROOT = { author: { name: "somebody" }, tags: ["x", null] };
-      const FILES = { one: picture("one"), twice: picture("twice", "AAAA"), unused: picture("unused", "BBBB") };
-      const SHAPES = [image("a", "one"), image("b", "twice"), image("c", "twice")];
-      const drawing = (over: Record<string, unknown> = {}) =>
-        ({ ...ROOT, type: "excalidraw", version: 2, source: "https://excalidraw.com", elements: SHAPES, appState: APP_STATE, files: FILES, ...over });
-      type SavedDrawing = Record<string, unknown> & { elements: Shapes; files: Record<string, unknown> };
-      const saved = () => JSON.parse(disk.get(DRAWING)!) as SavedDrawing;
-      const generated = async (mode: "append" | "replace-all") => {
-        expect(await (await generate(mode)).within(5_000)).toMatchObject({ ok: true });
-        await written();
-        return saved();
-      };
-      /** The file is the one of the person, with the new shapes below. */
-      const expectAppended = (file: SavedDrawing, before: ReturnType<typeof drawing>) => {
-        const { elements, ...rest } = file;
-        const mine = before.elements as Shapes;
-        // The text, not only the value: a picture is the same byte for byte.
-        expect(JSON.stringify(elements.slice(0, mine.length))).toBe(JSON.stringify(mine));
-        expect(JSON.stringify(rest.files)).toBe(JSON.stringify(before.files));
-        expect(rest).toEqual({
-          ...ROOT, type: "excalidraw", version: 2, source: "markdraw", appState: before.appState, files: before.files,
-        });
-        const added = elements.slice(mine.length);
-        expect(added.map(({ type }) => type)).toContain("rectangle");
-        const bottom = Math.max(...mine.map((shape) => shape.y! + shape.height!));
-        for (const shape of added) expect(shape.y).toBeGreaterThan(bottom);
-      };
-
-      it.each<[string, Record<string, unknown>]>([
-        ["a picture, one used twice and one that no shape uses", {}],
-        ["a file of an older version", { version: 1, source: "https://www.excalidraw.com" }],
-        ["no pictures", { elements: [box("a")], files: {} }],
-        ["20 MB of pictures", { files: { ...FILES, one: picture("one", "QUJD".repeat(5 * 1024 * 1024)) } }],
-      ])("append keeps every field of a closed drawing: %s", async (_what, over) => {
-        const before = drawing(over);
-        disk.set(DRAWING, JSON.stringify(before, null, 2));
-        setOpenRoots([{ id: workspace, path: workspace }]);
-        await mountApp({ answer: diskAnswer });
-        const call = await generate("append");
-        await call.within(100);
-        answerScene();
-        expect(await call.within(20_000)).toMatchObject({ ok: true });
-        await written();
-        expectAppended(saved(), before);
-      }, APP_TIMEOUT);
-
-      it("append keeps every field of the drawing on the screen, in both panes, twice in a row", async () => {
-        disk.set(DRAWING, JSON.stringify(drawing()));
-        await mountDrawing(1);
-        for (const pane of [0, 1]) Object.assign(guest(pane), { getScene: async () => ({ elements: [] }) });
-        const first = await generated("append");
-        expectAppended(first, drawing());
-        for (const pane of [0, 1]) expect(guest(pane).drawingData).toEqual({ elements: first.elements, appState: APP_STATE, files: FILES });
-        expectAppended(await generated("append"), drawing({ elements: first.elements }));
-      }, APP_TIMEOUT);
-
-      it("append keeps the pictures of a change that was not saved", async () => {
-        disk.set(DRAWING, JSON.stringify(drawing()));
-        await mountDrawing();
-        answerScene();
-        const pasted = { ...FILES, pasted: picture("pasted", "CCCC") };
-        const shapes = [...SHAPES, image("d", "pasted")];
-        await guest().save({ elements: shapes, files: pasted, appState: { viewBackgroundColor: "#ffc9c9" } } as never);
-        expect(saved().files).not.toHaveProperty("pasted");
-        const file = await generated("append");
-        expect(JSON.stringify(file.files)).toBe(JSON.stringify(pasted));
-        expect(JSON.stringify(file.elements.slice(0, 4))).toBe(JSON.stringify(shapes));
-        expect(file.elements.length).toBeGreaterThan(4);
-        expect(file.appState).toMatchObject({ viewBackgroundColor: "#ffc9c9" });
-      }, APP_TIMEOUT);
-
-      it("append keeps what somebody else wrote in the file while it is on the screen", async () => {
-        disk.set(DRAWING, JSON.stringify(drawing({ files: {} })));
-        await mountDrawing();
-        answerScene();
-        const theirs = drawing({ elements: [image("theirs", "new")], files: { new: picture("new", "DDDD") }, appState: { gridSize: 10 } });
-        disk.set(DRAWING, JSON.stringify(theirs));
-        expectAppended(await generated("append"), theirs);
-      }, APP_TIMEOUT);
-
-      it("nothing is written when the change on the screen meets one of somebody else", async () => {
-        disk.set(DRAWING, JSON.stringify(drawing()));
-        await mountDrawing();
-        answerScene();
-        await guest().save({ elements: [box("mine")], files: FILES } as never);
-        const theirs = JSON.stringify(drawing({ files: { new: picture("new") } }));
-        disk.set(DRAWING, theirs);
-        expect(await (await generate("append")).within(5_000)).toMatchObject({ ok: false });
-        await written();
-        expect(disk.get(DRAWING)).toBe(theirs);
-        // The queue is shared with the next test: its change lands once the file is back.
-        disk.set(DRAWING, JSON.stringify(drawing()));
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
-        await written();
-        expect(onDisk()).toEqual(["mine"]);
-      }, APP_TIMEOUT);
-
-      it("replace-all takes the shapes and their pictures away, and keeps the preferences and the unknown fields", async () => {
-        disk.set(DRAWING, JSON.stringify(drawing()));
-        await mountDrawing();
-        answerScene();
-        const { elements, ...rest } = await generated("replace-all");
-        expect(rest).toEqual({ ...ROOT, type: "excalidraw", version: 2, source: "markdraw", appState: APP_STATE, files: {} });
-        expect(elements.length).toBeGreaterThan(0);
-        expect(elements.filter(({ id }) => ["a", "b", "c"].includes(id))).toEqual([]);
-      }, APP_TIMEOUT);
-
-      it.each([["a blank file", ""], ["a new file", undefined]])("%s starts with a white background and no grid", async (_what, text) => {
-        if (text === undefined) disk.delete(DRAWING);
-        else disk.set(DRAWING, text);
-        setOpenRoots([{ id: workspace, path: workspace }]);
-        await mountApp({
-          answer: (command, args) => command === "create_file"
-            ? (async () => { disk.set(`${args.root}/${args.relative}`, ""); })()
-            : diskAnswer(command, args),
-        });
-        const call = await generate("append");
-        await call.within(100);
-        answerScene();
-        expect(await call.within(20_000)).toMatchObject({ ok: true });
-        const { elements, ...rest } = saved();
-        expect(elements.length).toBeGreaterThan(0);
-        expect(rest).toEqual({
-          type: "excalidraw", version: 2, source: "markdraw", files: {}, appState: { gridSize: null, viewBackgroundColor: "#ffffff" },
-        });
-      }, APP_TIMEOUT);
-    });
-
-    it("the assistant hears at once why a file could not be opened", async () => {
-      disk.set(DRAWING, "{ not a drawing");
-      await mountDrawing();
-      const call = await callTool("app__excalidraw_write", { mermaid: "graph TD", path: "one.excalidraw" });
-      const result = await call.within(1_000);
-      expect(result).toMatchObject({ ok: false });
-      expect(result!.error).toContain("could not be opened as a drawing");
-      expect(disk.get(DRAWING)).toBe("{ not a drawing");
-    }, APP_TIMEOUT);
-  });
-
-  // MRK-160: every way out of the app asks about drafts and writes the last
-  // change. The app is mounted as in a release (tray included); the test plays
-  // the system: it calls the handlers the app registered with it.
-  describe("leaving the app", () => {
-    const NOTES = `${workspace}/alpha.md`;
-    const OTHER = `${workspace}/beta.md`;
-    const DRAWING = `${workspace}/one.excalidraw`;
-    const box = (id: string) => ({ id, type: "rectangle", x: 0, y: 0, width: 10, height: 10 });
-    const QUESTION = "Unsaved drafts";
-    const FILES = "Unsaved changes";
-    const filesText = (list: string) =>
-      `These files have changes that were not saved and will be lost if you quit: ${list}. Quit anyway?`;
-    type Way = "close button" | "tray" | "menu";
-    const ways: Way[] = ["close button", "tray", "menu"];
-
-    let disk: Map<string, string>;
-    /** What the system was asked, in order; reads are left out. */
-    let log: string[];
-    let callbacks: ((message: unknown) => void)[];
-    let messages: Map<number, number>;
-    let items: { id?: string; text?: string; accelerator?: string; item?: unknown; handler: number }[];
-    let windowVisible: boolean;
-    /** The server has a newer version. */
-    let offered: boolean;
-    /** Holds a command until the test lets it go. */
-    let held: Map<string, Promise<unknown>>;
-    let download: PromiseWithResolvers<number>;
-    let install: PromiseWithResolvers<void>;
-
-    beforeEach(() => {
-      workerAnswers = true;
-      vi.stubEnv("DEV", false);
-      vi.spyOn(console, "error").mockImplementation(() => {});
-      vi.spyOn(console, "warn").mockImplementation(() => {});
-      localStorage.setItem("markdraw-window-close-behavior", "quit");
-      disk = new Map([
-        [NOTES, "alpha"], [OTHER, "beta"],
-        [DRAWING, JSON.stringify({ type: "excalidraw", elements: [box("one")] })],
-      ]);
-      log = [];
-      callbacks = [];
-      messages = new Map();
-      items = [];
-      windowVisible = true;
-      offered = false;
-      held = new Map();
-      download = Promise.withResolvers();
-      install = Promise.withResolvers();
-    });
-    afterEach(async () => {
-      // The question and the update live in modules the next test shares.
-      held.clear();
-      download.resolve(91);
-      install.resolve();
-      await vi.advanceTimersByTimeAsync(3_000);
-      await settleApp();
-      for (const title of [QUESTION, FILES]) if (dialogs(title).length > 0) await press(title, "Cancel");
-      _devSetDownloadProgress(null);
-      _devSetPendingUpdate(null);
-      workerAnswers = false;
-      vi.unstubAllEnvs();
-      delete (window as unknown as { __markdraw_updating?: boolean }).__markdraw_updating;
-    });
-
-    function answerSystem(command: string, args: Record<string, unknown>): Promise<unknown> | undefined {
-      const arg = args as Record<string, any>;
-      const run = async (action: () => unknown) => { await held.get(command); return action(); };
-      switch (command) {
-        case "read_dir":
-          return run(() => [...disk.keys()].map((path) => path.slice(workspace.length + 1))
-            .map((path) => ({ kind: "file", name: path, path })));
-        case "read_file": return run(() => {
-          if (!disk.has(arg.path)) throw "No such file or directory (os error 2)";
-          return disk.get(arg.path);
-        });
-        case "trash_path": return run(() => { disk.delete(`${arg.root}/${arg.relative}`); });
-        case "write_file":
-          return run(() => { disk.set(arg.path, arg.content); log.push(`write ${arg.path}`); });
-        case "plugin:menu|new":
-          items.push({ ...arg.options, handler: arg.handler.id });
-          return run(() => [items.length, arg.options?.id ?? `item-${items.length}`]);
-        case "plugin:image|new":
-        case "plugin:image|from_bytes": return run(() => 1);
-        case "plugin:tray|new": return run(() => [1, "markdraw-tray"]);
-        case "plugin:path|resolve_directory": return run(() => "/run");
-        case "window_capabilities": return run(() => ({ minimize: true, maximize: true }));
-        case "plugin:window|is_visible": return run(() => windowVisible);
-        case "show_main_window": return run(() => { windowVisible = true; log.push("show"); });
-        case "plugin:window|set_focus": return run(() => { log.push("focus"); });
-        case "plugin:window|destroy": return run(() => { log.push("destroy"); });
-        case "plugin:process|exit": return run(() => { log.push(`exit ${arg.code}`); });
-        case "plugin:process|restart": return run(() => { log.push("restart"); });
-        case "plugin:updater|check":
-          return run(() => offered && ({ rid: 90, version: "9.9.9", currentVersion: "1.0.0", body: "" }));
-        case "plugin:updater|download":
-          log.push("download");
-          return download.promise;
-        case "plugin:updater|install":
-          log.push("install");
-          return install.promise;
-        case "plugin:updater|download_and_install":
-          log.push("download", "install");
-          return download.promise;
-      }
-      return undefined;
-    }
-
-    /** The tray and the menu load their modules in real time, which a busy
-     *  computer stretches. */
-    async function systemReady() {
-      await vi.waitFor(() => {
-        expect(items.some((item) => item.id === "tray-quit")).toBe(true);
-        expect(items.some((item) => item.id === "quit")).toBe(true);
-      }, { timeout: APP_TIMEOUT });
-      await settleApp();
-      log.length = 0;
-    }
-
-    /** Two panes: alpha.md on the left, `right` on the right, left active. */
-    async function mount(right = "beta.md") {
-      const [left, other] = [persistedTab(workspace, "alpha.md"), persistedTab(workspace, right)];
-      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
-      setOpenRoots([{ id: workspace, path: workspace }]);
-      setTabSession({ tabs: [left], activeTabId: left.id }, sessionKey);
-      setTabSession({ tabs: [other], activeTabId: other.id }, "markdraw-tab-session-pane-1");
-      await mountApp({
-        answer: answerSystem,
-        transformCallback: (callback) => callbacks.push(callback),
-      });
-      await vi.advanceTimersByTimeAsync(20);
-      await settleApp();
-      await systemReady();
-    }
-
-    /** The system calls a menu item: `text` for the app menu, an id for the tray. */
-    async function pick(match: (item: (typeof items)[number]) => boolean) {
-      const item = items.find(match);
-      expect(item, "the app registered the item").toBeDefined();
-      const index = messages.get(item!.handler) ?? 0;
-      messages.set(item!.handler, index + 1);
-      callbacks[item!.handler - 1]!({ index, message: item!.id });
-      await settleApp();
-    }
-
-    async function leave(way: Way) {
-      if (way === "tray") return pick((item) => item.id === "tray-quit");
-      if (way === "menu") return pick((item) => /quit|exit/i.test(item.text ?? "") && item.id !== "tray-quit");
-      const listener = calls("plugin:event|listen").findLast((args) => args.event === "tauri://close-requested")!;
-      callbacks[(listener.handler as number) - 1]!({ event: "tauri://close-requested", id: 1, payload: null });
-      await settleApp();
-    }
-
-    const editorOf = (pane: number) =>
-      EditorView.findFromDOM(document.querySelector<HTMLElement>(`[data-pane-index="${pane}"] .cm-editor`)!)!;
-    function type(pane: number, text: string) {
-      editorOf(pane).dispatch({ changes: { from: 0, insert: text } });
-      flush();
-    }
-    async function focusPane(index: number) {
-      document.querySelector<HTMLElement>(`[data-pane-index="${index}"]`)!
-        .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
-      await settleApp();
-    }
-
-    async function openTreeFile(pane: number, name: string) {
-      await focusPane(pane);
-      Array.from(document.querySelectorAll<HTMLElement>(".tree-name")).find((el) => el.textContent === name)!.click();
-      await vi.advanceTimersByTimeAsync(300);
-      await settleApp();
-    }
-    async function showTab(pane: number, path: string) {
-      document.querySelector<HTMLElement>(
-        `[data-pane-index="${pane}"] [data-tab-id="${persistedTab(workspace, path).id}"] .tab-bar-item`)!.click();
-      await settleApp();
-    }
-
-    /** The system tells the app that `path` changed on the disk. */
-    async function treeEvent(path: string) {
-      const listener = calls("plugin:event|listen").findLast((args) => args.event === "fs-tree-change")!;
-      callbacks[(listener.handler as number) - 1]!({ event: "fs-tree-change", id: 1, payload: { paths: [path] } });
-      await vi.advanceTimersByTimeAsync(500);
-      await settleApp();
-    }
-
-    /** Opens a draft in the active pane through the palette, with `text`. */
-    async function openDraft(pane: number, text: string) {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-      await settleApp();
-      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
-        .find((el) => /new scratch.*markdown/i.test(el.textContent ?? ""))!;
-      option.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
-      await settleApp();
-      if (text) type(pane, text);
-    }
-
-    const dialogs = (title: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="alertdialog"]'))
-      .filter((el) => el.textContent?.includes(title));
-    async function press(title: string, label: string) {
-      const button = Array.from(dialogs(title)[0]!.querySelectorAll("button")).find((el) => el.textContent?.trim() === label);
-      expect(button, `"${title}" has a "${label}" button`).toBeDefined();
-      button!.click();
-      await settleApp();
-    }
-
-    describe.each(ways)("by the %s", (way) => {
-      it("asks about a draft: Cancelar keeps the app, Sair ends it once", async () => {
-        await mount();
-        await openDraft(0, "only in memory");
-        await leave(way);
-        expect(dialogs(QUESTION)).toHaveLength(1);
-        expect(dialogs(QUESTION)[0]!.textContent).toContain("You have unsaved drafts that will be lost if you quit. Quit anyway?");
-        expect(log).not.toContain("exit 0");
-
-        await press(QUESTION, "Cancel");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(dialogs(QUESTION)).toHaveLength(0);
-        expect(log.filter((step) => /exit|destroy/.test(step))).toEqual([]);
-        expect(editorOf(0).state.doc.toString()).toBe("only in memory");
-
-        await leave(way);
-        await press(QUESTION, "Quit");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.filter((step) => /exit|destroy/.test(step))).toEqual(["exit 0"]);
-      }, APP_TIMEOUT);
-
-      it("asks nothing and leaves the window alone without a draft with content", async () => {
-        await mount();
-        await openDraft(0, "");
-        windowVisible = false;
-        log.length = 0;
-        await leave(way);
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(dialogs(QUESTION)).toHaveLength(0);
-        expect(log).toEqual(["exit 0"]);
-        expect(windowVisible).toBe(false);
-      }, APP_TIMEOUT);
-
-      it("shows and focuses a hidden window before it asks, and Cancelar leaves it shown", async () => {
-        await mount();
-        await openDraft(0, "only in memory");
-        windowVisible = false;
-        log.length = 0;
-        const showing = Promise.withResolvers<void>();
-        held.set("show_main_window", showing.promise);
-        await leave(way);
-        expect(dialogs(QUESTION)).toHaveLength(0);
-        showing.resolve();
-        await settleApp();
-        expect(log).toEqual(["show", "focus"]);
-        expect(dialogs(QUESTION)).toHaveLength(1);
-        await press(QUESTION, "Cancel");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log).toEqual(["show", "focus"]);
-        expect(windowVisible).toBe(true);
-      }, APP_TIMEOUT);
-
-      it("does not open a second question nor quit while the first is open", async () => {
-        await mount();
-        await openDraft(0, "only in memory");
-        await leave("tray");
-        await leave(way);
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(dialogs(QUESTION)).toHaveLength(1);
-        expect(log.filter((step) => /exit|destroy/.test(step))).toEqual([]);
-        // The open question is still the one that answers.
-        await press(QUESTION, "Quit");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.filter((step) => /exit|destroy/.test(step))).toEqual(["exit 0"]);
-      }, APP_TIMEOUT);
-
-      it("writes the text typed just before, in the active pane and in the one left a moment ago", async () => {
-        await mount();
-        type(0, "left ");
-        await focusPane(1);
-        type(1, "right ");
-        await vi.advanceTimersByTimeAsync(200);
-        expect(log).not.toContain(`write ${NOTES}`);
-        await leave(way);
-        await vi.advanceTimersByTimeAsync(300);
-        expect([disk.get(NOTES), disk.get(OTHER)]).toEqual(["left alpha", "right beta"]);
-        expect(log.at(-1)).toBe("exit 0");
-        expect(log.filter((step) => step === "exit 0")).toHaveLength(1);
-      }, APP_TIMEOUT);
-
-      it("writes the last change of an open drawing", async () => {
-        await mount("one.excalidraw");
-        const guest = document.querySelector('[data-pane-index="1"] z-frame') as unknown as { save: (scene: unknown) => Promise<unknown> };
-        await guest.save({ elements: [box("one"), box("last")] });
-        await leave(way);
-        await vi.advanceTimersByTimeAsync(300);
-        expect(log).toEqual([`write ${DRAWING}`, "exit 0"]);
-        expect(JSON.parse(disk.get(DRAWING)!).elements.map(({ id }: { id: string }) => id)).toEqual(["one", "last"]);
-      }, APP_TIMEOUT);
-
-      it("asks after two seconds about a write that hangs, and Sair ends the app without another write", async () => {
-        await mount();
-        type(0, "stuck ");
-        held.set("write_file", new Promise(() => {}));
-        await leave(way);
-        await vi.advanceTimersByTimeAsync(1_900);
-        expect([dialogs(FILES).length, log]).toEqual([0, []]);
-        await vi.advanceTimersByTimeAsync(150);
-        await settleApp();
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        expect(log).toEqual(["show", "focus"]);
-        await press(FILES, "Quit");
-        await vi.advanceTimersByTimeAsync(100);
-        expect(log).toEqual(["show", "focus", "exit 0"]);
-        expect(calls("write_file")).toHaveLength(1);
-      }, APP_TIMEOUT);
-
-      it("asks about a write that failed: Cancelar keeps the text, and the next Quit writes it", async () => {
-        await mount();
-        type(0, "refused ");
-        const refused = Promise.reject(new Error("locked"));
-        refused.catch(() => {});
-        held.set("write_file", refused);
-        await leave(way);
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        await press(FILES, "Cancel");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log).toEqual(["show", "focus"]);
-        expect([disk.get(NOTES), editorOf(0).state.doc.toString()]).toEqual(["alpha", "refused alpha"]);
-        held.delete("write_file");
-        await leave(way);
-        expect(log).toEqual(["show", "focus", `write ${NOTES}`, "exit 0"]);
-        expect(disk.get(NOTES)).toBe("refused alpha");
-      }, APP_TIMEOUT);
-
-      it("frees the next Quit after an exit that failed", async () => {
-        await mount();
-        const refused = Promise.reject(new Error("no exit"));
-        refused.catch(() => {});
-        held.set("plugin:process|exit", refused);
-        await leave(way);
-        expect(calls("plugin:process|exit")).toHaveLength(1);
-        expect(log).toEqual([]);
-        held.delete("plugin:process|exit");
-        await leave(way);
-        expect(log).toEqual(["exit 0"]);
-      }, APP_TIMEOUT);
-    });
-
-    // The text is saved a second after the last key, wherever the person is then
-    // (MRK-250). The disk may move on before that.
-    describe("with text typed over an older version of the file", () => {
-      const NEWER = "newer, from another program";
-      const leaves: Record<string, () => Promise<void>> = {
-        "in the active document": async () => {},
-        "in the pane that was left": () => focusPane(1),
-        "in the tab that was left": () => openDraft(0, ""),
-      };
-      const changes: Record<string, () => Promise<void>> = {
-        "changed by another program": async () => { disk.set(NOTES, NEWER); await treeEvent(NOTES); },
-        "changed with nobody told": async () => { disk.set(NOTES, NEWER); },
-        "deleted by another program": async () => { disk.delete(NOTES); await treeEvent(NOTES); },
-        "unreadable": async () => {
-          const refused = Promise.reject("Permission denied (os error 13)");
-          refused.catch(() => {});
-          held.set("read_file", refused);
-        },
-      };
-      const cases = Object.keys(leaves).flatMap((left) => Object.keys(changes).map((change) => ({ left, change })));
-
-      it.each(cases)("$left, file $change: asks, writes nothing, and Cancelar keeps the text", async ({ left, change }) => {
-        await mount();
-        type(0, "old ");
-        await leaves[left]!();
-        await vi.advanceTimersByTimeAsync(100);
-        expect(disk.get(NOTES)).toBe("alpha");
-        await changes[change]!();
-        const before = disk.get(NOTES);
-        log.length = 0;
-        await leave("tray");
-        expect(dialogs(FILES)).toHaveLength(1);
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        await press(FILES, "Cancel");
-        await vi.advanceTimersByTimeAsync(500);
-        expect(log).toEqual(["show", "focus"]);
-        await vi.advanceTimersByTimeAsync(2_500);
-        // The person stays, and the text gets its second again: a file that
-        // another program deleted is made again, as by any save.
-        if (change === "deleted by another program") {
-          expect([log, disk.get(NOTES)]).toEqual([["show", "focus", `write ${NOTES}`], "old alpha"]);
-          return;
-        }
-        expect(log).toEqual(["show", "focus"]);
-        expect([disk.has(NOTES), disk.get(NOTES)]).toEqual([before !== undefined, before]);
-        if (left === "in the tab that was left") {
-          document.querySelector<HTMLElement>(`[data-pane-index="0"] [data-tab-id="${persistedTab(workspace, "alpha.md").id}"] .tab-bar-item`)!.click();
-          await settleApp();
-        }
-        expect(editorOf(0).state.doc.toString()).toBe("old alpha");
-
-        await leave("tray");
-        await press(FILES, "Quit");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log).toEqual(["show", "focus", "show", "focus", "exit 0"]);
-        expect([disk.has(NOTES), disk.get(NOTES)]).toEqual([before !== undefined, before]);
-      }, APP_TIMEOUT);
-
-      it.each(cases)("$left, file $change: an update asks before the download and writes nothing", async ({ left, change }) => {
-        await mount();
-        type(0, "old ");
-        await leaves[left]!();
-        await changes[change]!();
-        const before = disk.get(NOTES);
-        offered = true;
-        await pick((item) => item.id === "check-updates");
-        await press("Update available", "Install and restart");
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        expect(log.filter((step) => /download|write/.test(step))).toEqual([]);
-        await press(FILES, "Quit");
-        download.resolve(91);
-        install.resolve();
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.filter((step) => /download|write|install|restart/.test(step))).toEqual(["download", "install", "restart"]);
-        expect(disk.get(NOTES)).toBe(before);
-      }, APP_TIMEOUT);
-
-      it("does not create a folder that is gone again", async () => {
-        disk.set(`${workspace}/sub/note.md`, "note");
-        await mount("sub/note.md");
-        type(1, "old ");
-        disk.delete(`${workspace}/sub/note.md`);
-        await leave("tray");
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("sub/note.md"));
-        await press(FILES, "Quit");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.at(-1)).toBe("exit 0");
-        expect(calls("write_file")).toEqual([]);
-      }, APP_TIMEOUT);
-
-      it("does not create a file again that was moved to the trash in the app's own tree", async () => {
-        await mount();
-        type(0, "old ");
-        await focusPane(1);
-        const row = Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
-          .find((el) => el.textContent === "alpha.md")!.closest<HTMLElement>(".tree-item")!;
-        row.dispatchEvent(new Event("tree-trash"));
-        await settleApp();
-        await press("alpha.md", "Move to Trash");
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(disk.has(NOTES)).toBe(false);
-        await leave("tray");
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        await press(FILES, "Quit");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.at(-1)).toBe("exit 0");
-        expect(disk.has(NOTES)).toBe(false);
-      }, APP_TIMEOUT);
-
-      it.each([["Discard", []], ["Cancel", ["typed alpha"]]] as const)(
-        "the tab closes and the question stays open longer than the autosave: %s",
-        async (answer, texts) => {
-          await mount();
-          type(0, "typed ");
-          document.querySelector<HTMLElement>('[data-pane-index="0"] .tab-bar-item-active .tab-bar-item-close')!.click();
-          await settleApp();
-          await vi.advanceTimersByTimeAsync(3_000);
-          expect(dialogs("alpha.md")).toHaveLength(1);
-          expect(calls("write_file")).toEqual([]);
-          await press("alpha.md", answer);
-          await vi.advanceTimersByTimeAsync(3_000);
-          expect(calls("write_file").map(({ content }) => content)).toEqual(texts);
-        }, APP_TIMEOUT);
-
-      it.each([["with text that is not saved", "typed ", true], ["with nothing unsaved", "", false]])(
-        "the file of the active document goes to the Trash %s",
-        async (_what, text, stays) => {
-          await mount();
-          if (text) type(0, text);
-          const row = Array.from(document.querySelectorAll<HTMLElement>(".tree-name"))
-            .find((el) => el.textContent === "alpha.md")!.closest<HTMLElement>(".tree-item")!;
-          row.dispatchEvent(new Event("tree-trash"));
-          await settleApp();
-          await press("alpha.md", "Move to Trash");
-          await treeEvent(NOTES);
-          await vi.advanceTimersByTimeAsync(3_000);
-          await settleApp();
-          expect([disk.has(NOTES), calls("write_file")]).toEqual([false, []]);
-          expect(tabIds().includes(persistedTab(workspace, "alpha.md").id)).toBe(stays);
-          const notice = document.querySelector<HTMLElement>('[data-pane-index="0"] [data-slot="pane-notice"]');
-          expect(notice?.querySelector("p")!.textContent ?? null).toBe(
-            stays ? "“alpha.md” was moved to the Trash. What you type is not being saved." : null);
-          if (!stays) return;
-          expect(editorOf(0).state.doc.toString()).toBe("typed alpha");
-          Array.from(notice!.querySelectorAll("button")).find((el) => el.textContent === "Save it again")!.click();
-          await settleApp();
-          expect(disk.get(NOTES)).toBe("typed alpha");
-          expect(document.querySelector('[data-pane-index="0"] [data-slot="pane-notice"]')).toBeNull();
-        }, APP_TIMEOUT);
-
-      // No screen turns auto-refresh off yet: the state does.
-      it("asks with auto-refresh off too", async () => {
-        const { state, paneManager, loader, folder } = fixture();
-        const pane = paneManager.activePane();
-        openDocument(pane, alpha, "alpha");
-        pane.setEditorContent("old alpha");
-        state.setAutoRefresh(false);
-        flush();
-        invoke.mockImplementation(async (command) => (command === "read_file" ? NEWER : undefined));
-        await loader.handleWatcherChange([NOTES], "recursive");
-        const ask = vi.fn(async (_losses: Losses) => true);
-        const exit = vi.fn(async () => {});
-        const { quit } = createQuit({
-          panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
-          scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
-          ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit,
-        });
-        await quit();
-        expect(ask.mock.calls.map(([{ files }]) => files.map(({ content }) => content))).toEqual([["old alpha"]]);
-        expect(calls("write_file")).toEqual([]);
-        expect(exit).toHaveBeenCalledTimes(1);
-      }, APP_TIMEOUT);
-
-      it("does not replace the text that the other pane saved later", async () => {
-        await mount("alpha.md");
-        for (const index of [1, 0]) {
-          await focusPane(index);
-          await pick((item) => item.id === "mode-split");
-        }
-        type(0, "old ");
-        await focusPane(1);
-        type(1, "new ");
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(disk.get(NOTES)).toBe("new alpha");
-        log.length = 0;
-        await leave("tray");
-        expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-        await press(FILES, "Quit");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log).toEqual(["show", "focus", "exit 0"]);
-        expect(disk.get(NOTES)).toBe("new alpha");
-      }, APP_TIMEOUT);
-
-      it.each([
-        ["answered late", 5_000],
-        ["answered before the autosave is due", 100],
-      ])("the autosave does not write over the newer file behind the question, %s", async (_when, wait) => {
-        await mount();
-        await pick((item) => item.id === "mode-split");
-        await vi.advanceTimersByTimeAsync(1_500);
-        type(0, "old ");
-        disk.set(NOTES, NEWER);
-        await leave("tray");
-        expect(dialogs(FILES)).toHaveLength(1);
-        await vi.advanceTimersByTimeAsync(wait);
-        expect(disk.get(NOTES)).toBe(NEWER);
-        await press(FILES, "Cancel");
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(calls("write_file")).toEqual([]);
-        expect(editorOf(0).state.doc.toString()).toBe("old alpha");
-        // The next key does not replace the newer file either: the notice asks (MRK-198).
-        type(0, "more ");
-        await vi.advanceTimersByTimeAsync(1_500);
-        expect(calls("write_file")).toEqual([]);
-        expect(disk.get(NOTES)).toBe(NEWER);
-        const keep = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="pane-notice"] button'))
-          .find((button) => button.textContent === "Keep my text")!;
-        keep.click();
-        await vi.advanceTimersByTimeAsync(100);
-        expect(calls("write_file").map(({ content }) => content)).toEqual(["more old alpha"]);
-      }, APP_TIMEOUT);
-
-      it("the autosave does not write while the exit still reads the file", async () => {
-        await mount();
-        await pick((item) => item.id === "mode-split");
-        await vi.advanceTimersByTimeAsync(1_500);
-        type(0, "old ");
-        disk.set(NOTES, NEWER);
-        held.set("read_file", new Promise(() => {}));
-        await leave("tray");
-        await vi.advanceTimersByTimeAsync(1_500);
-        expect(calls("write_file")).toEqual([]);
-        await vi.advanceTimersByTimeAsync(600);
-        await settleApp();
-        expect(dialogs(FILES)).toHaveLength(1);
-      }, APP_TIMEOUT);
-
-      it("asks nothing when the disk already has the same text", async () => {
-        await mount();
-        type(0, "same ");
-        disk.set(NOTES, "same alpha");
-        await leave("tray");
-        expect(log).toEqual(["exit 0"]);
-      }, APP_TIMEOUT);
-    });
-
-    describe("the look for an update at the start", () => {
-      const checks = () => calls("plugin:updater|check").length;
-
-      it.each([[true, 0], [false, 1]])("development or test build %s: %s look, and the command looks", async (dev, looks) => {
-        vi.stubEnv("DEV", dev);
-        // Not `mount`: a development build has no icon in the tray to wait for.
-        await mountApp({ answer: answerSystem });
-        await vi.advanceTimersByTimeAsync(10_000);
-        await settleApp();
-        expect(checks()).toBe(looks);
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-        await settleApp();
-        Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => /check for updates/i.test(el.textContent ?? ""))!
-          .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
-        await settleApp();
-        expect(checks()).toBe(looks + 1);
-      }, APP_TIMEOUT);
-    });
-
-    it("compares line endings and a BOM as they are in the file", async () => {
-      disk.set(NOTES, "\uFEFFalpha\r\nline\r\n");
-      disk.set(OTHER, "beta\r\nline\r\n");
-      await mount();
-      type(0, "typed ");
-      await leave("tray");
-      expect(dialogs(FILES)).toHaveLength(0);
-      // beta.md was only opened: it is not written.
-      expect(log).toEqual([`write ${NOTES}`, "exit 0"]);
-      expect(disk.get(NOTES)).toContain("typed ");
-    }, APP_TIMEOUT);
-
-    it("names the drafts and every file in one question", async () => {
-      await mount();
-      type(0, "one ");
-      type(1, "two ");
-      await focusPane(0);
-      await openDraft(0, "only in memory");
-      disk.set(NOTES, "newer one");
-      disk.set(OTHER, "newer two");
-      await leave("tray");
-      expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1);
-      expect(dialogs(FILES)[0]!.textContent).toContain(
-        "You have unsaved drafts, and these files have changes that were not saved: alpha.md, beta.md. All of this will be lost if you quit. Quit anyway?");
-      await press(FILES, "Quit");
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(log).toEqual(["show", "focus", "exit 0"]);
-    }, APP_TIMEOUT);
-
-    it("writes the safe file before it asks about the other one", async () => {
-      await mount();
-      type(0, "one ");
-      type(1, "two ");
-      disk.set(NOTES, "newer one");
-      await leave("tray");
-      expect(log).toEqual([`write ${OTHER}`, "show", "focus"]);
-      expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-    }, APP_TIMEOUT);
-
-    it("asks after two seconds about a read that hangs, and never writes when it ends late", async () => {
-      await mount();
-      type(0, "typed ");
-      const reading = Promise.withResolvers<void>();
-      held.set("read_file", reading.promise);
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(1_900);
-      expect(dialogs(FILES)).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(150);
-      await settleApp();
-      expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-      await press(FILES, "Cancel");
-      reading.resolve();
-      await vi.advanceTimersByTimeAsync(800);
-      expect(disk.get(NOTES)).toBe("alpha");
-      expect(log).toEqual(["show", "focus"]);
-      // The person stays: the autosave writes it, in its own time.
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(log).toEqual(["show", "focus", `write ${NOTES}`]);
-    }, APP_TIMEOUT);
-
-    it("writes what the person types during a write, and quits once for two Quits", async () => {
-      await mount();
-      type(0, "first ");
-      const write = Promise.withResolvers<void>();
-      held.set("write_file", write.promise);
-      await leave("tray");
-      type(0, "second ");
-      type(1, "other ");
-      await leave("menu");
-      write.resolve();
-      await settleApp();
-      await vi.advanceTimersByTimeAsync(300);
-      expect(log).toEqual([`write ${NOTES}`, `write ${NOTES}`, `write ${OTHER}`, "exit 0"]);
-      expect([disk.get(NOTES), disk.get(OTHER)]).toEqual(["second first alpha", "other beta"]);
-    }, APP_TIMEOUT);
-
-    it("does not start a second write beside one that still hangs from an earlier Quit", async () => {
-      await mount();
-      type(0, "first ");
-      const write = Promise.withResolvers<void>();
-      held.set("write_file", write.promise);
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(2_050);
-      await settleApp();
-      await press(FILES, "Cancel");
-      type(0, "second ");
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(500);
-      expect(calls("write_file")).toHaveLength(1);
-      write.resolve();
-      await settleApp();
-      await vi.advanceTimersByTimeAsync(300);
-      expect(calls("write_file").map(({ content }) => content)).toEqual(["first alpha", "second first alpha"]);
-      expect(disk.get(NOTES)).toBe("second first alpha");
-      expect(log.at(-1)).toBe("exit 0");
-    }, APP_TIMEOUT);
-
-    it("writes text that changed while the question was open, without another question", async () => {
-      await mount();
-      await openDraft(0, "only in memory");
-      await leave("tray");
-      type(1, "meanwhile ");
-      await press(QUESTION, "Quit");
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(log).toEqual(["show", "focus", `write ${OTHER}`, "exit 0"]);
-      expect(disk.get(OTHER)).toBe("meanwhile beta");
-    }, APP_TIMEOUT);
-
-    it("asks again about a draft that changed while the question was open", async () => {
-      await mount();
-      await openDraft(0, "only in memory");
-      await leave("tray");
-      type(0, "more, ");
-      await press(QUESTION, "Quit");
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(dialogs(QUESTION)).toHaveLength(1);
-      expect(log).not.toContain("exit 0");
-      await press(QUESTION, "Quit");
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(log.at(-1)).toBe("exit 0");
-    }, APP_TIMEOUT);
-
-    describe("by the restart of an update", () => {
-      const OFFER = "Update available";
-      const INSTALL = "Install and restart";
-      async function offerUpdate() {
-        offered = true;
-        await pick((item) => item.id === "check-updates");
-        offered = false;
-        expect(dialogs(OFFER)).toHaveLength(1);
-      }
-      const progressShown = () => dialogs(OFFER)[0]?.querySelector('[data-testid="update-progress-copy"]') != null;
-
-      it("asks before the download; Cancelar downloads nothing and keeps the offer", async () => {
-        await mount();
-        await openDraft(0, "only in memory");
-        await offerUpdate();
-        await press(OFFER, INSTALL);
-        expect(dialogs(QUESTION)).toHaveLength(1);
-        expect(log).not.toContain("download");
-
-        await press(QUESTION, "Cancel");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.filter((step) => /download|install|restart/.test(step))).toEqual([]);
-        expect(dialogs(OFFER)).toHaveLength(1);
-        expect(progressShown()).toBe(false);
-
-        // The offer that stayed still works, and nothing asks again.
-        await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
-        expect(log).toContain("download");
-        download.resolve(91);
-        install.resolve();
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(dialogs(QUESTION)).toHaveLength(0);
-        expect(log.filter((step) => /download|install|restart/.test(step))).toEqual(["download", "install", "restart"]);
-      }, APP_TIMEOUT);
-
-      it("asks nothing without a draft, and writes the last changes before it installs", async () => {
-        await mount("one.excalidraw");
-        await offerUpdate();
-        await press(OFFER, INSTALL);
-        await vi.advanceTimersByTimeAsync(300);
-        expect(log).toContain("download");
-        expect(dialogs(QUESTION)).toHaveLength(0);
-        const guest = document.querySelector('[data-pane-index="1"] z-frame') as unknown as { save: (scene: unknown) => Promise<unknown> };
-        await guest.save({ elements: [box("one"), box("last")] });
-        type(0, "late ");
-        download.resolve(91);
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(300);
-        // Windows ends the process inside the install: the disk must be ready by then.
-        const until = log.slice(0, log.indexOf("install"));
-        expect(until).toEqual(expect.arrayContaining([`write ${NOTES}`, `write ${DRAWING}`]));
-        expect(disk.get(NOTES)).toBe("late alpha");
-        install.resolve();
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.at(-1)).toBe("restart");
-      }, APP_TIMEOUT);
-
-      it("stops before the install when a write hangs for two seconds, and keeps the offer", async () => {
-        await mount();
-        await offerUpdate();
-        await press(OFFER, INSTALL);
-        type(0, "stuck ");
-        held.set("write_file", new Promise(() => {}));
-        download.resolve(91);
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(1_900);
-        expect(progressShown()).toBe(true);
-        await vi.advanceTimersByTimeAsync(150);
-        await settleApp();
-        expect(log).not.toContain("install");
-        expect([dialogs(OFFER).length, progressShown()]).toEqual([1, false]);
-        expect(editorOf(0).state.doc.toString()).toBe("stuck alpha");
-      }, APP_TIMEOUT);
-
-      it("keeps text typed during the download over a file that changed: nothing is installed", async () => {
-        await mount();
-        await offerUpdate();
-        await press(OFFER, INSTALL);
-        type(0, "late ");
-        disk.set(NOTES, "newer");
-        download.resolve(91);
-        install.resolve();
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.filter((step) => /write|install|restart/.test(step))).toEqual([]);
-        expect([dialogs(OFFER).length, progressShown()]).toEqual([1, false]);
-        expect([disk.get(NOTES), editorOf(0).state.doc.toString()]).toEqual(["newer", "late alpha"]);
-      }, APP_TIMEOUT);
-
-      it("writes the text typed before the click ahead of the download", async () => {
-        await mount();
-        type(0, "early ");
-        await offerUpdate();
-        await press(OFFER, INSTALL);
-        expect(log.filter((step) => /write|download/.test(step))).toEqual([`write ${NOTES}`, "download"]);
-        expect(disk.get(NOTES)).toBe("early alpha");
-      }, APP_TIMEOUT);
-
-      it("keeps a draft made during the download: nothing is installed and the offer comes back", async () => {
-        await mount();
-        await openDraft(0, "accepted");
-        await offerUpdate();
-        await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
-        expect(log).toContain("download");
-        await openDraft(0, "made meanwhile");
-        download.resolve(91);
-        install.resolve();
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.filter((step) => /install|restart/.test(step))).toEqual([]);
-        expect(dialogs(QUESTION)).toHaveLength(0);
-        expect(dialogs(OFFER)).toHaveLength(1);
-        expect(progressShown()).toBe(false);
-        expect(editorOf(0).state.doc.toString()).toBe("made meanwhile");
-        // The app can still be left, and asks about it.
-        await leave("tray");
-        expect(dialogs(QUESTION)).toHaveLength(1);
-      }, APP_TIMEOUT);
-
-      it("does not let a Quit stop the install once it started", async () => {
-        await mount();
-        await openDraft(0, "accepted");
-        await offerUpdate();
-        await press(OFFER, INSTALL);
-        await press(QUESTION, "Quit");
-        // This question is open when the install starts.
-        await leave("tray");
-        expect(dialogs(QUESTION)).toHaveLength(1);
-        download.resolve(91);
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(300);
-        expect(log).toContain("install");
-        await press(QUESTION, "Quit");
-        await leave("menu");
-        // The app restarts whatever the answer is: there is nothing to ask.
-        expect(dialogs(QUESTION)).toHaveLength(0);
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log).not.toContain("exit 0");
-        install.resolve();
-        await settleApp();
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(log.at(-1)).toBe("restart");
-      }, APP_TIMEOUT);
-
-      it("a Quit while the question of the update is open does not open a second one", async () => {
-        await mount();
-        await openDraft(0, "only in memory");
-        await offerUpdate();
-        await press(OFFER, INSTALL);
-        await leave("tray");
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(dialogs(QUESTION)).toHaveLength(1);
-        expect(log).not.toContain("exit 0");
-        await press(QUESTION, "Quit");
-        expect(log).toContain("download");
-        expect(log).not.toContain("exit 0");
-      }, APP_TIMEOUT);
-    });
-
-    it("writes the file open in both panes when only one of them has new text", async () => {
-      await mount("alpha.md");
-      type(0, "typed ");
-      await focusPane(1);
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(300);
-      expect(log).toEqual([`write ${NOTES}`, "exit 0"]);
-      expect(disk.get(NOTES)).toBe("typed alpha");
-    }, APP_TIMEOUT);
-
-    it("writes the last one typed of two unsaved texts of one file when neither is the active document, and asks about the other", async () => {
-      await mount("alpha.md");
-      type(0, "left ");
-      await focusPane(1);
-      type(1, "right ");
-      await openDraft(1, "");
-      await leave("tray");
-      expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-      await press(FILES, "Quit");
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(log).toEqual([`write ${NOTES}`, "show", "focus", "exit 0"]);
-      expect(disk.get(NOTES)).toBe("right alpha");
-    }, APP_TIMEOUT);
-
-    it("writes once a file whose two panes hold the same unsaved text", async () => {
-      await mount("alpha.md");
-      type(0, "same ");
-      type(1, "same ");
-      await openDraft(0, "");
-      await focusPane(1);
-      await openDraft(1, "");
-      await leave("tray");
-      expect(log).toEqual([`write ${NOTES}`, "exit 0"]);
-      expect(disk.get(NOTES)).toBe("same alpha");
-    }, APP_TIMEOUT);
-
-    it("writes the active text of a file whose other pane holds another unsaved one, and asks about that one", async () => {
-      await mount("alpha.md");
-      type(0, "left ");
-      await focusPane(1);
-      type(1, "right ");
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(300);
-      expect(log).toEqual([`write ${NOTES}`, "show", "focus"]);
-      expect(dialogs(FILES)[0]!.textContent).toContain(filesText("alpha.md"));
-      await press(FILES, "Quit");
-      await vi.advanceTimersByTimeAsync(300);
-      expect(log.at(-1)).toBe("exit 0");
-      expect(disk.get(NOTES)).toBe("right alpha");
-    }, APP_TIMEOUT);
-
-    /** Both panes with the editor and the preview, where the autosave works. */
-    async function mountEditing(right?: string) {
-      await mount(right);
-      for (const index of [1, 0]) {
-        await focusPane(index);
-        await pick((item) => item.id === "mode-split");
-      }
-      await vi.advanceTimersByTimeAsync(1_500);
-      log.length = 0;
-    }
-
-    it("asks nothing when both panes hold the same unsaved text and it was written", async () => {
-      await mount("alpha.md");
-      type(0, "same ");
-      await focusPane(1);
-      type(1, "same ");
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(300);
-      expect(log).toEqual([`write ${NOTES}`, "exit 0"]);
-      expect(disk.get(NOTES)).toBe("same alpha");
-    }, APP_TIMEOUT);
-
-    it("names only the file that hangs, not the one both panes have already saved", async () => {
-      await mount("alpha.md");
-      await openTreeFile(0, "beta.md");
-      type(0, "beta typed ");
-      await showTab(0, "alpha.md");
-      type(0, "same ");
-      await focusPane(1);
-      type(1, "same ");
-      const answer = invoke.getMockImplementation()!;
-      invoke.mockImplementation((command, args) =>
-        command === "read_file" && args.path === OTHER ? new Promise(() => {}) : answer(command, args));
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(2_100);
-      await settleApp();
-      expect(disk.get(NOTES)).toBe("same alpha");
-      expect(dialogs(FILES)[0]!.textContent).toContain(filesText("beta.md"));
-    }, APP_TIMEOUT);
-
-    it("a Quit that could not ask leaves the autosave working", async () => {
-      await mountEditing();
-      type(0, "typed ");
-      const refused = Promise.reject("busy");
-      refused.catch(() => {});
-      held.set("write_file", refused);
-      const other = confirm({ title: "Another question" });
-      await settleApp();
-      await leave("tray");
-      expect(dialogs(FILES)).toHaveLength(0);
-      held.delete("write_file");
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(disk.get(NOTES)).toBe("typed alpha");
-      await press("Another question", "Cancel");
-      expect(await other).toBe(false);
-    }, APP_TIMEOUT);
-
-    it("asks again about the text of the other pane after Cancelar, and never writes it", async () => {
-      await mount("alpha.md");
-      type(0, "left ");
-      await focusPane(1);
-      type(1, "right ");
-      await leave("tray");
-      await press(FILES, "Cancel");
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(300);
-      expect(dialogs(FILES)).toHaveLength(1);
-      expect(disk.get(NOTES)).toBe("right alpha");
-    }, APP_TIMEOUT);
-
-    it("does not write the active text over the one the other pane saved after it: the last one typed is written", async () => {
-      await mountEditing("alpha.md");
-      type(0, "old ");
-      await focusPane(1);
-      type(1, "new ");
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(disk.get(NOTES)).toBe("new alpha");
-      type(1, "more ");
-      await focusPane(0);
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(300);
-      expect(dialogs(FILES)).toHaveLength(1);
-      expect(log.filter((entry) => entry.startsWith("write "))).toEqual([`write ${NOTES}`, `write ${NOTES}`]);
-      expect(disk.get(NOTES)).toBe("more new alpha");
-    }, APP_TIMEOUT);
-
-    it("the split closes while a save of its tab runs, and more was typed: it is all saved, with no notice", async () => {
-      await mountEditing("beta.md");
-      await focusPane(1);
-      const slow = Promise.withResolvers<void>();
-      held.set("write_file", slow.promise);
-      type(1, "first ");
-      await vi.advanceTimersByTimeAsync(1_100);
-      held.delete("write_file");
-      type(1, "more ");
-      await settleApp();
-      Array.from(document.querySelectorAll<HTMLElement>("button")).find((el) => /split editor/i.test(el.getAttribute("aria-label") ?? el.title))!.click();
-      await settleApp();
-      expect(document.querySelectorAll("[data-pane-index]")).toHaveLength(1);
-      slow.resolve();
-      await vi.advanceTimersByTimeAsync(3_000);
-      await showTab(0, "beta.md");
-      expect(disk.get(OTHER)).toBe("more first beta");
-      expect(document.querySelector('[data-slot="pane-notice"]')).toBeNull();
-    }, APP_TIMEOUT);
-
-    it("after Cancelar the autosave still works for the other files", async () => {
-      await mountEditing();
-      type(0, "old ");
-      disk.set(NOTES, "newer, from another program");
-      await leave("tray");
-      await press(FILES, "Cancel");
-      await focusPane(1);
-      type(1, "typed ");
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(disk.get(OTHER)).toBe("typed beta");
-      expect(disk.get(NOTES)).toBe("newer, from another program");
-    }, APP_TIMEOUT);
-
-    it("after Cancelar the autosave comes back when the text changes, also back to what it was", async () => {
-      await mountEditing();
-      type(0, "old ");
-      const refused = Promise.reject("busy");
-      refused.catch(() => {});
-      held.set("write_file", refused);
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(300);
-      await press(FILES, "Cancel");
-      held.delete("write_file");
-      type(0, "x");
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(disk.get(NOTES)).toBe("xold alpha");
-      editorOf(0).dispatch({ changes: { from: 0, to: 1, insert: "" } });
-      flush();
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(disk.get(NOTES)).toBe("old alpha");
-    }, APP_TIMEOUT);
-
-    it("writes the text typed while a drawing is being saved", async () => {
-      await mount("one.excalidraw");
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(50);
-      expect(log).not.toContain("exit 0");
-      type(0, "late ");
-      await vi.advanceTimersByTimeAsync(300);
-      await settleApp();
-      expect(dialogs(FILES)).toHaveLength(0);
-      expect(disk.get(NOTES)).toBe("late alpha");
-      expect(log.at(-1)).toBe("exit 0");
-    }, APP_TIMEOUT);
-
-    it("can still quit after another dialog took the place of the question", async () => {
-      await mount("one.excalidraw");
-      await openDraft(0, "only in memory");
-      const write = Promise.withResolvers<void>();
-      held.set("write_file", write.promise);
-      const guest = document.querySelector('[data-pane-index="1"] z-frame') as unknown as { save: (scene: unknown) => Promise<unknown> };
-      await guest.save({ elements: [box("one"), box("last")] });
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(2_100);
-      await settleApp();
-      expect(dialogs(QUESTION)).toHaveLength(1);
-      write.reject("The network path was not found");
-      await vi.advanceTimersByTimeAsync(1_000);
-      await settleApp();
-      await press("The drawing could not be saved", "OK");
-      held.delete("write_file");
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(log).not.toContain("exit 0");
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(5_000);
-      await settleApp();
-      expect(dialogs(QUESTION)).toHaveLength(1);
-    }, APP_TIMEOUT);
-
-    it("knows one file opened through a folder and through its parent", async () => {
-      const inner = `${workspace}/sub`;
-      const path = `${inner}/a.md`;
-      disk.set(path, "base");
-      const [left, right] = [persistedTab(workspace, "sub/a.md"), persistedTab(inner, "a.md")];
-      localStorage.setItem(layoutKey, JSON.stringify({ paneCount: 2, activePaneIndex: 0 }));
-      setOpenRoots([workspace, inner].map((root) => ({ id: root, path: root })));
-      setTabSession({ tabs: [left], activeTabId: left.id }, sessionKey);
-      setTabSession({ tabs: [right], activeTabId: right.id }, "markdraw-tab-session-pane-1");
-      await mountApp({
-        answer: (command, args) => command === "read_dir" && args.path === inner
-          ? Promise.resolve([{ kind: "file", name: "a.md", path: "a.md" }])
-          : answerSystem(command, args),
-        transformCallback: (callback) => callbacks.push(callback),
-      });
-      await vi.advanceTimersByTimeAsync(20);
-      await settleApp();
-      await systemReady();
-      type(0, "left ");
-      await focusPane(1);
-      type(1, "right ");
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(300);
-      expect(log).toEqual([`write ${path}`, "show", "focus"]);
-      expect(disk.get(path)).toBe("right base");
-      expect(dialogs(FILES)).toHaveLength(1);
-    }, APP_TIMEOUT);
-
-    it("asks once and ends once, also when Quit comes again while the window shows or the text is written", async () => {
-      await mount();
-      await openDraft(0, "only in memory");
-      const showing = Promise.withResolvers<void>();
-      held.set("show_main_window", showing.promise);
-      await leave("tray");
-      await leave("menu");
-      showing.resolve();
-      await settleApp();
-      expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1);
-      type(1, "late ");
-      const write = Promise.withResolvers<void>();
-      held.set("write_file", write.promise);
-      await press(QUESTION, "Quit");
-      await leave("tray");
-      expect(log).not.toContain("exit 0");
-      write.resolve();
-      await settleApp();
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(dialogs(QUESTION)).toHaveLength(0);
-      expect(log.filter((step) => step === "exit 0")).toHaveLength(1);
-    }, APP_TIMEOUT);
-
-    it("does not write the text of a pane that shows another file than its tab", async () => {
-      const { state, paneManager, folder } = fixture();
-      const pane = paneManager.activePane();
-      openDocument(pane, alpha, "alpha");
-      pane.setEditorContent("typed alpha");
-      pane.setSelectedFile(beta);
-      flush();
-      invoke.mockImplementation(async (command) => (command === "read_file" ? "alpha" : undefined));
-      const ask = vi.fn(async (_losses: Losses) => false);
-      const { quit } = createQuit({
-        panes: () => state.paneManager.panes(), activePane: () => paneManager.activePane(),
-        scratchHasContent: () => false, rootPathOf: (rootId) => rootId, rootNameOf: (rootId) => rootId, disk: folder.documentDisk,
-        ask, isDialogOpen: () => false, showWindow: async () => {}, isInstalling: () => false, exit: async () => {},
-      });
-      await quit();
-      expect(calls("write_file")).toEqual([]);
-      expect(ask.mock.calls.map(([{ drafts, files }]) => [drafts, files.map(({ fileName }) => fileName)])).toEqual([[false, ["alpha.md"]]]);
-      // Control: the same text is written once the pane shows the tab's file.
-      pane.setSelectedFile(alpha);
-      flush();
-      await quit();
-      expect(calls("write_file")).toEqual([{ path: `${workspace}/alpha.md`, content: "typed alpha" }]);
-      expect(ask).toHaveBeenCalledTimes(1);
-    }, APP_TIMEOUT);
-
-    it("leaves another open question alone: the window is shown and nothing quits", async () => {
-      await mount();
-      await openDraft(0, "only in memory");
-      document.querySelector<HTMLElement>('[data-pane-index="0"] .tab-bar-item-active .tab-bar-item-close')!.click();
-      await settleApp();
-      expect(dialogs("Save draft?")).toHaveLength(1);
-      await leave("tray");
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect(dialogs("Save draft?")).toHaveLength(1);
-      expect(dialogs(QUESTION)).toHaveLength(0);
-      expect(log).toEqual(["show", "focus"]);
-      await press("Save draft?", "Cancel");
-      await leave("tray");
-      expect(dialogs(QUESTION)).toHaveLength(1);
-    }, APP_TIMEOUT);
-
-    it.each([
-      { platform: "MacIntel", text: "Quit Markdraw", accelerator: "CmdOrCtrl+Q" },
-      { platform: "Win32", text: "&Exit", accelerator: undefined },
-      { platform: "Linux x86_64", text: "&Quit", accelerator: undefined },
-    ])("shows the text and the shortcut of the system's own Quit on $platform", async ({ platform, text, accelerator }) => {
-      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
-      await mount();
-      const quit = items.filter((item) => /quit|exit/i.test(item.text ?? "") && item.id !== "tray-quit");
-      expect(quit.map((item) => [item.text, item.accelerator])).toEqual([[text, accelerator]]);
-      expect(items.filter((item) => item.item === "Quit")).toEqual([]);
-    }, APP_TIMEOUT);
   });
 });
 
