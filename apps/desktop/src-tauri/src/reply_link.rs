@@ -58,7 +58,8 @@ fn volume(path: &Path) -> Option<String> {
     })
 }
 
-/// Without the `\\?\` that Windows gives to a real path.
+/// As Windows writes it: without the `\\?\` that it gives to a real path, and a
+/// server with its own slashes, whatever ones the link has.
 fn plain(path: &Path) -> PathBuf {
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
@@ -66,7 +67,7 @@ fn plain(path: &Path) -> PathBuf {
     };
     let start = match prefix.kind() {
         Prefix::VerbatimDisk(drive) => format!("{}:", char::from(drive)),
-        Prefix::VerbatimUNC(server, share) => {
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
             format!("\\\\{}\\{}", server.display(), share.display())
         }
         _ => return path.to_path_buf(),
@@ -638,6 +639,11 @@ mod tests {
     #[test]
     fn a_server_or_a_drive_is_not_looked_at_before_the_answer() {
         let disk = disk();
+        // From the start of the letters: the test below takes one from the end.
+        let drive = ('G'..='Z')
+            .find(|drive| fs::metadata(format!("{drive}:\\")).is_err())
+            .unwrap();
+        let (on_drive, on_drive_path) = (format!("{drive}:/note.md"), format!("{drive}:\\note.md"));
         let started = std::time::Instant::now();
         for (link, path) in [
             (
@@ -648,7 +654,7 @@ mod tests {
                 "//server.invalid/share/a/../note.md",
                 r"\\server.invalid\share\note.md",
             ),
-            ("1:/note.md", r"1:\note.md"),
+            (on_drive.as_str(), on_drive_path.as_str()),
         ] {
             let found = disk.go(&["vault"], link);
             assert_eq!(
