@@ -26,6 +26,10 @@ import { DragDropProvider } from "../lib/dnd/index.ts";
 import { tabDisplayName } from "./create-tab-store.ts";
 import { createNavigation } from "../../../../apps/desktop/src/lib/navigation.ts";
 
+// happy-dom dispatches `selectionchange` inside the update of a focused editor;
+// a real browser queues it. Same guard as lib/dnd-html5-drop.vtest.ts.
+document.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
+
 // Partial mock: the pane tests render without a drag provider, but the mounted
 // app needs the real `DragDropProvider` and the rest of the module.
 vi.mock("../lib/dnd/index.ts", async (importOriginal) => ({

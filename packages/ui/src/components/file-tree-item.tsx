@@ -374,9 +374,17 @@ export function FileTreeItem(props: FileTreeItemProps) {
   const openDocument = () => {
     const pane = app.paneManager.activePane();
     const file = pane.selectedFile();
-    return file
-      ? { path: file.path, rootId: documentRootId(pane), tabId: pane.tabs.activeTabId(), tabs: pane.tabs }
-      : null;
+    if (!file) return null;
+    const tabId = pane.tabs.activeTabId();
+    return {
+      path: file.path,
+      rootId: documentRootId(pane),
+      tabId,
+      tabs: pane.tabs,
+      // An earlier document had this id, and its tab is still there under a new name.
+      renamedBefore: tabId === null ? null : pane.tabs.resolveTabId(tabId),
+      openTabs: pane.tabs.tabs().map((tab) => tab.id),
+    };
   };
   type OpenDocument = ReturnType<typeof openDocument>;
 
@@ -385,6 +393,8 @@ export function FileTreeItem(props: FileTreeItemProps) {
     if (!before) return false;
     if (before.path === now.path && before.rootId === now.rootId) return true;
     const oldId = before.tabId;
+    // That tab was beside this one already: it is the earlier document.
+    if (before.renamedBefore === now.tabId && oldId !== now.tabId && before.openTabs.includes(now.tabId!)) return false;
     return oldId !== null
       && untrack(() => !now.tabs.getTab(oldId))
       && now.tabs.resolveTabId(oldId) === now.tabId;

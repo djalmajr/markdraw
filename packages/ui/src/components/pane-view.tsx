@@ -13,6 +13,8 @@ import type { RecentFolder } from "@markdraw/core/recent-folders.ts";
 import type { FavoriteFile } from "@markdraw/core/favorites.ts";
 import { effectivePaneEditorMode, type AppState, type FragmentSource } from "../composables/create-app-state.ts";
 import type { EditorHistory } from "../composables/create-editor-history-store.ts";
+import type { FocusablePane } from "./pane-focus.ts";
+import { moveFocus } from "./palette-focus.tsx";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabScrollPositions, TabStore } from "../composables/create-tab-store.ts";
 import { setMediaFailed } from "../lib/failed-media.ts";
@@ -229,6 +231,38 @@ export function PaneView(props: PaneViewProps) {
       text.focus({ preventScroll: true });
     });
   }
+  const isReading = () => pane().loading() || !!pane().tabs.getActiveTab?.()?.needsLoad;
+  /** The keyboard came while the document was still on its way. */
+  let focusWaits = false;
+  /** Where the keyboard goes in this pane: the editor on the screen, else the
+   *  document, else the pane itself. A page of HTML and a drawing are frames,
+   *  which would keep the shortcuts of the app to themselves. */
+  function focusTarget(): HTMLElement | null {
+    if (!contentPanelsRef?.isConnected) return null;
+    const editor = editorPanelRef?.isConnected && !editorPanelRef.hidden
+      ? editorPanelRef.querySelector<HTMLElement>(".cm-content")
+      : null;
+    focusWaits = !editor && untrack(isReading);
+    if (editor) return editor;
+    const text = previewPanelRef?.isConnected ? previewPanelRef.querySelector<HTMLElement>(".content") : null;
+    const target = text ?? contentPanelsRef;
+    target.tabIndex = -1;
+    target.style.outline = "none"; // the active pane has its own mark
+    return target;
+  }
+  (pane() as FocusablePane).focusTarget = focusTarget;
+  createEffect(isReading, (reading) => {
+    if (reading || !focusWaits) return;
+    // After the editor of the text that came is on the page.
+    queueMicrotask(() => {
+      if (!focusWaits) return;
+      focusWaits = false;
+      const active = document.activeElement;
+      const stayed = !active || active === document.body
+        || active === contentPanelsRef || active === previewPanelRef?.querySelector(".content");
+      if (stayed && s.paneManager.activePane() === pane()) moveFocus(focusTarget);
+    });
+  });
   // F6: a pending fragment belongs to the pane that navigated. Other panes
   // render no pending fragment, so their Previews never consume or clear it.
   const ownsPendingFragment = () => {
@@ -807,9 +841,9 @@ export function PaneView(props: PaneViewProps) {
                 // Activating keeps the shell's active-pane state in step
                 // with where the user typed. The edit itself is routed by
                 // pane below, NOT by the active pane: this activation
-                // write is staged, and a pane activated by Ctrl/Cmd+1/2
-                // leaves DOM focus in the other pane's editor (MRK-102) —
-                // so debouncedConvert must receive THIS pane, not read
+                // write is staged, and the focus can be in the editor of a
+                // pane that is not the active one, as Tab moves only the
+                // focus (MRK-102) — so debouncedConvert must receive THIS pane, not read
                 // activePane() in the same dispatch.
                 // A choice made in the other pane changes this text too, and the
                 // person stays where they are.

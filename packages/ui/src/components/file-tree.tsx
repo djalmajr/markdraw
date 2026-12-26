@@ -6,7 +6,7 @@ import { FileTreeItem } from "./file-tree-item.tsx";
 import { type ItemDndData, isItemDndId, setSiblingDropParent, siblingDropParent } from "./tree-dnd.ts";
 import { NewEntryRow } from "./create-row.tsx";
 import { nameFieldOf, shortEntryName } from "./file-tree-name-field.tsx";
-import { provideCreatePlace } from "./file-tree-selection.ts";
+import { lastOpenedFolder, provideCreatePlace, setOpenedFolder } from "./file-tree-selection.ts";
 import { useApp } from "../context/app-context.tsx";
 import {
   createFileTreeExpansion,
@@ -65,6 +65,8 @@ function isTextFieldKey(e: KeyboardEvent): boolean {
 
 interface FileTreeProps {
   roots: WorkspaceRoot[];
+  /** The document on the screen, and its own folder: not the folder selected in
+   *  the tree, which can be another. */
   selectedPath: string | null;
   selectedRootId: string | null;
   /** MRK-116: host-owned expansion state (create-file-tree-expansion). The
@@ -243,6 +245,10 @@ function fromRootDndId(dndId: unknown): string | null {
  *  tree: hiding and showing the sidebar mounts a new one. */
 const openedRequests = new WeakSet<object>();
 
+/** The document the tree followed last. Outside the tree, for the same reason:
+ *  the one that is there when the sidebar shows again did not just open. */
+let followed = "";
+
 export function FileTree(props: FileTreeProps) {
   const app = useApp();
   const [filterText, setFilterText] = createSignal("");
@@ -254,7 +260,11 @@ export function FileTree(props: FileTreeProps) {
   // and updated on click / keyboard navigation.
   const [focusedPath, setFocusedPath] = createSignal<string | null>(null);
   const [activeRootId, setActiveRootId] = createSignal<string | null>(null);
-  const selectNode = (path: string | null, rootId: string | null) => {
+  /** The current row is there because its document opened: nobody chose it. */
+  let followsDocument = false;
+  const selectNode = (path: string | null, rootId: string | null, byDocument = false) => {
+    followsDocument = byDocument;
+    if (!byDocument) setOpenedFolder(null);
     setFocusedPath(path);
     setActiveRootId(rootId);
   };
@@ -953,11 +963,28 @@ export function FileTree(props: FileTreeProps) {
 
   // ── Focus / keyboard ───────────────────────────────────────────────────
 
-  // Sync the active node when the open file changes (e.g. opened elsewhere).
+  /** Every way to a document selects its folder, also the way to the one that is
+   *  on the screen already. With the folder just opened no longer the selected
+   *  one, the person went back to the document. */
+  function isBackAtDocument(root: string | null, selected: string | null | undefined): boolean {
+    const opened = lastOpenedFolder();
+    return opened !== null && !!findRoot(opened) && root !== null && !!findRoot(root)
+      && selected === root && opened !== root;
+  }
+
+  // The current row follows the document: another one on the screen, or the same
+  // one that the person went back to. That ends the folder just opened as the
+  // target of a new entry.
   createEffect(
-    () => ({ path: props.selectedPath, root: props.selectedRootId }),
-    ({ path: sel, root }) => {
-      if (sel) selectNode(sel, root ?? activeRootId());
+    () => ({ path: props.selectedPath, root: props.selectedRootId, selected: app.selectedRootId?.() }),
+    ({ path: sel, root, selected }) => {
+      const shown = JSON.stringify([root, sel]);
+      const another = shown !== followed;
+      followed = shown;
+      if (!sel) return;
+      if (another || isBackAtDocument(root, selected)) setOpenedFolder(null);
+      else if (focusedPath() !== null) return; // only a folder was selected
+      selectNode(sel, root ?? activeRootId(), true);
     },
   );
 
@@ -973,8 +1000,11 @@ export function FileTree(props: FileTreeProps) {
       if (!gone) return;
       untrack(() => {
         const open = props.selectedRootId;
-        if (open !== null && rootIds().includes(open)) selectNode(props.selectedPath, open);
-        else selectNode(null, null);
+        if (open !== null && rootIds().includes(open)) selectNode(props.selectedPath, open, true);
+        else {
+          setFocusedPath(null);
+          setActiveRootId(null);
+        }
       });
     },
   );
@@ -988,12 +1018,16 @@ export function FileTree(props: FileTreeProps) {
     return props.roots.find((r) => r.id === rootId);
   }
 
-  // New File and New Folder start from the current row.
+  // New File and New Folder start from the current row. A folder opened after the
+  // row was chosen, or selected after the document of the row opened, comes first.
   onSettled(() => provideCreatePlace(() => {
+    const opened = lastOpenedFolder();
+    if (opened !== null && findRoot(opened)) return { rootId: opened, parentPath: "" };
     const path = focusedPath();
     const rootId = activeRootId();
     const root = rootId !== null && findRoot(rootId);
     if (path === null || !root) return null;
+    if (followsDocument && rootId !== (app.selectedRootId?.() ?? rootId)) return null;
     if (path === "") return { rootId: root.id, parentPath: "" };
     const entry = findEntryInTree(root.entries, path);
     return entry && { rootId: root.id, parentPath: entry.kind === "directory" ? path : parentOf(path) };

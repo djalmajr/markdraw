@@ -1,6 +1,7 @@
 import { Show, createEffect } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { createPanZoom } from "../composables/create-pan-zoom.ts";
+import { createPaletteFocus, keepTabInside } from "./palette-focus.tsx";
 import { ZoomControls } from "./zoom-controls.tsx";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -22,7 +23,10 @@ export function ImageLightbox(props: ImageLightboxProps) {
   const pz = createPanZoom({ minScale: 0.2, maxScale: 8 });
   let canvasRef: HTMLDivElement | undefined;
 
+  createPaletteFocus(() => !!props.src);
+
   function onKeyDown(e: KeyboardEvent) {
+    keepTabInside(e, canvasRef?.parentElement);
     if (e.key === "Escape") {
       e.preventDefault();
       props.onClose();

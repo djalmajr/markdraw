@@ -190,6 +190,7 @@ import {
   buildWorkspaceSymbols,
   type WorkspaceSymbol,
 } from "@markdraw/core/workspace-symbols.ts";
+import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
@@ -230,7 +231,7 @@ import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { setSecretFinder } from "@markdraw/ui/lib/held-address.ts";
 import { ChatAddressGuard } from "@markdraw/ui/components/ai-message.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
-import { selectedCreatePlace } from "@markdraw/ui/components/file-tree-selection.ts";
+import { selectedCreatePlace, setOpenedFolder } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
 import { CHANGED_ELSEWHERE } from "./lib/file-on-disk.ts";
@@ -1746,10 +1747,20 @@ export function App() {
     reading: (path) => folder.reading(path),
   });
 
+  /** For what opens a folder: it selects the folder, and the tree hears of it
+   *  also when that folder was the selected one already. */
+  const folderOpenerState: typeof state = {
+    ...state,
+    setSelectedRootId: ((rootId: string | null) => {
+      setOpenedFolder(rootId);
+      return state.setSelectedRootId(rootId);
+    }) as typeof state.setSelectedRootId,
+  };
+
   const navigation = createNavigation({
     loadFileContent: loader.loadFileContent,
     rootPaths,
-    state,
+    state: folderOpenerState,
     tabStore,
     onActivateTab: (tabId) => handleActivateTab(tabId),
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
@@ -1841,7 +1852,7 @@ export function App() {
   const folder = createFolder({
     rootPaths,
     setRootPaths,
-    state,
+    state: folderOpenerState,
     watcher,
     saveFailures,
     confirmDropText: (name) => confirm({
@@ -2750,6 +2761,7 @@ export function App() {
       rootPath: recentFile.rootPath,
     });
     const opened = await folder.openFolderPath(recentFile.rootPath);
+    setOpenedFolder(null); // the person opens the file, not its folder
     if (!opened) {
       state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       state.handleRemoveRecentFolder(recentFile.rootPath);
@@ -3429,7 +3441,7 @@ export function App() {
         shortcut: commandKeys("view.focusFirstPane"),
         when: () => state.paneManager.panes().length > 1,
         run: () => {
-          state.paneManager.setActivePane(0);
+          focusPane(state.paneManager, 0);
         },
       },
       {
@@ -3439,7 +3451,7 @@ export function App() {
         shortcut: commandKeys("view.focusSecondPane"),
         when: () => state.paneManager.panes().length > 1,
         run: () => {
-          state.paneManager.setActivePane(1);
+          focusPane(state.paneManager, 1);
         },
       },
       {
@@ -4082,12 +4094,12 @@ export function App() {
         "view.focusFirstPane": (ev) => {
           if (state.paneManager.panes().length < 2) return;
           ev.preventDefault();
-          state.paneManager.setActivePane(0);
+          focusPane(state.paneManager, 0);
         },
         "view.focusSecondPane": (ev) => {
           if (state.paneManager.panes().length < 2) return;
           ev.preventDefault();
-          state.paneManager.setActivePane(1);
+          focusPane(state.paneManager, 1);
         },
         "view.toggleReaderMode": (ev) => {
           ev.preventDefault();

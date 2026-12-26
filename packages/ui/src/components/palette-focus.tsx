@@ -1,10 +1,61 @@
-import { createEffect } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
+import { EditorView } from "@codemirror/view";
 import { closestInApp, findInApp } from "../lib/app-elements.ts";
 
 const PANEL = ".quick-open-backdrop";
+/** The viewers of an image and of a diagram. */
+const VIEWER = '[role="dialog"][aria-modal="true"]';
+/** What keeps the focus while it is open. */
+const OVERLAY = `${PANEL}, ${VIEWER}, [role="alertdialog"]`;
 
 /** What had the focus before the overlay on the screen opened. */
 let lastOrigin: Element | null = null;
+/** Where the person asked to go while an overlay was open: it gives the focus
+ *  there, and not back to where it came from. */
+let askedFor: (() => HTMLElement | null) | null = null;
+
+function rememberOrigin(): Element | null {
+  if (!closestInApp(document.activeElement, OVERLAY)) askedFor = null;
+  return currentOrigin();
+}
+
+function putFocus(target: HTMLElement): void {
+  // The editor puts its own caret back; the browser would start from the top.
+  const editor = target.matches(".cm-content") ? EditorView.findFromDOM(target) : null;
+  if (editor) editor.focus();
+  else target.focus({ preventScroll: true });
+}
+
+function isNowhere(active: Element | null): boolean {
+  return !active || active === document.body;
+}
+
+/** An open overlay that keeps the focus. A press inside it can leave the focus
+ *  with nobody, and the overlay is still the one on the screen. */
+function overlayHasFocus(): boolean {
+  const active = document.activeElement;
+  return !!closestInApp(active, OVERLAY)
+    || !!findInApp(document, isNowhere(active) ? `${PANEL}, ${VIEWER}` : VIEWER);
+}
+
+/** ui-sdk closes a menu by its keys and by a press outside, and not when code
+ *  moves the focus. Tab is the key that leaves a menu: it closes the submenus
+ *  too, and does not bring the focus back later. */
+function leaveMenu(): void {
+  const menu = closestInApp(document.activeElement, '[role="menu"]');
+  menu?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+}
+
+/** Takes the focus to `target`, or leaves that to the overlay that has it. */
+export function moveFocus(target: () => HTMLElement | null): void {
+  if (overlayHasFocus()) {
+    askedFor = target;
+    return;
+  }
+  leaveMenu();
+  const el = target();
+  if (el) putFocus(el);
+}
 
 /** The element to go back to. An overlay opened from another overlay, or from
  *  an item of a menu, goes back to where the first one came from. */
@@ -39,12 +90,37 @@ function documentTarget(): HTMLElement | null {
   return page;
 }
 
+/** Where the focus goes from an overlay: the overlay it was opened from, which
+ *  is still open, else the pane asked for, else where it came from. */
+function placeAfter(origin: Element | null): HTMLElement | null {
+  const usable = isUsable(origin) ? origin : null;
+  if (usable && closestInApp(usable, OVERLAY)) return usable;
+  const asked = askedFor?.();
+  return isUsable(asked) ? asked : usable;
+}
+
 function giveBack(origin: Element | null): void {
-  if (isUsable(origin)) {
-    origin.focus({ preventScroll: true });
-    if (document.activeElement === origin) return;
+  const place = placeAfter(origin);
+  if (place) {
+    putFocus(place);
+    if (document.activeElement === place) return;
   }
   documentTarget()?.focus({ preventScroll: true });
+}
+
+/** Tab goes around inside `viewer`: the page behind it is not reached. What is
+ *  open over the viewer (a dialog, a palette) answers to its own Tab. */
+export function keepTabInside(event: KeyboardEvent, viewer: Element | null | undefined): void {
+  if (event.key !== "Tab" || !viewer) return;
+  const active = document.activeElement;
+  if (isNowhere(active) ? findInApp(document, PANEL) : !viewer.contains(active)) return;
+  const stops = Array.from(viewer.querySelectorAll<HTMLElement>("button:not(:disabled), a"))
+    .filter((el) => el.matches("button") || el.hasAttribute("href") || el.hasAttribute("xlink:href"));
+  const at = stops.indexOf(active as HTMLElement);
+  const isEdge = event.shiftKey ? at <= 0 : at === -1 || at === stops.length - 1;
+  if (!isEdge) return;
+  event.preventDefault();
+  stops.at(event.shiftKey ? -1 : 0)?.focus();
 }
 
 const TEXT_FIELD = 'textarea, [contenteditable="true"], input:not([type]), input[type="text"], input[type="search"]';
@@ -61,11 +137,21 @@ export function createPaletteFocus(isOpen: () => boolean) {
   let origin: Element | null = null;
   let wasOpen = false;
 
+  function goBack(): void {
+    const active = document.activeElement;
+    if (isNowhere(active) || !active!.isConnected || closestInApp(active, PANEL)) giveBack(origin);
+  }
+
+  // It leaves with what holds it, as a viewer does with its document.
+  onCleanup(() => {
+    if (wasOpen) queueMicrotask(goBack);
+  });
+
   createEffect(
     () => {
       const open = isOpen();
       if (open && !wasOpen) {
-        origin = currentOrigin();
+        origin = rememberOrigin();
         lastOrigin = origin;
       }
       return open;
@@ -73,9 +159,7 @@ export function createPaletteFocus(isOpen: () => boolean) {
     (open) => {
       const closed = wasOpen && !open;
       wasOpen = open;
-      if (!closed) return;
-      const active = document.activeElement;
-      if (!active || active === document.body || closestInApp(active, PANEL)) giveBack(origin);
+      if (closed) goBack();
     },
   );
 
@@ -87,9 +171,11 @@ export function createPaletteFocus(isOpen: () => boolean) {
       origin = fieldUnder(event, event.currentTarget) ?? origin;
     },
     /** Call before the choice runs, so what it opens or focuses starts from
-     *  the element the person was on, not from an input about to leave. */
+     *  the element the person was on, or from the pane asked for meanwhile, not
+     *  from an input about to leave. */
     leave: () => {
-      if (isUsable(origin)) origin.focus({ preventScroll: true });
+      const place = placeAfter(origin);
+      if (place) putFocus(place);
     },
   };
 }
@@ -101,10 +187,10 @@ export function createDialogReturn(isOpen: () => boolean): () => HTMLElement | n
   createEffect(
     () => {
       const open = isOpen();
-      if (open && !wasOpen) origin = currentOrigin();
+      if (open && !wasOpen) origin = rememberOrigin();
       wasOpen = open;
     },
     () => {},
   );
-  return () => (isUsable(origin) ? origin : documentTarget());
+  return () => placeAfter(origin) ?? documentTarget();
 }
