@@ -8,6 +8,7 @@ import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabState } from "@markdraw/ui/composables/create-tab-store.ts";
 import { parseDrawing, type createDrawingFiles } from "../components/drawing-files.ts";
 import { invoke } from "./chaos-invoke.ts";
+import { fileInFolder } from "./close-unsaved-tabs.ts";
 import type { AutosaveTarget } from "./file-autosave.ts";
 import { openCopiesWhere } from "./save-failure.ts";
 import { SCRATCH_ROOT_ID, reserveScratchName } from "./scratch.ts";
@@ -66,6 +67,16 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     };
   }
 
+  /** Where a drawing that lost its tab opens again: the end of the first pane. */
+  function placeWithNoTab(path: string): Place | undefined {
+    const file = fileInFolder(path, deps.isRootOpen) ?? fileInFolder(path, (rootId) => deps.rootPathOf(rootId) === rootId);
+    if (!file) return undefined;
+    return {
+      kind: "drawing", pane: 0, index: panes()[0]!.tabs.tabs().length, active: false, mode: "preview",
+      tabId: file.id, rootId: file.rootId, rootPath: file.rootId, path: file.filePath, name: file.fileName, held: false,
+    };
+  }
+
   const isDraft = (tab: TabState) => tab.rootId === SCRATCH_ROOT_ID;
 
   function unsavedNow() {
@@ -90,11 +101,12 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     for (const change of drawings.waiting()) {
       const { path, to, scene, seen } = change;
       const shown = tabs.find(({ tab }) => [path, to].includes(`${deps.rootPathOf(tab.rootId)}/${tab.filePath}`));
-      if (!shown) continue;
+      const place = shown ? placeOf("drawing", shown.pane, shown.tab) : placeWithNoTab(to ?? path);
+      if (!place) continue;
       items.push({
         owner: drawings,
         id: path,
-        place: placeOf("drawing", shown.pane, shown.tab),
+        place,
         stamp: [scene, seen],
         length: scene.length + seen.length,
         content: () => ({ text: scene, base: seen }),
@@ -102,6 +114,19 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     }
     return { items, between: copies.filter((copy) => copy.inTransition) };
   }
+
+  // The next file that is opened would take the place of a temporary tab, in any
+  // pane, and the drawing would be left with none. An ordinary save fixes nothing:
+  // the assistant's work leaves a tab temporary (MRK-282).
+  createEffect(() => {
+    const paths = new Set(drawings.waiting().filter(({ late }) => late).flatMap(({ path, to }) => [path, to ?? path]));
+    if (paths.size === 0) return [];
+    return panes().flatMap((pane) => pane.tabs.tabs()
+      .filter((tab) => !tab.isPinned && paths.has(`${deps.rootPathOf(tab.rootId)}/${tab.filePath}`))
+      .map(({ id }) => ({ pane, id })));
+  }, (temporary) => {
+    for (const { pane, id } of temporary) pane.tabs.pinTab(id);
+  });
 
   createEffect(unsavedNow, ({ items, between }) => {
     keeper.update(items, (item) => between.some(({ pane, tab }) => pane === item.owner && tab.id === item.id));

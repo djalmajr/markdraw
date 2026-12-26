@@ -11,7 +11,10 @@
 
 import {
   aroundSecrets,
+  hideInPiece,
   hideKnownSecrets,
+  hideValuesInPiece,
+  markerOf,
   replaceMarkers,
   restoreSecrets,
   scrubSecretParts,
@@ -32,6 +35,9 @@ export interface SecretVault {
   /** Take the secrets out: the same secret has the same marker all session.
    *  For a text that the person has: a file, a selection, typed words. */
   scrub: (text: string) => string;
+  /** {@link scrub} for a piece of a text (a selection), which can have a password
+   *  without its name, or only a part of it. `at` is where it is in `whole`. */
+  scrubPiece: (piece: string, whole: string, at?: number) => string;
   /** Put the secrets back. A marker of another session stays as it is. */
   restore: (text: string) => string;
   /** Whether a text that the person has holds this, which only looks like a
@@ -161,7 +167,12 @@ export function createSecretVault(): SecretVault {
     return scrub(text);
   }
   const restore = (text: string): string => restoreSecrets(text, map);
-  const scrubResult = (value: unknown): unknown => mapStrings(value, scrub, { keys: true });
+  function scrubResult(value: unknown): unknown {
+    const known = map.size;
+    const result = mapStrings(value, scrub, { keys: true });
+    // A password can be in an earlier part than the one that has its name.
+    return map.size === known ? result : mapStrings(value, scrub, { keys: true });
+  }
 
   /** What a tool threw. The engine tells the model its message. */
   function scrubError(error: unknown): unknown {
@@ -235,6 +246,10 @@ export function createSecretVault(): SecretVault {
 
   return {
     scrub: read,
+    scrubPiece: (piece, whole, at) => {
+      const safe = read(whole);
+      return read(hideInPiece(piece, safe, restore, at) ?? hideValuesInPiece(piece, safe, restore, (value) => markerOf(value, map)));
+    },
     restore,
     wasSeen: (marker) => seen.has(marker),
     show: (text, { lost, inAddress }) =>

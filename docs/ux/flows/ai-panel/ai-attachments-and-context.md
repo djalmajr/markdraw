@@ -16,6 +16,7 @@ coverage:
   - `packages/ui/src/components/ai-panel-writing.vtest.tsx`
   - `packages/ui/src/components/ai-panel-attachments.vtest.tsx`
   - `tests/e2e/tauri/chat-attachments-per-message.e2e.ts`
+  - `packages/ai/src/secret-scrub.test.ts`
   - `packages/ai/src/secret-vault.test.ts`
   - `apps/desktop/src/lib/ai-secrets.test.ts`
   - `packages/ui/src/composables/desktop-ai-secrets.vtest.ts`
@@ -28,6 +29,7 @@ files:
   - packages/ui/src/composables/ai-context.ts
   - packages/ui/src/composables/create-ai-drafts.ts
   - packages/ai/src/slash-commands.ts
+  - packages/ai/src/secret-forms.ts
   - packages/ai/src/secret-scrub.ts
   - packages/ai/src/secret-vault.ts
   - apps/desktop/src/lib/ai-commands.ts
@@ -63,15 +65,32 @@ Dar ao chat exatamente o contexto certo.
 Antes de cada pedido, o aplicativo troca as senhas e chaves que reconhece por um marcador (`[secret-…]`) e põe o valor real de volta quando o assistente escreve num arquivo. A troca vale para todo texto que vai ao provedor de IA: o documento aberto (também o que não foi salvo), a mensagem, o histórico, as instruções, as skills, os nomes de arquivos, os resultados das ferramentas e os textos do índice de busca.
 
 O que é reconhecido, e só isto:
-- chaves que começam com `sk-`, `ghp_` (e `gho_`, `ghu_`, `ghs_`, `ghr_`), `xox…-`, `AIza` ou `AKIA`;
-- `Bearer` seguido de um token;
-- um bloco de chave privada (`BEGIN … PRIVATE KEY`);
-- `api_key`, `secret`, `token` ou `password` seguido de `:` ou `=` e de um valor de 12 caracteres ou mais, sem espaço.
+- **Uma chave com começo próprio:** `sk-`; GitHub (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`); GitLab (`glpat-` e os outros `gl…-`); Stripe (`sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`, `whsec_`); npm (`npm_`); Slack (`xox…-`, `xapp-`, `xwfp-`); Google (`AIza`, `GOCSPX-`); AWS (`AKIA`, `ASIA`); Hugging Face (`hf_`); SendGrid (`SG.`); PyPI (`pypi-`); DigitalOcean (`dop_v1_`, `doo_v1_`, `dor_v1_`); Shopify (`shpat_`, `shpca_`, `shppa_`, `shpss_`); Linear (`lin_api_`); Notion (`ntn_`). Também colada a um nome por `_` (`OPENAI_sk-…`) e depois de um `\n` escrito, como num texto JSON.
+- **Um JWT** (`eyJ….….…`), `Bearer` seguido de um token, e um bloco de chave privada (`BEGIN … PRIVATE KEY`).
+- **Um valor com um nome antes:** `api_key`, `secret`, `token`, `password`, `passwd`, `pwd`, `private_key`, `secret_access_key`, `secret_key`, `secret_key_base`, ou um nome que termina assim (`DB_PASSWORD`, `clientSecret`, `AWS_SECRET_ACCESS_KEY`, `JWT_SECRET_KEY`), seguido de `:` ou `=`. O nome pode estar entre aspas (`"password": "…"`, `'api_key' => '…'`). O valor tem 8 caracteres ou mais, com letra e número juntos ou com um símbolo; entre aspas, ele vai até a aspa que fecha. Sem aspas, o símbolo precisa estar entre letras (`correct!horse`); só depois de `password`, `passwd` ou `pwd` ele também conta no começo ou no fim (`Swordfish!`, `#swordfish`). Só de letras minúsculas, ele conta quando o nome é de senha e o valor está entre aspas, ou o nome está em maiúsculas (`PASSWORD=…`). Com `api_key`, `secret`, `token` ou `password` sozinhos e sem aspas, um valor de 12 caracteres ou mais conta mesmo quando é só de letras.
+- **Em Markdown,** o mesmo valor depois de um nome em negrito, em itálico ou em código (`**Password:** …`, `**Password**: …`, `__Password:__ …`, `` `password`: … ``), e na célula seguinte à do nome, numa linha de tabela que começa com `|` e tem espaços em volta dos dois (`| Password | … |`).
+- **A senha de uma linha de conexão** (`Server=…;Password=…;Database=…`): depois de `password`, `passwd` ou `pwd` e de `=`, em qualquer lugar da linha, com maiúsculas ou não, quando a mesma linha tem outro nome de conexão antes de um `=`, separado por `;`. São eles: `server`, `host`, `data source`, `address`, `addr`, `network address`, `server name`, `host name`, `user`, `user id`, `user name`, `uid`, `database`, `database name`, `initial catalog`, `port`, `dsn`, `driver`, `provider`, e os do Azure (`AccountName`, `DefaultEndpointsProtocol`, `Endpoint`, `BlobEndpoint`, `EndpointSuffix`, `SharedAccessKeyName`, `EntityPath`). O valor tem 8 caracteres ou mais, sem espaços, também só de números ou só de letras minúsculas, e vai até o `;`; entre aspas ou chaves (`PWD={…}`), até a que fecha. Um lugar para preencher, uma chamada (`read(…)`) e um texto só de letras que termina num desses nomes (`MyPassword`) ficam. Numa linha assim, `AccountKey=` e `SharedAccessKey=` também contam.
+- **A senha dentro de um endereço** (`https://nome:…@site`, também `postgres://`, `mongodb+srv://`, `redis://`, `amqp://`). Só a senha sai; o resto do endereço vai como está.
 
-Uma chave que já foi vista é reconhecida em qualquer lugar, também colada a letras, e uma nova também depois de um `\n` escrito, como num texto JSON.
+Quando o assistente recebe só um pedaço de um arquivo (o resultado de uma busca, um texto selecionado), o aplicativo lê antes o arquivo ou o documento inteiro. Assim, um valor sem o seu nome, ou cortado ao meio, também sai. Um texto selecionado na visualização não tem as marcas do Markdown ou do AsciiDoc (`|`, `` ` ``, `**`): quando ele não está igual no documento, sai cada valor do documento que aparece nele como palavra inteira, e a parte de um valor que está no começo ou no fim da seleção. Uma palavra comum que também é parte de uma senha (`admin`, com `admin2026!x` no documento) vai como está quando também aparece fora dela, e uma edição do assistente com essa palavra não muda a senha. Já uma senha inteira selecionada sai, mesmo que a mesma palavra apareça em outro lugar do documento.
 
-O que não é:
-- Qualquer outra senha ou chave vai como está: uma senha curta ou com símbolos, um nome entre aspas (`"password": "…"`), uma senha dentro de um endereço (`https://nome:senha@…`), um JWT sozinho.
+Se o arquivo mudou depois que o índice foi feito, ou não existe mais, o que pode ser o começo de um valor no fim do pedaço não vai; o fim de um valor no começo do pedaço ainda pode ir.
+
+Uma chave que já foi vista é reconhecida em qualquer lugar, também colada a letras. Um valor que foi visto com um nome também é reconhecido depois sem o nome, com um limite: ele precisa ter um pedaço de 8 letras e números juntos, ou um símbolo (`! @ # $ % ^ & ?`) junto com número ou com maiúsculas e minúsculas; e, com menos de 12 caracteres, ser uma palavra inteira. Uma palavra, um nome ou um caminho comum (`swordfish`, `correct-horse-battery`, `Summer2026`) sai só onde tem o nome antes.
+
+O que parece uma senha e vai como está, porque não é:
+- um lugar para preencher (`<your-password>`, `${PASSWORD}`, `{{ token }}`, `process.env.X`, `****`, `YOUR_API_KEY`, `changeme`), e a própria palavra num endereço de exemplo (`https://user:pass@host`);
+- um tipo ou uma chamada em código (`password: string`, `token = getToken()`);
+- um texto com espaços (`"password": "Enter your password"`), uma versão, uma data, uma cor, um caminho, um nome de arquivo, um e-mail.
+
+O que não é reconhecido:
+- Qualquer outra senha ou chave vai como está: uma senha com espaços ou com menos de 8 caracteres, também numa linha de conexão; uma só de números sem aspas ou só de letras minúsculas sem aspas (`password: swordfish`), a não ser numa linha de conexão; uma com outro nome antes (`senha: …`, `passphrase=…`); e um `pwd` que começa como uma pasta (`PWD=/home/…`).
+- Sem aspas, um valor só de letras que começa com `$`, `!`, `&` ou `*` (`$wordfish` é igual a uma variável, e os outros a uma marca de YAML), que termina com `*` (o negrito do Markdown), ou que termina com símbolo e parece um nome de código (`form.word!`, `userWord!`); e um valor sem nenhuma letra (`12345!678`).
+- `AccountKey` e `SharedAccessKey` fora de uma linha de conexão.
+- Um valor sem aspas seguido de `)`, também com um espaço no meio, com um nome composto (`(DB_PASSWORD=…)`). Com `password`, `token`, `secret` ou `api_key` sozinhos, ele é trocado.
+- Num texto selecionado na visualização, um valor que ela mostra de outro jeito: com `--`, `...` ou `&amp;`, que viram outro sinal, ou marcado com `==`. Com o nome e dois-pontos antes ele é trocado; sem o nome, ou numa linha de tabela, não.
+- A senha de um arquivo `.netrc`, a de um elemento XML (`<password>…</password>`), a de `Authorization: Basic …`, e a que está entre aspas triplas.
+- No servidor MCP do Markdraw, um valor sozinho que aparece antes do seu nome, quando o arquivo lido tem mais de 8 MB, quando o nome vem depois de uma linha de mais de 1 MB, ou quando o nome vem depois do primeiro 1 MB do documento aberto. Ele é trocado ao lado do nome e depois dele.
 - Um provedor que é um programa do computador (Claude Code, Codex, Grok, Antigravity) recebe o pedido com os marcadores, mas é um programa: ele pode ler os arquivos por conta própria, e o que ele lê não passa por esta troca.
 - Um servidor MCP recebe o marcador, nunca o valor real, e o cartão de aprovação mostra o que será enviado. Se o servidor grava arquivos, é o marcador que ele grava.
 
@@ -88,7 +107,7 @@ O que nenhuma das duas faz:
 - impedir que a pessoa abra um link que tem a chave;
 - impedir que uma página HTML com um script próprio envie um texto que está em outro ponto da página;
 - olhar os arquivos ao lado de uma página HTML: um `.css`, um `.js` ou outro `.html` que ela mostra num quadro;
-- num script ou num diagrama, reconhecer `token = …` ou `password: …` como uma chave: ali isso costuma ser só código. Uma senha ou chave que o aplicativo já viu é reconhecida em qualquer lugar do script ou do diagrama, com ou sem endereço, e ele espera pelo clique. Num script há uma exceção: um valor só de letras que parece código (`lexer.nextToken`) precisa estar num endereço. Num diagrama não há: depois que o aplicativo leu `token: authorization_code`, um diagrama com `authorization_code` espera pelo clique. Uma chave que o aplicativo ainda não viu, com um começo próprio (`sk-`, `ghp_`, `AKIA` e as outras da lista), é reconhecida em qualquer lugar de um diagrama e, num script, quando há um endereço junto; `Bearer` seguido de um token precisa do endereço nos dois. Um script que monta a senha aos pedaços não é reconhecido;
+- num script ou num diagrama, reconhecer `token = …`, `"password": "…"` ou `DB_PASSWORD=…` como uma chave: ali isso costuma ser só código. A senha dentro de um endereço conta. Uma senha ou chave que o aplicativo já viu é reconhecida em qualquer lugar do script ou do diagrama, com ou sem endereço, e ele espera pelo clique. Num script há uma exceção: um valor só de letras que parece código (`lexer.nextToken`) precisa estar num endereço. Num diagrama não há: depois que o aplicativo leu `token: authorization_code`, um diagrama com `authorization_code` espera pelo clique. Uma chave que o aplicativo ainda não viu, com um começo próprio (`sk-`, `ghp_`, `AKIA` e as outras da lista), é reconhecida em qualquer lugar de um diagrama e, num script, quando há um endereço junto; `Bearer` seguido de um token precisa do endereço nos dois. Um script que monta a senha aos pedaços não é reconhecido;
 - impedir que um diagrama Kroki com um `token = …` ou um `Bearer …` que o aplicativo ainda não viu, sem endereço, vá para o serviço que o desenha.
 
 Os valores ficam só na memória. Depois de reiniciar o aplicativo, um marcador de uma conversa antiga aparece como "[expired secret]", e o assistente não consegue gravá-lo num arquivo.
