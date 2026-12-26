@@ -45,7 +45,10 @@ See [privacy policy](https://markdraw.app/privacy.html).
 TL;DR: no data leaves your machine except (1) the document URL you
 explicitly point the viewer at, (2) Kroki diagram blocks sent as
 plain text to `kroki.io` for SVG rendering, (3) the GitHub Releases
-poll done by the desktop auto-updater.
+poll done by the desktop auto-updater, (4) images and other content that
+a document takes from a site, (5) the public list of AI models, from
+`models.dev`, (6) what you and the assistant send to the AI provider and
+the MCP servers that you connect.
 
 ## Tech stack
 

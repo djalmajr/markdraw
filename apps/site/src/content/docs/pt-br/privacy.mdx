@@ -10,7 +10,7 @@ head:
 
 
 
-**Última atualização:** 5 de maio de 2026
+**Última atualização:** 26 de dezembro de 2026
 
 ## Coleta de dados
 
@@ -24,7 +24,7 @@ Esta política se aplica tanto à extensão do Chrome quanto ao app desktop.
 
 ## Processamento local
 
-A análise e a renderização dos documentos acontecem localmente dentro da sua aba do navegador (extensão) ou dentro da webview do Tauri (app desktop). O texto do documento nunca é enviado pela infraestrutura do Markdraw. As únicas exceções são requisições de rede explícitas, iniciadas pelo usuário, listadas abaixo.
+A análise e a renderização dos documentos acontecem localmente dentro da sua aba do navegador (extensão) ou dentro da webview do Tauri (app desktop). O texto do documento nunca é enviado pela infraestrutura do Markdraw. As únicas requisições de rede são as listadas abaixo.
 
 
 ## Uso de armazenamento local
@@ -52,8 +52,11 @@ O Markdraw persiste estado controlado pelo usuário no <code>localStorage</code>
 ## Requisições de rede
 
 - <strong>URLs de documento (extensão)</strong>: quando a extensão renderiza uma URL remota <code>.adoc</code> ou <code>.md</code>, ela busca o arquivo nessa URL do mesmo jeito que o navegador buscaria — diretamente entre sua máquina e o host do documento.
+- <strong>Conteúdo que um documento aponta</strong>: quando um documento ou uma página <code>.html</code> pré-visualizada usa imagens ou outro conteúdo de um site, esse conteúdo é carregado diretamente desse site, como num navegador.
 - <strong>Renderização Kroki</strong>: blocos de diagrama (<code>plantuml</code>, <code>graphviz</code>, <code>mermaid</code>, etc.) são enviados como texto puro para <code>https://kroki.io</code> via POST e a resposta é um SVG estático. Nenhum JavaScript é baixado. Pulado se o documento não contém blocos de diagrama.
 - <strong>Auto-updater (desktop)</strong>: na inicialização o app desktop consulta <code>https://github.com/djalmajr/markdraw/releases/latest/download/latest.json</code> para verificar uma versão mais nova. Se você aceitar o prompt de atualização, o binário assinado é baixado do mesmo repositório público do GitHub. A verificação não envia conteúdo de documento — só consulta o GitHub.
+- <strong>Assistente de IA (desktop)</strong>: desligado até você conectar um provedor. A partir daí, suas mensagens, o contexto anexado e o que o assistente lê com as ferramentas vão diretamente da sua máquina para o provedor que você escolheu. As ferramentas de um servidor MCP que você adicionar recebem o que o assistente enviar a elas. O Markdraw esconde as senhas e chaves que reconhece, mas não reconhece todas. As conversas ficam na sua máquina, e as chaves de API, no chaveiro do sistema operacional.
+- <strong>Lista de modelos (desktop)</strong>: na inicialização, o app desktop baixa a lista pública de modelos de IA de <code>https://models.dev</code>. O pedido não envia conteúdo de documentos.
 
 
 ## Segurança ao compartilhar (extensão)
@@ -80,6 +83,8 @@ O Markdraw empacota pacotes open-source, todos rodando localmente:
 
 - <strong>Kroki</strong> (<code>https://kroki.io</code>) — apenas quando seu documento contém blocos de diagrama Kroki suportados.
 - <strong>GitHub</strong> (<code>github.com/djalmajr/markdraw</code>) — apenas para auto-updates do desktop e downloads de artefatos de instalação/atualização.
+- <strong>Provedores de IA e servidores MCP</strong> — apenas os que você conectar, segundo os termos de cada um.
+- <strong>models.dev</strong> — apenas para a lista pública de modelos de IA (desktop).
 
 
 ## Mudanças na política
