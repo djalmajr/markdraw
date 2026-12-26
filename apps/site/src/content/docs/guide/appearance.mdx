@@ -18,6 +18,8 @@ description: "Everything you need to install, configure, and use Markdraw across
 
 By default, clicking the window close button (X / Cmd+W) hides Markdraw to the system tray — the process keeps running so reopening is instant. Open the toolbar menu and pick <strong>Window → Quit app</strong> to make the close gesture actually terminate the process. <code>Cmd+Q</code> always quits regardless of this setting.
 
+When Markdraw quits, it first writes what is still waiting to be saved, and asks about drafts and about files that could not be saved. On macOS this includes Quit in the Dock, logging out, restarting, and shutting down: if there is something to ask, Markdraw stops the log-out, and you start it again after you answer.
+
 <figure className="markdraw-figure">
   <a href="/screenshots/desktop-close-behavior.png">
     <img alt="Toolbar menu showing the Window submenu with close-behavior options" src="/screenshots/desktop-close-behavior.png" />
