@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { lockFile } from "./support/lock-file.ts";
 import { settled } from "./support/settled.ts";
 
 type Tauri = TauriFixtures["tauri"];
@@ -48,32 +49,45 @@ const notice = (tauri: Tauri) =>
 
 describe("create-rename-delete-in-tree: typing after the file went to the Trash (MRK-235)", () => {
   test(
-    "create-rename-delete-in-tree: the pane that still shows the file tells it, and \"Save it again\" makes the file",
+    "create-rename-delete-in-tree: a text not saved stays in the other pane, which tells it, and \"Save it again\" makes the file",
     { platforms: ["tauri"] },
     async ({ screen, tauri, doc }) => {
-      // The other pane is the active one: the delete closes only its tabs.
-      await screen.getByRole("button", /split editor/i).tap();
-      await screen.getByRole("navigation").getByText("other.md").doubleTap();
-      await expect.poll(
-        () => tauri.evalJs(`(() => document.querySelector('[data-pane-index="1"]')?.textContent.includes('second document') ?? false)()`),
-        { timeout: 10_000 },
-      ).toBe(true);
+      // The disk refuses the text, so it is not saved when the file leaves: a tab
+      // with nothing to lose closes with its file (MRK-47).
+      const unlock = lockFile(doc);
+      try {
+        expect(await tauri.evalJs(`(() => {
+          document.querySelector('[data-pane-index="0"] .cm-content').focus();
+          return document.execCommand('insertText', false, 'kept ');
+        })()`)).toBe(true);
+        await expect.poll(() => notice(tauri), { timeout: 10_000 }).toMatch(/could not be saved/);
+
+        // The other pane is the active one.
+        await screen.getByRole("button", /split editor/i).tap();
+        await screen.getByRole("navigation").getByText("other.md").doubleTap();
+        await expect.poll(
+          () => tauri.evalJs(`(() => document.querySelector('[data-pane-index="1"]')?.textContent.includes('second document') ?? false)()`),
+          { timeout: 10_000 },
+        ).toBe(true);
+      } finally {
+        unlock();
+      }
       await tauri.evalJs(
         `(() => { const row = document.querySelector('.tree-item[data-path="notes.md"]'); if (!row) throw new Error('no row'); row.dispatchEvent(new Event('tree-trash')); return 'asked'; })()`,
       );
       await screen.getByRole("alertdialog").getByRole("button", /move to trash/i).tap();
       await expect.poll(() => existsSync(doc), { timeout: 10_000 }).toBe(false);
+      await expect.poll(() => notice(tauri), { timeout: 10_000 }).toBe(TRASHED);
 
       expect(await tauri.evalJs(`(() => {
         document.querySelector('[data-pane-index="0"] .cm-content').focus();
         return document.execCommand('insertText', false, 'typed ');
       })()`)).toBe(true);
-      await expect.poll(() => notice(tauri), { timeout: 10_000 }).toBe(TRASHED);
       expect(await settled(async () => existsSync(doc), { quietMs: 2_500 })).toBe(false);
       expect(await notice(tauri)).toBe(TRASHED);
 
       await screen.getByRole("button", "Save it again").tap();
-      await expect.poll(() => existsSync(doc) && readFileSync(doc, "utf8").includes("typed "), { timeout: 10_000 }).toBe(true);
+      await expect.poll(() => existsSync(doc) && ["kept ", "typed "].every((text) => readFileSync(doc, "utf8").includes(text)), { timeout: 10_000 }).toBe(true);
       await expect.poll(() => notice(tauri), { timeout: 10_000 }).toBe(null);
 
       // The tab saves alone again.

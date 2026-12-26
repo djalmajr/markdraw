@@ -239,10 +239,9 @@ function liveTabBuffer(pane: PaneStore, tab: TabState): MergedBuffer {
  *  background: the tab store can pin but not unpin, and a background
  *  landing can never displace one of the survivor's own tabs. */
 function mergeTabsInto(target: PaneStore, source: PaneStore, onMerged: TabMergeHandler): void {
-  // Tabs this merge has already placed live only in this local record for
-  // the rest of the synchronous turn: the browser build stages signal
-  // writes until flush, so the `findTabByFile` read below still sees the
-  // pre-merge list (same read-after-write class as F1) — the placed
+  // Tabs this merge has already placed, with the buffer each one got: the
+  // browser build stages signal writes until flush, so the pane does not have
+  // them yet. `findTabByFile` below sees the staged tabs too, and the placed
   // record wins over it.
   const placed = new Map<string, { id: string; editorContent: string; savedContent: string; needsLoad: boolean; active: boolean }>();
   const keyOf = (rootId: string, filePath: string) => `${rootId}\u0000${filePath}`;

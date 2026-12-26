@@ -8,6 +8,7 @@ import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { tabDisplayName } from "@markdraw/ui/composables/create-tab-store.ts";
 import type { createFileLoader } from "./file-loader.ts";
+import { openCopiesWhere } from "./save-failure.ts";
 import { SCRATCH_ROOT_ID, scratchPath } from "./scratch.ts";
 
 interface TabActionDeps {
@@ -231,7 +232,9 @@ export function createTabActions({
     if (pinned && existing) {
       store.pinTab(existing.id);
       if (existing.needsLoad) {
-        await activateTab(pane, existing.id, pushHistory);
+        // Not by its id: it can be a tab of this same event.
+        store.activateTab(existing.id);
+        await selectTab(pane, existing, undefined, pushHistory);
       } else {
         store.activateTab(existing.id);
         await showLoadedTab(pane, existing, entry, rootId, pushHistory);
@@ -269,6 +272,15 @@ export function createTabActions({
    *  synchronously with its final scan. */
   function closeRootTabs(rootId: string, pane: PaneStore = manager.activePane()) {
     pane.tabs.closeTabsByRoot(rootId);
+  }
+
+  /** The files of these tabs went to the Trash: the tabs close in every pane. A
+   *  text that is not saved stays, with its notice (save-failure.ts). */
+  function closeTrashedTabs(left: (tab: TabState) => boolean) {
+    for (const pane of manager.panes()) {
+      const unsaved = new Set(openCopiesWhere([pane], left).filter((copy) => copy.unsaved).map((copy) => copy.tab.id));
+      closeTabs(pane, pane.tabs.tabs().filter((tab) => left(tab) && !unsaved.has(tab.id)).map((tab) => tab.id));
+    }
   }
 
   /**
@@ -456,6 +468,6 @@ export function createTabActions({
 
   return {
     selectTab, activateTab, openFile, openForAssistant, updateLoadedTabCache,
-    closeTabs, closeRootTabs, renameOpenTab, moveTab, recoveredPath,
+    closeTabs, closeRootTabs, closeTrashedTabs, renameOpenTab, moveTab, recoveredPath,
   };
 }
