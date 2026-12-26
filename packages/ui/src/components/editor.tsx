@@ -24,6 +24,7 @@ import {
 } from "@codemirror/language";
 import { isAdocFile, isMdFile } from "@markdraw/core/utils.ts";
 import { closestInApp } from "../lib/app-elements.ts";
+import { onEscapeLeft } from "./selection-popover.tsx";
 import { asciidoc } from "../lib/adoc-language.ts";
 
 /** The markdown language config used for .md/.adoc buffers (and as the
@@ -34,7 +35,8 @@ function markdownLanguage() {
 }
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
-import { findTextMatches, SearchOverlay, type SearchOptions } from "./search-overlay.tsx";
+import { findTextMatches, SearchOverlay } from "./search-overlay.tsx";
+import { createSearchState, nearestResult, type SearchOptions, type SearchState } from "../composables/create-search-state.ts";
 import type { EditorHistory, EditorHistoryEntry } from "../composables/create-editor-history-store.ts";
 import {
   aiDiffCount,
@@ -112,6 +114,8 @@ interface EditorProps {
   onHistoryStateChange: (historyState: { canRedo: boolean; canUndo: boolean }) => void;
   onScrollRatioChange: (ratio: number) => void;
   onSearchOpenChange: (open: boolean) => void;
+  /** What the find bar looks for, kept by the pane. */
+  search?: SearchState;
   /** Hands the host an imperative handle once the view is created (DJA-13/14):
    *  read the selection/cursor, anchor the inline overlay, and apply AI edits.
    *  New pattern (not the prop-driven scrollToLine) — kept narrow on purpose. */
@@ -149,6 +153,8 @@ export interface EditorApi {
   coordsAtPos(pos: number): { left: number; top: number; bottom: number } | null;
   /** The current cursor offset (selection head). */
   getCursorOffset(): number;
+  /** Leaves only the caret, where the selection ended. */
+  clearSelection(): void;
   focus(): void;
   /** Apply an AI-proposed edit (`find → replace`, first match) optimistically and
    *  overlay a Cursor-style inline diff the user can Keep/Undo. Returns a
@@ -223,11 +229,8 @@ function sameText(doc: Text, text: string): boolean {
 }
 
 export function Editor(props: EditorProps) {
-  const [searchQuery, setSearchQuery] = createSignal("");
-  const [searchOptions, setSearchOptions] = createSignal<SearchOptions>({
-    ignoreCase: true,
-    ignoreDiacritics: true,
-  });
+  const ownSearch = createSearchState();
+  const search = () => props.search ?? ownSearch;
   const [matchCount, setMatchCount] = createSignal(0);
   const [currentMatchIndex, setCurrentMatchIndex] = createSignal(0);
 
@@ -250,7 +253,9 @@ export function Editor(props: EditorProps) {
   let lastUndoTrigger = untrack(() => props.undoTrigger);
   let matches: SearchMatch[] = [];
   let searchRefreshQueued = false;
+  let lastSearched: { query: string; options: SearchOptions } | undefined;
   let suppressScrollCallback = false;
+  let popoverShown = false;
 
   const themeCompartment = new Compartment();
   const languageCompartment = new Compartment();
@@ -390,6 +395,7 @@ export function Editor(props: EditorProps) {
   function setActiveMatch(index: number, scroll: boolean) {
     if (matches.length === 0) return;
     setCurrentMatchIndex(index);
+    untrack(search).place = { key: installedKey ?? null, offset: matches[index]!.from };
     updateSearchHighlights(index);
     if (scroll) applyMatch(index);
   }
@@ -404,6 +410,8 @@ export function Editor(props: EditorProps) {
     });
   }
 
+  /** The current result stays the nearest to its place in the same document;
+   *  without a place, or in another document, it is the first one. */
   function recomputeMatches(query: string, options: SearchOptions) {
     if (!view || !query) {
       matches = [];
@@ -423,7 +431,11 @@ export function Editor(props: EditorProps) {
       return;
     }
 
-    setActiveMatch(0, false);
+    const place = untrack(search).place;
+    const index = place && place.key === (installedKey ?? null)
+      ? nearestResult(matches.map((match) => match.from), place.offset)
+      : 0;
+    setActiveMatch(index, false);
   }
 
   function openFind() {
@@ -452,8 +464,12 @@ export function Editor(props: EditorProps) {
   }
 
   function handleSearchChange(query: string, options: SearchOptions) {
-    setSearchQuery(query);
-    setSearchOptions(options);
+    // The bar says it when it comes with its pane too: only another term or
+    // other options go back to the first result.
+    if (lastSearched && (lastSearched.query !== query || lastSearched.options !== options)) {
+      untrack(search).place = null;
+    }
+    lastSearched = { query, options };
     recomputeMatches(query, options);
   }
 
@@ -500,11 +516,11 @@ export function Editor(props: EditorProps) {
           const sel = update.state.selection.main;
           const text = sel.empty ? "" : update.state.doc.sliceString(sel.from, sel.to);
           const coords = sel.empty ? null : update.view.coordsAtPos(sel.to);
-          props.onSelectionPopover(
-            !sel.empty && text.trim() && coords
-              ? { from: sel.from, to: sel.to, text, left: coords.left, bottom: coords.bottom }
-              : null,
-          );
+          const info = !sel.empty && text.trim() && coords
+            ? { from: sel.from, to: sel.to, text, left: coords.left, bottom: coords.bottom }
+            : null;
+          popoverShown = info !== null;
+          props.onSelectionPopover(info);
         }
         if (update.docChanged) {
           // Skip onChange when the doc swap came from the parent
@@ -519,6 +535,10 @@ export function Editor(props: EditorProps) {
             if (update.transactions.some((t) => t.annotation(hostEdit))) props.onChange(text, true);
             else props.onChange(text);
           }
+          const place = untrack(search).place;
+          if (place) {
+            untrack(search).place = isExternalSwap ? null : { ...place, offset: update.changes.mapPos(place.offset) };
+          }
           // CodeMirror forbids dispatching another update inside its listener.
           // Defer the search refresh and read the latest query once it runs.
           if (!searchRefreshQueued) {
@@ -526,8 +546,7 @@ export function Editor(props: EditorProps) {
             queueMicrotask(() => {
               searchRefreshQueued = false;
               if (!view) return;
-              const search = untrack(() => ({ open: props.searchOpen, query: searchQuery(), options: searchOptions() }));
-              if (search.open && search.query) recomputeMatches(search.query, search.options);
+              refreshSearch();
             });
           }
         }
@@ -586,14 +605,14 @@ export function Editor(props: EditorProps) {
     });
   }
 
-  /** Re-run an open find against the document that just landed (swap or
-   *  restore). Snapshot: opening/finding/changing options must never become
+  /** Re-run an open find against the document that just landed (mount, edit,
+   *  swap or restore). Snapshot: opening/finding/changing options must never become
    *  a document-swap trigger and clobber unsaved edits. */
-  function refreshSearchAfterSwap(): void {
-    const searchOpen = untrack(() => props.searchOpen);
-    const query = untrack(searchQuery);
-    const options = untrack(searchOptions);
-    if (searchOpen && query) recomputeMatches(query, options);
+  function refreshSearch(): void {
+    const { open, query, options } = untrack(() => ({
+      open: props.searchOpen, query: search().query(), options: search().options(),
+    }));
+    if (open && query) recomputeMatches(query, options);
   }
 
   onSettled(() => {
@@ -612,6 +631,8 @@ export function Editor(props: EditorProps) {
     view = new EditorView({ state, parent: containerRef });
     noteInstalled(mountKey, props.content);
     emitHistoryState(state);
+    // The bar came first, when there was no text to look in.
+    refreshSearch();
     // The compartment's initial value is markdown; a non-document file opened
     // directly (the fileName effect is deferred) still needs its language.
     syncLanguage(props.fileName);
@@ -639,6 +660,7 @@ export function Editor(props: EditorProps) {
         return c ? { left: c.left, top: c.top, bottom: c.bottom } : null;
       },
       getCursorOffset: () => view?.state.selection.main.head ?? 0,
+      clearSelection: () => view?.dispatch({ selection: { anchor: view.state.selection.main.head } }),
       focus: () => view?.focus(),
       flushHistory: (expectedKey) => {
         // Only the document the view actually holds — a save never goes
@@ -697,7 +719,7 @@ export function Editor(props: EditorProps) {
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
 
     const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing) return;
 
       const active = document.activeElement as HTMLElement | null;
       const inEditorPanel = !!closestInApp(active, ".editor-panel");
@@ -720,24 +742,24 @@ export function Editor(props: EditorProps) {
         } else {
           goNextMatch();
         }
-        return;
-      }
-
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        closeFind();
       }
     };
 
     window.addEventListener("keydown", onWindowKeyDown);
+    const stopEscape = onEscapeLeft((e) => {
+      if (!props.searchOpen || !closestInApp(document.activeElement, ".editor-panel")) return;
+      e.preventDefault();
+      closeFind();
+    });
     return () => {
       // The view's document history goes out under the key the view actually
       // held (MRK-126) — before the view is destroyed.
       saveLiveHistory();
+      leaveSelection();
       cancelAnimationFrame(scrollRaf);
       scrollEl.removeEventListener("scroll", onScroll);
       window.removeEventListener("keydown", onWindowKeyDown);
+      stopEscape();
       view?.destroy();
       view = undefined;
     };
@@ -759,12 +781,19 @@ export function Editor(props: EditorProps) {
     });
   }
 
+  /** The document leaves the view, and its selected text with it. */
+  function leaveSelection(): void {
+    if (popoverShown) props.onSelectionPopover?.(null);
+    popoverShown = false;
+  }
+
   /** Install a whole state. setState, not a dispatch: the install is not a
    *  change OF this document, so no onChange fires and the swap annotations
    *  never come into play. It skips the updateListener and resets the
    *  compartments, so the toolbar and the language are synced here. */
   function installState(state: EditorState): void {
     if (!view) return;
+    leaveSelection();
     view.setState(state);
     emitHistoryState(view.state);
     syncLanguage(untrack(() => props.fileName));
@@ -801,7 +830,7 @@ export function Editor(props: EditorProps) {
           extensions: buildExtensions(),
         }));
         noteInstalled(nextKey, content);
-        refreshSearchAfterSwap();
+        refreshSearch();
         return;
       }
 
@@ -822,7 +851,7 @@ export function Editor(props: EditorProps) {
       } else {
         swapDocument(text);
       }
-      refreshSearchAfterSwap();
+      refreshSearch();
     },
   );
 
@@ -834,6 +863,7 @@ export function Editor(props: EditorProps) {
         setMatchCount(0);
         setCurrentMatchIndex(0);
         updateSearchHighlights(0);
+        untrack(search).place = null;
       }
 
       if (lastSearchOpen && !open) {
@@ -986,6 +1016,7 @@ export function Editor(props: EditorProps) {
         currentIndex={currentMatchIndex()}
         matchCount={matchCount()}
         placeholder={(useLocale(), m.search_editor_placeholder())}
+        search={props.search ?? ownSearch}
         visible={props.searchOpen}
         onClose={closeFind}
         onNext={goNextMatch}

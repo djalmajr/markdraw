@@ -2,17 +2,10 @@
 // 2026-12-16, phase 1 static): Escape closed the "Find in
 // preview" bar only while focus was inside its field; after
 // clicking into the article, Escape left the bar open.
-// Verdict: app defect (low). SearchOverlay's handleKeyDown
-// (packages/ui/src/components/search-overlay.tsx) handles
-// Escape/Enter and is bound only on the search input
-// (onKeyDown={handleKeyDown} on the field) — there is no
-// window-level Escape handling for the bar, so once focus
-// leaves the field nothing closes it except its Close button.
-// Expected failure until Escape dismisses the find bar from
-// anywhere in the document view while it is open.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators, notably
-// the article element Escape is pressed on).
+// Verdict: app defect (low): only the field of the bar handled Escape.
+// Fixed (MRK-77): the pane closes the bar from anywhere in it
+// (packages/ui/src/components/pane-view.tsx, `closeFindOnEscape`), so
+// this is a regression now.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,7 +56,6 @@ describe("bugbash ST6 preview find Escape", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "ST6 app defect: SearchOverlay handles Escape only on its input, so Escape in the article does not close the bar",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

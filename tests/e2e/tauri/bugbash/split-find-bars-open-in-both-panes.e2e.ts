@@ -11,8 +11,8 @@
 // signal to its toolbar/overlay
 // (packages/ui/src/components/pane-view.tsx editor,
 // and preview), so one pane's toggle presses both Toggle
-// buttons and mounts both bars. Queries live per SearchOverlay
-// instance (search-overlay.tsx:109), which is why the bars are
+// buttons and mounts both bars. Queries live per pane
+// (create-pane-store.ts), which is why the bars are
 // half-independent. Expected failure until visibility is
 // per-pane like the searches themselves. Contrast the global
 // editor SETTINGS signals (split-shared-editor-settings): find

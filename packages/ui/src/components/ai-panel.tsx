@@ -1406,6 +1406,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         setSkillQuery(null);
         setMentionQuery(null);
       } else if (editing()) {
+        e.preventDefault();
         cancelEditing();
       }
     }

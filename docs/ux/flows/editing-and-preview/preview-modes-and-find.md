@@ -18,6 +18,15 @@ coverage:
   - `tests/e2e/tauri/document-stays-in-the-preview.e2e.ts`
   - `packages/ui/src/composables/document-controls.vtest.ts`
   - `tests/e2e/tauri/document-acts-on-itself.e2e.ts`
+  - `packages/ui/src/components/pane-view-find.vtest.tsx`
+  - `packages/ui/src/components/pane-view-find-folder.vtest.tsx`
+  - `packages/ui/src/components/pane-view-find-diagram.vtest.tsx`
+  - `packages/ui/src/components/selection-escape.vtest.tsx`
+  - `packages/ui/src/components/selection-escape-layers.vtest.tsx`
+  - `packages/ui/src/composables/desktop-find-draft.vtest.ts`
+  - `tests/e2e/tauri/bugbash/find-query-lost-on-unmount.e2e.ts`
+  - `tests/e2e/tauri/bugbash/find-preview-after-edit.e2e.ts`
+  - `tests/e2e/tauri/bugbash/find-preview-escape.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
   - packages/ui/src/components/editor.tsx
@@ -28,6 +37,9 @@ files:
   - packages/ui/src/lib/html-fragment.ts
   - packages/ui/src/lib/app-elements.ts
   - packages/ui/src/components/search-overlay.tsx
+  - packages/ui/src/composables/create-search-state.ts
+  - packages/ui/src/components/pane-view.tsx
+  - packages/ui/src/components/selection-popover.tsx
   - packages/ui/src/components/pane-splitter.tsx
   - packages/core/src/editor-prefs.ts
 ---
@@ -46,6 +58,9 @@ Ler com conforto e localizar um trecho num documento longo.
 8. Variação: **abrir um documento com uma imagem de outro site cujo endereço tem uma senha ou chave** → a imagem não carrega. No lugar dela aparece "Not loaded: this address has a password or key in it.", o endereço com "[hidden secret]" no lugar da chave e o botão "Load anyway". **Clicar no botão** (ou `Tab` e `Enter`) → a imagem carrega, e continua assim até o aplicativo fechar. Vale também para vídeo, estilo, SVG e para um diagrama que tem uma chave ou uma senha que o aplicativo já viu, com endereço ou não. Num arquivo HTML, o aviso fica no lugar da página inteira. Imagens sem chave no endereço, imagens da pasta e links não mudam. O PDF exportado mostra o aviso, sem o botão.
 9. Variação: **clicar num link do documento**, também num mapa de imagem ou num desenho SVG → um endereço da web abre no navegador do sistema, um documento abre no app, e a janela nunca sai do app. Um link sem endereço não faz nada, e um formulário do documento não envia nada.
 10. Variação: **clicar num rótulo, numa opção ou num botão que o documento tem** → só o documento muda. Um rótulo marca a caixa do próprio documento, também com o mesmo documento aberto no outro painel. Um botão do documento não abre nada por cima do aplicativo, e o texto que ele abriria já aparece no lugar.
+11. Variação: com uma busca aberta, **trocar de modo e voltar**, ou **abrir uma aba nova e fechá-la** → a barra volta com o termo, as opções e o mesmo resultado atual, e o documento não rola. Outro documento no mesmo painel mantém o termo e começa no seu primeiro resultado. A busca é do documento em que o termo foi digitado e vai com ele: **renomear ou mover o documento ou o diretório dele, ou salvar um rascunho numa pasta** → o termo e o resultado atual continuam. **Fechar a pasta em que esse documento está agora** apaga o termo e as opções e fecha as barras, também quando o painel já mostra outro documento ou uma aba nova, ou não está em uso. **Fechar um rascunho** apaga a busca feita nele. Uma busca feita num documento de uma pasta que continua aberta, ou num rascunho ainda aberto, fica, e as barras ficam com ela. Sem termo, as duas barras ficam se ainda há um documento na tela depois de a pasta fechar. Sem pasta e sem documento abertos, nenhuma barra fica aberta.
+12. Variação: com a busca da prévia aberta, **editar o documento** → os destaques e o contador passam a ser os do texto novo, o resultado atual fica o mais próximo de onde estava, e a busca não rola a prévia. Com "Sync scroll" ligado, a prévia ainda acompanha o editor. Quando um diagrama termina de desenhar, o texto dele entra no contador, e o resultado atual não muda.
+13. Variação: com a busca da prévia aberta, **clicar no texto e pressionar `Escape`** → a barra fecha. Cada `Escape` faz uma coisa só. Um menu, uma dica, um diálogo, uma paleta, a ajuda, uma imagem ou um diagrama ampliado fecha antes, e a barra do editor também, quando o foco está no editor. Com o botão "Add to chat" na tela, o primeiro `Escape` tira o botão e a seleção, e o segundo fecha a barra. O que está por cima do botão vem antes dele, e também a edição de uma mensagem e as listas do chat, e os campos da árvore, quando o foco está neles: o botão e a seleção ficam. Durante a composição de um texto (acentos, japonês), o `Escape` é da composição.
 
 ## Resultado esperado
 Os modos alternam sem perder conteúdo nem posição; a busca destaca os termos nos dois painéis.

@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, flush, onSettled, runWithOwner,
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
+import { makeTabId, parseTabId, type TabId } from "@markdraw/core/tabs.ts";
 import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
 import { documentRootId, type PaneStore } from "./create-pane-store.ts";
 import { findInApp } from "../lib/app-elements.ts";
@@ -871,6 +872,7 @@ export function createAppState(config: AppStateConfig) {
   function noteFileMoved(from: string, to: string): void {
     if (from === to) return;
     addDocumentMove(from, to);
+    untrack(() => followClosedDocuments(from, to));
     const follow = createAiFollow((place) => placeAfter(place, { from, to }));
     const pending = pendingAiInlineReference;
     const item = pending && aiContextItems().find(({ id }) => id === pending.itemId);
@@ -1981,6 +1983,7 @@ export function createAppState(config: AppStateConfig) {
     setRootOrder((prev) => prev.filter((id) => id !== rootId));
     // A name field asked for in this folder has nowhere to open any more.
     if (creatingAt()?.rootId === rootId) setCreatingAt(null);
+    forgetSearches(openDocuments(), rootId);
     for (const pane of paneManager.panes()) {
       const documentRoot = documentRootId(pane);
       if (documentRoot !== rootId) {
@@ -2000,12 +2003,77 @@ export function createAppState(config: AppStateConfig) {
       pane.setEditorContent("");
       pane.setSavedContent("");
       pane.setEditorMode("preview");
-      if (pane === paneManager.activePane()) {
-        setEditorSearchOpen(false);
-        setPreviewSearchOpen(false);
-      }
     }
     if (last) for (const pane of paneManager.panes()) leaveEmptyTab(pane);
+  }
+
+  /** The rule of the find bars: a search is of the document its term was typed
+   *  over, and stays while that document is open or in an open folder. A folder
+   *  that closes (`closed`) takes its own documents, also one whose tab stays. A
+   *  search without a term is of no document: it stays while anything is open.
+   *  The bars of the panes open and close together, so one closes when no pane
+   *  has a term and a term went, or no pane shows a document that stays. */
+  function forgetSearches({ folders, tabs }: OpenDocuments, closed?: string) {
+    const panes = paneManager.panes();
+    const stays = (document: TabId | null) => {
+      if (document === null) return folders.size > 0 || tabs.size > 0;
+      const { rootId } = parseTabId(document);
+      return rootId !== closed && (folders.has(rootId) || tabs.has(document));
+    };
+    for (const [bar, setOpen] of [["editorSearch", setEditorSearchOpen], ["previewSearch", setPreviewSearchOpen]] as const) {
+      const kept = panes.filter((pane) => !pane[bar].forget(stays));
+      if (kept.some((pane) => pane[bar].query())) continue;
+      const shows = (pane: PaneStore) => {
+        const tab = pane.tabs.getActiveTab();
+        return !!tab?.filePath && stays(tab.id);
+      };
+      if (kept.length < panes.length || (closed !== undefined && !panes.some(shows))) setOpen(false);
+    }
+  }
+  interface OpenDocuments { folders: ReadonlySet<string>; tabs: ReadonlySet<TabId> }
+  /** The open folders, and the tabs that hold a document. */
+  const openDocuments = (): OpenDocuments => ({
+    folders: new Set(roots().keys()),
+    tabs: new Set(paneManager.panes().flatMap((pane) => pane.tabs.tabs().filter((tab) => tab.filePath).map((tab) => tab.id))),
+  });
+  createEffect(openDocuments, (open) => untrack(() => forgetSearches(open)));
+
+  /** The document of the tab `from` becomes the one of the tab `to`, and its
+   *  searches follow it. Returns the way back, for when it did not: `shown` tells
+   *  that the document of `from` goes on the screen again, at the result it had. */
+  function followDocument(from: TabId, to: TabId): (shown?: boolean) => void {
+    const moved = paneManager.panes().flatMap((pane) =>
+      [pane.editorSearch, pane.previewSearch]
+        .map((search) => ({ pane, search, before: search.place }))
+        .filter(({ search }) => search.follow(from, to)));
+    return (shown = false) => {
+      for (const { pane, search, before } of moved) {
+        if (search.document() !== to) continue;
+        const { place } = search;
+        search.follow(to, from);
+        if (shown) search.place = before;
+        // The result on the screen is of the document that is there.
+        else if (pane.tabs.activeTabId() === to) search.place = place;
+      }
+    };
+  }
+
+  /** The searches of the documents without a tab follow a file or folder that
+   *  moved. The others follow their tab (create-tab-store.ts `updateTabFile`). */
+  function followClosedDocuments(from: string, to: string) {
+    const { tabs } = openDocuments();
+    for (const pane of paneManager.panes()) {
+      for (const search of [pane.editorSearch, pane.previewSearch]) {
+        for (const id of new Set([search.document(), search.place?.key])) {
+          if (!id || tabs.has(id)) continue;
+          const { rootId, filePath } = parseTabId(id);
+          // A second tab of a file has a number after its path.
+          const now = [filePath, filePath.replace(/#\d+$/, "")]
+            .map((path) => placeAfter({ rootId, path }, { from, to })).find(Boolean);
+          if (now) search.follow(id, makeTabId(now.rootId!, now.path!));
+        }
+      }
+    }
   }
 
   /** The last folder closed with an empty "New Tab" in use: a document left in
@@ -2959,6 +3027,10 @@ export function createAppState(config: AppStateConfig) {
     setFrontmatter(null);
     setEditorContent("");
     setSavedContent("");
+    for (const pane of paneManager.panes()) {
+      pane.editorSearch.clear();
+      pane.previewSearch.clear();
+    }
     setEditorSearchOpen(false);
     setPreviewSearchOpen(false);
     setEditorMode("preview");
@@ -3219,6 +3291,7 @@ export function createAppState(config: AppStateConfig) {
     onTocResizeStart,
     pushNavHistory,
     rewriteTabPaths,
+    followDocument,
     pushRecentFile,
     pushRecentFolder,
     removeRoot,

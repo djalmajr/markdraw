@@ -2,7 +2,8 @@ import { createSignal, flush, type Setter } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import { getStoredTableWrap } from "@markdraw/core/editor-prefs.ts";
-import { migrateLegacyTabSession, planTabRestore, type PersistedTabSession, type TabState } from "@markdraw/core/tabs.ts";
+import { makeTabId, migrateLegacyTabSession, planTabRestore, type PersistedTabSession, type TabId, type TabState } from "@markdraw/core/tabs.ts";
+import { createSearchState, type SearchState } from "./create-search-state.ts";
 import { createTabStore, type TabStore } from "./create-tab-store.ts";
 
 export type EditorMode = "edit" | "split" | "preview";
@@ -54,6 +55,10 @@ export interface PaneStore extends PaneViewSlice {
    *  caller persists changes (as the seed for future panes). */
   tableWrap: () => boolean;
   setTableWrap: Setter<boolean>;
+  /** What each find bar of this pane looks for. Per-pane, like `tableWrap`: a
+   *  tab change keeps the term. Whether the bars are open is on `AppState`. */
+  editorSearch: SearchState;
+  previewSearch: SearchState;
   /** The saved tabs this page keeps closed, for the next start: every write of
    *  the session has them after the open ones. Null when it restores its tabs. */
   keptClosed: () => PersistedTabSession | null;
@@ -78,7 +83,17 @@ export function documentRootId(
   return tab?.filePath ? tab.rootId : pane.selectedRootId();
 }
 
+/** The tab of the document on the screen. A host without tabs names the document
+ *  by its folder and path, as its tab would. */
+function shownDocument(pane: PaneStore): TabId | null {
+  const tab = pane.tabs.getActiveTab();
+  if (tab) return tab.filePath ? tab.id : null;
+  const file = pane.selectedFile();
+  return file ? makeTabId(pane.selectedRootId() ?? "", file.path) : null;
+}
+
 export type OnPaneTabSelected = (pane: PaneStore, tab: TabState | null) => void;
+export type OnPaneDocumentMoved = (pane: PaneStore, from: TabId, to: TabId) => void;
 
 export interface RestoredTabs {
   /** The saved active tab, when this batch contains it. */
@@ -240,7 +255,11 @@ export function createSessionRestore(
  * TabStore. The TabStore captures the slice's setters at creation
  * time so its snapshot/restore writes back to THIS pane's signals.
  */
-export function createPaneStore(paneId: string, onTabSelected?: OnPaneTabSelected): PaneStore {
+export function createPaneStore(
+  paneId: string,
+  onTabSelected?: OnPaneTabSelected,
+  onDocumentMoved?: OnPaneDocumentMoved,
+): PaneStore {
   const [editorContent, setEditorContent] = createSignal("");
   const [savedContent, setSavedContent] = createSignal("");
   const [html, setHtml] = createSignal("");
@@ -286,6 +305,11 @@ export function createPaneStore(paneId: string, onTabSelected?: OnPaneTabSelecte
     pane: slice,
     storageKey,
     onTabSelected: (tab) => onTabSelected?.(pane, tab),
+    onDocumentMoved: (from, to) => {
+      pane.editorSearch.follow(from, to);
+      pane.previewSearch.follow(from, to);
+      onDocumentMoved?.(pane, from, to);
+    },
   });
   let kept: PersistedTabSession | null = null;
   const pane: PaneStore = {
@@ -294,6 +318,8 @@ export function createPaneStore(paneId: string, onTabSelected?: OnPaneTabSelecte
     tabs,
     tableWrap,
     setTableWrap,
+    editorSearch: createSearchState(() => shownDocument(pane)),
+    previewSearch: createSearchState(() => shownDocument(pane)),
     keptClosed: () => kept,
     keepClosed: (session) => {
       kept = session;

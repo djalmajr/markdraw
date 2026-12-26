@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { EditorView } from "@codemirror/view";
 import { useDroppable } from "../lib/dnd/index.ts";
@@ -17,9 +17,11 @@ import type { FocusablePane } from "./pane-focus.ts";
 import { moveFocus } from "./palette-focus.tsx";
 import { documentRootId, type PaneStore } from "../composables/create-pane-store.ts";
 import type { TabScrollPositions, TabStore } from "../composables/create-tab-store.ts";
+import { closestInApp, findInApp } from "../lib/app-elements.ts";
 import { setMediaFailed } from "../lib/failed-media.ts";
 import { ContentToolbar } from "./content-toolbar.tsx";
 import { Editor, type EditorApi } from "./editor.tsx";
+import { onEscapeLeft } from "./selection-popover.tsx";
 import { EditorToolbar } from "./editor-toolbar.tsx";
 import { EmptyState } from "./empty-state.tsx";
 import { MediaViewer, type MediaViewReader } from "./media-viewer.tsx";
@@ -183,8 +185,12 @@ export function PaneView(props: PaneViewProps) {
     load: (tabId) => s.loadEditorHistory(pane(), tabId),
     drop: (tabId) => s.dropEditorHistory(pane(), tabId),
   };
-  const onSelectionPopover = (info: Parameters<AppState["setSelectionPopover"]>[0]) => {
-    if (untrack(isActive)) s.setSelectionPopover(info);
+  let shownSelection: ReturnType<AppState["selectionPopover"]> = null;
+  const onSelectionPopover = (info: typeof shownSelection) => {
+    // A pane no longer in use takes away only the button of its own text.
+    if (!untrack(isActive) && (info || untrack(s.selectionPopover) !== shownSelection)) return;
+    shownSelection = info;
+    s.setSelectionPopover(info);
   };
 
   // A closed pane's id is reused by the next split (`pane-1` again): drop its
@@ -400,6 +406,7 @@ export function PaneView(props: PaneViewProps) {
   const [previewSyncTargetRatio, setPreviewSyncTargetRatio] = createSignal<number | null>(null);
   const [previewSyncTargetVersion, setPreviewSyncTargetVersion] = createSignal(0);
 
+  let paneRef: HTMLDivElement | undefined;
   let editorPanelRef: HTMLDivElement | undefined;
   let previewPanelRef: HTMLDivElement | undefined;
   // The container that holds both the editor panel and the preview
@@ -424,6 +431,30 @@ export function PaneView(props: PaneViewProps) {
       }
     },
   );
+
+  /** Escape closes the find bar of the preview from anywhere in this pane, and
+   *  not only from its field (MRK-77). */
+  function closeFindOnEscape(e: KeyboardEvent) {
+    if (!s.previewSearchOpen()) return;
+    // Another pane or mode can have the bar open when this one does not show it.
+    if (!previewPanelRef?.isConnected || !findInApp(previewPanelRef, ".search-overlay-preview")) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target && paneRef?.contains(target)) {
+      // The bar of the editor has its own Escape.
+      if (s.editorSearchOpen() && closestInApp(target, ".editor-panel")) return;
+    } else {
+      // A click on the text of a document leaves the focus on no element: the
+      // key is of the pane in use.
+      const nowhere = !target || target === document.body || target === document.documentElement;
+      // `isActive` is false when there is only one pane.
+      if (!nowhere || s.paneManager.activePane() !== pane()) return;
+    }
+    // A viewer can still be on its way to the focus.
+    if (findInApp(document, '[aria-modal="true"]')) return;
+    e.preventDefault();
+    s.setPreviewSearchOpen(false);
+  }
+  onSettled(() => onEscapeLeft(closeFindOnEscape));
 
   /** The editor on the screen, when it holds the text of that tab. */
   function visibleEditor(tabId: string): EditorView | null {
@@ -580,6 +611,7 @@ export function PaneView(props: PaneViewProps) {
           frontmatter={pane().frontmatter()}
           resolveImageSrc={(src) => props.resolveImageSrc?.(src, pane()) ?? null}
           loading={pane().loading()}
+          search={pane().previewSearch}
           searchOpen={s.previewSearchOpen()}
           syncScrollActive={syncScrollActive()}
           syncScrollTargetRatio={previewSyncTargetRatio()}
@@ -694,7 +726,10 @@ export function PaneView(props: PaneViewProps) {
 
   return (
     <div
-      ref={paneDroppable.ref}
+      ref={(el) => {
+        paneRef = el;
+        paneDroppable.ref(el);
+      }}
       class={["pane-view", {
         "pane-view-active": props.isActive,
         "pane-view-drop-target": paneDroppable.isDropTarget(),
@@ -830,6 +865,7 @@ export function PaneView(props: PaneViewProps) {
               }}
               onSelectionPopover={onSelectionPopover}
               redoTrigger={editorRedoTrigger()}
+              search={pane().editorSearch}
               searchOpen={s.editorSearchOpen()}
               undoTrigger={editorUndoTrigger()}
               onScrollRatioChange={(ratio) => {
