@@ -7,7 +7,7 @@ function withoutTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }
 
-function decodeMaybe(path: string): string {
+export function decodeMaybe(path: string): string {
   try {
     return decodeURIComponent(path);
   } catch {
