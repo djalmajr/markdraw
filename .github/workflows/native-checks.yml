@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       mac_quit:
-        description: Run only the check of how the real app ends on macOS (MRK-193), not the matrix.
+        description: Run only the checks of the real app on macOS (MRK-193, MRK-358, MRK-308), not the matrix.
         type: boolean
         default: false
       mac_quit_code:
@@ -135,6 +135,11 @@ jobs:
       - name: Ask the app to end
         shell: bash
         run: bun tests/e2e/mac/system-quit.ts apps/desktop/src-tauri/target/debug/markdraw
+
+      - name: Pictures of a folder with an accent, and a page to print
+        if: always()
+        shell: bash
+        run: bun tests/e2e/mac/document.ts apps/desktop/src-tauri/target/debug/markdraw
 
       - name: Keep the logs of a failure
         if: failure() || cancelled()
