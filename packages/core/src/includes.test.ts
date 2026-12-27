@@ -196,6 +196,10 @@ describe("the notice of an include that shows no text", () => {
       expect(await html("m.adoc", `x\n\ninclude::${address}[]\n\nsee <<b.adoc,B>>`))
         .toBe([paragraph("x"), paragraph(notice("missing", title!)), paragraph('see <a href="b.html">B</a>')].join("\n"));
     }
+    // Each one of a line, in its cell.
+    const cells = await html("m.adoc", "|===\na|include::a<<b.adoc>>.adoc[] a|include::c<<b.adoc>>.adoc[] a|include::xref:d.adoc[] |<<b.adoc,B>>\n|===", { "a<<b.adoc>>.adoc": "text of a" });
+    expect([count(cells, paragraph("text of a")), count(cells, NOTICE), count(cells, '<a href="b.html">B</a>')]).toEqual([1, 2, 1]);
+    for (const title of ["c&lt;&lt;b.adoc&gt;&gt;.adoc", "xref:d.adoc"]) expect(cells).toContain(notice("missing", title));
     // This one is no include.
     expect(await html("m.adoc", "see include::<<b.adoc,B>>[]")).toContain('<a href="b.html">B</a>');
   });
@@ -255,6 +259,59 @@ describe("what comes after an include that shows no text", () => {
     }
     const out = await html("m.adoc", '[cols="1,1",separator=:]\n|===\n:a :b\ninclude::gone.adoc[]\n:c :d\n|===');
     expect([count(out, "<td"), count(out, `b\n${notice("missing", "gone.adoc")}</p>`)]).toEqual([4, 1]);
+    // The `:` comes from an attribute.
+    for (const [line, value] of [['cols="1,1",separator={s}', ":"], ['cols="1,1",format={s}', "dsv"], ['cols="1,1",{s}', "separator=:"]]) {
+      const psv = value !== "dsv";
+      const cells = await html("m.adoc", `:s: ${value}\n\n[${line}]\n|===\n${psv ? ":" : ""}a${psv ? " " : ""}:b\ninclude::gone.adoc[]\n${psv ? ":" : ""}c${psv ? " " : ""}:d\n|===`);
+      expect([line, count(cells, NOTICE), count(cells, "includenotice"), count(cells, "0000")]).toEqual([line, 1, 0, 0]);
+      if (psv) expect([count(cells, "<td"), count(cells, `b\n${notice("missing", "gone.adoc")}</p>`)]).toEqual([4, 1]);
+    }
+  });
+});
+
+describe("the attributes that tell where the document is", () => {
+  const NAMES = ["docdir", "docfile", "docname", "docfilesuffix", "user-home"];
+  const print = NAMES.map((name) => `${name}=({${name}})`).join(" ");
+
+  /** As in a webview: there the library finds no `process`. */
+  const inAPage = async (filePath: string, fileContent: string, files: Files) => {
+    const real = globalThis.process;
+    (globalThis as { process?: unknown }).process = undefined;
+    try {
+      return (await convertAdoc({ filePath, fileContent, readFile: async (path) => files[path] ?? null })).html;
+    } finally {
+      globalThis.process = real;
+    }
+  };
+
+  it.each([
+    ["docs/guide/m.adoc", "docdir=(/docs/guide) docfile=(/docs/guide/m.adoc) docname=(m) docfilesuffix=(.adoc) user-home=()"],
+    ["m.v2.asc", "docdir=() docfile=(/m.v2.asc) docname=(m.v2) docfilesuffix=(.asc) user-home=()"],
+    ["a@/b@", "docdir=(/a@) docfile=(/a@/b@) docname=(b@) docfilesuffix=() user-home=()"],
+  ])("are counted from the open folder, in each part of the page: %s", async (path, values) => {
+    // The document cannot give them another value, as in the library.
+    const text = `:docdir: other\n:docname: other\n\n${print}\n\n|===\n|${print}\na|${print}\n\n!===\na!${print}\n!===\n|===\n\ninclude::/part/in.adoc[]`;
+    const files = { "part/in.adoc": print };
+    for (const out of [await html(path, text, files), await inAPage(path, text, files)]) {
+      expect(out.match(/docdir=.*?user-home=\([^)]*\)/g)).toEqual(Array(5).fill(values));
+    }
+  });
+
+  it("lead to the file, in the document, in an included file and in a cell", async () => {
+    const address = "include::{docdir}/parts/x.adoc[]";
+    const files = {
+      "docs/parts/x.adoc": "right", "parts/x.adoc": "wrong", "docs/parts/parts/x.adoc": "wrong",
+      "docs/parts/in.adoc": address, "docs/m/m.adoc": "own folder",
+    };
+    for (const text of [address, "include::parts/in.adoc[]", `|===\na|${address}\n|===`, `|===\na|\n!===\na!${address}\n!===\n|===`, `:partsdir: {docdir}/parts\n\ninclude::{partsdir}/x.adoc[]`]) {
+      for (const out of [await html("docs/m.adoc", text, files), await inAPage("docs/m.adoc", text, files)]) {
+        expect([text, count(out, "right"), count(out, "wrong"), count(out, NOTICE)]).toEqual([text, 1, 0, 0]);
+      }
+    }
+    expect(await inAPage("docs/m.adoc", "include::{docname}/{docname}{docfilesuffix}[]", files)).toBe(paragraph("own folder"));
+    expect(await inAPage("m.adoc", address, { "parts/x.adoc": "at the root" })).toBe(paragraph("at the root"));
+    expect(await inAPage("docs/m.adoc", "x\n\ninclude::{docdir}/../../x.adoc[]\n\ninclude::{docdir}/gone.adoc[]", files))
+      .toBe([paragraph("x"), paragraph(notice("outside", "{docdir}/../../x.adoc")), paragraph(notice("missing", "{docdir}/gone.adoc"))].join("\n"));
   });
 });
 
@@ -326,6 +383,13 @@ describe("a file that only Asciidoctor asks for", () => {
     expect(out).toContain(`level f${MAX_EXTRA_ROUNDS}.adoc`);
     expect([count(out, NOTICE), count(out, notice("limit", `{p}${MAX_EXTRA_ROUNDS + 1}.adoc`))]).toEqual([1, 1]);
     expect(out).toContain(paragraph("after"));
+  });
+
+  it("tells each place that the last round does not read", async () => {
+    const next = (path: string) => `include::{p}${Number(path.slice(1, -5)) + 1}.adoc[]\n\ninclude::{p}${Number(path.slice(1, -5)) + 1}.txt[]`;
+    const { out } = await rounds(":p: f\n\nx\n\ninclude::{p}1.adoc[]\n\nafter", (path) => (path.endsWith(".txt") ? "t" : next(path)));
+    const last = `{p}${MAX_EXTRA_ROUNDS + 1}`;
+    expect([count(out, NOTICE), count(out, notice("limit", `${last}.adoc`)), count(out, notice("limit", `${last}.txt`))]).toEqual([2, 1, 1]);
   });
 
   it("the limits are for all the rounds together", async () => {
@@ -428,6 +492,41 @@ describe("the folder of an include in a cell", () => {
       "part/t.adoc": table, "part/t2.adoc": table.replaceAll("|", "!"), "part/t3.adoc": "a\n\n\\include::cell.adoc[]", "part/cell.adoc": "right", "cell.adoc": "wrong",
     });
     expect([count(out, "right"), count(out, "wrong"), count(out, NOTICE), count(out, "includenotice")]).toEqual([1, 0, 0, 0]);
+  });
+
+  it.each([
+    ["rows in a file of their own", "====\n|===\n|head\n\ninclude::part/t.adoc[]\n|===\n====", { "part/t.adoc": "a|include::cell.adoc[]" }],
+    ["rows in a file of a file", "====\n|===\ninclude::part/r.adoc[]\n|===\n====", { "part/r.adoc": "|one\n\ninclude::t.adoc[]", "part/t.adoc": "a|include::cell.adoc[]" }],
+    ["a table of a file, with its rows in another one", "====\ninclude::part/r.adoc[]\n====", { "part/r.adoc": "----\n|===\n----\n\n|===\ninclude::t.adoc[]\n|===", "part/t.adoc": "a|include::cell.adoc[]" }],
+    ["a table after a title with a line below it", "====\nfirst\n\ninclude::part/t.adoc[]\n====", { "part/t.adoc": "[discrete]\nA title\n-------\n\n|===\na|include::cell.adoc[]\n|===" }],
+    ["a table with a byte order mark before it", "====\nfirst\n\ninclude::part/t.adoc[]\n====", { "part/t.adoc": "\ufeff|===\r\na|include::cell.adoc[]\r\n|===\r\n" }],
+    ["a table in a cell of a file", "====\nfirst\n\ninclude::part/t.adoc[]\n====", { "part/t.adoc": "|===\na|\nThe `include::x[]`\n\n!===\na!include::cell.adoc[]\n!===\n|===" }],
+  ] as [string, string, Files][])("is the one of the file with the row: %s", async (_, text, files) => {
+    const out = await html("m.adoc", text, { ...files, "part/cell.adoc": "right", "cell.adoc": "wrong" });
+    expect([count(out, "right"), count(out, "wrong"), count(out, NOTICE), count(out, "includenotice")]).toEqual([1, 0, 0, 0]);
+  });
+
+  // MRK-357: an included file names the directive, and so does the document.
+  it.each([
+    ["two files", "include::a.adoc[]\n\ninclude::b.adoc[]"],
+    ["one file, two times", "include::a.adoc[]\n\ninclude::a.adoc[]"],
+    ["the document and a file", "== The `include::x.adoc[]` line\n\ntext\n\ninclude::a.adoc[]"],
+    ["two lines for the title", "include::c.adoc[]\n\ninclude::a.adoc[]"],
+  ])("does not change the id of a title: %s", async (_, text) => {
+    const title = "The `include::x.adoc[]` line";
+    const out = await html("m.adoc", `= T\n\n${text}\n\nSee <<The \`include::x.adoc[]\` line>>.`, {
+      "a.adoc": `== ${title}\n\ntext`, "b.adoc": `== ${title}\n\ntext`, "c.adoc": `${title}\n${"-".repeat(title.length)}\n\ntext`,
+    });
+    expect(Array.from(out.matchAll(/<h2 id="([^"]*)"/g), ([, id]) => id)).toEqual(["the-includex-adoc-line", "the-includex-adoc-line-2"]);
+  });
+
+  it("does not change a title of a cell, or a link to a title by its words", async () => {
+    const main = "= T\n\n== The (include::x) line\n\ntext\n\n";
+    const text = "See <<The (include::x) line>>.\n\n|===\n|See <<The (include::x) line>>.\na|See <<The (include::x) line>>.\n\n[discrete]\n== Use (include::x)\n|===\n\n[discrete]\n== Use (include::x)";
+    const direct = await html("m.adoc", main + text);
+    expect(count(direct, '<a href="#the-includex-line">The (include::x) line</a>.')).toBe(3);
+    expect(Array.from(direct.matchAll(/ id="(use[^"]*)"/g), ([, id]) => id)).toEqual(["use-includex", "use-includex-2"]);
+    expect(await html("m.adoc", `${main}include::a.adoc[]`, { "a.adoc": text })).toBe(direct);
   });
 
   it("does not change a text that only looks like one", async () => {

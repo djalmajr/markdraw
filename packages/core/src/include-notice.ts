@@ -39,8 +39,9 @@ function noticeHtml({ address, problem }: IncludeNotice): string {
 /** The number of a mark always has the same length. */
 const DIGITS = 4;
 const BLOCK_MARK = /^(includenotice\d+x)::(\d+)\[(y?)x*\]$/;
-/** The attributes of a table that can put `:` between its cells. */
-const COLON_TABLE = /separator *=[^\]\n]{0,50}:|format *= *["']?dsv/;
+/** The attributes of a table that can put `:` between its cells. What is in braces can be
+ *  a `:` too. */
+const COLON_TABLE = /separator *=[^\]\n]{0,50}[:{]|format *= *["']?(?:dsv|\{)/;
 
 /** The marks of one document, and what each one stands for. */
 export class IncludeNotices {

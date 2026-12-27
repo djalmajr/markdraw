@@ -5,7 +5,7 @@
  * place. The rules are here, for the four of them.
  */
 import "./heading-ids.ts";
-import { load, Reader } from "@asciidoctor/core";
+import { Document, load, Reader } from "@asciidoctor/core";
 import { includeName, preprocessXrefs, restoreXrefNames } from "./asciidoc-names.ts";
 import { asWord, type IncludeNotice, IncludeNotices, placeNotices } from "./include-notice.ts";
 import { dirOf, resolveIncludePath } from "./include-path.ts";
@@ -187,14 +187,12 @@ class IncludeCount {
 
   constructor(readonly collected: CollectedIncludes) {}
 
-  /** `parents`: the files in which the include is, the document first. `unknown`:
-   *  a part of the address is the name of an attribute that does not exist. */
-  find(address: string, source: string, parents: readonly string[], level: number, unknown = false): Found {
+  /** `parents`: the files in which the include is, the document first. */
+  find(address: string, source: string, parents: readonly string[], level: number): Found {
     if (++this.#count > MAX_INCLUDES) return this.#stop();
     const path = resolveIncludePath(dirOf(source), address);
     // Before anything that depends on what the disk has.
     if (path === null) return { problem: "outside" };
-    if (unknown) return { problem: "missing" };
     if (path && (path === source || parents.includes(path))) return { problem: "itself" };
     // Only this branch stops.
     if (level >= MAX_INCLUDE_LEVELS) return { problem: "limit" };
@@ -254,26 +252,40 @@ function addressIn(line: string | undefined): string | undefined {
  *  that is escaped at the start of a line loses its `\` before the cell is read. */
 const IN_A_CELL = /(?<=[^\p{L}\p{N}\s\\] *|\t|^\\)include::(?=[^\s[])/gmu;
 
-/** Whether a name between braces in the address is of no attribute. */
-function hasUnknownAttribute(doc: any, address: string): boolean {
-  return (address.match(/\\?\{[^\s{}:]+\}/g) ?? []).some(
-    (name) => !name.startsWith("\\") && doc.subAttributes(name, { attributeMissing: "skip" }) === name,
-  );
+/** A line that starts or ends a table, or a block in which nothing is read. */
+const FENCE = /^(?:[|,:!]={3,}|-{4,}|\.{4,}|\/{4,}|\+{4,}|```.*)$/;
+
+/** Reads the lines of a text one by one, and says which ones are in a table. */
+class Blocks {
+  #before = "";
+
+  /** `open`: the line that ends the block in which the text starts. */
+  constructor(public open = "") {}
+
+  inTable(written: string): boolean {
+    const line = written.replace(/^\ufeff/, "").trimEnd();
+    const before = this.#before;
+    this.#before = line;
+    if (this.open) {
+      if (line === this.open) this.open = "";
+    } else if (FENCE.test(line)) {
+      // A line below a text of the same length makes a title of it.
+      const isTitle = /^[-+]/.test(line) && /[\p{L}\p{N}]/u.test(before) && Math.abs(before.length - line.length) < 2;
+      if (!isTitle) this.open = line.startsWith("```") ? "```" : line;
+    }
+    return /^[|,:!]/.test(this.open);
+  }
 }
 
 /** `preprocessXrefs`, which would also change an address that has a reference in
  *  it: `include::a<<b.adoc>>.adoc[]`. `word`: one that the text does not have. */
 function withXrefs(content: string, word: string): string {
   if (!content.includes("include::")) return preprocessXrefs(content);
-  const lines = content.split("\n").map((line) => {
-    const start = line.lastIndexOf("include::") + "include::".length;
-    const end = line.indexOf("[", start);
-    if (start < "include::".length || end < 0) return line;
-    // In the text of a paragraph it is no directive. A tab can be between two cells.
-    if (/[\p{L}\p{N}] *$/u.test(line.slice(Math.max(0, start - 20), start - "include::".length))) return line;
-    const address = line.slice(start, end).replace(/<|xref(?=:)/g, `$&${word}`);
-    return `${line.slice(0, start)}${address}${line.slice(end)}`;
-  });
+  const lines = content.split("\n").map((line) =>
+    // A line can have more than one, each in its cell.
+    line.replace(/include::(?:(?!include::)[^[])*(?=\[)/g, (directive, start: number) =>
+      // In the text of a paragraph it is no directive. A tab can be between two cells.
+      /[\p{L}\p{N}] *$/u.test(line.slice(Math.max(0, start - 20), start)) ? directive : directive.replace(/<|xref(?=:)/g, `$&${word}`)));
   return preprocessXrefs(lines.join("\n")).replaceAll(word, "");
 }
 
@@ -284,6 +296,38 @@ const readLinesUntil = (Reader.prototype as any).readLinesUntil;
   const lines: string[] = await readLinesUntil.call(this, options, filter);
   if (options?.context !== "table") return lines;
   return lines.map((line) => asWord(line, Boolean(options.terminator?.startsWith(":"))));
+};
+
+/** Takes out of a line what `withOrigin` puts in it, for each document. */
+const cleaners = new WeakMap<object, (line: string) => string>();
+
+function cleanerOf(doc: any): ((line: string) => string) | undefined {
+  let top = doc;
+  while (top.parentDocument) top = top.parentDocument;
+  return cleaners.get(top);
+}
+
+// The document of a cell. The library gives it another `docdir`, and takes an `@` from the
+// end of the others. The include at its start was read before, and in what is left only the
+// cells of its own tables can have one.
+const parse = (Document.prototype as any).parse;
+(Document.prototype as any).parse = function (this: any, data: any) {
+  const clean = this.parentDocument && cleanerOf(this);
+  if (clean) {
+    for (const name of PLACE) this.attributes[name] = this.parentDocument.attributes[name];
+    const blocks = new Blocks();
+    const lines: string[] = this.reader._lines;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!blocks.inTable(lines[i]!)) lines[i] = clean(lines[i]!);
+    }
+  }
+  return parse.call(this, data);
+};
+
+// A cell that is only text can link to a title by its words.
+const resolveId = (Document.prototype as any).resolveId;
+(Document.prototype as any).resolveId = function (this: any, text: string) {
+  return resolveId.call(this, cleanerOf(this)?.(text) ?? text);
 };
 
 export interface AdocResult {
@@ -322,6 +366,25 @@ export async function convertWithIncludes(
   return { html: place(restoreXrefNames(await doc.convert())) };
 }
 
+/** The attributes that tell where the document is. */
+const PLACE = ["docdir", "docfile", "docfilesuffix", "docname", "user-home"] as const;
+
+/** The value of each one. A `/` at the start is the open folder, as in the address of
+ *  an include: nothing here is of the computer. */
+function placeOf(filePath: string): Record<(typeof PLACE)[number], string> {
+  const dir = dirOf(filePath);
+  const name = filePath.slice(dir ? dir.length + 1 : 0);
+  const suffix = /.(\.[^.]*)$/.exec(name)?.[1] ?? "";
+  return {
+    docdir: dir && `/${dir}`,
+    docfile: `/${filePath}`,
+    docfilesuffix: suffix,
+    docname: name.slice(0, name.length - suffix.length),
+    // What it is in a page, where the library knows no computer.
+    "user-home": "",
+  };
+}
+
 /**
  * Puts the includes of one AsciiDoc document in `registry`. Asciidoctor asks for
  * each one when it gets to its line, so the files are read before. `place` puts the
@@ -343,8 +406,8 @@ function registerIncludes(
   const atTheTop: string[] = [];
   /** The line of the include that is being read, in the reader of the document. */
   let current: string | undefined;
-  /** The lines of each open include, the last one first: only of those that can be
-   *  in the header, or in a cell of a table, which has a reader of its own. */
+  /** The lines of each open include, the last one first: only of those that have
+   *  includes, or that can be in the header or in a cell, which has its own reader. */
   const sources = new WeakMap<object, (string[] | undefined)[]>();
 
   /** The lines of the file at `depth`: how many come before the include, and each
@@ -359,21 +422,32 @@ function registerIncludes(
 
   /** Asciidoctor reads the lines of a block, and then the cells of a table in it. It
    *  does not know any more of which file they are, so the address says it. */
-  const withOrigin = (text: string | string[], path: string): string | string[] => {
-    const lines = Array.isArray(text) ? text : [text];
-    if (!lines.some((line) => line.search(IN_A_CELL) >= 0)) return text;
-    const number = origins.push(path) - 1;
-    const marked = lines.map((line) => line.replace(IN_A_CELL, `$&${notices.word}f${number}z`));
-    return Array.isArray(text) ? marked : marked[0]!;
+  const withOrigin = (text: string | string[], path: string, open: string): string | string[] => {
+    const lines = Array.isArray(text) ? text : text.split("\n");
+    const blocks = new Blocks(open);
+    const mark = `$&${notices.word}f${origins.push(path) - 1}z`;
+    const marked = lines.map((line) => (blocks.inTable(line) ? line.replace(IN_A_CELL, mark) : line));
+    return Array.isArray(text) ? marked : marked.join("\n");
+  };
+
+  /** What was read of the files that have includes. */
+  const read = new WeakMap<string[], { blocks: Blocks; next: number }>();
+
+  /** The block in which the include that is being read is, as `Blocks` has it. */
+  const openAt = (reader: any): string => {
+    const at = linesAt(reader, reader.includeStack.length);
+    if (!at) return "";
+    const state = read.get(at.key) ?? { blocks: new Blocks(), next: 0 };
+    read.set(at.key, state);
+    for (; state.next < at.before; state.next++) state.blocks.inTable(at.line(state.next));
+    return state.blocks.open;
   };
 
   /** The address as it is written: Asciidoctor gives it with the value of its
    *  attributes, and one of them can be a folder of the computer. */
-  const written = (doc: any, reader: any, target: string): string | undefined => {
+  const written = (doc: any, reader: any): string => {
     const at = reader === doc.reader ? undefined : linesAt(reader, reader.includeStack.length);
-    const address = addressIn(at ? at.line(at.before) : current)?.replace(origin, "");
-    // Without an attribute the two are the same, or it is the line of another one.
-    return address?.includes("{") || address === target ? address : undefined;
+    return (addressIn(at ? at.line(at.before) : current) ?? "").replace(origin, "");
   };
 
   /** What the lines of a file say of the header. Each one is looked at once. */
@@ -400,6 +474,15 @@ function registerIncludes(
     return true;
   };
 
+  registry.preprocessor(function (this: any) {
+    this.process((doc: any, reader: any) => {
+      cleaners.set(doc, (line) => line.replace(origin, ""));
+      // The document cannot change them, as in the library.
+      for (const values of [doc.attributes, doc._attributeOverrides]) Object.assign(values, placeOf(filePath));
+      return reader;
+    });
+  });
+
   registry.includeProcessor(function (this: any) {
     // Asciidoctor asks this just before it takes the line away.
     this.handles((doc: any, _target: string) => {
@@ -416,8 +499,8 @@ function registerIncludes(
       // A cell of a table can be a document of its own.
       for (let outer = doc.parentDocument; outer; outer = outer.parentDocument) level++;
 
-      const address = written(doc, reader, target);
-      let found = count.find(target, source, parents, level, address !== undefined && hasUnknownAttribute(doc, address));
+      const address = written(doc, reader);
+      let found = count.find(target, source, parents, level);
       if ("path" in found) {
         const { path, text } = found;
         const lines = selectLines(() => {
@@ -428,9 +511,14 @@ function registerIncludes(
         if (lines === null ? count.fits(text, path) : count.fits(lines.join("\n"))) {
           const depth = reader.includeStack.length;
           const given = lines === null ? attributes : { ...attributes, "partial-option": "" };
-          reader.pushInclude(withOrigin(lines ?? text, path), includeName(target), path, 1, given);
+          const shown = lines ?? text;
+          const includes = Array.isArray(shown) ? shown.some((line) => line.includes("include::")) : shown.includes("include::");
+          const block = includes ? openAt(reader) : "";
+          reader.pushInclude(includes ? withOrigin(shown, path, block) : shown, includeName(target), path, 1, given);
           const open = sources.get(reader)?.slice(0, depth) ?? [];
-          open[depth] = !doc._headerAttributes || reader !== doc.reader ? reader._lines.slice() : undefined;
+          const kept: string[] | undefined = includes || !doc._headerAttributes || reader !== doc.reader ? reader._lines.slice() : undefined;
+          open[depth] = kept;
+          if (kept) read.set(kept, { blocks: new Blocks(block), next: 0 });
           sources.set(reader, open);
           return;
         }
@@ -440,7 +528,7 @@ function registerIncludes(
       const { problem } = found;
       if (problem === null) return;
       if (problem !== "limit" && "optional-option" in attributes) return;
-      const mark = notices.add({ address: address ?? "", problem, source });
+      const mark = notices.add({ address, problem, source });
       // In the header a line of text would be the author, and before it, it would
       // take the title away.
       if (inHeader(doc, reader)) atTheTop.push(mark);

@@ -164,13 +164,18 @@ describe("an include outside the open folder", () => {
     }
   });
 
-  it("an attribute that does not exist gives the notice, and nothing is asked for", async () => {
+  it("a name with braces and no such attribute is asked for as it is written, after the rule", async () => {
     for (const convert of [app.convertAdoc, convertAdoc]) {
-      const { asked, readFile } = disk({});
-      const { html } = await convert({ filePath: "docs/main.adoc", fileContent: "x\n\ninclude::{nope}/x.adoc[]\n\ninclude::a{nope}.adoc[]", readFile });
-      expect(asked).toEqual([]);
+      const { asked, readFile } = disk({ "docs/users-{id}.adoc": "text of users" });
+      const { html } = await convert({
+        filePath: "docs/main.adoc", readFile: async (path) => (path.includes("{nope}") ? readFile(path).then(() => null) : readFile(path)),
+        fileContent: "x\n\ninclude::users-{id}.adoc[]\n\ninclude::{nope}/x.adoc[]\n\ninclude::../../{id}/x.adoc[]",
+      });
+      expect(asked).toEqual(["docs/users-{id}.adoc", "docs/{nope}/x.adoc"]);
+      expect(count(html, "text of users")).toBe(1);
       expect(html).toContain(notice("missing", "{nope}/x.adoc"));
-      expect(html).toContain(notice("missing", "a{nope}.adoc"));
+      expect(html).toContain(notice("outside", "../../{id}/x.adoc"));
+      expect(count(html, "include-notice")).toBe(2);
     }
   });
 
