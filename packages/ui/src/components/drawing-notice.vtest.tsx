@@ -503,7 +503,7 @@ describe("our own writes are no outside change", () => {
     expect([shapes(), noticeText()]).toEqual([["one", "mine", "more"], null]);
   });
 
-  it("the same drawing in two panes: the last stroke is the one that stays, as before", async () => {
+  it("the same drawing in two panes: the strokes of both stay (MRK-351)", async () => {
     const app = await mountApp();
     await open(app);
     app.manager.splitFromActive();
@@ -515,10 +515,10 @@ describe("our own writes are no outside change", () => {
     expect(shapes()).toEqual(["one", "left"]);
     await draw(1, "one", "right");
     await written();
-    expect([shapes(), noticeText(1)]).toEqual([["one", "right"], null]);
+    expect([shapes(), noticeText(1)]).toEqual([["one", "left", "right"], null]);
     await draw(0, "one", "left again");
     await written();
-    expect([shapes(), noticeText(0), noticeText(1)]).toEqual([["one", "left again"], null, null]);
+    expect([shapes(), noticeText(0), noticeText(1)]).toEqual([["one", "right", "left again"], null, null]);
   });
 });
 
@@ -537,7 +537,7 @@ describe("the notice is there, then", () => {
     expect([shapes(), noticeText(0), noticeText(1)]).toEqual([["one", "mine"], null, null]);
     await draw(1, "one", "right");
     await written();
-    expect([shapes(), noticeText(1)]).toEqual([["one", "right"], null]);
+    expect([shapes(), noticeText(1)]).toEqual([["one", "mine", "right"], null]);
   });
 
   it("both panes show it, and Use the one on disk in one shows it in both", async () => {
@@ -586,7 +586,7 @@ describe("the notice is there, then", () => {
     expect([app.saveErrors, noticeText(), shapes()]).toEqual([[], NOTICE, ["outside"]]);
   });
 
-  it("the other pane, which already showed the outside change, saves alone after Keep mine", async () => {
+  it("the other pane, which already showed the outside change, draws on top of what Keep mine wrote", async () => {
     const app = await mountApp();
     await open(app);
     app.manager.splitFromActive();
@@ -600,7 +600,7 @@ describe("the notice is there, then", () => {
     await press("Keep mine");
     await draw(1, "outside", "right");
     await written();
-    expect([shapes(), noticeText(0), noticeText(1)]).toEqual([["outside", "right"], null, null]);
+    expect([shapes(), noticeText(0), noticeText(1)]).toEqual([["one", "mine", "right"], null, null]);
   });
 
   it("a rename takes it along", async () => {
