@@ -124,6 +124,9 @@ fn answer<R: Runtime>(
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
     let html = || Response::builder().header("Content-Type", "text/html");
+    if address.ends_with("?slow") {
+        std::thread::sleep(Duration::from_millis(1500));
+    }
     let response = if let Some(rest) = address.strip_prefix("http://markdraw-preview.") {
         // The two lines of wry (`prepare_request` in webview2/mod.rs).
         let address = format!("markdraw-preview://{rest}");
@@ -391,6 +394,144 @@ fn pages_of_a_folder<R: Runtime, M: Manager<R>>(
             vec!["/ #part typed 7px .sheet data"],
             vec![document, "inside typed"]
         ]
+    );
+}
+
+/// What a page answers when it is asked for its images, as `printFrame` does in
+/// create-app-state.ts, and which ones it had before and after. The page of the
+/// test takes the place of the app, and never asks for the paper itself.
+const ASK_FOR_IMAGES: &str = r#"<!doctype html><body><script>
+    const frame = Object.assign(document.createElement("iframe"), { src: "PAGE" });
+    const there = () => Array.from(frame.contentDocument.images, (image) => image.naturalWidth).join();
+    frame.onload = () => {
+        const before = there();
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data }) => {
+            if (data === "ready") return port1.postMessage("images");
+            parent.postMessage([before, data, there()].join(" "), "*");
+        };
+        frame.contentWindow.postMessage("markdraw-print", "*", [port2]);
+    };
+    document.body.append(frame);
+    </script>"#;
+
+/// The images that are far below load when the app asks, before the paper.
+fn images_far_below<R: Runtime, M: Manager<R>>(
+    session: &Session<M>,
+    run: impl Fn(&Steps) -> Steps,
+) {
+    session.write(
+        "far/a.svg",
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='6'/>",
+    );
+    // Each page has addresses of its own: WebKit shows at once an image that it has in memory.
+    let page = |name: &str, last: &str| {
+        format!(
+            "<!doctype html><img src='a.svg?{name}-0'><div style='height: 20000px'></div>\
+             <img loading='lazy' src='a.svg?{name}-1'><img loading='lazy' src='{last}'>"
+        )
+    };
+    session.write("far/whole.html", &page("whole", "a.svg?whole-2"));
+    session.write("far/broken.html", &page("broken", "nothing.svg"));
+    let mut steps = Vec::new();
+    for name in ["whole", "broken"] {
+        let asks = ASK_FOR_IMAGES.replace("PAGE", &format!("{name}.html"));
+        session.write(&format!("far/ask-{name}.html"), &asks);
+        steps.push(vec![address(
+            &session.open("far", &format!("ask-{name}.html")),
+        )]);
+    }
+    assert_eq!(
+        run(&steps),
+        [["8,0,0 loaded 8,8,8"], ["8,0,0 missing 8,8,0"]]
+    );
+}
+
+#[test]
+#[ignore = "requires a display"]
+fn the_images_far_below_load_before_the_paper_in_webkit() {
+    in_its_own_program(|| {
+        let (app, window) = real_app();
+        images_far_below(&Session::new(&app, false), |steps| {
+            in_webkit(&window, steps)
+        });
+    });
+}
+
+#[test]
+#[ignore = "requires Chromium"]
+fn the_images_far_below_load_before_the_paper_in_chromium() {
+    let app = mock();
+    let session = Session::new(&app, true);
+    images_far_below(&session, |steps| in_chromium(app.handle(), steps));
+}
+
+/// The paper is asked for before the images came. A headless browser has no paper,
+/// and goes on at once, as when the person closes the dialog. After it each image is
+/// brought near the screen.
+const PRINT_TOO_EARLY: &str = r#"<!doctype html><body><script>
+    const frame = Object.assign(document.createElement("iframe"), { src: "late.html" });
+    const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+    frame.onload = () => {
+        const { port1, port2 } = new MessageChannel();
+        const images = Array.from(frame.contentDocument.images);
+        const look = () => images.map((image) => `${image.loading} ${image.naturalWidth}`).join();
+        port1.onmessage = async ({ data }) => {
+            if (data !== "ready") return;
+            port1.postMessage("images");
+            await wait(200);
+            const came = images.at(-2).naturalWidth;
+            images.at(-2).src = "a.svg?swapped?slow";
+            images.at(-1).src = "a.svg?other?slow";
+            await wait(100);
+            const during = look();
+            port1.postMessage("print");
+            await wait(300);
+            const after = look();
+            for (const image of images) {
+                image.scrollIntoView();
+                for (let turn = 0; turn < 40 && !image.naturalWidth; turn += 1) await wait(100);
+            }
+            parent.postMessage([came, during, after, look(), images.at(-1).src.split("?")[1]].join(" | "), "*");
+        };
+        frame.contentWindow.postMessage("markdraw-print", "*", [port2]);
+    };
+    document.body.append(frame);
+    </script>"#;
+
+/// An image that was stopped for the paper loads when the person scrolls to it.
+#[test]
+#[ignore = "requires Chromium"]
+fn the_images_that_the_paper_stopped_load_again_on_the_screen_in_chromium() {
+    let app = mock();
+    let session = Session::new(&app, true);
+    session.write(
+        "late/a.svg",
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='6'/>",
+    );
+    let far = "<div style='height: 20000px'></div>";
+    session.write(
+        "late/late.html",
+        &format!(
+            "<!doctype html>{far}<img loading='lazy' src='a.svg?1?slow'>\
+             {far}<img loading='lazy' srcset='a.svg?2?slow'>\
+             {far}<picture><source srcset='a.svg?3?slow'><img loading='lazy'></picture>\
+             {far}<img loading='lazy' src='a.svg?4'>\
+             {far}<img loading='lazy' src='a.svg?5?slow'>"
+        ),
+    );
+    session.write("late/ask.html", PRINT_TOO_EARLY);
+    let steps = vec![vec![address(&session.open("late", "ask.html"))]];
+    // The fourth one came, and got another address before the paper.
+    let five = |one: &str| [one; 5].join(",");
+    assert_eq!(
+        in_chromium(app.handle(), &steps),
+        [[format!(
+            "8 | {} | {} | {} | other",
+            five("eager 0"),
+            five("lazy 0"),
+            five("lazy 8")
+        )]]
     );
 }
 

@@ -153,6 +153,28 @@ describe("export-pdf: the document is ready when it is printed (MRK-298)", () =>
   );
 });
 
+/** The last message to the frame, the one that opens the dialog of the system, stops
+ *  here, once. It keeps what the page said to the app until then. */
+const stopThePrint = (tauri: TauriFixtures["tauri"]) =>
+  tauri.evalJs(
+    `(() => {
+      const Original = window.MessageChannel;
+      window.__mrk297Asked = '';
+      window.MessageChannel = function () {
+        window.MessageChannel = Original;
+        const channel = new Original();
+        const post = channel.port1.postMessage.bind(channel.port1);
+        channel.port1.postMessage = (message) => {
+          if (message !== 'print') return post(message);
+          window.__mrk308AtPrint = (window.__mrk308Said ?? []).join();
+          window.__mrk297Asked = 'print';
+        };
+        return channel;
+      };
+      return 'waiting';
+    })()`,
+  );
+
 describe("export-pdf: a .html file in the preview (MRK-297)", () => {
   test(
     "export-pdf: the page answers from its frame, and it is the one asked to print",
@@ -162,24 +184,41 @@ describe("export-pdf: a .html file in the preview (MRK-297)", () => {
       const ready = () => tauri.evalJs(`(() => String(!!document.querySelector('iframe.html-preview-frame[data-ready]')))()`).then(String);
       await expect.poll(ready, { timeout: 20_000 }).toBe("true");
       await takeThePaper(tauri);
-      // The last message, the one that opens the dialog of the system, stops here.
-      await tauri.evalJs(
-        `(() => {
-          const Original = window.MessageChannel;
-          window.__mrk297Asked = '';
-          window.MessageChannel = function () {
-            window.MessageChannel = Original;
-            const channel = new Original();
-            channel.port1.postMessage = (message) => { window.__mrk297Asked = String(message); };
-            return channel;
-          };
-          return 'waiting';
-        })()`,
-      );
+      await stopThePrint(tauri);
       await screen.getByRole("button", "Menu").tap();
       await screen.getByRole("menuitem", "Export PDF").tap();
       await expect.poll(() => tauri.evalJs(`(() => window.__mrk297Asked)()`).then(String), { timeout: 10_000 }).toBe("print");
       expect(String(await tauri.evalJs(`(() => String(window.__mrk291Paper === undefined))()`))).toBe("true");
+    },
+  );
+
+  test(
+    "export-pdf: an image far below, which the page did not load yet, is there when it is printed (MRK-308)",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, workspace }) => {
+      writeFileSync(join(workspace, "far.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='6'/>");
+      writeFileSync(
+        join(workspace, "far.html"),
+        `<!doctype html><p>top</p><div style="height: 20000px"></div><img loading="lazy" src="far.svg" onload="parent.postMessage('far image', '*')">`,
+      );
+      const said = () => tauri.evalJs(`(() => window.__mrk308Said.join())()`).then(String);
+      await tauri.evalJs(
+        `(() => {
+          window.__mrk308Said = [];
+          window.addEventListener('message', (event) => { if (event.data === 'far image') window.__mrk308Said.push(event.data); });
+          return 'listening';
+        })()`,
+      );
+      await screen.getByRole("navigation").getByText("far.html").tap();
+      const ready = () => tauri.evalJs(`(() => String(!!document.querySelector('iframe.html-preview-frame[data-ready]')))()`).then(String);
+      await expect.poll(ready, { timeout: 20_000 }).toBe("true");
+      expect(await said()).toBe("");
+      await stopThePrint(tauri);
+      await screen.getByRole("button", "Menu").tap();
+      await screen.getByRole("menuitem", "Export PDF").tap();
+      await expect.poll(() => tauri.evalJs(`(() => window.__mrk297Asked)()`).then(String), { timeout: 10_000 }).toBe("print");
+      expect(String(await tauri.evalJs(`(() => window.__mrk308AtPrint)()`))).toBe("far image");
+      await expect(screen.getByText(/is not complete on the paper/)).not.toBeVisible();
     },
   );
 });
