@@ -8,9 +8,11 @@
 //! one in both windows, before tao. The answer to the first one is immediate, so it
 //! comes from what the page told beforehand (`session_unsaved`).
 //!
-//! Windows asks the processes by level, the highest one first, and in no known order
-//! within one. The ones of WebView2 have the usual level or less, so the app takes a
-//! higher one (`be_asked_first`): the page that must answer is then still there.
+//! Windows ends the processes by level, the highest one first. A no holds only the
+//! levels below: in a real shut down, half of the processes of WebView2, which have the
+//! usual level or less, ended right after the app of the same level said no, and the
+//! page never answered. So the app takes a higher one (`be_asked_first`): the page that
+//! must answer is then still there.
 //!
 //! No call to the page is made inside a message: the system sent it, and some calls
 //! of COM are refused there. A thread makes them, through the event loop.
@@ -54,9 +56,13 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 const MAIN: usize = 0;
 const TAO: usize = 1;
 
+/// `watch` asks for it, so an app that does not call `be_asked_first` does not compile.
+/// No test can see that call missing: only a real shut down ends the page.
+pub struct AskedFirst(());
+
 /// Windows asks this process about the end of the session before the ones of the page,
 /// and before the programs that the app starts. Call it before there is a window.
-pub fn be_asked_first() {
+pub fn be_asked_first() -> AskedFirst {
     // SAFETY: two numbers, for this process only.
     if unsafe { SetProcessShutdownParameters(LEVEL, 0) } == 0 {
         eprintln!(
@@ -64,10 +70,11 @@ pub fn be_asked_first() {
             std::io::Error::last_os_error()
         );
     }
+    AskedFirst(())
 }
 
 /// For the whole life of both windows. Call it on the main thread, which has them.
-pub fn watch(app: &AppHandle) {
+pub fn watch(app: &AppHandle, _: AskedFirst) {
     let _ = APP.set(app.clone());
     let is_watched = |window: Option<HWND>, which: usize| {
         window.is_some_and(|window| {

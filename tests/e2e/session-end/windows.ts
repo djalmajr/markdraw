@@ -185,7 +185,8 @@ async function staysUntilThePersonEndsIt(app: App, windows: Windows): Promise<st
   return `stayed for 5 s, and ${await endsInTime(app, since)}`;
 }
 
-/** Ends the processes of the page, as Windows can do before it asks the app. */
+/** Ends the processes of the page: in a real shut down, Windows ended half of them after
+ *  the app of the same level had said no. */
 async function endPage(app: App, windows: Windows): Promise<void> {
   // What the page told last is on its way for a moment.
   await Bun.sleep(500);

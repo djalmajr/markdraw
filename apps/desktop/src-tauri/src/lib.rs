@@ -2101,7 +2101,7 @@ fn disable_main_window_native_drag_drop(config: &mut tauri::utils::config::Confi
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
-    win_quit::be_asked_first();
+    let asked_first = win_quit::be_asked_first();
 
     // WebKitGTK's DMA-BUF renderer alternates between old and new frames on
     // NVIDIA drivers (tabs, tree and outline flickered between two states).
@@ -2281,7 +2281,7 @@ pub fn run() {
                 let _ = window.set_decorations(false);
             }
             #[cfg(windows)]
-            win_quit::watch(app.handle());
+            win_quit::watch(app.handle(), asked_first);
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(error) = page_ends::watch(&window) {
