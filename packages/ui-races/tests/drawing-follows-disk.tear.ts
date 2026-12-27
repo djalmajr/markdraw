@@ -26,7 +26,7 @@
 // 7. notice-with-nothing-unsaved: and only when the board has something that was not saved.
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import type { VirtualHostClock } from "@anomaly/tear/host";
-import { createDrawingFiles, createSceneMarks, hasToldAll, type DrawingFile } from "../../../apps/desktop/src/components/drawing-files.ts";
+import { createDrawingFiles, createSceneMarks, hasToldAll, type DrawingBoard, type DrawingFile } from "../../../apps/desktop/src/components/drawing-files.ts";
 
 const PATH = "/ws/one.excalidraw";
 const MAX_STEPS = 95;
@@ -71,7 +71,7 @@ interface App {
   repeat?: ReturnType<typeof setTimeout>;
   loadedAt: number;
   delay: number;
-  marks: ReturnType<typeof createSceneMarks>;
+  marks: ReturnType<typeof createSceneMarks<DrawingBoard>>;
   /** The pictures of the board. */
   pictures: Record<string, unknown>;
   /** The scene that is on its way to the board. */
@@ -106,11 +106,8 @@ interface Snap {
 
 /** A report of the page, as `save` of the drawing takes it (excalidraw-frame.tsx). */
 function report(app: App) {
-  const { scene, of } = app.marks.read({ elements: app.board, files: app.pictures });
-  // The notice is open for a stroke that the page dropped, and the person draws on over
-  // the board without it: only what is on the board is saved.
-  if (of === "last" && app.files.isHeld(PATH)) app.strokes = app.strokes.filter((one) => has(app.board, one));
-  if (of !== "repeat") app.file.change(text(scene.elements as Shape[]), of === "older");
+  const { scene, of, board } = app.marks.read({ elements: app.board, files: app.pictures });
+  if (of !== "repeat") app.file.change(text(scene.elements as Shape[]), board);
 }
 
 /** `send` of the guest. */
@@ -134,7 +131,7 @@ const appHost = host<App, Act, void, Snap>({
     const start = [shape("start")];
     const app = {
       clock: ctx.clock!, disk: text(start), board: start, told: start, isDown: false, loadedAt: 0, saved: text(start),
-      delay: 0, marks: createSceneMarks(), pictures: {}, sent: [],
+      delay: 0, marks: createSceneMarks<DrawingBoard>(), pictures: {}, sent: [],
       strokes: [], known: new Set([text(start)]), count: 0, hasDrawn: false, settled: false, chosen: false, problems: [],
     } as unknown as App;
     app.files = createDrawingFiles({
@@ -146,7 +143,6 @@ const appHost = host<App, Act, void, Snap>({
         app.saved = content;
       },
     });
-    app.marks.give({ elements: start });
     /** The board takes a scene, as `applyWaiting` and `mergeScene` of the guest do: what
      *  the person did and the app may not have stays on top of it, and is told again. */
     const take = (scene: Scene) => {
@@ -172,7 +168,7 @@ const appHost = host<App, Act, void, Snap>({
       if (text(app.board) !== text(shapes)) app.timer = setTimeout(() => tell(app), 80);
     };
     const show = (shapes: Shape[]) => {
-      const scene = app.marks.give({ elements: shapes });
+      const scene = app.marks.give({ elements: shapes }, app.file.board());
       clearTimeout(app.coming?.timer);
       if (app.delay === 0) take(scene);
       else app.coming = { scene, timer: setTimeout(() => take(scene), app.delay) };
@@ -196,6 +192,7 @@ const appHost = host<App, Act, void, Snap>({
       },
     });
     await app.file.read();
+    app.pictures = { ...app.marks.give({ elements: start }, app.file.board()).files };
     return app;
   },
   act: async (app, a) => {

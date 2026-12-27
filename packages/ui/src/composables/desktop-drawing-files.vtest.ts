@@ -42,6 +42,8 @@ const onDisk = (path: string): string[] | null => {
   const content = disk.get(path);
   return content === undefined ? null : (JSON.parse(content) as { elements: { id: string }[] }).elements.map(({ id }) => id);
 };
+/** The one picture that the app adds to a scene with none: its mark. */
+const MARKED = expect.toSatisfy((files: object) => Object.keys(files).length === 1 && Object.keys(files)[0]!.startsWith("scene-"));
 const NOTICE = "Could not open this drawing. No change was made to the file. Reason: ";
 
 let disk: Map<string, string>;
@@ -1101,7 +1103,7 @@ describe("what stays as it was", () => {
     }), host));
     await settle();
     const guest = host.querySelector("z-frame") as unknown as Guest;
-    expect(guest.drawingData).toEqual(scene("draft"));
+    expect(guest.drawingData).toEqual({ ...scene("draft"), files: MARKED });
     await guest.save(scene("draft", "drawn"));
     await written();
     expect(onScene.mock.calls).toEqual([[scene("draft", "drawn")]]);
@@ -1796,6 +1798,129 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       expect([onDisk(PATH), page.ids(), isHeld()]).toEqual([["one", "late"], ["one", "late"], false]);
     });
 
+    it("the host reads the same new text twice before a slow page takes it: a new stroke does not replace it in silence", async () => {
+      const t = frame();
+      await settle();
+      const page = pageOf(t.guest());
+      page.delay = 2_000;
+      disk.set(PATH, text("generated"));
+      for (const token of [1, 2]) {
+        t.setToken(token);
+        await pass(1);
+      }
+      expect(page.given).toHaveLength(2);
+      page.stroke("late");
+      page.tell();
+      await pass(3_500);
+      expect([onDisk(PATH), isHeld()]).toEqual([["generated"], true]);
+      drawingFiles.replaced(PATH);
+    });
+
+    it("a stroke that is undone before the scene comes opens no notice", async () => {
+      const { page } = await saved(2_000);
+      await give(page, text("second"));
+      const was = page.canvas;
+      page.stroke("late");
+      page.tell();
+      await pass(50);
+      expect(drawingFiles.isUnsaved(PATH)).toBe(true);
+      page.draw(was);
+      await pass(3_500);
+      expect([onDisk(PATH), page.ids(), isHeld(), drawingFiles.isUnsaved(PATH)]).toEqual([["second"], ["second"], false, false]);
+    });
+
+    it("the person draws on with the notice open for a dropped stroke: the notice stays, and both are in Keep mine", async () => {
+      const { page } = await saved(2_000);
+      await give(page, text("second"));
+      page.stroke("late");
+      page.tell();
+      await pass(3_500);
+      expect(isHeld()).toBe(true);
+      page.delay = 0;
+      page.stroke("next");
+      await written();
+      expect([onDisk(PATH), isHeld()]).toEqual([["second"], true]);
+      await drawingFiles.keep(PATH);
+      await written();
+      expect([onDisk(PATH), page.ids(), isHeld()]).toEqual([["first", "mine", "late", "next"], ["first", "mine", "late", "next"], false]);
+    });
+
+    it("the same, with a dropped change of a shape that the new file does not have", async () => {
+      const { page } = await saved(0);
+      page.edit("mine", { x: 0 });
+      await written();
+      page.delay = 2_000;
+      await give(page, text("second"));
+      page.edit("mine", { x: 5 });
+      page.tell();
+      await pass(3_500);
+      expect([page.ids(), isHeld()]).toEqual([["second"], true]);
+      page.delay = 0;
+      page.stroke("next");
+      await written();
+      expect([onDisk(PATH), isHeld()]).toEqual([["second"], true]);
+      expect(drawingFiles.heldChanges().map(({ scene: held }) => JSON.parse(held).elements)).toEqual([[{ id: "first" }, { id: "mine", x: 5 }, { id: "next" }]]);
+      drawingFiles.replaced(PATH);
+    });
+
+    it("a dropped change of a shape that the other program changed too: the person draws on, and the notice stays", async () => {
+      const { page } = await saved(0);
+      page.edit("mine", { x: 0, version: 1 });
+      await written();
+      page.delay = 2_000;
+      await give(page, JSON.stringify({ elements: [{ id: "first" }, { id: "mine", x: 70, version: 9, index: "a1" }], appState: {}, files: {} }));
+      page.edit("mine", { x: 5, version: 2 });
+      page.tell();
+      await pass(3_500);
+      expect(isHeld()).toBe(true);
+      page.delay = 0;
+      page.stroke("next");
+      await written();
+      expect([JSON.parse(disk.get(PATH)!).elements[1].x, onDisk(PATH), isHeld()]).toEqual([70, ["first", "mine"], true]);
+      drawingFiles.replaced(PATH);
+    });
+
+    it("a repeat while the assistant is drawing its diagram: the file of the other program stays", async () => {
+      const { page, t } = await saved(25);
+      const slow = gate();
+      t.pane.guest()!.applyMermaid = async () => {
+        await slow.promise;
+        return { ok: false, mode: "append", added: 0, removed: 0, error: "x" };
+      };
+      const work = t.apis.get(PATH)!.applyMermaid({ mermaid: "graph TD", mode: "append" });
+      await give(page, text("second"));
+      page.tell();
+      await written();
+      expect([savedShapes(), onDisk(PATH), isHeld()]).toEqual([[["first", "mine"]], ["second"], false]);
+      slow.open();
+      await work;
+    });
+
+    it("the person opens a file on the board from its own menu, which takes every picture away: no notice", async () => {
+      const { page } = await saved(0);
+      outside(text("second"));
+      await pass(121);
+      expect(page.ids()).toEqual(["second"]);
+      page.pictures = {};
+      page.draw([{ id: "opened" }]);
+      await written();
+      expect([onDisk(PATH), isHeld()]).toEqual([["opened"], false]);
+    });
+
+    it("after many scenes the page has the names of eight marks, not one for each", async () => {
+      const { page } = await opened();
+      const names = new Set<string>();
+      for (let i = 0; i < 20; i += 1) {
+        outside(text(`theirs-${i}`));
+        await pass(130);
+        for (const name of Object.keys(page.pictures)) names.add(name);
+      }
+      expect([page.given.length, names.size]).toEqual([20, 8]);
+      page.stroke("mine");
+      await written();
+      expect([onDisk(PATH), isHeld()]).toEqual([["theirs-19", "mine"], false]);
+    });
+
     it("with a new stroke, and the drawing is closed at once: the file stays, and the stroke waits for the choice", async () => {
       const { page, t } = await saved(25);
       await give(page, text("second"));
@@ -2250,6 +2375,454 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
     await written();
     expect(page.ids()).toEqual(["theirs"]);
   });
+
+  describe("in both panes it stays one drawing (MRK-351)", () => {
+    type Page = ReturnType<typeof pageOf>;
+    /** Longer than a save, the question to the other page, and the 1 s of a repeat. */
+    const shared = () => pass(3_500);
+    const shape = (id: string, more: object = {}) => ({ id, x: 0, version: 1, versionNonce: 1, ...more });
+    const drawing = (elements: object[], more: object = {}) => JSON.stringify({ type: "excalidraw", version: 2, source: "x", appState: {}, files: {}, ...more, elements });
+    const saved = () => JSON.parse(disk.get(PATH)!) as { elements: { id: string }[]; appState: Record<string, unknown>; files: object };
+
+    async function both(content?: string) {
+      if (content) disk.set(PATH, content);
+      const t = await app();
+      await t.open(one);
+      t.paneManager.splitFromActive();
+      await settle();
+      const other = t.show(1);
+      await t.open(one);
+      return { t, other, left: pageOf(t.pane.guest()), right: pageOf(other.guest()) };
+    }
+    /** The file and both boards have these shapes, in this order, and nothing waits. */
+    function expectAll(pages: Page[], ...ids: string[]) {
+      expect([onDisk(PATH), ...pages.map((page) => page.ids()), isHeld(), drawingFiles.isUnsaved(PATH)]).toEqual([ids, ...pages.map(() => ids), false, false]);
+    }
+
+    it("both undo before the save: both show the file", async () => {
+      const { left, right } = await both(text("one", "two"));
+      const start = right.canvas;
+      left.draw(left.canvas.slice(0, 1));
+      left.tell();
+      right.draw(right.canvas.slice(0, 1));
+      right.tell();
+      await pass(50);
+      right.draw(start);
+      right.tell();
+      await shared();
+      expectAll([left, right], "one", "two");
+    });
+
+    it("one deletes a picture that the other copied: the copy keeps it", async () => {
+      const files = { p: { id: "p", mimeType: "image/png", dataURL: "data:image/png;base64,p" } };
+      const { left, right } = await both(drawing([shape("i", { type: "image", fileId: "p" })], { files }));
+      right.draw([...right.canvas, shape("copy", { type: "image", fileId: "p" }) as never]);
+      await pass(90);
+      left.pictures = Object.fromEntries(Object.entries(left.pictures).filter(([id]) => id !== "p"));
+      left.draw([]);
+      await shared();
+      expectAll([left, right], "copy");
+      expect(saved().files).toEqual(files);
+    });
+
+    it("a stroke of one, and a delete in the other while the board still waits for its scene: both are kept", async () => {
+      const { left, right } = await both(text("one", "two"));
+      left.stroke("a");
+      left.delay = right.delay = 600;
+      await pass(700);
+      left.stroke("b");
+      // The save has just ended, and the scene of the first stroke is still on its way.
+      await pass(490);
+      right.draw(right.canvas.filter(({ id }) => id !== "one"));
+      right.tell();
+      await pass(9_000);
+      expectAll([left, right], "two", "a", "b");
+    });
+
+    it("a stroke of one shows in the other, once, and is written once", async () => {
+      const { left, right } = await both();
+      Object.assign(right.appState, { scrollX: 40, zoom: { value: 2 }, selectedElementIds: { one: true } });
+      left.stroke("a");
+      await shared();
+      expectAll([left, right], "one", "a");
+      expect([writes().length, left.given.length, right.given.length]).toEqual([1, 0, 1]);
+      expect(right.appState).toMatchObject({ scrollX: 40, zoom: { value: 2 }, selectedElementIds: { one: true } });
+      expect(Object.keys(right.given[0]!.appState!)).toEqual(["viewBackgroundColor"]);
+      // The page repeats what it got, and nobody answers.
+      right.tell();
+      left.tell();
+      await pass(20_000);
+      expect([writes().length, left.given.length, right.given.length]).toEqual([1, 0, 1]);
+    });
+
+    for (const [what, wait] of [["one after the other is saved", 3_500], ["before the other board follows", 500], ["before the first save", 100], ["at the same time", 0]] as const) {
+      it(`strokes in both are all kept: ${what}`, async () => {
+        const { left, right } = await both();
+        left.stroke("a");
+        await pass(wait);
+        right.stroke("b");
+        await pass(wait);
+        left.stroke("c");
+        await shared();
+        const ids = onDisk(PATH)!;
+        expect([...ids].sort()).toEqual(["a", "b", "c", "one"]);
+        expectAll([left, right], ...ids);
+        const count = writes().length;
+        expect(count).toBeLessThanOrEqual(3);
+        await pass(20_000);
+        expect(writes().length).toBe(count);
+      });
+    }
+
+    for (const delay of [25, 2_000]) {
+      it(`a stroke while the scene of the other is on its way, ${delay} ms: kept, with no question`, async () => {
+        const { left, right } = await both();
+        right.delay = delay;
+        left.stroke("a");
+        await pass(650);
+        expect([right.given.length, right.ids()]).toEqual([1, delay === 25 ? ["one", "a"] : ["one"]]);
+        right.stroke("b");
+        right.tell();
+        await pass(8_000);
+        expectAll([left, right], "one", "a", "b");
+      });
+    }
+
+    it("the person has the pointer down in one: it takes the stroke of the other after it", async () => {
+      const { left, right } = await both();
+      right.appState.cursorButton = "down";
+      left.stroke("a");
+      await shared();
+      expect(right.ids()).toEqual(["one"]);
+      right.appState.cursorButton = "up";
+      right.stroke("b");
+      await shared();
+      expectAll([left, right], "one", "a", "b");
+    });
+
+    it("the other pane shows another tab: it has the strokes when the person comes back", async () => {
+      const { t, other, left } = await both();
+      await t.open(two);
+      left.stroke("a");
+      await shared();
+      await t.open(one);
+      expect(other.shapes()).toEqual(["one", "a"]);
+    });
+
+    describe("both changed the same shape", () => {
+      const changes = {
+        "the higher version, told first": [{ x: 1, version: 5 }, { x: 2, version: 3 }, 1],
+        "the higher version, told last": [{ x: 1, version: 3 }, { x: 2, version: 5 }, 2],
+        "the lower nonce with one version, told first": [{ x: 1, version: 3, versionNonce: 4 }, { x: 2, version: 3, versionNonce: 9 }, 1],
+        "the lower nonce with one version, told last": [{ x: 1, version: 3, versionNonce: 9 }, { x: 2, version: 3, versionNonce: 4 }, 2],
+      } as const;
+      for (const [what, [first, second, x]] of Object.entries(changes)) {
+        it(`${what}, wins, in both`, async () => {
+          const { left, right } = await both(drawing([shape("s"), shape("other")]));
+          left.edit("s", first);
+          await pass(90);
+          right.edit("s", second);
+          await shared();
+          expectAll([left, right], "s", "other");
+          expect([saved().elements[0], left.canvas[0], right.canvas[0]]).toEqual([1, 2, 3].map(() => expect.objectContaining({ id: "s", x })));
+        });
+      }
+
+      it("one loses, and then the winner undoes its change: both show the shape as the file has it", async () => {
+        const { left, right } = await both(drawing([shape("s")]));
+        left.edit("s", { x: 1, version: 5 });
+        await pass(500);
+        expect(saved().elements[0]).toMatchObject({ x: 1 });
+        right.edit("s", { x: 2, version: 3 });
+        right.tell();
+        left.edit("s", { x: 0, version: 6 });
+        left.tell();
+        await shared();
+        expect([saved().elements[0], left.canvas[0], right.canvas[0]]).toEqual([1, 2, 3].map(() => expect.objectContaining({ x: 0 })));
+      });
+
+      it("the page fills in the fields that the file leaves out: only a real change counts", async () => {
+        const { left, right } = await both(drawing([shape("s", { version: 5 })]));
+        // The version of a file that a board follows does not reach it: this one counts from 1.
+        left.edit("s", { x: 9, version: 2, locked: false });
+        await pass(90);
+        right.edit("s", { locked: false });
+        right.stroke("b");
+        await shared();
+        expect(saved().elements[0]).toMatchObject({ x: 9 });
+        expectAll([left, right], "s", "b");
+      });
+
+      it("only one changed it: its change stays, whatever the version of the other", async () => {
+        const { left, right } = await both(drawing([shape("s", { version: 1 })]));
+        left.edit("s", { x: 7, version: 2 });
+        await pass(90);
+        // The canvas counts by itself.
+        right.edit("s", { version: 9 });
+        right.stroke("b");
+        await shared();
+        expect([saved().elements[0], onDisk(PATH)]).toEqual([expect.objectContaining({ x: 7 }), ["s", "b"]]);
+        expectAll([left, right], "s", "b");
+      });
+    });
+
+    describe("what one takes away", () => {
+      it("does not come back by the next stroke of the other", async () => {
+        const { left, right } = await both(text("one", "gone"));
+        left.draw(left.canvas.slice(0, 1));
+        await pass(90);
+        right.stroke("b");
+        await shared();
+        expectAll([left, right], "one", "b");
+      });
+
+      for (const [what, order] of [["then", [0, 1]], ["after", [1, 0]]] as const) {
+        it(`does not come back when the other changes it ${what}`, async () => {
+          const { left, right } = await both(drawing([shape("one"), shape("gone")]));
+          const acts = [() => left.draw(left.canvas.slice(0, 1)), () => right.edit("gone", { x: 9, version: 8 })];
+          acts[order[0]]!();
+          await pass(90);
+          acts[order[1]]!();
+          await shared();
+          expectAll([left, right], "one");
+        });
+      }
+
+      it("an undo takes away only its own stroke, saved or not", async () => {
+        const { left, right } = await both();
+        const start = left.canvas;
+        left.stroke("a");
+        await pass(90);
+        right.stroke("b");
+        await pass(90);
+        left.draw(start);
+        await shared();
+        expectAll([left, right], "one", "b");
+        const before = right.canvas;
+        right.stroke("c");
+        await pass(500);
+        left.stroke("d");
+        await pass(90);
+        right.draw(before);
+        await shared();
+        expectAll([left, right], "one", "b", "d");
+      });
+
+      it("an undo of the delete brings it back", async () => {
+        const { left, right } = await both(text("one", "two"));
+        const start = left.canvas;
+        left.draw(start.slice(0, 1));
+        await shared();
+        expectAll([left, right], "one");
+        left.draw(start);
+        await shared();
+        expectAll([left, right], "one", "two");
+      });
+    });
+
+    for (const isFirst of [true, false]) {
+      it(`the order of one, told ${isFirst ? "first" : "last"}, and the new shapes of the other, are kept`, async () => {
+        const { left, right } = await both(text("a", "b", "c"));
+        const acts = [() => left.draw([left.canvas[2]!, left.canvas[0]!, left.canvas[1]!]), () => right.draw([right.canvas[0]!, { id: "new" }, ...right.canvas.slice(1), { id: "last" }])];
+        if (!isFirst) acts.reverse();
+        acts[0]!();
+        await pass(90);
+        acts[1]!();
+        await shared();
+        expectAll([left, right], "c", "a", "new", "b", "last");
+      });
+    }
+
+    it("the pictures of both are kept, and one that was taken away stays away", async () => {
+      const picture = (id: string) => ({ [id]: { id, mimeType: "image/png", dataURL: `data:image/png;base64,${id}` } });
+      const { left, right } = await both(drawing([shape("one")], { files: { ...picture("old"), ...picture("kept") } }));
+      const { old: _old, ...rest } = left.pictures;
+      left.pictures = { ...rest, ...picture("p1") };
+      left.draw([...left.canvas, { id: "i1", type: "image", fileId: "p1" }]);
+      await pass(90);
+      right.pictures = { ...right.pictures, ...picture("p2") };
+      right.draw([...right.canvas, { id: "i2", type: "image", fileId: "p2" }]);
+      await shared();
+      expectAll([left, right], "one", "i1", "i2");
+      expect(saved().files).toEqual({ ...picture("kept"), ...picture("p1"), ...picture("p2") });
+      for (const page of [left, right]) expect(page.pictures).toMatchObject({ ...picture("p1"), ...picture("p2") });
+    });
+
+    it("the background that was told last is in both, and a stroke of the other does not bring the old one back", async () => {
+      const { left, right } = await both();
+      const backgrounds = () => [saved().appState.viewBackgroundColor, left.settings().viewBackgroundColor, right.settings().viewBackgroundColor];
+      left.appState.viewBackgroundColor = "#ffc9c9";
+      left.stroke("a");
+      await pass(90);
+      right.stroke("b");
+      await shared();
+      expect(backgrounds()).toEqual(["#ffc9c9", "#ffc9c9", "#ffc9c9"]);
+      right.appState.viewBackgroundColor = "#b2f2bb";
+      right.stroke("c");
+      await shared();
+      expect(backgrounds()).toEqual(["#b2f2bb", "#b2f2bb", "#b2f2bb"]);
+      // Only the background, in the same moment in both.
+      left.appState.viewBackgroundColor = "#a5d8ff";
+      left.tell();
+      right.appState.viewBackgroundColor = "#ffec99";
+      right.tell();
+      await shared();
+      expect(backgrounds()).toEqual(["#ffec99", "#ffec99", "#ffec99"]);
+      expectAll([left, right], "one", "a", "b", "c");
+    });
+
+    describe("another program changed the file, and one has a stroke", () => {
+      async function held() {
+        const panes = await both();
+        panes.left.stroke("a");
+        await pass(90);
+        outside(text("theirs"));
+        await shared();
+        expect([onDisk(PATH), panes.left.ids(), panes.right.ids(), isHeld()]).toEqual([["theirs"], ["one", "a"], ["one", "a"], true]);
+        return panes;
+      }
+
+      it("both show it, and what both draw then; Keep mine writes all of it", async () => {
+        const { left, right } = await held();
+        right.stroke("b");
+        await shared();
+        left.stroke("c");
+        await shared();
+        expect([onDisk(PATH), left.ids(), right.ids(), isHeld(), writes()]).toEqual([["theirs"], ["one", "a", "b", "c"], ["one", "a", "b", "c"], true, []]);
+        await drawingFiles.keep(PATH);
+        await shared();
+        expectAll([left, right], "one", "a", "b", "c");
+        expect(writes().length).toBe(1);
+        right.stroke("d");
+        await shared();
+        expectAll([left, right], "one", "a", "b", "c", "d");
+      });
+
+      it("Use the one on disk: both show it, and the next strokes go on top", async () => {
+        const { left, right } = await held();
+        await drawingFiles.useDisk(PATH, async () => true);
+        await shared();
+        expectAll([left, right], "theirs");
+        right.stroke("b");
+        await pass(90);
+        left.stroke("c");
+        await shared();
+        expectAll([left, right], "theirs", "b", "c");
+      });
+
+      it("the other had taken the file already, and draws on it: nothing is lost before the choice", async () => {
+        const { left, right } = await both();
+        left.appState.cursorButton = "down";
+        outside(text("theirs"));
+        await pass(130);
+        expect([left.ids(), right.ids()]).toEqual([["one"], ["theirs"]]);
+        left.appState.cursorButton = "up";
+        left.stroke("a");
+        left.tell();
+        right.stroke("b");
+        right.tell();
+        await shared();
+        expect([onDisk(PATH), left.ids(), right.ids(), isHeld()]).toEqual([["theirs"], ["one", "a", "b"], ["one", "a", "b"], true]);
+        drawingFiles.replaced(PATH);
+      });
+    });
+
+    it("the disk refuses the save: both show the stroke, and both strokes are saved when it takes them", async () => {
+      const { left, right } = await both();
+      before = (command) => { if (command === "write_file") throw "locked"; };
+      left.stroke("a");
+      await shared();
+      expect([onDisk(PATH), right.ids(), drawingFiles.isUnsaved(PATH)]).toEqual([["one"], ["one", "a"], true]);
+      right.stroke("b");
+      await shared();
+      expect([onDisk(PATH), left.ids()]).toEqual([["one"], ["one", "a", "b"]]);
+      before = () => {};
+      await pass(10_000);
+      expectAll([left, right], "one", "a", "b");
+    });
+
+    it("the assistant draws in one: the other has it, with its own stroke", async () => {
+      const { t, left, right } = await both();
+      const api = t.apis.get(PATH)!;
+      const guest = t.paneManager.panes().length === 2 ? document.querySelectorAll("z-frame") : [];
+      for (const [at, page] of [left, right].entries()) {
+        (guest[at] as unknown as Guest).applyMermaid = async () => {
+          page.canvas = [...page.canvas, { id: "diagram" }];
+          page.tell();
+          return { ok: true };
+        };
+      }
+      expect(await api.applyMermaid({ mermaid: "graph TD", mode: "append" })).toEqual({ ok: true });
+      left.stroke("a");
+      await shared();
+      const ids = onDisk(PATH)!;
+      expect([...ids].sort()).toEqual(["a", "diagram", "one"]);
+      expectAll([left, right], ...ids);
+    });
+
+    it("the assistant writes the file: both read it, and a stroke of each goes on top", async () => {
+      const panes = [frame(), frame()] as const;
+      await settle();
+      const [left, right] = [pageOf(panes[0].guest()), pageOf(panes[1].guest())];
+      left.stroke("a");
+      await pass(90);
+      right.stroke("b");
+      await pass(90);
+      // As the app does it (`generateExcalidrawDiagram`).
+      await drawingFiles.saveFile(PATH);
+      for (const pane of panes) pane.setSuppressed(true);
+      const result = await writeGeneratedDrawing({ absPath: PATH, rel: "one.excalidraw", root: "/a" }, { elements: [{ id: "generated" }] }, "append", {
+        readFileByPath: async () => disk.get(PATH) ?? null, createFile: async () => {}, writeFile: async (path, content) => { disk.set(path, content); },
+      });
+      expect(result).toMatchObject({ ok: true });
+      for (const pane of panes) pane.setToken(1);
+      await pass(1);
+      for (const pane of panes) pane.setSuppressed(false);
+      event();
+      await pass(1);
+      left.stroke("c");
+      await pass(90);
+      right.stroke("d");
+      await shared();
+      expectAll([left, right], "one", "a", "b", "generated", "c", "d");
+    });
+
+    it("the host dropped a stroke, and the other pane saves one: told again, the first one is saved too", async () => {
+      const panes = [frame(), frame()] as const;
+      await settle();
+      const [left, right] = [pageOf(panes[0].guest()), pageOf(panes[1].guest())];
+      left.stroke("a");
+      await pass(90);
+      for (const isSuppressed of [true, false]) {
+        for (const pane of panes) pane.setSuppressed(isSuppressed);
+        await pass(1);
+      }
+      expect(drawingFiles.isUnsaved(PATH)).toBe(false);
+      right.stroke("b");
+      await pass(500);
+      expect(onDisk(PATH)).toEqual(["one", "b"]);
+      left.tell();
+      await shared();
+      expectAll([left, right], "one", "b", "a");
+    });
+
+    it("a stroke of each while the file is renamed: one under each name, and both are in it", async () => {
+      const files = new Map([["/OLD", text("one")]]);
+      const queue = createDrawingFiles({ read: async (path) => files.get(path)!, write: async (path, content) => { files.set(path, content); } });
+      const old = queue.open("/OLD", () => {});
+      await old.read();
+      await queue.relocate("/OLD", "/NEW", async () => {
+        files.set("/NEW", files.get("/OLD")!);
+        files.delete("/OLD");
+        const fresh = queue.open("/NEW", () => {});
+        await fresh.read();
+        old.change(text("one", "a"));
+        fresh.change(text("one", "b"));
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect([...files].map(([path, content]) => [path, (JSON.parse(content) as { elements: { id: string }[] }).elements.map(({ id }) => id)])).toEqual([["/NEW", ["one", "a", "b"]]]);
+    });
+  });
 });
 
 describe("a drawing that would load from an address (MRK-286)", () => {
@@ -2287,7 +2860,7 @@ describe("a drawing that would load from an address (MRK-286)", () => {
     await written();
     const scene = given(t.pane.guest());
     expect(JSON.stringify(scene)).not.toMatch(/evil\.test|ghp_|text\/html/);
-    expect(Object.keys(scene.files)).toEqual(["own"]);
+    expect(Object.keys(scene.files)).toEqual(["own", expect.stringMatching(/^scene-/)]);
     expect(scene.elements.map(({ type }) => type)).toEqual([undefined, "iframe", "iframe", "image"]);
     expect(scene.elements[0]).toEqual({ id: "one", customData: { mine: true } });
     expect(strip()).toBe(NOT_SHOWN);
@@ -2681,7 +3254,7 @@ describe("what the page does not tell stays as in the file (MRK-294)", () => {
     await t.pane.guest()!.save(stroke("#fff9db", "one", "left"));
     await other.guest()!.save(stroke("#ffc9c9", "one", "right"));
     await written();
-    expectFile(PATH, fileWith("#ffc9c9", "one", "right"));
+    expectFile(PATH, fileWith("#ffc9c9", "one", "left", "right"));
     await t.pane.guest()!.save(stroke("#ffffff", "one", "left", "right"));
     await written();
     expectFile(PATH, fileWith("#ffffff", "one", "left", "right"));
@@ -2823,10 +3396,10 @@ describe("what the page does not tell stays as in the file (MRK-294)", () => {
       expect([disk.get(PATH), drawingFiles.isHeld(PATH), writes()]).toEqual([NEXT, true, []]);
       buttons(t).keep.run();
       await written();
-      expectFile(PATH, mine("#ffc9c9", "one", "right"));
+      expectFile(PATH, mine("#ffc9c9", "one", "left", "right"));
       await t.pane.guest()!.save(stroke("#ffffff", "one", "left"));
       await written();
-      expectFile(PATH, mine("#ffffff", "one", "left"));
+      expectFile(PATH, mine("#ffffff", "one", "left", "right"));
     });
 
     it("the canvas read the new file: the next stroke keeps the rest of that one", async () => {
