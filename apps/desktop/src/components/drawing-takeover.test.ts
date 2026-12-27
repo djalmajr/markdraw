@@ -160,7 +160,7 @@ describe("the assistant has the file", () => {
 
   test("it waits for a rename that is running, and does not write in the middle of it", async () => {
     const renaming = Promise.withResolvers<void>();
-    const rename = drawingFiles.relocate(PATH, "/a/new.excalidraw", () => renaming.promise);
+    const rename = drawingFiles.relocate([{ from: PATH, to: "/a/new.excalidraw" }], () => renaming.promise);
     const write = generate();
     let isAsked = false;
     void write.asked.then(() => { isAsked = true; });
@@ -412,7 +412,7 @@ describe("a save that does not end", () => {
     const { canvas, land } = await hanging();
     const NEW = "/a/new.excalidraw";
     let runs = 0;
-    const rename = () => drawingFiles.relocate(PATH, NEW, async () => {
+    const rename = () => drawingFiles.relocate([{ from: PATH, to: NEW }], async () => {
       runs += 1;
       files.set(NEW, files.get(PATH)!);
       files.delete(PATH);
@@ -447,7 +447,7 @@ describe("a save that does not end", () => {
     isSlow = true;
     second.change("slow");
     await wait(450);
-    const refusal = await drawings.relocate("/f", "/g", async () => {}).catch((error: { path?: string }) => error);
+    const refusal = await drawings.relocate([{ from: "/f", to: "/g" }], async () => {}).catch((error: { path?: string }) => error);
     expect(refusal).toMatchObject({ path: "/f/b" });
     reading.resolve();
     await wait(50);
@@ -463,7 +463,7 @@ describe("a save that does not end", () => {
     drawings.replaced("/f");
     expect(drawings.isUnsaved("/f")).toBe(false);
     let runs = 0;
-    const trash = () => drawings.relocate("/f", null, async () => { runs += 1; });
+    const trash = () => drawings.relocate([{ from: "/f", to: null }], async () => { runs += 1; });
     expect(await trash().catch((error: Error) => error.message)).toBe("The disk did not answer");
     landing.resolve();
     await trash();

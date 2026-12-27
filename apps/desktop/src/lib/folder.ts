@@ -1,7 +1,7 @@
 import { createSignal, flush, type Accessor, type Setter } from "solid-js";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { FSEntry } from "@markdraw/core/types.ts";
+import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import { fileKind, hasTextBuffer } from "@markdraw/core/utils.ts";
 import {
   getPendingTabRoots,
@@ -35,8 +35,13 @@ import {
   copyOf, isTab, moveRefs, openCopiesWhere, refOf,
   type OpenCopy, type SaveAttempt, type SaveFailures, type SaveResult, type TabRef,
 } from "./save-failure.ts";
+import { drawingFiles, type LeavingName } from "../components/drawing-files.ts";
+import { clearWhenGone, holdsUnsavedText, normalizeEventPath, parentOf, pathMatcher } from "./file-loader.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
+
+/** How long a rename, a move or a delete waits to know where the open folders really are. */
+const REAL_FOLDER_LIMIT_MS = 2_000;
 
 /** Longer than the 80 ms the drawing page waits before it reports a change. */
 const DRAWING_REPORT_MS = 120;
@@ -174,6 +179,22 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
   }
 }
 
+/** The names of an absolute path. A folder that ends in a slash (`D:/`, `/`) gives
+ *  two of them when a path is joined to it. */
+const namesOf = (path: string) => path.replace(/\/+/g, "/").replace(/\/$/, "").split("/");
+
+/** `path` from `folder`, both absolute: empty for the folder itself, and null for
+ *  what is not in it. Drives and shares do not tell capital letters from small ones. */
+export function pathFrom(folder: string, path: string): string | null {
+  const top = namesOf(folder);
+  const names = namesOf(path);
+  const isWindows = /^[a-z]:/i.test(folder) || /^\/\/[^/]/.test(folder);
+  const isSame = (a: string, b: string | undefined) => a === b || (isWindows && a.toLowerCase() === b?.toLowerCase());
+  return top.every((name, i) => isSame(name, names[i])) ? names.slice(top.length).join("/") : null;
+}
+
+const joined = (folder: string, path: string) => path ? `${folder}/${path}` : folder;
+
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
   const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
@@ -244,6 +265,150 @@ export function createFolder(deps: FolderDeps) {
   /** The place of a folder, open or closed: only the person saves in a closed one. */
   const rootPathOf = (rootId: string) => rootPaths().get(rootId) ?? closedRoots.get(rootId);
 
+  // Where each folder really is: one can be opened through a link of the disk, and
+  // then the system and the other folders call its files by another name.
+  // A link can lead elsewhere later: the answer is of now, and nobody keeps it when
+  // the folder closes.
+  const realFolders = new Map<string, string>();
+  type RealFolders = ReadonlyMap<string, string>;
+  const realFolder = (path: string, real: RealFolders = realFolders) => real.get(path) ?? path;
+  /** The last question about each folder: an answer to an older one says nothing. */
+  const realQuestions = new Map<string, object>();
+  async function findRealFolder(path: string): Promise<string | undefined> {
+    const question = {};
+    realQuestions.set(path, question);
+    let real: string | undefined;
+    try {
+      const found = await invoke<{ path: string; exists: boolean } | null>("reply_link_destination", { roots: [path], base: 0, links: [path], approved: [] });
+      if (found?.exists) real = found.path.replace(/\\/g, "/");
+    } catch {
+      // Nobody can tell: the text of the path is what there is.
+    }
+    if (realQuestions.get(path) === question) {
+      if (real === undefined) realFolders.delete(path);
+      else realFolders.set(path, real);
+    }
+    return real;
+  }
+  function forgetRealFolder(path: string): void {
+    realFolders.delete(path);
+    realQuestions.delete(path);
+  }
+  /** The folders that are open now. Only when there is another one to compare with. */
+  function findRealFolders(paths: string[]): void {
+    for (const path of realQuestions.keys()) if (!paths.includes(path)) forgetRealFolder(path);
+    if (paths.length < 2) return;
+    for (const path of paths) if (!realQuestions.has(path)) void findRealFolder(path);
+  }
+  /** Before a rename, a move or a delete, which look for the same file in the other
+   *  folders, the closed ones too. A disk that does not answer does not hold them:
+   *  then its folder is known by the text of its path alone. What is known now does
+   *  not change with a later answer. */
+  function lookAtRealFolders(): RealFolders | Promise<RealFolders> {
+    const folders = [...new Set(everyRoot().values())];
+    return folders.length < 2 ? new Map<string, string>() : askInTime(folders);
+  }
+  async function askInTime(folders: readonly string[]): Promise<RealFolders> {
+    const late = new Set(folders);
+    // What this question found: another one can run, and count as the last.
+    const found = new Map<string, string>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(folders.map(async (path) => {
+        const real = await findRealFolder(path);
+        late.delete(path);
+        if (real !== undefined) found.set(path, real);
+      })),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, REAL_FOLDER_LIMIT_MS); }),
+    ]);
+    clearTimeout(timer);
+    for (const path of late) realFolders.delete(path);
+    const known = new Map(found);
+    // A closed folder is asked about again when it opens.
+    const open = new Set(rootPaths().values());
+    for (const path of folders) if (!open.has(path)) forgetRealFolder(path);
+    return known;
+  }
+  const everyRoot = () => new Map([...closedRoots, ...rootPaths()]);
+  /** `path` through the innermost folder that has it. A folder itself is taken from
+   *  the one above: a link that gets another name is not the folder it leads to. */
+  function realPathOf(path: string, folders?: RealFolders): string {
+    let real = path;
+    let depth = 0;
+    for (const folder of everyRoot().values()) {
+      const inside = pathFrom(folder, path);
+      if (!inside || namesOf(folder).length <= depth) continue;
+      depth = namesOf(folder).length;
+      real = joined(realFolder(folder, folders), inside);
+    }
+    return real;
+  }
+  /** `path` from the open folder at `folder`, by its text or by its real place. */
+  const placeIn = (folder: string, path: string, real?: RealFolders) =>
+    pathFrom(folder, path) ?? pathFrom(realFolder(folder, real), realPathOf(path, real));
+  /** Is `path` the file or the folder at `top`, or in it, also by another name? */
+  const isAt = (top: string, path: string, real?: RealFolders) =>
+    pathFrom(top, path) !== null || pathFrom(realPathOf(top, real), realPathOf(path, real)) !== null;
+
+  /** The open folders whose tree has one of these absolute paths, or is in one of
+   *  them: a folder stands for all in it. One event can have thousands of paths, so
+   *  each one only looks up the folders above it. `names` tells whether they name a
+   *  file of an open folder, or a folder above it. */
+  function changedIn(paths: readonly string[]): { rootIds: string[]; names: (file: QualifiedPath) => boolean } {
+    const found = new Set<string>();
+    /** The folders at each place, by its text and by where it really is. */
+    const at = new Map<string, Set<string>>();
+    /** The real place of the folders that a link opened, by its text. */
+    const linked = new Map<string, string>();
+    for (const [rootId, path] of rootPaths()) {
+      const [text, real] = [normalizeEventPath(path), normalizeEventPath(realFolder(path))];
+      for (const place of [text, real]) at.set(place, (at.get(place) ?? new Set()).add(rootId));
+      linked.set(text, real);
+    }
+    const named = new Set<string>();
+    /** Finds the folders above `path`; the innermost one tells its real name. */
+    const climb = (path: string): string | undefined => {
+      named.add(path);
+      let real: string | undefined;
+      for (let place = path; ; place = parentOf(place)) {
+        for (const rootId of at.get(place) ?? []) found.add(rootId);
+        // A folder itself is taken from the one above, as in `realPathOf`.
+        if (real === undefined && place !== path && linked.has(place)) real = linked.get(place)! + path.slice(place.length);
+        if (!place) return real;
+      }
+    };
+    /** The paths themselves, by the text and by the real place. */
+    const places: string[] = [];
+    for (const path of paths) {
+      const plain = normalizeEventPath(path);
+      places.push(plain);
+      const real = climb(plain);
+      if (real === undefined || real === plain) continue;
+      places.push(real);
+      climb(real);
+    }
+    // A folder above an open one changed.
+    for (const [place, rootIds] of at) {
+      for (let above = place; ; above = parentOf(above)) {
+        if (named.has(above)) for (const rootId of rootIds) found.add(rootId);
+        if (!above) break;
+      }
+    }
+    let matches: ((path: string) => boolean) | undefined;
+    return {
+      rootIds: [...rootPaths().keys()].filter((rootId) => found.has(rootId)),
+      names({ path, rootId }) {
+        const file = `${rootPaths().get(rootId)}/${path}`;
+        // A disk can take two ways to write a name for one, and the event has the one
+        // of the disk. A file too many costs one question to the disk.
+        const loose = (path: string) => path.normalize("NFC").toLowerCase();
+        matches ??= pathMatcher(places.map(loose)).matches;
+        return matches(loose(file)) || matches(loose(realPathOf(file)));
+      },
+    };
+  }
+  const rootsWith = (paths: readonly string[]) => changedIn(paths).rootIds;
+
   /** A text of an earlier page is of a folder that did not open in this one. */
   function adoptClosedRoot(rootId: string, path: string): void {
     if (!rootPaths().has(rootId)) closedRoots.set(rootId, path);
@@ -275,6 +440,7 @@ export function createFolder(deps: FolderDeps) {
         throw rootUpdateRejected;
       });
       setRootPaths(next);
+      findRealFolders([...next.values()]);
       desired = wanted;
       persistOpenRoots(wanted);
       if (releaseListed(wanted)) persistPending();
@@ -523,6 +689,20 @@ export function createFolder(deps: FolderDeps) {
     }
   }
 
+  /** The tree of `rootId` was read again: the file on the screen of `pane` leaves it
+   *  when it is not in there and the disk says that it is gone. */
+  async function judgeShown(pane: PaneStore, shown: FSEntry | null, rootId: string, entries: FSEntry[], wasUnsaved: () => boolean): Promise<void> {
+    const rootPath = rootPaths().get(rootId);
+    if (!shown?.path || !rootPath || documentRootId(pane) !== rootId || findEntryInTree(entries, shown.path)) return;
+    const before = pane.savedContent();
+    await clearWhenGone(pane, shown, {
+      rootId, rootPath,
+      isListed: () => !!state.findEntryByPath(shown.path, rootId),
+      // One that was saved while the disk was asked is there again.
+      keeps: () => wasUnsaved() || holdsUnsavedText(pane) || pane.savedContent() !== before || !rootPaths().has(rootId),
+    });
+  }
+
   /** Reads the tree of an open folder again. False when what the app has is not
    *  what this read found: the folder was not read, or changed meanwhile. */
   async function refreshRoot(rootId: string): Promise<boolean> {
@@ -546,14 +726,9 @@ export function createFolder(deps: FolderDeps) {
       // flight (or by closing the root): publish nothing, clear nothing. The
       // operation's own refresh publishes the tree that follows it.
       if (generation !== treeGeneration(rootId)) return false;
-      const currentPath = targetPane.selectedFile()?.path;
+      const shown = targetPane.selectedFile();
       state.updateRootEntries(rootId, entries);
-
-      // If selected file was in this root and was deleted, clear the selection
-      if (currentPath && documentRootId(targetPane) === rootId && !findEntryInTree(entries, currentPath) && !wasUnsaved() && !holdsUnsavedText(targetPane)) {
-        targetPane.setSelectedFile(null);
-        targetPane.setHtml("");
-      }
+      await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);
       return true;
     } catch (e) {
       console.error("Failed to refresh root:", e);
@@ -587,13 +762,9 @@ export function createFolder(deps: FolderDeps) {
       const generation = treeGeneration(rootId);
       const entries = await readTree(rootPath, includeHiddenEntries, respectGitignore);
       if (generation !== treeGeneration(rootId)) return;
-      const currentPath = targetPane.selectedFile()?.path;
+      const shown = targetPane.selectedFile();
       state.updateRootEntries(rootId, entries);
-
-      if (currentPath && documentRootId(targetPane) === rootId && !findEntryInTree(entries, currentPath) && !wasUnsaved() && !holdsUnsavedText(targetPane)) {
-        targetPane.setSelectedFile(null);
-        targetPane.setHtml("");
-      }
+      await judgeShown(targetPane, shown, rootId, entries, wasUnsaved);
     }));
   }
 
@@ -866,12 +1037,6 @@ export function createFolder(deps: FolderDeps) {
 
   /** The file of the tab is in the Trash. */
   const isInTrash = (ref: Pick<TabRef, "rootId" | "path">) => (trashVersion(), trashed.get(absolutePath(ref)) === "gone");
-
-  /** The pane shows a text that no file has: it stays there when its file is gone. */
-  function holdsUnsavedText(pane: PaneStore): boolean {
-    const tab = pane.tabs.getActiveTab();
-    return !!tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent();
-  }
 
   /** Takes the tabs of `pane` with unsaved text when a read of the tree begins, and
    *  tells whether the pane shows one of them. The save of each one can make its
@@ -1532,37 +1697,81 @@ export function createFolder(deps: FolderDeps) {
    *  `newRootId`, under `to`. */
   interface Relocation { rootId: string; from: string; newRootId: string; to: string }
 
-  /** Publishes the new identity of every open document at `from`, an absolute
-   *  path, before the tree read can wait.
+  /** What goes from `from` to `to`, absolute paths, by the text of each folder.
    *
-   *  Two open folders can hold one file, when one is inside the other. The tabs
-   *  opened through the other folder follow it too, also when that one is closed:
-   *  with the old name, their next save would create the file again. */
-  function repointTabs(from: string, to: string, moved: Relocation): void {
+   *  Two open folders can hold one file, when one is inside the other or leads to
+   *  it by a link. The tabs opened through the other folder follow it too, also when
+   *  that one is closed: with the old name, their next save would create the file
+   *  again. */
+  function relocationsOf(from: string, to: string, moved: Relocation, real: RealFolders) {
     const relocations = [moved];
-    for (const [rootId, rootPath] of new Map([...closedRoots, ...rootPaths()])) {
+    // The same file by the text of each folder: what is kept by path has them all.
+    const moves: { from: string; to: string; rootId: string }[] = [{ from, to, rootId: moved.newRootId }];
+    const realFrom = realPathOf(from, real);
+    /** The folders that stay, and whose tree has a file that went. */
+    const changed: string[] = [];
+    for (const [rootId, rootPath] of everyRoot()) {
       if (rootId === moved.rootId) continue;
-      if (rootPath === from || rootPath.startsWith(`${from}/`)) {
+      let relocation: Relocation;
+      const inside = pathFrom(from, rootPath) ?? pathFrom(realFrom, realFolder(rootPath, real));
+      if (inside !== null) {
         // That folder itself went away with the name: its documents stay open
         // through the folder that knows the new one.
-        relocations.push({ rootId, from: "", newRootId: moved.newRootId, to: moved.to + rootPath.slice(from.length) });
-      } else if (from.startsWith(`${rootPath}/`)) {
-        supersedeTreeReads(rootId);
-        const old = from.slice(rootPath.length + 1);
-        relocations.push(to.startsWith(`${rootPath}/`)
-          ? { rootId, from: old, newRootId: rootId, to: to.slice(rootPath.length + 1) }
-          : { rootId, from: old, newRootId: moved.newRootId, to: moved.to });
+        relocation = { rootId, from: "", newRootId: moved.newRootId, to: joined(moved.to, inside) };
+      } else {
+        const old = placeIn(rootPath, from, real);
+        if (old === null) continue;
+        changed.push(rootId);
+        const now = placeIn(rootPath, to, real);
+        relocation = now === null
+          ? { rootId, from: old, newRootId: moved.newRootId, to: moved.to }
+          : { rootId, from: old, newRootId: rootId, to: now };
       }
+      relocations.push(relocation);
+      const before = joined(rootPath, relocation.from);
+      if (moves.some((move) => before === move.from || before.startsWith(`${move.from}/`))) continue;
+      moves.push({ from: before, to: `${rootPathOf(relocation.newRootId)}/${relocation.to}`, rootId: relocation.newRootId });
     }
-    moveLineEnds(from, to);
-    lastWrites.moved(from, to);
-    // Before the tabs: the chat follows a document that is not open too.
-    state.noteFileMoved(from, to);
-    state.handleRecentFilesMoved(from, to, rootPaths().get(moved.newRootId) ?? moved.newRootId);
-    for (const [path, how] of [...trashed]) {
-      if (path !== from && !path.startsWith(`${from}/`)) continue;
-      setTrashed([path], null);
-      setTrashed([to + path.slice(from.length)], how);
+    return { changed, moves, relocations };
+  }
+
+  /** Runs `action`, which takes a file or a folder away from its place, with all the
+   *  names that the open folders give to it (`namesIn`) taken together: the open
+   *  drawings follow by any of them.
+   *
+   *  The disk is asked where the folders are while nothing is held. What it answered
+   *  is old when another action on the file ended since, or another folder opened:
+   *  then it is asked again. From the last answer to the names being taken there is
+   *  no wait. */
+  async function withAllNames(namesIn: (real: RealFolders) => LeavingName[], action: (real: RealFolders) => Promise<void>): Promise<void> {
+    for (;;) {
+      const asked = new Set(everyRoot().values());
+      const found = lookAtRealFolders();
+      const real = found instanceof Promise ? await found : found;
+      if ([...everyRoot().values()].some((path) => !asked.has(path))) continue;
+      const names = namesIn(real);
+      const others = drawingFiles.othersEnd(names);
+      if (!others) return drawingFiles.relocate(names, () => action(real));
+      await others;
+    }
+  }
+
+  /** Publishes the new identity of every open document at `from`, an absolute
+   *  path, before the tree read can wait. */
+  function repointTabs(from: string, to: string, moved: Relocation, real: RealFolders): void {
+    const { changed, moves, relocations } = relocationsOf(from, to, moved, real);
+    supersedeTreeReads(...changed);
+    for (const { from, to, rootId } of moves) {
+      moveLineEnds(from, to);
+      lastWrites.moved(from, to);
+      // Before the tabs: the chat follows a document that is not open too.
+      state.noteFileMoved(from, to);
+      state.handleRecentFilesMoved(from, to, rootPaths().get(rootId) ?? rootId);
+      for (const [path, how] of [...trashed]) {
+        if (path !== from && !path.startsWith(`${from}/`)) continue;
+        setTrashed([path], null);
+        setTrashed([to + path.slice(from.length)], how);
+      }
     }
     const placeAfter = (tab: { rootId: string; filePath: string }) => {
       const relocation = tab.filePath && relocations.find((each) => each.rootId === tab.rootId
@@ -1573,6 +1782,10 @@ export function createFolder(deps: FolderDeps) {
         : `${relocation.to}/${tab.filePath}`;
       return { newRootId: relocation.newRootId, path };
     };
+    state.moveNavHistory?.(({ path, rootId }): QualifiedPath | undefined => {
+      const place = placeAfter({ filePath: path, rootId });
+      return place && { path: place.path, rootId: place.newRootId };
+    });
     for (const pane of state.paneManager.panes()) {
       keepMovedTabsClosed(pane, placeAfter);
       const tabs = pane.tabs.tabs();
@@ -1614,13 +1827,12 @@ export function createFolder(deps: FolderDeps) {
   }
 
   /** Is a drawing on the screen, this file or one in this folder? */
-  function isDrawingShown(rootPath: string, path: string): boolean {
-    const from = `${rootPath}/${path}`;
+  function isDrawingShown(from: string, real: RealFolders): boolean {
     return state.paneManager.panes().some((pane) => {
       const shown = pane.selectedFile();
       if (!shown || fileKind(shown.path) !== "excalidraw") return false;
-      const file = `${rootPaths().get(documentRootId(pane) ?? "")}/${shown.path}`;
-      return file === from || file.startsWith(`${from}/`);
+      const rootPath = rootPaths().get(documentRootId(pane) ?? "");
+      return rootPath !== undefined && isAt(from, `${rootPath}/${shown.path}`, real);
     });
   }
 
@@ -1639,33 +1851,35 @@ export function createFolder(deps: FolderDeps) {
     const newRelative = parentRel + newName;
     if (newRelative === entry.path) return;
 
-    if (isDrawingShown(rootPath, entry.path)) await lastStrokes();
-    // Pin the per-doc target BEFORE the rename round-trip so a
-    // mid-await pane flip can't redirect the path rewrite to the
-    // wrong pane. See Round 4 Lesson 6.
-    const targetPane = state.paneManager.activePane();
-    await renameFile(rootPath, entry.path, newRelative);
-    supersedeTreeReads(rootId);
+    const [from, to] = [`${rootPath}/${entry.path}`, `${rootPath}/${newRelative}`];
+    const moved = { rootId, from: entry.path, newRootId: rootId, to: newRelative };
+    await withAllNames((real) => relocationsOf(from, to, moved, real).moves, async (real) => {
+      if (isDrawingShown(from, real)) await lastStrokes();
+      // Pin the per-doc target BEFORE the rename round-trip so a
+      // mid-await pane flip can't redirect the path rewrite to the
+      // wrong pane. See Round 4 Lesson 6.
+      const targetPane = state.paneManager.activePane();
+      await renameFile(rootPath, entry.path, newRelative);
+      supersedeTreeReads(rootId);
 
-    // If the renamed entry is (or contains) the open file, rewrite its path.
-    // `renamedSel` keeps the new entry so the tab and the OS watcher can
-    // follow it once the root refresh settles.
-    const sel = targetPane.selectedFile();
-    let renamedSel: FSEntry | null = null;
-    if (sel && documentRootId(targetPane) === rootId) {
-      if (sel.path === entry.path) {
-        renamedSel = { ...sel, path: newRelative, name: newName };
-      } else if (sel.path.startsWith(entry.path + "/")) {
-        renamedSel = { ...sel, path: newRelative + sel.path.slice(entry.path.length) };
+      // If the renamed entry is (or contains) the open file, rewrite its path.
+      // `renamedSel` keeps the new entry so the tab and the OS watcher can
+      // follow it once the root refresh settles.
+      const sel = targetPane.selectedFile();
+      let renamedSel: FSEntry | null = null;
+      if (sel && documentRootId(targetPane) === rootId) {
+        if (sel.path === entry.path) {
+          renamedSel = { ...sel, path: newRelative, name: newName };
+        } else if (sel.path.startsWith(entry.path + "/")) {
+          renamedSel = { ...sel, path: newRelative + sel.path.slice(entry.path.length) };
+        }
+        if (renamedSel) targetPane.setSelectedFile(renamedSel);
       }
-      if (renamedSel) targetPane.setSelectedFile(renamedSel);
-    }
 
-    // Every open tab takes the new identity right now, before the tree is read
-    // again: the pane already points at the new path, and an autosave that fires
-    // while the refresh is pending must find the tab and the pane in agreement.
-    repointTabs(`${rootPath}/${entry.path}`, `${rootPath}/${newRelative}`, {
-      rootId, from: entry.path, newRootId: rootId, to: newRelative,
+      // Every open tab takes the new identity right now, before the tree is read
+      // again: the pane already points at the new path, and an autosave that fires
+      // while the refresh is pending must find the tab and the pane in agreement.
+      repointTabs(from, to, moved, real);
     });
     await refreshRoot(rootId);
   }
@@ -1679,40 +1893,52 @@ export function createFolder(deps: FolderDeps) {
     // inside the deleted entry.
     const targetPane = state.paneManager.activePane();
     const from = `${rootPath}/${entry.path}`;
-    const pathOf = ({ tab }: Pick<OpenCopy, "tab">) => absolutePath({ rootId: tab.rootId, path: tab.filePath });
-    const isInside = (tab: TabState) => !!tab.filePath && (pathOf({ tab }) === from || pathOf({ tab }).startsWith(`${from}/`));
-    const copies = () => openCopiesWhere(state.paneManager.panes(), isInside);
-    const paths = copies().map(pathOf);
-    const trashing = trashPath(rootPath, entry.path);
-    setTrashed(paths, "going");
-    try {
-      await trashing;
-    } catch (error) {
-      setTrashed(paths, null);
-      throw error;
-    }
-    setTrashed([...paths, ...copies().map(pathOf)], "gone");
-    state.handleRecentFilesTrashed(from);
-    // Why the last save failed does not matter any more.
-    for (const copy of copies()) if (!copy.held) saveFailures?.clear(refOf(copy));
-
-    // If the deleted entry is (or contains) the open file, clear selection. Text
-    // that is not in the Trash stays, with the notice.
-    const sel = targetPane.selectedFile();
-    if (sel && !holdsUnsavedText(targetPane) && documentRootId(targetPane) === rootId) {
-      if (sel.path === entry.path || sel.path.startsWith(entry.path + "/")) {
-        targetPane.setSelectedFile(null);
-        targetPane.setHtml("");
-        targetPane.setFrontmatter(null);
-        targetPane.setEditorContent("");
-        targetPane.setSavedContent("");
+    /** What is in the Trash then, by the text of each folder. */
+    let names: string[] = [];
+    const namesIn = (real: RealFolders) => {
+      names = [from];
+      for (const folder of everyRoot().values()) {
+        const inside = placeIn(folder, from, real);
+        const name = inside ? joined(folder, inside) : isAt(from, folder, real) ? folder : null;
+        if (name !== null && !names.includes(name)) names.push(name);
       }
-    }
-    // Before the tree is read again: until then nothing can put another file in
-    // the place of the one that left. After the pane is cleared: the tab that
-    // comes to the screen fills it.
-    onTrashed?.(isInside);
+      return names.map((name) => ({ from: name, to: null }));
+    };
+    await withAllNames(namesIn, async (real) => {
+      const pathOf = ({ tab }: Pick<OpenCopy, "tab">) => absolutePath({ rootId: tab.rootId, path: tab.filePath });
+      const isInside = (tab: TabState) => !!tab.filePath && isAt(from, pathOf({ tab }), real);
+      const copies = () => openCopiesWhere(state.paneManager.panes(), isInside);
+      const paths = copies().map(pathOf);
+      const trashing = trashPath(rootPath, entry.path);
+      setTrashed(paths, "going");
+      try {
+        await trashing;
+      } catch (error) {
+        setTrashed(paths, null);
+        throw error;
+      }
+      setTrashed([...paths, ...copies().map(pathOf)], "gone");
+      for (const name of names) state.handleRecentFilesTrashed(name);
+      // Why the last save failed does not matter any more.
+      for (const copy of copies()) if (!copy.held) saveFailures?.clear(refOf(copy));
 
+      // If the deleted entry is (or contains) the open file, clear selection. Text
+      // that is not in the Trash stays, with the notice.
+      const sel = targetPane.selectedFile();
+      if (sel && !holdsUnsavedText(targetPane) && documentRootId(targetPane) === rootId) {
+        if (sel.path === entry.path || sel.path.startsWith(entry.path + "/")) {
+          targetPane.setSelectedFile(null);
+          targetPane.setHtml("");
+          targetPane.setFrontmatter(null);
+          targetPane.setEditorContent("");
+          targetPane.setSavedContent("");
+        }
+      }
+      // Before the tree is read again: until then nothing can put another file in
+      // the place of the one that left. After the pane is cleared: the tab that
+      // comes to the screen fills it.
+      onTrashed?.(isInside);
+    });
     await refreshRoot(rootId);
   }
 
@@ -1770,39 +1996,41 @@ export function createFolder(deps: FolderDeps) {
       throw new Error("Cannot move a folder into itself");
     }
 
-    if (isDrawingShown(rootPath, entry.path)) await lastStrokes();
-    const targetPane = state.paneManager.activePane();
-    if (sameRoot) {
-      await renameFile(rootPath, entry.path, newRelative);
-    } else {
-      await movePath(rootPath, entry.path, targetRootPath, newRelative);
-    }
-    supersedeTreeReads(rootId, targetRootId);
-
-    // Keep the open file pointing at its new location (path, and root when it
-    // crossed workspaces).
-    const sel = targetPane.selectedFile();
-    let movedSel: FSEntry | null = null;
-    if (sel && documentRootId(targetPane) === rootId) {
-      const rewrite = (path: string) => {
-        if (!sameRoot) targetPane.setSelectedRootId(targetRootId);
-        targetPane.setSelectedFile({ ...sel, path });
-      };
-      if (sel.path === entry.path) {
-        movedSel = { ...sel, path: newRelative };
-        rewrite(newRelative);
-      } else if (sel.path.startsWith(entry.path + "/")) {
-        movedSel = { ...sel, path: newRelative + sel.path.slice(entry.path.length) };
-        rewrite(movedSel.path);
+    const [from, to] = [`${rootPath}/${entry.path}`, `${targetRootPath}/${newRelative}`];
+    const moved = { rootId, from: entry.path, newRootId: targetRootId, to: newRelative };
+    await withAllNames((real) => relocationsOf(from, to, moved, real).moves, async (real) => {
+      if (isDrawingShown(from, real)) await lastStrokes();
+      const targetPane = state.paneManager.activePane();
+      if (sameRoot) {
+        await renameFile(rootPath, entry.path, newRelative);
+      } else {
+        await movePath(rootPath, entry.path, targetRootPath, newRelative);
       }
-    }
+      supersedeTreeReads(rootId, targetRootId);
 
-    // A move renames the file on disk as well: repoint every open tab (and the
-    // OS watcher) at the new location before any tree is read again. With the
-    // same relative path in two workspaces, a tab still filed under the old
-    // root would let an autosave in that window write to the origin.
-    repointTabs(`${rootPath}/${entry.path}`, `${targetRootPath}/${newRelative}`, {
-      rootId, from: entry.path, newRootId: targetRootId, to: newRelative,
+      // Keep the open file pointing at its new location (path, and root when it
+      // crossed workspaces).
+      const sel = targetPane.selectedFile();
+      let movedSel: FSEntry | null = null;
+      if (sel && documentRootId(targetPane) === rootId) {
+        const rewrite = (path: string) => {
+          if (!sameRoot) targetPane.setSelectedRootId(targetRootId);
+          targetPane.setSelectedFile({ ...sel, path });
+        };
+        if (sel.path === entry.path) {
+          movedSel = { ...sel, path: newRelative };
+          rewrite(newRelative);
+        } else if (sel.path.startsWith(entry.path + "/")) {
+          movedSel = { ...sel, path: newRelative + sel.path.slice(entry.path.length) };
+          rewrite(movedSel.path);
+        }
+      }
+
+      // A move renames the file on disk as well: repoint every open tab (and the
+      // OS watcher) at the new location before any tree is read again. With the
+      // same relative path in two workspaces, a tab still filed under the old
+      // root would let an autosave in that window write to the origin.
+      repointTabs(from, to, moved, real);
     });
     await refreshRoot(rootId);
     if (!sameRoot) await refreshRoot(targetRootId);
@@ -1877,5 +2105,7 @@ export function createFolder(deps: FolderDeps) {
     savedRootIds: () => Array.from(new Set([...desiredRoots().keys(), ...pendingRoots()])),
     refreshAllRoots,
     refreshRoot,
+    changedIn,
+    rootsWith,
   };
 }

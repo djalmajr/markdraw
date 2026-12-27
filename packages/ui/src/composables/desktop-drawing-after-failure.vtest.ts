@@ -47,7 +47,7 @@ const WORKSPACE = "/workspace";
 const DRAWING = `${WORKSPACE}/one.excalidraw`;
 const TAB = `${WORKSPACE}::one.excalidraw`;
 const MISSING = "No such file or directory (os error 2)";
-const SILENT = "“one.excalidraw” could not be saved.The disk did not answer.";
+const silent = (action: string) => `“one.excalidraw” could not be ${action}.The disk did not answer.`;
 
 type Shapes = { id: string }[];
 interface Guest extends HTMLElement {
@@ -610,7 +610,7 @@ describe("a save that does not end", () => {
     await pass(4_000);
     expect(call.result).toMatchObject({ ok: false, error: expect.stringContaining("did not answer") });
     expect([asked("write_file").length, waiting()]).toEqual([1, [DRAWING]]);
-    expect(toasts()).toContain(SILENT);
+    expect(toasts()).toContain(silent("saved"));
     write.open();
     await written();
     expect([onDisk(), waiting(), asked("write_file").length]).toEqual([["one", "slow"], [], 1]);
@@ -655,7 +655,7 @@ describe("a save that does not end", () => {
     await pass(1_900);
     expect(toasts()).toBe("");
     await pass(200);
-    expect(toasts()).toContain(SILENT);
+    expect(toasts()).toContain(silent("moved"));
     write.open();
     await written();
     expect([asked("rename_file"), onDisk(), waiting()]).toEqual([[], ["one", "slow"], []]);
@@ -671,7 +671,7 @@ describe("a save that does not end", () => {
     await pass(1_900);
     expect(toasts()).toBe("");
     await pass(200);
-    expect(toasts()).toContain(SILENT);
+    expect(toasts()).toContain(silent("deleted"));
     expect([asked("trash_path"), isTabOpen()]).toEqual([[], true]);
     write.open();
     await written();
@@ -697,7 +697,7 @@ describe("a save that does not end", () => {
     await trash();
     await pass(2_100);
     expect([asked("trash_path"), onDisk()]).toEqual([[], ["one"]]);
-    expect(toasts()).toContain(SILENT);
+    expect(toasts()).toContain(silent("deleted"));
   }, TIMEOUT);
 
   it("the Trash does not go over an assistant that still writes", async () => {
@@ -709,7 +709,7 @@ describe("a save that does not end", () => {
     await trash();
     await pass(2_100);
     expect([asked("trash_path"), onDisk()]).toEqual([[], ["one"]]);
-    expect(toasts()).toContain(SILENT);
+    expect(toasts()).toContain(silent("deleted"));
     write.open();
     await pass(3_000);
     expect(call.result).toMatchObject({ ok: true });

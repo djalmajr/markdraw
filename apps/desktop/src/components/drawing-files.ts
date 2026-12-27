@@ -29,13 +29,13 @@
 import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { FSEntry } from "@markdraw/core/types.ts";
+import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { sceneIntoFile } from "@markdraw/diagram/scene.ts";
 import * as m from "@markdraw/i18n";
 import { hasSameShapes, isRecord, isSameScene, joinDrawings } from "./drawing-join.ts";
 import type { Scene } from "./excalidraw-frame.tsx";
 import { readFileOnDisk, type FileOnDisk } from "../lib/file-on-disk.ts";
-import { joinRelative } from "../lib/fs-paths.ts";
-import { NO_ANSWER } from "../lib/save-failure.ts";
+import { NO_ANSWER, saveFailureReasonText } from "../lib/save-failure.ts";
 
 const WRITE_DELAY_MS = 400;
 const RETRY_DELAY_MS = 400;
@@ -64,9 +64,10 @@ async function endsInTime(work: Promise<unknown>): Promise<boolean> {
 }
 
 /** The rename, move or delete did not happen: a write of the drawing at `path` did
- *  not end, and could still land. */
+ *  not end, and could still land, or another one that acts on `path` did not
+ *  (`hasOther`). */
 class DrawingBusyError extends Error {
-  constructor(readonly path: string) {
+  constructor(readonly path: string, readonly hasOther = false) {
     super(NO_ANSWER);
   }
 }
@@ -400,11 +401,16 @@ interface OpenDrawing {
   following: boolean;
 }
 
-/** A rename, move or delete that is running. */
-interface Relocation {
+/** One name of a file or folder that a rename, a move or a delete takes away. Each
+ *  open folder that has the file can give it another one. */
+export interface LeavingName {
   from: string;
   /** Null when the file is being deleted. */
   to: string | null;
+}
+
+/** A name of a rename, move or delete that is running. */
+interface Relocation extends LeavingName {
   done: Promise<void>;
 }
 
@@ -1038,27 +1044,36 @@ export function createDrawingFiles(disk: {
     };
   }
 
+  /** Ends with a rename, move or delete that is running on one of `names`; undefined
+   *  when there is none. Rejects when that one does not end in time. */
+  function othersEnd(names: readonly LeavingName[]): Promise<void> | undefined {
+    const isShared = (path: string | null) => path !== null && names.some(({ from, to }) =>
+      [from, to].some((name) => name !== null && (isWithin(path, name) || isWithin(name, path))));
+    const other = [...relocations].find(({ from, to }) => isShared(from) || isShared(to));
+    return other && endsInTime(other.done).then((ended) => {
+      if (!ended) throw new DrawingBusyError(names[0]!.from, true);
+    });
+  }
+
   /**
-   * Runs `action`, which renames, moves (`to`) or deletes (`to` null) the file
-   * or folder at `from`. What is pending is written before it, and a change
-   * made while it runs goes to the new name. After a delete nothing is written.
-   * Rejects without running `action` when a write does not end in time: it could
-   * still land, under a name that the file has no more.
+   * Runs `action`, which renames, moves or deletes one file or folder. `names` are
+   * all the names it has. They are taken together, or none is: two actions on one
+   * file never hold a name each and wait for the other. What is pending is written
+   * before it, and a change made while it runs, by any of the names, goes to the new
+   * one. After a delete nothing is written.
+   * `action` must not ask the disk about anything else, nor call this again.
+   * Rejects without running `action` when a write, or another action on the file,
+   * does not end in time: it could still land, under a name that the file has no more.
    */
-  async function relocate<T>(from: string, to: string | null, action: () => Promise<T>): Promise<T> {
-    const overlaps = (path: string | null) =>
-      path !== null && [from, to].some((other) => other !== null && (isWithin(path, other) || isWithin(other, path)));
-    for (;;) {
-      const running = [...relocations].find((other) => overlaps(other.from) || overlaps(other.to));
-      if (!running) break;
-      await running.done;
-    }
+  async function relocate<T>(names: readonly LeavingName[], action: () => Promise<T>): Promise<T> {
+    for (let others = othersEnd(names); others; others = othersEnd(names)) await others;
     let finish = () => {};
     const done = new Promise<void>((resolve) => { finish = resolve; });
-    const relocation = { from, to, done };
-    relocations.add(relocation);
-    const affected = () => [...changes.values()].filter(({ path }) => isWithin(path, from));
-    const isTouched = (path: string) => isWithin(path, from) || (to !== null && isWithin(path, to));
+    const own = names.map((name): Relocation => ({ ...name, done }));
+    for (const relocation of own) relocations.add(relocation);
+    const nameOf = (path: string) => names.find(({ from }) => isWithin(path, from));
+    const affected = () => [...changes.values()].filter(({ path }) => nameOf(path));
+    const isTouched = (path: string) => nameOf(path) !== undefined || names.some(({ to }) => to !== null && isWithin(path, to));
     // Only the ones from before: a later one waits for this relocation.
     const taken = [...takeovers].filter(({ path }) => isTouched(path));
     const written = async () => {
@@ -1071,11 +1086,12 @@ export function createDrawingFiles(disk: {
         // One that only waits for the person is not the one that holds this up.
         const saving = affected().filter(({ writing }) => writing);
         const busy = [...running, ...taken.filter((takeover) => takeovers.has(takeover)), ...saving, ...affected()];
-        throw new DrawingBusyError(busy.find(({ path }) => isTouched(path))?.path ?? from);
+        throw new DrawingBusyError(busy.find(({ path }) => isTouched(path))?.path ?? names[0]!.from);
       }
       const result = await action();
       for (const change of affected()) {
         forget(change);
+        const { from, to } = nameOf(change.path)!;
         if (to === null) continue;
         change.path = to + change.path.slice(from.length);
         change.dirty = !change.waits;
@@ -1091,14 +1107,15 @@ export function createDrawingFiles(disk: {
         changes.set(change.path, newer);
       }
       for (const file of open) {
-        if (!isWithin(file.path, from)) continue;
-        if (to === null) open.delete(file);
-        else file.path = to + file.path.slice(from.length);
+        const name = nameOf(file.path);
+        if (!name) continue;
+        if (name.to === null) open.delete(file);
+        else file.path = name.to + file.path.slice(name.from.length);
       }
       return result;
     } finally {
-      relocations.delete(relocation);
-      const kept = [...changes.values()].filter(({ path }) => isWithin(path, to ?? from) || isWithin(path, from));
+      for (const relocation of own) relocations.delete(relocation);
+      const kept = [...changes.values()].filter(({ path }) => isTouched(path));
       for (const change of kept) void writeNow(change);
       finish();
     }
@@ -1311,7 +1328,7 @@ export function createDrawingFiles(disk: {
   }
 
   return {
-    open: openFile, changedOnDisk, giveBack, handBack, heldChanges, isDrawnHere, isHeld, isUnsaved, keep, refuse, relocate,
+    open: openFile, changedOnDisk, giveBack, handBack, heldChanges, isDrawnHere, isHeld, isUnsaved, keep, othersEnd, refuse, relocate,
     replaced, resume, saveAll, saveFile, silence, takeOver, tellAgain, trySave, unsaved, unsavedChanges, useDisk, waiting,
   };
 }
@@ -1333,17 +1350,20 @@ export async function quitAfterSavingDrawings(exit: (code: number) => Promise<vo
 /** Tells the person that a write of the drawing at `path` did not end, so what they or
  *  the assistant asked for did not happen. */
 export async function tellNoAnswer(path: string): Promise<void> {
+  await tellNotDone(m.save_failed, path, m.save_failed_no_answer());
+}
+
+async function tellNotDone(title: (inputs: { name: string }) => string, path: string, description: string): Promise<void> {
   // Not at the top: Bun cannot load the components of the page, and its tests import
   // this module.
   const { showToast } = await import("@markdraw/ui/components/ui/toast.tsx");
   const name = path.slice(path.lastIndexOf("/") + 1);
-  showToast({ title: m.save_failed({ name }), description: m.save_failed_no_answer(), variant: "error", duration: 8000 });
+  showToast({ title: title({ name }), description, variant: "error", duration: 8000 });
 }
 
-/** The rename, move and delete of the file tree, with the open drawings
- *  following the file (or folder) they act on. */
+/** The rename, move and delete of the file tree. The person hears of each one that did
+ *  not happen: another one can have taken the file first, from another open folder. */
 export function withOpenDrawings(deps: {
-  rootPaths: () => Map<string, string>;
   folder: {
     handleRename: (entry: FSEntry, rootId: string, newName: string) => Promise<void>;
     handleMove: (entry: FSEntry, targetDirRel: string, rootId: string, targetRootId?: string) => Promise<void>;
@@ -1351,25 +1371,28 @@ export function withOpenDrawings(deps: {
   };
 }) {
   const { folder } = deps;
-  const absolute = (rootId: string, path: string) => `${deps.rootPaths().get(rootId)}/${path}`;
+  const reasonOf = (error: unknown, { name }: FSEntry): string | null => {
+    if (error instanceof DrawingBusyError) return error.hasOther ? m.tree_still_busy() : m.save_failed_no_answer();
+    // What the app itself refuses, as a folder dropped on itself, is no news. The disk
+    // refuses that one when the folder is dropped by another open folder.
+    if (typeof error !== "string" || error === "cannot move a folder into itself") return null;
+    if (nameRefusalOf(error, name).reason === "exists") return m.tree_exists_there({ name });
+    return saveFailureReasonText(error, navigator.platform);
+  };
   /** The tree says nothing when a move or a delete fails. The field of a rename does. */
-  const tellBusy = async (error: unknown): Promise<never> => {
-    if (error instanceof DrawingBusyError) await tellNoAnswer(error.path);
-    throw error;
+  const telling = async (title: typeof m.tree_move_failed, entry: FSEntry, action: Promise<void>): Promise<void> => {
+    try {
+      await action;
+    } catch (error) {
+      const reason = reasonOf(error, entry);
+      if (reason) await tellNotDone(title, entry.path, reason);
+      throw error;
+    }
   };
   return {
-    rename(entry: FSEntry, rootId: string, newName: string): Promise<void> {
-      const folderPath = entry.path.slice(0, entry.path.lastIndexOf("/") + 1);
-      return drawingFiles.relocate(absolute(rootId, entry.path), absolute(rootId, folderPath + newName), () =>
-        folder.handleRename(entry, rootId, newName));
-    },
-    move(entry: FSEntry, targetDirRel: string, rootId: string, targetRootId: string = rootId): Promise<void> {
-      const target = absolute(targetRootId, joinRelative(targetDirRel, entry.name));
-      return drawingFiles.relocate(absolute(rootId, entry.path), target, () =>
-        folder.handleMove(entry, targetDirRel, rootId, targetRootId)).catch(tellBusy);
-    },
-    delete(entry: FSEntry, rootId: string): Promise<void> {
-      return drawingFiles.relocate(absolute(rootId, entry.path), null, () => folder.handleDelete(entry, rootId)).catch(tellBusy);
-    },
+    rename: folder.handleRename,
+    move: (entry: FSEntry, targetDirRel: string, rootId: string, targetRootId: string = rootId): Promise<void> =>
+      telling(m.tree_move_failed, entry, folder.handleMove(entry, targetDirRel, rootId, targetRootId)),
+    delete: (entry: FSEntry, rootId: string): Promise<void> => telling(m.tree_delete_failed, entry, folder.handleDelete(entry, rootId)),
   };
 }

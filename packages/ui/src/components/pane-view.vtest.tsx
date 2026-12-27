@@ -6,6 +6,7 @@ import { UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import type { AppState } from "../composables/create-app-state.ts";
 import type { PaneStore } from "../composables/create-pane-store.ts";
 import { createAppState } from "../composables/create-app-state.ts";
+import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
 import { createPaneStore } from "../composables/create-pane-store.ts";
 import { createTabActions } from "../../../../apps/desktop/src/lib/tab-actions.ts";
 import { createNavigation } from "../../../../apps/desktop/src/lib/navigation.ts";
@@ -537,7 +538,10 @@ describe("AppShell references of the open document", () => {
     pane.tabs.openTab(target, "/a");
     pane.setSelectedFile(target);
     pane.setSelectedRootId("/b");
-    state.setBacklinkIndex(new Map([["target.md", ["docs/source.md"]]]));
+    state.setBacklinkIndex(buildBacklinkIndex([
+      { rootId: "/b", path: "docs/wrong.md", links: ["target.md"] },
+      { rootId: "/a", path: "docs/source.md", links: ["target.md"] },
+    ]));
     state.openSpecial("backlinks");
     flush();
     const onLoadFile = vi.fn();

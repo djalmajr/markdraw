@@ -77,6 +77,8 @@ beforeEach(() => {
     switch (command) {
       case "read_dir":
         return [...disk.keys()].filter((path) => path.startsWith(`${args.path}/`)).map((path) => file(path.slice(args.path!.length + 1)));
+      case "reply_link_destination":
+        return { exists: disk.has((args as unknown as { links: string[] }).links[0]!), folder: false, looked: true };
       case "read_file":
         if (!disk.has(args.path!)) throw "No such file or directory (os error 2)";
         return disk.get(args.path!);

@@ -1,4 +1,4 @@
-import { type Accessor } from "solid-js";
+import { flush, type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
@@ -6,6 +6,7 @@ import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import * as m from "@markdraw/i18n";
 import { invoke } from "./chaos-invoke.ts";
+import { isOnDisk } from "./file-loader.ts";
 import { readFileContent } from "./fs.ts";
 import { resolveNavigationTarget, resolveWrittenTarget } from "./navigation-target.ts";
 
@@ -104,18 +105,6 @@ function linkedPaths(path: string): string[] {
 
 export function createNavigation(deps: NavigationDeps) {
   const { loadFileContent, rootPaths, state, tabStore: getTabStore, onActivateTab, onOpenFile, onOpenFolder, confirm } = deps;
-
-  function emptyTabActive() {
-    return state.emptyTabActive?.() ?? false;
-  }
-
-  function canGoBack() {
-    return emptyTabActive() ? state.navStack().length > 0 : state.navIndex() > 0;
-  }
-
-  function canGoForward() {
-    return state.navIndex() < state.navStack().length - 1;
-  }
 
   async function openTarget(entry: FSEntry, rootId: string, fragment: string | null) {
     const paneId = state.paneManager.activePane().paneId;
@@ -316,19 +305,15 @@ export function createNavigation(deps: NavigationDeps) {
     await followLink(++lastLink, look, () => notFound(visiblePath(resolve().path)), fragment, askAboutReplyLink);
   }
 
-  function navigateToStackEntry(newIdx: number) {
-    const stack = state.navStack();
-    const qp: QualifiedPath = stack[newIdx]!;
-    const entry = state.findEntryByPath(qp.path, qp.rootId);
-    if (!entry || entry.kind !== "file") return;
-
-    state.setNavIndex(newIdx);
+  /** Shows the entry at `at` of the history. */
+  function showHistoryEntry(at: number, { path, rootId }: QualifiedPath, listed: FSEntry | null) {
+    const entry: FSEntry = listed ?? { name: path.slice(path.lastIndexOf("/") + 1), kind: "file", path };
+    state.setNavIndex(at);
 
     // If tabs are active, check if the target is already in a tab
     if (getTabStore && onActivateTab) {
-      const tabStore = getTabStore();
       // A tab moved onto the path while another held the name has a suffixed id.
-      const tab = tabStore.findTabByFile(qp.path, qp.rootId);
+      const tab = getTabStore().findTabByFile(path, rootId);
       if (tab) {
         onActivateTab(tab.id);
         return;
@@ -339,24 +324,116 @@ export function createNavigation(deps: NavigationDeps) {
       // as a new pinned tab, so walking history does not grow the strip.
       // pushHistory stays false: history navigation moves through the
       // stack, it does not append to it.
-      void onOpenFile(entry, qp.rootId, false, false);
+      void onOpenFile(entry, rootId, false, false);
       return;
     }
 
-    loadFileContent(entry, false, false, qp.rootId);
+    void loadFileContent(entry, false, false, rootId);
+  }
+
+  /** The look at the disk of "Go back" or "Go forward" that runs now, and whether the
+   *  person still waits for what it finds. */
+  let looking: { isWanted: () => boolean } | null = null;
+  /** The clicks since then: one more step each. */
+  let nextSteps: (-1 | 1)[] = [];
+
+  /** Goes to the nearest entry that is still there. The ones between stay in the
+   *  history, so the way back leads to where the person was. */
+  function walkHistory(step: -1 | 1, turn: number, gone: ReadonlySet<number> = new Set()): void {
+    const at = state.navTargets(step).find((target) => !gone.has(target));
+    if (at === undefined) return;
+    const stack = state.navStack();
+    const index = state.navIndex();
+    const place = stack[at]!;
+    const listed = state.findEntryByPath(place.path, place.rootId);
+    if (listed?.kind === "file") return showHistoryEntry(at, place, listed);
+
+    // Not in the tree: hidden, outside the folder, or gone. The disk tells. A
+    // folder that has the name now is not the file.
+    const pane = state.paneManager.activePane();
+    const tabId = pane.tabs.getActiveTab()?.id;
+    /** The entries are the same, or a rename in the app gave them other names. */
+    const isWanted = () => {
+      const now = state.navStack();
+      return turn === lastLink && now.length === stack.length && state.navIndex() === index
+        && state.paneManager.activePane() === pane && pane.tabs.getActiveTab()?.id === tabId;
+    };
+    const own = { isWanted };
+    looking = own;
+    const look = async () => {
+      const rootPath = rootPaths().get(place.rootId);
+      const exists = listed || rootPath === undefined ? false : await isOnDisk(rootPath, place.path);
+      flush();
+      if (!isWanted()) {
+        // The clicks after it were steps from there too.
+        if (looking === own) nextSteps = [];
+        return;
+      }
+      if (state.navStack() !== stack) return walkHistory(step, turn);
+      // Its folder can be closed by now.
+      const isOpen = state.navTargets(step).includes(at);
+      if (isOpen && exists !== false) return showHistoryEntry(at, place, null);
+      if (isOpen) state.noteNavEntries([{ entry: place, exists: false }]);
+      walkHistory(step, turn, new Set([...gone, at]));
+    };
+    void look().then(() => {
+      // The walk goes on with another look, or a newer click started one.
+      if (looking !== own) return;
+      looking = null;
+      flush();
+      while (!looking && nextSteps.length > 0 && turn === lastLink) {
+        walkHistory(nextSteps.shift()!, turn);
+        flush();
+      }
+    });
+  }
+
+  function goInHistory(step: -1 | 1) {
+    // A second click while the first one looks at the disk is one more step. When
+    // the person went elsewhere meanwhile, nobody waits for that look any more.
+    if (looking?.isWanted()) return void nextSteps.push(step);
+    nextSteps = [];
+    looking = null;
+    walkHistory(step, ++lastLink);
   }
 
   function handleGoBack() {
-    if (!canGoBack()) return;
-    // An empty New Tab has no previous file entry: go back to the current
-    // history entry and leave the real index untouched. File tabs keep the
-    // original previous-entry behavior.
-    navigateToStackEntry(emptyTabActive() ? state.navIndex() : state.navIndex() - 1);
+    goInHistory(-1);
   }
 
   function handleGoForward() {
-    if (!canGoForward()) return;
-    navigateToStackEntry(state.navIndex() + 1);
+    goInHistory(1);
+  }
+
+  /** The last look at each entry that no tree lists. */
+  const looks = new Map<string, object>();
+  /** Looks on the disk for the entries of the history that no tree lists, so that
+   *  "Go back" and "Go forward" are not active for files that are gone. Only for the
+   *  new ones, and the ones that a change on the disk names (`isChanged`). */
+  async function lookAtHistory(isChanged: (entry: QualifiedPath) => boolean = () => false) {
+    const entries = new Map(state.navStack()
+      .filter(({ rootId }) => rootPaths().has(rootId))
+      .map((entry) => [`${entry.rootId}\0${entry.path}`, entry]));
+    // Nothing is known of what left the history, or of a folder that closed.
+    for (const key of looks.keys()) if (!entries.has(key)) looks.delete(key);
+    const known: { entry: QualifiedPath; exists: boolean }[] = [];
+    const asked: Promise<void>[] = [];
+    for (const [key, entry] of entries) {
+      const listed = state.findEntryByPath(entry.path, entry.rootId);
+      if (listed) {
+        looks.delete(key);
+        known.push({ entry, exists: listed.kind === "file" });
+      } else if (!looks.has(key) || isChanged(entry)) {
+        const look = {};
+        looks.set(key, look);
+        asked.push(isOnDisk(rootPaths().get(entry.rootId)!, entry.path).then((exists) => {
+          // A newer look, or the tree, knows better.
+          if (looks.get(key) === look) state.noteNavEntries([{ entry, exists: exists !== false }]);
+        }));
+      }
+    }
+    state.noteNavEntries(known);
+    await Promise.all(asked);
   }
 
   function resetStacks() {
@@ -364,12 +441,11 @@ export function createNavigation(deps: NavigationDeps) {
   }
 
   return {
-    canGoBack,
-    canGoForward,
     handleGoBack,
     handleGoForward,
     handleNavigate,
     handleReplyLink,
+    lookAtHistory,
     resetStacks,
   };
 }

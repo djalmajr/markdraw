@@ -433,6 +433,7 @@ describe("watcher recovery and rename regressions", () => {
     held = false;
     invoke.mockImplementation(async (command) => {
       if (command === "read_dir") return [beta, sibling];
+      if (command === "reply_link_destination") return { exists: false, folder: false, looked: true };
       if (command === "plugin:event|listen") return 1;
     });
     await folder.refreshRoot(workspace);
@@ -920,6 +921,8 @@ describe("superseded tree reads and the pending tab identity", () => {
         responses.push(response);
         return response.promise;
       }
+      // What no tree lists here is not on the disk.
+      if (command === "reply_link_destination") return { exists: false, folder: false, looked: true };
       if (command === "plugin:event|listen") return 1;
     });
     await folder.openFolderPath(workspace);
@@ -3852,6 +3855,10 @@ describe("the mounted app restores the saved session at startup", () => {
             ...inside.filter((path) => !path.includes("/")).map(entry),
           ];
         });
+        case "reply_link_destination": {
+          const { links } = args as { links: string[] };
+          return Promise.resolve({ exists: files.has(links[0]!), folder: false, looked: true });
+        }
         case "read_file": return files.has(arg.path!) ? run(async () => {
           await slow.get(arg.path!);
           if (refused.has(arg.path!.slice(arg.path!.lastIndexOf("/") + 1))) throw "Permission denied (os error 13)";
@@ -7129,6 +7136,7 @@ describe("createNavigation — MRK-71: voltar/avançar não acumulam abas (brows
       paneManager: { activePane: () => pane },
       navStack: () => stack,
       navIndex,
+      navTargets: (step: number) => [navIndex() + step],
       setNavIndex,
       findEntryByPath: (path: string): FSEntry | null =>
         path === "notes.md" ? notes : path === "README.md" ? readme : null,

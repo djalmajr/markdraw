@@ -75,6 +75,7 @@ function makeNavigation(
     setPendingHtmlNavigation: (paneId: string, target: { rootId: string; path: string; fragment: string } | null) => htmlTargets.push({ paneId, target }),
     navStack: () => history?.stack ?? [],
     navIndex: () => history?.index ?? -1,
+    navTargets: (step: number) => [(history?.index ?? -1) + step],
     setNavIndex: () => {},
     selectedRootId: () => selectedRoot,
     findEntryByPath: (path: string, rootId?: string): FSEntry | null => {
@@ -266,6 +267,7 @@ describe("createNavigation — voltar e avançar com abas de id com sufixo", () 
     const state = {
       navStack: () => [{ path: "sub/page.html", rootId: "/other" }, { path: "b.md", rootId: "/other" }],
       navIndex: () => 1,
+      navTargets: (step: number) => [1 + step],
       setNavIndex: () => {},
       findEntryByPath: (path: string): FSEntry => ({ name: path.split("/").pop()!, path, kind: "file" }),
     } as unknown as AppState;

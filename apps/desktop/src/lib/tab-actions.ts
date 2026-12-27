@@ -7,7 +7,7 @@ import type { FSEntry } from "@markdraw/core/types.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import { tabDisplayName } from "@markdraw/ui/composables/create-tab-store.ts";
-import type { createFileLoader } from "./file-loader.ts";
+import { clearWhenGone, isOnDisk, type createFileLoader } from "./file-loader.ts";
 import { openCopiesWhere } from "./save-failure.ts";
 import { SCRATCH_ROOT_ID, scratchPath } from "./scratch.ts";
 
@@ -161,6 +161,8 @@ export function createTabActions({
     let entry = tab?.rootId === SCRATCH_ROOT_ID
       ? { path: tab.filePath, name: tabDisplayName(tab), kind: "file" as const }
       : tab?.filePath ? state.findEntryByPath(tab.filePath, tab.rootId) : null;
+    /** The folder of a file that no tree lists: only the disk tells if it is there. */
+    let unlistedIn: string | undefined;
     if (tab?.filePath && tab.rootId !== SCRATCH_ROOT_ID) {
       // The tree recognises the destination: the fallback has done its job.
       if (entry) releasePending(tab.rootId, tab.filePath);
@@ -170,12 +172,17 @@ export function createTabActions({
       if (!entry && !tab.needsLoad && (!rootPaths().has(tab.rootId) || cameBack(pane, tab))) {
         entry = { path: tab.filePath, name: tab.fileName, kind: "file" };
       }
+      if (!entry) {
+        unlistedIn = rootPaths().get(tab.rootId);
+        if (unlistedIn) entry = { path: tab.filePath, name: tab.fileName, kind: "file" };
+      }
     }
     const reload = !!tab?.diskChange && !tab.needsLoad && isTabClean(pane, tab);
     pane.setSelectedFile(entry);
     pane.setSelectedRootId(entry && tab ? tab.rootId : null);
 
     const rootPath = entry && tab ? rootPaths().get(tab.rootId) : undefined;
+    if (unlistedIn && tab && entry) return selectUnlisted(pane, tab, entry, unlistedIn, { focused, pushHistory, reload });
     if (tab && (tab.needsLoad || reload) && entry && rootPath) {
       if (focused) syncWatcher(null);
       return loadTabContent(pane, entry, tab, pushHistory, reload);
@@ -192,6 +199,43 @@ export function createTabActions({
     if (tab && entry) convertReturned(pane, tab);
     if (focused) syncWatcher(entry, rootPath, tab?.includePaths);
     if (pushHistory && entry && tab) state.pushNavHistory({ entry, rootId: tab.rootId });
+  }
+
+  /** Shows a tab whose file no tree lists. Its text is here, and stays on the screen
+   *  while the disk is asked; one that must be read waits for the answer. */
+  async function selectUnlisted(
+    pane: PaneStore, tab: TabState, entry: FSEntry, rootPath: string,
+    { focused, pushHistory, reload }: { focused: boolean; pushHistory: boolean; reload: boolean },
+  ) {
+    const isRead = tab.needsLoad || reload;
+    pane.setLoading(isRead);
+    if (isRead) {
+      if (focused) syncWatcher(null);
+    } else {
+      if (focused) syncWatcher(entry, rootPath, tab.includePaths);
+    }
+    const isGone = await clearWhenGone(pane, entry, {
+      rootId: tab.rootId, rootPath,
+      isListed: () => !!state.findEntryByPath(tab.filePath, tab.rootId),
+      // What was typed or saved while the disk was asked, and the text of a closed folder.
+      keeps: () => !rootPaths().has(tab.rootId)
+        || (!tab.needsLoad && (pane.editorContent() !== tab.editorContent || pane.savedContent() !== tab.savedContent)),
+    });
+    if (isGone) {
+      state.handleRecentFileFailed?.(tab.rootId, tab.filePath);
+      pane.setSelectedRootId(null);
+      pane.setLoading(false);
+      return;
+    }
+    if (pane.selectedFile() !== entry) {
+      // The person went elsewhere meanwhile, or closed the folder.
+      if (!pane.selectedFile()) pane.setLoading(false);
+      return;
+    }
+    if (isRead && rootPaths().has(tab.rootId)) return loadTabContent(pane, entry, tab, pushHistory, reload);
+    pane.setLoading(false);
+    if (pushHistory) state.pushNavHistory({ entry, rootId: tab.rootId });
+    if (hasTextBuffer(entry.path)) state.handleRecentFileShown?.(tab.rootId, tab.filePath);
   }
 
   function activateTab(pane: PaneStore, tabId: string, pushHistory = false) {
@@ -406,8 +450,27 @@ export function createTabActions({
     const source = panes[fromPaneIndex];
     const tab = source?.tabs.getTab(tabId);
     if (!source || !tab) return;
-    const entry = state.findEntryByPath(tab.filePath, tab.rootId);
-    if (!entry || entry.kind !== "file") return;
+    const listed = state.findEntryByPath(tab.filePath, tab.rootId);
+    const rootPath = rootPaths().get(tab.rootId);
+    if (!listed && tab.filePath && rootPath) {
+      // Not in the tree is not deleted: the disk tells.
+      void isOnDisk(rootPath, tab.filePath).then((exists) => {
+        const now = source.tabs.getTab(tabId);
+        const isSame = now?.filePath === tab.filePath && now.rootId === tab.rootId && rootPaths().has(tab.rootId);
+        if (exists === false || !isSame) return;
+        // The panes can have changed place meanwhile.
+        const from = manager.panes().indexOf(source);
+        if (from >= 0) moveTabOf(from, now, { kind: "file", name: tab.fileName, path: tab.filePath });
+      });
+      return;
+    }
+    if (listed?.kind === "file") moveTabOf(fromPaneIndex, tab, listed);
+  }
+
+  function moveTabOf(fromPaneIndex: number, tab: NonNullable<ReturnType<PaneStore["tabs"]["getTab"]>>, entry: FSEntry) {
+    const panes = manager.panes();
+    const source = panes[fromPaneIndex]!;
+    const tabId = tab.id;
     const targetIndex = fromPaneIndex === 0 ? 1 : 0;
     const existingTarget = panes[targetIndex];
     const target = existingTarget ?? manager.splitFromActive();

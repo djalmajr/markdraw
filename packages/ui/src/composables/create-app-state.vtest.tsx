@@ -461,6 +461,81 @@ describe("AppState — navigation slice (DJA-42)", () => {
     });
   });
 
+  // MRK-356
+  describe("entries that cannot open", () => {
+    type State = Parameters<Parameters<typeof withState>[0]>[0];
+    const visit = (state: State, ...paths: string[]) => {
+      for (const path of paths) state.pushNavHistory({ entry: fsentry(path), rootId: path.startsWith("other/") ? "other" : "r" });
+      flush();
+    };
+    const targets = (state: State) => [state.navTargets(-1), state.navTargets(1)];
+    const gone = (state: State, path: string, exists = false) => {
+      state.noteNavEntries([{ entry: { path, rootId: "r" }, exists }]);
+      flush();
+    };
+
+    it("are left out both ways, the nearest first, until they are there again", () => {
+      withState((state) => {
+        visit(state, "a.md", "b.md", "c.md", "d.md", "e.md");
+        state.setNavIndex(2);
+        flush();
+        expect(targets(state)).toEqual([[1, 0], [3, 4]]);
+        gone(state, "b.md");
+        gone(state, "d.md");
+        expect(targets(state)).toEqual([[0], [4]]);
+        gone(state, "a.md");
+        gone(state, "e.md");
+        expect([state.canGoBack(), state.canGoForward()]).toEqual([false, false]);
+        gone(state, "b.md", true);
+        expect(targets(state)).toEqual([[1], []]);
+      });
+    });
+
+    it("the same path of another folder is another entry, and a closed folder takes all of its own", () => {
+      withState((state) => {
+        state.addRoot({ id: "other", name: "other", collapsed: false, entries: [] });
+        state.pushNavHistory({ entry: fsentry("a.md"), rootId: "other" });
+        visit(state, "a.md", "b.md");
+        gone(state, "a.md");
+        expect(state.navTargets(-1)).toEqual([0]);
+        state.removeRoot("other");
+        flush();
+        expect(state.canGoBack()).toBe(false);
+        state.addRoot({ id: "other", name: "other", collapsed: false, entries: [] });
+        flush();
+        expect(state.navTargets(-1)).toEqual([0]);
+      });
+    });
+
+    it("a file that moved takes its entries, also one with the name of a file that was gone", () => {
+      withState((state) => {
+        visit(state, "a.md", "b.md", "a.md", "c.md");
+        gone(state, "new.md");
+        state.moveNavHistory(({ path }) => path === "a.md" ? { path: "new.md", rootId: "other" } : undefined);
+        flush();
+        expect(state.navStack().map(({ path, rootId }) => `${rootId}:${path}`)).toEqual(["other:new.md", "r:b.md", "other:new.md", "r:c.md"]);
+        gone(state, "x.md");
+        state.moveNavHistory(({ path, rootId }) => path === "b.md" ? { path: "x.md", rootId } : undefined);
+        flush();
+        expect([state.navTargets(-1), state.navIndex()]).toEqual([[2, 1, 0], 3]);
+      });
+    });
+
+    it("the file on the screen is no target, and it is one when another file is there", () => {
+      withState((state) => {
+        const tabs = state.paneManager.activePane().tabs;
+        visit(state, "a.md", "b.md", "a.md");
+        tabs.openTab(fsentry("a.md"), "r");
+        flush();
+        gone(state, "b.md");
+        expect(state.canGoBack()).toBe(false);
+        tabs.openTab(fsentry("c.md"), "r");
+        flush();
+        expect(state.navTargets(-1)).toEqual([0]);
+      });
+    });
+  });
+
   it("canGoBack / canGoForward reflect the position inside the stack", () => {
     // Mutation captured: swapping `>` for `>=` in canGoBack would
     // allow back-stepping past index 0; the empty-stack branch above

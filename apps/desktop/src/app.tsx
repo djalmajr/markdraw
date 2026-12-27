@@ -153,7 +153,7 @@ import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
 import { FileWatcher } from "./lib/watcher.ts";
-import { createFileLoader, pathMatcher } from "./lib/file-loader.ts";
+import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
@@ -1767,7 +1767,7 @@ export function App() {
     rootPaths,
     state,
     tabStore,
-    onActivateTab: (tabId) => handleActivateTab(tabId),
+    onActivateTab: (tabId) => { void handleActivateTab(tabId); },
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     onOpenFolder: (path) => folder.openFolderPath(path),
@@ -1998,29 +1998,21 @@ export function App() {
   );
 
   onSettled(() => {
-    const pendingRoots = new Set<string>();
+    const pendingPaths = new Set<string>();
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
       // The focused content watcher cannot see changes to parked documents.
       void refreshWatchedFiles(event.payload.paths, "recursive");
       indices.changedOnDisk(event.payload.paths);
-      // Identify which roots were affected
-      const paths = rootPaths();
-      for (const changed of event.payload.paths) {
-        for (const [rootId, rootPath] of paths) {
-          if (changed.startsWith(rootPath)) {
-            pendingRoots.add(rootId);
-            break;
-          }
-        }
-      }
+      for (const changed of event.payload.paths) pendingPaths.add(changed);
       // Debounce — batch rapid events into a single refresh per root
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        for (const rootId of pendingRoots) {
-          void folder.refreshRoot(rootId);
-        }
-        pendingRoots.clear();
+        const changed = folder.changedIn([...pendingPaths]);
+        pendingPaths.clear();
+        for (const rootId of changed.rootIds) void folder.refreshRoot(rootId);
+        // The tree says nothing of a file that it does not list.
+        void navigation.lookAtHistory(changed.names);
       }, 300);
     });
     return () => {
@@ -2478,7 +2470,7 @@ export function App() {
       invoke("html_preview_clear_overlay", { token, relPath }) as Promise<void>,
   };
 
-  const drawings = withOpenDrawings({ rootPaths, folder });
+  const drawings = withOpenDrawings({ folder });
 
   // Live host handles for mounted Excalidraw frames, keyed by absolute file path
   // (so ⌘I / the AI write tool act on the ACTIVE pane's diagram even with split
@@ -2806,8 +2798,13 @@ export function App() {
       return;
     }
 
-    const entry = state.findEntryByPath(recentFile.path, recentFile.rootPath);
-    if (!entry || entry.kind !== "file") {
+    const listed = state.findEntryByPath(recentFile.path, recentFile.rootPath);
+    const rootPath = rootPaths().get(recentFile.rootPath);
+    // Hidden or ignored is not deleted: the disk tells.
+    const entry = listed ?? (rootPath && await isOnDisk(rootPath, recentFile.path) !== false
+      ? { kind: "file" as const, name: recentFile.name, path: recentFile.path }
+      : null);
+    if (entry?.kind !== "file") {
       state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       return;
     }
@@ -2819,6 +2816,14 @@ export function App() {
   createEffect(
     () => ({ roots: state.rootsList(), paths: rootPaths() }),
     ({ roots, paths }) => indices.setTree(roots, paths),
+  );
+
+  // The trees tell what is in the folders: what they do not list is looked for on
+  // the disk when it is new, not when the buttons are drawn. A change on the disk
+  // looks again (`fs-tree-change`).
+  createEffect(
+    () => [state.roots(), state.navStack()],
+    () => { void navigation.lookAtHistory(); },
   );
 
   const handleUnresolvedFragment = createAnchorNavigation({

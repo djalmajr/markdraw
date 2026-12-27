@@ -161,7 +161,7 @@ async function app() {
       state, rootPaths, setRootPaths, watcher, onRootClosed: actions.closeRootTabs, onFileRenamed: actions.renameOpenTab,
       confirmUnsavedRootClose: async () => "cancel",
     });
-    return { paneManager, state, rootPaths, actions, folder, drawings: withOpenDrawings({ rootPaths, folder }) };
+    return { paneManager, state, rootPaths, actions, folder, drawings: withOpenDrawings({ folder }) };
   });
   const { paneManager, state, rootPaths, actions } = parts;
   const renderExcalidraw = (entry: FSEntry, rootId: string) => {
@@ -662,7 +662,7 @@ describe("rename, move and delete of an open drawing", () => {
     await written();
     locked = false;
     // Only the queue: the pane would write it again when its canvas closes.
-    await drawingFiles.relocate(OLD, NEW, async () => { moveOnDisk(OLD, NEW); });
+    await drawingFiles.relocate([{ from: OLD, to: NEW }], async () => { moveOnDisk(OLD, NEW); });
     await settle();
     expect([onDisk(OLD), onDisk(NEW)]).toEqual([null, ["one", "kept"]]);
   });
@@ -684,11 +684,7 @@ describe("rename, move and delete of an open drawing", () => {
     await settle();
     const { save } = host.querySelector("z-frame") as unknown as Guest;
     // The file is renamed, and no pane has taken the new name yet.
-    const { rename } = withOpenDrawings({
-      rootPaths: () => new Map([["/a", "/a"]]),
-      folder: { handleRename: async () => moveOnDisk(OLD, NEW), handleMove: async () => {}, handleDelete: async () => {} },
-    });
-    await rename(one, "/a", "new.excalidraw");
+    await drawingFiles.relocate([{ from: OLD, to: NEW }], async () => { moveOnDisk(OLD, NEW); });
     await save(scene("one", "after"));
     await written();
     expect([onDisk(OLD), onDisk(NEW)]).toEqual([null, ["one", "after"]]);
@@ -775,7 +771,7 @@ describe("changes under both names of a file that is being renamed", () => {
       write: async (path, content) => { log.push(path); files.set(path, content); },
     });
     const old = queue.open("/OLD", () => {});
-    void queue.relocate("/OLD", "/NEW", async () => {
+    void queue.relocate([{ from: "/OLD", to: "/NEW" }], async () => {
       files.set("/NEW", files.get("/OLD")!);
       files.delete("/OLD");
       const fresh = queue.open("/NEW", () => {});
@@ -877,7 +873,7 @@ describe("changes under both names of a file that is being renamed", () => {
           canvases[int(canvases.length)]!.change(last = `${seed}.${step}`);
         } else if (action < 0.8) {
           const [from, to, fails] = [path, `/${step}`, random() < 0.2];
-          void queue.relocate(from, to, async () => {
+          void queue.relocate([{ from, to }], async () => {
             await sleep(int(30));
             if (fails || !files.has(from)) throw "no";
             files.set(to, files.get(from)!);
@@ -1458,7 +1454,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       canvas.change(text("one", "mine"));
       // The disk is slow for the save of the new name: the stroke is still waiting.
       const reading = gate();
-      await drawingFiles.relocate(PATH, "/a/new.excalidraw", async () => {
+      await drawingFiles.relocate([{ from: PATH, to: "/a/new.excalidraw" }], async () => {
         moveOnDisk(PATH, "/a/new.excalidraw");
         before = (command) => (command === "read_file" ? reading.promise : undefined);
       });
@@ -2811,7 +2807,7 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       const queue = createDrawingFiles({ read: async (path) => files.get(path)!, write: async (path, content) => { files.set(path, content); } });
       const old = queue.open("/OLD", () => {});
       await old.read();
-      await queue.relocate("/OLD", "/NEW", async () => {
+      await queue.relocate([{ from: "/OLD", to: "/NEW" }], async () => {
         files.set("/NEW", files.get("/OLD")!);
         files.delete("/OLD");
         const fresh = queue.open("/NEW", () => {});
