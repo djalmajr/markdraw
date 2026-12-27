@@ -1,7 +1,7 @@
 import { createSignal, flush, type Accessor, type Setter } from "solid-js";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { FSEntry } from "@markdraw/core/types.ts";
+import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import { fileKind, hasTextBuffer } from "@markdraw/core/utils.ts";
 import {
   getPendingTabRoots,
@@ -35,6 +35,7 @@ import {
   copyOf, isTab, moveRefs, openCopiesWhere, refOf,
   type OpenCopy, type SaveAttempt, type SaveFailures, type SaveResult, type TabRef,
 } from "./save-failure.ts";
+import { pathMatcher } from "./file-loader.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { invoke } from "./chaos-invoke.ts";
 
@@ -174,6 +175,22 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
   }
 }
 
+/** The names of an absolute path. A folder that ends in a slash (`D:/`, `/`) gives
+ *  two of them when a path is joined to it. */
+const namesOf = (path: string) => path.replace(/\/+/g, "/").replace(/\/$/, "").split("/");
+
+/** `path` from `folder`, both absolute: empty for the folder itself, and null for
+ *  what is not in it. Drives and shares do not tell capital letters from small ones. */
+export function pathFrom(folder: string, path: string): string | null {
+  const top = namesOf(folder);
+  const names = namesOf(path);
+  const isWindows = /^[a-z]:/i.test(folder) || /^\/\/[^/]/.test(folder);
+  const isSame = (a: string, b: string | undefined) => a === b || (isWindows && a.toLowerCase() === b?.toLowerCase());
+  return top.every((name, i) => isSame(name, names[i])) ? names.slice(top.length).join("/") : null;
+}
+
+const joined = (folder: string, path: string) => path ? `${folder}/${path}` : folder;
+
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
   const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
@@ -244,6 +261,54 @@ export function createFolder(deps: FolderDeps) {
   /** The place of a folder, open or closed: only the person saves in a closed one. */
   const rootPathOf = (rootId: string) => rootPaths().get(rootId) ?? closedRoots.get(rootId);
 
+  // Where each folder really is: one can be opened through a link of the disk, and
+  // then the system and the other folders call its files by another name.
+  const realFolders = new Map<string, string>();
+  const realFolder = (path: string) => realFolders.get(path) ?? path;
+  /** Only when there is another folder to compare with. */
+  function findRealFolders(paths: string[]): void {
+    if (paths.length < 2) return;
+    for (const path of paths) {
+      if (realFolders.has(path)) continue;
+      realFolders.set(path, path);
+      void Promise.resolve(invoke<{ path: string; exists: boolean } | null>("reply_link_destination", { roots: [path], base: 0, links: [path], approved: [] }))
+        .then((found) => {
+          if (found?.exists) realFolders.set(path, found.path.replace(/\\/g, "/"));
+          else realFolders.delete(path);
+        })
+        // The next folder that opens asks again.
+        .catch(() => { realFolders.delete(path); });
+    }
+  }
+  const everyRoot = () => new Map([...closedRoots, ...rootPaths()]);
+  /** `path` through the innermost folder that has it. A folder itself is taken from
+   *  the one above: a link that gets another name is not the folder it leads to. */
+  function realPathOf(path: string): string {
+    let real = path;
+    let depth = 0;
+    for (const folder of everyRoot().values()) {
+      const inside = pathFrom(folder, path);
+      if (!inside || namesOf(folder).length <= depth) continue;
+      depth = namesOf(folder).length;
+      real = joined(realFolder(folder), inside);
+    }
+    return real;
+  }
+  /** `path` from the open folder at `folder`, by its text or by its real place. */
+  const placeIn = (folder: string, path: string) =>
+    pathFrom(folder, path) ?? pathFrom(realFolder(folder), realPathOf(path));
+
+  /** The open folders whose tree has one of these absolute paths, or is in one of
+   *  them: a folder stands for all in it. */
+  function rootsWith(paths: readonly string[]): string[] {
+    const named = [...new Set(paths.flatMap((path) => [path, realPathOf(path)]))];
+    const { matches } = pathMatcher(named);
+    return [...rootPaths()].filter(([, path]) => {
+      const places = [path, realFolder(path)];
+      return places.some(matches) || named.some(pathMatcher(places).matches);
+    }).map(([rootId]) => rootId);
+  }
+
   /** A text of an earlier page is of a folder that did not open in this one. */
   function adoptClosedRoot(rootId: string, path: string): void {
     if (!rootPaths().has(rootId)) closedRoots.set(rootId, path);
@@ -275,6 +340,7 @@ export function createFolder(deps: FolderDeps) {
         throw rootUpdateRejected;
       });
       setRootPaths(next);
+      findRealFolders([...next.values()]);
       desired = wanted;
       persistOpenRoots(wanted);
       if (releaseListed(wanted)) persistPending();
@@ -1535,34 +1601,48 @@ export function createFolder(deps: FolderDeps) {
   /** Publishes the new identity of every open document at `from`, an absolute
    *  path, before the tree read can wait.
    *
-   *  Two open folders can hold one file, when one is inside the other. The tabs
-   *  opened through the other folder follow it too, also when that one is closed:
-   *  with the old name, their next save would create the file again. */
+   *  Two open folders can hold one file, when one is inside the other or leads to
+   *  it by a link. The tabs opened through the other folder follow it too, also when
+   *  that one is closed: with the old name, their next save would create the file
+   *  again. */
   function repointTabs(from: string, to: string, moved: Relocation): void {
     const relocations = [moved];
-    for (const [rootId, rootPath] of new Map([...closedRoots, ...rootPaths()])) {
+    // The same file by the text of each folder: what is kept by path has them all.
+    const moves: { from: string; to: string; rootId: string }[] = [{ from, to, rootId: moved.newRootId }];
+    const realFrom = realPathOf(from);
+    for (const [rootId, rootPath] of everyRoot()) {
       if (rootId === moved.rootId) continue;
-      if (rootPath === from || rootPath.startsWith(`${from}/`)) {
+      let relocation: Relocation;
+      const inside = pathFrom(from, rootPath) ?? pathFrom(realFrom, realFolder(rootPath));
+      if (inside !== null) {
         // That folder itself went away with the name: its documents stay open
         // through the folder that knows the new one.
-        relocations.push({ rootId, from: "", newRootId: moved.newRootId, to: moved.to + rootPath.slice(from.length) });
-      } else if (from.startsWith(`${rootPath}/`)) {
+        relocation = { rootId, from: "", newRootId: moved.newRootId, to: joined(moved.to, inside) };
+      } else {
+        const old = placeIn(rootPath, from);
+        if (old === null) continue;
         supersedeTreeReads(rootId);
-        const old = from.slice(rootPath.length + 1);
-        relocations.push(to.startsWith(`${rootPath}/`)
-          ? { rootId, from: old, newRootId: rootId, to: to.slice(rootPath.length + 1) }
-          : { rootId, from: old, newRootId: moved.newRootId, to: moved.to });
+        const now = placeIn(rootPath, to);
+        relocation = now === null
+          ? { rootId, from: old, newRootId: moved.newRootId, to: moved.to }
+          : { rootId, from: old, newRootId: rootId, to: now };
       }
+      relocations.push(relocation);
+      const before = joined(rootPath, relocation.from);
+      if (moves.some((move) => before === move.from || before.startsWith(`${move.from}/`))) continue;
+      moves.push({ from: before, to: `${rootPathOf(relocation.newRootId)}/${relocation.to}`, rootId: relocation.newRootId });
     }
-    moveLineEnds(from, to);
-    lastWrites.moved(from, to);
-    // Before the tabs: the chat follows a document that is not open too.
-    state.noteFileMoved(from, to);
-    state.handleRecentFilesMoved(from, to, rootPaths().get(moved.newRootId) ?? moved.newRootId);
-    for (const [path, how] of [...trashed]) {
-      if (path !== from && !path.startsWith(`${from}/`)) continue;
-      setTrashed([path], null);
-      setTrashed([to + path.slice(from.length)], how);
+    for (const { from, to, rootId } of moves) {
+      moveLineEnds(from, to);
+      lastWrites.moved(from, to);
+      // Before the tabs: the chat follows a document that is not open too.
+      state.noteFileMoved(from, to);
+      state.handleRecentFilesMoved(from, to, rootPaths().get(rootId) ?? rootId);
+      for (const [path, how] of [...trashed]) {
+        if (path !== from && !path.startsWith(`${from}/`)) continue;
+        setTrashed([path], null);
+        setTrashed([to + path.slice(from.length)], how);
+      }
     }
     const placeAfter = (tab: { rootId: string; filePath: string }) => {
       const relocation = tab.filePath && relocations.find((each) => each.rootId === tab.rootId
@@ -1573,6 +1653,10 @@ export function createFolder(deps: FolderDeps) {
         : `${relocation.to}/${tab.filePath}`;
       return { newRootId: relocation.newRootId, path };
     };
+    state.moveNavHistory?.(({ path, rootId }): QualifiedPath | undefined => {
+      const place = placeAfter({ filePath: path, rootId });
+      return place && { path: place.path, rootId: place.newRootId };
+    });
     for (const pane of state.paneManager.panes()) {
       keepMovedTabsClosed(pane, placeAfter);
       const tabs = pane.tabs.tabs();
@@ -1877,5 +1961,6 @@ export function createFolder(deps: FolderDeps) {
     savedRootIds: () => Array.from(new Set([...desiredRoots().keys(), ...pendingRoots()])),
     refreshAllRoots,
     refreshRoot,
+    rootsWith,
   };
 }

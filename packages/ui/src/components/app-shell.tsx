@@ -831,12 +831,12 @@ export function AppShell(props: AppShellProps) {
       }
       backlinksSlot={
         <BacklinksList
-          entries={s.activeBacklinks().map<BacklinkEntry>((path) => ({
+          entries={s.activeBacklinks().map<BacklinkEntry>(({ path, rootId }) => ({
             path,
             label: path.includes("/")
               ? path.slice(path.lastIndexOf("/") + 1)
               : path,
-            rootId: documentRootId(s.paneManager.activePane()) ?? undefined,
+            rootId,
           }))}
           onSelect={(entry) => {
             if (!entry.rootId) return;

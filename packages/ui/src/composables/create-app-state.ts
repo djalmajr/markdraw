@@ -687,8 +687,33 @@ export function createAppState(config: AppStateConfig) {
 
   // ── Derived signals ─────────────────────────────────────────────────────
 
-  const canGoBack = () => emptyTabActive() ? navStack().length > 0 : navIndex() > 0;
-  const canGoForward = () => navIndex() < navStack().length - 1;
+  /** The entries that the host looked for on the disk and did not find, and the
+   *  folders that were closed: nothing of them can open. */
+  const [navGone, setNavGone] = createSignal<ReadonlySet<string>>(new Set());
+  const [closedFolders, setClosedFolders] = createSignal<ReadonlySet<string>>(new Set());
+  const navKey = ({ path, rootId }: QualifiedPath) => `${rootId}\0${path}`;
+
+  /** The entries that "Go back" (-1) or "Go forward" (1) can lead to, by their
+   *  place in the history, the nearest one first. What the app does not know to be
+   *  gone is in the list. */
+  function navTargets(step: -1 | 1): number[] {
+    const stack = navStack();
+    const current = navIndex();
+    const here = stack[current];
+    const tab = paneManager.activePane().tabs.getActiveTab();
+    // With a gap between them, two entries of one file can follow each other: the
+    // one that is on the screen already leads nowhere.
+    const isShown = (entry: QualifiedPath) => !!here && navKey(entry) === navKey(here)
+      && tab?.filePath === entry.path && tab.rootId === entry.rootId;
+    const targets: number[] = [];
+    for (let at = step < 0 && emptyTabActive() ? current : current + step; stack[at]; at += step) {
+      const entry = stack[at]!;
+      if (!closedFolders().has(entry.rootId) && !navGone().has(navKey(entry)) && !isShown(entry)) targets.push(at);
+    }
+    return targets;
+  }
+  const canGoBack = () => navTargets(-1).length > 0;
+  const canGoForward = () => navTargets(1).length > 0;
   const hasFile = () => !!selectedFile();
   const [hasToc, setHasToc] = createSignal(false);
   // Preview owns the #toc DOM in Preview/split modes. Edit-only mode does
@@ -737,10 +762,11 @@ export function createAppState(config: AppStateConfig) {
   // gutter can read incoming-references for the active doc without
   // bothering with rebuild scheduling. Empty Map = "not built yet".
   const [backlinkIndex, setBacklinkIndex] = createSignal<BacklinkIndex>(new Map());
-  const activeBacklinks = (): string[] => {
+  const activeBacklinks = (): QualifiedPath[] => {
     const f = selectedFile();
-    if (!f) return [];
-    return findBacklinks(f.path, backlinkIndex());
+    const rootId = documentRootId(paneManager.activePane());
+    if (!f || rootId === null) return [];
+    return findBacklinks({ path: f.path, rootId }, backlinkIndex());
   };
   /**
    * Whether the currently selected file can be previewed (markdown or
@@ -1945,6 +1971,29 @@ export function createAppState(config: AppStateConfig) {
     // here anyway: the loader short-circuits on the same file.
   }
 
+  /** What the host found on the disk about entries of the history. */
+  function noteNavEntries(found: readonly { entry: QualifiedPath; exists: boolean }[]) {
+    setNavGone((gone) => {
+      const next = new Set(gone);
+      for (const { entry, exists } of found) {
+        if (exists) next.delete(navKey(entry));
+        else next.add(navKey(entry));
+      }
+      const isSame = next.size === gone.size && [...next].every((key) => gone.has(key));
+      return isSame ? gone : next;
+    });
+  }
+
+  /** Files were renamed or moved in the app: their entries go with them.
+   *  `placeAfter` gives the new place, or undefined for a file that stayed. */
+  function moveNavHistory(placeAfter: (entry: QualifiedPath) => QualifiedPath | undefined) {
+    const moved = navStack().map(placeAfter);
+    if (moved.every((place) => !place)) return;
+    setNavStack((stack) => stack.map((entry, at) => moved[at] ?? entry));
+    // An older file of the new name was gone, and this one is there.
+    noteNavEntries(moved.flatMap((entry) => entry ? [{ entry, exists: true }] : []));
+  }
+
   // The recent files follow one rule: a file is in the list when the person asked
   // to keep it, and the last try to show it did not fail. Its place is the one of
   // the last time the person asked. To ask is to fix its tab, to edit it, to drop
@@ -2032,6 +2081,7 @@ export function createAppState(config: AppStateConfig) {
       next.set(root.id, root);
       return next;
     });
+    setClosedFolders((closed) => new Set([...closed].filter((id) => id !== root.id)));
     // Add to end of order if new
     setRootOrder((prev) => {
       if (prev.includes(root.id)) return prev;
@@ -2042,6 +2092,7 @@ export function createAppState(config: AppStateConfig) {
   function removeRoot(rootId: string) {
     const last = Array.from(roots().keys()).every((id) => id === rootId);
     aiApprovals.folderClosed(rootId);
+    setClosedFolders((closed) => new Set([...closed, rootId]));
     setRoots((prev) => {
       const next = new Map(prev);
       next.delete(rootId);
@@ -3212,6 +3263,7 @@ export function createAppState(config: AppStateConfig) {
     loading,
     navIndex,
     navStack,
+    navTargets,
     emptyTabActive,
     pendingFragment,
     pendingFragmentOwner,
@@ -3377,6 +3429,8 @@ export function createAppState(config: AppStateConfig) {
     onTocResizeReset,
     onTocResizeStart,
     pushNavHistory,
+    moveNavHistory,
+    noteNavEntries,
     folderToShow,
     showFolder,
     rewriteTabPaths,

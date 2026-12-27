@@ -56,9 +56,11 @@ interface WatcherRefresh {
 }
 
 /** Only to compare: a folder that ends in a slash (`D:/`, `/`) gives two of them
- *  when a path is joined to it, and the events of the system have one. */
+ *  when a path is joined to it, and the events of the system have one. A drive
+ *  does not tell capital letters from small ones. */
 function normalizeEventPath(path: string): string {
-  return path.replace(/[\\/]+/g, "/").replace(/\/$/, "");
+  const plain = path.replace(/[\\/]+/g, "/").replace(/\/$/, "");
+  return /^[a-z]:/i.test(plain) ? plain.toLowerCase() : plain;
 }
 
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));

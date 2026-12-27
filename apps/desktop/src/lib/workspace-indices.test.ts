@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
 import { resolveAnchor } from "@markdraw/core/asciidoc-anchors.ts";
-import type { BacklinkIndex } from "@markdraw/core/backlinks.ts";
+import { findBacklinks, type BacklinkIndex } from "@markdraw/core/backlinks.ts";
 import type { FSEntry, WorkspaceRoot } from "@markdraw/core/types.ts";
 import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
 import { createPaneManager } from "@markdraw/ui/composables/create-pane-manager.ts";
@@ -75,8 +75,10 @@ function setup() {
   return {
     indices,
     open: async (...roots: WorkspaceRoot[]) => { indices.setTree(roots, pathsOf(roots)); await settle(); },
-    /** Who references the file, as the References tab asks it. */
-    references: (path: string) => shown.backlinks.get(path) ?? [],
+    /** Who references the file, as the References tab asks it. A file of another
+     *  folder comes with its folder. */
+    references: (path: string, rootId = "/w") => findBacklinks({ path, rootId }, shown.backlinks)
+      .map((source) => source.rootId === rootId ? source.path : `${source.rootId}: ${source.path}`),
     symbols: () => shown.symbols.map(({ path, heading }) => `${path}: ${heading.text}`),
     /** The file that has the anchor, as a click on a link asks it. */
     anchor: (id: string, from: { rootId: string; path: string }) => {
@@ -155,7 +157,7 @@ describe("a text that was saved", () => {
     await app.open(root("/w", "sub/a.md", "sub/b.md"), root("/w/sub", "a.md", "b.md"));
     app.indices.saved("/w/sub/a.md", "[b](b.md)");
     expect(app.references("sub/b.md")).toEqual(["sub/a.md"]);
-    expect(app.references("b.md")).toEqual(["a.md"]);
+    expect(app.references("b.md", "/w/sub")).toEqual(["a.md"]);
   });
 
   it("takes away only the link of its own file, whichever of the sources it is", async () => {
@@ -182,15 +184,108 @@ describe("a text that was saved", () => {
     expect(places()).toEqual(["a.adoc"]);
   });
 
-  it("of one folder keeps what the same path of another folder gave", async () => {
-    // The index of references knows the path alone, so the two are one there.
-    disk = new Map([["/one/a.md", "[n](notes.md)"], ["/two/a.md", "[n](notes.md)\n# Two"]]);
+  it("of one folder is of that folder only, also with the same paths in three", async () => {
+    const folders = ["/one", "/two", "/three"];
+    disk = new Map(folders.flatMap((folder) => [[`${folder}/a.md`, "[n](notes.md)"], [`${folder}/notes.md`, ""]]));
+    disk.set("/two/b.md", "# Two\n\n[n](notes.md)");
     const app = setup();
-    await app.open(root("/one", "a.md"), root("/two", "a.md"));
-    expect(app.references("notes.md")).toEqual(["a.md"]);
+    await app.open(root("/one", "a.md", "notes.md"), root("/two", "a.md", "b.md", "notes.md"), root("/three", "a.md", "notes.md"));
+    const all = () => folders.map((folder) => app.references("notes.md", folder));
+    expect(all()).toEqual([["a.md"], ["a.md", "b.md"], ["a.md"]]);
     app.indices.saved("/one/a.md", "# One");
-    expect(app.references("notes.md")).toEqual(["a.md"]);
-    expect(app.symbols()).toEqual(["a.md: One", "a.md: Two"]);
+    expect(all()).toEqual([[], ["a.md", "b.md"], ["a.md"]]);
+    expect(app.symbols()).toEqual(["a.md: One", "b.md: Two"]);
+  });
+});
+
+describe("a link from one open folder to another", () => {
+  // As a click on it: the folder of the document first, and then the others.
+  it("is a reference of the other folder while its own has no such file", async () => {
+    disk = new Map([["/one/a.md", "[n](notes.md) [i](photo.png)"], ["/two/notes.md", ""], ["/three/notes.md", ""]]);
+    const app = setup();
+    const [two, three] = [root("/two", "notes.md", "photo.png"), root("/three", "notes.md", "photo.png")];
+    await app.open(root("/one", "a.md"), two, three);
+    const all = (path: string) => ["/one", "/two", "/three"].map((folder) => app.references(path, folder));
+    expect(all("notes.md")).toEqual([[], ["/one: a.md"], []]);
+    expect(all("photo.png")).toEqual([[], ["/one: a.md"], []]);
+    // The other order of the folders, with nothing to read.
+    reads = [];
+    await app.open(three, two, root("/one", "a.md"));
+    expect(all("notes.md")).toEqual([[], [], ["/one: a.md"]]);
+    // Its own folder gets the file, and then loses it.
+    disk.set("/one/notes.md", "");
+    await app.open(three, two, root("/one", "a.md", "notes.md"));
+    expect(all("notes.md")).toEqual([["a.md"], [], []]);
+    await app.open(three, two, root("/one", "a.md"));
+    expect(all("notes.md")).toEqual([[], [], ["/one: a.md"]]);
+    expect(reads).toEqual(["/one/notes.md"]);
+  });
+
+  it("stays in its own folder when no tree lists the file", async () => {
+    disk = new Map([["/one/a.md", "[n](.hidden/notes.md)"], ["/two/b.md", ""]]);
+    const app = setup();
+    await app.open(root("/one", "a.md"), root("/two", "b.md"));
+    expect([app.references(".hidden/notes.md", "/one"), app.references(".hidden/notes.md", "/two")]).toEqual([["a.md"], []]);
+  });
+
+  it("that climbs out is of the folder it arrives in, and of none when no folder has it", async () => {
+    disk = new Map([
+      ["/work/one/a.md", "[t](../two/notes.md) [o](../notes.md)"], ["/work/one/sub/b.md", "[n](../notes.md)"],
+      ["/work/one/notes.md", ""], ["/work/two/notes.md", ""],
+    ]);
+    const app = setup();
+    await app.open(root("/work/one", "a.md", "sub/b.md", "notes.md"), root("/work/two", "notes.md"));
+    expect(app.references("notes.md", "/work/one")).toEqual(["sub/b.md"]);
+    expect(app.references("notes.md", "/work/two")).toEqual(["/work/one: a.md"]);
+  });
+
+  it("from a folder inside another one is told once, by the outer folder", async () => {
+    disk = new Map([["/w/sub/a.md", "[t](../top.md)"], ["/w/top.md", "[a](sub/a.md)"]]);
+    const app = setup();
+    await app.open(root("/w", "sub/a.md", "top.md"), root("/w/sub", "a.md"));
+    expect([app.references("top.md"), app.references("a.md", "/w/sub")]).toEqual([["sub/a.md"], []]);
+    // The outer one does not list it: hidden, or left out by a .gitignore.
+    await app.open(root("/w", "top.md"), root("/w/sub", "a.md"));
+    expect(app.references("top.md")).toEqual(["/w/sub: a.md"]);
+  });
+
+  it("to the file itself, through the folder above, is no reference", async () => {
+    disk = new Map([["/w/a.md", "[me](../w/a.md)"]]);
+    const app = setup();
+    await app.open(root("/w", "a.md"));
+    expect(app.references("a.md")).toEqual([]);
+  });
+
+  it.each([["a drive", "D:/", "D:/sub"], ["a share", "//server/notes", "//server/notes/sub"]])("climbs from a folder to %s", async (_, top, sub) => {
+    disk = new Map([[`${sub}/a.md`, "[t](../top.md)"], [`${top}/top.md`, ""]]);
+    const app = setup();
+    await app.open(root(top, "top.md"), root(sub, "a.md"));
+    expect(app.references("top.md", top)).toEqual([`${sub}: a.md`]);
+  });
+
+  it("a link to a heading stays in the folder of the document", async () => {
+    disk = new Map([["/one/a.adoc", "<<part>>"], ["/one/b.adoc", "[[part]]\ntext"], ["/two/a.adoc", "[[part]]\ntext"], ["/two/b.adoc", "x"]]);
+    const app = setup();
+    await app.open(root("/two", "a.adoc", "b.adoc"), root("/one", "a.adoc", "b.adoc"));
+    expect(app.anchor("part", { rootId: "/one", path: "a.adoc" })).toBe("b.adoc");
+    expect(app.anchor("part", { rootId: "/two", path: "b.adoc" })).toBe("a.adoc");
+  });
+});
+
+describe("a folder that closes while another one is read", () => {
+  it("leaves the lists at once, and the new one comes when it is read", async () => {
+    disk = new Map([["/one/a.md", "[n](notes.md)"], ["/two/notes.md", ""], ["/two/b.md", "[n](notes.md)"], ["/three/c.md", ""]]);
+    const app = setup();
+    const two = root("/two", "b.md", "notes.md");
+    await app.open(root("/one", "a.md"), two);
+    expect(app.references("notes.md", "/two")).toEqual(["/one: a.md", "b.md"]);
+    const slow = deferred();
+    hold = () => slow.promise;
+    await app.open(two, root("/three", "c.md"));
+    expect(app.references("notes.md", "/two")).toEqual(["b.md"]);
+    slow.answer("[n](notes.md)");
+    await settle();
+    expect(app.references("notes.md", "/two")).toEqual(["b.md", "/three: c.md"]);
   });
 });
 
@@ -290,7 +385,7 @@ describe.each([
     app.indices.changedOnDisk([path]);
     await settle();
     expect(reads).toEqual([asked]);
-    expect(app.references("notes.md")).toEqual(["far.md"]);
+    expect(app.references("notes.md", folder)).toEqual(["far.md"]);
   });
 
   it("an event that names the folder reads all of it", async () => {
@@ -303,7 +398,7 @@ describe.each([
   it("a save is followed, and the event of a file of another folder is not", async () => {
     const { app, asked } = await opened();
     app.indices.saved(asked, "[n](notes.md)");
-    expect(app.references("notes.md")).toEqual(["far.md"]);
+    expect(app.references("notes.md", folder)).toEqual(["far.md"]);
     app.indices.changedOnDisk(["E:/far.md", "/other/far.md", "//other/notes/far.md"]);
     await settle();
     expect(reads).toEqual([]);
@@ -506,7 +601,7 @@ describe("the tree changed", () => {
     slow.answer("[n](notes.md)");
     await settle();
     expect(reads.sort()).toEqual(["/one/a.md", "/one/b.md", "/two/c.md"]);
-    expect(app.references("notes.md")).toEqual(["a.md", "c.md"]);
+    expect([app.references("notes.md", "/one"), app.references("notes.md", "/two")]).toEqual([["a.md"], ["c.md"]]);
   });
 
   it("a folder that is somewhere else now is read there", async () => {
@@ -517,7 +612,7 @@ describe("the tree changed", () => {
     await settle();
     app.indices.setTree([tree], new Map([["/old", "/new"]]));
     await settle();
-    expect([app.references("x.md"), app.references("y.md")]).toEqual([[], ["a.md"]]);
+    expect([app.references("x.md", "/old"), app.references("y.md", "/old")]).toEqual([[], ["a.md"]]);
   });
 
   it("a file that could not be read is tried again", async () => {

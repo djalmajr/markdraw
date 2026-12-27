@@ -26,6 +26,8 @@ coverage:
   - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
   - `packages/ui/src/components/desktop-open-document.vtest.tsx`
   - `tests/e2e/tauri/document-keeps-its-folder.e2e.ts`
+  - `packages/ui/src/components/desktop-folders-apart.vtest.tsx`
+  - `tests/e2e/tauri/folders-apart.e2e.ts`
 files:
   - packages/ui/src/components/file-tree.tsx
   - packages/ui/src/components/file-tree-item.tsx
@@ -57,6 +59,7 @@ Criar e organizar arquivos sem sair do aplicativo.
 11. Variação: em **modo leitura**, `Ctrl+N` ou "New File" da paleta → nenhum campo abre; um aviso diz para sair do modo leitura. Com o documento em uma **pasta que a árvore não lista**, um aviso diz qual é a pasta.
 12. Variação: **confirmar com Enter** um "Rename" (também depois de corrigir um nome recusado), um "New File" ou um "New Folder" → a linha com o novo nome fica como atual, com o foco na árvore, e **as setas** continuam dela. **Esc** no "Rename" → o mesmo, na linha que mantém o nome. **Confirmar com um clique em outro lugar** → o foco fica onde a pessoa clicou.
 13. Variação: **renomear ou mover uma pasta aberta** na árvore → ela continua aberta, e as pastas dentro dela também ficam como estavam. Uma pasta fechada continua fechada.
+14. Variação: com **uma pasta aberta dentro de outra também aberta** (ou com nomes de começo igual, como `notas` e `notas-2`), **outro programa criar um arquivo** → ele aparece na árvore de cada pasta aberta que o tem, e só nelas. **Renomear ou mover o arquivo por uma das pastas** → a aba aberta pela outra pasta segue o arquivo, também quando uma delas é a raiz de um disco (`D:/`).
 
 ## Resultado esperado
 Criação, renomeação e lixeira refletem na árvore e em disco.

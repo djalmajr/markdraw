@@ -1758,7 +1758,15 @@ export function App() {
     rootPaths,
     state,
     tabStore,
-    onActivateTab: (tabId) => handleActivateTab(tabId),
+    onActivateTab: (tabId, unlisted) => {
+      if (!unlisted) return void handleActivateTab(tabId);
+      const pane = state.paneManager.activePane();
+      const tab = pane.tabs.getTab(tabId);
+      if (!tab) return;
+      pane.tabs.activateTab(tabId);
+      // Reads the file only when the tab does not have its text yet.
+      void loader.loadTabContent(pane, unlisted, tab);
+    },
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     onOpenFolder: (path) => folder.openFolderPath(path),
@@ -1989,29 +1997,20 @@ export function App() {
   );
 
   onSettled(() => {
-    const pendingRoots = new Set<string>();
+    const pendingPaths = new Set<string>();
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
       // The focused content watcher cannot see changes to parked documents.
       void refreshWatchedFiles(event.payload.paths, "recursive");
       indices.changedOnDisk(event.payload.paths);
-      // Identify which roots were affected
-      const paths = rootPaths();
-      for (const changed of event.payload.paths) {
-        for (const [rootId, rootPath] of paths) {
-          if (changed.startsWith(rootPath)) {
-            pendingRoots.add(rootId);
-            break;
-          }
-        }
-      }
+      for (const changed of event.payload.paths) pendingPaths.add(changed);
       // Debounce — batch rapid events into a single refresh per root
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        for (const rootId of pendingRoots) {
+        for (const rootId of folder.rootsWith([...pendingPaths])) {
           void folder.refreshRoot(rootId);
         }
-        pendingRoots.clear();
+        pendingPaths.clear();
       }, 300);
     });
     return () => {
@@ -2809,6 +2808,13 @@ export function App() {
   createEffect(
     () => ({ roots: state.rootsList(), paths: rootPaths() }),
     ({ roots, paths }) => indices.setTree(roots, paths),
+  );
+
+  // The trees tell what is in the folders: what they do not list is looked for on
+  // the disk when they change, not when the buttons are drawn.
+  createEffect(
+    () => [state.roots(), state.navStack()],
+    () => { void navigation.lookAtHistory(); },
   );
 
   const handleUnresolvedFragment = createAnchorNavigation({

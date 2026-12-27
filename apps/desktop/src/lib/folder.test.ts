@@ -148,7 +148,7 @@ mock.module("@tauri-apps/plugin-dialog", () => ({
 }));
 
 import { createFileLoader } from "./file-loader.ts";
-import { createFolder, groupUnsavedRootTabs, type UnsavedRootTab } from "./folder.ts";
+import { createFolder, groupUnsavedRootTabs, pathFrom, type UnsavedRootTab } from "./folder.ts";
 import { createSaveFailures, type SaveFailures } from "./save-failure.ts";
 import { createTabActions } from "./tab-actions.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
@@ -520,6 +520,183 @@ describe("a file or folder that is not open tells the state its new place", () =
     resolveReadTree?.([]);
     await done;
     expect(fileMoves).toEqual([["/w/a/docs", "/w/b/sub/docs"]]);
+  });
+});
+
+// MRK-352: two open folders can have one file, one inside the other or through a
+// link of the disk.
+describe("one file in more than one open folder", () => {
+  /** The folders opened by the app itself. `links` are links of the disk. */
+  async function opened(paths: string[], links: Record<string, string> = {}) {
+    const spy = spyOn(tauriIpc, "invoke").mockImplementation(async (command, args) => {
+      if (command !== "reply_link_destination") return undefined as never;
+      const path = (args as { links: string[] }).links[0]!;
+      return { path: links[path] ?? path, exists: true, folder: true, looked: true } as never;
+    });
+    restoreMcpInvoke = () => spy.mockRestore();
+    readTreeFor = async () => [];
+    let roots = new Map<string, string>();
+    const paneManager = createPaneManager();
+    const state = makeState(paneManager);
+    const trees: string[] = [];
+    state.updateRootEntries = (rootId) => { trees.push(rootId); };
+    /** The history, with an entry in each folder. */
+    let history: { path: string; rootId: string }[] = [];
+    state.moveNavHistory = (placeAfter) => { history = history.map((entry) => placeAfter(entry) ?? entry); };
+    const tabs: string[] = [];
+    const folder = createFolder({
+      rootPaths: () => roots,
+      setRootPaths: ((next: Map<string, string>) => (roots = next)) as never,
+      state,
+      watcher,
+      onFileRenamed: (_pane, rootId, path, entry, newRootId) => { tabs.push(`${rootId}: ${path} > ${newRootId}: ${entry.path}`); },
+    });
+    for (const path of paths) await folder.openFolderPath(path);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    const file = (path: string): FSEntry => ({ kind: "file", name: path.split("/").pop()!, path });
+    return {
+      folder, tabs, trees,
+      history: () => history.map(({ path, rootId }) => `${rootId}: ${path}`),
+      show(rootId: string, path: string) {
+        paneManager.activePane().tabs.openTab(file(path), rootId);
+        flush();
+        history.push({ path, rootId });
+      },
+      async rename(rootId: string, path: string, name: string) {
+        const done = folder.handleRename(file(path), rootId, name);
+        await Promise.resolve();
+        resolveRename!();
+        await done;
+      },
+      async move(rootId: string, path: string, target: string, targetRoot: string) {
+        const done = folder.handleMove(file(path), target, rootId, targetRoot);
+        await Promise.resolve();
+        if (rootId === targetRoot) resolveRename!();
+        await done;
+      },
+    };
+  }
+
+  describe("a change on the disk is of the trees that have the file, and only of those", () => {
+    it.each<[string, string[], string, string[]]>([
+      ["names with the same start", ["/w/notas", "/w/notas-2"], "/w/notas-2/a.md", ["/w/notas-2"]],
+      ["the shorter name", ["/w/notas", "/w/notas-2"], "/w/notas/a.md", ["/w/notas"]],
+      ["one folder inside the other", ["/w", "/w/sub"], "/w/sub/a.md", ["/w", "/w/sub"]],
+      ["beside the inner one", ["/w", "/w/sub"], "/w/a.md", ["/w"]],
+      ["three, one in the other", ["/w/sub/deep", "/w", "/w/sub"], "/w/sub/a.md", ["/w", "/w/sub"]],
+      ["the folder itself", ["/w", "/w/sub"], "/w/sub", ["/w", "/w/sub"]],
+      ["a folder above an open one", ["/w", "/w/sub/deep"], "/w/sub", ["/w", "/w/sub/deep"]],
+      ["the root of the disk", ["/", "/w"], "/w/a.md", ["/", "/w"]],
+      ["a drive and a folder of it", ["D:/", "D:/sub"], "D:/sub/a.md", ["D:/", "D:/sub"]],
+      ["another drive", ["C:/", "D:/"], "D:/a.md", ["D:/"]],
+      ["a drive with other letters", ["d:/Notes", "D:/notes/sub"], "D:/Notes/Sub/a.md", ["d:/Notes", "D:/notes/sub"]],
+      ["other letters where they count", ["/w/Notes", "/w/notes"], "/w/notes/a.md", ["/w/notes"]],
+      ["a share", ["//server/notes", "//server/notes-2", "//server/notes/sub"], "//server/notes/sub/a.md", ["//server/notes", "//server/notes/sub"]],
+      ["no open folder", ["/w/a"], "/x/a.md", []],
+    ])("%s", async (_, folders, changed, expected) => {
+      const { folder } = await opened(folders);
+      expect(folder.rootsWith([changed])).toEqual(expected);
+      // Many files of one event, each folder once.
+      expect(folder.rootsWith([changed, `${changed}.2`, changed])).toEqual(expected);
+    });
+
+    it.each([["the link", "/links/notes/a.md"], ["the folder", "/w/notes/a.md"]])("a folder open by a link of the disk too, told by the name of %s", async (_, changed) => {
+      const { folder } = await opened(["/w/notes", "/links/notes", "/links"], { "/links/notes": "/w/notes" });
+      const expected = changed.startsWith("/links") ? ["/w/notes", "/links/notes", "/links"] : ["/w/notes", "/links/notes"];
+      expect(folder.rootsWith([changed])).toEqual(expected);
+    });
+
+    it("the real place comes with the slashes of Windows", async () => {
+      const { folder } = await opened(["D:/notes", "E:/link"], { "E:/link": "D:\\Notes" });
+      expect(folder.rootsWith(["D:/notes/a.md"])).toEqual(["D:/notes", "E:/link"]);
+    });
+  });
+
+  describe("a tab and an entry of the history follow the file", () => {
+    it.each<[string, string, string, string, Record<string, string>?]>([
+      ["a folder and one inside it", "/w", "/w/sub", "sub/"],
+      ["a drive and a folder of it", "D:/", "D:/sub", "sub/"],
+      ["the root of the disk", "/", "/sub", "sub/"],
+      ["a drive with other letters", "d:/Notes", "D:/notes/Sub", "Sub/"],
+      ["a share and a folder of it", "//server/notes", "//SERVER/notes/sub", "sub/"],
+      ["a folder and a link to it", "/w", "/link", "", { "/link": "/w" }],
+      ["a folder of Windows and a link to it", "D:/notes", "E:/link", "", { "E:/link": "D:\\Notes" }],
+      ["a folder and a link to one inside it", "/w", "/link", "sub/", { "/link": "/w/sub" }],
+    ])("%s, renamed by any of them", async (_, outer, inner, between, links) => {
+      const renames = [[outer, `${between}a.md`], [inner, "a.md"]] as const;
+      for (const [rootId, path] of renames) {
+        const app = await opened([outer, inner, "/other"], links);
+        app.show(outer, `${between}a.md`);
+        app.show(inner, "a.md");
+        app.show("/other", "a.md");
+        await app.rename(rootId, path, "b.md");
+        expect(app.tabs.toSorted(), `renamed by ${rootId}`)
+          .toEqual([`${inner}: a.md > ${inner}: b.md`, `${outer}: ${between}a.md > ${outer}: ${between}b.md`].toSorted());
+        expect(app.history()).toEqual([`${outer}: ${between}b.md`, `${inner}: b.md`, "/other: a.md"]);
+        restoreMcpInvoke?.();
+      }
+    });
+
+    it("what is kept by the path of the file has the one of each folder", async () => {
+      const app = await opened(["D:/", "D:/sub"]);
+      await app.rename("D:/", "sub/a.md", "b.md");
+      expect(fileMoves).toEqual([["D://sub/a.md", "D://sub/b.md"], ["D:/sub/a.md", "D:/sub/b.md"]]);
+    });
+
+    it("and one path is told once", async () => {
+      const app = await opened(["/w", "/w/sub"]);
+      await app.rename("/w", "sub/a.md", "b.md");
+      expect(fileMoves).toEqual([["/w/sub/a.md", "/w/sub/b.md"]]);
+    });
+
+    it.each([["/w", "/w/sub"], ["D:/", "D:/sub"]])("moved out of the inner folder (%s)", async (outer, inner) => {
+      const app = await opened([outer, inner]);
+      app.show(inner, "a.md");
+      await app.move(outer, "sub/a.md", "", outer);
+      expect(app.tabs).toEqual([`${inner}: a.md > ${outer}: a.md`]);
+      expect(app.history()).toEqual([`${outer}: a.md`]);
+    });
+
+    it.each([["/w", "/w/sub"], ["D:/", "D:/sub"]])("the inner folder itself gets another name (%s)", async (outer, inner) => {
+      const app = await opened([outer, inner]);
+      app.show(inner, "deep/a.md");
+      await app.rename(outer, "sub", "new");
+      expect(app.tabs).toEqual([`${inner}: deep/a.md > ${outer}: new/deep/a.md`]);
+      expect(app.history()).toEqual([`${outer}: new/deep/a.md`]);
+    });
+
+    it.each<[string, string, Record<string, string>?]>([
+      ["/w", "/w/sub/deep"], ["D:/", "D:/sub/deep"], ["/w", "/link", { "/link": "/w/sub/deep" }],
+    ])("a folder between the two gets another name (%s, %s)", async (outer, inner, links) => {
+      const app = await opened([outer, inner], links);
+      app.show(inner, "a.md");
+      await app.rename(outer, "sub", "new");
+      expect(app.tabs).toEqual([`${inner}: a.md > ${outer}: new/deep/a.md`]);
+      expect(app.history()).toEqual([`${outer}: new/deep/a.md`]);
+    });
+
+    it("a link that gets another name takes only what was opened through it", async () => {
+      const app = await opened(["/w", "/real", "/w/link"], { "/w/link": "/real" });
+      app.show("/real", "a.md");
+      app.show("/w/link", "a.md");
+      await app.rename("/w", "link", "other");
+      expect(app.history()).toEqual(["/real: a.md", "/w: other/a.md"]);
+    });
+
+    it("a folder with the same start of name keeps its own", async () => {
+      const app = await opened(["/w/notas", "/w/notas-2"]);
+      app.show("/w/notas-2", "a.md");
+      await app.rename("/w/notas", "a.md", "b.md");
+      expect([app.tabs, app.history()]).toEqual([[], ["/w/notas-2: a.md"]]);
+    });
+  });
+
+  it.each<[string, string, string | null]>([
+    ["/w", "/w/a.md", "a.md"], ["/w", "/w", ""], ["/w", "/w2/a.md", null], ["/w/sub", "/w", null],
+    ["/", "//a.md", "a.md"], ["D:/", "D://sub/a.md", "sub/a.md"], ["D:/", "d:/A.md", "A.md"], ["D:/", "D2/a.md", null],
+    ["//server/a", "//SERVER/A/İ.md", "İ.md"], ["/W", "/w/a.md", null],
+  ])("from %s, %s is %p", (folder, path, expected) => {
+    expect(pathFrom(folder, path)).toBe(expected);
   });
 });
 

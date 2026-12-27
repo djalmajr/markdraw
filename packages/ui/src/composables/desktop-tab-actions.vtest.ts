@@ -7129,6 +7129,7 @@ describe("createNavigation — MRK-71: voltar/avançar não acumulam abas (brows
       paneManager: { activePane: () => pane },
       navStack: () => stack,
       navIndex,
+      navTargets: (step: number) => [navIndex() + step],
       setNavIndex,
       findEntryByPath: (path: string): FSEntry | null =>
         path === "notes.md" ? notes : path === "README.md" ? readme : null,

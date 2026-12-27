@@ -1,8 +1,9 @@
 /**
  * Backlink extraction & index — pure parsing, no I/O. The host walks
- * `flattenWorkspace`, reads each file, and feeds `(path, content)`
- * pairs into `buildBacklinkIndex`. The resulting Map answers "which
- * files link to X?" in O(1).
+ * `flattenWorkspace`, reads each file, and feeds what `extractLinks` finds
+ * in it into `buildBacklinkIndex`. The resulting Map answers "which files
+ * link to X?" in O(1). A file is its open folder and its path in there: two
+ * open folders can have the same path.
  *
  * Recognized link shapes:
  *   - markdown links: `[label](target.md)` or `[label](target.md#fragment)`
@@ -14,6 +15,8 @@
  * schemes (mailto:, tel:, javascript:, …) are dropped — they can't
  * be indexed.
  */
+
+import type { QualifiedPath } from "./types.ts";
 
 const MARKDOWN_LINK = /\[[^\]]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const ASCIIDOC_XREF = /xref:([^[\s]+)\[/g;
@@ -43,7 +46,8 @@ function normalizeTarget(raw: string, sourceFilePath: string): string | null {
   const dirParts = sourceDir ? sourceDir.split("/") : [];
   for (const part of target.split("/")) {
     if (part === "" || part === ".") continue;
-    if (part === "..") {
+    // One that climbs out of the folder stays: another open folder can have it.
+    if (part === ".." && dirParts.length > 0 && dirParts.at(-1) !== "..") {
       dirParts.pop();
       continue;
     }
@@ -54,7 +58,8 @@ function normalizeTarget(raw: string, sourceFilePath: string): string | null {
 }
 
 /** Parse `content` for outbound document links. Returns an array of
- *  workspace-relative paths (no fragments, no URLs, deduped). */
+ *  workspace-relative paths (no fragments, no URLs, deduped). One that leaves
+ *  the folder starts with `../`. */
 export function extractLinks(content: string, sourceFilePath: string): string[] {
   const targets = new Set<string>();
   for (const re of [MARKDOWN_LINK, ASCIIDOC_XREF, ASCIIDOC_INCLUDE]) {
@@ -70,31 +75,43 @@ export function extractLinks(content: string, sourceFilePath: string): string[] 
   return Array.from(targets);
 }
 
-/** target path → list of source file paths that link to it. */
-export type BacklinkIndex = Map<string, string[]>;
+/** A file, and what `extractLinks` found in it. */
+export interface LinkSource extends QualifiedPath {
+  links: readonly string[];
+}
 
+/** target → the files that link to it, in the order they were given. */
+export type BacklinkIndex = Map<string, QualifiedPath[]>;
+
+const keyOf = ({ rootId, path }: QualifiedPath) => `${rootId}\0${path}`;
+
+/** `resolve` tells which file a link of `source` leads to, or null for none. */
 export function buildBacklinkIndex(
-  files: readonly { path: string; content: string }[],
+  files: readonly LinkSource[],
+  resolve: (link: string, source: QualifiedPath) => QualifiedPath | null = (path, { rootId }) => ({ path, rootId }),
 ): BacklinkIndex {
   const index: BacklinkIndex = new Map();
-  for (const file of files) {
-    const targets = extractLinks(file.content, file.path);
+  for (const { links, path, rootId } of files) {
+    const source = { path, rootId };
+    // Two links can lead to one file, each written in its own way.
+    const targets = new Set<string>();
+    for (const link of links) {
+      const target = resolve(link, source);
+      if (target) targets.add(keyOf(target));
+    }
+    targets.delete(keyOf(source)); // self-link guard
     for (const target of targets) {
-      if (target === file.path) continue; // self-link guard
       const sources = index.get(target);
-      if (sources) {
-        if (!sources.includes(file.path)) sources.push(file.path);
-      } else {
-        index.set(target, [file.path]);
-      }
+      if (sources) sources.push(source);
+      else index.set(target, [source]);
     }
   }
   return index;
 }
 
 export function findBacklinks(
-  targetPath: string,
+  target: QualifiedPath,
   index: BacklinkIndex,
-): string[] {
-  return index.get(targetPath) ?? [];
+): QualifiedPath[] {
+  return index.get(keyOf(target)) ?? [];
 }
