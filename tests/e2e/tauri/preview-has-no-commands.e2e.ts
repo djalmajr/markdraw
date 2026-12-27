@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
@@ -149,6 +149,9 @@ describe("the page of the preview is not the app (MRK-315)", () => {
         `window.__TAURI_INTERNALS__.convertFileSrc(${JSON.stringify(outside)}, navigator.platform.startsWith("Win") ? "asset.page" : "asset")`,
       );
       writeFileSync(join(wsRoot, "outside.txt"), address);
+      // The app itself reads only from an open folder (MRK-358): the page of the
+      // other one is refused also then.
+      await tauri.evalJs(`await window.__DEV__.openFolder(${JSON.stringify(dirname(outside))}); 'opened'`);
       const key = await ofApp(`await (${KEY})()`);
       await tauri.evalJs(`(() => {
         window.mrk315 = null;

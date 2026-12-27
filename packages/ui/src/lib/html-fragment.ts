@@ -3,6 +3,7 @@
 
 import DOMPurify, { type Config } from "dompurify";
 import { holdToc } from "./held-address.ts";
+import { dropLocalFiles } from "./local-file-address.ts";
 
 // The library decides what is safe. This is only what the app needs on top.
 const CONFIG = {
@@ -133,7 +134,10 @@ function clean(text: string, config: typeof CONFIG): DocumentFragment {
   const purifier = getPurifier();
   // In a browser that it does not support, the library gives the text as it came.
   const nodes = purifier.isSupported ? purifier.sanitize(text, config) : null;
-  if (nodes) keepInside(nodes);
+  if (nodes) {
+    keepInside(nodes);
+    dropLocalFiles(nodes);
+  }
   return nodes ?? document.createDocumentFragment();
 }
 

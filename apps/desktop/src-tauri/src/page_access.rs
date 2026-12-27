@@ -28,6 +28,7 @@ use tauri::plugin::TauriPlugin;
 use tauri::webview::PageLoadEvent;
 use tauri::{Builder, Manager, Runtime, Url, Webview};
 
+use crate::mcp_server::Registry;
 use crate::{html_preview, local_files};
 
 /// Everything of this module, on the builder of the app. A scheme is registered
@@ -41,8 +42,12 @@ pub fn guard<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             local_files::registered_name(),
             |ctx, request, responder| {
                 let app = app_origin(dev_server(ctx.app_handle()));
+                let folders = ctx.app_handle().try_state::<std::sync::Arc<Registry>>();
+                let folders = folders.map(|folders| folders.inner().clone());
                 tauri::async_runtime::spawn_blocking(move || {
-                    responder.respond(local_files::serve(&request, &app, cfg!(windows)));
+                    let folders = folders.as_deref();
+                    let answer = local_files::serve(&request, &app, folders, cfg!(windows));
+                    responder.respond(answer);
                 });
             },
         )
@@ -735,6 +740,8 @@ pub(crate) mod tests {
             context.config_mut().identifier = "app.markdraw-test".into();
             context.set_assets(Box::new(Pages));
             let builder = tauri::Builder::default().any_thread();
+            let builder =
+                builder.manage(std::sync::Arc::new(crate::mcp_server::Registry::default()));
             let app = guard(builder).build(context).unwrap();
             let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
                 .incognito(true)
@@ -792,6 +799,16 @@ pub(crate) mod tests {
                 let path = utf8_percent_encode(path.to_str().unwrap(), NON_ALPHANUMERIC);
                 format!("asset://localhost/{path}")
             }
+
+            /// Opens the folder in the app, as the page does.
+            fn open_in(&self, app: &tauri::App) {
+                let folder = crate::mcp_server::RootInput {
+                    name: "open".into(),
+                    path: self.0.path().into(),
+                };
+                let folders = app.state::<std::sync::Arc<crate::mcp_server::Registry>>();
+                folders.replace(vec![folder]).unwrap();
+            }
         }
 
         /// Runs in a page: what it gets from an address.
@@ -824,7 +841,11 @@ pub(crate) mod tests {
                 let hidden = files.add(".docs/page.pdf", "%PDF-1.7 text");
                 let page = files.add("page.html", "<!doctype html>");
                 let gone = format!("{pdf}x.pdf");
-                let (_app, window) = real_app();
+                let outside = Files::new();
+                let other = outside.add("page.pdf", "%PDF-1.7 text");
+                let other_png = outside.add("photo.png", include_bytes!("../icons/32x32.png"));
+                let (app, window) = real_app();
+                files.open_in(&app);
                 window.script(&format!(
                     r#"(async () => {{ {ASK}
                         document.title = [
@@ -836,11 +857,13 @@ pub(crate) mod tests {
                             await read("{hidden}"),
                             await read("{page}"),
                             await read("{gone}"),
+                            await read("{other}"),
+                            await image("{other_png}", null),
                         ].join("|");
                     }})()"#
                 ));
                 window.until("the files", || window.title() != "app");
-                let expected = "8x6 0,128,0|8x6 not read|32x32 not read|200 %PDF-1.7 text|206 te|403 |403 |404";
+                let expected = "8x6 0,128,0|8x6 not read|32x32 not read|200 %PDF-1.7 text|206 te|403 |403 |404 |404 |no image";
                 assert_eq!(window.title(), expected);
             });
         }
@@ -875,6 +898,7 @@ pub(crate) mod tests {
                 );
                 files.add("own/page.html", &page);
                 let (app, window) = real_app();
+                files.open_in(&app);
                 let target = html_preview::html_preview_register(
                     app.state(),
                     files.0.path().join("own").to_str().unwrap().into(),
