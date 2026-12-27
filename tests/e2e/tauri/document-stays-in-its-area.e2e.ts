@@ -161,9 +161,21 @@ describe("a document stays in the reading area (MRK-316)", () => {
       await openOutline(tauri, screen);
       await expect.poll(() => ask(tauri, "return outline.querySelectorAll('a').length;"), { timeout: 10_000 }).toBeGreaterThan(2);
 
-      // A wide table and a long line of code scroll inside their box.
+      // The whole of a wide table fits, as tables are at first, and a long line of code scrolls.
       expect(await ask(tauri, `
-        return ['.table-wrapper', 'pre'].map((name) => { const el = article.querySelector(name); el.scrollLeft = 1e6; return el.scrollLeft > 0; });`)).toEqual([true, true]);
+        const cells = article.querySelectorAll('th'), pre = article.querySelector('pre');
+        pre.scrollLeft = 1e6;
+        return [cells.length, cells[29].getBoundingClientRect().right <= article.getBoundingClientRect().right, pre.scrollLeft > 0];`)).toEqual([30, true, true]);
+      // With the tables of the other kind, it scrolls in its own box to its last column.
+      expect(await ask(tauri, `
+        const table = article.querySelector('.table-wrapper'), kind = article.closest('.doc-tables-wrap');
+        kind.classList.remove('doc-tables-wrap');
+        table.scrollLeft = 1e6;
+        const isAtTheEnd = article.querySelectorAll('th')[29].getBoundingClientRect().right <= table.getBoundingClientRect().right + 1;
+        const found = [table.scrollLeft > 0, isAtTheEnd];
+        table.scrollLeft = 0;
+        kind.classList.add('doc-tables-wrap');
+        return found;`)).toEqual([true, true]);
 
       // A title called Root looks as the other one, and its link goes to it.
       const titles = await ask<string[][]>(tauri, `

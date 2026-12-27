@@ -3,6 +3,7 @@
 
 import DOMPurify, { type Config } from "dompurify";
 import { holdToc } from "./held-address.ts";
+import { dropLocalFiles } from "./local-file-address.ts";
 
 // The library decides what is safe. This is only what the app needs on top.
 const CONFIG = {
@@ -213,6 +214,7 @@ function clean(text: string, config: typeof CONFIG, isDrawing = false): Document
   if (nodes) {
     if (!isDrawing) keepOwnClasses(Array.from(nodes.querySelectorAll("[class]")));
     keepInside(nodes, isDrawing);
+    dropLocalFiles(nodes);
   }
   return nodes ?? document.createDocumentFragment();
 }

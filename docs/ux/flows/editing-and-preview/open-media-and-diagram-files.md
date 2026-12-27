@@ -35,6 +35,8 @@ coverage:
   - `tests/e2e/tauri/preview-has-no-commands.e2e.ts`
   - `apps/desktop/src/lib/image-address.test.ts`
   - `tests/e2e/tauri/image-names.e2e.ts`
+  - `packages/ui/src/components/preview-local-files.vtest.tsx`
+  - `tests/e2e/tauri/media-only-from-open-folders.e2e.ts`
   - `tests/e2e/tauri/windows-keys-load-nothing-again.e2e.ts`
 files:
   - packages/ui/src/components/media-viewer.tsx
@@ -48,6 +50,8 @@ files:
   - apps/desktop/src/components/generate-drawing.ts
   - apps/desktop/src/lib/media-asset.ts
   - apps/desktop/src/lib/image-address.ts
+  - apps/desktop/src-tauri/src/local_files.rs
+  - packages/ui/src/lib/local-file-address.ts
   - packages/ui/src/lib/media-notice.ts
   - packages/ui/src/components/preview.tsx
 ---
@@ -93,12 +97,13 @@ Conferir os recursos que moram ao lado das notas.
 19. Variação: **abrir um desenho com um quadro de outro site** → aparecem os do YouTube, Vimeo, Figma, Giphy, StackBlitz, Val Town e Excalidraw. Um post do X ou do Reddit e um Gist aparecem como um cartão vazio, com o ícone de link no canto, que leva ao endereço; um documento do SimplePDF também não abre no quadro. O resto do desenho abre igual, e nada muda no arquivo.
 20. Variação: **abrir um desenho com texto, sem internet** → o texto aparece com a fonte dele: as fontes vêm com o app.
 
-21. Variação: **abrir um `.html` recebido de outra pessoa** → a página funciona com os seus scripts, estilos, imagens, arquivos da pasta e dados guardados, mas não dá nenhum comando ao app e não lê, por ele, o conteúdo de um arquivo de fora das pastas abertas. Cada pasta mostrada na prévia tem um endereço só dela, nos três sistemas: a página não lê os arquivos nem os dados guardados de outra pasta. No Linux, o que ela guarda dura enquanto o app está aberto; no Windows, continua lá quando ele abre de novo. (No Windows, um cookie que ela grave de propósito para todas as prévias é visto pelas outras.) No Windows, ela ainda pode mostrar uma imagem do computador cujo caminho conheça, sem ler o que há nela.
+21. Variação: **abrir um `.html` recebido de outra pessoa** → a página funciona com os seus scripts, estilos, imagens, arquivos da pasta e dados guardados, mas não dá nenhum comando ao app e não lê, por ele, o conteúdo de um arquivo de fora das pastas abertas. Cada pasta mostrada na prévia tem um endereço só dela, nos três sistemas: a página não lê os arquivos nem os dados guardados de outra pasta. No Linux, o que ela guarda dura enquanto o app está aberto; no Windows, continua lá quando ele abre de novo. (No Windows, um cookie que ela grave de propósito para todas as prévias é visto pelas outras.) No Windows, ela ainda pode mostrar uma imagem de uma pasta aberta cujo caminho conheça, sem ler o que há nela.
    - **Clicar num link da página que abre em outra janela, para um site (`http`, `https`) ou um e-mail (`mailto`)** → um aviso mostra o site inteiro (ou quem recebe o e-mail) e, abaixo, o resto do endereço, com o botão "Open", por 10 segundos. **Clicar em "Open"** → o endereço abre no navegador ou no programa de e-mail. Há um aviso por vez; depois de dois fechados sem "Open", o próximo só aparece um minuto depois. Sem clique nem tecla na janela, não há aviso.
    - A janela do app nunca vai para outro endereço.
    - **No Windows, com o foco na página, pressionar `F5`, `Ctrl+R`, `Alt+←` ou `Alt+→`** → o app não é carregado de novo, e o texto não salvo continua. A tecla vai para a página, que pode usá-la. O menu do botão direito sobre a página não tem "Back", "Forward" nem "Refresh"; "Copy" aparece quando há texto selecionado. Com o foco na página, `Ctrl+F` e `Ctrl+P` também são só dela: a busca e a impressão do navegador não abrem.
 22. Variação: **abrir um documento Markdown ou AsciiDoc com uma imagem da pasta cujo nome tem espaço, acento, parênteses, `%`, `#` ou `&`** → a imagem aparece, também em `<img src="…">` dentro do Markdown. O endereço vale como em um navegador: `%20` é um espaço, `+` é um `+`, e `?` ou `#` sem código terminam o nome (um `#` do nome se escreve `%23`). Um arquivo que tem `%20` no próprio nome se escreve com `%2520`.
    - **Com dois painéis, mudar no disco o documento do painel sem foco** → ele se redesenha e continua com as suas imagens: o caminho parte do documento mostrado, não do painel em foco.
+   - **O documento, ou uma resposta do assistente, tem o endereço interno do app para um arquivo do computador** → ele não carrega. No documento, aparece como uma imagem que não carregou; na resposta, como texto e link. O app só dá imagens, sons, vídeos e PDFs das pastas abertas, pelo caminho como está escrito: um link do disco dentro da pasta continua a funcionar. Fechar a pasta encerra o acesso aos arquivos dela.
 23. Variação: **abrir o mesmo desenho nos dois painéis e desenhar em um** → o traço aparece no outro logo depois de ser salvo, e a vista, o zoom e a seleção do outro ficam como estavam. **Desenhar nos dois, em qualquer ordem ou ao mesmo tempo** → os traços dos dois ficam no arquivo e nos dois quadros, sem pergunta.
    - Se os dois mudam a mesma forma ao mesmo tempo, fica a mudança mais nova, pela regra do próprio Excalidraw. Uma forma apagada em um painel não volta pelo outro, nem quando o outro a mudou.
    - `Ctrl+Z` em um painel não tira o que o outro fez. Quando um quadro recebe o que o outro fez, os passos de desfazer dele recomeçam dali.
