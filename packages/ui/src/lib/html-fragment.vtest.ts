@@ -277,6 +277,22 @@ describe("the classes of a document", () => {
     expect([...found].filter(kept)).toEqual(["error"]);
   });
 
+  // AsciiDoc: `[.uppercase]#text#`. The sheet has them because the app uses the same ones.
+  it.each([
+    "italic", "uppercase", "lowercase", "capitalize", "tabular-nums", "underline", "underline-offset-2", "underline-offset-4",
+    "font-mono", "font-normal", "font-medium", "font-semibold", "text-xs", "text-sm", "text-lg",
+    "text-left", "text-center", "text-start", "text-balance", "text-wrap", "break-normal", "wrap-break-word",
+    "whitespace-nowrap", "whitespace-pre-line", "whitespace-pre-wrap", "leading-4", "leading-none", "leading-snug", "leading-relaxed",
+    "text-foreground", "text-muted-foreground", "text-accent-foreground", "text-card-foreground", "text-popover-foreground",
+    "text-primary", "text-primary-foreground", "text-secondary-foreground", "text-destructive", "text-destructive-foreground", "text-transparent",
+  ])("keep the role of a text %s", (name) => {
+    expect(shown(`<p class="${name}">a <span class="paragraph ${name}">b</span></p>`).innerHTML).toBe(`<p class="${name}">a <span class="paragraph ${name}">b</span></p>`);
+  });
+
+  it.each(["truncate", "flex", "grid", "block", "inline", "relative", "absolute", "sticky", "container", "float-right", "w-full", "mx-auto", "p-4", "mt-4", "opacity-50", "border"])("have no role that changes a box: %s", (name) => {
+    expect(shown(`<p class="${name}">a</p>`).innerHTML).toBe("<p>a</p>");
+  });
+
   it.each(["fixed", "hidden", "inset-0", "z-50", "held-address", "toc-active", "print-text", "search-highlight", "doc-body", "app"])("have no %s", (name) => {
     expect(shown(`<p class="note ${name} title">a</p><p class="${name}">b</p>`).innerHTML).toBe('<p class="note title">a</p><p>b</p>');
   });

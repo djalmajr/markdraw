@@ -4377,13 +4377,46 @@ kbd.shortcuts-help-key {
   padding: 16px 48px;
 }
 
-/* A margin does not go out of that box. Below the panel, the one of a first
-   heading still counts as before: the larger of the two, not both. */
+/* A margin does not go out of that box. Below the panel, the distance of the
+   panel goes into it, as the margin of an empty block before the text: with the
+   margin of the first block, whatever it is, the larger of the two counts, and
+   not both. The box starts where the panel ends. */
 @media screen {
-  .frontmatter-panel + .doc-body > :is(h2, h3, h4, h5, h6):first-child,
-  .frontmatter-panel + .doc-body > div:not([class]):first-child > :is(h2, h3, h4, h5, h6):first-child {
-    margin-top: max(0px, 1.5em - 24px);
+  .preview > .frontmatter-panel + .doc-body {
+    margin-top: -24px;
+    padding-top: 0;
   }
+
+  .preview > .frontmatter-panel + .doc-body::before {
+    content: "";
+    display: block;
+    margin-bottom: 24px;
+  }
+
+  /* What is wider than the text scrolls in its own box, with its own size. The
+     attribute comes from `letWideContentScroll`, only for what does not fit. */
+  .doc-body .kroki {
+    overflow-x: auto;
+  }
+
+  .doc-body [data-wide] {
+    overflow-x: auto !important;
+    min-width: 0 !important;
+    max-width: var(--wide-room, 100%) !important;
+  }
+
+  /* The low parts of a formula pass the last line: no scroll down for them. */
+  .doc-body :is(p, dd)[data-wide] {
+    padding-bottom: 4px;
+  }
+
+  .doc-body .doc-svg-scroll[data-wide] {
+    display: block;
+  }
+}
+
+.doc-svg-scroll {
+  display: contents;
 }
 
 /* === Frontmatter (Properties) panel === */

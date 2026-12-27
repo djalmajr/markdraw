@@ -113,6 +113,13 @@ async function mount(documents: string[], active = 0) {
   for (const pane of documents.keys()) expect(documentAt(pane).textContent).not.toBe("");
 }
 
+/** Gives an element of the document a name that the app uses. The cleaner takes the
+ *  names of the app out of what a document writes, and does not see this one: as
+ *  the ones in a drawing, or what is added to the document later. */
+function take(pane: number, selector: string, name: string) {
+  documentAt(pane).querySelector(selector)!.className = name;
+}
+
 async function click(el: HTMLElement) {
   fireEvent.pointerDown(el, { button: 0, pointerType: "mouse" });
   fireEvent.pointerUp(el, { button: 0, pointerType: "mouse" });
@@ -234,23 +241,26 @@ describe("the controls of the app", () => {
 
 describe("the keys", () => {
   it("find opens in the document, wherever the focus is in it", async () => {
-    await mount(['<div class="editor-panel"><button id="here">text</button></div>']);
+    await mount(['<div id="box"><button id="here">text</button></div>']);
+    take(0, "#box", "editor-panel");
     documentAt(0).querySelector<HTMLElement>("#here")!.focus();
     await press("f", document.activeElement!, { ctrlKey: true });
     expect(all(".search-overlay-preview:not(.search-overlay-hidden)")).toHaveLength(1);
   }, TIMEOUT);
 
   it("find opens in the document also with the editor beside it", async () => {
-    await mount(['<div class="editor-panel"><button id="here">text</button></div>']);
+    await mount(['<div id="box"><button id="here">text</button></div>']);
     await showMode(0, "Edit & Preview");
+    take(0, "#box", "editor-panel");
     documentAt(0).querySelector<HTMLElement>("#here")!.focus();
     await press("f", document.activeElement!, { ctrlKey: true });
     expect(all(".search-overlay:not(.search-overlay-hidden)").map((el) => el.classList.contains("search-overlay-preview"))).toEqual([true]);
   }, TIMEOUT);
 
   it("the keys of the document stay on it while the search of the editor is open", async () => {
-    await mount(['<div class="editor-panel"><button id="here">text</button></div>']);
+    await mount(['<div id="box"><button id="here">text</button></div>']);
     await showMode(0, "Edit & Preview");
+    take(0, "#box", "editor-panel");
     const search = () => all(".search-overlay-editor:not(.search-overlay-hidden)").length;
     all(".cm-content")[0]!.focus();
     await press("f", document.activeElement!, { ctrlKey: true });
@@ -266,8 +276,9 @@ describe("the keys", () => {
   }, TIMEOUT);
 
   it.each([["the editor", "cm-editor"], ["the chat", "ai-panel"]])("a selection goes to the chat from the text it was made in, beside what is called as %s", async (_what, name) => {
-    await mount([`<div class="${name}"><button id="here">text</button></div><p id="chosen">chosen words</p>`]);
+    await mount(['<div id="box"><button id="here">text</button></div><p id="chosen">chosen words</p>']);
     await showMode(0, "Edit & Preview");
+    take(0, "#box", name);
     EditorView.findFromDOM(all(".cm-editor").find((el) => !el.closest(".doc-body"))!)!.dispatch({ selection: { anchor: 0, head: 4 } });
     documentAt(0).querySelector<HTMLElement>("#here")!.focus();
     getSelection()!.selectAllChildren(documentAt(0).querySelector("#chosen")!);
@@ -278,7 +289,9 @@ describe("the keys", () => {
   }, TIMEOUT);
 
   it("a palette that closes goes back to the pane in use", async () => {
-    await mount(['<div class="pane-view-active"><div class="cm-content" tabindex="0" id="other">other</div></div>', "<p>used</p>"], 1);
+    await mount(['<div id="box"><div tabindex="0" id="other">other</div></div>', "<p>used</p>"], 1);
+    take(0, "#box", "pane-view-active");
+    take(0, "#other", "cm-content");
     (document.activeElement as HTMLElement | null)?.blur();
     await press("p", document.body, { ctrlKey: true, code: "KeyP" });
     expect(document.activeElement!.className).toContain("quick-open-input");
@@ -289,7 +302,8 @@ describe("the keys", () => {
 
 describe("the menu of a picture", () => {
   it("closes with a press on the document", async () => {
-    await mount(['<p><img src="a.png" alt="a"></p><p class="img-size-menu" id="here">text</p>']);
+    await mount(['<p><img src="a.png" alt="a"></p><p id="here">text</p>']);
+    take(0, "#here", "img-size-menu");
     const menus = () => all(".img-size-menu").filter((el) => !el.closest(".doc-body"));
     await click(documentAt(0).querySelector("img")!);
     await settle(50);
@@ -318,7 +332,8 @@ describe("what goes out of the app", () => {
   }, TIMEOUT);
 
   it("a document is on the paper beside the other, whatever its classes", async () => {
-    await mount(["<p>first</p>", '<p class="media-viewer-pdf">second</p>']);
+    await mount(["<p>first</p>", '<p>second</p>']);
+    take(1, "p", "media-viewer-pdf");
     await exportPdf();
     expect(paneAt(1).hasAttribute("data-not-printed")).toBe(false);
   }, TIMEOUT);
@@ -338,8 +353,9 @@ describe("what goes out of the app", () => {
     }
 
     it("is the one of the document, with the focus in what is called as the editor", async () => {
-      await mount(['<div class="cm-editor"><button id="here">text</button></div><p id="chosen">chosen words</p>']);
+      await mount(['<div id="box"><button id="here">text</button></div><p id="chosen">chosen words</p>']);
       await showMode(0, "Edit & Preview");
+      take(0, "#box", "cm-editor");
       const editor = EditorView.findFromDOM(all(".cm-editor").find((el) => !el.closest(".doc-body"))!)!;
       editor.dispatch({ selection: { anchor: 0, head: 4 } });
       documentAt(0).querySelector<HTMLElement>("#here")!.focus();
@@ -348,10 +364,11 @@ describe("what goes out of the app", () => {
     }, TIMEOUT);
 
     it.each([
-      ['<div class="doc-body">one </div><p>two</p>'],
-      ['<p>one </p><div class="doc-body">two</div>'],
+      ['<div id="box">one </div><p>two</p>'],
+      ['<p>one </p><div id="box">two</div>'],
     ])("goes from one part of the document to another: %s", async (html) => {
       await mount([html]);
+      take(0, "#box", "doc-body");
       const [from, to] = Array.from(documentAt(0).children, (el) => el.firstChild!);
       getSelection()!.setBaseAndExtent(from!, 0, to!, 3);
       expect(await selection()).toMatchObject({ source: "preview", text: "one two" });
@@ -398,7 +415,9 @@ describe("the chat", () => {
 
   it("asks before it deletes what was typed", async () => {
     setChatSessionsIndex({ sessions: [session("now", true)], activeId: "now" });
-    await mount(['<div class="ai-panel">text<textarea class="ai-composer-input"></textarea></div>']);
+    await mount(['<div id="box">text<textarea></textarea></div>']);
+    take(0, "#box", "ai-panel");
+    take(0, "textarea", "ai-composer-input");
     await press("l", document.body, { ctrlKey: true, code: "KeyL" });
     await settle(300);
     fireEvent.input(composer(), { target: { value: "typed" } });
@@ -413,7 +432,9 @@ describe("the chat", () => {
 
   it("takes the focus when a chat of the history opens", async () => {
     setChatSessionsIndex({ sessions: [session("now", true), session("before", false)], activeId: "now" });
-    await mount(['<div class="ai-panel">text<textarea class="ai-composer-input"></textarea></div>']);
+    await mount(['<div id="box">text<textarea></textarea></div>']);
+    take(0, "#box", "ai-panel");
+    take(0, "textarea", "ai-composer-input");
     await press("l", document.body, { ctrlKey: true, code: "KeyL" });
     await settle(300);
     await click(document.querySelector<HTMLElement>('[aria-label="Chat history"]')!);

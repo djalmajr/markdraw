@@ -80,10 +80,18 @@ export function findInDocument(article: ParentNode, name: string): HTMLElement |
 /** The classes that a document can use: the ones of its own sheets (asciidoc.css,
  *  and those of the alerts and of KaTeX), and what an AsciiDoc role such as
  *  `[.text-center]` gives. `error` is the notice that the app writes in the place of
- *  a document that does not convert. Any other name could only be of the app,
+ *  a document that does not convert. The names of a text (its letters, size, color
+ *  and lines) are of Tailwind, and work as roles while the app uses them too. None
+ *  of them changes the place of a box. Any other name could only be of the app,
  *  because a document has no sheet of its own. */
 const DOCUMENT_CLASSES = new Set(`
-  paragraph title content attribution anchor dlist line-through text-left text-center underline
+  paragraph title content attribution anchor dlist
+  line-through underline underline-offset-2 underline-offset-4 italic uppercase lowercase capitalize tabular-nums
+  font-mono font-normal font-medium font-semibold text-xs text-sm text-lg
+  text-left text-center text-start text-balance text-wrap whitespace-nowrap whitespace-pre-line whitespace-pre-wrap
+  break-normal wrap-break-word leading-4 leading-none leading-snug leading-relaxed
+  text-foreground text-muted-foreground text-accent-foreground text-card-foreground text-popover-foreground
+  text-primary text-primary-foreground text-secondary-foreground text-destructive text-destructive-foreground text-transparent
   listingblock literalblock exampleblock sidebarblock quoteblock imageblock tableblock
   admonitionblock note info tip warning caution important
   icon fa icon-note icon-tip icon-warning icon-caution icon-important
@@ -189,7 +197,8 @@ function keepInside(nodes: DocumentFragment, isDrawing: boolean): void {
   }
 }
 
-function decoded(id: string): string {
+/** The name in the address of a link. One with a "%" of its own is as it is written. */
+export function decoded(id: string): string {
   try {
     return decodeURIComponent(id);
   } catch {

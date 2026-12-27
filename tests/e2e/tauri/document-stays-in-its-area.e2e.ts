@@ -20,6 +20,30 @@ const TMP_BASE = join(PROJECT_ROOT, ".tmp", "document-stays-in-its-area");
 const WIDE = "aaa-wide.md";
 const NORMAL = "aab-normal.md";
 const PROPERTIES = "aac-properties.md";
+const LARGE = "aad-large.md";
+/** What a document can start with, and its distance from the properties in pixels,
+ *  for the size of its letters: the larger of its own margin and the 24 of the panel. */
+const FIRST: [file: string, source: string, distance: (letters: number) => number][] = [
+  ["aae-details.md", "<details><summary>First</summary>text</details>", () => 24],
+  ["aaf-formula.md", "$$\nx\n$$", () => 24],
+  ["aag-rule.md", "***\n\nFirst", (letters) => Math.max(24, 2 * letters)],
+  ["aah-paragraph.md", "First", () => 24],
+];
+/** Each has an element at its end, far from the edge of any window. */
+const LARGE_SOURCE = `# Large
+
+<svg id="drawing" width="4000" height="40"><rect width="4000" height="40"></rect><rect id="drawing-end" x="3980" width="20" height="40"></rect></svg>
+
+<div id="box" style="width: 4000px; height: 40px; position: relative"><b id="box-end" style="position: absolute; left: 3960px">end</b></div>
+
+Formula $${Array.from({ length: 300 }, (_, i) => `x_{${i}}`).join("")}$
+
+\`\`\`plantuml
+A -> B
+\`\`\`
+
+<div id="small" style="width: 100px">small</div>
+`;
 const box = (style: string) => `<div class="win-controls note" style="${style}">text</div>\n\n`;
 /** No heading: the outline is the one that the document writes. */
 const WIDE_SOURCE = `<div id="toc" style="position: fixed; inset: 0; z-index: 9999"><a href="#start">Its own outline</a></div>
@@ -60,6 +84,8 @@ const test = base.extend<{ wsRoot: string }>({
       writeFileSync(join(root, WIDE), WIDE_SOURCE);
       writeFileSync(join(root, NORMAL), NORMAL_SOURCE);
       writeFileSync(join(root, PROPERTIES), "---\nstatus: draft\n---\n\n## First\n\ntext\n");
+      writeFileSync(join(root, LARGE), LARGE_SOURCE);
+      for (const [file, source] of FIRST) writeFileSync(join(root, file), `---\nstatus: draft\n---\n\n${source}\n`);
       await app.clearState();
       await tauri.evalJs(
         `const __dev = window.__DEV__; if (!__dev || typeof __dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); await __dev.openFolder(${JSON.stringify(root)}); 'opened'`,
@@ -167,6 +193,61 @@ describe("a document stays in the reading area (MRK-316)", () => {
         return [title.getBoundingClientRect().top - document.querySelector('.frontmatter-panel').getBoundingClientRect().bottom, parseFloat(getComputedStyle(title).fontSize)];`));
       // One and a half times the size of its letters, which is more than the 24 px of the panel.
       expect(Math.abs(gap! - 1.5 * size!)).toBeLessThan(1);
+    },
+  );
+
+  for (const [file, , distance] of FIRST) {
+    test(
+      `preview-modes-and-find: the first block keeps its distance below the properties: ${file}`,
+      { platforms: ["tauri"] },
+      async ({ screen, tauri, wsRoot }) => {
+        void wsRoot;
+        await screen.getByRole("navigation").getByText(file).doubleTap();
+        await expect.poll(() => ask(tauri, "return !!article?.firstElementChild && !!article.previousElementSibling?.matches('.frontmatter-panel');"), { timeout: 20_000 }).toBe(true);
+        const [gap, letters, start] = await settled(() => ask<number[]>(tauri, `
+          const end = article.previousElementSibling.getBoundingClientRect().bottom;
+          return [article.firstElementChild.getBoundingClientRect().top - end, parseFloat(getComputedStyle(article).fontSize), article.getBoundingClientRect().top - end];`));
+        expect(Math.abs(gap! - distance(letters!))).toBeLessThan(1);
+        // The area of the document does not go over the panel.
+        expect(start!).toBeGreaterThan(-1);
+      },
+    );
+  }
+
+  test(
+    "preview-modes-and-find: what is wider than the text scrolls to its end, also with the outline open",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      void wsRoot;
+      await screen.getByRole("navigation").getByText(LARGE).doubleTap();
+      await expect.poll(() => ask(tauri, "return article?.querySelector('h1')?.textContent ?? null;"), { timeout: 20_000 }).toBe("Large");
+      // The app writes the answer of the service in the block, also when it fails.
+      await expect.poll(() => ask(tauri, "return article.querySelector('.kroki').dataset.processed ?? null;"), { timeout: 60_000 }).toBe("true");
+      // The size of the answer is not ours to say, so a drawing of the test takes its place.
+      await ask(tauri, `
+        const drawing = article.querySelector('#drawing').cloneNode(true);
+        drawing.id = 'diagram';
+        drawing.lastElementChild.id = 'diagram-end';
+        article.querySelector('.kroki').replaceChildren(drawing);
+        return null;`);
+      const reached = () => ask<Record<string, boolean>>(tauri, `
+        const formula = Array.from(article.querySelectorAll('.katex-html .msupsub')).at(-1);
+        const ends = { drawing: article.querySelector('#drawing-end'), box: article.querySelector('#box-end'), formula, diagram: article.querySelector('#diagram-end') };
+        return Object.fromEntries(Object.entries(ends).map(([name, end]) => {
+          end.scrollIntoView({ block: 'center' });
+          for (let el = end.parentElement; el !== article; el = el.parentElement) if (/auto|scroll/.test(getComputedStyle(el).overflowX)) el.scrollLeft = 1e6;
+          const box = end.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return [name, box.right <= content.getBoundingClientRect().right && !!hit && hit !== article && article.contains(hit)];
+        }));`);
+      const all = { drawing: true, box: true, formula: true, diagram: true };
+      await expect.poll(reached, { timeout: 10_000 }).toEqual(all);
+      // The drawings keep their size, and what fits has nothing new.
+      expect(await ask(tauri, "return ['#drawing', '#diagram'].map((id) => Math.round(article.querySelector(id).getBoundingClientRect().width));")).toEqual([4000, 4000]);
+      expect(await ask(tauri, "return article.querySelector('#small').hasAttribute('data-wide');")).toBe(false);
+      await openOutline(tauri, screen);
+      await expect.poll(() => ask(tauri, "return outline.querySelectorAll('a').length;"), { timeout: 10_000 }).toBeGreaterThan(0);
+      await expect.poll(reached, { timeout: 10_000 }).toEqual(all);
     },
   );
 

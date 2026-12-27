@@ -92,6 +92,199 @@ describe("the area of a document", () => {
   });
 });
 
+describe("what is wider than the text", () => {
+  const observers = new Set<{ el: Element; answer: () => void }>();
+  /** The width of the pane, with the margin of the page on each side. */
+  let width: number;
+  const MARGIN = 48;
+
+  // A small layout, for the `id` that says a place and a width: `at100-w1500`. The
+  // limits come from the real sheet. The real boxes are measured in the real app.
+  const hasEdge = (el: Element) => /auto|hidden/.test(getComputedStyle(el).overflowX || getComputedStyle(el).overflow);
+  function boxOf(el: Element): { left: number; right: number } {
+    if (el.localName === "article") return { left: 0, right: width };
+    const parent = el.parentElement!;
+    if (getComputedStyle(el).display === "contents") return { left: 0, right: 0 };
+    const place = getComputedStyle(parent).display === "contents" ? parent.parentElement! : parent;
+    const outer = place.localName === "article" ? { left: MARGIN, right: width - MARGIN } : boxOf(place);
+    const [, at = "0", own] = /^(?:at(\d+)-)?w(\d+)/.exec(el.id) ?? [];
+    const left = outer.left + Number(at);
+    let size = own ? Number(own) : outer.right - left;
+    if (/%|px/.test(getComputedStyle(el).maxWidth)) {
+      size = Math.min(size, Number.parseFloat((el as HTMLElement).style.getPropertyValue("--wide-room")) || outer.right - outer.left);
+    }
+    return { left, right: left + size };
+  }
+  function endOf(el: Element): number {
+    return Math.max(boxOf(el).right, ...Array.from(el.children, (child) => hasEdge(child) ? boxOf(child).right : endOf(child)));
+  }
+
+  beforeEach(() => {
+    width = 960;
+    vi.stubGlobal("ResizeObserver", class {
+      mine: { el: Element; answer: () => void }[] = [];
+      constructor(private callback: () => void) {}
+      observe(el: Element) {
+        const one = { el, answer: () => this.callback() };
+        this.mine.push(one);
+        observers.add(one);
+        queueMicrotask(() => { if (observers.has(one)) one.answer(); });
+      }
+      unobserve() {}
+      disconnect() { for (const one of this.mine) observers.delete(one); }
+    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return (this.closest("article") ? { ...boxOf(this), top: 0, bottom: 20, height: 20 } : { left: 0, right: 0, top: 0, bottom: 0, height: 0 }) as DOMRect;
+    });
+    const size = (name: string, of: (el: Element) => number) => {
+      const proto = Object.hasOwn(HTMLElement.prototype, name) ? HTMLElement.prototype : Element.prototype;
+      vi.spyOn(proto, name as never, "get" as never).mockImplementation(function (this: Element) {
+        return this.closest("article") ? of(this) : 0;
+      } as never);
+    };
+    size("clientWidth", (el) => boxOf(el).right - boxOf(el).left);
+    size("scrollWidth", (el) => endOf(el) - boxOf(el).left);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    observers.clear();
+  });
+  const resize = (to: number) => {
+    width = to;
+    for (const { el, answer } of [...observers]) if (el.localName === "article") answer();
+  };
+  const wide = (article: Element) => Array.from(article.querySelectorAll("[data-wide]"), (el) => el.className || el.localName);
+  const SVG = '<svg id="w1500"><rect></rect></svg>';
+
+  it.each([
+    ["a drawing alone", SVG, ["doc-svg-scroll"]],
+    ["a drawing in a paragraph", `<p>text ${SVG} text</p>`, ["doc-svg-scroll"]],
+    ["a drawing in a link", `<p><a href="#a">${SVG}</a></p>`, ["doc-svg-scroll"]],
+    ["a box of a fixed width", '<div id="w1500">text</div><p>text</p>', ["div"]],
+    ["a box in a note", '<div class="note"><p>a</p><div id="w1500">text</div></div>', ["div"]],
+    ["a long formula in a line", '<p>text <span class="katex" id="w1500">x</span></p><p>text</p>', ["p"]],
+    // The sign of an item is outside it: the list scrolls, with the sign.
+    ["a long formula in a list", '<ul><li>a</li><li><span class="katex" id="w1500">x</span></li></ul><p>text</p>', ["ul"]],
+    ["a row whose last box is outside", '<div style="display: flex"><div id="w600">a</div><div id="at600-w600">b</div></div>', ["div"]],
+    // happy-dom does not read `overflow-x` from the `overflow` of the sheet.
+    ["a box in an admonition, which cuts its corners", '<div class="admonitionblock" style="overflow-x: hidden"><div id="w1500">text</div></div>', ["div"]],
+  ])("scrolls in the smallest box that can: %s", async (_what, html, expected) => {
+    const article = await show(html);
+    expect(wide(article)).toEqual(expected);
+    const scroller = article.querySelector("[data-wide]")!;
+    expect([styleOf(scroller, "overflow-x"), styleOf(scroller, "display")]).toEqual(["auto", scroller.matches("[style*=flex]") ? "flex" : "block"]);
+    // Nothing passes the edge of the area any more, so nothing is cut.
+    expect(endOf(article)).toBeLessThanOrEqual(width);
+    onPaper();
+    expect(styleOf(scroller, "overflow-x")).not.toBe("auto");
+  });
+
+  it("a row of boxes scrolls itself, and does not crush the last one", async () => {
+    const article = await show('<div style="display: flex"><div id="w600">a</div><div id="at600-w600">b</div></div>');
+    expect(article.querySelector("[data-wide]")).toBe(article.firstElementChild);
+  });
+
+  it("a box that starts far from the edge has the room that is left", async () => {
+    const article = await show('<div id="at700-w800">text</div>');
+    expect(boxOf(article.firstElementChild!)).toEqual({ left: 748, right: 961 });
+  });
+
+  it("a diagram of Kroki has its own scroll, on the screen only, and keeps its size", async () => {
+    const article = await show('<div class="kroki" id="kroki"></div>');
+    const box = article.querySelector("#kroki")!;
+    expect(styleOf(box, "overflow-x")).toBe("auto");
+    box.append(document.importNode(sanitizeDrawing('<svg width="1500"></svg>'), true));
+    expect(styleOf(box.querySelector("svg")!, "max-width")).not.toBe("100%");
+    onPaper();
+    expect(styleOf(box, "overflow-x")).not.toBe("auto");
+  });
+
+  it("nothing changes in a document that fits, nor in what already scrolls", async () => {
+    const article = await show('<p>text <span class="katex" id="w300">x</span></p><div id="w800">a</div><svg id="w40"></svg><table id="w1500"><tbody><tr><td>a</td></tr></tbody></table><pre>a</pre>');
+    expect(wide(article)).toEqual([]);
+    const wrapper = article.querySelector("svg")!.parentElement!;
+    // Its wrapper has no box, so it is in its line as before.
+    expect(styleOf(wrapper, "display")).toBe("contents");
+  });
+
+  it("what already scrolls stays as it is beside something that does not fit", async () => {
+    const article = await show('<table id="w1500"><tbody><tr><td>a</td></tr></tbody></table><pre><code id="w1500">a</code></pre><div id="w1500">b</div>');
+    expect(Array.from(article.children, (el) => [el.localName, el.hasAttribute("data-wide")])).toEqual([["div", false], ["pre", false], ["div", true]]);
+  });
+
+  it("a formula and a diagram keep their own drawings as they are", async () => {
+    const article = await show('<p><span class="katex"><svg></svg></span></p><div class="mermaid"></div><p><svg><svg></svg></svg></p>');
+    expect(Array.from(article.querySelectorAll(".doc-svg-scroll"), (el) => el.parentElement!.localName)).toEqual(["p"]);
+  });
+
+  it("follows the width of the pane, and keeps the place of a scroll", async () => {
+    const article = await show('<div id="w800">text</div><div id="w1500">text</div>');
+    const [small, large] = article.children;
+    expect([small, large].map((el) => el!.hasAttribute("data-wide"))).toEqual([false, true]);
+    large!.scrollLeft = 70;
+    resize(700);
+    expect([small, large].map((el) => el!.hasAttribute("data-wide"))).toEqual([true, true]);
+    expect(large!.scrollLeft).toBe(70);
+    resize(2000);
+    expect(wide(article)).toEqual([]);
+  });
+});
+
+describe("the distance below the properties", () => {
+  const beside = (html: string) => show(html, { frontmatter: { status: "draft" } as never });
+
+  it("is in the article, where the margin of any first block counts with it and not after it", async () => {
+    const article = await beside("<details><summary>a</summary>b</details>");
+    const panel = article.previousElementSibling!;
+    expect(panel.className).toContain("frontmatter-panel");
+    // The article starts where the panel ends, and has nothing before the empty block.
+    expect(parseFloat(styleOf(article, "margin-top"))).toBe(-parseFloat(styleOf(panel, "margin-bottom")));
+    expect(parseFloat(styleOf(article, "padding-top"))).toBe(0);
+    // happy-dom computes no style of a pseudo-element, so this reads the sheet.
+    const [, rule] = /\.frontmatter-panel \+ \.doc-body::before \{([^}]*)\}/.exec(readFileSync("src/styles/index.css", "utf8"))!;
+    expect(rule!.trim().split(/;\s*/)).toEqual(['content: ""', "display: block", `margin-bottom: ${styleOf(panel, "margin-bottom")}`, ""]);
+  });
+
+  it("is only of a document with properties", async () => {
+    const article = await show("<p>a</p>");
+    expect([styleOf(article, "margin-top"), styleOf(article, "padding-top")]).toEqual(["-16px", "16px"]);
+  });
+});
+
+describe("a \"%\" in the name of a heading", () => {
+  const HTML = '<h2 id="50%-off">A</h2><p><a href="#50%-off">to it</a><a href="b.md#50%-off">other</a><a href="#missing%">none</a></p>';
+
+  /** The place where a click takes the document. */
+  async function goes(html: string, link: (article: HTMLElement) => HTMLElement, props = {}) {
+    const article = await show(html, props);
+    const scroll = vi.fn();
+    article.closest<HTMLElement>(".content")!.scrollTo = scroll as never;
+    article.querySelector("h2")!.getBoundingClientRect = () => ({ top: 500 }) as DOMRect;
+    link(article).click();
+    return scroll.mock.calls.map(([to]) => to.top);
+  }
+
+  it("does not stop a link in the text", async () => {
+    expect(await goes(HTML, (article) => article.querySelector("a")!)).toEqual([484]);
+  });
+
+  it("does not stop a link of the outline", async () => {
+    const tocContainer = document.body.appendChild(document.createElement("div"));
+    expect(await goes(`<div id="toc"><a href="#50%-off">A</a></div>${HTML}`, () => tocContainer.querySelector("a")!, { tocContainer })).toEqual([484]);
+  });
+
+  it("does not stop a link to another document, nor one to nothing", async () => {
+    const onNavigate = vi.fn();
+    const onUnresolvedFragment = vi.fn();
+    const article = await show('<p><a href="b.md#50%-off">other</a><a href="#missing%">none</a></p>', { onNavigate, onUnresolvedFragment });
+    for (const link of article.querySelectorAll("a")) link.click();
+    expect(onNavigate.mock.calls).toEqual([["b.md", "50%-off"]]);
+    expect(onUnresolvedFragment.mock.calls).toEqual([["missing%"]]);
+  });
+});
+
 describe("a class that a document writes", () => {
   it.each([
     ["win-controls", "position", "fixed"],
