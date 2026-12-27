@@ -2,51 +2,18 @@
 // Include resolution (which needs platform-specific readFile) stays on main thread.
 // The actual conversion (asciidoctor.js / markdown-it) runs in the worker.
 
-import { collectIncludes } from "./asciidoc.ts";
+import { scanIncludes } from "./asciidoc.ts";
 import type { ConvertOptions } from "./asciidoc.ts";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
-import { dirOf, resolveIncludePath } from "./include-path.ts";
+import { dirOf } from "./include-path.ts";
+import { expandMarkdownIncludes, readIncludes } from "./includes.ts";
+import { scanMarkdownIncludes } from "./markdown.ts";
 
 export type { ConvertOptions };
 
 export interface ConvertResult {
   html: string;
   frontmatter: Frontmatter | null;
-}
-
-// ─── Include resolution (Markdown) ──────────────────────────────────────────
-
-async function processMarkdownIncludes(
-  content: string,
-  baseDirPath: string,
-  readFile: (path: string) => Promise<string | null>,
-  visited = new Set<string>(),
-): Promise<string> {
-  const regex = /<!--\s*include:\s*(.+?)\s*-->/g;
-  const matches: { fullMatch: string; target: string }[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(content)) !== null) {
-    matches.push({ fullMatch: match[0], target: match[1]!.trim() });
-  }
-  if (matches.length === 0) return content;
-
-  let result = content;
-  for (const { fullMatch, target } of matches) {
-    const resolved = resolveIncludePath(baseDirPath, target);
-    if (resolved !== null && visited.has(resolved)) {
-      result = result.replace(fullMatch, `<!-- WARNING: circular include: ${target} -->`);
-      continue;
-    }
-    if (resolved !== null) visited.add(resolved);
-    const fileContent = resolved === null ? null : await readFile(resolved);
-    if (resolved !== null && fileContent !== null) {
-      const processed = await processMarkdownIncludes(fileContent, dirOf(resolved), readFile, visited);
-      result = result.replace(fullMatch, processed);
-    } else {
-      result = result.replace(fullMatch, `<!-- WARNING: include file not found: ${target} (resolved: ${resolved ?? target}) -->`);
-    }
-  }
-  return result;
 }
 
 // ─── Worker management ──────────────────────────────────────────────────────
@@ -91,31 +58,31 @@ export function createConverter(w: Worker) {
     // Extract frontmatter on the main thread so the worker keeps a string→string API
     const { frontmatter, body } = extractFrontmatter(fileContent);
 
-    const includeCache = await collectIncludes(body, baseDirPath, readFile, new Set(), readFiles);
-    const includeCacheObj: Record<string, string> = {};
-    for (const [k, v] of includeCache) {
-      includeCacheObj[k] = v;
-    }
+    const { files, incomplete, missing } = await readIncludes(scanIncludes, body, baseDirPath, readFile, new Set(), readFiles);
 
     const html = await postToWorker(w, {
       type: "convert-adoc",
       fileContent: body,
       filePath,
-      includeCache: includeCacheObj,
+      includeCache: Object.fromEntries(files),
+      incomplete,
+      missing,
     });
     return { html, frontmatter };
   }
 
   async function convertMarkdown(opts: ConvertOptions): Promise<ConvertResult> {
-    const { filePath, fileContent, readFile } = opts;
+    const { filePath, fileContent, readFile, readFiles } = opts;
     const baseDirPath = dirOf(filePath);
 
     const { frontmatter, body } = extractFrontmatter(fileContent);
-    const processedContent = await processMarkdownIncludes(body, baseDirPath, readFile);
+    const includes = await readIncludes(scanMarkdownIncludes, body, baseDirPath, readFile, new Set(), readFiles);
+    const { content, notices, stopped, word } = expandMarkdownIncludes(body, filePath, includes);
 
     const html = await postToWorker(w, {
       type: "convert-md",
-      processedContent,
+      processedContent: content,
+      notices: { list: notices, stopped, word },
     });
     return { html, frontmatter };
   }

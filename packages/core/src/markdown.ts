@@ -20,7 +20,10 @@ import multimdTable from "markdown-it-multimd-table";
 import container from "markdown-it-container";
 import { escapeHtml } from "./utils.ts";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
-import { dirOf, resolveIncludePath, resolveIncludePaths } from "./include-path.ts";
+import { uniqueSlug } from "./heading-ids.ts";
+import { placeNotices } from "./include-notice.ts";
+import { dirOf, resolveIncludePaths } from "./include-path.ts";
+import { expandMarkdownIncludes, findMarkdownIncludes, readIncludes, type ReadFiles } from "./includes.ts";
 
 export interface ConvertResult {
   html: string;
@@ -34,72 +37,7 @@ export interface ConvertResult {
  * Returns a list of relative paths referenced by include directives.
  */
 export function scanMarkdownIncludes(content: string): string[] {
-  const regex = /<!--\s*include:\s*(.+?)\s*-->/g;
-  const targets: string[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(content)) !== null) {
-    if (match[1]) targets.push(match[1].trim());
-  }
-  return targets;
-}
-
-/**
- * Recursively process include directives in Markdown content.
- * Replaces <!-- include: path --> with the file contents, resolving
- * nested includes relative to each included file's directory.
- */
-async function processIncludes(
-  content: string,
-  baseDirPath: string,
-  readFile: (path: string) => Promise<string | null>,
-  visited = new Set<string>(),
-): Promise<string> {
-  const regex = /<!--\s*include:\s*(.+?)\s*-->/g;
-
-  // Collect all matches first (to avoid issues with async replacements)
-  const matches: { fullMatch: string; target: string }[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(content)) !== null) {
-    matches.push({ fullMatch: match[0], target: match[1]!.trim() });
-  }
-
-  if (matches.length === 0) return content;
-
-  let result = content;
-  for (const { fullMatch, target } of matches) {
-    const resolved = resolveIncludePath(baseDirPath, target);
-
-    if (resolved !== null && visited.has(resolved)) {
-      // Circular include — leave a warning
-      result = result.replace(
-        fullMatch,
-        `<!-- WARNING: circular include: ${target} -->`,
-      );
-      continue;
-    }
-
-    if (resolved !== null) visited.add(resolved);
-    const fileContent = resolved === null ? null : await readFile(resolved);
-
-    if (resolved !== null && fileContent !== null) {
-      // Recursively process nested includes
-      const nestedDir = dirOf(resolved);
-      const processed = await processIncludes(
-        fileContent,
-        nestedDir,
-        readFile,
-        visited,
-      );
-      result = result.replace(fullMatch, processed);
-    } else {
-      result = result.replace(
-        fullMatch,
-        `<!-- WARNING: include file not found: ${target} (resolved: ${resolved ?? target}) -->`,
-      );
-    }
-  }
-
-  return result;
+  return findMarkdownIncludes(content).map(({ address }) => address);
 }
 
 // --- TOC generation ---
@@ -221,7 +159,7 @@ function createMarkdownIt(): MarkdownItInstance {
 
   // Heading anchors (no permalink: the TOC supplies the visible links)
   md.use(anchor, {
-    slugify,
+    slugifyWithState: (text, { env }) => uniqueSlug(slugify(text), env),
   });
 
   // Task lists (checkboxes)
@@ -345,6 +283,8 @@ export interface ConvertOptions {
   filePath: string;
   fileContent: string;
   readFile: (path: string) => Promise<string | null>;
+  /** Optional batched reader: nested includes are collected one layer per call. */
+  readFiles?: ReadFiles;
 }
 
 /**
@@ -353,19 +293,15 @@ export interface ConvertOptions {
  * has no YAML header.
  */
 export async function convertMarkdown(opts: ConvertOptions): Promise<ConvertResult> {
-  const { filePath, fileContent, readFile } = opts;
+  const { filePath, fileContent, readFile, readFiles } = opts;
 
   const baseDirPath = dirOf(filePath);
 
   // Strip YAML frontmatter (if any) before any other processing
   const { frontmatter, body } = extractFrontmatter(fileContent);
 
-  // Process includes recursively
-  const processed = await processIncludes(
-    body,
-    baseDirPath,
-    readFile,
-  );
+  const includes = await readIncludes(scanMarkdownIncludes, body, baseDirPath, readFile, new Set(), readFiles);
+  const { content: processed, notices, stopped, word } = expandMarkdownIncludes(body, filePath, includes);
 
   const md = getMd();
 
@@ -393,7 +329,7 @@ export async function convertMarkdown(opts: ConvertOptions): Promise<ConvertResu
   const bodyHtml = md.renderer.render(tokens, md.options, env);
   const tocHtml = buildTocHtml(tocEntries);
 
-  return { html: tocHtml + bodyHtml, frontmatter };
+  return { html: placeNotices(tocHtml + bodyHtml, word, notices, stopped), frontmatter };
 }
 
 /**

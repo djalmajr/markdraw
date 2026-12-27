@@ -30,7 +30,6 @@ const test = base.extend<{ outside: string }>({
       writeFileSync(join(root, "parts", "good.txt"), "text of the folder\n");
       writeFileSync(join(root, "parts", "nested.adoc"), "include::../../beside.txt[]\n\nnested text\n");
       writeFileSync(join(root, "parts", "nested.md"), "<!-- include: ../../beside.txt -->\n\nnested text\n");
-      // In a block of code the line of the warning is on the screen.
       writeFileSync(
         join(root, "book.adoc"),
         [
@@ -84,12 +83,40 @@ describe("preview-modes-and-find: an include stays in the open folder (MRK-355)"
         await expect(screen.getByText("text by a link of the disk")).toBeVisible();
         await expect(screen.getByText("text of the folder")).toBeVisible();
         await expect(screen.getByText(/text from beside/)).toBeHidden();
-        if (file === "book.adoc") await expect(screen.getByText(/include file not found/)).toBeVisible();
       }
 
       const root = join(outside, "..", "vault");
       for (const path of [outside, "../beside.txt", "parts/../../beside.txt"]) {
         expect(await asked(tauri, root, path)).toEqual({ one: null, many: { "parts/good.txt": "text of the folder\n" } });
+      }
+    },
+  );
+
+  // MRK-357: only the app has the watcher that sees the file appear.
+  test(
+    "preview-modes-and-find: an include that shows no text says why, until its file is there",
+    { platforms: ["tauri"] },
+    async ({ screen, outside }) => {
+      const root = join(outside, "..", "vault");
+      const tree = screen.getByRole("navigation");
+      const missing = "Not included: the file was not found.";
+      const refused = "Not included: this file is outside the open folder.";
+      for (const [file, late, line] of [
+        ["told.adoc", "late.adoc", (name: string) => `include::${name}[]`],
+        ["told.md", "late.md", (name: string) => `<!-- include: ${name} -->`],
+      ] as const) {
+        writeFileSync(join(root, file), ["before", line(`parts/${late}`), line("../beside.txt"), "after", ""].join("\n\n"));
+        await expect(tree.getByText(file)).toBeVisible();
+        await tree.getByText(file).tap();
+        await expect(screen.getByText(missing)).toBeVisible();
+        await expect(screen.getByText(`parts/${late}`)).toBeVisible();
+        await expect(screen.getByText(refused)).toBeVisible();
+        await expect(screen.getByText("../beside.txt")).toBeVisible();
+
+        writeFileSync(join(root, "parts", late), `text of ${late}\n`);
+        await expect(screen.getByText(`text of ${late}`)).toBeVisible();
+        await expect(screen.getByText(missing)).toBeHidden();
+        await expect(screen.getByText(refused)).toBeVisible();
       }
     },
   );

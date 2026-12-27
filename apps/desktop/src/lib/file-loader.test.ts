@@ -1498,3 +1498,52 @@ describe.each([
     expect(looked).toEqual([]);
   });
 });
+
+// MRK-357: a notice stands for a file that is not there, until it is.
+describe("createFileLoader / an included file that appears", () => {
+  it.each([
+    ["AsciiDoc", "adoc", (name: string) => `include::${name}[]`],
+    ["Markdown", "md", (name: string) => `<!-- include: ${name} -->`],
+  ])("the preview shows it, also when another include names it (%s)", async (_, extension, line) => {
+    readResolvers = [];
+    readRejecters = [];
+    const { convertAdoc } = await import("@markdraw/core/asciidoc.ts");
+    const { convertMarkdown } = await import("@markdraw/core/markdown.ts");
+    const main = `doc\n\n${line(`part.${extension}`)}`;
+    const disk: Record<string, string> = { [`part.${extension}`]: `part\n\n${line(`late.${extension}`)}` };
+    readFilesRelativeMock = async (_root, paths) => new Map(paths.filter((path) => path in disk).map((path) => [path, disk[path]!]));
+    readFileByPathMock = async (_root, path) => disk[path] ?? null;
+
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: `m.${extension}`, path: `m.${extension}` };
+    pane.tabs.openTab(entry as never, "root-0");
+    pane.tabs.updateTabContent(pane.tabs.activeTabId()!, { needsLoad: true });
+    const state = {
+      paneManager, pushNavHistory: () => {}, autoRefresh: () => true, registerReader: () => {},
+      convert: (filePath: string, fileContent: string, readFile: never, readFiles: never) =>
+        (extension === "md" ? convertMarkdown : convertAdoc)({ filePath, fileContent, readFile, readFiles }),
+      previewReflects: async () => true, notePreviewed: () => {}, notePreviewFailed: () => {},
+    } as unknown as AppState;
+    const watcher = { setTarget: () => {}, start: () => {}, stop: () => {}, destroy: () => {} } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const { createFileLoader } = await import("./file-loader.ts");
+    const loader = createFileLoader({ rootPaths: () => new Map([["root-0", "/ws"]]), state, watcher });
+    const settle = async (work: Promise<unknown>) => {
+      let ended = false;
+      void work.finally(() => { ended = true; });
+      for (let turn = 0, answered = 0; turn < 200 && !ended; turn += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        while (answered < readResolvers.length) readResolvers[answered++]!(main);
+      }
+      await work;
+    };
+
+    await settle(loader.loadTabContent(pane, entry as never, { id: pane.tabs.activeTabId()!, rootId: "root-0" }));
+    expect(pane.html()).toContain(`include-missing" title="late.${extension}"`);
+
+    disk[`late.${extension}`] = "text that came late";
+    await settle(loader.handleWatcherChange([`/ws/late.${extension}`], "recursive"));
+    expect(pane.html()).toContain("text that came late");
+    expect(pane.html()).not.toContain("include-notice");
+  });
+});

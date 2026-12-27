@@ -28,6 +28,8 @@ coverage:
   - `tests/e2e/tauri/bugbash/find-preview-after-edit.e2e.ts`
   - `tests/e2e/tauri/bugbash/find-preview-escape.e2e.ts`
   - `packages/core/src/include-path.test.ts`
+  - `packages/core/src/includes.test.ts`
+  - `packages/ui/src/components/preview-include-notice.vtest.tsx`
   - `tests/e2e/tauri/include-stays-in-the-folder.e2e.ts`
 files:
   - packages/ui/src/components/toolbar.tsx
@@ -45,6 +47,10 @@ files:
   - packages/ui/src/components/pane-splitter.tsx
   - packages/core/src/editor-prefs.ts
   - packages/core/src/include-path.ts
+  - packages/core/src/includes.ts
+  - packages/core/src/include-notice.ts
+  - packages/core/src/include-select.ts
+  - packages/ui/src/lib/include-notice.ts
 ---
 
 ## Objetivo do usuário
@@ -64,7 +70,8 @@ Ler com conforto e localizar um trecho num documento longo.
 11. Variação: com uma busca aberta, **trocar de modo e voltar**, ou **abrir uma aba nova e fechá-la** → a barra volta com o termo, as opções e o mesmo resultado atual, e o documento não rola. Outro documento no mesmo painel mantém o termo e começa no seu primeiro resultado. A busca é do documento em que o termo foi digitado e vai com ele: **renomear ou mover o documento ou o diretório dele, ou salvar um rascunho numa pasta** → o termo e o resultado atual continuam. **Fechar a pasta em que esse documento está agora** apaga o termo e as opções e fecha as barras, também quando o painel já mostra outro documento ou uma aba nova, ou não está em uso. **Fechar um rascunho** apaga a busca feita nele. Uma busca feita num documento de uma pasta que continua aberta, ou num rascunho ainda aberto, fica, e as barras ficam com ela. Sem termo, as duas barras ficam se ainda há um documento na tela depois de a pasta fechar. Sem pasta e sem documento abertos, nenhuma barra fica aberta.
 12. Variação: com a busca da prévia aberta, **editar o documento** → os destaques e o contador passam a ser os do texto novo, o resultado atual fica o mais próximo de onde estava, e a busca não rola a prévia. Com "Sync scroll" ligado, a prévia ainda acompanha o editor. Quando um diagrama termina de desenhar, o texto dele entra no contador, e o resultado atual não muda.
 13. Variação: com a busca da prévia aberta, **clicar no texto e pressionar `Escape`** → a barra fecha. Cada `Escape` faz uma coisa só. Um menu, uma dica, um diálogo, uma paleta, a ajuda, uma imagem ou um diagrama ampliado fecha antes, e a barra do editor também, quando o foco está no editor. Com o botão "Add to chat" na tela, o primeiro `Escape` tira o botão e a seleção, e o segundo fecha a barra. O que está por cima do botão vem antes dele, e também a edição de uma mensagem e as listas do chat, e os campos da árvore, quando o foco está neles: o botão e a seleção ficam. Durante a composição de um texto (acentos, japonês), o `Escape` é da composição.
-14. Variação: **abrir um documento AsciiDoc ou Markdown que inclui outros arquivos** → o texto dos arquivos da pasta aberta aparece no lugar de cada inclusão, também o de um arquivo que a pasta tem por um link do disco. Um caminho escrito que sai da pasta aberta não é lido: vale o mesmo que para um arquivo que não existe, também numa inclusão dentro de um arquivo incluído, e o resto do documento aparece. Para usar um arquivo de fora, a pessoa abre a pasta de cima.
+14. Variação: **abrir um documento AsciiDoc ou Markdown que inclui outros arquivos** → o texto dos arquivos da pasta aberta aparece no lugar de cada inclusão, também o de um arquivo que a pasta tem por um link do disco. Um caminho escrito que sai da pasta aberta não é lido, também numa inclusão dentro de um arquivo incluído, e o resto do documento aparece. Para usar um arquivo de fora, a pessoa abre a pasta de cima.
+15. Variação: **abrir um documento com uma inclusão que não mostra texto** → no lugar dela há um aviso com o endereço, como está no documento, e o motivo: "Not included: the file was not found.", "Not included: this file is outside the open folder.", "Not included: the file includes itself." ou "Not included: this document has too many includes, or too much text in them.". O aviso não diz se um arquivo de fora existe. **Criar o arquivo que falta** → o texto dele toma o lugar do aviso. **Trocar o idioma** → o aviso muda com ele. No AsciiDoc, uma inclusão com `opts=optional` não mostra aviso, e `lines=`, `tag=` e `tags=` mostram só a parte pedida. Os limites são 64 níveis, 5.000 inclusões e 10 MB de texto incluído: o documento aparece até ali, com um aviso só. O PDF exportado mostra os mesmos avisos.
 
 ## Resultado esperado
 Os modos alternam sem perder conteúdo nem posição; a busca destaca os termos nos dois painéis.
