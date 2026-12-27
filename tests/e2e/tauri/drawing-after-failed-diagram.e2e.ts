@@ -2,14 +2,14 @@
 // assistant fails, with the real page of the drawing, its timer and the disk.
 //
 // The assistant is the scripted mock (packages/ai/src/mock-provider.ts). It reads the
-// file before it writes. Here that read is a named pipe, which does not answer: the
-// assistant gives up after two seconds, and the answer that comes later changes nothing.
-// A pipe with this behaviour exists on Linux and macOS only. The other cases (a write
+// file before it writes. Here that read, and no other one, does not answer: the assistant
+// gives up after two seconds, and the answer that comes later changes nothing. The page
+// holds the call back: the app refuses at once what is not a usual file, as a pipe. The
+// mock says "succeeded" also when the assistant wrote nothing. The other cases (a write
 // that fails or stops in the middle, the close of the tab while the assistant writes,
 // two panes, another tab, a save that never ends) are over a disk in memory, in the
 // mounted tests of packages/ui.
-import { execFileSync } from "node:child_process";
-import { closeSync, constants, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -33,59 +33,43 @@ const shapes = (tauri: TauriFixtures["tauri"]) => tauri.evalJs(`(async () => { $
 
 interface Sketch {
   path: string;
-  /** Puts a pipe in the place of the file: the next read of it waits. */
-  holdRead: () => void;
-  /** Whether somebody waits for the pipe. From then on the file is in its place again. */
-  isRead: () => boolean;
-  /** Ends the read that waits, with `text`. */
-  answer: (text: string) => void;
+  /** The next read of the file by the assistant waits. */
+  holdRead: () => Promise<unknown>;
+  /** Whether it waits. */
+  isRead: () => Promise<boolean>;
+  /** Ends it, with `text`. */
+  answer: (text: string) => Promise<unknown>;
 }
 
 const test = base.extend<{ sketch: Sketch }>({
   sketch: async ({ app, tauri }, use) => {
     mkdirSync(TMP_BASE, { recursive: true });
     const root = mkdtempSync(join(TMP_BASE, "ws-"));
-    // On the same disk, and out of the folder that the app watches.
-    const aside = mkdtempSync(join(TMP_BASE, "aside-"));
     const path = join(root, NAME);
-    let pipe: number | undefined;
-    const answer = (text: string) => {
-      if (pipe === undefined) return;
-      const end = pipe;
-      pipe = undefined;
-      try {
-        writeSync(end, text);
-      } finally {
-        closeSync(end);
-      }
-    };
     try {
       writeFileSync(path, DRAWING);
-      writeFileSync(join(aside, "file"), DRAWING);
-      execFileSync("mkfifo", [join(aside, "pipe")]);
       await app.clearState();
       await tauri.evalJs(
         `const __dev = window.__DEV__; if (!__dev || typeof __dev.openFolder !== 'function') throw new Error('__DEV__.openFolder not exposed'); await __dev.openFolder(${JSON.stringify(root)}); 'opened'`,
       );
       await use({
         path,
-        holdRead: () => renameSync(join(aside, "pipe"), path),
-        isRead: () => {
-          try {
-            // Refused while nobody reads.
-            pipe = openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
-          } catch {
-            return false;
-          }
-          renameSync(join(aside, "file"), path);
-          return true;
-        },
-        answer,
+        holdRead: () => tauri.evalJs(`(() => {
+          const original = window.fetch;
+          window.fetch = (input, init) => {
+            if (!String(input?.url ?? input).endsWith('/read_file_relative')) return original.call(window, input, init);
+            window.fetch = original;
+            return new Promise((resolve) => {
+              window.__heldRead = (text) => resolve(new Response(text, { headers: { 'content-type': 'text/plain', 'Tauri-Response': 'ok' } }));
+            });
+          };
+          return 'held';
+        })()`),
+        isRead: async () => await tauri.evalJs("typeof window.__heldRead === 'function'") === true,
+        answer: (text) => tauri.evalJs(`window.__heldRead(${JSON.stringify(text)}); 'answered'`),
       });
     } finally {
-      answer("");
       rmSync(root, { recursive: true, force: true });
-      rmSync(aside, { recursive: true, force: true });
     }
   },
 });
@@ -99,12 +83,12 @@ describe("ai-tool-activity-and-approval: a diagram that fails in an open drawing
       await expect(fileTabs(screen, NAME)).toHaveCount(1);
       await expect.poll(() => shapes(tauri), { timeout: 30_000 }).toBe(0);
 
-      sketch.holdRead();
+      await sketch.holdRead();
       const composer = screen.getByPlaceholder(/ask about|ask anything/i);
       const spec = { nodes: [{ id: "a", lane: "left", title: "Generated" }], edges: [] };
       await composer.fill(`#mock-tool app__excalidraw_generate ${JSON.stringify({ spec, path: NAME, mode: "append" })}`);
       await composer.press("Enter");
-      await expect.poll(async () => sketch.isRead(), { timeout: 30_000 }).toBe(true);
+      await expect.poll(() => sketch.isRead(), { timeout: 30_000 }).toBe(true);
 
       await drawRectangle(tauri);
       await expect.poll(() => shapes(tauri), { timeout: 10_000 }).toBe(1);
@@ -113,7 +97,7 @@ describe("ai-tool-activity-and-approval: a diagram that fails in an open drawing
       await expect.poll(async () => readFileSync(sketch.path, "utf8") !== DRAWING, { timeout: 10_000 }).toBe(true);
 
       // The read ends now, too late: a diagram would have more shapes than the stroke.
-      sketch.answer(DRAWING);
+      await sketch.answer(DRAWING);
       expect(await settled(async () => elementIds(sketch.path).length, { quietMs: 2_000 })).toBe(1);
       expect(await shapes(tauri)).toBe(1);
 
