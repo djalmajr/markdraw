@@ -33,7 +33,7 @@ describe("the history over a file that no tree lists", () => {
   afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   /** Every file in `visited` was opened, and the last one is on the screen. */
-  function setup(visited: string[], listed: FSEntry[]) {
+  function setup(visited: string[], listed: FSEntry[], other: string[] = []) {
     const opened: string[] = [];
     const state = createRoot((dispose) => {
       disposers.push(dispose);
@@ -43,14 +43,17 @@ describe("the history over a file that no tree lists", () => {
       });
     });
     state.addRoot({ id: "/w", name: "w", collapsed: false, entries: listed });
+    if (other.length > 0) state.addRoot({ id: "/other", name: "other", collapsed: false, entries: [] });
     flush();
-    for (const path of visited) {
-      state.pushNavHistory({ entry: file(path), rootId: "/w" });
-      flush();
+    for (const [rootId, paths] of [["/other", other], ["/w", visited]] as const) {
+      for (const path of paths) {
+        state.pushNavHistory({ entry: file(path), rootId });
+        flush();
+      }
     }
     const navigation = createNavigation({
       loadFileContent: async (entry) => { opened.push(entry.path); },
-      rootPaths: () => new Map([["/w", "/w"]]),
+      rootPaths: () => new Map([...state.roots().keys()].map((id) => [id, id])),
       state,
       onOpenFile: (entry) => { opened.push(entry.path); },
     });
@@ -111,6 +114,110 @@ describe("the history over a file that no tree lists", () => {
     expect([opened, state.navIndex()]).toEqual([["new.md"], 1]);
   });
 
+  it("a click after the person went elsewhere does not wait for a disk that does not answer", async () => {
+    const { navigation, opened, state, turns } = setup(["a.md", "x.md", "b.md"], [file("a.md"), file("b.md"), file("c.md")]);
+    destinations = [new Promise(() => {})];
+    navigation.handleGoBack();
+    await turns();
+    for (const path of ["c.md", "a.md"]) {
+      state.pushNavHistory({ entry: file(path), rootId: "/w" });
+      flush();
+    }
+    navigation.handleGoBack();
+    flush();
+    expect([opened, state.navIndex()]).toEqual([["c.md"], 3]);
+  });
+
+  it("two clicks, and then another file opened: neither of them takes it away", async () => {
+    const { navigation, opened, state, turns } = setup(["a.md", "x.md", "b.md"], [file("a.md"), file("b.md"), file("c.md")]);
+    const slow = Promise.withResolvers<unknown>();
+    destinations = [slow.promise];
+    navigation.handleGoBack();
+    navigation.handleGoBack();
+    state.pushNavHistory({ entry: file("c.md"), rootId: "/w" });
+    flush();
+    slow.resolve(there());
+    await turns();
+    expect([opened, state.navIndex()]).toEqual([[], 3]);
+  });
+
+  it("a file opened from the middle of the history stays, although as many entries are left", async () => {
+    const { navigation, opened, state, turns } = setup(["a.md", "x.md", "b.md", "c.md"], [file("a.md"), file("b.md"), file("c.md"), file("d.md")]);
+    navigation.handleGoBack();
+    flush();
+    const slow = Promise.withResolvers<unknown>();
+    destinations = [slow.promise];
+    navigation.handleGoBack();
+    state.pushNavHistory({ entry: file("d.md"), rootId: "/w" });
+    flush();
+    slow.resolve(there());
+    await turns();
+    expect([opened, state.navIndex()]).toEqual([["b.md"], 3]);
+  });
+
+  it("clicks while the disk is asked are one step each, in their order", async () => {
+    const { navigation, opened, state, turns } = setup(["a.md", "b.md", "x.md", "c.md"], [file("a.md"), file("b.md"), file("c.md")]);
+    const slow = Promise.withResolvers<unknown>();
+    destinations = [slow.promise, there()];
+    navigation.handleGoBack();
+    navigation.handleGoBack();
+    navigation.handleGoBack();
+    navigation.handleGoForward();
+    await turns();
+    expect(opened).toEqual([]);
+    slow.resolve(there());
+    await turns();
+    expect([opened, state.navIndex()]).toEqual([["x.md", "b.md", "a.md", "b.md"], 1]);
+  });
+
+  it("asks only the disk of the folder of the entry", async () => {
+    const { navigation, turns } = setup(["x.md", "b.md"], [file("b.md")], ["o.md"]);
+    destinations = [there()];
+    navigation.handleGoBack();
+    await turns();
+    expect(followed.map(({ links, roots }) => [links, roots])).toEqual([[["/w/x.md"], ["/w"]]]);
+  });
+
+  it("a folder closed while its disk is asked: its file does not open, and the walk goes on", async () => {
+    const { navigation, opened, state, turns } = setup(["b.md"], [file("a.md"), file("b.md")], ["o.md"]);
+    // The history is a, o of the other folder, b.
+    state.setNavStack([{ path: "a.md", rootId: "/w" }, ...state.navStack()]);
+    state.setNavIndex(2);
+    flush();
+    const slow = Promise.withResolvers<unknown>();
+    destinations = [slow.promise];
+    navigation.handleGoBack();
+    state.removeRoot("/other");
+    flush();
+    slow.resolve(there());
+    await turns();
+    expect([opened, state.navIndex()]).toEqual([["a.md"], 0]);
+  });
+
+  it("looks only for the entries that are new, or that the change names", async () => {
+    const { navigation, state, turns } = setup(["x.md", "y.md", "b.md"], [file("b.md")], ["o.md", "p.md"]);
+    const asked = async (look: Promise<void>) => {
+      await look;
+      await turns();
+      return followed.splice(0).map(({ links }) => (links as string[])[0]);
+    };
+    const gone = () => Array.from({ length: 4 }, () => there({ exists: false }));
+    destinations = gone();
+    expect(await asked(navigation.lookAtHistory())).toEqual(["/other/o.md", "/other/p.md", "/w/x.md", "/w/y.md"]);
+    expect(await asked(navigation.lookAtHistory())).toEqual([]);
+    state.pushNavHistory({ entry: file("z.md"), rootId: "/w" });
+    flush();
+    destinations = [there()];
+    expect(await asked(navigation.lookAtHistory())).toEqual(["/w/z.md"]);
+    destinations = gone();
+    expect(await asked(navigation.lookAtHistory(({ path, rootId }) => rootId === "/other" && path === "p.md"))).toEqual(["/other/p.md"]);
+    // One that the tree lists again is there, without a question.
+    state.updateRootEntries("/w", [file("b.md"), file("x.md")]);
+    flush();
+    expect(await asked(navigation.lookAtHistory())).toEqual([]);
+    expect(state.canGoBack()).toBe(true);
+  });
+
   it("a link followed meanwhile owns the screen, and so does \"Go back\" after a link", async () => {
     const { navigation, opened, turns } = setup(["a.md", "x.md", "b.md"], [file("a.md"), file("b.md")]);
     const slow = Promise.withResolvers<unknown>();
@@ -137,7 +244,7 @@ describe("the history over a file that no tree lists", () => {
     const slow = Promise.withResolvers<unknown>();
     destinations = [slow.promise, there({ exists: false })];
     void navigation.lookAtHistory();
-    await navigation.lookAtHistory();
+    await navigation.lookAtHistory(({ rootId }) => rootId === "/w");
     flush();
     expect(state.canGoBack()).toBe(false);
     slow.resolve(there());
@@ -146,7 +253,7 @@ describe("the history over a file that no tree lists", () => {
     // Only the file that no tree lists is asked about.
     expect(followed.map(({ links }) => links)).toEqual([["/w/x.md"], ["/w/x.md"]]);
     destinations = [there()];
-    await navigation.lookAtHistory();
+    await navigation.lookAtHistory(({ rootId }) => rootId === "/w");
     flush();
     expect(state.canGoBack()).toBe(true);
   });

@@ -2,12 +2,14 @@
 // app. Only the real app has the system that tells about the file that left. The
 // cases one by one are in packages/ui/src/components/desktop-folders-apart.vtest.tsx
 // and packages/ui/src/composables/desktop-history.vtest.ts.
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+
+import { fileTabs } from "./support/locators.ts";
 
 const base = baseTest as unknown as TestAPI<TestFixtures & TauriFixtures, WorkerFixtures>;
 
@@ -60,6 +62,54 @@ describe("toolbar-menu-and-native-menu: the history over a file that is gone", (
       await expect(back).toBeEnabled();
       await back.tap();
       await expect(screen.getByRole("heading", "The first file")).toBeVisible();
+    },
+  );
+});
+
+describe("open-file-from-tree: a file that the tree does not list", () => {
+  test(
+    "open-file-from-tree: a hidden file opened by Go back stays after a word is typed and saved, and after a click on its tab",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, root }) => {
+      const tree = screen.getByRole("navigation");
+      const hidden = join(root, ".hidden.md");
+      const row = tree.getByText(".hidden.md", { exact: true });
+      const toggleHidden = () => tauri.evalJs(`(async () => { await window.__DEV__.toggleShowHidden(); return 'toggled'; })()`);
+      const editor = () => tauri.evalJs(
+        `(() => { const text = document.querySelector('.cm-content'); return text ? text.textContent : 'no editor'; })()`,
+      );
+
+      // The tree shows hidden files until the person turns that off.
+      writeFileSync(hidden, "# The hidden file\n");
+      // A double click fixes the tab: another file opens beside it.
+      await row.doubleTap();
+      await expect(screen.getByRole("heading", "The hidden file")).toBeVisible();
+      await tree.getByText("third.md", { exact: true }).tap();
+      await expect(screen.getByRole("heading", "The third file")).toBeVisible();
+      await toggleHidden();
+      await expect(row).toHaveCount(0);
+
+      await screen.getByRole("button", { name: "Go back" }).tap();
+      await expect(screen.getByRole("heading", "The hidden file")).toBeVisible();
+      await screen.getByRole("tab", "Edit").tap();
+      await expect.poll(editor, { timeout: 10_000 }).toContain("The hidden file");
+      await tauri.evalJs(`(() => {
+        document.querySelector('.cm-content').focus();
+        if (!document.execCommand('insertText', false, 'typed ')) throw new Error('nothing was typed');
+        return 'typed';
+      })()`);
+      await expect.poll(() => readFileSync(hidden, "utf8"), { timeout: 10_000 }).toContain("typed ");
+      // The system told about that save when the tree has a file made after it.
+      writeFileSync(join(root, "after.md"), "# After\n");
+      await expect(tree.getByText("after.md", { exact: true })).toBeVisible();
+      expect(await editor()).toContain("typed ");
+
+      await tree.getByText("third.md", { exact: true }).tap();
+      await expect.poll(editor, { timeout: 10_000 }).not.toContain("typed ");
+      await expect(fileTabs(screen, ".hidden.md")).toHaveCount(1);
+      await fileTabs(screen, ".hidden.md").tap();
+      await expect.poll(editor, { timeout: 10_000 }).toContain("typed ");
+      expect(readFileSync(hidden, "utf8")).toContain("The hidden file");
     },
   );
 });

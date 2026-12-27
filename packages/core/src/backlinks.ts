@@ -1,7 +1,7 @@
 /**
  * Backlink extraction & index — pure parsing, no I/O. The host walks
- * `flattenWorkspace`, reads each file, and feeds what `extractLinks` finds
- * in it into `buildBacklinkIndex`. The resulting Map answers "which files
+ * `flattenWorkspace`, reads each file, and feeds what `extractLinks` and
+ * `extractIncludes` find in it into `buildBacklinkIndex`. The resulting Map answers "which files
  * link to X?" in O(1). A file is its open folder and its path in there: two
  * open folders can have the same path.
  *
@@ -58,28 +58,35 @@ function normalizeTarget(raw: string, sourceFilePath: string): string | null {
   return target || null;
 }
 
-/** Parse `content` for outbound document links. Returns an array of
- *  workspace-relative paths (no fragments, no URLs, deduped). One that leaves
- *  the folder starts with `../`. */
+/** Parse `content` for outbound document links, the ones that a click follows.
+ *  Returns an array of workspace-relative paths (no fragments, no URLs, deduped).
+ *  One that leaves the folder starts with `../`. */
 export function extractLinks(content: string, sourceFilePath: string): string[] {
   const targets = new Set<string>();
-  for (const re of [MARKDOWN_LINK, ASCIIDOC_XREF, ASCIIDOC_INCLUDE]) {
-    re.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(content)) !== null) {
-      // An include that leaves the open folder shows no file.
-      if (re === ASCIIDOC_INCLUDE && resolveIncludePath(dirOf(sourceFilePath), match[1]!) === null) continue;
-      const normalized = normalizeTarget(match[1]!, sourceFilePath);
-      if (normalized && normalized !== sourceFilePath) {
-        targets.add(normalized);
-      }
+  for (const re of [MARKDOWN_LINK, ASCIIDOC_XREF]) {
+    for (const [, target] of content.matchAll(re)) {
+      const normalized = normalizeTarget(target!, sourceFilePath);
+      if (normalized && normalized !== sourceFilePath) targets.add(normalized);
     }
   }
   return Array.from(targets);
 }
 
-/** A file, and what `extractLinks` found in it. */
+/** The files whose text `content` includes, as the preview reads them: only from
+ *  its own folder. An include that leaves the folder shows no file. */
+export function extractIncludes(content: string, sourceFilePath: string): string[] {
+  const targets = new Set<string>();
+  for (const [, target] of content.matchAll(ASCIIDOC_INCLUDE)) {
+    const path = resolveIncludePath(dirOf(sourceFilePath), target!);
+    if (path && path !== sourceFilePath && normalizeTarget(target!, sourceFilePath)) targets.add(path);
+  }
+  return Array.from(targets);
+}
+
+/** A file, and what `extractLinks` and `extractIncludes` found in it. */
 export interface LinkSource extends QualifiedPath {
+  /** Always of the folder of the file. */
+  includes?: readonly string[];
   links: readonly string[];
 }
 
@@ -94,10 +101,10 @@ export function buildBacklinkIndex(
   resolve: (link: string, source: QualifiedPath) => QualifiedPath | null = (path, { rootId }) => ({ path, rootId }),
 ): BacklinkIndex {
   const index: BacklinkIndex = new Map();
-  for (const { links, path, rootId } of files) {
+  for (const { includes = [], links, path, rootId } of files) {
     const source = { path, rootId };
     // Two links can lead to one file, each written in its own way.
-    const targets = new Set<string>();
+    const targets = new Set(includes.map((include) => keyOf({ path: include, rootId })));
     for (const link of links) {
       const target = resolve(link, source);
       if (target) targets.add(keyOf(target));

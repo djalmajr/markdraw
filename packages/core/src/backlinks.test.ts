@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  extractIncludes,
   extractLinks,
   type BacklinkIndex,
   buildBacklinkIndex,
@@ -47,7 +48,7 @@ describe("extractLinks", () => {
   });
 
   it("leaves out an include that is outside the open folder, and keeps the one after it", () => {
-    expect(extractLinks("include::../../b.adoc[]\ninclude::/../b.adoc[]\ninclude::../c.adoc[]", "docs/doc.adoc"))
+    expect(extractIncludes("include::../../b.adoc[]\ninclude::/../b.adoc[]\ninclude::../c.adoc[]", "docs/doc.adoc"))
       .toEqual(["c.adoc"]);
   });
 
@@ -58,8 +59,10 @@ describe("extractLinks", () => {
   it("extracts the target of an asciidoc include::", () => {
     // Mutation: ignoring `include::` would miss the canonical way
     // adoc docs compose modular content.
-    expect(extractLinks("include::partials/intro.adoc[]", "doc.adoc"))
-      .toEqual(["partials/intro.adoc"]);
+    const text = "include::partials/intro.adoc[]\ninclude::https://example.test/x.adoc[]\ninclude::doc.adoc[]\nxref:other.adoc[o]";
+    expect(extractIncludes(text, "doc.adoc")).toEqual(["partials/intro.adoc"]);
+    // A click does not follow it.
+    expect(extractLinks(text, "doc.adoc")).toEqual(["other.adoc"]);
   });
 
   it("resolves a `../foo` target against the source file's directory", () => {
@@ -97,7 +100,7 @@ describe("extractLinks", () => {
 });
 
 describe("buildBacklinkIndex", () => {
-  const file = (path: string, content: string, rootId = "/w") => ({ path, rootId, links: extractLinks(content, path) });
+  const file = (path: string, content: string, rootId = "/w") => ({ path, rootId, links: extractLinks(content, path), includes: extractIncludes(content, path) });
   const sources = (path: string, index: BacklinkIndex, rootId = "/w") =>
     findBacklinks({ path, rootId }, index).map((source) => `${source.rootId}/${source.path}`);
 

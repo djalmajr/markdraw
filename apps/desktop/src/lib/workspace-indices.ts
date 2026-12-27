@@ -5,7 +5,7 @@
 // no other file is read or parsed.
 
 import { buildAnchorIndex, type AnchorIndex } from "@markdraw/core/asciidoc-anchors.ts";
-import { buildBacklinkIndex, extractLinks, type BacklinkIndex, type LinkSource } from "@markdraw/core/backlinks.ts";
+import { buildBacklinkIndex, extractIncludes, extractLinks, type BacklinkIndex, type LinkSource } from "@markdraw/core/backlinks.ts";
 import { flattenWorkspace, type IndexedFile } from "@markdraw/core/file-index.ts";
 import { normalizeLineEnds } from "@markdraw/core/line-ends.ts";
 import type { QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
@@ -17,6 +17,7 @@ import { resolveWrittenTarget } from "./navigation-target.ts";
 
 interface Part {
   anchors: AnchorIndex;
+  includes: string[];
   links: string[];
   symbols: WorkspaceSymbol[];
 }
@@ -44,6 +45,7 @@ function partOf(file: IndexedFile, text: string): Part | null {
   try {
     return {
       anchors: buildAnchorIndex(source),
+      includes: extractIncludes(source[0]!.content, file.path),
       links: extractLinks(source[0]!.content, file.path),
       symbols: buildWorkspaceSymbols(source),
     };
@@ -87,7 +89,7 @@ export function createWorkspaceIndices({ readFile, publish }: WorkspaceIndicesDe
     anchors = new Map();
     for (const { file, part } of files.values()) {
       if (!part) continue;
-      sources.push({ rootId: file.rootId, path: file.path, links: part.links });
+      sources.push({ rootId: file.rootId, path: file.path, includes: part.includes, links: part.links });
       for (const [id, locations] of part.anchors) {
         const known = anchors.get(id);
         if (known) known.push(...locations);

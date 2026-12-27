@@ -6,6 +6,7 @@ import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import * as m from "@markdraw/i18n";
 import { invoke } from "./chaos-invoke.ts";
+import { isOnDisk } from "./file-loader.ts";
 import { readFileContent } from "./fs.ts";
 import { resolveNavigationTarget, resolveWrittenTarget } from "./navigation-target.ts";
 
@@ -17,9 +18,7 @@ interface NavigationDeps {
    *  function (not a value) so navigation always operates on whichever
    *  pane is in focus when the user fires a back/forward / link click. */
   tabStore?: () => TabStore;
-  /** Shows a tab of the active pane. `unlisted` is its file when no tree lists it:
-   *  the tab alone does not tell that the file is there. */
-  onActivateTab?: (tabId: string, unlisted?: FSEntry) => void;
+  onActivateTab?: (tabId: string) => void;
   /** No longer called: since MRK-71 history navigation shows a target
    *  that is not in a tab through `onOpenFile`'s preview path instead of
    *  opening a pinned tab. Kept optional so hosts that still wire it keep
@@ -306,13 +305,6 @@ export function createNavigation(deps: NavigationDeps) {
     await followLink(++lastLink, look, () => notFound(visiblePath(resolve().path)), fragment, askAboutReplyLink);
   }
 
-  /** Is the file of an entry of the history on the disk? Null when nobody can
-   *  tell: a drive that is not looked at, or no answer. */
-  async function isOnDisk({ path, rootId }: QualifiedPath): Promise<boolean | null> {
-    const { found } = await linkDestination([`${rootPaths().get(rootId)}/${path}`], rootId, []);
-    return found?.looked ? found.exists && !found.folder : null;
-  }
-
   /** Shows the entry at `at` of the history. */
   function showHistoryEntry(at: number, { path, rootId }: QualifiedPath, listed: FSEntry | null) {
     const entry: FSEntry = listed ?? { name: path.slice(path.lastIndexOf("/") + 1), kind: "file", path };
@@ -323,8 +315,7 @@ export function createNavigation(deps: NavigationDeps) {
       // A tab moved onto the path while another held the name has a suffixed id.
       const tab = getTabStore().findTabByFile(path, rootId);
       if (tab) {
-        if (listed) onActivateTab(tab.id);
-        else onActivateTab(tab.id, entry);
+        onActivateTab(tab.id);
         return;
       }
       // MRK-71: target not in a tab — show it through the same surface a
@@ -340,58 +331,70 @@ export function createNavigation(deps: NavigationDeps) {
     void loadFileContent(entry, false, false, rootId);
   }
 
-  /** The walk of now had to ask the disk. */
-  let isWaiting = false;
+  /** The look at the disk of "Go back" or "Go forward" that runs now, and whether the
+   *  person still waits for what it finds. */
+  let looking: { isWanted: () => boolean } | null = null;
+  /** The clicks since then: one more step each. */
+  let nextSteps: (-1 | 1)[] = [];
 
   /** Goes to the nearest entry that is still there. The ones between stay in the
    *  history, so the way back leads to where the person was. */
-  async function walkHistory(step: -1 | 1, turn: number): Promise<void> {
+  function walkHistory(step: -1 | 1, turn: number, gone: ReadonlySet<number> = new Set()): void {
+    const at = state.navTargets(step).find((target) => !gone.has(target));
+    if (at === undefined) return;
     const stack = state.navStack();
     const index = state.navIndex();
-    for (const at of state.navTargets(step)) {
-      const place = stack[at]!;
-      const listed = state.findEntryByPath(place.path, place.rootId);
-      if (listed?.kind === "file") return showHistoryEntry(at, place, listed);
+    const place = stack[at]!;
+    const listed = state.findEntryByPath(place.path, place.rootId);
+    if (listed?.kind === "file") return showHistoryEntry(at, place, listed);
 
-      // Not in the tree: hidden, outside the folder, or gone. The disk tells. A
-      // folder that has the name now is not the file.
-      const pane = state.paneManager.activePane();
-      const tabId = pane.tabs.getActiveTab()?.id;
-      isWaiting = true;
-      const exists = listed ? false : await isOnDisk(place);
-      if (turn !== lastLink) return;
+    // Not in the tree: hidden, outside the folder, or gone. The disk tells. A
+    // folder that has the name now is not the file.
+    const pane = state.paneManager.activePane();
+    const tabId = pane.tabs.getActiveTab()?.id;
+    /** The entries are the same, or a rename in the app gave them other names. */
+    const isWanted = () => {
       const now = state.navStack();
-      if (now !== stack && now.length === stack.length && state.navIndex() === index) {
-        // A rename in the app changed the entries meanwhile.
-        return walkHistory(step, turn);
+      return turn === lastLink && now.length === stack.length && state.navIndex() === index
+        && state.paneManager.activePane() === pane && pane.tabs.getActiveTab()?.id === tabId;
+    };
+    const own = { isWanted };
+    looking = own;
+    const look = async () => {
+      const rootPath = rootPaths().get(place.rootId);
+      const exists = listed || rootPath === undefined ? false : await isOnDisk(rootPath, place.path);
+      flush();
+      if (!isWanted()) {
+        // The clicks after it were steps from there too.
+        if (looking === own) nextSteps = [];
+        return;
       }
-      // The person went elsewhere meanwhile.
-      if (now !== stack || state.navIndex() !== index
-        || state.paneManager.activePane() !== pane || pane.tabs.getActiveTab()?.id !== tabId) return;
-      if (exists !== false) return showHistoryEntry(at, place, null);
-      state.noteNavEntries([{ entry: place, exists }]);
-    }
+      if (state.navStack() !== stack) return walkHistory(step, turn);
+      // Its folder can be closed by now.
+      const isOpen = state.navTargets(step).includes(at);
+      if (isOpen && exists !== false) return showHistoryEntry(at, place, null);
+      if (isOpen) state.noteNavEntries([{ entry: place, exists: false }]);
+      walkHistory(step, turn, new Set([...gone, at]));
+    };
+    void look().then(() => {
+      // The walk goes on with another look, or a newer click started one.
+      if (looking !== own) return;
+      looking = null;
+      flush();
+      while (!looking && nextSteps.length > 0 && turn === lastLink) {
+        walkHistory(nextSteps.shift()!, turn);
+        flush();
+      }
+    });
   }
 
-  /** The walk that waits for the disk, and its turn. */
-  let walking: Promise<void> | null = null;
-  let walkTurn = 0;
-
   function goInHistory(step: -1 | 1) {
-    // A second click while the first one looks at the disk is one more step.
-    const before = walking;
-    if (!before || walkTurn !== lastLink) walkTurn = ++lastLink;
-    const turn = walkTurn;
-    isWaiting = false;
-    const walk = before
-      ? before.then(() => {
-        flush();
-        return turn === lastLink ? walkHistory(step, turn) : undefined;
-      })
-      : walkHistory(step, turn);
-    if (!before && !isWaiting) return;
-    walking = walk;
-    void walk.finally(() => { if (walking === walk) walking = null; });
+    // A second click while the first one looks at the disk is one more step. When
+    // the person went elsewhere meanwhile, nobody waits for that look any more.
+    if (looking?.isWanted()) return void nextSteps.push(step);
+    nextSteps = [];
+    looking = null;
+    walkHistory(step, ++lastLink);
   }
 
   function handleGoBack() {
@@ -402,20 +405,35 @@ export function createNavigation(deps: NavigationDeps) {
     goInHistory(1);
   }
 
-  let lastLook = 0;
+  /** The last look at each entry that no tree lists. */
+  const looks = new Map<string, object>();
   /** Looks on the disk for the entries of the history that no tree lists, so that
-   *  "Go back" and "Go forward" are not active for files that are gone. */
-  async function lookAtHistory() {
-    const look = ++lastLook;
+   *  "Go back" and "Go forward" are not active for files that are gone. Only for the
+   *  new ones, and the ones that a change on the disk names (`isChanged`). */
+  async function lookAtHistory(isChanged: (entry: QualifiedPath) => boolean = () => false) {
     const entries = new Map(state.navStack()
       .filter(({ rootId }) => rootPaths().has(rootId))
       .map((entry) => [`${entry.rootId}\0${entry.path}`, entry]));
-    const found = await Promise.all([...entries.values()].map(async (entry) => {
+    // Nothing is known of what left the history, or of a folder that closed.
+    for (const key of looks.keys()) if (!entries.has(key)) looks.delete(key);
+    const known: { entry: QualifiedPath; exists: boolean }[] = [];
+    const asked: Promise<void>[] = [];
+    for (const [key, entry] of entries) {
       const listed = state.findEntryByPath(entry.path, entry.rootId);
-      return { entry, exists: listed ? listed.kind === "file" : await isOnDisk(entry) !== false };
-    }));
-    // A newer look asked about all of them again.
-    if (look === lastLook) state.noteNavEntries(found);
+      if (listed) {
+        looks.delete(key);
+        known.push({ entry, exists: listed.kind === "file" });
+      } else if (!looks.has(key) || isChanged(entry)) {
+        const look = {};
+        looks.set(key, look);
+        asked.push(isOnDisk(rootPaths().get(entry.rootId)!, entry.path).then((exists) => {
+          // A newer look, or the tree, knows better.
+          if (looks.get(key) === look) state.noteNavEntries([{ entry, exists: exists !== false }]);
+        }));
+      }
+    }
+    state.noteNavEntries(known);
+    await Promise.all(asked);
   }
 
   function resetStacks() {

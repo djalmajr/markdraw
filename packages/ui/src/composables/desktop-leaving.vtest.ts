@@ -2775,7 +2775,7 @@ describe("the mounted app, its drawings and its exit", () => {
             "came back": { steps: [nothing, "renamed"], kept: ["new.excalidraw"], file: ["one"] },
           },
           delete: {
-            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [says(`“one.excalidraw” could not be saved.${SILENT}`), "not deleted"], ...old },
+            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [says(`“one.excalidraw” could not be deleted.${SILENT}`), "not deleted"], ...old },
             held: { steps: [nothing, "deleted"], kept: [], file: null }, "came back": { steps: [nothing, "deleted"], kept: [], file: null },
           },
         };

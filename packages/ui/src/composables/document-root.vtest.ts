@@ -80,6 +80,7 @@ beforeEach(() => {
     switch (command) {
       case "read_dir": return readDir(path);
       case "plugin:event|listen": return 1;
+      case "reply_link_destination": return { exists: disk.has((args.links as string[])[0]!), folder: false, looked: true };
       case "mcp_set_roots": return registryHold;
       case "read_file": {
         await holds.get(path);

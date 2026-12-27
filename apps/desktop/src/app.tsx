@@ -152,7 +152,7 @@ import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
 import { FileWatcher } from "./lib/watcher.ts";
-import { createFileLoader, pathMatcher } from "./lib/file-loader.ts";
+import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
@@ -1758,15 +1758,7 @@ export function App() {
     rootPaths,
     state,
     tabStore,
-    onActivateTab: (tabId, unlisted) => {
-      if (!unlisted) return void handleActivateTab(tabId);
-      const pane = state.paneManager.activePane();
-      const tab = pane.tabs.getTab(tabId);
-      if (!tab) return;
-      pane.tabs.activateTab(tabId);
-      // Reads the file only when the tab does not have its text yet.
-      void loader.loadTabContent(pane, unlisted, tab);
-    },
+    onActivateTab: (tabId) => { void handleActivateTab(tabId); },
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     onOpenFolder: (path) => folder.openFolderPath(path),
@@ -2007,10 +1999,11 @@ export function App() {
       // Debounce — batch rapid events into a single refresh per root
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        for (const rootId of folder.rootsWith([...pendingPaths])) {
-          void folder.refreshRoot(rootId);
-        }
+        const changed = folder.changedIn([...pendingPaths]);
         pendingPaths.clear();
+        for (const rootId of changed.rootIds) void folder.refreshRoot(rootId);
+        // The tree says nothing of a file that it does not list.
+        void navigation.lookAtHistory(changed.names);
       }, 300);
     });
     return () => {
@@ -2467,7 +2460,7 @@ export function App() {
       invoke("html_preview_clear_overlay", { token, relPath }) as Promise<void>,
   };
 
-  const drawings = withOpenDrawings({ rootPaths, folder });
+  const drawings = withOpenDrawings({ folder });
 
   // Live host handles for mounted Excalidraw frames, keyed by absolute file path
   // (so ⌘I / the AI write tool act on the ACTIVE pane's diagram even with split
@@ -2795,8 +2788,13 @@ export function App() {
       return;
     }
 
-    const entry = state.findEntryByPath(recentFile.path, recentFile.rootPath);
-    if (!entry || entry.kind !== "file") {
+    const listed = state.findEntryByPath(recentFile.path, recentFile.rootPath);
+    const rootPath = rootPaths().get(recentFile.rootPath);
+    // Hidden or ignored is not deleted: the disk tells.
+    const entry = listed ?? (rootPath && await isOnDisk(rootPath, recentFile.path) !== false
+      ? { kind: "file" as const, name: recentFile.name, path: recentFile.path }
+      : null);
+    if (entry?.kind !== "file") {
       state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       return;
     }
@@ -2811,7 +2809,8 @@ export function App() {
   );
 
   // The trees tell what is in the folders: what they do not list is looked for on
-  // the disk when they change, not when the buttons are drawn.
+  // the disk when it is new, not when the buttons are drawn. A change on the disk
+  // looks again (`fs-tree-change`).
   createEffect(
     () => [state.roots(), state.navStack()],
     () => { void navigation.lookAtHistory(); },

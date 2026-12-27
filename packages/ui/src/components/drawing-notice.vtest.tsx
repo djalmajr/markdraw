@@ -166,7 +166,7 @@ async function mountApp() {
       isDestinationless: () => false, scratchHasContent: () => false, reopenHistory: true,
       confirm: ask, reportSaveFailure: onFailure, disk: folder.documentDisk,
     });
-    return { state, manager, actions, folder, leaving, closeTab, exits, rootPaths, drawings: withOpenDrawings({ rootPaths, folder }) };
+    return { state, manager, actions, folder, leaving, closeTab, exits, rootPaths, drawings: withOpenDrawings({ folder }) };
   });
   await app.folder.openFolderPath(ROOT);
   flush();

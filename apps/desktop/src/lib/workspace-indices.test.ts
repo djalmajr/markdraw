@@ -184,6 +184,21 @@ describe("a text that was saved", () => {
     expect(places()).toEqual(["a.adoc"]);
   });
 
+  it("an include counts only in its own folder, as the preview reads it, and a link beside it in the other", async () => {
+    const t = setup();
+    disk = new Map([
+      ["/one/a.adoc", "include::shared.adoc[]\ninclude::own.adoc[]"], ["/one/b.adoc", "xref:shared.adoc[s]"], ["/one/own.adoc", ""],
+      ["/two/shared.adoc", ""],
+    ]);
+    await t.open(root("/one", "a.adoc", "b.adoc", "own.adoc"), root("/two", "shared.adoc"));
+    expect(t.references("own.adoc", "/one").map(String)).toEqual(["a.adoc"]);
+    expect(t.references("shared.adoc", "/two")).toEqual(["/one: b.adoc"]);
+    // Its own folder has the file now, and the include shows it.
+    disk.set("/one/shared.adoc", "");
+    await t.open(root("/one", "a.adoc", "b.adoc", "own.adoc", "shared.adoc"), root("/two", "shared.adoc"));
+    expect(t.references("shared.adoc", "/one")).toEqual(["a.adoc", "b.adoc"]);
+  });
+
   it("of one folder is of that folder only, also with the same paths in three", async () => {
     const folders = ["/one", "/two", "/three"];
     disk = new Map(folders.flatMap((folder) => [[`${folder}/a.md`, "[n](notes.md)"], [`${folder}/notes.md`, ""]]));
