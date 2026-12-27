@@ -75,7 +75,7 @@ mod tests {
         use super::super::warn;
         use std::{
             fs::File,
-            io::Read,
+            io::{Read, Write},
             os::fd::{FromRawFd, OwnedFd},
             path::Path,
             process::{Command, Stdio},
@@ -164,14 +164,20 @@ mod tests {
         #[test]
         fn a_warning_on_an_open_terminal_is_one_line() {
             let (mut window, inside) = terminal();
+            // macOS throws away what nobody read when the last program closes the
+            // terminal, so this one keeps it open, and says where the text ends.
+            let mut open = File::from(inside.try_clone().unwrap());
             let mut command = program("warn");
             command.stderr(inside);
             assert_eq!(command.status().unwrap().code(), Some(42));
-            drop(command);
+            open.write_all(b"END").unwrap();
             let mut seen = Vec::new();
-            // Linux tells the end with an error, after the text.
-            let _ = window.read_to_end(&mut seen);
-            assert_eq!(String::from_utf8(seen).unwrap(), "one\r\ntwo 2\r\n");
+            while !seen.ends_with(b"END") {
+                let mut byte = [0];
+                window.read_exact(&mut byte).unwrap();
+                seen.push(byte[0]);
+            }
+            assert_eq!(String::from_utf8(seen).unwrap(), "one\r\ntwo 2\r\nEND");
         }
 
         #[test]
