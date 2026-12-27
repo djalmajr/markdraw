@@ -179,6 +179,12 @@ impl Registry {
         *roots = next;
         Ok(())
     }
+    /// Whether `is` holds for one of the open folders, by the path that the page
+    /// registered. Nothing on the disk is looked at.
+    pub fn any_open_folder(&self, is: impl Fn(&Path) -> bool) -> bool {
+        let roots = self.roots.read();
+        roots.is_ok_and(|roots| roots.iter().any(|root| is(&root.path)))
+    }
     /// Run `f` with the canonical path of the open root whose registered path
     /// is EXACTLY `received` (string equality with what the frontend
     /// registered). `f` (which opens the file) runs holding the registry read

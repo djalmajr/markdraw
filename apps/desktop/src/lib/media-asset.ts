@@ -2,7 +2,7 @@
  * Routes a workspace file (image / PDF) to the right loader.
  *
  * The address of a file (`fileAddress`) is answered by `local_files.rs`, with
- * media only, and never from a path with a dot component (`.docs/img.png`, or a
+ * media of the open folders only, and never from a path with a dot component (`.docs/img.png`, or a
  * root such as `~/.notes`), so that `~/.ssh` and the like stay out of the
  * webview. Such files — and only when they sit inside an opened root — are read
  * as bytes through the confined `read_file_bytes_confined` command and shown
@@ -135,8 +135,7 @@ export function splitUnderRoots(
 /**
  * Fetch the bytes of an absolute path (chat PDF mention): through the asset
  * protocol, except for a dot-component path inside an opened root, which goes
- * through the confined command. Outside every root the old behavior stays
- * (the address, which is refused for dot paths).
+ * through the confined command. Outside every root the address is refused.
  */
 export async function fetchMediaBytes(
   absolutePath: string,
