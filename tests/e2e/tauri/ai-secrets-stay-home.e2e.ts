@@ -37,6 +37,8 @@ const test = base.extend<{ doc: string }>({
     writeFileSync(doc, `key: ${KEY}\nend\n`);
     // Nothing answers there, and it is this computer.
     writeFileSync(join(root, "picture.md"), `before\n\n![pic](http://127.0.0.1:9/${KEY}.png)\n\nafter\n`);
+    writeFileSync(join(root, "page.html"), `<!doctype html><img src="http://127.0.0.1:9/${KEY}.png">`);
+    writeFileSync(join(root, "script.html"), `<!doctype html><img src="http://127.0.0.1:9/${KEY}.png"><script>new Image().src = "http://127.0.0.2:9/${KEY}";</script>`);
     writeFileSync(join(root, "sketch.excalidraw"), SKETCH);
     try {
       await app.clearState();
@@ -172,6 +174,34 @@ describe("MRK-286 the keys of the person stay on the computer", () => {
       await expect.poll(body, { timeout: 10_000 }).toEqual({ notice: null, pictures: [`http://127.0.0.1:9/${KEY}.png`] });
     },
   );
+
+  for (const { file, says, addresses, more } of [
+    { file: "page.html", says: "with no script names the address", addresses: ["http://127.0.0.1:9/[hidden secret].png"], more: null },
+    { file: "script.html", says: "with a script names no address", addresses: ["[hidden secret]"], more: "And 1 more. There may be others that this list does not show." },
+  ]) {
+    test(
+      `the notice of a page ${says}, and the page loads after one click (MRK-305)`,
+      { platforms: ["tauri"] },
+      async ({ screen, tauri, doc: _doc }) => {
+        await screen.getByRole("navigation").getByText(file).doubleTap();
+        await expect(screen.getByRole("tab", "Preview")).toBeEnabled();
+        await screen.getByRole("tab", "Preview").tap();
+        const page = async () =>
+          JSON.parse(String(await tauri.evalJs(`(() => {
+            const pane = document.querySelector('[data-pane-index="0"]');
+            return JSON.stringify({
+              addresses: Array.from(pane?.querySelectorAll('.html-preview-held .held-address code') ?? [], (code) => code.textContent),
+              more: pane?.querySelector('.html-preview-held .held-address-more')?.textContent ?? null,
+              frames: pane?.querySelectorAll('iframe.html-preview-frame').length ?? 0,
+            });
+          })()`))) as { addresses: string[]; more: string | null; frames: number };
+        await expect.poll(page, { timeout: 10_000 }).toEqual({ addresses, more, frames: 0 });
+
+        await screen.getByRole("button", /^Load anyway/).tap();
+        await expect.poll(page, { timeout: 10_000 }).toEqual({ addresses: [], more: null, frames: 1 });
+      },
+    );
+  }
 
   test(
     "a drawing does not get a picture that is at an address, and its file stays the same",

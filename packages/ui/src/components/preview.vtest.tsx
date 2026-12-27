@@ -1612,15 +1612,15 @@ describe("Preview — a document stays inside the preview", () => {
 
   const WEB = "https://example.com/a";
   const LINKS: [string, string][] = [
-    ["a link", `<a class="k" href="${WEB}">x</a>`],
-    ["a link with a target", `<a class="k" target="_top" href="${WEB}">x</a>`],
-    ["an area of an image map", `<map name="m"><area class="k" href="${WEB}"></map>`],
-    ["a link of an SVG", `<svg><a href="${WEB}"><text class="k">x</text></a></svg>`],
-    ["a link of an SVG in the old form", `<svg><a xlink:href="${WEB}"><text class="k">x</text></a></svg>`],
+    ["a link", `<a class="title" href="${WEB}">x</a>`],
+    ["a link with a target", `<a class="title" target="_top" href="${WEB}">x</a>`],
+    ["an area of an image map", `<map name="m"><area class="title" href="${WEB}"></map>`],
+    ["a link of an SVG", `<svg><a href="${WEB}"><text class="title">x</text></a></svg>`],
+    ["a link of an SVG in the old form", `<svg><a xlink:href="${WEB}"><text class="title">x</text></a></svg>`],
   ];
   it.each(LINKS)("%s opens in the browser of the system", async (_name, html) => {
     const { article, onOpenExternal } = await mount(html);
-    const link = article.querySelector(".k")!;
+    const link = article.querySelector(".title")!;
     expect(send(link).defaultPrevented).toBe(true);
     expect(onOpenExternal.mock.calls).toEqual([[WEB]]);
     expect(send(link, "auxclick", 1).defaultPrevented).toBe(true);
@@ -1717,14 +1717,17 @@ describe("Preview — a document stays inside the preview", () => {
     document.body.append(tocContainer);
     try {
       const { onOpenExternal } = await mount(
-        `<div id="toc"><a href="#h">H</a><a class="k" href="${WEB}">x</a></div><h1 id="h">H</h1>`,
+        `<div id="toc"><a href="#h">H</a><a class="title" href="${WEB}">x</a></div><h1 id="h">H</h1>`,
         { tocContainer },
       );
       await waitFor(() => expect(tocContainer.querySelector("#toc")).not.toBeNull());
-      expect(send(tocContainer.querySelector(".k")!).defaultPrevented).toBe(true);
+      expect(send(tocContainer.querySelector(".title")!).defaultPrevented).toBe(true);
       expect(onOpenExternal.mock.calls).toEqual([[WEB]]);
-      // The browser goes to the heading, as before.
-      expect(send(tocContainer.querySelector("a")!).defaultPrevented).toBe(false);
+      // The app goes to the heading: the browser could take one of the other pane.
+      const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockClear();
+      expect(send(tocContainer.querySelector("a")!).defaultPrevented).toBe(true);
+      expect(scroll.mock.contexts).toEqual([document.querySelector("article h1")]);
+      scroll.mockRestore();
     } finally {
       tocContainer.remove();
     }

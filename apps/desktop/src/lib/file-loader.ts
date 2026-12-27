@@ -674,10 +674,10 @@ export function createFileLoader(deps: FileLoaderDeps) {
         return external;
       }
 
-      // Direct include paths of a text. Markdown includes are resolved one by
-      // one by its processor, so they are batch-read here in a single IPC call;
-      // AsciiDoc's collector reads the first layer itself, in one batch, and
-      // reads a missing file there too (no second batch for the same layer).
+      // Direct include paths of a text. The ones of Markdown are read here in a
+      // single IPC call; the collector (packages/core/src/includes.ts) reads the
+      // first layer of AsciiDoc itself, in one batch, and a missing file there
+      // too (no second batch for the same layer).
       const baseDir = entry.path.includes("/") ? entry.path.substring(0, entry.path.lastIndexOf("/")) : "";
       const isMarkdown = isMdFile(entry.path);
       const scanPaths = isMarkdown

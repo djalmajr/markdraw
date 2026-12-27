@@ -201,16 +201,16 @@ describe("convertMarkdown", () => {
     expect(html).toContain("Intro section");
   });
 
-  it("emits a warning comment when an include target cannot be found", async () => {
+  it("puts a notice when an include target cannot be found", async () => {
     const { html } = await convertMarkdown({
       filePath: "doc.md",
       fileContent: `# X\n<!-- include: missing.md -->`,
       readFile: async () => null,
     });
-    expect(html).toContain("WARNING: include file not found: missing.md");
+    expect(html).toContain('<span class="held-address include-notice include-missing" title="missing.md"></span>');
   });
 
-  it("breaks circular includes with a warning instead of looping forever", async () => {
+  it("breaks circular includes with a notice instead of looping forever", async () => {
     const files: Record<string, string> = {
       "a.md": `# A\n<!-- include: b.md -->`,
       "b.md": `# B\n<!-- include: a.md -->`,
@@ -220,7 +220,7 @@ describe("convertMarkdown", () => {
       fileContent: files["a.md"]!,
       readFile: async (path) => files[path] ?? null,
     });
-    expect(html).toContain("circular include");
+    expect(html).toContain('<span class="held-address include-notice include-itself" title="a.md"></span>');
   });
 
   it("renders mermaid fences as <div class=\"mermaid\"> for the client-side renderer", async () => {
