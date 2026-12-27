@@ -23,25 +23,43 @@ const PRESS = `const press = (el) => { for (const type of ["pointerdown", "mouse
 
 const press = (app: App, selector: string, text: string) =>
   until(`"${text}" to press`, 10_000, () => app.read(`${PRESS}
-    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((each) => seen(each) && (each.textContent.trim() === ${JSON.stringify(text)} || each.getAttribute("aria-label") === ${JSON.stringify(text)}));
+    const has = (each) => seen(each) && (each.textContent.trim() === ${JSON.stringify(text)} || each.getAttribute("aria-label") === ${JSON.stringify(text)});
+    let el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(has);
+    for (let inner = el; inner; inner = [...inner.children].find(has)) el = inner;
     if (el) press(el); return Boolean(el);`));
 
-/** The folder is on the disk in one form, and the app gets its path in the other. */
-async function accent(app: App, root: string, opened: string): Promise<string> {
+/** Opens the folder by the name `opened`, which can be another way to write the one on the disk. */
+async function openAs(app: App, root: string, opened: string): Promise<void> {
+  (app as { file: string }).file = join(root, opened, "notes.md");
+  await app.open();
+}
+
+/** The pictures of a document that was there when the folder opened. */
+async function pictures(app: App, root: string, opened: string): Promise<string> {
   const onDisk = resolve(app.file, "..");
   copyFileSync(PICTURE, join(onDisk, "gr\u00e1fico.png"));
   copyFileSync(PICTURE, join(root, "beside.png"));
-  (app as { file: string }).file = join(root, opened, "notes.md");
-  await app.open();
-  const beside = String(await app.read(`return window.__TAURI_INTERNALS__.convertFileSrc(${JSON.stringify(join(root, "beside.png"))}, "asset");`));
-  writeFileSync(app.file, `# Letter\n\n![same](gr\u00e1fico.png)\n\n![other](gra\u0301fico.png)\n\n![beside](${beside})\n`);
-  await until("the new text in the editor", 10_000, () => app.read(`return ${EDITOR}?.textContent.includes("beside");`));
+  // The address that the app makes on a Mac.
+  const beside = `asset://localhost/${encodeURIComponent(join(root, "beside.png"))}`;
+  writeFileSync(join(onDisk, "letter.md"), `# Letter\n\n![same](gr\u00e1fico.png)\n\n![other](gra\u0301fico.png)\n\n![beside](${beside})\n`);
+  await openAs(app, root, opened);
+  await press(app, "nav *", "letter.md");
   await press(app, '[role="tab"]', "Preview");
   const images = () => app.read(`return JSON.stringify([...document.querySelectorAll("article.doc-body img")].filter((el) => el.alt).map((el) => [el.alt, el.complete && el.naturalWidth > 1]));`);
   const wanted = JSON.stringify([["same", true], ["other", true], ["beside", false]]);
   let last: unknown;
   await until("the pictures", 15_000, async () => (last = await images()) === wanted).catch(() => { throw new Error(`pictures: ${String(last)}`); });
   return "both ways to write the picture show it, and the one beside the folder stays out";
+}
+
+/** Another program changes the open file. */
+async function outsideChange(app: App, root: string, opened: string): Promise<string> {
+  await openAs(app, root, opened);
+  await Bun.sleep(1_000);
+  writeFileSync(app.file, "changed outside\n");
+  const start = Date.now();
+  await until("the new text in the editor", 15_000, () => app.read(`return ${EDITOR}?.textContent.includes("changed outside");`));
+  return `the editor had the new text after ${Date.now() - start} ms`;
 }
 
 async function farImage(app: App): Promise<string> {
@@ -76,8 +94,14 @@ async function farImage(app: App): Promise<string> {
 const COMPOSED = "caf\u00e9 a\u00e7\u00e3o";
 const DECOMPOSED = COMPOSED.normalize("NFD");
 const cases: Record<string, [folder: string, run: (app: App, root: string) => Promise<string>]> = {
-  "accent-on-disk-composed": [COMPOSED, (app, root) => accent(app, root, DECOMPOSED)],
-  "accent-on-disk-decomposed": [DECOMPOSED, (app, root) => accent(app, root, COMPOSED)],
+  "outside-change-plain-name": ["plain", (app, root) => outsideChange(app, root, "plain")],
+  "outside-change-composed": [COMPOSED, (app, root) => outsideChange(app, root, COMPOSED)],
+  "outside-change-decomposed": [DECOMPOSED, (app, root) => outsideChange(app, root, DECOMPOSED)],
+  "outside-change-composed-opened-the-other-way": [COMPOSED, (app, root) => outsideChange(app, root, DECOMPOSED)],
+  "outside-change-decomposed-opened-the-other-way": [DECOMPOSED, (app, root) => outsideChange(app, root, COMPOSED)],
+  "pictures-composed": [COMPOSED, (app, root) => pictures(app, root, COMPOSED)],
+  "pictures-composed-opened-the-other-way": [COMPOSED, (app, root) => pictures(app, root, DECOMPOSED)],
+  "pictures-decomposed-opened-the-other-way": [DECOMPOSED, (app, root) => pictures(app, root, COMPOSED)],
   "far-image": ["pages", farImage],
 };
 
