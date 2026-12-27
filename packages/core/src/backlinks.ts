@@ -16,6 +16,7 @@
  * be indexed.
  */
 
+import { dirOf, resolveIncludePath } from "./include-path.ts";
 import type { QualifiedPath } from "./types.ts";
 
 const MARKDOWN_LINK = /\[[^\]]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
@@ -66,6 +67,8 @@ export function extractLinks(content: string, sourceFilePath: string): string[] 
     re.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = re.exec(content)) !== null) {
+      // An include that leaves the open folder shows no file.
+      if (re === ASCIIDOC_INCLUDE && resolveIncludePath(dirOf(sourceFilePath), match[1]!) === null) continue;
       const normalized = normalizeTarget(match[1]!, sourceFilePath);
       if (normalized && normalized !== sourceFilePath) {
         targets.add(normalized);

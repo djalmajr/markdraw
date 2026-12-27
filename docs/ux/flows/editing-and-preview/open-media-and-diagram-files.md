@@ -19,6 +19,8 @@ coverage:
   - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
   - `packages/ui/src/components/drawing-notice.vtest.tsx`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts`
+  - `tests/e2e/tauri/drawing-follows-disk.e2e.ts`
+  - `packages/ui-races/tests/drawing-follows-disk.tear.ts`
   - `tests/e2e/tauri/media-keeps-its-zoom.e2e.ts`
   - `tests/e2e/tauri/bugbash/pdf-displays.e2e.ts`
   - `tests/e2e/tauri/window-policy.e2e.ts`
@@ -68,7 +70,10 @@ Conferir os recursos que moram ao lado das notas.
 10. Variação: **desenhar depois que outro programa mudou o arquivo do desenho aberto** → o traço não é gravado por cima. Uma faixa sobre o desenho oferece "Keep mine", "Use the one on disk" e "Save a copy…". "Keep mine" grava o desenho da tela, com os traços feitos depois da faixa. "Use the one on disk" sempre pergunta antes, porque os traços não voltam; se o arquivo não abre como desenho, o app diz o motivo e mantém o da tela. A faixa some sozinha quando o arquivo volta a ter o desenho anterior.
    - Com a faixa na tela, fechar a aba, fechar a pasta ou sair do app pergunta antes. Fechar uma de duas abas do mesmo desenho não pergunta.
    - Depois de "Use the one on disk", `Ctrl+Z` não traz de volta nada do desenho de antes: os passos de desfazer recomeçam no arquivo do disco. Exceção: se o arquivo do disco voltou a ser exatamente o diagrama gerado, sem nenhuma edição, ele conta como um diagrama novo do assistente, e `Ctrl+Z` traz de volta o desenho de antes.
-   - Conhecido: um desenho aberto e sem traços novos não mostra sozinho a mudança feita por fora; ela aparece ao abrir o arquivo de novo.
+   - **Outro programa muda o arquivo do desenho aberto, sem traço novo na tela** → o quadro mostra o arquivo novo sozinho, pouco depois, nos dois painéis, sem pergunta. A vista, o zoom e o tema continuam como a pessoa deixou; o fundo e a grade são os do arquivo, com a exceção abaixo. `Ctrl+Z` não traz de volta nada do desenho de antes. Várias mudanças seguidas terminam na última.
+   - **A pessoa escolheu um fundo ou mexeu na grade, não desenhou nada depois, e outro programa muda o arquivo** → as formas são as do arquivo novo, e a escolha da pessoa fica na tela, sem pergunta. O próximo traço grava o fundo escolhido; a grade fica só na tela, pois o app não a grava. O ajuste em que a pessoa não mexeu segue o arquivo. Um arquivo que não diz nada da grade não a desliga; um que não diz nada do fundo mostra o fundo branco, se a pessoa não escolheu outro. Um fundo que já foi gravado com um traço segue o arquivo, como o resto. "Use the one on disk" troca também a escolha da pessoa pelos ajustes que o arquivo tem.
+   - **O arquivo muda no meio de um traço, ou com um texto sendo digitado no quadro** → o quadro espera. Se a pessoa desenhou algo, a faixa pergunta, como acima; se não desenhou nada, o quadro mostra o arquivo novo depois.
+   - **O arquivo fica pela metade, vazio, deixa de ser um desenho ou some** → o quadro continua como estava, e nada é gravado. Quando o arquivo volta a ser um desenho, o quadro o mostra.
 11. Variação: **dar zoom em uma imagem e arrastá-la, ou dar zoom em um PDF e rolar até uma página, ir para outra aba e voltar** → o zoom e a posição são os mesmos. Eles são da aba: a mesma imagem em dois painéis tem dois zooms. Uma imagem ou um PDF ajustado ("Fit to window", "Fit width") continua ajustado quando a janela ou o painel muda de tamanho.
 12. Variação: **clicar em "Zoom in" em um PDF ajustado à largura** → a página passa da largura do painel, e o painel rola para os lados até as duas bordas dela. O ponto que estava no meio da vista continua no meio. "Fit width" volta à largura do painel, sem rolagem para os lados; uma página mais larga que a primeira também cabe nela.
 13. Variação: **abrir um PDF em uma tela com escala (125%, 150%, 200%), ou levar a janela para outra tela** → o texto é nítido em todas. Em um zoom muito alto de uma página grande, ele fica menos nítido, mas a página nunca fica em branco.

@@ -565,7 +565,8 @@ describe("a stroke, and an assistant that fails", () => {
     expect(generated.length).toBeGreaterThan(0);
     expect([shapes(), waiting()]).toEqual([generated, []]);
     // The next stroke is saved as always.
-    await guest().save(change(...generated, "next"));
+    const { files } = guest().drawingData as unknown as { files: object };
+    await guest().save({ ...change(...generated, "next"), files } as never);
     await written();
     expect([onDisk(), waiting()]).toEqual([[...generated, "next"], []]);
   }, TIMEOUT);
