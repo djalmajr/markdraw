@@ -70,6 +70,26 @@ public static class Session {
 }
 "@
 
+# Ends the processes of the page of this app, and of no other one: the WebView2 that the
+# app started, and what that one started. Returns how many there were.
+function Stop-Page {
+  $all = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Select-Object ProcessId, ParentProcessId)
+  $page = @()
+  $parents = @($AppId)
+  while ($parents.Count -gt 0) {
+    $parents = @($all | Where-Object { $parents -contains $_.ParentProcessId -and $page -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId })
+    $page += $parents
+  }
+  # The first one is the parent of the rest, which can end with it.
+  foreach ($each in $page) { Stop-Process -Id $each -Force -ErrorAction SilentlyContinue }
+  $limit = [Diagnostics.Stopwatch]::StartNew()
+  while (@($page | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) {
+    if ($limit.Elapsed.TotalSeconds -gt 10) { throw "the page did not end" }
+    Start-Sleep -Milliseconds 50
+  }
+  $page.Count
+}
+
 $window = [IntPtr]::Zero
 $clock = [Diagnostics.Stopwatch]::StartNew()
 while ($window -eq [IntPtr]::Zero -and $clock.Elapsed.TotalSeconds -lt 60) {
@@ -110,6 +130,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       "classes" { ([Session]::All($AppId, $window, $true) | ForEach-Object { [Session]::Class($_) }) -join "|" }
       "reason" { "=" + [Session]::Reason($window) }
       "visible" { if ([Session]::IsWindowVisible($window)) { "1" } else { "0" } }
+      "end-page" { "$(Stop-Page)" }
       # The app can read the file, and not replace it, until this program ends.
       "take" { $taken = [IO.File]::Open($rest, "Open", "Read", "Read"); "taken" }
       default { "error: unknown command" }

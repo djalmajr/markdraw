@@ -2100,6 +2100,9 @@ fn disable_main_window_native_drag_drop(config: &mut tauri::utils::config::Confi
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    win_quit::be_asked_first();
+
     // WebKitGTK's DMA-BUF renderer alternates between old and new frames on
     // NVIDIA drivers (tabs, tree and outline flickered between two states).
     // Must be set before the first WebView exists; a value the user set wins.
