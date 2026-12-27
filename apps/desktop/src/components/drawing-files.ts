@@ -26,6 +26,11 @@
 // A file can have a canvas in each pane (MRK-351). What one tells is joined with what the
 // app has from the other (drawing-join.ts), and the other canvas follows the save. While
 // a change is held or refused by the disk, both show that change.
+//
+// A link of the disk gives one file two names, and here each name is a file of its own
+// (MRK-363). Two writes that start from the same text, by two names, go one after the
+// other: the second one then finds the first, and asks the person, as with any other
+// program. They are not joined: only then does the queue ask if the two are one file.
 import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { FSEntry } from "@markdraw/core/types.ts";
@@ -444,6 +449,8 @@ export function createDrawingFiles(disk: {
   /** The text to write: `scene`, with what `base` has besides it. Without this,
    *  a change is the whole text. */
   into?: (base: string, scene: string) => string;
+  /** Where the file really is, also when it is gone; null when nobody can tell. */
+  real?: (path: string) => Promise<string | null>;
 }) {
   const changes = new Map<string, Change>();
   const open = new Set<OpenDrawing>();
@@ -451,6 +458,12 @@ export function createDrawingFiles(disk: {
   const takeovers = new Set<Takeover>();
   /** The writes that the disk did not answer yet, also of changes that were given up. */
   const running = new Set<{ path: string; done: Promise<void> }>();
+  /** Who read a text and is about to write over it, with that text: null when there was
+   *  no file. */
+  interface Writer { path: string; raw: string | null; done: Promise<void>; finish: () => void }
+  const writers = new Map<object, Writer>();
+  /** For each read that `takeText` waits for, the ones that ended meanwhile. */
+  const reads = new Set<Writer[]>();
   /** What the host tried to write in a file, without a good answer: the file may
    *  have it, or only its start. */
   const hostTried = new Map<string, string>();
@@ -496,6 +509,52 @@ export function createDrawingFiles(disk: {
     } finally {
       running.delete(write);
     }
+  }
+
+  /** Whether two names are of two files. When the disk does not tell, a link most often
+   *  goes to a folder, and the file has the same name in both. */
+  async function areTwoFiles(a: string, b: string): Promise<boolean> {
+    let real: (string | null)[] = [];
+    const ask = async (path: string) => await disk.real?.(path).catch(() => null) ?? null;
+    await endsInTime(Promise.all([ask(a), ask(b)]).then((found) => { real = found; }));
+    const isTold = real.length === 2 && !real.includes(null);
+    const [one, two] = isTold ? real : [a, b].map((path) => path.slice(path.lastIndexOf("/") + 1));
+    return one!.toLowerCase() !== two!.toLowerCase();
+  }
+
+  /** `read` gives the text of `path`, and `writer` is about to write over it. While
+   *  another one is about to write over the same text of the same file by another name, it
+   *  waits and reads again. The one who waits has no text of its own, so two never wait
+   *  for each other. `leaveText` ends it. */
+  async function takeText<T>(writer: object, path: string, read: () => Promise<T>, rawOf: (found: T) => string | null | undefined): Promise<T> {
+    leaveText(writer);
+    /** The names of other files. */
+    const others = new Set([path]);
+    for (;;) {
+      // The answer of the disk can be of before the write of one that ended meanwhile.
+      const ended: Writer[] = [];
+      reads.add(ended);
+      const found = await read().finally(() => reads.delete(ended));
+      const raw = rawOf(found);
+      if (raw === undefined) return found;
+      const other = [...ended, ...writers.values()].find((one) => !others.has(one.path) && one.raw === raw);
+      if (!other) {
+        let finish = () => {};
+        const done = new Promise<void>((resolve) => { finish = resolve; });
+        writers.set(writer, { path, raw, done, finish });
+        return found;
+      }
+      if (await areTwoFiles(path, other.path)) others.add(other.path);
+      else await other.done;
+    }
+  }
+
+  function leaveText(writer: object) {
+    const own = writers.get(writer);
+    if (!own) return;
+    writers.delete(writer);
+    for (const ended of reads) ended.push(own);
+    own.finish();
   }
 
   function forget(change: Change) {
@@ -577,6 +636,10 @@ export function createDrawingFiles(disk: {
     return found;
   }
 
+  /** `readDisk`, for a change that is written next. */
+  const takeDisk = (change: Change): Promise<FileOnDisk> => takeText(change, change.path, () => readDisk(change), (found) =>
+    "raw" in found ? found.raw : found.missing ? null : undefined);
+
   /** The file of `change` has `raw`, or no text. */
   function learn(change: Change, raw: string | null) {
     // Only what is there now can still be ours: the same text may come back later
@@ -633,7 +696,7 @@ export function createDrawingFiles(disk: {
       try {
         if (change.chosen) {
           // Written whatever the file has, also when it cannot be read.
-          await readDisk(change).catch(() => {});
+          await takeDisk(change).catch(() => {});
           if (!isCurrent(change)) return;
           if (!change.dirty) {
             change.chosen = false;
@@ -642,7 +705,7 @@ export function createDrawingFiles(disk: {
           // The host took the file during the read: as below.
           if (takeoverOf(change.path)) return;
         } else {
-          const found = await readDisk(change);
+          const found = await takeDisk(change);
           // Dropped by the host during the read, or accepted as lost. The end of a
           // takeover (`handBack`) writes what waits.
           if (!isCurrent(change) || !change.dirty || change.refused || takeoverOf(change.path)) return;
@@ -715,6 +778,7 @@ export function createDrawingFiles(disk: {
     const late = setTimeout(() => setLate(change), LATE_MS);
     change.writing = write(change).finally(() => {
       clearTimeout(late);
+      leaveText(change);
       change.writing = undefined;
     });
     await change.writing;
@@ -1099,7 +1163,8 @@ export function createDrawingFiles(disk: {
         // The newer change stays, with what the older one has besides.
         const other = changes.get(change.path);
         const [older, newer] = other && other.order > change.order ? [change, other] : [other, change];
-        if (older?.over.seen !== undefined && isSameText(older.over.seen, newer.over.seen)) {
+        // Each one can be over another text of the file, when it had two names.
+        if (older?.over.seen !== undefined) {
           newer.scene = joinDrawings(older.over.seen, newer.scene, older.scene).scene;
           newer.content = undefined;
           newer.before = new Map([...newer.before, ...older.before]);
@@ -1165,12 +1230,18 @@ export function createDrawingFiles(disk: {
       ready: endsInTime(before()),
       async look(read, replaces) {
         let raw: string | null = null;
-        if (!(await endsInTime(read().then((text) => { raw = text; })))) return "silent";
+        const work = takeText(takeover, path, read, (text) => text).then((text) => {
+          raw = text;
+          // Too late: the host does not write.
+          if (!takeovers.has(takeover)) leaveText(takeover);
+        });
+        if (!(await endsInTime(work))) return "silent";
         const found = raw === null ? "ours" : compare(takeover, raw, replaces);
         return found === "ours" ? { text: unsaved(path) ?? raw, isMissing: raw === null } : found;
       },
       end({ wrote, tried }) {
         if (!takeovers.delete(takeover)) return;
+        leaveText(takeover);
         if (wrote) {
           replaced(path);
           if (tried !== undefined) hostWrote.set(path, tried);
@@ -1338,6 +1409,10 @@ export const drawingFiles = createDrawingFiles({
   read: (path) => invoke<string>("read_file", { path }),
   write: (path, content) => invoke("write_file", { path, content }),
   into: (base, scene) => sceneIntoFile(base, JSON.parse(scene)),
+  real: async (path) => {
+    const found = await invoke<{ path: string; looked: boolean } | null | undefined>("reply_link_destination", { roots: [path], base: 0, links: [path], approved: [] });
+    return found?.looked ? found.path : null;
+  },
 });
 
 /** Ends the process with the last change of every drawing on disk. A write
