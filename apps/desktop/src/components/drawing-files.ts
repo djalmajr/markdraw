@@ -19,6 +19,9 @@
 // While the assistant writes a file, the changes of the person wait here: they are
 // saved if it fails, and dropped if it wrote (MRK-311). What acts on a file waits
 // for the writes that are going on, up to a limit, and does nothing after it.
+//
+// With nothing unsaved, a canvas shows what somebody else writes in its file
+// (MRK-249), once its page says that the person did nothing it has not told.
 import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { FSEntry } from "@markdraw/core/types.ts";
@@ -65,7 +68,7 @@ class DrawingBusyError extends Error {
 
 export type DrawingContent = { scene: Scene } | { problem: string };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Some programs write an empty map as an empty list. */
@@ -218,13 +221,101 @@ function isSameDrawing(a: string, b: string): boolean {
   }
 }
 
+/** What the canvas fills in or counts by itself, with nobody drawing: `status` is
+ *  whether a picture could be shown. The page of the drawing has the same list. */
+const BOOKKEEPING = new Set(["index", "lastCommittedPoint", "status", "updated", "version", "versionNonce"]);
+
+/** Do the two lists hold the same shapes? `before` can come from a file, which may
+ *  leave out what the canvas then completes. */
+export function hasSameShapes(before: readonly unknown[], after: readonly unknown[]): boolean {
+  const plain = (value: unknown) => JSON.stringify(Array.isArray(value) && value.length === 0 ? null : value ?? null);
+  const kept = before.filter((shape) => !(isRecord(shape) && shape.isDeleted));
+  return kept.length === after.length && kept.every((shape, at) => {
+    const now = after[at];
+    return isRecord(shape) && isRecord(now) && Object.keys(shape).every((key) =>
+      BOOKKEEPING.has(key) || !(key in now) || plain(shape[key]) === plain(now[key]));
+  });
+}
+
+/** How the names of the marks start. No file can have a picture with one. */
+const MARK = `scene-${crypto.randomUUID()}-`;
+
+/** Tells which scene of the app a report of the page is of. The page takes some time to
+ *  show a scene, and what it tells until then is of the board before it. The mark is a
+ *  picture that no shape uses: the page takes the pictures together with the shapes, and
+ *  tells the ones of its last scene in each report. One for each canvas. */
+export function createSceneMarks() {
+  let scenes = 0;
+  /** The mark of the last scene, until a report has it. */
+  let awaited: string | undefined;
+  let told: { marks: string; shapes: readonly unknown[] } | undefined;
+  return {
+    /** The scene for the page. A page tells nothing before its first one. */
+    give(scene: Scene): Scene {
+      awaited = scenes > 0 ? `${MARK}${scenes}` : undefined;
+      scenes += 1;
+      if (!awaited) return scene;
+      return { ...scene, files: { ...scene.files, [awaited]: { id: awaited, mimeType: "image/png", dataURL: "data:image/png;base64," } } };
+    },
+    /** The next scene is the first one of another page. */
+    newPage(): void {
+      scenes = 0;
+    },
+    /** The report without the marks, and what it is of: the "last" scene, or the board
+     *  before it. "repeat": of that board, and the page told these shapes already.
+     *  `isAssistant`: a diagram can take every picture away, with the mark. */
+    read(report: Scene, isAssistant = false): { scene: Scene; of: "last" | "older" | "repeat" } {
+      const pictures = Object.entries(report.files ?? {});
+      const found = pictures.filter(([id]) => id.startsWith(MARK)).map(([id]) => id);
+      const scene = found.length === 0 ? report : { ...report, files: Object.fromEntries(pictures.filter(([id]) => !found.includes(id))) };
+      const before = told;
+      told = { marks: found.join(), shapes: report.elements ?? [] };
+      if (awaited === undefined || found.includes(awaited) || isAssistant) {
+        awaited = undefined;
+        return { scene, of: "last" };
+      }
+      const isRepeat = before?.marks === told.marks && hasSameShapes(before.shapes, told.shapes);
+      return { scene, of: isRepeat ? "repeat" : "older" };
+    },
+  };
+}
+
+/** What the person has in hand on the canvas, by the names of Excalidraw: a pointer
+ *  that is down, a shape or a line that is not finished, a text that is being typed. */
+function isInHand(appState: object | undefined): boolean {
+  const { cursorButton, editingTextElement, multiElement, newElement } = (appState ?? {}) as Record<string, unknown>;
+  return cursorButton === "down" || Boolean(editingTextElement || multiElement || newElement);
+}
+
+/** Whether the page of a drawing told everything that the person did. It tells a change
+ *  up to 80 ms after it, and what it sends comes in order: with the same shapes before
+ *  and after a longer wait, the app has them all. `sceneOf` asks the page for them. */
+export async function hasToldAll(sceneOf: () => Promise<{ appState?: object; elements?: readonly unknown[] } | null>): Promise<boolean> {
+  const before = await sceneOf();
+  if (!before || isInHand(before.appState)) return false;
+  await delay(PAGE_DELAY_MS);
+  const now = await sceneOf();
+  return now !== null && !isInHand(now.appState) && hasSameShapes(before.elements ?? [], now.elements ?? []);
+}
+
+/** The canvas of a file, for what somebody else wrote in it. */
+export interface DrawingCanvas {
+  /** Whether the page told everything the person did: "busy" when it did not, or when
+   *  the person is in the middle of something. "none": no drawing is on the screen. */
+  ask: () => Promise<"settled" | "busy" | "none">;
+  /** Shows `scene` in place of what the canvas has. The view stays. */
+  follow: (scene: Scene) => void;
+}
+
 /** The file behind one canvas. It follows the file when it is renamed. */
 export interface DrawingFile {
   /** The text of the file, or the change that is still on its way to it. */
   read: () => Promise<string>;
   /** Writes `scene`, the text of a drawing with only what the canvas told, after a
-   *  short delay; a newer change replaces it. */
-  change: (scene: string) => void;
+   *  short delay; a newer change replaces it. With nothing unsaved, a scene that was
+   *  saved already is no change. `isOlder`: it was drawn over what the canvas had
+   *  before the last text it got, and never replaces that text by itself. */
+  change: (scene: string, isOlder?: boolean) => void;
   /** Whether the host is writing the file: a change waits for the end of that. */
   isTaken: () => boolean;
   /** Forgets a change that was not written yet. One that the disk refused stays
@@ -252,6 +343,8 @@ interface Change {
   failed: boolean;
   /** The canvas it came from: `seen` is the text it was drawn over. */
   source: OpenDrawing;
+  /** The canvas that got another text before it told this change, and may not show it. */
+  unshown?: OpenDrawing;
   /** The file has the text of somebody else, and the person has not chosen. */
   held: boolean;
   /** The person chose this change: it is written over whatever the file has. */
@@ -292,8 +385,15 @@ interface OpenDrawing {
   /** The text of the file when the canvas read it, or the last one the app wrote
    *  over that. */
   seen?: string;
+  /** `seen` before the canvas got the last text. */
+  older?: string;
   /** Reads the file into the canvas again. */
   reload: () => void;
+  canvas?: DrawingCanvas;
+  /** How many times the watcher named the file. */
+  events: number;
+  /** `follow` is at work, and sees the events that come meanwhile. */
+  following: boolean;
 }
 
 /** A rename, move or delete that is running. */
@@ -479,7 +579,8 @@ export function createDrawingFiles(disk: {
     for (const { known, names } of takeovers) if (names.includes(change.path)) known.push(content);
     const before = change.source.seen;
     for (const file of open) {
-      if (file.path === change.path && (change.chosen || before === undefined || file.seen === before)) file.seen = content;
+      if (file === change.unshown) void follow(file);
+      else if (file.path === change.path && (change.chosen || before === undefined || file.seen === before)) file.seen = content;
     }
     change.source.seen = content;
     change.tried = [];
@@ -634,9 +735,66 @@ export function createDrawingFiles(disk: {
 
   /** The watcher saw changes in the files that `matches` accepts. */
   function changedOnDisk(matches: (path: string) => boolean): void {
+    const looks = new Map<string, Promise<void>>();
     for (const change of changes.values()) {
-      if (matches(change.path)) void (change.held && !change.waits ? saveAgain(change) : check(change));
+      if (matches(change.path)) looks.set(change.path, change.held && !change.waits ? saveAgain(change) : check(change));
     }
+    for (const file of open) {
+      // A change that was being written can be over after the look.
+      if (matches(file.path)) void Promise.resolve(looks.get(file.path)).then(() => follow(file));
+    }
+  }
+
+  /** Whether the canvas of `file` does not show `raw`, which the file has. */
+  const isBehind = ({ seen }: OpenDrawing, raw: string) => seen !== undefined && !isSameDrawing(seen, raw);
+
+  /** Shows in a canvas what somebody else wrote in its file. */
+  async function follow(file: OpenDrawing): Promise<void> {
+    file.events += 1;
+    if (file.following) return;
+    file.following = true;
+    try {
+      for (;;) {
+        const { events } = file;
+        const isBusy = await followOnce(file);
+        if (!open.has(file) || (!isBusy && file.events === events)) return;
+        if (isBusy) await delay(RETRY_DELAY_MS);
+      }
+    } finally {
+      file.following = false;
+    }
+  }
+
+  /** Resolves to true when the canvas cannot take the text of the file yet. */
+  async function followOnce(file: OpenDrawing): Promise<boolean> {
+    const { canvas, events, path } = file;
+    if (!canvas) return false;
+    const landing = landings;
+    let found = await readFileOnDisk(path, disk.read);
+    if ("error" in found && !found.missing && !found.notText) {
+      // As in `write`: a short lock.
+      await delay(RETRY_DELAY_MS);
+      found = await readFileOnDisk(path, disk.read);
+    }
+    // A blank file can be a write that is not over.
+    if ("error" in found || found.raw.trim() === "") return false;
+    const { raw } = found;
+    const content = parseDrawing(raw);
+    if ("problem" in content || !isBehind(file, raw)) return false;
+    // The host tells the canvases about what it wrote.
+    if (hostWrote.get(path) === raw) return false;
+    const answer = await canvas.ask();
+    // What becomes of a change of the person is not decided here.
+    if (!open.has(file) || changes.has(file.path) || answer === "none") return false;
+    if (answer === "busy") return true;
+    // Another text can be there by now: `follow` looks again.
+    if (file.events !== events) return false;
+    if (landings !== landing || takeoverOf(file.path)) return true;
+    hostWrote.delete(path);
+    file.older = file.seen;
+    file.seen = raw;
+    canvas.follow(content.scene);
+    return false;
   }
 
   /** Whether the change of a file waits for the choice of the person. */
@@ -708,17 +866,18 @@ export function createDrawingFiles(disk: {
       return "ours";
     }
     if (!replaces || hostWrote.has(path) || hostTried.get(path)?.startsWith(raw)) return "ours";
-    const behind = [...open].filter((file) => file.path === path && file.seen !== undefined && !isSameDrawing(file.seen, raw));
+    const behind = [...open].filter((file) => file.path === path && isBehind(file, raw));
     for (const file of behind) file.reload();
     const isNew = known.length > 0 && !known.some((text) => isSameDrawing(text, raw));
     return isNew || behind.length > 0 ? "unseen" : "ours";
   }
 
-  function openFile(path: string, onError: Change["onError"], reload: () => void = () => {}): DrawingFile {
-    const file: OpenDrawing = { path, reload };
+  function openFile(path: string, onError: Change["onError"], reload: () => void = () => {}, canvas?: DrawingCanvas): DrawingFile {
+    const file: OpenDrawing = { path, reload, canvas, events: 0, following: false };
     open.add(file);
     return {
       async read() {
+        file.older = file.seen;
         // A rename that carries a change writes it when it ends; until then the
         // new name still has the old drawing.
         const carrier = [...relocations].find(({ from, to }) =>
@@ -738,19 +897,23 @@ export function createDrawingFiles(disk: {
           return text;
         }
       },
-      change(scene) {
+      change(scene, isOlder = false) {
         if (!open.has(file)) return;
-        const order = ++lastOrder;
+        const source = isOlder ? { ...file, seen: file.older } : file;
         let change = changes.get(file.path);
+        // The page tells a stroke again up to 1 s after a load. Compared with what was
+        // saved, not with what was told: the host may have dropped the first one.
+        if (!change && source.seen !== undefined && (disk.into?.(source.seen, scene) ?? scene) === source.seen) return;
+        const order = ++lastOrder;
         if (!change) {
           change = {
-            path: file.path, scene, order, dirty: true, failed: false, source: file, held: false, chosen: false, makes: true, late: false, cameBack: false, waits: false, tried: [], onError,
+            path: file.path, scene, order, dirty: true, failed: false, source, held: false, chosen: false, makes: true, late: false, cameBack: false, waits: false, tried: [], onError,
           };
           changes.set(file.path, change);
         }
-        Object.assign(change, { scene, content: undefined, order, dirty: true, makes: true, refused: false, waits: false, source: file, onError });
+        Object.assign(change, { scene, content: undefined, order, dirty: true, makes: true, refused: false, waits: false, source, unshown: isOlder ? file : undefined, onError });
         // While it is held, the text to keep is the one of somebody else.
-        if (!change.held) setBase(change, file.seen);
+        if (!change.held) setBase(change, source.seen);
         clearTimeout(change.timer);
         publish();
         const pending = change;
@@ -1021,7 +1184,7 @@ export function createDrawingFiles(disk: {
   async function giveBack(path: string, scene: string, seen: string, onError: Change["onError"]): Promise<void> {
     if (changes.has(path)) return;
     const change: Change = {
-      path, scene, order: ++lastOrder, dirty: false, failed: true, source: { path, seen, reload: () => {} }, held: false, chosen: false, makes: false, late: true, cameBack: true, waits: true, tried: [], onError,
+      path, scene, order: ++lastOrder, dirty: false, failed: true, source: { path, seen, reload: () => {}, events: 0, following: false }, held: false, chosen: false, makes: false, late: true, cameBack: true, waits: true, tried: [], onError,
     };
     if ("scene" in parseDrawing(seen)) setBase(change, seen);
     changes.set(path, change);
