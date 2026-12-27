@@ -3,11 +3,12 @@
 import { readFileSync } from "node:fs";
 import type { TauriFixtures } from "e2e-tauri";
 
-/** Finds the Excalidraw iframe through any shadow root, as `frame`. */
-export const WITH_FRAME = `const find = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'IFRAME' && el.contentDocument?.querySelector('.excalidraw')) return el; const inner = el.shadowRoot && find(el.shadowRoot); if (inner) return inner; } return null; }; const frame = find(document);`;
+/** Finds the Excalidraw iframe inside `root` (page code), through any shadow root, as `frame`. */
+export const withFrameIn = (root: string) => `const find = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'IFRAME' && el.contentDocument?.querySelector('.excalidraw')) return el; const inner = el.shadowRoot && find(el.shadowRoot); if (inner) return inner; } return null; }; const frame = find(${root});`;
+export const WITH_FRAME = withFrameIn("document");
 
 /** Page code: a function that tells whether the canvas shows `count` shapes. */
-const showsShapes = (count: number) => `(async () => { ${WITH_FRAME}
+const showsShapes = (count: number, root: string) => `(async () => { ${withFrameIn(root)}
   const host = frame?.closest('z-frame') ?? frame?.getRootNode().host;
   const scene = await host?.getScene?.().catch(() => null);
   return scene?.elements.length === ${count};
@@ -33,13 +34,14 @@ export const elementIds = (path: string): string[] => {
  * that runs right after the release, before the drawing is written.
  *
  * With `shown`, the drawing starts in the moment when the canvas shows that many
- * shapes. The wait is in the page: a round trip of the test takes longer.
+ * shapes. The wait is in the page: a round trip of the test takes longer. `root` is page
+ * code for the element that has the canvas, when there are two.
  */
-export const drawRectangle = (tauri: TauriFixtures["tauri"], after = "", shown?: number) =>
+export const drawRectangle = (tauri: TauriFixtures["tauri"], after = "", shown?: number, root = "document") =>
   tauri.evalJs(
-    `(async () => { ${shown === undefined ? "" : `const isShown = ${showsShapes(shown)};
+    `(async () => { ${shown === undefined ? "" : `const isShown = ${showsShapes(shown, root)};
       for (let i = 0; i < 2000 && !(await isShown()); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));`}
-      ${WITH_FRAME}
+      ${withFrameIn(root)}
       if (!frame) throw new Error('no Excalidraw frame');
       const doc = frame.contentDocument, win = frame.contentWindow;
       const canvas = doc.querySelector('canvas.interactive');
