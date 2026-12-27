@@ -5,6 +5,7 @@
 import { collectIncludes } from "./asciidoc.ts";
 import type { ConvertOptions } from "./asciidoc.ts";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
+import { dirOf, resolveIncludePath } from "./include-path.ts";
 
 export type { ConvertOptions };
 
@@ -14,20 +15,6 @@ export interface ConvertResult {
 }
 
 // ─── Include resolution (Markdown) ──────────────────────────────────────────
-
-function resolvePath(baseDirPath: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1);
-  const parts = baseDirPath ? baseDirPath.split("/") : [];
-  for (const part of target.split("/")) {
-    if (part === "..") parts.pop();
-    else if (part !== ".") parts.push(part);
-  }
-  return parts.join("/");
-}
-
-function dirOf(path: string): string {
-  return path.includes("/") ? path.substring(0, path.lastIndexOf("/")) : "";
-}
 
 async function processMarkdownIncludes(
   content: string,
@@ -45,18 +32,18 @@ async function processMarkdownIncludes(
 
   let result = content;
   for (const { fullMatch, target } of matches) {
-    const resolved = resolvePath(baseDirPath, target);
-    if (visited.has(resolved)) {
+    const resolved = resolveIncludePath(baseDirPath, target);
+    if (resolved !== null && visited.has(resolved)) {
       result = result.replace(fullMatch, `<!-- WARNING: circular include: ${target} -->`);
       continue;
     }
-    visited.add(resolved);
-    const fileContent = await readFile(resolved);
-    if (fileContent !== null) {
+    if (resolved !== null) visited.add(resolved);
+    const fileContent = resolved === null ? null : await readFile(resolved);
+    if (resolved !== null && fileContent !== null) {
       const processed = await processMarkdownIncludes(fileContent, dirOf(resolved), readFile, visited);
       result = result.replace(fullMatch, processed);
     } else {
-      result = result.replace(fullMatch, `<!-- WARNING: include file not found: ${target} (resolved: ${resolved}) -->`);
+      result = result.replace(fullMatch, `<!-- WARNING: include file not found: ${target} (resolved: ${resolved ?? target}) -->`);
     }
   }
   return result;

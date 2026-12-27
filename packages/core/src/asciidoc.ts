@@ -8,6 +8,7 @@
 import { convert, Extensions } from "@asciidoctor/core";
 import { includeName, preprocessXrefs, restoreXrefNames } from "./asciidoc-names.ts";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
+import { dirOf, resolveIncludePath, resolveIncludePaths } from "./include-path.ts";
 
 export interface ConvertResult {
   html: string;
@@ -28,26 +29,6 @@ export function scanIncludes(content: string): string[] {
   return targets;
 }
 
-/**
- * Resolve a relative path against a base directory path.
- */
-function resolvePath(baseDirPath: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1); // absolute from root
-
-  const parts = baseDirPath ? baseDirPath.split("/") : [];
-  const targetParts = target.split("/");
-
-  for (const part of targetParts) {
-    if (part === "..") {
-      parts.pop();
-    } else if (part !== ".") {
-      parts.push(part);
-    }
-  }
-
-  return parts.join("/");
-}
-
 /** Reads several workspace-relative files at once (one IPC on the desktop).
  *  A path that is missing or unreadable maps to null/undefined or is absent. */
 export type ReadFiles = (
@@ -65,7 +46,7 @@ export type ReadFiles = (
  * Same rules as the former depth-first walk: `visited` is marked when a path
  * is first seen (cycles and repeats are read once), an unreadable file is not
  * expanded, and every target resolves against the directory of the file that
- * names it.
+ * names it. A target that leaves the open folder is not asked for.
  */
 export async function collectIncludes(
   content: string,
@@ -81,8 +62,8 @@ export async function collectIncludes(
     const wanted: string[] = [];
     for (const { content: source, dir } of layer) {
       for (const target of scanIncludes(source)) {
-        const resolved = resolvePath(dir, target);
-        if (visited.has(resolved)) continue;
+        const resolved = resolveIncludePath(dir, target);
+        if (resolved === null || visited.has(resolved)) continue;
         visited.add(resolved);
         wanted.push(resolved);
       }
@@ -121,13 +102,6 @@ export interface ConvertOptions {
   readFile: (path: string) => Promise<string | null>;
   /** Optional batched reader: nested includes are collected one layer per call. */
   readFiles?: ReadFiles;
-}
-
-/**
- * Get the directory portion of a path.
- */
-function dirOf(path: string): string {
-  return path.includes("/") ? path.substring(0, path.lastIndexOf("/")) : "";
 }
 
 /**
@@ -241,7 +215,8 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
       let content: string | undefined;
 
       for (let i = dirStack.length - 1; i >= 0; i--) {
-        const candidate = resolvePath(dirStack[i]!, target);
+        const candidate = resolveIncludePath(dirStack[i]!, target);
+        if (candidate === null) continue;
         content = includeCache.get(candidate);
         if (content !== undefined) {
           resolved = candidate;
@@ -270,7 +245,7 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
 
       // If file not found, show a warning inline
       const currentDir = dirStack[dirStack.length - 1] ?? "";
-      const attempted = resolvePath(currentDir, target);
+      const attempted = resolveIncludePath(currentDir, target) ?? target;
       return reader.pushInclude(
         [`[WARNING: include file not found: ${target} (resolved: ${attempted})]`],
         target,
@@ -304,12 +279,12 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
 }
 
 /**
- * Get all include paths that a file depends on (for watch purposes).
+ * Get all include paths that a file depends on (for watch purposes). The ones
+ * that leave the open folder are left out.
  */
 export function getIncludePaths(
   content: string,
   baseDirPath: string,
 ): string[] {
-  const targets = scanIncludes(content);
-  return targets.map((t) => resolvePath(baseDirPath, t));
+  return resolveIncludePaths(baseDirPath, scanIncludes(content));
 }
