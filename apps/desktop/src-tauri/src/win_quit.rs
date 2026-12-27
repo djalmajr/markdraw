@@ -10,7 +10,11 @@
 //!
 //! No call to the page is made inside a message: the system sent it, and some calls
 //! of COM are refused there. A thread makes them, through the event loop.
-use crate::system_quit::{Answer, SystemQuit, TAO_WINDOW};
+use crate::{
+    ai_mcp::McpManager,
+    system_quit::{Answer, SystemQuit, TAO_WINDOW},
+    warning::warn,
+};
 use std::{
     sync::OnceLock,
     time::{Duration, Instant},
@@ -57,12 +61,12 @@ pub fn watch(app: &AppHandle) {
         })
     };
     if !is_watched(main_window(app), MAIN) {
-        eprintln!("The end of the session does not ask about unsaved text");
+        warn("The end of the session does not ask about unsaved text");
     }
     if !is_watched(window_of_this_thread(TAO_WINDOW), TAO) {
-        eprintln!(
+        warn(format!(
             "The end of the session can lose the last text: tao has no window \"{TAO_WINDOW}\""
-        );
+        ));
     }
 }
 
@@ -127,6 +131,9 @@ unsafe extern "system" fn on_message(
             // In its own window, tao ends the process right after this. The page is
             // asked whatever it told: a stroke of just now is told a moment later.
             write_the_last_text(app);
+            // Windows gives five seconds, of which the text took two at most. The job
+            // of each server ends it anyway when the process ends (`process_tree.rs`).
+            app.state::<McpManager>().session_ends();
         }
         (WM_NCDESTROY, _) => {
             // SAFETY: the same window and procedure as in `watch`.
@@ -208,7 +215,9 @@ fn write_the_last_text(app: &AppHandle) {
 fn in_background(work: impl FnOnce() + Send + 'static) {
     let thread = std::thread::Builder::new().name("end-of-session".into());
     if let Err(error) = thread.spawn(work) {
-        eprintln!("The page does not hear about the end of the session: {error}");
+        warn(format!(
+            "The page does not hear about the end of the session: {error}"
+        ));
     }
 }
 

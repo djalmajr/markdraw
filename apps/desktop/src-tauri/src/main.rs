@@ -3,7 +3,7 @@
 fn main() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
         if let Err(message) = markdraw_lib::mcp_server::run_stdio() {
-            eprintln!("{message}");
+            markdraw_lib::warning::warn(message);
             std::process::exit(1);
         }
         return;

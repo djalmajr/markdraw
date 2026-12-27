@@ -58,7 +58,6 @@ rmcp = { version = "3", default-features = false, features = [
     "server",
     "transport-io",
     "macros",
-    "transport-child-process",
     "transport-streamable-http-client-reqwest",
     # Generic MCP OAuth (RFC 9728 discovery + DCR + auth-code/PKCE + refresh) for
     # OAuth-gated HTTP servers — AuthorizationManager + AuthClient + the keychain

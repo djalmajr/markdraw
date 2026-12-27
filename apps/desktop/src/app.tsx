@@ -96,6 +96,7 @@ import {
   connectMcpServer,
   disconnectMcpServer,
   listMcpServers,
+  onMcpListChange,
   type McpServerStatus,
 } from "./lib/ai-mcp.ts";
 import {
@@ -1274,13 +1275,20 @@ export function App() {
     return Promise.resolve(state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)).message);
   }
 
+  // Two reads can answer in another order than they were asked: the last one is right.
+  const mcpListGuard = createGenerationGuard();
+  onMcpListChange(() => void refreshMcpStatuses());
   async function refreshMcpStatuses(): Promise<void> {
+    const isLatest = mcpListGuard.begin();
     try {
-      setMcpStatuses(await listMcpServers());
+      const statuses = await listMcpServers();
+      if (!isLatest()) return;
+      setMcpStatuses(statuses);
       const grouped: Record<string, string[]> = {};
       for (const tool of await mcpBridge.listTools()) {
         (grouped[tool.server] ??= []).push(tool.name);
       }
+      if (!isLatest()) return;
       setMcpTools(grouped);
     } catch {
       // best-effort UI state

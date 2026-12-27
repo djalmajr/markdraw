@@ -15,10 +15,11 @@
 //! a page that hangs ends by SIGKILL only, not by a usual `kill` of its process.
 //!
 //! `Command` gives the mask of its thread too, and a program that the person opened
-//! from the app must end as usual. So every thread of the async runtime has the signals
-//! unblocked, whichever thread made it (`prepare`), and programs are started there:
-//! the commands that do it are `async`. Never start one from the main thread.
-use crate::system_quit::SystemQuit;
+//! from the app must end as usual. `child_env.rs` unblocks everything in what it starts.
+//! The opener plugin starts programs too, so every thread of the async runtime has the
+//! signals unblocked, whichever thread made it (`prepare`): never open a link from the
+//! main thread.
+use crate::{ai_mcp::McpManager, system_quit::SystemQuit, warning::warn};
 use libc::c_int;
 use std::{
     io::{self, Read},
@@ -26,7 +27,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use webkit2gtk::WebViewExt;
 
 /// The normal exit takes a few milliseconds. Longer than this, it hangs.
@@ -55,7 +56,9 @@ pub fn prepare() {
             // It lives as long as the program.
             std::mem::forget(runtime);
         }
-        Err(error) => eprintln!("The programs of the app may ignore its signals: {error}"),
+        Err(error) => warn(format!(
+            "The programs of the app may ignore its signals: {error}"
+        )),
     }
 }
 
@@ -63,21 +66,30 @@ pub fn prepare() {
 pub fn watch(app: &AppHandle) {
     let app = app.clone();
     let watched = on_first_signal(move |signal| {
-        let requests = app.state::<SystemQuit>();
-        let request = requests.begin_last();
-        // No page hears it while none is loaded: the limit then ends the app.
-        let _ = app.emit("system-end", request);
-        requests.wait(request);
-        end_the_page(&app);
-        // The same way out as "Quit", for the MCP servers and the endpoint. Its code
+        before_the_exit(&app, end_the_page);
+        // The same way out as "Quit", for the endpoint. Its code
         // 0 is a clean end for systemd, as a death by one of these signals is.
         app.exit(0);
         std::thread::sleep(EXIT_LIMIT);
         end_now(signal);
     });
     if let Err(error) = watched {
-        eprintln!("A signal ends the app without saving the last text: {error}");
+        warn(format!(
+            "A signal ends the app without saving the last text: {error}"
+        ));
     }
+}
+
+/// The text first, and nothing else before the page answered or its time is over.
+fn before_the_exit<R: Runtime>(app: &AppHandle<R>, end_the_page: impl FnOnce(&AppHandle<R>)) {
+    let requests = app.state::<SystemQuit>();
+    let request = requests.begin_last();
+    // No page hears it while none is loaded: the limit then ends the app.
+    let _ = app.emit("system-end", request);
+    requests.wait(request);
+    end_the_page(app);
+    // Here, and not in the exit, which has a limit of its own.
+    app.state::<McpManager>().session_ends();
 }
 
 /// A page that hangs sees only after ten seconds that the app is gone, and the signals
@@ -99,7 +111,7 @@ fn on_first_signal(then: impl FnOnce(c_int) + Send + 'static) -> io::Result<()> 
             // Who started the app can have them blocked: an update does it from the
             // main thread of the app before.
             if let Err(error) = mask(libc::SIG_UNBLOCK) {
-                eprintln!("The signals may not end the app: {error}");
+                warn(format!("The signals may not end the app: {error}"));
             }
             let mut signal = [0];
             if heard.read_exact(&mut signal).is_ok() {
@@ -359,6 +371,33 @@ mod tests {
             program.send(libc::SIGTERM);
             assert_eq!(program.end().code(), Some(7));
         }
+    }
+
+    /// The text comes first: a server hears nothing before the page answered, whatever
+    /// time it takes.
+    #[test]
+    fn the_servers_end_after_the_page_answered_and_before_the_exit() {
+        use crate::{mcp_programs::tests::App, system_quit::Said};
+        use std::time::Instant;
+        let app = App::new();
+        app.connect("stubborn");
+        let input_closed = || app.has("stubborn", "input-closed");
+        std::thread::scope(|threads| {
+            let handle = app.handle.clone();
+            let leaving = threads.spawn(move || {
+                before_the_exit(&handle, |_| {});
+                Instant::now()
+            });
+            std::thread::sleep(Duration::from_millis(1_000));
+            assert!(!input_closed() && app.is_alive("stubborn"));
+            // The first request of this app.
+            let requests = app.handle.state::<SystemQuit>();
+            assert!(requests.page_said(1, Said::Ready).0);
+            let answered = Instant::now();
+            let took = leaving.join().unwrap() - answered;
+            assert!(took < Duration::from_millis(1_900), "{took:?}");
+        });
+        assert!(input_closed() && !app.is_alive("stubborn"));
     }
 
     #[test]

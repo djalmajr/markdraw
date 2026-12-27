@@ -9,7 +9,7 @@
 // What <program> is: app.ts. The messages are sent by a program, not by Windows:
 // this does not prove what the screen of Windows shows, that a shut down goes on once
 // the app is gone, nor the time that Windows gives. No session ends here.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, DRAFT, EDITOR, until, type App } from "./app.ts";
 
@@ -194,6 +194,23 @@ await check("win32", "session-end", {
   "last-text-installer-main-last": forced(FORCED.closeApp, "last"),
   "last-text-critical": forced(FORCED.critical, "first"),
   "last-text-critical-main-last": forced(FORCED.critical, "last"),
+  // The job ends it, whatever it does (`process_tree.rs`).
+  "stubborn-server": withWindows(async (app, windows) => {
+    const file = join(app.file, "..", "server");
+    const config = { id: "stubborn", transport: "stdio", command: process.execPath, args: [join(import.meta.dir, "stubborn-server.mjs"), file] };
+    await app.bridge.invoke("ai_mcp_connect", { config });
+    await until("the program of the server", 20_000, () => existsSync(file));
+    const pids = readFileSync(file, "utf8").split(" ").map(Number);
+    const isRunning = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    expect("the programs that run", pids.filter(isRunning).length, 2);
+    await typeLast(app);
+    const since = Date.now();
+    await windows.end(true);
+    const said = await endsInTime(app, since, LIMIT_MS + 1_000);
+    savedLast(app);
+    await until("the end of the server and its program", 2_000, () => !pids.some(isRunning));
+    return `${said}, with the text on the disk; the server and its program ended too`;
+  }),
   "draft": withWindows(async (app, windows) => {
     await app.openDraft();
     expect("the session may end", await windows.mayEnd(), false);

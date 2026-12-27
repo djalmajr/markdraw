@@ -102,6 +102,9 @@ mod page_ends;
 // Takes Refresh out of the menu of the right button.
 #[cfg(any(windows, test))]
 mod page_menu;
+// The MCP servers that run as programs, and how each one ends.
+mod mcp_programs;
+mod process_tree;
 // Where a link of a reply of the assistant leads, before it opens.
 mod reply_link;
 use reply_link::reply_link_destination;
@@ -111,10 +114,10 @@ mod file_queue;
 use file_queue::Place;
 mod files_to_open;
 use files_to_open::{FilesToOpen, SentFile};
-#[cfg(target_os = "macos")]
-mod mac_quit;
 #[cfg(target_os = "linux")]
 mod linux_quit;
+#[cfg(target_os = "macos")]
+mod mac_quit;
 mod system_quit;
 #[cfg(windows)]
 mod win_quit;
@@ -123,6 +126,8 @@ mod unsaved_text;
 use unsaved_text::{Kept, Unsaved, UnsavedText};
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
+// What the app tells the terminal, which may be closed by then.
+pub mod warning;
 mod window_caps;
 
 // Pure-Rust helpers split out of this file so the Miri sub-crate
@@ -823,9 +828,7 @@ pub struct CheckedParent {
 /// `docs/C:new` it is a name like any other, but joining that part to a folder
 /// leaves the folder for the drive.
 fn is_plain_name(part: &std::ffi::OsStr) -> bool {
-    Path::new(part)
-        .components()
-        .eq([Component::Normal(part)])
+    Path::new(part).components().eq([Component::Normal(part)])
 }
 
 /// Reject traversal/absolute paths, and a parent folder that is not one or that
@@ -2199,7 +2202,8 @@ pub fn run() {
         // MCP server asked of the old one: fail those requests now instead of
         // letting them wait out their deadline.
         .on_page_load(|webview, payload| {
-            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
             {
                 webview
                     .state::<std::sync::Arc<mcp_server::Registry>>()
@@ -2219,7 +2223,9 @@ pub fn run() {
                     registry.configure(&directory);
                     app.state::<HtmlPreviewState>().keep_key_in(&directory);
                 }
-                Err(_) => eprintln!("Markdraw MCP settings directory unavailable; masking stays on"),
+                Err(_) => {
+                    warning::warn("Markdraw MCP settings directory unavailable; masking stays on")
+                }
             }
             registry.attach_window(mcp_server::tauri_main(app.handle().clone()));
             registry.attach_confirm(mcp_server::tauri_confirm(app.handle().clone()));
@@ -2229,7 +2235,10 @@ pub fn run() {
                         .lock()
                         .unwrap() = Some(endpoint);
                 }
-                Err(error) => eprintln!("Markdraw MCP endpoint unavailable ({:?})", error.kind()),
+                Err(error) => warning::warn(format!(
+                    "Markdraw MCP endpoint unavailable ({:?})",
+                    error.kind()
+                )),
             }
             // Dev: mark the dock icon with a "DEV" badge (runs on the main thread).
             #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -2282,7 +2291,9 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(error) = page_ends::watch(&window) {
-                    eprintln!("The page is not watched, and stays dead if it ends: {error}");
+                    warning::warn(format!(
+                        "The page is not watched, and stays dead if it ends: {error}"
+                    ));
                 }
             }
             // Tell the front-end when the desktop switches between light and
@@ -2430,6 +2441,7 @@ pub fn run() {
                 endpoint.stop();
             }
         }
+        _app.state::<McpManager>().on_run_event(&_event);
         // macOS: when the OS asks the app to open a file (double-click on
         // an associated .md/.adoc), Tauri delivers it as RunEvent::Opened.
         // We forward the path to the frontend via an event.
@@ -2589,6 +2601,8 @@ mod tests {
             "command_tests.rs",
             "http_body_reads.rs",
             "save_file_copy_tests.rs",
+            // Of `mcp_programs` and of `mcp_server`.
+            "tests.rs",
             "tests.rs",
         ];
         assert_eq!(found, only_tests);
@@ -3002,7 +3016,12 @@ mod tests {
     #[test]
     fn a_drive_letter_in_any_part_creates_nothing() {
         let on = LinkedWorkspace::new();
-        for relative in ["C:new/x.md", "docs/C:new/x.md", "docs/C:x.md", "docs/C:/x.md"] {
+        for relative in [
+            "C:new/x.md",
+            "docs/C:new/x.md",
+            "docs/C:x.md",
+            "docs/C:/x.md",
+        ] {
             for error in on.refuses(relative) {
                 assert_eq!(error, "invalid path", "{relative}");
             }

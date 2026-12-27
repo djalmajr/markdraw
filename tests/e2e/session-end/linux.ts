@@ -17,6 +17,9 @@ const HANG_LIMIT_MS = LIMIT_MS + 1_000;
 /** The page process that lost the app. WebKit gives up on a page that hangs after ten
  *  seconds. */
 const ORPHAN_MS = 15_000;
+/** An MCP server that ignores everything has this at the end of a session, and more when
+ *  the person quits (`mcp_programs.rs`). */
+const SERVER_MS = { session: 1_000, quit: 2_500 };
 /** SIGHUP, SIGINT and SIGTERM in the masks of `/proc/<pid>/status`: bit 0 is signal 1. */
 const END_SIGNALS = 0x4003n;
 
@@ -150,6 +153,31 @@ function signalsIn(status: string): string {
   }).join(", ");
 }
 
+/** Connects to an MCP server that ends by nothing, and gives it and its program. */
+async function stubbornServer(app: App): Promise<Program[]> {
+  const file = join(resolve(app.file, ".."), "server");
+  const config = { id: "stubborn", transport: "stdio", command: process.execPath, args: [join(import.meta.dir, "stubborn-server.mjs"), file] };
+  await app.bridge.invoke("ai_mcp_connect", { config });
+  await until("the program of the server", 10_000, () => existsSync(file));
+  const pids = readFileSync(file, "utf8").split(" ").map(Number);
+  const found = descendantsOf(app.pid).filter(({ pid }) => pids.includes(pid));
+  if (found.length !== 2) throw new Error(`${found.length} of the 2 programs run`);
+  return found;
+}
+
+/** Types, `leave`s, and neither the text nor a program of the server may be left. */
+async function leavesNoServer(app: App, limit: number, leave: () => Promise<unknown> | unknown): Promise<string> {
+  await app.open();
+  const server = await stubbornServer(app);
+  await app.type("typed just now");
+  await leave();
+  const said = endedWithin(await app.ends(), limit);
+  if (!textOf(app).includes("typed just now")) throw new Error(`the disk has ${JSON.stringify(textOf(app))}`);
+  // The app waited for them.
+  await allEnd(server, 500);
+  return `${said}, with the text on the disk; the server and its program ended too`;
+}
+
 const UNTOUCHED = "SigBlk 0, SigIgn 0, SigCgt 0";
 
 /** A crash of the app: nothing of it may stay. */
@@ -235,8 +263,7 @@ await check("linux", "session-end", {
   },
   async "child-programs"(app) {
     await app.open();
-    // An MCP server that never answers. It ends because nobody holds its input any
-    // more, so this proves nothing about a server that ignores that.
+    // An MCP server that never answers. It ends because its input closes.
     await app.read(`void window.__TAURI_INTERNALS__.invoke("ai_mcp_connect", { config: { id: "silent", transport: "stdio", command: "cat" } }).catch(() => {}); return true;`);
     const [server] = await until("the MCP server", 10_000, () => {
       const found = childrenOf(app.pid).filter(({ name }) => name === "cat");
@@ -249,6 +276,20 @@ await check("linux", "session-end", {
     const said = endedWithin(await app.ends(), LIMIT_MS);
     await allEnd(started);
     return `${said}; ${started.length} programs ended with it, the server ${server!.pid} too`;
+  },
+  // The app only, as `systemctl kill --kill-whom=main`: nobody else tells the server.
+  "stubborn-server": (app) => leavesNoServer(app, LIMIT_MS + SERVER_MS.session, () => process.kill(app.pid, "SIGTERM")),
+  // "Quit": the page saves and asks, and then calls the same exit. The number is of no
+  // request, so nobody waits for its answer.
+  "stubborn-server-quit": (app) => leavesNoServer(app, LIMIT_MS + SERVER_MS.quit, () => app.bridge.emit("system-quit", 0)),
+  async "stubborn-server-page-that-hangs"(app) {
+    await app.open();
+    const server = await stubbornServer(app);
+    await hang(app);
+    process.kill(app.pid, "SIGTERM");
+    const said = endedWithin(await app.ends(), HANG_LIMIT_MS + SERVER_MS.session);
+    await allEnd(server, 500);
+    return `${said}; the server and its program ended too`;
   },
   // Only the processes of WebKit get the signals blocked: a browser that the app opens
   // lives longer than it, and must end as usual.

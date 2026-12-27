@@ -145,7 +145,7 @@ fn guard<R: Runtime>(media_enabled: bool, appimage: bool) -> TauriPlugin<R> {
     if media_enabled {
         return builder.build();
     }
-    eprintln!("GStreamer has no autoaudiosink; audio and video are off");
+    crate::warning::warn("GStreamer has no autoaudiosink; audio and video are off");
     let script = if appimage {
         format!("{APPIMAGE_SCRIPT}{MEDIA_OFF_SCRIPT}")
     } else {
@@ -164,7 +164,7 @@ fn guard<R: Runtime>(media_enabled: bool, appimage: bool) -> TauriPlugin<R> {
                 }
             });
             if let Err(error) = disabled {
-                eprintln!("Could not turn media off: {error}");
+                crate::warning::warn(format!("Could not turn media off: {error}"));
             }
         })
         .build()
