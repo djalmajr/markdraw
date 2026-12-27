@@ -91,6 +91,8 @@ interface PageState {
   foreign: number;
   /** The elements in the viewer of diagrams, or null when it is closed. */
   viewer: string[] | null;
+  /** The text of the question on the screen. */
+  question: string | null;
 }
 
 const ARTICLE = `Array.from(document.querySelectorAll('article.doc-body')).find((el) => el.getClientRects().length > 0)`;
@@ -110,6 +112,7 @@ const readPage = async (tauri: TauriFixtures["tauri"]): Promise<PageState> =>
             error: article?.querySelector('.mermaid-error')?.textContent ?? '',
             foreign: article?.querySelectorAll('form, z-frame, iframe, img[name]').length ?? -1,
             viewer: viewer ? Array.from(viewer.children, (el) => el.localName) : null,
+            question: document.querySelector('[role="alertdialog"] p')?.textContent ?? null,
           });
         })()`,
       ),
@@ -151,11 +154,20 @@ describe("a document from outside (MRK-292)", () => {
       expect(await tauri.evalJs(`typeof document.createElement`)).toBe("function");
       expect(opened.error).toContain(image("error"));
 
-      for (const selector of ["#animated", "#svg-link", "#area", "#send", "#in-form"]) {
+      // A link whose path leaves the open folder asks first (MRK-346); the others do nothing.
+      const clicks: [selector: string, leadsTo: string | null][] = [
+        ["#animated", null], ["#svg-link", "/away?svg"], ["#area", "/away?area"], ["#send", null], ["#in-form", "/away?around"],
+      ];
+      for (const [selector, leadsTo] of clicks) {
         expect(await clickInDocument(tauri, selector), selector).toBe("clicked");
         const after = await settled(() => readPage(tauri));
         expect({ ran: after.ran, address: after.address, title: after.title }, selector)
           .toEqual({ ran: [], address, title: "From outside" });
+        expect(after.question?.split("\n")[1] ?? null, selector).toBe(leadsTo);
+        if (leadsTo === null) continue;
+        await screen.getByRole("alertdialog").getByRole("button", "Cancel").tap();
+        await expect.poll(async () => (await readPage(tauri)).question, { timeout: 10_000 }).toBe(null);
+        expect((await readPage(tauri)).title, selector).toBe("From outside");
       }
 
       expect(await clickInDocument(tauri, ".mermaid[data-processed] svg")).toBe("clicked");
