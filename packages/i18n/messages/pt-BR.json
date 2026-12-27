@@ -193,6 +193,8 @@
   "tree_name_failed": "Não foi possível gravar “{name}”. Verifique o disco e tente de novo.",
   "tree_move_failed": "Não foi possível mover “{name}”.",
   "tree_delete_failed": "Não foi possível excluir “{name}”.",
+  "tree_exists_there": "“{name}” já existe lá.",
+  "tree_still_busy": "Outra mudança nele ainda não terminou. Tente de novo quando ela acabar.",
   "tree_name_dropped": "“{name}” não foi gravado: o campo de nome fechou.",
   "tree_create_no_place": "“{name}” não aparece na árvore de arquivos. Mostre a pasta na árvore ou selecione outra e tente de novo.",
   "tree_create_reader_mode": "O modo leitura oculta a árvore de arquivos. Saia do modo leitura para criar um arquivo ou uma pasta.",

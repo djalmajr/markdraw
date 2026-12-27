@@ -399,8 +399,11 @@ export function createFolder(deps: FolderDeps) {
       rootIds: [...rootPaths().keys()].filter((rootId) => found.has(rootId)),
       names({ path, rootId }) {
         const file = `${rootPaths().get(rootId)}/${path}`;
-        matches ??= pathMatcher(places).matches;
-        return matches(file) || matches(realPathOf(file));
+        // A disk can take two ways to write a name for one, and the event has the one
+        // of the disk. A file too many costs one question to the disk.
+        const loose = (path: string) => path.normalize("NFC").toLowerCase();
+        matches ??= pathMatcher(places.map(loose)).matches;
+        return matches(loose(file)) || matches(loose(realPathOf(file)));
       },
     };
   }

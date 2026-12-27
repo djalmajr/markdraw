@@ -25,6 +25,7 @@
 import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { FSEntry } from "@markdraw/core/types.ts";
+import { nameRefusalOf } from "@markdraw/core/entry-name.ts";
 import { sceneIntoFile } from "@markdraw/diagram/scene.ts";
 import * as m from "@markdraw/i18n";
 import type { Scene } from "./excalidraw-frame.tsx";
@@ -58,9 +59,10 @@ async function endsInTime(work: Promise<unknown>): Promise<boolean> {
 }
 
 /** The rename, move or delete did not happen: a write of the drawing at `path` did
- *  not end, and could still land, or another one that acts on `path` did not. */
+ *  not end, and could still land, or another one that acts on `path` did not
+ *  (`hasOther`). */
 class DrawingBusyError extends Error {
-  constructor(readonly path: string) {
+  constructor(readonly path: string, readonly hasOther = false) {
     super(NO_ANSWER);
   }
 }
@@ -946,7 +948,7 @@ export function createDrawingFiles(disk: {
       [from, to].some((name) => name !== null && (isWithin(path, name) || isWithin(name, path))));
     const other = [...relocations].find(({ from, to }) => isShared(from) || isShared(to));
     return other && endsInTime(other.done).then((ended) => {
-      if (!ended) throw new DrawingBusyError(names[0]!.from);
+      if (!ended) throw new DrawingBusyError(names[0]!.from, true);
     });
   }
 
@@ -1261,15 +1263,21 @@ export function withOpenDrawings(deps: {
   };
 }) {
   const { folder } = deps;
+  const reasonOf = (error: unknown, { name }: FSEntry): string | null => {
+    if (error instanceof DrawingBusyError) return error.hasOther ? m.tree_still_busy() : m.save_failed_no_answer();
+    // What the app itself refuses, as a folder dropped on itself, is no news. The disk
+    // refuses that one when the folder is dropped by another open folder.
+    if (typeof error !== "string" || error === "cannot move a folder into itself") return null;
+    if (nameRefusalOf(error, name).reason === "exists") return m.tree_exists_there({ name });
+    return saveFailureReasonText(error, navigator.platform);
+  };
   /** The tree says nothing when a move or a delete fails. The field of a rename does. */
   const telling = async (title: typeof m.tree_move_failed, entry: FSEntry, action: Promise<void>): Promise<void> => {
     try {
       await action;
     } catch (error) {
-      if (error instanceof DrawingBusyError) await tellNotDone(title, entry.path, m.save_failed_no_answer());
-      // The answer of the system. What the app itself refuses, as a folder dropped on
-      // itself, is no news.
-      else if (typeof error === "string") await tellNotDone(title, entry.path, saveFailureReasonText(error, navigator.platform));
+      const reason = reasonOf(error, entry);
+      if (reason) await tellNotDone(title, entry.path, reason);
       throw error;
     }
   };

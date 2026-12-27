@@ -263,7 +263,7 @@ describe("a disk that does not answer", () => {
     }[kind]());
     await pass(5_000);
     expect(second.value).toMatchObject({ message: "The disk did not answer" });
-    expect(toasts).toMatchObject(kind === "rename" ? [] : [{ title: `“a.excalidraw” could not be ${kind}d.`, description: "The disk did not answer." }]);
+    expect(toasts).toMatchObject(kind === "rename" ? [] : [{ title: `“a.excalidraw” could not be ${kind}d.`, description: "Another change to it has not finished yet. Try again when it does." }]);
     const other = answerOf(t.tree.delete(entry("z.excalidraw"), "/link"));
     await pass(3_000);
     expect([other.value, disk.has("/w/z.excalidraw")]).toEqual(["done", false]);
@@ -357,5 +357,38 @@ describe("what changes while an operation waits", () => {
     await pass(500);
     expect(exit).toHaveBeenCalledTimes(1);
     expect(disk.get("/w/a.excalidraw")).toContain('"last"');
+  });
+});
+
+describe("a folder that is still on its way", () => {
+  it.each(["rename", "move", "delete"] as const)("a %s of a drawing in it, by the other folder, starts only after it ends", async (kind) => {
+    disk = new Map([["/w/sub/a.excalidraw", drawing("old")]]);
+    const t = await app(["/w", "/w/sub"]);
+    before = () => (actions.length === 1 ? later(1_000)() : undefined);
+    const start = Date.now();
+    const one = answerOf(t.tree.rename(entry("sub"), "/w", "new")); await pass(100);
+    const two = answerOf(operationsOn("/w/sub", "a.excalidraw", "c.excalidraw")[kind]!.run(t)); await pass(5_000);
+    expect(actions[1]!.at - start).toBeGreaterThanOrEqual(1_000);
+    expect([one.value, two.value, [...disk.keys()]]).toEqual(["done", MISSING, ["/w/new/a.excalidraw"]]);
+  });
+});
+
+describe("the reason of a move that the disk refused", () => {
+  it("a file with the same name is there", async () => {
+    disk = new Map([["/w/a.excalidraw", drawing("old")], ["/w/dir/a.excalidraw", drawing("other")]]);
+    const t = await app(["/w"]);
+    const answer = answerOf(t.tree.move(entry("a.excalidraw"), "dir", "/w")); await pass(1_000);
+    expect(answer.value).toBe("destination already exists");
+    expect(toasts).toMatchObject([{ title: "“a.excalidraw” could not be moved.", description: "“a.excalidraw” already exists there." }]);
+  });
+
+  it("a folder dropped into itself, by another open folder, is no news", async () => {
+    links = { "/link": "/w" };
+    disk = new Map([["/w/sub/a.excalidraw", drawing("old")]]);
+    const t = await app(["/w", "/link"]);
+    before = () => Promise.reject("cannot move a folder into itself");
+    const answer = answerOf(t.tree.move(entry("sub"), "sub/in", "/w", "/link")); await pass(1_000);
+    expect(answer.value).toBe("cannot move a folder into itself");
+    expect(toasts).toEqual([]);
   });
 });

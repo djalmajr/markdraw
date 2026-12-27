@@ -656,6 +656,23 @@ describe("\"Go back\" and \"Go forward\" over a file that no tree lists (MRK-356
     expect(shown()).toEqual(on("b.md"));
   }, TIMEOUT);
 
+  it.each([
+    ["capitals", ".hidden.md", ".Hidden.md"],
+    ["an accent in two parts", ".caf\u00e9.md", ".cafe\u0301.md"],
+  ])("the button follows a file that the disk writes with %s", async (_, name, written) => {
+    await start();
+    disk.set(`${ONE}/${name}`, "text");
+    await tell(`${ONE}/${name}`);
+    await toggleHidden();
+    await open(ONE, name);
+    await open(ONE, "c.md");
+    await toggleHidden();
+    expect(isActive("Go back")).toBe(true);
+    disk.delete(`${ONE}/${name}`);
+    await tell(`${ONE}/${written}`);
+    expect(isActive("Go back")).toBe(false);
+  }, TIMEOUT);
+
   it("the button follows a file that the tree does not list: deleted, and made again", async () => {
     await start();
     await toggleHidden();
