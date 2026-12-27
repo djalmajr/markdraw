@@ -11,7 +11,9 @@ const NOTHING = "data:,";
 const ADDRESS = /^(?:src|srcset|poster|background|data|(?:xlink:)?href)$/i;
 const TEXT = /^(?:alt|title|id|class|name|lang|dir|cite|label|value|placeholder|width|height|(?:aria|data)-.*|d|points|transform|viewbox)$/i;
 /** The marks of such an address, or of another way to write one. */
-const MARKS = /asset|[%\\\t\n\r\f]|[^\0-\x7f]/i;
+const MARKS = /asset|[%\\]|[^\0-\x7f]/i;
+/** The browser takes these out of an address. */
+const BREAKS = /[\t\n\r\f]/g;
 const ESCAPE = /\\(?:([\da-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\r\n|([^]))/gi;
 
 /** As the browser reads it in a page of the app, on each system. */
@@ -34,10 +36,9 @@ function withoutEscapes(style: string): string {
 
 /** Whether a text has such an address: alone, in a list or in a style. */
 export function namesLocalFile(text: string): boolean {
-  if (!MARKS.test(text)) return false;
+  if (!MARKS.test(text.replace(BREAKS, ""))) return false;
   return [text, withoutEscapes(text)].some((plain) =>
-    // The browser takes a tab and a line break out of an address.
-    [plain, plain.replace(/[\t\n\r\f]/g, "")].some((line) => line.split(/[\s"'(),]+/).some(isLocalFile)));
+    [plain, plain.replace(BREAKS, "")].some((line) => line.split(/[\s"'(),]+/).some(isLocalFile)));
 }
 
 /** Takes such addresses out of the clean nodes of a document. The source of a

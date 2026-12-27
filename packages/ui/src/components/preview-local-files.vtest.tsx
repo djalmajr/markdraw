@@ -6,6 +6,7 @@ import { convertAdoc } from "@markdraw/core/asciidoc.ts";
 import { convertMarkdown } from "@markdraw/core/markdown.ts";
 import { switchLocale } from "@markdraw/i18n/solid";
 import { sanitizeDrawing } from "../lib/html-fragment.ts";
+import { namesLocalFile } from "../lib/local-file-address.ts";
 
 const drawn = vi.hoisted(() => ({ mermaid: [] as string[], kroki: [] as string[], svg: "<svg><g></g></svg>" }));
 vi.mock(import("../lib/mermaid-frame.ts"), async (original) => ({
@@ -150,9 +151,11 @@ describe("a document that has the address of a file of the computer", () => {
     await waitFor(() => expect([drawn.mermaid.length, drawn.kroki.length]).toEqual([1, 1]));
     expect([drawn.mermaid[0]!.trim(), drawn.kroki[0]!.trim()]).toEqual([source, source]);
     cleanup();
-    await show(await adoc(`[mermaid]\n----\n${source}\n----\n\nthe end`));
-    // The same source has its drawing already, so it is not asked for again.
-    expect(new Set(drawn.mermaid.map((text) => text.trim()))).toEqual(new Set([source]));
+    // The same source has its drawing already, and is not asked for again.
+    const other = `${source}\n%% of AsciiDoc`;
+    await show(await adoc(`[mermaid]\n----\n${other}\n----\n\n[plantuml]\n----\n${other}\n----\n\nthe end`));
+    await waitFor(() => expect([drawn.mermaid.length, drawn.kroki.length]).toEqual([2, 2]));
+    expect([drawn.mermaid[1]!.trim(), drawn.kroki[1]!.trim()]).toEqual([other, other]);
   });
 
   it("does not read the drawing of a path as addresses", () => {
@@ -160,6 +163,8 @@ describe("a document that has the address of a file of the computer", () => {
     const path = Array.from({ length: 2000 }, (_, i) => `L${i} ${i}`).join("\n");
     const svg = sanitizeDrawing(`<svg><path d="${path}"/><polygon points="${path}" transform="scale(1)\n"/></svg>`);
     expect(svg.querySelector("path")!.getAttribute("d")).toBe(path);
+    // Nor a style with many lines, as each diagram has.
+    expect(namesLocalFile("g { fill: url(#a) }\n".repeat(500))).toBe(false);
     expect(parse).not.toHaveBeenCalled();
   });
 
