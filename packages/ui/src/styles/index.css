@@ -1570,8 +1570,15 @@ body:has(> * > .app.window-frame-toolbar) .doc-body a {
   font-size: 14px;
 }
 
-.held-address > code {
+.held-address code {
   overflow-wrap: anywhere;
+}
+
+.held-address > ul {
+  flex-basis: 100%;
+  margin: 0;
+  padding-inline-start: 20px;
+  list-style: disc;
 }
 
 .held-address > button {

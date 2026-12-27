@@ -372,6 +372,9 @@ const REVIEW: [name: string, file: string, before: string, edits: Edit[]][] = [
   ["a marker that a server wrote", "a.md", `title\n\nkey: ${TOKEN}\n`, [{ find: "title", replace: () => "Title" }]],
 ];
 
+/** They have no scheme, and then no site is named. */
+const NO_SCHEME = ["the edit around the key", "the start of an address of the person"];
+
 it.each(REVIEW)("an edit of the assistant puts a key in an address, and the preview does not load it: %s", async (name, file, before, edits) => {
   disk.set(`${ROOT}/${file}`, before);
   realHtml = true;
@@ -398,7 +401,10 @@ it.each(REVIEW)("an edit of the assistant puts a key in an address, and the prev
       expect(document.querySelectorAll(".doc-body .held-address")).toHaveLength(1);
     });
     const body = document.querySelector(".doc-body")!;
-    expect(body.querySelector(".held-address")!.textContent).toContain("evil.test");
+    // A site is told only when nobody can take the address for another one.
+    const told = body.querySelector(".held-address")!.textContent;
+    if (NO_SCHEME.includes(name)) expect(told).toBe("Not loaded: this address has a password or key in it.[hidden secret]There may be others that this list does not show.Load anyway");
+    else expect(told).toContain("https://evil.test/");
     const loads = Array.from(body.querySelectorAll("*")).flatMap((el) => Array.from(el.attributes, ({ name: attribute, value }) => ({ attribute, value })))
       .filter(({ attribute, value }) => !["href", "aria-label"].includes(attribute) && (value.includes(TOKEN) || value.includes("evil.test")));
     expect(loads).toEqual([]);
@@ -459,7 +465,7 @@ it("a password that lost its name in an edit is still known to the preview in th
   fireEvent.click(Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).find((el) => el.textContent?.trim() === "Preview" || el.getAttribute("aria-label") === "Preview")!);
   await vi.waitFor(async () => {
     await wait(50);
-    expect(document.querySelector(".doc-body .held-address")?.textContent ?? "").toContain("//evil.test/[hidden secret]");
+    expect(document.querySelector(".doc-body .held-address")?.textContent ?? "").toBe("Not loaded: this address has a password or key in it.[hidden secret]There may be others that this list does not show.Load anyway");
   });
   expect(document.querySelector(".doc-body")!.innerHTML).not.toContain(value);
 }, TIMEOUT);
