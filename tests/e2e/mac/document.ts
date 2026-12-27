@@ -28,6 +28,14 @@ const press = (app: App, selector: string, text: string) =>
     for (let inner = el; inner; inner = [...inner.children].find(has)) el = inner;
     if (el) press(el); return Boolean(el);`));
 
+/** Opens a file from the tree and shows its preview: it opens in the mode of the tab before it. */
+async function preview(app: App, name: string, text: string): Promise<void> {
+  await press(app, "nav *", name);
+  await until(`${name} in the editor`, 10_000, () => app.read(`return ${EDITOR}?.textContent.includes(${JSON.stringify(text)});`));
+  await press(app, '[role="tab"]', "Preview");
+  await until("the preview", 10_000, () => app.read(`return ${EDITOR} === undefined;`));
+}
+
 /** Opens the folder by the name `opened`, which can be another way to write the one on the disk. */
 async function openAs(app: App, root: string, opened: string): Promise<void> {
   (app as { file: string }).file = join(root, opened, "notes.md");
@@ -43,8 +51,7 @@ async function pictures(app: App, root: string, opened: string): Promise<string>
   const beside = `asset://localhost/${encodeURIComponent(join(root, "beside.png"))}`;
   writeFileSync(join(onDisk, "letter.md"), `# Letter\n\n![same](gr\u00e1fico.png)\n\n![other](gra\u0301fico.png)\n\n![beside](${beside})\n`);
   await openAs(app, root, opened);
-  await press(app, "nav *", "letter.md");
-  await press(app, '[role="tab"]', "Preview");
+  await preview(app, "letter.md", "Letter");
   const images = () => app.read(`return JSON.stringify([...document.querySelectorAll("article.doc-body img")].filter((el) => el.alt).map((el) => [el.alt, el.complete && el.naturalWidth > 1]));`);
   const wanted = JSON.stringify([["same", true], ["other", true], ["beside", false]]);
   let last: unknown;
@@ -77,7 +84,7 @@ async function farImage(app: App): Promise<string> {
       return channel;
     }; };
     return true;`);
-  await press(app, "nav *", "far.html");
+  await preview(app, "far.html", "far.svg");
   await until("the page", 20_000, () => app.read(`return document.querySelector("iframe.html-preview-frame[data-ready]") !== null;`));
   await Bun.sleep(1_000);
   const early = await app.read("return window.__said.join();");
