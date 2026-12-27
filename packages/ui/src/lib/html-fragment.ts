@@ -121,7 +121,7 @@ const INCLUDE_NOTICE = /^held-address include-notice include-(?:missing|outside|
 function keepOwnClasses(elements: Element[]): void {
   for (const el of elements) {
     const value = el.getAttribute("class");
-    if (value === null || (INCLUDE_NOTICE.test(value) && !el.firstChild)) continue;
+    if (value === null || (el.localName === "span" && INCLUDE_NOTICE.test(value) && !el.firstChild)) continue;
     const own = value.split(/\s+/).filter((name) => DOCUMENT_CLASSES.has(name) || DOCUMENT_CLASS.test(name)).join(" ");
     if (!own) el.removeAttribute("class");
     else if (own !== value) el.setAttribute("class", own);

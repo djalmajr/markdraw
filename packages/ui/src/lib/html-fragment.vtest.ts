@@ -175,6 +175,9 @@ describe("a document beside the elements of the app", () => {
     '<div class="held-address">Type your password</div>',
     '<div class="include-notice"></div>',
     '<span class="held-address include-notice include-missing fixed"></span>',
+    '<span class="fixed held-address include-notice include-missing"></span>',
+    '<img class="held-address include-notice include-missing" alt="Type your password">',
+    '<input class="held-address include-notice include-missing" value="Type your password">',
   ])("cannot give the look of a notice of the app to a text of its own: %s", (own) => {
     expect(beside(own).querySelector("[class]")).toBeNull();
   });
