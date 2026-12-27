@@ -224,6 +224,7 @@ describe("an answer loads nothing by itself, and its addresses have no secret (M
   it.each([
     ["http:evil.test/a.png"], ["https:/evil.test/a.png"], ["/\\\\evil.test/a.png"], ["\\\\\\\\evil.test/a.png"],
     ["ftp://evil.test/a.png"], ["blob:https://evil.test/a"], ["http://asset.localhost.evil.test/a.png"], ["asset://evil.test/a.png"],
+    ["asset://localhost/home/me/a.png"], ["ASSET://localhost/%2Fhome%2Fme%2Fa.png"], ["http://asset.page.localhost/C%3A%5Ca.png"],
   ])("the browser never gets %s as an image", (address) => {
     const { html } = page(`![pic](${address})`);
     const image = /<img src="([^"]*)"/.exec(html);
@@ -235,7 +236,7 @@ describe("an answer loads nothing by itself, and its addresses have no secret (M
   });
 
   it("an image with the text, or of a folder, still shows", () => {
-    for (const src of ["data:image/png;base64,iVBORw0KGgo=", "assets/a.png", "./a.png", "/home/me/a.png", "asset://localhost/home/me/a.png"]) {
+    for (const src of ["data:image/png;base64,iVBORw0KGgo=", "assets/a.png", "./a.png", "/home/me/a.png"]) {
       expect(page(`![pic](${src})`).html).toContain(`<img src="${src}" alt="pic">`);
     }
   });

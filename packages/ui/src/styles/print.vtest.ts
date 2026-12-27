@@ -240,6 +240,14 @@ describe("the paper of an exported document (MRK-291)", () => {
     }
   }, TIMEOUT);
 
+  it("the pages of a PDF beside the document are not printed, and the document takes the room", async () => {
+    FILES["c.pdf"] = "";
+    await mount(["b.md", "c.pdf"], "preview");
+    expect(paneAt(1).querySelector(".media-viewer-pdf")).not.toBeNull();
+    onPaper();
+    expect([shown(paneAt(0)), shown(paneAt(1)), getComputedStyle(paneAt(0)).flex]).toEqual([true, false, "1 1 0%"]);
+  }, TIMEOUT);
+
   it("the last block of a document leaves no margin below it, and the others keep theirs", async () => {
     await mount(["b.md"], "preview");
     const article = document.querySelector(".doc-body")!;

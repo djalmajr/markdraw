@@ -62,6 +62,7 @@ import {
 import { AiMessage } from "./ai-message.tsx";
 import { AiPlan, type AiPlanItemModel } from "./ai-plan.tsx";
 import { PillPicker } from "./pill-picker.tsx";
+import { decoded } from "../lib/html-fragment.ts";
 
 /** A workspace entry offered by the @-mention autocomplete. `kind: "dir"`
  *  marks a folder (or a workspace root — `path: ""`) whose mention attaches a
@@ -223,7 +224,7 @@ function stripDocumentLocationSuffix(path: string): string {
 function normalizeChatDocumentHref(href: string): { path: string; fragment: string | null } {
   const hashIdx = href.indexOf("#");
   let path = stripDocumentLocationSuffix(hashIdx >= 0 ? href.slice(0, hashIdx) : href);
-  const fragment = hashIdx >= 0 ? decodeURIComponent(href.slice(hashIdx + 1)) : null;
+  const fragment = hashIdx >= 0 ? decoded(href.slice(hashIdx + 1)) : null;
   if (path.endsWith(".html")) path = path.slice(0, -5) + ".adoc";
   return { path, fragment: fragment || null };
 }

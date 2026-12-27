@@ -3,6 +3,7 @@
 
 import DOMPurify, { type Config } from "dompurify";
 import { holdToc } from "./held-address.ts";
+import { dropLocalFiles } from "./local-file-address.ts";
 
 // The library decides what is safe. This is only what the app needs on top.
 const CONFIG = {
@@ -66,36 +67,113 @@ export function documentId(name: string): string {
   return APP_ID.test(name) ? `document-${name}` : name;
 }
 
-/** The attributes with ids of other elements. */
-const REFERENCES = [
-  "for", "headers", "list",
+/** The id of `name` in `article`. What `list` and `aria-*` point at has one more
+ *  part in its id, which a link from another document does not know. */
+export function findInDocument(article: ParentNode, name: string): HTMLElement | null {
+  const id = CSS.escape(documentId(name));
+  const own = article.querySelector<HTMLElement>(`[id="${id}"]`);
+  if (own) return own;
+  const start = `${documentId(name)}-document-`;
+  return Array.from(article.querySelectorAll<HTMLElement>(`[id^="${CSS.escape(start)}"]`))
+    .find((el) => /^\d+$/.test(el.id.slice(start.length))) ?? null;
+}
+
+/** The classes that a document can use: the ones of its own sheets (asciidoc.css,
+ *  and those of the alerts and of KaTeX), and what an AsciiDoc role such as
+ *  `[.text-center]` gives. `error` is the notice that the app writes in the place of
+ *  a document that does not convert. The names of a text (its letters, size, color
+ *  and lines) are of Tailwind, and work as roles while the app uses them too. None
+ *  of them changes the place of a box. Any other name could only be of the app,
+ *  because a document has no sheet of its own. */
+const DOCUMENT_CLASSES = new Set(`
+  paragraph title content attribution anchor dlist
+  line-through underline underline-offset-2 underline-offset-4 italic uppercase lowercase capitalize tabular-nums
+  font-mono font-normal font-medium font-semibold text-xs text-sm text-lg
+  text-left text-center text-start text-balance text-wrap whitespace-nowrap whitespace-pre-line whitespace-pre-wrap
+  break-normal wrap-break-word leading-4 leading-none leading-snug leading-relaxed
+  text-foreground text-muted-foreground text-accent-foreground text-card-foreground text-popover-foreground
+  text-primary text-primary-foreground text-secondary-foreground text-destructive text-destructive-foreground text-transparent
+  listingblock literalblock exampleblock sidebarblock quoteblock imageblock tableblock
+  admonitionblock note info tip warning caution important
+  icon fa icon-note icon-tip icon-warning icon-caution icon-important
+  markdown-alert markdown-alert-title markdown-alert-note markdown-alert-tip
+  markdown-alert-warning markdown-alert-caution markdown-alert-important
+  contains-task-list task-list-item footnotes footnotes-sep footnotes-list footnote-item footnote-ref footnote-backref
+  mermaid kroki math-block error
+  accent-body accent-full amsrm angl anglpad arraycolsep boldsymbol boxpad brace-center brace-left brace-right
+  cancel-lap cancel-pad cd-arrow-pad cd-label-left cd-label-right cd-vert-arrow clap
+  col-align-c col-align-l col-align-r delimcenter delim-size1 delim-size4 delimsizing eqn-num
+  fbox fcolorbox fleqn fontsize-ensurer frac-line halfarrow-left halfarrow-right hide-tail large-op leqno llap
+  mainrm mathbb mathbf mathboldfrak mathboldsf mathcal mathfrak mathit mathitsf mathnormal mathrm mathscr
+  mathsf mathsfit mathtt mfrac mml-eqn-num mover mspace msupsub mtable mtr-glue mult munder nulldelimiter
+  op-limits op-symbol overline-line pstrut reflectbox rlap small-op sqrt svg-align
+  textbb textbf textboldfrak textboldsf textfrak textit textitsf textrm textscr textsf texttt
+  underline-line vertical-separator vlist vlist-r vlist-s vlist-t vlist-t2 x-arrow x-arrow-pad
+`.trim().split(/\s+/));
+/** The names with a number or a language in them, and all that KaTeX calls its own. */
+const DOCUMENT_CLASS = /^(?:lang(?:uage)?-.+|katex(?:-[a-z]+)*|(?:reset-)?size(?:[1-9]|1[01]))$/;
+/** The notice of an include that shows no text, as the converter writes it
+ *  (packages/core/src/include-notice.ts). It is empty, and the Preview writes the
+ *  words: a document cannot give the look of a notice to a text of its own. */
+const INCLUDE_NOTICE = /^held-address include-notice include-(?:missing|outside|itself|limit)$/;
+
+/** Takes out of a document the classes that are not of a document. */
+function keepOwnClasses(elements: Element[]): void {
+  for (const el of elements) {
+    const value = el.getAttribute("class");
+    if (value === null || (INCLUDE_NOTICE.test(value) && !el.firstChild)) continue;
+    const own = value.split(/\s+/).filter((name) => DOCUMENT_CLASSES.has(name) || DOCUMENT_CLASS.test(name)).join(" ");
+    if (!own) el.removeAttribute("class");
+    else if (own !== value) el.setAttribute("class", own);
+  }
+}
+
+/** The attributes with ids of other elements that the browser looks for in the
+ *  whole page: with the same document in two panes, it finds the first one. A
+ *  label has `followLabel`, and the headers of a cell are of its own table. */
+const PAGE_REFERENCES = [
+  "list",
   "aria-activedescendant", "aria-controls", "aria-describedby", "aria-details",
   "aria-errormessage", "aria-flowto", "aria-labelledby", "aria-owns",
 ];
+/** The attributes with ids of other elements. */
+const REFERENCES = ["for", "headers", ...PAGE_REFERENCES];
+
+/** The outline, which the app takes out of the document by these names. */
+const OUTLINE = /^toc(?:title)?$/;
 
 let documents = 0;
 
 /** Makes the elements of a document act only on each other. It needs all of them,
  *  so it runs when the library is done. */
-function keepInside(nodes: DocumentFragment): void {
+function keepInside(nodes: DocumentFragment, isDrawing: boolean): void {
   const elements = Array.from(nodes.querySelectorAll("*"));
-  const ids = new Set<string>();
-  const renamed = new Set<string>();
+  const group = ++documents;
+  // Each drawing already comes with ids of its own, which its style can name.
+  const pointed = new Set<string>();
+  for (const el of isDrawing ? [] : elements) {
+    for (const name of PAGE_REFERENCES) {
+      for (const id of el.getAttribute(name)?.split(/\s+/) ?? []) if (!OUTLINE.test(id)) pointed.add(id);
+    }
+  }
+  /** What stays of the document, by the id that is written in it. */
+  const ids = new Map<string, string>();
+  const newId = (written: string, name = written) => `${documentId(written)}${pointed.has(name) ? `-document-${group}` : ""}`;
+  let renamed = false;
   for (const el of elements) {
     if (!el.id) continue;
-    const id = documentId(el.id);
-    if (id !== el.id) {
-      renamed.add(el.id);
-      el.id = id;
-    }
-    ids.add(id);
+    const id = newId(el.id);
+    ids.set(el.id, id);
+    if (id === el.id) continue;
+    renamed = true;
+    el.id = id;
   }
-  const group = ++documents;
   for (const el of elements) {
     for (const name of REFERENCES) {
       const value = el.getAttribute(name);
       if (value === null) continue;
-      const inside = value.split(/\s+/).map(documentId).filter((id) => ids.has(id)).join(" ");
+      const isOfPage = PAGE_REFERENCES.includes(name);
+      const inside = value.split(/\s+/).filter((id) => !(isOfPage && OUTLINE.test(id))).flatMap((id) => ids.get(id) ?? []).join(" ");
       if (inside) el.setAttribute(name, inside);
       else el.removeAttribute(name);
     }
@@ -103,7 +181,7 @@ function keepInside(nodes: DocumentFragment): void {
     if (/^(?:animate|animatecolor|animatemotion|animatetransform|set)$/i.test(el.localName)) {
       for (const name of ["href", "xlink:href"]) {
         const target = el.getAttribute(name);
-        if (target !== null && !ids.has(documentId(target.replace(/^#/, "")))) el.removeAttribute(name);
+        if (target !== null && !ids.has(target.replace(/^#/, ""))) el.removeAttribute(name);
       }
     }
     // A group of these is of the whole page: one closes or clears the others.
@@ -113,15 +191,19 @@ function keepInside(nodes: DocumentFragment): void {
     }
     // More than zero comes before everything of the app.
     if (Number.parseInt(el.getAttribute("tabindex") ?? "", 10) > 0) el.setAttribute("tabindex", "0");
-    if (renamed.size === 0) continue;
+    if (!renamed) continue;
     for (const { name, value } of Array.from(el.attributes)) {
       if (/href$/.test(name) ? !value.startsWith("#") : !value.includes("url(")) continue;
-      el.setAttribute(name, value.replace(/#([^\s"')]+)/g, (all, id: string) => renamed.has(decoded(id)) ? `#document-${id}` : all));
+      el.setAttribute(name, value.replace(/#([^\s"')]+)/g, (all, id: string) => {
+        const name = decoded(id);
+        return ids.has(name) ? `#${newId(id, name)}` : all;
+      }));
     }
   }
 }
 
-function decoded(id: string): string {
+/** The name in the address of a link. One with a "%" of its own is as it is written. */
+export function decoded(id: string): string {
   try {
     return decodeURIComponent(id);
   } catch {
@@ -129,11 +211,15 @@ function decoded(id: string): string {
   }
 }
 
-function clean(text: string, config: typeof CONFIG): DocumentFragment {
+function clean(text: string, config: typeof CONFIG, isDrawing = false): DocumentFragment {
   const purifier = getPurifier();
   // In a browser that it does not support, the library gives the text as it came.
   const nodes = purifier.isSupported ? purifier.sanitize(text, config) : null;
-  if (nodes) keepInside(nodes);
+  if (nodes) {
+    if (!isDrawing) keepOwnClasses(Array.from(nodes.querySelectorAll("[class]")));
+    keepInside(nodes, isDrawing);
+    dropLocalFiles(nodes);
+  }
   return nodes ?? document.createDocumentFragment();
 }
 
@@ -143,9 +229,10 @@ export function sanitizeHtml(input: string): DocumentFragment {
   return clean(input, CONFIG);
 }
 
-/** The same for the drawing of a diagram, which keeps its style. */
+/** The same for the drawing of a diagram, which keeps its style, and the classes
+ *  that its style names. */
 export function sanitizeDrawing(svg: string): DocumentFragment {
-  return clean(svg, DRAWING_CONFIG);
+  return clean(svg, DRAWING_CONFIG, true);
 }
 
 /** The link of a document that a click or a middle click is on. Browsers also
@@ -187,14 +274,18 @@ export function followLabel(event: MouseEvent): void {
   control?.click();
 }
 
-/** Follows the links of an outline with `follow`. The browser itself only
- *  follows a plain click on a link to a heading. */
+/** Whether the browser itself goes to a heading with this click. */
+function isPlainJump(event: MouseEvent): boolean {
+  const link = clickedLink(event);
+  return event.button === 0 && !!link?.matches("a[href^='#']") && !link.hasAttribute("xlink:href");
+}
+
+/** Follows the links of an outline with `follow`. Also the ones to a heading: the
+ *  browser takes the first element of the page with that id, which can be of the
+ *  app or of the other pane. */
 export function watchOutline(toc: HTMLElement, follow: (event: MouseEvent) => void): void {
   const onClick = (event: MouseEvent) => {
-    const link = clickedLink(event);
-    if (!link) return;
-    const toHeading = link.matches("a[href^='#']") && !link.hasAttribute("xlink:href");
-    if (event.button !== 0 || !toHeading) follow(event);
+    if (clickedLink(event)) follow(event);
   };
   toc.addEventListener("click", onClick);
   toc.addEventListener("auxclick", onClick);
@@ -207,6 +298,8 @@ export function extractTocFromHtml(input: string): HTMLElement | null {
   const toc = sanitizeHtml(input).querySelector<HTMLElement>("#toc");
   if (!toc) return null;
   holdToc(toc);
-  watchOutline(toc, (event) => event.preventDefault());
+  watchOutline(toc, (event) => {
+    if (!isPlainJump(event)) event.preventDefault();
+  });
   return toc;
 }
