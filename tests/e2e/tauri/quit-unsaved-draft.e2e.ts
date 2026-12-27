@@ -1,7 +1,7 @@
 // MRK-150 — quitting asks before it drops a draft of the INACTIVE pane.
 // MRK-160 — a second close keeps the one question, and an update asks before it
 // downloads. The tray and the native menu are drawn by the system, out of reach
-// of the webview: `desktop-tab-actions.vtest.ts` calls their handlers.
+// of the webview: `desktop-leaving.vtest.ts` calls their handlers.
 //
 // The close request used to look for drafts in the active pane only, so with
 // a split screen a draft in the other pane was lost without a question. The

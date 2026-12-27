@@ -32,7 +32,7 @@ files:
 Desafogar as abas sem perder o lugar.
 
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
-1. **Clicar no × da aba** ("Close Tab"), **clicar com o botão do meio na aba** ou pressionar `Ctrl+W` → a aba fecha; com alterações não salvas, o aplicativo pergunta antes.
+1. **Clicar no × da aba** ("Close Tab"), **clicar com o botão do meio na aba** ou pressionar `Ctrl+W` → a aba fecha; com alterações não salvas, o aplicativo pergunta antes. Um desenho que o disco não aceitou também entra na pergunta: veja `editing-and-preview/open-media-and-diagram-files.md`, variação 9.
 2. **Pressionar `Ctrl+Shift+T`** → a aba fechada é restaurada, como aba fixa e no mesmo lugar do texto em que estava, em "Edit" e em "Preview". Se o arquivo ficou mais curto no disco, ela abre no lugar mais próximo que ainda existe.
 3. No menu de contexto da aba, **clicar em "Close Others"**, **"Close to the Right"** ou **"Close All"** → as abas correspondentes fecham.
 4. **Clicar no +** ("New Tab") → abre uma aba rascunho (scratch).

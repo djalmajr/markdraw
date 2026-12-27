@@ -29,7 +29,7 @@ function fixture() {
 
 const paneElement = { getAttribute: () => "0" };
 const editorFocus = { closest: (selector: string) => selector === ".cm-editor" ? {} : paneElement };
-const previewBody = { closest: () => paneElement };
+const previewBody = { closest: (selector: string) => selector === "#toc" ? null : paneElement };
 const previewAnchor = { nodeType: 1, closest: () => previewBody };
 
 describe("MCP live state", () => {

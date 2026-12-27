@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 
 import type { ToolActivity } from "../composables/create-ai-chat-store.ts";
-import { AiMessage } from "./ai-message.tsx";
+import { AiMessage, type AiMessageProps } from "./ai-message.tsx";
 
 afterEach(cleanup);
 
@@ -741,5 +741,35 @@ describe("AiMessage — incomplete", () => {
     expect(container.querySelector('[data-slot="marker"]')).not.toBeNull();
     // The footer also carries no Regenerate action.
     expect(queryByText("Regenerate")).toBeNull();
+  });
+});
+
+describe("a marker of a secret in the parts of an answer (MRK-286)", () => {
+  const displayText = (text: string): string => text.split("[secret-1]").join("sk-realvalue");
+  const read = (path: string, status: ToolActivity["status"] = "done"): ToolActivity => ({
+    toolCallId: path, toolName: "app__read_file", source: "app", inApp: true, args: { path }, status, result: "ok",
+  });
+  const show = (props: Partial<AiMessageProps>) =>
+    render(() => <AiMessage role="assistant" content="" displayText={displayText} {...props} />).container;
+
+  it("the reasoning shows the real text", () => {
+    const text = show({ reasoning: "the key is [secret-1]", streaming: true }).textContent;
+    expect(text).toContain("the key is sk-realvalue");
+    expect(text).not.toContain("[secret-1]");
+  });
+
+  it("the title of a step, alone and in a group, shows the real path", () => {
+    expect(show({ tools: [read("[secret-1].md")] }).textContent).toContain("sk-realvalue.md");
+    cleanup();
+    const group = show({ tools: [read("[secret-1].md"), read("b.md"), read("c.md")], streaming: true }).textContent;
+    expect(group).toContain("sk-realvalue.md");
+    expect(group).not.toContain("[secret-1]");
+  });
+
+  it("the row of a changed file shows the real path", () => {
+    const tool: ToolActivity = { ...read("notes/[secret-1].md"), toolName: "app__create_file" };
+    const text = show({ tools: [tool] }).textContent;
+    expect(text).toContain("sk-realvalue.md");
+    expect(text).not.toContain("[secret-1]");
   });
 });

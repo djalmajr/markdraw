@@ -191,7 +191,13 @@ function truncate(text: string, maxChars: number): string {
 export function buildSkillContextForPrompt(
   skills: DiscoveredSkillEntry[],
   prompt: string,
-  opts: { maxSkills?: number; maxChars?: number } = {},
+  opts: {
+    maxSkills?: number;
+    maxChars?: number;
+    /** Takes the secrets out before the cut, which can leave half of one that
+     *  nothing recognizes any more. */
+    scrub?: (text: string) => string;
+  } = {},
 ): string | undefined {
   const selected = selectSkillsForPrompt(skills, prompt, opts.maxSkills ?? 3);
   if (selected.length === 0) return undefined;
@@ -203,7 +209,7 @@ export function buildSkillContextForPrompt(
     const sourceLabel = source ? `${source.tool}/${source.scope}` : "unknown";
     return [
       `--- skill: ${skill.name} (${sourceLabel}) ---`,
-      truncate(skill.content.trim(), perSkill),
+      truncate((opts.scrub?.(skill.content) ?? skill.content).trim(), perSkill),
     ].join("\n");
   });
 

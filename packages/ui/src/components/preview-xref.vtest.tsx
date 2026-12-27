@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { createRoot, flush } from "solid-js";
@@ -57,6 +56,29 @@ async function renderLink(html: string, onUnresolvedFragment?: (id: string) => v
   await waitFor(() => expect(container.querySelector("a#xref")).not.toBeNull());
   return container.querySelector<HTMLAnchorElement>("a#xref")!;
 }
+
+it.each([
+  ["another document", '<h1 id="cl-5">Target</h1>', "cl-5"],
+  ["a link with the name of a file", '<h1 id="cl-5">Target</h1><a id="xref" href="other.md#cl-5">Link</a>', null],
+])("goes to a heading with a name that the app could use, from %s", async (_from, html, pendingFragment) => {
+  const reached: string[] = [];
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) { reached.push(this.textContent!); };
+  const onFragmentHandled = vi.fn();
+  const onNavigate = vi.fn();
+  try {
+    const { container } = render(() => (
+      <Preview {...defaults} html={html} currentFilePath="a.md" pendingFragment={pendingFragment} onFragmentHandled={onFragmentHandled} onNavigate={onNavigate} />
+    ));
+    await waitFor(() => expect(container.querySelector("h1")).not.toBeNull());
+    container.querySelector<HTMLElement>("a#xref")?.click();
+    await waitFor(() => expect(reached).toEqual(["Target"]));
+    expect(onFragmentHandled).toHaveBeenCalledTimes(pendingFragment ? 1 : 0);
+    expect(onNavigate).not.toHaveBeenCalled();
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
 
 it("rola até uma âncora presente sem chamar onUnresolvedFragment", async () => {
   const scrollIntoView = vi.fn();

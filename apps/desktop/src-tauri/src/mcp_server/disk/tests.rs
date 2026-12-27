@@ -762,3 +762,72 @@ fn the_mask_policy_governs_every_disk_output_and_search_matching() {
         "key [secret]\nnext"
     );
 }
+
+/// The forms of MRK-289 by the two tools that read a file, also a password that
+/// has its name on a later line than the one that is asked for.
+#[test]
+fn a_password_is_hidden_wherever_it_is_in_the_file() {
+    let f = Fixture::new();
+    f.write(
+        "a.env",
+        "login Zx81!Qw92 swordfish\r\nDB_PASSWORD=hunter2!x9\nurl: postgres://bob:hunter2@db/x\n{\"password\": \"Zx81!Qw92\"}\nPASSWORD=swordfish\nagain hunter2!x9\n",
+    );
+    let read = |from: usize, to: usize| {
+        f.call(
+            "read_file",
+            json!({"path":"a.env","start_line":from,"end_line":to}),
+        )
+        .unwrap()["content"]
+            .clone()
+    };
+    assert_eq!(
+        read(1, 6),
+        "login [secret] swordfish\r\nDB_PASSWORD=[secret]\nurl: postgres://bob:[secret]@db/x\n{\"password\": \"[secret]\"}\nPASSWORD=[secret]\nagain [secret]\n"
+    );
+    assert_eq!(read(1, 1), "login [secret] swordfish\r\n");
+    let search = |query: &str| {
+        f.call("search_workspace", json!({"query":query})).unwrap()["matches"].clone()
+    };
+    for secret in ["Zx81", "hunter2"] {
+        assert_eq!(search(secret), json!([]), "{secret}");
+    }
+    assert_eq!(search("login")[0]["text"], "login [secret] swordfish");
+}
+
+/// Two readings of a large file do not fit in the time of the tool. Then a value is
+/// hidden beside its name and after it, and not before.
+#[test]
+fn a_file_above_the_limit_is_read_once() {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let f = Fixture::new();
+    let head = "login Zx81!Qw92\npassword: \"Zx81!Qw92\"\nagain Zx81!Qw92\n";
+    let line = format!("{}\n", " ".repeat(1_000_000));
+    let mut text = head.to_owned();
+    while text.len() + line.len() <= LIMIT {
+        text.push_str(&line);
+    }
+    text.push_str(&" ".repeat(LIMIT - text.len()));
+    let root = confined::root(&f.dir.path().canonicalize().unwrap()).unwrap();
+    // The time of the tool is for the optimized program: here it takes longer.
+    let read = |name: &str| {
+        let args = ReadArgs {
+            _root_id: f.id.clone(),
+            path: name.into(),
+            start_line: Some(1),
+            end_line: Some(3),
+        };
+        read_file(&root, args, Instant::now() + Duration::from_secs(300), true).unwrap()["content"]
+            .clone()
+    };
+    f.write("at.md", &text);
+    assert_eq!(
+        read("at.md"),
+        "login [secret]\npassword: \"[secret]\"\nagain [secret]\n"
+    );
+    text.push(' ');
+    f.write("above.md", &text);
+    assert_eq!(
+        read("above.md"),
+        "login Zx81!Qw92\npassword: \"[secret]\"\nagain [secret]\n"
+    );
+}

@@ -1,4 +1,3 @@
-import "../lib/happy-dom-nodes.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSignal, flush } from "solid-js";
 import { cleanup, render } from "@solidjs/testing-library";
@@ -31,7 +30,7 @@ interface Restore {
 
 const BLOCK_TOPS = [0, 200, 400, 600, 800];
 const DOC = BLOCK_TOPS
-  .map((top, index) => `<p data-block="${index}" id="block-${index}">block ${index} @ ${top}</p>`)
+  .map((top, index) => `<p id="block-${index}">block ${index} @ ${top}</p>`)
   .join("");
 
 function rect(top: number, bottom: number): DOMRect {
@@ -61,7 +60,7 @@ function installLayout(scroller: HTMLElement, writes: number[]) {
     if (this.classList.contains("doc-body")) return rect(-state.top, 1000 - state.top);
     const parent = this.parentElement;
     if (parent?.classList.contains("doc-body")) {
-      const index = Number((this as HTMLElement).dataset.block ?? 0);
+      const index = Number(/^(?:block-|p)(\d+)$/.exec(this.id)?.[1] ?? 0);
       const top = (BLOCK_TOPS[index] ?? index * 200) - state.top;
       return rect(top, top + 100);
     }
@@ -475,7 +474,7 @@ describe("Preview — Classes da revisão de rolagem por aba", () => {
       mermaidCtl.hold = true;
       const source = "graph LR";
       const html = `<div class="mermaid">${source}</div>`
-        + [1, 2, 3, 4, 5].map((i) => `<p data-block="${i}" id="p${i}">parágrafo ${i}</p>`).join("");
+        + [1, 2, 3, 4, 5].map((i) => `<p id="p${i}">parágrafo ${i}</p>`).join("");
       const view = mountWithLayout({
         html,
         layout: (scroller, writes) => {

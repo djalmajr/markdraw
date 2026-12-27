@@ -76,7 +76,12 @@ use ai_index::{
 // (root-absolute paths, ES modules, importmaps, hash routing). Commands
 // imported by simple name so the IPC-contract check sees them registered.
 mod html_preview;
-use html_preview::{html_preview_clear_overlay, html_preview_register, html_preview_set_overlay};
+use html_preview::{
+    html_preview_clear_overlay, html_preview_register, html_preview_set_overlay, HtmlPreviewState,
+};
+// Which pages may give commands, and where the window may go.
+mod local_files;
+mod page_access;
 
 #[cfg(test)]
 mod http_body_reads;
@@ -91,10 +96,20 @@ mod hyprland;
 #[cfg(target_os = "linux")]
 mod media_guard;
 mod media_read;
+// Loads the page again when its process ends.
+#[cfg(target_os = "linux")]
+mod page_ends;
+// Takes Refresh out of the menu of the right button.
+#[cfg(any(windows, test))]
+mod page_menu;
 mod safe_write;
 // One operation at a time on a file, in the order the frontend asked.
 mod file_queue;
 use file_queue::Place;
+mod files_to_open;
+use files_to_open::{FilesToOpen, SentFile};
+mod unsaved_text;
+use unsaved_text::{Kept, Unsaved, UnsavedText};
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
 mod window_caps;
@@ -1800,11 +1815,43 @@ async fn window_capabilities() -> window_caps::WindowCapabilities {
         .unwrap_or(window_caps::WindowCapabilities::ALL)
 }
 
-/// Return command-line args passed to the process (for file-open on cold start).
+/// Return command-line args passed to the process (for file-open on cold start),
+/// until their file is open: a page that comes back must not open it again.
 /// On Windows/Linux, double-clicking an associated file passes the path as argv[1].
 #[tauri::command]
-fn get_startup_args() -> Vec<String> {
-    std::env::args().skip(1).collect()
+fn get_startup_args(files: tauri::State<'_, FilesToOpen>) -> Vec<String> {
+    files.startup()
+}
+
+/// The files of a second start that no page opened yet.
+#[tauri::command]
+fn files_sent_to_open(files: tauri::State<'_, FilesToOpen>) -> Vec<SentFile> {
+    files.take_sent()
+}
+
+#[tauri::command]
+fn file_opened(files: tauri::State<'_, FilesToOpen>, path: String) {
+    files.opened(&path);
+}
+
+/// The unsaved text of the page before this one. Null where nothing brings a
+/// page back (`page_ends.rs` is Linux only): the page then sends no list.
+#[tauri::command]
+fn unsaved_text_read(app: tauri::AppHandle) -> Option<Kept> {
+    #[cfg(target_os = "linux")]
+    let came_back = app.state::<page_ends::PageEnds>().take_came_back();
+    #[cfg(not(target_os = "linux"))]
+    let came_back = false;
+    cfg!(target_os = "linux").then(|| app.state::<UnsavedText>().read(came_back))
+}
+
+#[tauri::command]
+fn unsaved_text_replace(
+    kept: tauri::State<'_, UnsavedText>,
+    page: u64,
+    tabs: Vec<Unsaved>,
+) -> bool {
+    kept.replace(page, tabs)
 }
 
 /// An e2e run keeps its window out of the way. `scripts/run-e2e.sh` always
@@ -1893,8 +1940,19 @@ fn print_webview(webview: tauri::Webview) -> Result<(), String> {
     webview.print().map_err(|e| e.to_string())
 }
 
+/// The configuration that every window is made from.
+///
+/// The browser keys are off: on Windows F5 and Ctrl+R load the whole app again,
+/// and the text that was not saved is lost. WebView2 keeps the keys of moving and
+/// of editing text, and gives the others to the page. Only Windows has the
+/// setting. Here and not in `tauri.conf.json`, because the files of the dev and
+/// e2e apps replace its whole list of windows.
 pub(crate) fn tauri_context<R: tauri::Runtime>() -> tauri::Context<R> {
-    tauri::generate_context!()
+    let mut context: tauri::Context<R> = tauri::generate_context!();
+    for window in &mut context.config_mut().app.windows {
+        window.browser_accelerator_keys = false;
+    }
+    context
 }
 
 /// The opener plugin. In the AppImage, links go through `child_env`, so that
@@ -2050,7 +2108,7 @@ pub fn run() {
     }
 
     #[allow(unused_mut)]
-    let mut builder = tauri::Builder::default();
+    let mut builder = page_access::guard(tauri::Builder::default());
 
     // Dev-only: bind on 127.0.0.1 so the MCP bridge isn't exposed on the LAN.
     // Uses the plugin's default port (9223) so `@hypothesi/tauri-mcp-server`
@@ -2084,6 +2142,8 @@ pub fn run() {
             // When a second instance opens with file args, emit an event
             // so the frontend can navigate to the file.
             if let Some(path) = argv.get(1) {
+                // Kept too: no page hears the event while it is dead.
+                app.state::<FilesToOpen>().send(path.clone());
                 let _ = app.emit("open-file", path.clone());
             }
             // Focus the existing window and restore dock icon
@@ -2101,7 +2161,14 @@ pub fn run() {
 
     #[cfg(target_os = "linux")]
     {
-        builder = builder.plugin(media_guard::plugin());
+        builder = builder
+            .plugin(media_guard::plugin())
+            .manage(page_ends::PageEnds::default());
+    }
+
+    #[cfg(windows)]
+    {
+        builder = builder.plugin(page_menu::plugin());
     }
 
     // macOS activates every app it opens, whatever the window's `focus` says.
@@ -2133,7 +2200,10 @@ pub fn run() {
             // for live-state and approval events, before the endpoint can
             // accept a single call.
             match app.path().app_config_dir() {
-                Ok(directory) => registry.configure(&directory),
+                Ok(directory) => {
+                    registry.configure(&directory);
+                    app.state::<HtmlPreviewState>().keep_key_in(&directory);
+                }
                 Err(_) => eprintln!("Markdraw MCP settings directory unavailable; masking stays on"),
             }
             registry.attach_window(mcp_server::tauri_main(app.handle().clone()));
@@ -2192,6 +2262,12 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_decorations(false);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = page_ends::watch(&window) {
+                    eprintln!("The page is not watched, and stays dead if it ends: {error}");
+                }
+            }
             // Tell the front-end when the desktop switches between light and
             // dark (the Linux tray icon follows it). tao watches the
             // freedesktop portal and sets this GTK setting to match, here on
@@ -2213,22 +2289,17 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin_boxed(link_opener())
         .plugin(tauri_plugin_http::init())
-        // Serve `markdraw-preview://<token>/<path>` from a registered HTML
-        // file's directory (isolated origin; path-traversal guarded). See
-        // html_preview.rs for the isolation model.
-        .register_uri_scheme_protocol(html_preview::SCHEME, |ctx, request| {
-            html_preview::serve(ctx.app_handle(), request)
-        })
         .manage(std::sync::Arc::new(mcp_server::Registry::default()))
         .manage(Mutex::new(None::<mcp_server::AppEndpoint>))
         .manage(WindowMemory::default())
+        .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
+        .manage(UnsavedText::default())
         .manage(WatcherHolder(WatchSlot::new()))
         .manage(DirWatcherHolder(WatchSlot::new()))
         .manage(McpManager::default())
         .manage(HttpStreamManager::default())
         .manage(CliStreamManager::default())
         .manage(IndexManager::default())
-        .manage(html_preview::HtmlPreviewState::default())
         .invoke_handler(file_queue::in_order(tauri::generate_handler![
             mcp_set_roots,
             mcp_state_respond,
@@ -2245,6 +2316,10 @@ pub fn run() {
             read_file_bytes_confined,
             find_in_files,
             get_startup_args,
+            files_sent_to_open,
+            file_opened,
+            unsaved_text_read,
+            unsaved_text_replace,
             set_dock_visible,
             toggle_maximize_instant,
             window_is_maximized,
@@ -2314,6 +2389,8 @@ pub fn run() {
     }
 
     app.run(|_app, _event| {
+        #[cfg(target_os = "linux")]
+        _app.state::<page_ends::PageEnds>().on_run_event(&_event);
         if matches!(_event, tauri::RunEvent::Exit) {
             _app.state::<std::sync::Arc<mcp_server::Registry>>()
                 .shutdown();
@@ -2440,6 +2517,54 @@ mod tests {
 
         assert!(!config.app.windows[0].drag_drop_enabled);
         assert!(config.app.windows[1].drag_drop_enabled);
+    }
+
+    #[test]
+    fn no_window_of_the_app_has_the_keys_of_a_browser() {
+        let context = tauri_context::<tauri::test::MockRuntime>();
+        let windows = &context.config().app.windows;
+        let labels: Vec<_> = windows.iter().map(|window| &window.label[..]).collect();
+        assert_eq!(labels, ["main"]);
+        assert!(windows
+            .iter()
+            .all(|window| !window.browser_accelerator_keys));
+    }
+
+    /// A window that code makes with a builder does not come from there, and
+    /// F5 in it would load the app again.
+    #[test]
+    fn no_code_makes_another_window() {
+        fn makers(folder: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    makers(&path, found);
+                } else if name.ends_with(".rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // The tests of a file are its end.
+                    let app = text.split("mod tests {").next().unwrap();
+                    // In two parts, so that this line is not one of them.
+                    if app.contains(concat!("WindowBuilder", "::")) {
+                        found.push(name);
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        makers(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+            &mut found,
+        );
+        found.sort();
+        // Files that are only tests.
+        let only_tests = [
+            "command_tests.rs",
+            "http_body_reads.rs",
+            "save_file_copy_tests.rs",
+            "tests.rs",
+        ];
+        assert_eq!(found, only_tests);
     }
 
     #[test]

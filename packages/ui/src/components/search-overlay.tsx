@@ -170,7 +170,8 @@ export function SearchOverlay(props: SearchOverlayProps) {
         acceptNode(node) {
           const parent = node.parentElement;
           if (!parent) return NodeFilter.FILTER_REJECT;
-          if (parent.closest(".search-overlay")) return NodeFilter.FILTER_REJECT;
+          // The drawing that only the paper shows is a second copy of the diagram.
+          if (parent.closest(".search-overlay, .print-diagram")) return NodeFilter.FILTER_REJECT;
           if (parent.tagName === "SCRIPT" || parent.tagName === "STYLE") return NodeFilter.FILTER_REJECT;
           return NodeFilter.FILTER_ACCEPT;
         },

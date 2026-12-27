@@ -6,6 +6,13 @@ import type { TauriFixtures } from "e2e-tauri";
 /** Finds the Excalidraw iframe through any shadow root, as `frame`. */
 export const WITH_FRAME = `const find = (root) => { for (const el of root.querySelectorAll('*')) { if (el.tagName === 'IFRAME' && el.contentDocument?.querySelector('.excalidraw')) return el; const inner = el.shadowRoot && find(el.shadowRoot); if (inner) return inner; } return null; }; const frame = find(document);`;
 
+/** Page code: a function that tells whether the canvas shows `count` shapes. */
+const showsShapes = (count: number) => `(async () => { ${WITH_FRAME}
+  const host = frame?.closest('z-frame') ?? frame?.getRootNode().host;
+  const scene = await host?.getScene?.().catch(() => null);
+  return scene?.elements.length === ${count};
+})`;
+
 /**
  * The ids of the elements in the file. The app writes a file in place (MRK-204),
  * so a read can meet it empty for an instant: that is a value like any other,
@@ -25,17 +32,18 @@ export const elementIds = (path: string): string[] => {
  * the browser does not know, so it is a no-op here. `after` is code of the page
  * that runs right after the release, before the drawing is written.
  *
- * The guest does not report what is drawn in the first 600 ms after it loads
- * a file (MRK-187), so the drawing starts later than that.
+ * With `shown`, the drawing starts in the moment when the canvas shows that many
+ * shapes. The wait is in the page: a round trip of the test takes longer.
  */
-export const drawRectangle = (tauri: TauriFixtures["tauri"], after = "") =>
+export const drawRectangle = (tauri: TauriFixtures["tauri"], after = "", shown?: number) =>
   tauri.evalJs(
-    `(async () => { ${WITH_FRAME}
+    `(async () => { ${shown === undefined ? "" : `const isShown = ${showsShapes(shown)};
+      for (let i = 0; i < 2000 && !(await isShown()); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));`}
+      ${WITH_FRAME}
       if (!frame) throw new Error('no Excalidraw frame');
       const doc = frame.contentDocument, win = frame.contentWindow;
       const canvas = doc.querySelector('canvas.interactive');
       if (!canvas) throw new Error('no interactive canvas');
-      await new Promise((resolve) => setTimeout(resolve, 1000));
       canvas.setPointerCapture = () => {};
       canvas.releasePointerCapture = () => {};
       const pause = () => new Promise((resolve) => setTimeout(resolve, 60));

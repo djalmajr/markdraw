@@ -391,6 +391,23 @@ function setChatMessages(sessionId: string, messages: PersistedChatMessage[]): v
   writeWithQuotaGuard(messagesKey(sessionId), JSON.stringify(validated));
 }
 
+/** Write the messages of a session again after a file of them got a new name.
+ *  No text of the person is new in them, so nothing is lost for it: with no
+ *  room, an error, or another number of messages stored (some cannot be read,
+ *  or were never saved), what is stored stays as it is, and no other session is
+ *  evicted. Never throws. Returns whether the new names are stored. */
+function rewriteChatMessages(sessionId: string, messages: PersistedChatMessage[]): boolean {
+  try {
+    const stored = safeJsonParse(localStorage.getItem(messagesKey(sessionId)), ChatMessagesWrapperSchema);
+    const validated = tryParse(v.array(PersistedChatMessageSchema), capMessages(messages));
+    if (!validated || stored?.length !== validated.length) return false;
+    localStorage.setItem(messagesKey(sessionId), JSON.stringify(validated));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function deleteChatMessages(sessionId: string): void {
   localStorage.removeItem(messagesKey(sessionId));
 }
@@ -471,6 +488,7 @@ export {
   groupChatSessions,
   hasStoredChatMessages,
   isQuotaError,
+  rewriteChatMessages,
   searchChatSessions,
   setChatMessages,
   setChatSessionsIndex,

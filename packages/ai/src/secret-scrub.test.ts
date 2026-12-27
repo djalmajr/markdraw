@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import forms from "./secret-forms.vectors.json";
 import vectors from "./secret-scrub.vectors.json";
-import { replaceUnrestoredPlaceholders, restoreSecrets, scrubSecrets } from "./secret-scrub.ts";
+import { hideInPiece, replaceUnrestoredPlaceholders, restoreSecrets, scrubSecretParts, scrubSecrets, withoutCutSecret } from "./secret-scrub.ts";
 
 // The nonce is random per map, so every assertion goes through this shape
 // instead of a hardcoded placeholder string.
@@ -137,4 +138,68 @@ describe("shared Rust/TS secret vectors", () => {
       expect(restoreSecrets(text, map)).toBe(vector.input);
     });
   }
+});
+
+// The same table is read by `mcp_server/scrub/forms.rs`. A `¦` keeps a made-up key from
+// having the shape of a real one in the file; it is in no text.
+describe("the forms of a password or key, as in Rust (MRK-289)", () => {
+  it.each(forms.map((form) => [form.form, form.name, form] as const))("%s: %s", (_form, _name, { input, expected, masked, cut }) => {
+    const real = input.replaceAll("¦", "");
+    if (cut) {
+      // Here the start of a secret goes, and no marker stands for it.
+      expect(withoutCutSecret(real)).toBe(masked ? expected.replace("[secret]", "") : real);
+      return;
+    }
+    const map = new Map<string, string>();
+    const { text } = scrubSecrets(real, map);
+    expect(text.replace(/\[secret-[a-z0-9]{8}-\d+\]/g, "[secret]")).toBe(expected);
+    expect(map.size > 0).toBe(masked);
+    expect(restoreSecrets(text, map)).toBe(real);
+    expect(scrubSecrets(text, map).text).toBe(text);
+  });
+});
+
+describe("a piece of a text (MRK-289)", () => {
+  const FILE = "a\npassword: hunter2!x9\n\nPASSWORD=swordfish and swordfish\nend";
+  const pieceOf = (piece: string, at?: number) => {
+    const map = new Map<string, string>();
+    const whole = scrubSecrets(FILE, map).text;
+    const hidden = hideInPiece(piece, whole, (text) => restoreSecrets(text, map), at);
+    return hidden?.replace(/\[secret-[a-z0-9]{8}-(\d+)\]/g, "[$1]");
+  };
+
+  it.each([
+    ["the end of a value", "x9\n\nPASSWORD", "[1]\n\nPASSWORD"],
+    ["the start of a value", "password: hunt", "password: [1]"],
+    ["the middle of a value", "nter2", "[1]"],
+    ["a value with no name, and other white space", "hunter2!x9 PASSWORD=swordfish and", "[1] PASSWORD=[2] and"],
+    ["one place of two has the name", "swordfish", "[2]"],
+    ["a later place is in a value, and an earlier one is not", "s", "s"],
+    ["nothing of a secret", "and swordfish\nend", "and swordfish\nend"],
+    ["another text", "hunter3", undefined],
+    ["only white space", " \n", " \n"],
+  ])("%s", (_name, piece, expected) => {
+    expect(pieceOf(piece)).toBe(expected!);
+  });
+
+  it("only the place that is known counts, and a wrong one does not", () => {
+    expect(pieceOf("swordfish", FILE.lastIndexOf("swordfish"))).toBe("swordfish");
+    expect(pieceOf("swordfish", FILE.indexOf("swordfish"))).toBe("[2]");
+    expect(pieceOf("swordfish", 3)).toBe("[2]");
+  });
+
+  it("all of a long text with many secrets, in linear time", () => {
+    const text = Array.from({ length: 40_000 }, (_, i) => `PASSWORD=Pass${i}word!x and some words\n`).join("");
+    const map = new Map<string, string>();
+    const whole = scrubSecrets(text, map).text;
+    const start = performance.now();
+    expect(hideInPiece(text, whole, (part) => restoreSecrets(part, map), 0)).toBe(whole);
+    expect(performance.now() - start).toBeLessThan(3_000);
+  });
+
+  it("a value in an earlier part than its name", () => {
+    const map = new Map<string, string>();
+    const parts = scrubSecretParts(["login Zx81!Qw92", 'password: "Zx81!Qw92"'], map);
+    expect(parts.map((part) => part.replace(/-[a-z0-9]{8}-1\]/, "]"))).toEqual(["login [secret]", 'password: "[secret]"']);
+  });
 });

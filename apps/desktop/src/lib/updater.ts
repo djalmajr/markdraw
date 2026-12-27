@@ -111,6 +111,17 @@ export function _devSetDownloadProgress(value: DownloadProgress | null): void {
   setDownloadProgress(value);
 }
 
+// Not on `window`: there, an element of a document with that id would answer.
+let updating = false;
+
+// For the tests: the app that ran an update to its end does not come back.
+export function _devSetUpdating(value: boolean): void {
+  updating = value;
+}
+
+/** An update is on its way, and closes the window by itself. */
+export const isUpdating = (): boolean => updating;
+
 /**
  * Download + install a pending update, driving the progress signal. Exported so
  * the failure-recovery path is unit-testable.
@@ -136,7 +147,7 @@ export async function installUpdate(
   const downloadTimeoutMs = options.downloadTimeoutMs ?? UPDATE_DOWNLOAD_TIMEOUT_MS;
   const isOperationActive = () => downloadInFlight && operationId === installOperationId;
   const markUpdating = (v: boolean) => {
-    (window as unknown as { __markdraw_updating?: boolean }).__markdraw_updating = v;
+    updating = v;
   };
   // Let the close-to-tray handler actually close the window so relaunch works.
   markUpdating(true);

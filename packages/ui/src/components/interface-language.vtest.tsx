@@ -1,7 +1,6 @@
 // The texts of the interface follow the language of the app (MRK-93, MRK-92).
 // Each case mounts the real component, opens what a person can leave open
 // (a menu, a palette, a tooltip) and changes the language twice and back.
-import "../lib/happy-dom-nodes.ts";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";

@@ -13,9 +13,10 @@ import type { AIChatMode } from "@markdraw/core/ai-prefs.ts";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
 import { expandSlashCommand, type SlashCommandDef } from "@markdraw/ai/slash-commands.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
-import type { AiChatStore, QueuedMessage } from "../composables/create-ai-chat-store.ts";
-import type { AiContextItem, AiInlineReference } from "../composables/ai-context.ts";
+import type { AiChatStore, ChatTurn, QueuedMessage } from "../composables/create-ai-chat-store.ts";
+import type { AiContextItem, AiFollow, AiInlineReference } from "../composables/ai-context.ts";
 import {
+  followTokens,
   getAiDraftRegistry,
   itemKey,
   joinDrafts,
@@ -246,7 +247,15 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   // ── Edit-and-resend (a past user turn loaded into the composer) ─────────
   // The draft it takes the place of waits in the draft registry.
-  const [editing, setEditing] = createSignal<Pick<AiParkedEdit, "brought" | "index" | "original"> | null>(null);
+  const [editing, setEditing] = createSignal<Pick<AiParkedEdit, "brought" | "document" | "index" | "original"> | null>(null);
+  // During an edit the document of the field is the one of the message, whatever
+  // is open; it changes only when the person takes it out. Else, the open one.
+  /** The document of the chip of the field, or null. */
+  const fieldDocument = createMemo(() => {
+    const document = editing()?.document;
+    if (document === undefined) return props.activeFileContext ?? null;
+    return document && (props.store.documentPlace?.(document) ?? document);
+  });
 
   /** Whether the message of an edit is still in the conversation of `store`. */
   const isStillThere = (store: AiChatStore, edit: { index: number; original: string }): boolean => {
@@ -291,7 +300,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
           firstRun = false;
           if (first || from !== store) {
             detachComposer();
-            detachComposer = draftRegistry.attach(store.sessionId, receiveDraft);
+            detachComposer = draftRegistry.attach(store.sessionId, receiveDraft, followMove);
             // The wait after a double press is for the text that was here.
             filledAt = -Infinity;
           }
@@ -364,7 +373,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       (item) => !items.includes(item) && !attached.some(({ id }) => id === item.id),
     );
     draftRegistry.attachItems(props.store.sessionId, [...brought, ...items]);
-    setEditing({ index, original: content, brought });
+    setEditing({ index, original: content, brought, document: sent?.document });
     setInlineRefs(refs);
     filledAt = performance.now();
     textarea?.focus();
@@ -469,7 +478,8 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       readFailedMentions(draft);
       const tracked = takeTokens(text);
       scrollerController.scrollToEnd();
-      void props.store.editAndResend(edit.index, text, { draft });
+      const { document } = edit;
+      void props.store.editAndResend(edit.index, text, { draft, ...(document !== undefined ? { document } : {}) });
       releaseSentItems(tracked);
       dropBrought();
       // After the send took its items: the ones of the draft that comes back
@@ -850,7 +860,11 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
    *  caret of the draft. */
   function restoreDraft(store: AiChatStore): AiParkedDraft["caret"] {
     const edit = draftRegistry.takeEdit(store.sessionId, (parked) => isStillThere(store, parked));
-    setEditing(edit ? { index: edit.index, original: edit.original, brought: edit.brought } : null);
+    setEditing(
+      edit
+        ? { index: edit.index, original: edit.original, brought: edit.brought, document: edit.document }
+        : null,
+    );
     const draft = edit ?? draftRegistry.take(store.sessionId);
     joinedCommands = draft?.commands ?? [];
     if (!draft) {
@@ -901,6 +915,16 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
       if (joined.caret) textarea?.setSelectionRange(joined.caret[0], joined.caret[1]);
     });
     return true;
+  }
+
+  /** A file or a folder was renamed or moved: the mentions in the field are of
+   *  it still. The words stay as they were written. */
+  function followMove(follow: AiFollow, attached: readonly AiContextItem[]): void {
+    setInlineRefs((refs) => {
+      const tokens = [...refs].map(([token, ref]) => ({ token, ref }));
+      return new Map(followTokens(tokens, attached, follow).map(({ token, ref }) => [token, ref]));
+    });
+    setEditing((edit) => edit && { ...edit, brought: edit.brought.map(follow) });
   }
 
   // (The mount restore lives in the switch effect's deferred first run above:
@@ -1023,7 +1047,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   /** True when `file` is the document of the active-file chip. */
   function isActiveFile(file: { kind?: string; path?: string; rootId?: string }): boolean {
-    const active = props.activeFileContext;
+    const active = fieldDocument();
     return (
       !!active &&
       file.kind !== "folder" &&
@@ -1036,7 +1060,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   /** "Remove from context" on the chip of the active file. The chip stands for
    *  the file however it got into the context, so its mention goes too: after
    *  this the file is not sent (MRK-65). A mention token stays in the text as
-   *  plain words. */
+   *  plain words. In an edit it leaves the edit only. */
   function removeActiveFile(): void {
     const kept = new Map(inlineRefs());
     for (const [token, ref] of inlineRefs()) {
@@ -1049,7 +1073,9 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     for (const item of props.contextItems ?? []) {
       if (isActiveFile(item)) props.onRemoveContext?.(item.id);
     }
-    props.onDismissActiveFile?.();
+    const edit = editing();
+    if (edit && edit.document !== undefined) setEditing({ ...edit, document: null });
+    else props.onDismissActiveFile?.();
   }
 
   /** Identities hidden from the chips bar: items represented by a live inline
@@ -1079,6 +1105,10 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   // supplies the same projection used by getContext; the fallback covers a
   // standalone panel with explicit items but no active-send metadata.
   const documentCount = createMemo(() => {
+    if (editing()?.document !== undefined) {
+      const others = (props.contextItems ?? []).filter((item) => item.kind === "file" && !isActiveFile(item));
+      return others.length + (fieldDocument() ? 1 : 0);
+    }
     const sent = props.sentContextItems?.() ?? getSentContextItems(null, props.contextItems ?? []);
     return sent.filter((item) => item.kind === "file").length;
   });
@@ -1255,7 +1285,14 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
     let token = `@${file.label}`;
     const tracked = inlineRefs().get(token);
     if (tracked && !(tracked.kind === "mention" && isSameMentionEntry(tracked.entry, file))) {
-      token = `@${file.rootLabel ? `${file.rootLabel}/` : ""}${file.path}`;
+      const longer = `@${file.rootLabel ? `${file.rootLabel}/` : ""}${file.path}`;
+      token = longer;
+      // The words of a file that was renamed since stay, and can be these.
+      const isTaken = (): boolean => {
+        const other = inlineRefs().get(token);
+        return !!other && !(other.kind === "mention" && isSameMentionEntry(other.entry, file));
+      };
+      for (let n = 2; isTaken(); n += 1) token = `${longer}-${n}`;
     }
     const before = input()
       .slice(0, caret)
@@ -1376,6 +1413,13 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
 
   const [dragOver, setDragOver] = createSignal(false);
 
+  /** A text selected in a file shows its name with the lines, like its chip: a
+   *  row shows the path when there is one, and that is the whole file. */
+  const rowContext = (context: ChatTurn["context"]): ChatTurn["context"] =>
+    context?.map(({ path, ...item }) =>
+      path === undefined || item.kind === "selection" ? item : { ...item, path },
+    );
+
   const hasConversation = (): boolean =>
     props.store.messages().length > 0 || props.store.streaming();
 
@@ -1384,7 +1428,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
   const displayed = (text: string): string => props.displayText?.(text) ?? text;
 
   const hasContext = (): boolean =>
-    !!props.activeFileContext || visibleContextItems().length > 0;
+    !!fieldDocument() || visibleContextItems().length > 0;
 
   const allModels = (): { value: string; label: string }[] =>
     (props.modelGroups ?? []).flatMap((g) => g.models);
@@ -1437,7 +1481,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
               {(msg, i) => (
                 <AiMessage
                   content={displayed(msg.content)}
-                  context={msg.context}
+                  context={rowContext(msg.context)}
                   displayText={props.displayText}
                   role={msg.role}
                   tools={msg.tools}
@@ -1563,7 +1607,7 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
         </Show>
         <Show when={hasContext()}>
           <div class="ai-context-bar">
-            <Show when={props.activeFileContext}>
+            <Show when={fieldDocument()}>
               {(ctx) => (
                 <span class="ai-context-chip ai-context-chip-active" title={ctx().label}>
                   <IconFileText width={12} height={12} />
@@ -1737,7 +1781,12 @@ export function AiPanel(props: AiPanelProps): JSX.Element {
             />
           </div>
           <InputGroupAddon align="block-end" class="justify-end">
-            <ContextUsage store={props.store} contextLimit={props.contextLimit} text={input()} />
+            <ContextUsage
+              store={props.store}
+              contextLimit={props.contextLimit}
+              document={editing()?.document}
+              text={input()}
+            />
             <Show
               when={props.store.streaming()}
               fallback={
@@ -1966,6 +2015,8 @@ const toolChars = (tool: AITool): number =>
 function ContextUsage(props: {
   store: AiChatStore;
   contextLimit?: number;
+  /** The one of an edit in progress. */
+  document: AiParkedEdit["document"];
   text: string;
 }): JSX.Element {
   const [system, setSystem] = createSignal(0);
@@ -1998,7 +2049,7 @@ function ContextUsage(props: {
     latest += 1;
   });
 
-  const size = createMemo(() => props.store.requestSize(props.text));
+  const size = createMemo(() => props.store.requestSize(props.text, props.document));
   const attached = (): number => estTokens(size().context);
   // The reply in course goes back to the model at each step, with what its
   // calls answered.

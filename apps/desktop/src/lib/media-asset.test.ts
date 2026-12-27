@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { mockConvertFileSrc } from "@tauri-apps/api/mocks";
 import {
   fetchMediaBytes,
+  fileAddress,
   hasDotComponent,
   mimeForPath,
   readConfinedBytes,
@@ -24,6 +26,31 @@ function makeDeps(bytes: Uint8Array = new Uint8Array([1, 2, 3])) {
   };
   return { deps, calls, converted };
 }
+
+describe("fileAddress", () => {
+  // `convertFileSrc` of Tauri itself. The hosts are the ones of local_files.rs.
+  it.each([
+    ["Linux x86_64", "linux", "/a b/ção.png", "asset://localhost/%2Fa%20b%2F%C3%A7%C3%A3o.png"],
+    ["MacIntel", "macos", "/a.png", "asset://localhost/%2Fa.png"],
+    ["Win32", "windows", "C:\\a\\b.png", "http://asset.page.localhost/C%3A%5Ca%5Cb.png"],
+  ])("makes the address that the app serves on %s", (platform, system, path, address) => {
+    const scope = globalThis as unknown as Record<string, unknown>;
+    const before = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+    const window = scope.window;
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform } });
+    scope.window = globalThis;
+    try {
+      mockConvertFileSrc(system);
+      expect(fileAddress(path)).toBe(address);
+      // The viewer and the reader of a PDF use it when they are given nothing else.
+      expect(routeMediaAsset(path.slice(0, 1), path.slice(1))).toMatchObject({ kind: "asset" });
+    } finally {
+      Object.defineProperty(globalThis, "navigator", before);
+      scope.window = window;
+      delete scope.__TAURI_INTERNALS__;
+    }
+  });
+});
 
 describe("hasDotComponent", () => {
   it("flags any dot-prefixed component, in the root or the relative part", () => {

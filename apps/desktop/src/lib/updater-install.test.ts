@@ -1,8 +1,5 @@
 import { describe, expect, it, mock } from "bun:test";
 
-// `installUpdate` flips `window.__markdraw_updating`; bun has no DOM, so stub it.
-(globalThis as unknown as { window?: Record<string, unknown> }).window ??= {};
-
 // Same Resource/Channel stubbing rationale as updater-drain.test.ts.
 mock.module("@tauri-apps/api/core", () => ({
   // bun shares module mocks across test files: keep every export a module
@@ -30,10 +27,9 @@ mock.module("@tauri-apps/plugin-dialog", () => ({
   },
 }));
 
-import { installUpdate, useDownloadProgress } from "./updater.ts";
+import { installUpdate, isUpdating, useDownloadProgress } from "./updater.ts";
 import type { DownloadEvent, DownloadOptions } from "@tauri-apps/plugin-updater";
 
-const win = () => (globalThis as unknown as { window: Record<string, unknown> }).window;
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe("installUpdate failure recovery", () => {
@@ -52,7 +48,7 @@ describe("installUpdate failure recovery", () => {
     // Bar cleared → the dialog restores Install/Later so the user can retry.
     expect(useDownloadProgress()).toBeNull();
     // Close-to-tray override undone (no relaunch happened).
-    expect(win().__markdraw_updating).toBe(false);
+    expect(isUpdating()).toBe(false);
     // The failure was surfaced, not swallowed silently.
     expect(messageCalls.length).toBe(1);
     expect(messageCalls[0]).toContain("network died");
@@ -211,7 +207,7 @@ describe("installUpdate failure recovery", () => {
     await installUpdate(update, { beforeInstall: async () => false });
     expect([installCalls.length, relaunchCalls.length, messageCalls.length]).toEqual([0, 0, 0]);
     expect(useDownloadProgress()).toBeNull();
-    expect(win().__markdraw_updating).toBe(false);
+    expect(isUpdating()).toBe(false);
     await installUpdate(update, { beforeInstall: async () => true });
     expect([installCalls.length, relaunchCalls.length]).toEqual([1, 1]);
   });

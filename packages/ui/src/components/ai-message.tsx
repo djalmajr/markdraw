@@ -1,4 +1,5 @@
 import {
+  createContext,
   createEffect,
   createMemo,
   createSignal,
@@ -6,6 +7,7 @@ import {
   onCleanup,
   Show,
   untrack,
+  useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
@@ -69,10 +71,14 @@ const READ_ONLY_TOOL_NAMES = new Set([
   "read_active_doc",
 ]);
 
+/** Takes the secrets of the person out of an address in an answer. The host
+ *  gives it around the app: `content` comes here with the real values in it. */
+export const ChatAddressGuard = createContext<(address: string) => string>((address) => address);
+
 export interface AiMessageProps {
   content: string;
-  /** Display-only transform applied to tool output text (e.g. restore
-   *  scrubbed secret placeholders). The host already transforms `content`. */
+  /** Display-only transform applied to the reasoning, the tool titles, paths and
+   *  output (e.g. restore scrubbed secret placeholders). The host already transforms `content`. */
   displayText?: (text: string) => string;
   role: "user" | "assistant";
   /** True for the in-flight assistant turn — renders a streaming cursor. */
@@ -464,6 +470,7 @@ function answeredError(tool: ToolActivity): boolean {
 function changedFiles(
   tools: ToolActivity[],
   openFile: ((file: ChatFileLocation) => void) | undefined,
+  display: (text: string) => string,
 ): FileTreeEntry[] {
   const seen = new Set<string>();
   const files: FileTreeEntry[] = [];
@@ -477,7 +484,7 @@ function changedFiles(
           ? "modified"
           : undefined;
     if (!status) continue;
-    const path = normalizeFileTreePath(toolTargetPath(tool));
+    const path = normalizeFileTreePath(display(toolTargetPath(tool)));
     if (!path) continue;
     // One row for one file. The recorded place says which file it is; without
     // one, the same words of two servers can be two files.
@@ -594,6 +601,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
   const hasContent = (): boolean => visibleContent().trim().length > 0;
   const contextItems = (): ChatTurnContextItem[] => props.context ?? [];
   const display = (text: string): string => props.displayText?.(text) ?? text;
+  const hideInAddress = useContext(ChatAddressGuard);
 
   // Per-run stats for the hover bar — arrows + compact numbers only (no i18n),
   // with the raw token counts in the title. Hidden unless a token count exists.
@@ -616,7 +624,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
   };
 
   const segments = createMemo(() => partitionTools(props.tools ?? []));
-  const files = createMemo(() => changedFiles(props.tools ?? [], props.onOpenFile));
+  const files = createMemo(() => changedFiles(props.tools ?? [], props.onOpenFile, display));
   const reasoningDurationSeconds = (): number | undefined => {
     if (props.streaming) {
       const startedAt = props.reasoningStartedAt;
@@ -682,7 +690,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
         const raw = raws[index]!;
         const rejected = isRejectedTool(tool);
         const base: ChainOfThoughtStep = {
-          title: toolStepTitle(tool),
+          title: display(toolStepTitle(tool)),
           // `pending` is the trace's muted state: a declined step neither
           // succeeded (check) nor failed (alert, counted in the header).
           status: rejected || tool.status === "interrupted"
@@ -764,7 +772,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
       <div>
         <Tool
           state={state}
-          title={`${toolActivityTargetLabel(tool)}${sourceSuffix}`}
+          title={`${display(toolActivityTargetLabel(tool))}${sourceSuffix}`}
           icon={toolActivityIcon(tool)}
           streaming={
             rejected || tool.status === "interrupted"
@@ -838,7 +846,7 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
             <Show when={props.reasoning}>
               {(text) => (
                 <Reasoning
-                  text={text()}
+                  text={display(text())}
                   streaming={!!props.streaming}
                   durationSeconds={liveReasoningSeconds()}
                   showDurationWhileStreaming
@@ -878,8 +886,8 @@ export function AiMessage(props: AiMessageProps): JSX.Element {
                 class="ai-markdown"
                 innerHTML={
                   props.streaming
-                    ? renderStreamingChatMarkdown(visibleContent())
-                    : renderChatMarkdown(visibleContent())
+                    ? renderStreamingChatMarkdown(visibleContent(), { hideInAddress })
+                    : renderChatMarkdown(visibleContent(), { hideInAddress })
                 }
               />
             </Show>

@@ -23,6 +23,7 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { isAdocFile, isMdFile } from "@markdraw/core/utils.ts";
+import { closestInApp } from "../lib/app-elements.ts";
 import { asciidoc } from "../lib/adoc-language.ts";
 
 /** The markdown language config used for .md/.adoc buffers (and as the
@@ -699,7 +700,7 @@ export function Editor(props: EditorProps) {
       if (e.defaultPrevented) return;
 
       const active = document.activeElement as HTMLElement | null;
-      const inEditorPanel = !!active?.closest(".editor-panel");
+      const inEditorPanel = !!closestInApp(active, ".editor-panel");
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && (view?.hasFocus || inEditorPanel)) {
         e.preventDefault();

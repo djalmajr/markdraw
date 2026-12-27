@@ -8,7 +8,8 @@
 import { slugifyTitle } from "@markdraw/ui/lib/chat-export.ts";
 
 export interface PlanArtifactDeps {
-  /** Map session `[secret-N]` placeholders back to their real values. */
+  /** Map session `[secret-N]` placeholders back to their real values, and
+   *  label the ones of an earlier session: no placeholder goes to a file. */
   restoreSecrets: (text: string) => string;
   /** Write content to an ABSOLUTE path (parent dirs are created). */
   writeFile: (path: string, content: string) => Promise<void>;

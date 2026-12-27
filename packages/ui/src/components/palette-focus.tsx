@@ -1,4 +1,5 @@
 import { createEffect } from "solid-js";
+import { closestInApp, findInApp } from "../lib/app-elements.ts";
 
 const PANEL = ".quick-open-backdrop";
 
@@ -9,8 +10,8 @@ let lastOrigin: Element | null = null;
  *  an item of a menu, goes back to where the first one came from. */
 function currentOrigin(): Element | null {
   const active = document.activeElement;
-  if (active?.closest(PANEL)) return lastOrigin;
-  const trigger = active?.closest('[role="menu"]')?.getAttribute("aria-labelledby");
+  if (closestInApp(active, PANEL)) return lastOrigin;
+  const trigger = closestInApp(active, '[role="menu"]')?.getAttribute("aria-labelledby");
   return (trigger ? document.getElementById(trigger) : null) ?? active;
 }
 
@@ -23,7 +24,7 @@ function isUsable(target: Element | null | undefined): target is HTMLElement {
 
 /** The editor of the active pane, else the document it shows. */
 function documentTarget(): HTMLElement | null {
-  const pane = document.querySelector(".pane-view-active") ?? document;
+  const pane = findInApp(document, ".pane-view-active") ?? document;
   const selection = document.getSelection();
   const selected = selection && !selection.isCollapsed ? selection.anchorNode?.parentElement : null;
   // The focus on the editor would drop a selection made in the document.
@@ -74,7 +75,7 @@ export function createPaletteFocus(isOpen: () => boolean) {
       wasOpen = open;
       if (!closed) return;
       const active = document.activeElement;
-      if (!active || active === document.body || active.closest(PANEL)) giveBack(origin);
+      if (!active || active === document.body || closestInApp(active, PANEL)) giveBack(origin);
     },
   );
 

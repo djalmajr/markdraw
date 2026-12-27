@@ -1309,6 +1309,7 @@ describe("the tools that the app gives to a chat turn (MRK-240)", () => {
       mcpBridge: bridge,
       scrubAi: (text: string) => text,
       restoreAi: (text: string) => text,
+      aiSecrets: { wasSeen: () => false },
       state: { editorContent: () => "the open document", selectedFile: () => ({ path: "a.md" }) },
       activeExcalidrawFrame: () => null,
       rootPaths: () => new Map([["r", "/ws"]]),

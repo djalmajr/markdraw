@@ -7,6 +7,12 @@
 // markdown-it's default link validator already blocks `javascript:`/`vbscript:`
 // URLs. That's the standard safe config for rendering LLM output — no separate
 // sanitizer pass needed.
+//
+// An answer is a text from outside, also when the model is honest: what it read
+// can tell it to write an address. So the chat loads nothing by itself (an image
+// of another place is its text and a link), and an address never has a secret of
+// the person in it: see `ChatMarkdownOptions.hideInAddress`. The preview of
+// documents has its own renderer (packages/core) and is not touched by this.
 
 import MarkdownIt from "markdown-it";
 import { isSupportedFile } from "@markdraw/core/utils.ts";
@@ -17,6 +23,51 @@ const md = new MarkdownIt({
   linkify: true, // turn bare URLs into links
   breaks: true, // treat single newlines as <br> (chat-friendly)
 });
+
+export interface ChatMarkdownOptions {
+  /** Takes the secrets out of an address (a link, an image, a path) before it
+   *  is written. The text around it is shown as it is. */
+  hideInAddress?: (address: string) => string;
+}
+
+/** Of the text that is being rendered now: rendering is one synchronous call. */
+let hideInAddress: (address: string) => string = (address) => address;
+
+// Every address that markdown-it takes from the text passes the first of these,
+// and the text of a bare address the second. Before the encoding, which would
+// change a secret enough not to be known any more.
+const { normalizeLink, normalizeLinkText } = md;
+md.normalizeLink = (url) => normalizeLink(hideInAddress(url));
+md.normalizeLinkText = (url) => normalizeLinkText(hideInAddress(url));
+
+/** Whether an image comes with the text (`data:`) or from the app itself: a path
+ *  with no host, or the protocol of the files of the open folders. */
+function isLocalImage(src: string): boolean {
+  if (/^(?:data:image\/|asset:\/\/localhost\/)/i.test(src)) return true;
+  // The page is http(s) in some systems and has its own scheme in others, and a
+  // browser reads `/\\host` and `http:host` in ways that depend on it.
+  return ["https://app.invalid/a/", "http://app.invalid/a/", "app://app.invalid/a/"].every((page) => {
+    try {
+      const url = new URL(src, page);
+      return url.protocol === new URL(page).protocol && url.host === "app.invalid";
+    } catch {
+      return false;
+    }
+  });
+}
+
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]!;
+  const src = String(token.attrGet("src") ?? "");
+  const alt = self.renderInlineAsText(token.children ?? [], options, env);
+  if (isLocalImage(src)) {
+    token.attrSet("alt", alt);
+    return self.renderToken(tokens, idx, options);
+  }
+  const href = src.startsWith("//") ? `https:${src}` : src;
+  const { escapeHtml } = md.utils;
+  return `${alt ? `${escapeHtml(alt)} ` : ""}<a href="${escapeHtml(href)}">${escapeHtml(normalizeLinkText(href))}</a>`;
+};
 
 const DOC_PATH_RE =
   /(?:\.{1,2}\/|\/)?(?:[\w@~.-]+\/)+[\w@~.-]+\.(?:adoc\.txt|asciidoc|markdown|mdown|adoc|asc|ad|md)(?::\d+(?::\d+)?)?(?:#[\w%.-]+)?/gi;
@@ -95,7 +146,7 @@ function linkDocumentPaths(state: any): void {
           nextChildren.push(t);
         }
         const open = new state.Token("link_open", "a", 1);
-        open.attrSet("href", candidate);
+        open.attrSet("href", hideInAddress(candidate));
         nextChildren.push(open);
         const label = new state.Token("text", "", 0);
         label.content = candidate;
@@ -136,15 +187,21 @@ md.renderer.rules.code_inline = (tokens, idx, options, env, self) => {
   DOC_PATH_RE.lastIndex = 0;
   if (DOC_PATH_RE.test(content) && isDocumentPathCandidate(content)) {
     const escaped = md.utils.escapeHtml(content);
-    const href = md.utils.escapeHtml(content);
+    const href = md.utils.escapeHtml(hideInAddress(content));
     return `<a href="${href}"><code>${escaped}</code></a>`;
   }
   return originalCodeInline(tokens, idx, options, env, self);
 };
 
 /** Render assistant markdown to a safe HTML string. */
-export function renderChatMarkdown(source: string): string {
-  return md.render(source ?? "");
+export function renderChatMarkdown(source: string, options: ChatMarkdownOptions = {}): string {
+  const before = hideInAddress;
+  hideInAddress = options.hideInAddress ?? before;
+  try {
+    return md.render(source ?? "");
+  } finally {
+    hideInAddress = before;
+  }
 }
 
 /**
@@ -154,6 +211,6 @@ export function renderChatMarkdown(source: string): string {
  * — same escaping of raw HTML and same link rules. The helper only appends
  * closing markers and never creates HTML.
  */
-export function renderStreamingChatMarkdown(source: string): string {
-  return renderChatMarkdown(closeStreamingMarkdown(source));
+export function renderStreamingChatMarkdown(source: string, options?: ChatMarkdownOptions): string {
+  return renderChatMarkdown(closeStreamingMarkdown(source), options);
 }

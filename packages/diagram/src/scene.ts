@@ -40,9 +40,14 @@ export function sceneToFile(input: SceneInput, opts: SerializeOpts = {}): string
 }
 
 /** The text of a drawing file with another scene in it. What the file has besides
- *  the scene stays, also what this app does not know. `text` is the one of a valid
- *  drawing, or blank. */
+ *  the scene stays, also what this app does not know: the fields of the root, and
+ *  the settings (`appState`) that the scene does not have. So do the order of the
+ *  fields, the indentation and the line end at the end. `text` is the one of a
+ *  valid drawing, or blank. */
 export function sceneIntoFile(text: string, input: SceneInput): string {
-  const file: object = text.trim() === "" ? {} : JSON.parse(text.replace(/^\uFEFF/, ""));
-  return JSON.stringify({ ...file, ...buildScene(input) });
+  const file: { appState?: object } = text.trim() === "" ? {} : JSON.parse(text.replace(/^\uFEFF/, ""));
+  // Spread, never assignment: a field can have the name `__proto__`.
+  const scene = { ...file, ...buildScene(input), appState: { ...file.appState, ...input.appState } };
+  const indent = /^\s*\{\r?\n([ \t]+)"/.exec(text)?.[1];
+  return JSON.stringify(scene, null, indent) + (/\}\r?\n$/.test(text) ? "\n" : "");
 }

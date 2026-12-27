@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
 import type { TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
+import { settled } from "../support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
 const base = baseTest as unknown as TestAPI<TauriTestFixtures, WorkerFixtures>;
@@ -96,7 +97,11 @@ describe("bugbash IN0 Ctrl+I decision probe", () => {
       const editor = screen
         .getByRole("textbox")
         .filter({ hasText: "Sample notes" });
+      // The lines of a new editor move for some 100 ms: the middle of it, where
+      // the taps go, was then an empty line at times, with no word to select.
+      await settled(() => tauri.evalJs(`document.querySelector('.cm-content').getBoundingClientRect().height`));
       await editor.doubleTap();
+      await expect.poll(() => tauri.evalJs(`String(getSelection())`)).not.toBe("");
       await editor.press("Control+i");
 
       await expect

@@ -14,7 +14,10 @@ import type { UnsavedTab } from "./close-unsaved-tabs.ts";
 import { textForDisk } from "./file-line-ends.ts";
 import { CHANGED_ELSEWHERE } from "./file-on-disk.ts";
 
-type SaveFailureReason = "no-space" | "no-permission" | "missing" | "changed" | "other";
+type SaveFailureReason = "no-space" | "no-permission" | "missing" | "changed" | "no-answer" | "other";
+
+/** What the save of a drawing that did not end in time is answered with. */
+export const NO_ANSWER = "The disk did not answer";
 
 // The codes of the systems, as Rust writes them: "… (os error 28)". The text
 // before the code is in the language of the system, and one number means
@@ -55,25 +58,28 @@ const isHeldBack = (error: unknown) => messageOf(error) === CHANGED_ELSEWHERE;
 
 function saveFailureReason(error: unknown, platform: string): SaveFailureReason {
   if (isHeldBack(error)) return "changed";
+  if (messageOf(error) === NO_ANSWER) return "no-answer";
   const code = /\(os error (\d+)\)/.exec(messageOf(error))?.[1];
   const codes = platform.startsWith("Win") ? WINDOWS_CODES : UNIX_CODES;
   return (code && codes[Number(code)]) || "other";
 }
 
-/** The whole message: which file, why, and that the text is not lost. */
-export function saveFailureText(fileName: string, error: unknown, platform: string): string {
+/** Why, for the person. */
+export function saveFailureReasonText(error: unknown, platform: string): string {
   const reasons: Record<SaveFailureReason, () => string> = {
     "no-space": m.save_failed_no_space,
     "no-permission": m.save_failed_no_permission,
     missing: m.save_failed_missing,
     changed: m.save_failed_changed,
+    "no-answer": m.save_failed_no_answer,
     other: () => m.save_failed_other({ message: messageOf(error).replace(/[.\s]+$/, "") }),
   };
-  return [
-    m.save_failed({ name: fileName }),
-    reasons[saveFailureReason(error, platform)](),
-    m.save_failed_text_kept(),
-  ].join(" ");
+  return reasons[saveFailureReason(error, platform)]();
+}
+
+/** The whole message: which file, why, and that the text is not lost. */
+export function saveFailureText(fileName: string, error: unknown, platform: string): string {
+  return [m.save_failed({ name: fileName }), saveFailureReasonText(error, platform), m.save_failed_text_kept()].join(" ");
 }
 
 /** The app itself renamed, moved or deleted the file before this save: fs.ts and
@@ -111,6 +117,9 @@ export interface OpenCopy {
   unsaved: boolean;
   /** Nothing writes this tab (create-tab-store.ts). */
   held: boolean;
+  /** The text came back from a page that ended, and the person neither changed nor
+   *  saved it: only they write it. */
+  asItCame: boolean;
   /** The pane shows another file than its tab: the text may be of that one. */
   inTransition: boolean;
 }
@@ -132,6 +141,7 @@ export function openCopiesWhere(panes: readonly PaneStore[], which: (tab: TabSta
           saved,
           unsaved: text !== saved,
           held: tab.held ?? false,
+          asItCame: !!tab.cameBack && text === tab.cameBack.text && saved === tab.cameBack.base,
           inTransition: shown && pane.selectedFile()?.path !== tab.filePath,
         };
       });
@@ -176,7 +186,8 @@ export interface SaveFailuresDeps {
   panes: () => readonly PaneStore[];
   rootPathOf: (rootId: string) => string | undefined;
   /** Saves the text of one tab; null when it has none to save (folder.ts). */
-  saveTab: (tab: TabRef) => Promise<SaveResult | null>;
+  /** `caller`: "look" when nobody asked (folder.ts). */
+  saveTab: (tab: TabRef, caller?: "look") => Promise<SaveResult | null>;
   /** The two choices of a held tab (folder.ts). */
   keepText: (tab: TabRef) => Promise<unknown>;
   useDiskText: (tab: TabRef) => Promise<unknown>;
@@ -487,7 +498,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
       // because of the answer: with reads that fail it would never end.
       if (tabs === looked) return;
       looked = tabs;
-      queueMicrotask(() => { for (const { ref } of unsettled()) void deps.saveTab(ref); });
+      queueMicrotask(() => { for (const { ref } of unsettled()) void deps.saveTab(ref, "look"); });
     },
   );
 

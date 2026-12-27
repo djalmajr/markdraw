@@ -4,6 +4,8 @@ import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
 import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
 import { documentRootId, type PaneStore } from "./create-pane-store.ts";
+import { findInApp } from "../lib/app-elements.ts";
+import { heldText } from "../lib/held-address.ts";
 import type { EditorApi } from "../components/editor.tsx";
 import {
   createEditorHistoryStore,
@@ -18,10 +20,12 @@ import { createAiRead, installAiDraftRegistry, type AiRead, type AiReadFile } fr
 import {
   type AiContextItem,
   type AiInlineReference,
+  activeItemId,
   type AiOpenDocument,
   type FilePlace,
   isSameFile,
   buildContextPreamble,
+  createAiFollow,
   dedupeTokenLabel,
 } from "./ai-context.ts";
 import { getChatSessionsIndex } from "@markdraw/core/ai-chat-sessions.ts";
@@ -210,12 +214,18 @@ export interface FileToCopy {
   readonly name: string;
 }
 
+/** How long an export waits for what the document still needs. */
+const EXPORT_WAIT_MS = 5000;
+
 interface AppStateConfig {
   applyTheme: (mode: ThemeMode) => void;
   convertAdoc: (opts: ConvertOptions) => Promise<ConvertResult>;
   convertMarkdown: (opts: ConvertOptions) => Promise<ConvertResult>;
   getStoredTheme: () => ThemeMode;
   printPage?: () => void | Promise<void>;
+  /** `window.print()` inside a frame prints that frame. Without it, a `.html`
+   *  file in the preview is printed as its source. */
+  printsFrames?: boolean;
   /** Asks the person for a place and copies the file there. A host that shows PDFs
    *  gives it, and then a PDF is copied where another document is printed. */
   saveFileCopy?: (file: FileToCopy) => Promise<void>;
@@ -262,6 +272,9 @@ interface AppStateConfig {
   onExportChat?: (payload: { title: string; markdown: string }) => void;
   /** Display copy of the arguments of a tool that waits for Accept/Reject. */
   displayToolArgs?: (args: unknown) => unknown;
+  /** The text of a selection for the chat, with no password or key of `document`,
+   *  which has it. `at` is its offset there, when it is known. */
+  scrubSelection?: (text: string, document: string, at?: number) => string;
 }
 
 export { FontFamilies, FontSizes };
@@ -342,7 +355,7 @@ export function getSentContextItems(
   const items: AiContextItem[] = [];
   if (active && active.fileKind === "document" && active.content.trim()) {
     items.push({
-      id: `active:${active.path}`,
+      id: activeItemId(active.path),
       kind: "file",
       label: active.label,
       path: active.path,
@@ -823,18 +836,37 @@ export function createAppState(config: AppStateConfig) {
     const rootId = documentRootId(paneManager.activePane());
     return { label: f.name, path: f.path, ...(rootId !== null ? { rootId } : {}) };
   });
+  // Re-show the active-file chip on a file switch. A new name or place of the
+  // same document is no switch: taken out, it stays out.
+  let documentOfChip: AiOpenDocument | null = null;
   createEffect(
-    () => selectedFile()?.path, // re-show the active-file chip on a file switch
-    () => {
-      setActiveFileContextDismissed(false);
-    },
+    () => selectedFile()?.path,
+    (path) =>
+      untrack(() => {
+        const before = documentOfChip;
+        const rootId = documentRootId(paneManager.activePane());
+        documentOfChip =
+          path === undefined
+            ? null
+            : { label: "", path, ...(rootId !== null ? { rootId } : {}), moves: documentMoves.length };
+        const isSame = before && documentOfChip && wholePath(placesNow(before).now) === wholePath(documentOfChip);
+        if (!isSame) setActiveFileContextDismissed(false);
+      }),
   );
 
-  // The renames, moves and first saves of open documents, in order: a message
-  // that waits follows the document it was sent with. A document is told by its
-  // whole path, as the same file can be open through two folders.
+  // The renames, moves and first saves of documents, in order: a message
+  // follows the document it was sent with. A document is told by its whole
+  // path, as the same file can be open through two folders. A `to` that is a
+  // whole path too is of a file or a folder on the disk, open or not, and what
+  // is in the folder goes with it.
   type DocumentPlace = { path: string; rootId?: string; saved?: true };
-  const documentMoves: { from: string; to: DocumentPlace }[] = [];
+  const documentMoves: { from: string; to: DocumentPlace | string }[] = [];
+  // Plain data behind a version signal: a send right after a rename must see it.
+  const [documentMovesVersion, setDocumentMovesVersion] = createSignal(0);
+  function addDocumentMove(from: string, to: DocumentPlace | string): void {
+    documentMoves.push({ from, to });
+    setDocumentMovesVersion((n) => n + 1);
+  }
   const wholePath = ({ path, rootId }: FilePlace): string => (rootId ? `${rootId}/${path}` : path!);
   function noteDocumentMove(from: EditSite, to: EditSite): void {
     const place = (site: EditSite): DocumentPlace => ({
@@ -842,35 +874,67 @@ export function createAppState(config: AppStateConfig) {
       ...(site.rootId !== null ? { rootId: site.rootId } : {}),
     });
     if (wholePath(place(from)) !== wholePath(place(to))) {
-      documentMoves.push({ from: wholePath(place(from)), to: place(to) });
+      addDocumentMove(wholePath(place(from)), place(to));
     }
+  }
+  /** The file or folder at `from` is now at `to`, both absolute paths. */
+  function noteFileMoved(from: string, to: string): void {
+    if (from === to) return;
+    addDocumentMove(from, to);
+    const follow = createAiFollow((place) => placeAfter(place, { from, to }));
+    const pending = pendingAiInlineReference;
+    const item = pending && aiContextItems().find(({ id }) => id === pending.itemId);
+    if (item) pendingAiInlineReference = { ...pending, itemId: follow(item).id };
+    aiSessions.followMove(follow);
+    aiDrafts.followMove(follow);
+    for (const [read, owner] of readsWithoutChat) if (owner === null) read.follow(follow);
+  }
+  /** Where `place` is after a move, or undefined when the move is of another. */
+  function placeAfter(place: DocumentPlace, { from, to }: (typeof documentMoves)[number]): DocumentPlace | undefined {
+    const before = wholePath(place);
+    if (typeof to !== "string") return before === from ? to : undefined;
+    if (before !== from && !before.startsWith(`${from}/`)) return undefined;
+    const whole = to + before.slice(from.length);
+    // In its folder still, else in the innermost open one that has it.
+    const folders = [...roots().keys()].sort((a, b) => b.length - a.length);
+    const rootId =
+      [...(place.rootId !== undefined ? [place.rootId] : []), ...folders].find((id) => whole.startsWith(`${id}/`)) ??
+      whole.slice(0, whole.lastIndexOf("/"));
+    return { ...place, rootId, path: whole.slice(rootId.length + 1) };
   }
   /** A draft was written to `file`, an absolute path. */
   function noteDraftSaved(draft: { filePath: string; rootId: string }, file: string): void {
     const whole = file.replace(/\\/g, "/");
     const slash = whole.lastIndexOf("/");
-    documentMoves.push({
-      from: wholePath({ path: draft.filePath, rootId: draft.rootId }),
-      to: { rootId: whole.slice(0, slash), path: whole.slice(slash + 1), saved: true },
+    addDocumentMove(wholePath({ path: draft.filePath, rootId: draft.rootId }), {
+      rootId: whole.slice(0, slash),
+      path: whole.slice(slash + 1),
+      saved: true,
     });
   }
   /** Where the document of a message is now, and the draft it was saved from.
    *  That one stays open when the app does not show the file; a message sent
    *  from it after the save is about the draft (`isDraft`), as long as it is
-   *  open. The name of a draft is never used again. */
+   *  open. The name of a draft is not used again while the app runs. */
   function placesNow({ path, rootId, moves }: AiOpenDocument): { now: DocumentPlace; draft?: DocumentPlace; isDraft?: true } {
     let now: DocumentPlace = { path, ...(rootId !== undefined ? { rootId } : {}) };
     let draft: DocumentPlace | undefined;
     let isDraft = false;
+    documentMovesVersion();
     documentMoves.forEach((move, i) => {
+      const isSave = typeof move.to !== "string" && move.to.saved === true;
+      if (i < moves && !draft && !isSave) return;
       // A draft that is open still can be saved once more.
-      const from = [now, draft].find((place) => place && wholePath(place) === move.from);
-      if (!from || (i < moves && !draft && !move.to.saved)) return;
-      if (move.to.saved) {
-        draft = from;
-        isDraft = i < moves;
+      for (const from of [now, draft]) {
+        const to = from && placeAfter(from, move);
+        if (!to) continue;
+        if (isSave) {
+          draft = from;
+          isDraft = i < moves;
+        }
+        now = to;
+        return;
       }
-      now = move.to;
     });
     return { now, ...(draft ? { draft } : {}), ...(isDraft ? { isDraft } : {}) };
   }
@@ -881,10 +945,21 @@ export function createAppState(config: AppStateConfig) {
     const active = activeFileContext();
     return active && fileKind(active.label) === "document" ? { ...active, moves: documentMoves.length } : null;
   }
+  /** A draft of an earlier run of the app is gone, and another one can have its
+   *  name now. */
+  const isLostDraft = ({ path, stored }: AiOpenDocument): boolean => stored === true && path.startsWith("scratch://");
+  const documentLabel = (document: AiOpenDocument, path: string): string =>
+    path === document.path ? document.label : path.slice(path.lastIndexOf("/") + 1);
+  /** Where the document of a message is now, to show it. */
+  function chatDocumentPlace(document: AiOpenDocument): { label: string; path: string; rootId?: string } {
+    const { now, draft, isDraft } = placesNow(document);
+    const { path, rootId } = isDraft && draft ? draft : now;
+    return { label: documentLabel(document, path), path, ...(rootId !== undefined ? { rootId } : {}) };
+  }
   const documentItem = (document: AiOpenDocument, { path, rootId }: DocumentPlace, content: string): AiContextItem => ({
-    id: `active:${path}`,
+    id: activeItemId(path),
     kind: "file",
-    label: path === document.path ? document.label : path.slice(path.lastIndexOf("/") + 1),
+    label: documentLabel(document, path),
     path,
     ...(rootId !== undefined ? { rootId } : {}),
     content,
@@ -892,6 +967,7 @@ export function createAppState(config: AppStateConfig) {
   /** The document of a message with its text on the screen, in any pane or
    *  tab. Null when no tab has its text: it was closed, or not read yet. */
   function chatDocumentOnScreen(document: AiOpenDocument): AiContextItem | null {
+    if (isLostDraft(document)) return null;
     const { now, draft, isDraft } = placesNow(document);
     for (const place of isDraft ? [draft, now] : [now, draft]) {
       const found = place && textOnScreen(wholePath(place));
@@ -922,6 +998,7 @@ export function createAppState(config: AppStateConfig) {
   }
   async function readChatDocument(document: AiOpenDocument): Promise<AiContextItem> {
     if (!config.readChatDocument) throw new Error("the host reads no document");
+    if (isLostDraft(document)) throw new Error("the draft is gone");
     const { now } = placesNow(document);
     return documentItem(document, now, await config.readChatDocument(now));
   }
@@ -961,9 +1038,11 @@ export function createAppState(config: AppStateConfig) {
   /** The host begins to read `file` for the chat: the mark that it ends with
    *  the item, or with a failure. For the entry of a mention it is the read
    *  that the mention asked for; else a new one, of the chat on the screen. */
-  function beginAiRead(file: AiReadFile, entry?: object): AiRead {
+  function beginAiRead(wanted: AiReadFile, entry?: object): AiRead {
     const asked = entry && aiDrafts.readOf(entry);
     if (asked) return asked;
+    // A selection is of the document on the screen.
+    const file = wanted.kind === "selection" ? { ...placeOnScreen(), ...wanted } : wanted;
     const id = aiSessions.activeId();
     const draftId = id === null ? undefined : aiSessions.draftIdOf(id);
     if (draftId !== undefined) return aiDrafts.hostRead(draftId, file);
@@ -1068,6 +1147,14 @@ export function createAppState(config: AppStateConfig) {
     | null
   >(null);
 
+  /** Where the document on the screen is, for a text selected in it: with its
+   *  folder the text follows a rename. */
+  function placeOnScreen(): FilePlace {
+    const path = selectedFile()?.path;
+    const rootId = documentRootId(paneManager.activePane());
+    return path === undefined ? {} : { path, ...(rootId !== null ? { rootId } : {}) };
+  }
+
   /** Add an editor selection to the chat as a context chip (labelled
    *  file:lines) and request its inline composer token. */
   function addSelectionToContext(sel: { from: number; to: number; text: string }): void {
@@ -1082,8 +1169,8 @@ export function createAppState(config: AppStateConfig) {
       id,
       kind: "selection",
       label,
-      ...(file ? { path: file.path } : {}),
-      content: sel.text,
+      ...placeOnScreen(),
+      content: config.scrubSelection?.(sel.text, content, sel.from) ?? sel.text,
     });
     requestAiInlineReference(id, label);
   }
@@ -1092,7 +1179,8 @@ export function createAppState(config: AppStateConfig) {
    *  request its inline composer token. No editor offsets exist for the
    *  rendered article, so the label is a short token-friendly
    *  "<file>:sel"(-N) — the selected text itself lives in `content`. */
-  function addPreviewSelectionToContext(text: string): void {
+  function addPreviewSelectionToContext(selected: string): void {
+    const text = config.scrubSelection?.(selected, editorContent()) ?? selected;
     const flat = text.trim().replace(/\s+/g, " ");
     if (!flat) return;
     const id = `selection:preview:${flat.slice(0, 60)}:${text.length}`;
@@ -1106,6 +1194,7 @@ export function createAppState(config: AppStateConfig) {
       id,
       kind: "selection",
       label,
+      ...placeOnScreen(),
       content: text,
     });
     requestAiInlineReference(id, label);
@@ -1238,6 +1327,8 @@ export function createAppState(config: AppStateConfig) {
     getOpenDocument: openChatDocument,
     documentOnScreen: chatDocumentOnScreen,
     readDocument: readChatDocument,
+    documentPlace: chatDocumentPlace,
+    documentMoves: () => documentMoves.length,
     ...(config.locateChatFile ? { locateFile: config.locateChatFile } : {}),
     ...(config.openChatFile ? { openFile: config.openChatFile } : {}),
     onAssistantTurn: (content, mode) => {
@@ -1247,7 +1338,8 @@ export function createAppState(config: AppStateConfig) {
       // The items and the document are the ones of the message, never the ones
       // on the screen: a message that waited, or of another conversation, has
       // its own. An empty Markdown buffer or an Excalidraw scene adds no
-      // document. Only Regenerate takes the document that is open now.
+      // document. With none told, it is the count of the next message
+      // (`requestSize`), which takes the document that is open now.
       const { document } = request;
       const items =
         document === undefined
@@ -1725,6 +1817,7 @@ export function createAppState(config: AppStateConfig) {
    */
   function rewriteTabPaths(rootId: string, oldPath: string, newPath: string): void {
     if (!oldPath || oldPath === newPath) return;
+    noteFileMoved(wholePath({ rootId, path: oldPath }), wholePath({ rootId, path: newPath }));
     const prefix = `${oldPath}/`;
     for (const pane of paneManager.panes()) {
       // Snapshot the list: updateTabFile rebuilds it on every rewrite.
@@ -2028,12 +2121,165 @@ export function createAppState(config: AppStateConfig) {
   }
   const exportSavesCopy = createMemo(() => pdfToCopy() !== null);
 
+  type Pending = "text" | "images" | "diagrams" | "page";
+
+  const paneElement = (pane: PaneStore) =>
+    document.querySelector<HTMLElement>(`[data-pane-index="${paneManager.panes().indexOf(pane)}"]`);
+  /** The pane shows a `.html` file as a page, in a frame of its own. With an address
+   *  held back there is no page: its notice is printed, as the one of a document. */
+  const showsPage = (pane: PaneStore) =>
+    fileKind(pane.selectedFile()?.name ?? "") === "html" && effectivePaneEditorMode(pane) !== "edit"
+    && !paneElement(pane)?.querySelector(".html-preview-held");
+
+  /** What the paper would not have if `panes` were printed now. */
+  function pendingOnPaper(panes: PaneStore[]): Set<Pending> {
+    const pending = new Set<Pending>();
+    for (const pane of panes) {
+      if (pane.loading()) pending.add("text");
+      const file = pane.selectedFile();
+      const element = paneElement(pane);
+      if (!file || effectivePaneEditorMode(pane) === "edit") continue;
+      if (showsPage(pane)) {
+        if (config.printsFrames && element && !element.querySelector(".html-preview-frame[data-ready]")) pending.add("page");
+        continue;
+      }
+      if (editConverts.get(pane)?.has(editKey(pane.tabs.activeTabId(), documentRootId(pane), file.path))) pending.add("text");
+      for (const image of imagesOf(element)) {
+        // Off the screen, it would never load by itself.
+        if (image.loading === "lazy") image.loading = "eager";
+        if (!image.complete) pending.add("images");
+      }
+      const diagrams = element?.querySelectorAll('.doc-body .mermaid[data-mermaid-pending], .doc-body .kroki:not([data-processed="true"])');
+      if (Array.from(diagrams ?? []).some((diagram) => diagram.textContent?.trim())) pending.add("diagrams");
+    }
+    return pending;
+  }
+
+  const imagesOf = (element: HTMLElement | null) =>
+    Array.from(element?.querySelectorAll<HTMLImageElement>(".doc-body img[src], .media-image[src]") ?? []);
+
+  /** What is not pending any more, and did not load. */
+  async function failedOnPaper(panes: PaneStore[]): Promise<Set<Pending>> {
+    const failed = new Set<Pending>();
+    for (const pane of panes) {
+      if (showsPage(pane) || effectivePaneEditorMode(pane) === "edit") continue;
+      const element = paneElement(pane);
+      if (element?.querySelector(".doc-body :is(.mermaid, .kroki) > .mermaid-error")) failed.add("diagrams");
+      for (const image of imagesOf(element)) {
+        // A drawing with no size of its own has no width either: `decode` tells.
+        if (image.complete && image.naturalWidth === 0 && !(await image.decode().then(() => true, () => false))) failed.add("images");
+      }
+    }
+    return failed;
+  }
+
+  /** Waits until what is on the screen is the whole document: the text of now,
+   *  its images and its diagrams. Gives what is still missing when the time is
+   *  over. With nothing to wait for it takes no time. */
+  async function untilReady(panesNow: () => PaneStore[], stopped: () => boolean): Promise<Set<Pending>> {
+    let late = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeUp = new Promise<void>((resolve) => {
+      timer = setTimeout(() => { late = true; resolve(); }, EXPORT_WAIT_MS);
+    });
+    try {
+      let html = panesNow().map((pane) => pane.html());
+      for (;;) {
+        await Promise.race([flushPendingMermaid(), timeUp]);
+        // A page that is let load meanwhile goes to the paper alone.
+        const panes = panesNow();
+        const pending = pendingOnPaper(panes);
+        // The preview gets a new text in an effect: with one that arrived while
+        // the diagrams were drawn, what is on the page is still the old one.
+        flush();
+        const drawn = html;
+        html = panes.map((pane) => pane.html());
+        const changed = html.some((text, i) => text !== drawn[i]);
+        if ((pending.size === 0 && !changed) || late || stopped()) return pending;
+        await Promise.race([new Promise((resolve) => setTimeout(resolve, 50)), timeUp]);
+        flush();
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const paperTexts: HTMLElement[] = [];
+
+  /** Puts beside the document, for the paper alone, what the page does not have:
+   *  the whole text of each pane that shows only its editor, which keeps in the
+   *  page only the lines near its view, and `source`, for the pane in use. It stays
+   *  until the next export, because on some systems `printPage` answers before
+   *  the paper is drawn. */
+  function preparePaper(asked: PaneStore, source: string | null): void {
+    for (const old of paperTexts.splice(0)) old.remove();
+    for (const pane of paneManager.panes()) {
+      const hasSource = pane === asked && source !== null;
+      const element = paneElement(pane);
+      // Only the visible part of these can go beside another document. The pane
+      // in use can have changed since the export was asked for.
+      const leftOut = pane !== asked && (showsPage(pane) || (!!element && !!findInApp(element, ".media-viewer-pdf")));
+      element?.toggleAttribute("data-not-printed", leftOut);
+      if (leftOut || (!hasSource && effectivePaneEditorMode(pane) !== "edit")) continue;
+      const text = document.createElement("pre");
+      text.className = "print-text";
+      text.style.display = "none";
+      text.textContent = hasSource ? source : pane.editorContent();
+      element?.querySelector(hasSource ? ".preview-panel" : ".editor-container")?.append(text);
+      paperTexts.push(text);
+    }
+  }
+
+  /** Asks the page of a `.html` file to print itself: only the frame can start
+   *  it, and what listens there is ours (`html_preview.rs`). False when nobody
+   *  answers, as in a page of the web that a link opened in the frame. */
+  function printFrame(frame: HTMLIFrameElement): Promise<boolean> {
+    return new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      const timer = setTimeout(() => {
+        port1.close();
+        resolve(false);
+      }, 500);
+      // It prints on the second message: with the answer in hand, the source is
+      // never printed too.
+      port1.onmessage = () => {
+        clearTimeout(timer);
+        port1.postMessage("print");
+        resolve(true);
+      };
+      // Nothing in the message is a secret, and the frame can be anywhere.
+      frame.contentWindow!.postMessage("markdraw-print", "*", [port2]);
+    });
+  }
+
+  const PENDING_NAMES: Record<Pending, () => string> = {
+    text: m.export_missing_text,
+    images: m.export_missing_images,
+    diagrams: m.export_missing_diagrams,
+    page: m.export_missing_page,
+  };
+
+  /** Loaded here: this module also runs where components do not compile (the Bun
+   *  tests of the desktop app). */
+  const showExportToast = async (options: Parameters<typeof import("../components/ui/toast.tsx").showToast>[0]) => {
+    (await import("../components/ui/toast.tsx")).showToast(options);
+  };
+
   let exportingPdf = false;
 
   async function handleExportPdf(): Promise<void> {
     // The action is still there while its dialog is open.
     if (exportingPdf) return;
     exportingPdf = true;
+    let waiting: ReturnType<typeof setTimeout> | undefined;
+    let closeWaitingToast: (() => void) | undefined;
+    let isWaiting = true;
+    const waited = () => {
+      isWaiting = false;
+      clearTimeout(waiting);
+      closeWaitingToast?.();
+      closeWaitingToast = undefined;
+    };
     try {
       // Read now: the pane can show another file before the dialog is answered.
       const pdf = pdfToCopy();
@@ -2041,18 +2287,51 @@ export function createAppState(config: AppStateConfig) {
         await config.saveFileCopy!(pdf);
         return;
       }
-      // Draw the pending diagrams with the theme the live preview is using:
-      // removing `dark` first would give the article two diagram themes after
-      // the dialog closes. The light theme belongs to the printed page only.
-      await flushPendingMermaid();
-      const wasDark = document.documentElement.classList.contains("dark");
-      if (wasDark) document.documentElement.classList.remove("dark");
-      try {
-        await config.printPage?.();
-      } finally {
-        if (wasDark) document.documentElement.classList.add("dark");
+      const asked = paneManager.activePane();
+      const tabId = asked.tabs.activeTabId();
+      const name = asked.selectedFile()?.name ?? "";
+      const gone = () => !paneManager.panes().includes(asked) || asked.tabs.activeTabId() !== tabId;
+      const onPaper = () => showsPage(asked) && config.printsFrames
+        ? [asked]
+        : paneManager.panes().filter((pane) => pane === asked || !showsPage(pane));
+      waiting = setTimeout(() => {
+        // Loaded here for the same reason as in `showExportToast`.
+        void import("@ui-sdk/solid/toast").then(({ toast }) => {
+          if (!isWaiting) return;
+          const id = toast.loading(m.export_waiting_title({ name }), { description: m.export_waiting_description() });
+          closeWaitingToast = () => toast.dismiss(id);
+        });
+      }, 200);
+      const missing = await untilReady(onPaper, gone);
+      if (!gone()) for (const what of await failedOnPaper(onPaper())) missing.add(what);
+      waited();
+      // Another document is there now, and nobody asked for it on paper.
+      if (gone()) {
+        await showExportToast({ title: m.export_left_title(), description: m.export_left_description({ name }), variant: "warning", duration: 8000 });
+        return;
       }
+      if (missing.size > 0) {
+        const what = Array.from(missing, (key) => PENDING_NAMES[key]()).join(", ");
+        await showExportToast({ title: m.export_missing_title({ name }), description: m.export_missing_description({ what }), variant: "warning", duration: 15_000 });
+        // A page that prints itself holds the screen: the notice is drawn first.
+        if (showsPage(asked)) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      let source: string | null = null;
+      if (showsPage(asked)) {
+        const frame = config.printsFrames ? paneElement(asked)?.querySelector<HTMLIFrameElement>("iframe.html-preview-frame") : null;
+        if (frame && await printFrame(frame)) return;
+        const held = heldText(asked.editorContent());
+        source = held ?? asked.editorContent();
+        await showExportToast(held
+          ? { title: m.export_missing_title({ name }), description: m.export_held_description(), variant: "warning", duration: 15_000 }
+          : { title: m.export_source_title({ name }), description: m.export_source_description(), variant: "warning", duration: 15_000 });
+      }
+      preparePaper(asked, source);
+      // The theme stays as it is: the light colours of the paper are rules of
+      // the style sheet, which do not depend on when the paper is drawn.
+      await config.printPage?.();
     } finally {
+      waited();
       exportingPdf = false;
     }
   }
@@ -2654,6 +2933,7 @@ export function createAppState(config: AppStateConfig) {
     // AI assistant — multi-chat session manager + encoded right-panel tab
     beginAiRead,
     noteDraftSaved,
+    noteFileMoved,
     aiSessions,
     aiApprovals,
     aiInline,

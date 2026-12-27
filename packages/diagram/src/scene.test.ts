@@ -58,6 +58,28 @@ describe("a scene written into the text of a file", () => {
     expect(JSON.parse(sceneIntoFile(text, scene))).toEqual({ ...written, author: "somebody", tags: [null] });
   });
 
+  test("a setting that the scene does not have stays, and one that it has wins", () => {
+    const text = JSON.stringify({ appState: { theme: "dark", gridSize: 40, viewBackgroundColor: "#000000" } });
+    expect(JSON.parse(sceneIntoFile(text, scene)).appState).toEqual({ theme: "dark", gridSize: 10, viewBackgroundColor: "#000000" });
+    for (const appState of [null, []]) expect(JSON.parse(sceneIntoFile(JSON.stringify({ appState }), scene)).appState).toEqual({ gridSize: 10 });
+  });
+
+  test("a field with a name of JavaScript stays, and changes nothing else", () => {
+    const text = '{"__proto__":{"root":1},"constructor":"c","elements":[],"appState":{"__proto__":{"own":1},"toString":"t"}}';
+    expect(sceneIntoFile(text, { elements: [], appState: { gridSize: 10 } })).toBe(
+      '{"__proto__":{"root":1},"constructor":"c","elements":[],"appState":{"__proto__":{"own":1},"toString":"t","gridSize":10},"type":"excalidraw","version":2,"source":"markdraw","files":{}}',
+    );
+    expect(({} as Record<string, unknown>).root).toBeUndefined();
+  });
+
+  test("the order, the indentation and the last line end of the text stay", () => {
+    for (const [indent, end] of [["  ", "\n"], ["\t", ""], ["", ""]] as const) {
+      const file = (id: string) => JSON.stringify({ files: {}, elements: [{ id }], source: "markdraw", appState: { a: [1] }, version: 2, type: "excalidraw" }, null, indent) + end;
+      expect(sceneIntoFile(file("old"), { elements: [{ id: "new" }] })).toBe(file("new"));
+      expect(sceneIntoFile(file("old").replaceAll("\n", "\r\n"), { elements: [{ id: "new" }] })).toBe(file("new"));
+    }
+  });
+
   test("a byte order mark and a blank text are read as a drawing", () => {
     expect(JSON.parse(sceneIntoFile('\uFEFF{"author":"somebody"}', scene))).toEqual({ ...written, author: "somebody" });
     for (const text of ["", " \n", "\uFEFF"]) expect(JSON.parse(sceneIntoFile(text, scene))).toEqual(written);

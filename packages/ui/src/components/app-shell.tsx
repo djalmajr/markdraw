@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { findInApp } from "../lib/app-elements.ts";
 import { DragDropProvider, DragOverlay } from "../lib/dnd/index.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import * as m from "@markdraw/i18n";
@@ -654,7 +655,7 @@ export function AppShell(props: AppShellProps) {
     const chat = find();
     if (!chat) return;
     const field = s.aiSessions.activeId() === id
-      ? document.querySelector<HTMLTextAreaElement>(".ai-panel .ai-composer-input")
+      ? findInApp<HTMLTextAreaElement>(document, ".ai-panel .ai-composer-input")
       : null;
     if (s.chatHasContent(id) || field?.value.trim()) {
       const confirmed = await confirm({
@@ -676,7 +677,7 @@ export function AppShell(props: AppShellProps) {
    *  loops forever. A fixed setTimeout is NOT enough (the animation outlives
    *  it); poll frames until the menu is gone, give up after ~1s. */
   function focusComposerAfterMenusClose(attempt = 0): void {
-    if (!document.querySelector("[role='menu']")) {
+    if (!findInApp(document, "[role='menu']")) {
       s.focusAiComposer();
       return;
     }
