@@ -8,11 +8,10 @@
 // Ctrl+L fronts a chat and calls `textarea.focus()` (focusAiComposer →
 // AiPanel focus effect), and WebKitGTK DOES match `:focus-visible` for
 // programmatic focus of a text-entry element — but only while the window
-// itself has focus. run-e2e.sh deliberately parks the test window on
-// eDP-2 workspace 2 (inactive), where `document.hasFocus()` is false and
-// nothing matches `:focus-visible` however it is focused (verified against
-// the running app in both states). Focusing the window from the spec would
-// steal the keyboard from the HDMI-A-1 workspace the human is working on,
+// itself has focus. On Linux run-e2e.sh gives it (keep-focus.c); a window in
+// the background on macOS does not have it: there `document.hasFocus()` is
+// false and nothing matches `:focus-visible` however it is focused. Focusing
+// the window from the spec would steal the keyboard from the person,
 // so the ring test proves the cascade by simulation instead: it copies
 // every live stylesheet with `:focus-visible` stripped (36 occurrences,
 // none inside `@supports selector(...)`), applies the copy to a clone of
@@ -185,7 +184,7 @@ describe("AI panel composer", () => {
     // Ctrl+L already focused the composer; focus again so the simulation
     // clones the element in its focused role, then read the simulated
     // focused cascade (see file header for why real :focus-visible cannot
-    // be relied on with the window parked on an inactive workspace).
+    // be relied on when the window is not the active one).
     await bridge.evalJs(
       `document.querySelector(${JSON.stringify(TEXTAREA)})?.focus(); 'focused'`,
     );

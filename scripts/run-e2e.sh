@@ -38,6 +38,13 @@
 #                            it the window stays in a corner of the screen,
 #                            never takes the focus and ignores the mouse.
 #
+# Focus on Linux: a page in a window that is not the active one gets no `focus`
+# and no `blur`, so the result would depend on the window the person works in.
+# A small GTK module (tests/e2e/tauri/support/keep-focus.c) tells the test window
+# that it is active; the focus of the desktop does not change. It needs a C
+# compiler, pkg-config and the headers of GTK 3, as the app does. The script stops
+# when the page still has no focus after 30 s. It applies to E2E_HOLD=1 too.
+#
 # Test hooks (harness only, never set in normal runs):
 #   E2E_TEST_NO_PROC=1       pretend /proc does not exist (teardown falls
 #                            back to a `ps`/`pgrep` tree walk)
@@ -374,6 +381,14 @@ if [ "$VITE_PORT" != "2446" ]; then
   EXTRA_CONFIG=(--config "$OVERRIDE_CONF")
 fi
 
+if [ "$(uname -s)" = Linux ]; then
+  # Whoever builds the app has the compiler and the headers of GTK.
+  # shellcheck disable=SC2046
+  "${CC:-cc}" -shared -fPIC -o "$LOG_DIR/libkeep-focus.so" tests/e2e/tauri/support/keep-focus.c \
+    $(pkg-config --cflags --libs gtk+-3.0 gmodule-2.0)
+  export GTK_MODULES="$LOG_DIR/libkeep-focus.so"
+fi
+
 echo "▶ Spawning isolated tauri dev (bridge $BRIDGE_HOST:$BRIDGE_PORT, vite $VITE_PORT, logs: $DEV_LOG)"
 # dev.sh execs `tauri` directly; put the desktop app's node_modules/.bin on
 # PATH (what `bun run dev:app` would do) so it resolves without the wrapper.
@@ -518,6 +533,10 @@ PY
   fi
 else
   echo "⚠ hyprctl/python3 unavailable; leaving the e2e window where it opened" >&2
+fi
+
+if [ "$(uname -s)" = Linux ]; then
+  bun scripts/wait-app-ready.ts --focus
 fi
 
 if [ "${E2E_HOLD:-0}" = "1" ]; then
