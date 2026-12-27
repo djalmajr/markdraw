@@ -8,6 +8,7 @@ import type { FSEntry } from "@markdraw/core/types.ts";
 import type { EditorMode, PaneStore } from "../composables/create-pane-store.ts";
 import { createAppState } from "../composables/create-app-state.ts";
 import { AppShell } from "./app-shell.tsx";
+import type { EditorApi } from "./editor.tsx";
 
 // happy-dom dispatches `selectionchange` inside the change of the selection; a
 // real browser queues it, and so does this.
@@ -249,7 +250,83 @@ describe("the button goes with the document of its text", () => {
   });
 });
 
+describe("the button goes with its text, in the same document", () => {
+  const editorApi = ({ panes }: View) => (panes[0] as PaneStore & { editorApi: EditorApi }).editorApi;
+  describe.each([1, 2])("with %i pane(s)", (panes) => {
+    it.each([
+      ["the file changed on the disk", ({ panes: [pane] }: View) => {
+        pane!.setEditorContent("all new");
+        pane!.setSavedContent("all new");
+      }],
+      ["the host puts another text in its place", (view: View) => editorApi(view).replaceDocument("a changed here")],
+      ["the host adds text above it", (view: View) => editorApi(view).replaceDocument("above\n\na needle here")],
+      ["only the preview is on the screen", ({ panes: [pane] }: View) => pane!.setEditorMode("preview")],
+    ])("%s", async (_how, change) => {
+      const view = await mount({ panes });
+      selectInEditor();
+      await settle();
+      expect(button()).not.toBeNull();
+      change(view);
+      flush();
+      await settle();
+      expect(button()).toBeNull();
+    });
+
+    it("the editor that comes on the screen beside the preview leaves the button of its text", async () => {
+      const view = await mount({ panes });
+      view.panes[0]!.setEditorMode("edit");
+      flush();
+      selectInEditor();
+      await settle();
+      view.panes[0]!.setEditorMode("split");
+      flush();
+      await settle();
+      expect(button()).not.toBeNull();
+    });
+  });
+});
+
 describe("one pane alone", () => {
+  it.each([
+    ["the editor", () => selectInEditor(), "needle"],
+    ["the preview", () => selectInPreview(), "a needle here"],
+  ])("text of %s shows the button, which takes that text to the chat", async (_name, select, text) => {
+    const { state } = await mount({ panes: 1 });
+    expect(button()).toBeNull();
+    select();
+    await settle();
+    expect(button()).not.toBeNull();
+    fireEvent.click(button()!);
+    flush();
+    expect(state.aiContextItems().map((item) => JSON.stringify(item))).toEqual([expect.stringContaining(text)]);
+    expect(button()).toBeNull();
+  });
+
+  it("Escape takes the button and the selected text, and then the bar", async () => {
+    const view = await mount({ panes: 1 });
+    await openBars(view);
+    selectInEditor();
+    await settle();
+    expect(await escape()).toBe(true);
+    expect([button(), editorOf().state.selection.main.empty, ...bars(view)]).toEqual([null, true, true, true]);
+    await escape();
+    expect(bars(view)).toEqual([true, false]);
+  });
+
+  it("a step of the search is no selection of the person", async () => {
+    const view = await mount({ panes: 1 });
+    await openBars(view);
+    fireEvent.input(field("editor"), { target: { value: "needle" } });
+    editorOf().dispatch({ selection: { anchor: 0, head: 1 } });
+    await settle();
+    expect(button()).not.toBeNull();
+    fireEvent.keyDown(field("editor"), { key: "Enter" });
+    await settle();
+    const { from, to } = editorOf().state.selection.main;
+    expect([from, to]).toEqual([2, 8]);
+    expect(button()).toBeNull();
+  });
+
   it("Escape with the focus on the page closes the bar of the preview", async () => {
     const view = await mount({ panes: 1 });
     view.state.setPreviewSearchOpen(true);

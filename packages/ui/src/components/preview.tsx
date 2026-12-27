@@ -42,7 +42,7 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { clickedLink, documentId, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
+import { clickedLink, decoded, findInDocument, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import "katex/dist/katex.min.css";
@@ -529,6 +529,76 @@ function wrapImagesForScroll(container: HTMLElement): void {
   }
 }
 
+/** A drawing that is written in the document cannot scroll by itself. Its wrapper
+ *  has no box until the drawing is wider than the text (`letWideContentScroll`). */
+function wrapDrawingsForScroll(container: HTMLElement): void {
+  for (const svg of container.querySelectorAll("svg")) {
+    if (svg.parentElement?.closest("svg, .katex, .mermaid, .kroki, .doc-svg-scroll")) continue;
+    const wrapper = document.createElement("div");
+    wrapper.className = "doc-svg-scroll";
+    svg.replaceWith(wrapper);
+    wrapper.append(svg);
+  }
+}
+
+/** Where the content of `el` ends. */
+function endOf(el: Element): number {
+  const { left, right } = el.getBoundingClientRect();
+  return Math.max(right, left + el.scrollWidth);
+}
+
+/** Whether what is wider than `el` scrolls in it, or is cut because its style says so. */
+function hasOwnEdge(el: Element): boolean {
+  return /auto|scroll|hidden|clip/.test(getComputedStyle(el).overflowX);
+}
+
+/** Lets what passes `limit` in `box` scroll, in the smallest box that can.
+ *  Returns false when that has to be `box` itself. */
+function scrollWideContent(box: Element, limit: number): boolean {
+  let isReached = true;
+  const isRow = /flex|grid/.test(getComputedStyle(box).display);
+  for (const el of box.children as HTMLCollectionOf<HTMLElement>) {
+    if (endOf(el) <= limit) continue;
+    const { display, position } = getComputedStyle(el);
+    if (position === "absolute" || position === "fixed") continue;
+    const fits = el.getBoundingClientRect().right <= limit;
+    // The box of an admonition cuts its corners, and what is wide with them.
+    if (fits && hasOwnEdge(el) && !el.matches(".admonitionblock")) continue;
+    if (fits && scrollWideContent(el, limit)) continue;
+    // The others have no box of their own, or lose the sign of a list in it.
+    if (/^(?:block|flow-root|flex|grid|inline-\w+)$/.test(display)) {
+      el.setAttribute("data-wide", "");
+      const { left, right } = el.getBoundingClientRect();
+      if (right <= limit) continue;
+      // It starts far from the edge of the text: it has the room that is left. In
+      // a row, that would crush the last ones, so the row scrolls.
+      if (!isRow && left < limit) {
+        el.style.setProperty("--wide-room", `${Math.floor(limit - left)}px`);
+        continue;
+      }
+      el.removeAttribute("data-wide");
+    }
+    isReached = false;
+  }
+  return isReached && endOf(box) <= limit;
+}
+
+/** The article cuts at its edge what is wider than it. A table, a code block, an
+ *  image and a diagram have their own scroll; this gives one to anything else that
+ *  does not fit, and to nothing when all of it does. Runs after a layout. */
+function letWideContentScroll(article: HTMLElement): void {
+  const limit = article.getBoundingClientRect().left + article.clientWidth + 1;
+  const boxes = [article, ...article.querySelectorAll(".admonitionblock")];
+  if (boxes.every((box) => box.scrollWidth <= box.clientWidth)) return;
+  for (const wrapper of article.querySelectorAll(".doc-svg-scroll")) {
+    if ((wrapper.firstElementChild?.getBoundingClientRect().right ?? 0) <= limit) continue;
+    let scroller = wrapper.parentElement!;
+    while (scroller !== article && !hasOwnEdge(scroller)) scroller = scroller.parentElement!;
+    if (scroller === article) wrapper.setAttribute("data-wide", "");
+  }
+  scrollWideContent(article, limit);
+}
+
 /** The text of a block whose diagram is not there yet is plain DOM: rewrite it
  *  in the language of the screen. */
 function relabelWaitingDiagrams(article: HTMLElement): void {
@@ -794,7 +864,7 @@ function isSupportedHref(href: string): boolean {
   // Relative path where the last segment has no extension — could be a directory
   if (!path.includes("://")) {
     const lastSegment = path.split("/").pop() ?? "";
-    if (!lastSegment.includes(".")) return true;
+    if (!lastSegment.includes(".") || lastSegment === "." || lastSegment === "..") return true;
   }
   return false;
 }
@@ -807,7 +877,7 @@ function isSupportedHref(href: string): boolean {
 function normalizeHref(href: string): { path: string; fragment: string | null } {
   const hashIdx = href.indexOf("#");
   let path = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
-  const fragment = hashIdx >= 0 ? decodeURIComponent(href.slice(hashIdx + 1)) : null;
+  const fragment = hashIdx >= 0 ? decoded(href.slice(hashIdx + 1)) : null;
   // AsciiDoc xref: convert .html back to .adoc. The converter writes it in small
   // letters: `PAGE.HTML` is the name of a file.
   if (path.endsWith(".html")) {
@@ -817,9 +887,12 @@ function normalizeHref(href: string): { path: string; fragment: string | null } 
 }
 
 /**
- * Resolve a relative link target against the current file's directory.
+ * Resolve a relative link target against the current file's directory. One that
+ * climbs out of the open folder keeps its `..`, and a whole path stays whole: the
+ * host asks the person about what is outside.
  */
 function resolveRelativePath(currentFilePath: string, target: string): string {
+  if (target.startsWith("/")) return target;
   const dirParts = currentFilePath.includes("/")
     ? currentFilePath.substring(0, currentFilePath.lastIndexOf("/")).split("/")
     : [];
@@ -827,7 +900,7 @@ function resolveRelativePath(currentFilePath: string, target: string): string {
   const targetParts = target.split("/");
 
   for (const part of targetParts) {
-    if (part === "..") {
+    if (part === ".." && dirParts.length > 0 && dirParts.at(-1) !== "..") {
       dirParts.pop();
     } else if (part !== "." && part !== "") {
       dirParts.push(part);
@@ -1461,7 +1534,7 @@ export function Preview(props: PreviewProps) {
   }
 
   function scrollToFragment(fragmentId: string, track = false): boolean {
-    const target = articleRef?.querySelector<HTMLElement>(`[id="${CSS.escape(documentId(fragmentId))}"]`);
+    const target = articleRef && findInDocument(articleRef, fragmentId);
     if (!target) return false;
     scrollToTarget(target, track);
     return true;
@@ -1531,7 +1604,7 @@ export function Preview(props: PreviewProps) {
     // Handle #anchor links (TOC items, section links)
     if (href.startsWith("#")) {
       e.preventDefault();
-      const targetId = decodeURIComponent(href.slice(1));
+      const targetId = decoded(href.slice(1));
       if (targetId && !scrollToFragment(targetId)) props.onUnresolvedFragment?.(targetId);
       return;
     }
@@ -1545,7 +1618,8 @@ export function Preview(props: PreviewProps) {
       }
       // file:// → navigate if supported document
       if (href.startsWith("file://") && isSupportedHref(href.replace(/^file:\/\//, ""))) {
-        props.onNavigate(href);
+        const hash = href.indexOf("#");
+        props.onNavigate(hash < 0 ? href : href.slice(0, hash), normalizeHref(href).fragment);
       }
       // All other schemes (ftp, tel, slack, etc.) → blocked silently
       return;
@@ -1570,8 +1644,7 @@ export function Preview(props: PreviewProps) {
     // If there's a fragment, check if it exists in the current document
     // (handles both same-file xrefs and xrefs to included files)
     if (fragment && articleRef) {
-      const existingEl = articleRef.querySelector(`[id="${CSS.escape(documentId(fragment))}"]`);
-      if (existingEl) {
+      if (findInDocument(articleRef, fragment)) {
         scrollToFragment(fragment);
         return;
       }
@@ -1660,6 +1733,41 @@ export function Preview(props: PreviewProps) {
   createEffect(() => props.wrapTables, (wrap) => {
     articleRef?.classList.toggle("doc-tables-wrap", wrap);
   });
+
+  // An observer answers once when it starts, and at each new size, always with the
+  // layout ready. The version starts another one for each new content.
+  let measured: { article: HTMLElement; width: number } | undefined;
+  createEffect(
+    () => ({ article: activeArticle(), version: contentVersion() }),
+    ({ article }) => {
+      if (!article || typeof ResizeObserver === "undefined") return;
+      const measure = () => {
+        const width = article.clientWidth;
+        // A pane that is not on the screen.
+        if (width === 0) return;
+        if (measured?.article !== article || measured.width !== width) {
+          const wide = Array.from(article.querySelectorAll<HTMLElement>("[data-wide]"), (el) => [el, el.scrollLeft] as const);
+          for (const [el] of wide) {
+            el.removeAttribute("data-wide");
+            el.style.removeProperty("--wide-room");
+          }
+          letWideContentScroll(article);
+          for (const [el, left] of wide) el.scrollLeft = left;
+        } else {
+          letWideContentScroll(article);
+        }
+        measured = { article, width };
+      };
+      try {
+        const observer = new ResizeObserver(measure);
+        observer.observe(article);
+        return () => observer.disconnect();
+      } catch {
+        // Only this scroll is lost: the document still shows.
+        return;
+      }
+    },
+  );
 
   // The notices live in the article's own HTML, so a language switch has to
   // rewrite them, in the parked articles too. The toggles of the table of
@@ -1921,6 +2029,7 @@ export function Preview(props: PreviewProps) {
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
     wrapTablesForScroll(container);
     wrapImagesForScroll(container);
+    wrapDrawingsForScroll(container);
     const resolveImageSrc = untrack(() => props.resolveImageSrc);
     if (resolveImageSrc) rewriteImageSources(container, resolveImageSrc);
 

@@ -211,6 +211,9 @@ interface AppShellProps {
   ) => void | Promise<void>;
   onDoubleClickFile?: (entry: FSEntry, rootId: string) => void;
   onNavigate: (path: string, fragment?: string | null) => void;
+  /** A document that a reply of the assistant links to. Not `onNavigate`: a reply
+   *  is not trusted, and the host asks before it leaves the open folders. */
+  onOpenReplyLink?: (path: string, fragment?: string | null) => void;
   onUnresolvedFragment?: (id: string) => void;
   onOpenExternal?: (url: string) => void;
   onOpenFolder?: () => void;
@@ -812,7 +815,7 @@ export function AppShell(props: AppShellProps) {
           skills={props.aiSkills}
           onMention={(f) => props.onAddFileMention?.(f)}
           onOpenExternal={props.onOpenExternal}
-          onNavigateDocument={props.onNavigate}
+          onNavigateDocument={props.onOpenReplyLink}
           onOpenSettings={props.onOpenSettings}
           onSlashMenuOpen={props.onAiSlashMenuOpen}
           onSkillsMenuOpen={props.onAiSkillsMenuOpen}
@@ -828,12 +831,12 @@ export function AppShell(props: AppShellProps) {
       }
       backlinksSlot={
         <BacklinksList
-          entries={s.activeBacklinks().map<BacklinkEntry>((path) => ({
+          entries={s.activeBacklinks().map<BacklinkEntry>(({ path, rootId }) => ({
             path,
             label: path.includes("/")
               ? path.slice(path.lastIndexOf("/") + 1)
               : path,
-            rootId: documentRootId(s.paneManager.activePane()) ?? undefined,
+            rootId,
           }))}
           onSelect={(entry) => {
             if (!entry.rootId) return;

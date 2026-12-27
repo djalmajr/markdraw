@@ -173,7 +173,6 @@ export interface PaneViewProps {
 export function PaneView(props: PaneViewProps) {
   const pane = () => props.pane;
   const s = props.state;
-  const isActive = createMemo(() => props.isActive);
   const editorMode = createMemo(() => effectivePaneEditorMode(pane()));
   // MRK-126: per-tab undo history — this pane's bound handle of the AppState
   // store. Key = (pane, tab id): the Editor saves/restores a document's
@@ -187,11 +186,17 @@ export function PaneView(props: PaneViewProps) {
   };
   let shownSelection: ReturnType<AppState["selectionPopover"]> = null;
   const onSelectionPopover = (info: typeof shownSelection) => {
-    // A pane no longer in use takes away only the button of its own text.
-    if (!untrack(isActive) && (info || untrack(s.selectionPopover) !== shownSelection)) return;
+    // A pane no longer in use takes away only the button of its own text. The
+    // manager knows which one is in use; `isActive` is false with one pane alone.
+    const isInUse = untrack(() => s.paneManager.activePane() === pane());
+    if (!isInUse && (info || untrack(s.selectionPopover) !== shownSelection)) return;
     shownSelection = info;
     s.setSelectionPopover(info);
   };
+  // The editor stays mounted behind the preview, with its selection.
+  createEffect(editorMode, (mode) => {
+    if (mode === "preview" && shownSelection && !("source" in shownSelection)) onSelectionPopover(null);
+  });
 
   // A closed pane's id is reused by the next split (`pane-1` again): drop its
   // anchor requests when this pane leaves the layout, so the new pane never

@@ -63,6 +63,9 @@ beforeEach(() => {
   const invoke = async (command: string, args: Record<string, string>) => {
     switch (command) {
       case "read_dir": return readDir(args.path!);
+      // The only link of these documents to a folder.
+      case "reply_link_destination":
+        return { path: `${A}/docs`, folder: true, exists: true, looked: true, inside: true, spelled: "docs", place: { root: 0, path: "docs" } };
       case "read_file":
         await holds.get(args.path!);
         if (!disk.has(args.path!)) throw "No such file or directory (os error 2)";
@@ -546,14 +549,14 @@ describe("New File after the person went back to the document (MRK-181)", () => 
   it.each([
     ["nothing", async () => {}],
     ["a click on the row of the document", () => click(row(`${A}/README.md`))],
-  ])("goes to the folder that a link of the document opened, after %s", async (_what, before) => {
+  ])("goes to the folder that a link of the document leads to, after %s", async (_what, before) => {
     html = '<p><a href="docs">folder</a></p>';
     await mount([A], [{ path: "README.md" }]);
     await before();
     await click(document.querySelector<HTMLElement>(".doc-body a")!);
-    expect(all(".workspace-root-name").map((el) => el.textContent)).toEqual(["one", "docs"]);
+    expect(all(".workspace-root-name").map((el) => el.textContent)).toEqual(["one"]);
     await ctrl("n");
-    expect(place()).toEqual(["docs", ""]);
+    expect(place()).toEqual(["one", "docs"]);
   }, TIMEOUT);
 });
 

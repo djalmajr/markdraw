@@ -102,20 +102,32 @@ mod page_ends;
 // Takes Refresh out of the menu of the right button.
 #[cfg(any(windows, test))]
 mod page_menu;
+// The MCP servers that run as programs, and how each one ends.
+mod mcp_programs;
+mod process_tree;
+// Where a link of a reply of the assistant leads, before it opens.
+mod reply_link;
+use reply_link::reply_link_destination;
 mod safe_write;
 // One operation at a time on a file, in the order the frontend asked.
 mod file_queue;
 use file_queue::Place;
 mod files_to_open;
 use files_to_open::{FilesToOpen, SentFile};
+#[cfg(target_os = "linux")]
+mod linux_quit;
 #[cfg(target_os = "macos")]
 mod mac_quit;
 mod system_quit;
-use system_quit::{system_quit_answer, SystemQuit};
+#[cfg(windows)]
+mod win_quit;
+use system_quit::{session_unsaved, system_quit_answer, system_quit_over, SystemQuit};
 mod unsaved_text;
 use unsaved_text::{Kept, Unsaved, UnsavedText};
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
+// What the app tells the terminal, which may be closed by then.
+pub mod warning;
 mod window_caps;
 
 // Pure-Rust helpers split out of this file so the Miri sub-crate
@@ -594,21 +606,58 @@ async fn move_path(
         .await
 }
 
-/// Read a file by joining `relative` to `root`. Public for testing.
+/// Where `relative` is in `root`, by the path as it is written: `..` goes back one
+/// written step, and a path that leaves `root` is refused. What is returned has no
+/// `..`: after a link of the disk to a folder, the system would go back from the
+/// target of the link. A link that leads out of `root` is followed: the person put
+/// it there. `resolve_within_root` refuses those, and is for what changes files.
+/// The page has the same rule for its messages (packages/core/src/include-path.ts).
+fn written_path_within_root(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let outside = || "path escapes workspace root".to_string();
+    let path = Path::new(relative);
+    let mut names = Vec::new();
+    // The assistant can give the whole path of a file of the folder.
+    for part in path.strip_prefix(root).unwrap_or(path).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                names.pop().ok_or_else(outside)?;
+            }
+            Component::Normal(name) if is_plain_name(name) && !is_only_dots(name) => {
+                names.push(name);
+            }
+            _ => return Err(outside()),
+        }
+    }
+    let mut full = root.to_path_buf();
+    full.extend(names);
+    Ok(full)
+}
+
+/// Windows drops dots and spaces at the end of a name, so nothing is left of
+/// `...` or `.. ` as a name. Elsewhere they are names.
+fn is_only_dots(name: &std::ffi::OsStr) -> bool {
+    cfg!(windows) && name.to_string_lossy().trim_matches(['.', ' ']).is_empty()
+}
+
+/// Read a file of `root`. Public for testing.
 pub fn read_file_relative_impl(root: &Path, relative: &str) -> Result<String, String> {
-    let full = root.join(relative);
+    let full = written_path_within_root(root, relative)?;
+    // A pipe or a device has the name of a file, and its read may never end.
+    if !std::fs::metadata(&full).map_err(|e| e.to_string())?.is_file() {
+        return Err("not a file".to_string());
+    }
     std::fs::read_to_string(&full).map_err(|e| e.to_string())
 }
 
-/// Read multiple files relative to root, silently skipping unreadable ones.
+/// Read multiple files of `root`, silently skipping unreadable and refused ones.
 pub fn read_files_relative_impl(
     root: &Path,
     paths: &[String],
 ) -> std::collections::HashMap<String, String> {
     let mut result = std::collections::HashMap::new();
     for rel_path in paths {
-        let full = root.join(rel_path);
-        if let Ok(content) = std::fs::read_to_string(&full) {
+        if let Ok(content) = read_file_relative_impl(root, rel_path) {
             result.insert(rel_path.clone(), content);
         }
     }
@@ -816,9 +865,7 @@ pub struct CheckedParent {
 /// `docs/C:new` it is a name like any other, but joining that part to a folder
 /// leaves the folder for the drive.
 fn is_plain_name(part: &std::ffi::OsStr) -> bool {
-    Path::new(part)
-        .components()
-        .eq([Component::Normal(part)])
+    Path::new(part).components().eq([Component::Normal(part)])
 }
 
 /// Reject traversal/absolute paths, and a parent folder that is not one or that
@@ -2093,6 +2140,9 @@ fn disable_main_window_native_drag_drop(config: &mut tauri::utils::config::Confi
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    let asked_first = win_quit::be_asked_first();
+
     // WebKitGTK's DMA-BUF renderer alternates between old and new frames on
     // NVIDIA drivers (tabs, tree and outline flickered between two states).
     // Must be set before the first WebView exists; a value the user set wins.
@@ -2110,6 +2160,10 @@ pub fn run() {
     if hyprland::prefers_wayland(|name| std::env::var(name).ok()) {
         std::env::set_var("GDK_BACKEND", "wayland,x11");
     }
+
+    // After the variables, for it makes threads.
+    #[cfg(target_os = "linux")]
+    linux_quit::prepare();
 
     #[allow(unused_mut)]
     let mut builder = page_access::guard(tauri::Builder::default());
@@ -2188,7 +2242,8 @@ pub fn run() {
         // MCP server asked of the old one: fail those requests now instead of
         // letting them wait out their deadline.
         .on_page_load(|webview, payload| {
-            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
             {
                 webview
                     .state::<std::sync::Arc<mcp_server::Registry>>()
@@ -2208,7 +2263,9 @@ pub fn run() {
                     registry.configure(&directory);
                     app.state::<HtmlPreviewState>().keep_key_in(&directory);
                 }
-                Err(_) => eprintln!("Markdraw MCP settings directory unavailable; masking stays on"),
+                Err(_) => {
+                    warning::warn("Markdraw MCP settings directory unavailable; masking stays on")
+                }
             }
             registry.attach_window(mcp_server::tauri_main(app.handle().clone()));
             registry.attach_confirm(mcp_server::tauri_confirm(app.handle().clone()));
@@ -2218,7 +2275,10 @@ pub fn run() {
                         .lock()
                         .unwrap() = Some(endpoint);
                 }
-                Err(error) => eprintln!("Markdraw MCP endpoint unavailable ({:?})", error.kind()),
+                Err(error) => warning::warn(format!(
+                    "Markdraw MCP endpoint unavailable ({:?})",
+                    error.kind()
+                )),
             }
             // Dev: mark the dock icon with a "DEV" badge (runs on the main thread).
             #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -2266,10 +2326,14 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_decorations(false);
             }
+            #[cfg(windows)]
+            win_quit::watch(app.handle(), asked_first);
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(error) = page_ends::watch(&window) {
-                    eprintln!("The page is not watched, and stays dead if it ends: {error}");
+                    warning::warn(format!(
+                        "The page is not watched, and stays dead if it ends: {error}"
+                    ));
                 }
             }
             // Tell the front-end when the desktop switches between light and
@@ -2319,6 +2383,7 @@ pub fn run() {
             read_file_relative,
             read_files_relative,
             read_file_bytes_confined,
+            reply_link_destination,
             find_in_files,
             get_startup_args,
             files_sent_to_open,
@@ -2326,6 +2391,8 @@ pub fn run() {
             unsaved_text_read,
             unsaved_text_replace,
             system_quit_answer,
+            system_quit_over,
+            session_unsaved,
             set_dock_visible,
             toggle_maximize_instant,
             window_is_maximized,
@@ -2396,6 +2463,8 @@ pub fn run() {
 
     #[cfg(target_os = "macos")]
     mac_quit::watch(app.handle());
+    #[cfg(target_os = "linux")]
+    linux_quit::watch(app.handle());
 
     app.run(|_app, _event| {
         #[cfg(target_os = "linux")]
@@ -2412,6 +2481,7 @@ pub fn run() {
                 endpoint.stop();
             }
         }
+        _app.state::<McpManager>().on_run_event(&_event);
         // macOS: when the OS asks the app to open a file (double-click on
         // an associated .md/.adoc), Tauri delivers it as RunEvent::Opened.
         // We forward the path to the frontend via an event.
@@ -2571,6 +2641,8 @@ mod tests {
             "command_tests.rs",
             "http_body_reads.rs",
             "save_file_copy_tests.rs",
+            // Of `mcp_programs` and of `mcp_server`.
+            "tests.rs",
             "tests.rs",
         ];
         assert_eq!(found, only_tests);
@@ -2984,7 +3056,12 @@ mod tests {
     #[test]
     fn a_drive_letter_in_any_part_creates_nothing() {
         let on = LinkedWorkspace::new();
-        for relative in ["C:new/x.md", "docs/C:new/x.md", "docs/C:x.md", "docs/C:/x.md"] {
+        for relative in [
+            "C:new/x.md",
+            "docs/C:new/x.md",
+            "docs/C:x.md",
+            "docs/C:/x.md",
+        ] {
             for error in on.refuses(relative) {
                 assert_eq!(error, "invalid path", "{relative}");
             }
@@ -4443,6 +4520,204 @@ mod tests {
         assert_eq!(map.get("a.md"), Some(&"A".to_string()));
         assert_eq!(map.get("b.md"), Some(&"B".to_string()));
         assert!(!map.contains_key("missing.md"));
+    }
+
+    // ── A path that leaves the folder it is read from ────────────────────
+
+    /// `ws` with `docs/deep/part.adoc`, and `outside.adoc` beside it.
+    fn folder_with_a_file_beside_it() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(root.join("docs/deep")).unwrap();
+        fs::write(root.join("docs/deep/part.adoc"), "inside").unwrap();
+        fs::write(root.join("top.adoc"), "top").unwrap();
+        fs::write(dir.path().join("outside.adoc"), "outside").unwrap();
+        (dir, root)
+    }
+
+    /// What each of the two commands answers for `path`. They must agree.
+    async fn read_by_both(root: &Path, path: &str) -> Option<String> {
+        let root = root.to_str().unwrap().to_owned();
+        let one = super::read_file_relative(root.clone(), path.into()).await;
+        let mut many = super::read_files_relative(root, vec![path.into(), "top.adoc".into()])
+            .await
+            .unwrap();
+        // The good file after it is still read.
+        assert_eq!(many.get("top.adoc").map(String::as_str), Some("top"));
+        let one = one.ok();
+        assert_eq!(one, many.remove(path), "{path:?}");
+        one
+    }
+
+    #[tokio::test]
+    async fn a_path_that_leaves_the_folder_is_not_read() {
+        let (dir, root) = folder_with_a_file_beside_it();
+        let whole = dir.path().join("outside.adoc");
+        let whole = whole.to_str().unwrap();
+        for path in [
+            whole,
+            &format!("/{whole}"),
+            &format!("{}/../outside.adoc", root.display()),
+            "../outside.adoc",
+            "./../outside.adoc",
+            "docs/../../outside.adoc",
+            "docs//..//..//outside.adoc",
+            "docs/deep/../../../outside.adoc",
+            // Out, and in again by the name of the folder.
+            "../ws/top.adoc",
+            // The page takes away the `/` that is the open folder.
+            "/top.adoc",
+        ] {
+            assert_eq!(read_by_both(&root, path).await, None, "{path:?}");
+        }
+        assert_eq!(
+            super::read_file_relative(root.to_str().unwrap().into(), "../outside.adoc".into())
+                .await,
+            Err("path escapes workspace root".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_path_that_stays_in_the_folder_is_read() {
+        let (_dir, root) = folder_with_a_file_beside_it();
+        fs::write(root.join("docs/um título ção.adoc"), "accent").unwrap();
+        fs::write(root.join("docs/..part"), "dots").unwrap();
+        let whole = root.join("docs/deep/part.adoc");
+        for (path, text) in [
+            ("docs/deep/part.adoc", "inside"),
+            ("./docs/deep/part.adoc", "inside"),
+            ("docs/deep/../../docs/./deep/part.adoc", "inside"),
+            ("docs//deep/part.adoc", "inside"),
+            ("docs/um título ção.adoc", "accent"),
+            ("docs/..part", "dots"),
+            // The whole path of a file of the folder, as the assistant can write it.
+            (whole.to_str().unwrap(), "inside"),
+        ] {
+            assert_eq!(
+                read_by_both(&root, path).await.as_deref(),
+                Some(text),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_of_the_disk_is_followed_and_the_steps_count_as_written() {
+        let (dir, root) = folder_with_a_file_beside_it();
+        fs::create_dir_all(dir.path().join("shared/more")).unwrap();
+        fs::write(dir.path().join("shared/more/a.adoc"), "shared").unwrap();
+        fs::write(dir.path().join("shared/top.adoc"), "of shared").unwrap();
+        crate::test_links::link_dir(dir.path().join("shared/more"), root.join("more"));
+        crate::test_links::link_file(dir.path().join("outside.adoc"), root.join("link.adoc"));
+        assert_eq!(
+            read_by_both(&root, "more/a.adoc").await.as_deref(),
+            Some("shared")
+        );
+        assert_eq!(
+            read_by_both(&root, "link.adoc").await.as_deref(),
+            Some("outside")
+        );
+        // As written it is the file of the folder, not the one beside the target.
+        assert_eq!(
+            read_by_both(&root, "more/../top.adoc").await.as_deref(),
+            Some("top")
+        );
+
+        // The open folder can be a link too.
+        let opened = dir.path().join("opened");
+        crate::test_links::link_dir(&root, &opened);
+        assert_eq!(
+            read_by_both(&opened, "docs/deep/part.adoc")
+                .await
+                .as_deref(),
+            Some("inside")
+        );
+        assert_eq!(read_by_both(&opened, "../outside.adoc").await, None);
+    }
+
+    #[tokio::test]
+    async fn of_two_open_folders_only_the_one_of_the_document_counts() {
+        let (_dir, root) = folder_with_a_file_beside_it();
+        let inner = root.join("docs");
+        fs::write(inner.join("top.adoc"), "top").unwrap();
+        assert_eq!(
+            read_by_both(&inner, "deep/part.adoc").await.as_deref(),
+            Some("inside")
+        );
+        assert_eq!(read_by_both(&inner, "../top.adoc").await, None);
+        assert_eq!(
+            read_by_both(&root, "docs/../top.adoc").await.as_deref(),
+            Some("top")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_path_to_no_file_gives_no_text() {
+        let (_dir, root) = folder_with_a_file_beside_it();
+        let long = "a/".repeat(40_000) + "x.adoc";
+        for path in [
+            "",
+            ".",
+            "docs",
+            "docs/",
+            "none.adoc",
+            "top.adoc\0",
+            "\0",
+            &long,
+        ] {
+            assert_eq!(
+                read_by_both(&root, path).await,
+                None,
+                "{:?}",
+                &path[..path.len().min(20)]
+            );
+        }
+    }
+
+    /// This device ends at once, so a read of it is seen; others never end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_in_the_folder_is_not_read() {
+        let (_dir, root) = folder_with_a_file_beside_it();
+        crate::test_links::link_file("/dev/null", root.join("device.adoc"));
+        assert_eq!(read_by_both(&root, "device.adoc").await, None);
+    }
+
+    /// Only Windows reads a drive, a server or `\` in a path; elsewhere they are
+    /// letters of a name, and the file would be one of the folder.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_path_that_leaves_the_folder_is_not_read() {
+        let (dir, root) = folder_with_a_file_beside_it();
+        let whole = dir.path().join("outside.adoc").to_str().unwrap().to_owned();
+        let (drive, after) = whole.split_at(2);
+        let share = format!(r"\\localhost\{}${after}", &drive[..1]);
+        for path in [
+            whole.clone(),
+            whole.replace('\\', "/"),
+            format!(r"\\?\{whole}"),
+            format!("docs/{whole}"),
+            after.to_owned(),
+            after.replace('\\', "/"),
+            share.replace('\\', "/"),
+            share,
+            format!("{drive}outside.adoc"),
+            format!("docs/{drive}outside.adoc"),
+            r"..\outside.adoc".into(),
+            r"docs\..\..\outside.adoc".into(),
+            r"docs/..\../outside.adoc".into(),
+            r".. \outside.adoc".into(),
+            r"...\outside.adoc".into(),
+        ] {
+            assert_eq!(read_by_both(&root, &path).await, None, "{path:?}");
+        }
+        for path in [r"docs\deep\part.adoc", r"docs\..\docs/deep\part.adoc"] {
+            assert_eq!(
+                read_by_both(&root, path).await.as_deref(),
+                Some("inside"),
+                "{path:?}"
+            );
+        }
     }
 
     #[test]

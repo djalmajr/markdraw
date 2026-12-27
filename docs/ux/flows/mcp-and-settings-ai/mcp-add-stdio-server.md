@@ -12,8 +12,14 @@ coverage:
   - `packages/ui/src/components/settings-dialog.vtest.tsx`
   - `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`
   - `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47`
+  - `apps/desktop/src-tauri/src/mcp_programs/tests.rs`
+  - `apps/desktop/src/lib/ai-mcp.test.ts`
+  - `packages/ui/src/composables/desktop-mcp-servers.vtest.ts`
+  - `tests/e2e/tauri/mcp-server-ends.e2e.ts`
 files:
   - packages/ui/src/components/settings-dialog.tsx
+  - apps/desktop/src-tauri/src/ai_mcp.rs
+  - apps/desktop/src-tauri/src/mcp_programs.rs
   - apps/desktop/src/lib/ai-mcp.ts
   - apps/desktop/src/lib/mcp-discovery.ts
   - apps/desktop/src/lib/reconnect-breaker.ts
@@ -37,7 +43,7 @@ Dar ao assistente ferramentas extras de um servidor local.
 ## Passos (cada passo é uma AÇÃO de UI + o resultado esperado)
 1. Em Configurações → "MCP servers", **clicar em "Add server"** → o formulário pede "ID", "Name (optional)", "Transport", "Command" e "Arguments (space-separated)".
 2. **Preencher ID `echo-e2e`, Command `node` e Arguments com o caminho da fixture, e clicar em "Save"** → a linha do servidor aparece como "Connected", com os chips das ferramentas.
-3. **Usar "Remove" ou "Edit" numa linha** → o servidor é removido ou editado.
+3. **Usar "Remove" ou "Edit" numa linha** → o servidor é removido ou editado. Ao remover, desligar pela chave da linha ou salvar uma edição, o programa do servidor termina junto com o que ele iniciou, em até 3 segundos, mesmo que ignore o pedido. Um servidor desligado enquanto ainda conecta também termina. Nesse tempo ele ainda pode terminar a resposta de uma chamada e gravar o que precisa. Ligar de novo ou salvar uma edição espera o programa anterior terminar antes de iniciar o novo, também quando a conexão anterior falhou ou ainda não estava pronta. Se o sistema não deixa o programa anterior terminar, a primeira nova conexão falha e o servidor aparece como não conectado; a seguinte inicia o novo. Se o assistente chama uma ferramenta enquanto o servidor conecta, a chamada espera essa conexão e a linha mostra o estado real no fim.
 4. Variação: **"New MCP Server" com um ID que já existe** → o campo diz "A server with this ID already exists. Choose another ID.", o botão fica desativado e nada é gravado. Maiúsculas e minúsculas contam. Servidores com o mesmo nome mostram o ID no cartão.
 5. Variação: a importação de servidores do OpenCode ("Import MCP servers from OpenCode") está presente na interface, mas seu efeito fora desta máquina não é caminhável aqui.
 

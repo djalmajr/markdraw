@@ -62,6 +62,7 @@ import {
 import { AiMessage } from "./ai-message.tsx";
 import { AiPlan, type AiPlanItemModel } from "./ai-plan.tsx";
 import { PillPicker } from "./pill-picker.tsx";
+import { decoded } from "../lib/html-fragment.ts";
 
 /** A workspace entry offered by the @-mention autocomplete. `kind: "dir"`
  *  marks a folder (or a workspace root — `path: ""`) whose mention attaches a
@@ -181,8 +182,9 @@ export interface AiPanelProps {
    *  links are ALWAYS intercepted — without this the webview itself would
    *  navigate away to the link target (hijacking the whole app). */
   onOpenExternal?: (url: string) => void;
-  /** Navigate a document link emitted inside a chat reply, using the host's
-   *  workspace navigation instead of webview navigation. */
+  /** Open what a document link emitted inside a chat reply points to, in the
+   *  app and never in the webview. The path is as the reply wrote it: the host
+   *  asks the person before it leaves the open folders. */
   onNavigateDocument?: (path: string, fragment?: string | null) => void;
   /** Active chat mode (Plan = no tools, Build = auto, Ask = tool prompts).
    *  When provided the composer shows a mode toggle. */
@@ -222,7 +224,7 @@ function stripDocumentLocationSuffix(path: string): string {
 function normalizeChatDocumentHref(href: string): { path: string; fragment: string | null } {
   const hashIdx = href.indexOf("#");
   let path = stripDocumentLocationSuffix(hashIdx >= 0 ? href.slice(0, hashIdx) : href);
-  const fragment = hashIdx >= 0 ? decodeURIComponent(href.slice(hashIdx + 1)) : null;
+  const fragment = hashIdx >= 0 ? decoded(href.slice(hashIdx + 1)) : null;
   if (path.endsWith(".html")) path = path.slice(0, -5) + ".adoc";
   return { path, fragment: fragment || null };
 }

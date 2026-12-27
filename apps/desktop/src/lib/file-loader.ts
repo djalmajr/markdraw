@@ -1,4 +1,4 @@
-import { untrack, type Accessor } from "solid-js";
+import { flush, untrack, type Accessor } from "solid-js";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
@@ -12,6 +12,7 @@ import {
   readFileContent,
   readFilesRelative,
 } from "./fs.ts";
+import { invoke } from "./chaos-invoke.ts";
 import type { FileWatcher } from "./watcher.ts";
 import { documentText } from "./file-line-ends.ts";
 import { normalizeLineEnds } from "@markdraw/core/line-ends.ts";
@@ -55,11 +56,15 @@ interface WatcherRefresh {
   diskChange?: symbol;
 }
 
-function normalizeEventPath(path: string): string {
-  return path.replaceAll("\\", "/").replace(/\/+$/, "");
+/** Only to compare: a folder that ends in a slash (`D:/`, `/`) gives two of them
+ *  when a path is joined to it, and the events of the system have one. A drive
+ *  does not tell capital letters from small ones. */
+export function normalizeEventPath(path: string): string {
+  const plain = path.replace(/[\\/]+/g, "/").replace(/\/$/, "");
+  return /^[a-z]:/i.test(plain) ? plain.toLowerCase() : plain;
 }
 
-const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+export const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
 /** Whether an event with these paths names `path`, or a folder above it. */
 export function pathMatcher(paths: readonly string[]) {
@@ -67,12 +72,62 @@ export function pathMatcher(paths: readonly string[]) {
   // normalized event paths, including on Windows.
   const changed = new Set(paths.map(normalizeEventPath));
   const matches = (path: string) => {
-    for (let current = normalizeEventPath(path); current; current = parentOf(current)) {
-      if (changed.has(current)) return true;
+    let current = normalizeEventPath(path);
+    // The last one is "", the root of the disk.
+    while (!changed.has(current)) {
+      if (!current) return false;
+      current = parentOf(current);
     }
-    return false;
+    return true;
   };
   return { changed, matches };
+}
+
+/** Is the file at `path`, from the open folder at `rootPath`, on the disk? Null when
+ *  nobody can tell: a drive that is not looked at, or no answer. */
+export async function isOnDisk(rootPath: string, path: string): Promise<boolean | null> {
+  try {
+    // Only this folder: another one can be on a disk that does not answer.
+    const found = await invoke<{ exists: boolean; folder: boolean; looked: boolean } | null>("reply_link_destination", {
+      roots: [rootPath], base: 0, links: [`${rootPath}/${path}`], approved: [],
+    });
+    return found?.looked ? found.exists && !found.folder : null;
+  } catch (error) {
+    console.error("Could not look for a file:", error);
+    return null;
+  }
+}
+
+/** The pane shows a text that no file has: it stays there when its file is gone. */
+export function holdsUnsavedText(pane: PaneStore): boolean {
+  const tab = pane.tabs.getActiveTab();
+  return !!tab?.filePath && !tab.needsLoad && pane.editorContent() !== pane.savedContent();
+}
+
+/** The one rule for the file `shown` of a pane when no tree lists it: hidden, ignored
+ *  and outside the folder are not deleted. The pane lets it go only when the disk says
+ *  that it is gone. True when it did. */
+export async function clearWhenGone(
+  pane: PaneStore,
+  shown: FSEntry,
+  { rootId, rootPath, isListed, keeps = () => false }: {
+    rootId: string;
+    rootPath: string;
+    /** Asked again after the disk answers. */
+    isListed: () => boolean;
+    /** It stays also when it is gone, for the text that is on the screen. */
+    keeps?: () => boolean;
+  },
+): Promise<boolean> {
+  const exists = await isOnDisk(rootPath, shown.path);
+  flush();
+  // The person opened another file, or this one again, or gave it another name.
+  if (exists !== false || pane.selectedFile() !== shown || documentRootId(pane) !== rootId) return false;
+  if (isListed() || keeps()) return false;
+  pane.setSelectedFile(null);
+  // The preview is of a text that no file has: it stays, as in the editor.
+  if (!holdsUnsavedText(pane)) pane.setHtml("");
+  return true;
 }
 
 export function createFileLoader(deps: FileLoaderDeps) {

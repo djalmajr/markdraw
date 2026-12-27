@@ -16,6 +16,8 @@ coverage:
   - `packages/ui/src/components/ai-panel-writing.vtest.tsx`
   - `packages/ui/src/components/ai-panel-attachments.vtest.tsx`
   - `tests/e2e/tauri/chat-attachments-per-message.e2e.ts`
+  - `tests/e2e/tauri/add-to-chat-one-pane.e2e.ts`
+  - `packages/ui/src/components/selection-escape.vtest.tsx`
   - `packages/ai/src/secret-scrub.test.ts`
   - `packages/ai/src/secret-vault.test.ts`
   - `apps/desktop/src/lib/ai-secrets.test.ts`
@@ -117,6 +119,7 @@ Os valores ficam só na memória. Depois de reiniciar o aplicativo, um marcador 
 11. **Clicar no × de um arquivo na linha de uma mensagem que espera** ("Remove {nome} from the message") → ela sai sem ele, e a menção fica como texto. O × dos chips do campo ("Remove from context") não muda as mensagens que esperam.
 
 12. Variação: **sem nenhum chat aberto, "Add to chat" num arquivo da árvore** → um chat abre, a mensagem enviada nele espera o arquivo, e o arquivo fica nesse chat, mesmo com outro na tela quando a leitura termina.
+13. Variação: **selecionar texto no editor ou na prévia** → o botão "Add to chat" aparece junto do texto, com um painel ou com dois, e anexa a seleção. `Escape` tira o botão e a seleção. O resultado marcado por um passo da busca não mostra o botão.
 
 ## Resultado esperado
 Menções, seleção, comandos e skills entram como chips de contexto, na ordem textual, e vão só com a mensagem e o chat para os quais foram anexados. O arrastar-e-soltar sobre o composer é a parte ainda não confirmada.

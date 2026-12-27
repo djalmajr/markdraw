@@ -1,10 +1,12 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import DOMPurify from "dompurify";
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UpdateAvailableDialog } from "../components/update-available-dialog.tsx";
 import { renderChatMarkdown } from "./chat-markdown.ts";
 import { showHtml } from "./held-address.ts";
-import { followLabel, documentId, extractTocFromHtml, sanitizeDrawing, sanitizeHtml } from "./html-fragment.ts";
+import { findInDocument, followLabel, documentId, extractTocFromHtml, sanitizeDrawing, sanitizeHtml } from "./html-fragment.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -113,11 +115,12 @@ describe("a document beside the elements of the app", () => {
   it.each(REFERENCES)("%s is only of an element of the document", (name) => {
     const [outside, inside] = beside(`<label ${name}="app">a</label><label ${name}="own">b</label><p id="own">c</p>`).children;
     expect(outside!.hasAttribute(name)).toBe(false);
-    expect(inside!.getAttribute(name)).toBe("own");
+    expect(document.getElementById(inside!.getAttribute(name)!)?.textContent).toBe("c");
   });
 
   it("a list of references keeps the ones of the document, also of an element that comes later", () => {
-    expect(beside('<i aria-labelledby="own app other">a</i><b id="own">b</b><b id="other">c</b>').firstElementChild!.getAttribute("aria-labelledby")).toBe("own other");
+    const named = beside('<i aria-labelledby="own app other">a</i><b id="own">b</b><b id="other">c</b>').firstElementChild!.getAttribute("aria-labelledby")!;
+    expect(named.split(" ").map((id) => document.getElementById(id)?.textContent)).toEqual(["b", "c"]);
   });
 
   /** A document in each of two panes. */
@@ -211,6 +214,26 @@ describe("a document beside the elements of the app", () => {
     expect(page.querySelector(page.querySelector("a")!.hash)!.localName).toBe("h1");
   });
 
+  it("what list and aria-* point at has an id that no other document has, and its links follow", () => {
+    const text = '<i aria-describedby="a cl-1">x</i><p id="a">one</p><p id="cl-1">two</p><a href="#a">y</a><label for="a">z</label><svg><circle fill="url(#cl-1)"></circle></svg>';
+    const [first, second] = [shown(text), shown(text)];
+    document.body.append(first, second);
+    for (const page of [first, second]) {
+      const [one, two] = page.querySelectorAll("p");
+      expect(page.querySelector("i")!.getAttribute("aria-describedby")!.split(" ")).toEqual([one!.id, two!.id]);
+      expect([page.querySelector("a")!.getAttribute("href"), page.querySelector("label")!.htmlFor, page.querySelector("circle")!.getAttribute("fill")]).toEqual([`#${one!.id}`, one!.id, `url(#${two!.id})`]);
+      // A link of another document only knows the name that is written.
+      expect([findInDocument(page, "a"), findInDocument(page, "cl-1"), findInDocument(page, "b")]).toEqual([one, two, null]);
+    }
+    expect(new Set(Array.from(document.querySelectorAll("p"), (el) => el.id)).size).toBe(4);
+  });
+
+  it("the outline keeps its id, which the app looks for", () => {
+    const page = shown('<i aria-controls="toc" aria-labelledby="toctitle">a</i><div id="toc" aria-labelledby="own"><b id="toctitle">b</b><b id="own">c</b></div>');
+    expect(page.querySelector("#toc > #toctitle")).not.toBeNull();
+    expect(page.querySelector("i")!.outerHTML).toBe("<i>a</i>");
+  });
+
   it("a shape follows the new id of its colours", () => {
     const page = beside('<svg><linearGradient id="cl-1"></linearGradient><circle fill="url(#cl-1)"></circle></svg>');
     expect(page.querySelector("circle")!.getAttribute("fill")).toBe(`url(#${documentId("cl-1")})`);
@@ -218,6 +241,64 @@ describe("a document beside the elements of the app", () => {
 
   it.each(["class", "clean", "cl", "cl-notes", "root", "title"])("keeps the id %s", (id) => {
     expect(beside(`<h1 id="${id}">a</h1><a href="#${id}">b</a>`).innerHTML).toBe(`<h1 id="${id}">a</h1><a href="#${id}">b</a>`);
+  });
+});
+
+describe("the classes of a document", () => {
+  const sheet = (path: string) => readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\((?:"[^"]*"|[^)]*)\)/g, "");
+  const names = (css: string) => new Set(Array.from(css.matchAll(/\.(-?[a-z_][\w-]*)/gi), ([, name]) => name!));
+  const kept = (name: string) => shown(`<p class="${name}">a</p>`).firstElementChild!.className === name;
+  /** The selectors of a sheet, without what is in the rules. */
+  const selectors = (css: string) => Array.from(css.matchAll(/([^{}]+)\{/g), ([, selector]) => selector!.trim()).filter((selector) => !selector.startsWith("@")).flatMap((selector) => selector.split(/,(?![^(]*\))/));
+
+  it("are all the ones of the sheets of a document", () => {
+    const require = createRequire(import.meta.url);
+    const katex = names(selectors(sheet(require.resolve("katex/dist/katex.min.css"))).join());
+    const alerts = names(selectors(sheet("node_modules/@mdit/plugin-alert/alert.css")).join());
+    expect(katex.size).toBeGreaterThan(100);
+    expect(alerts.size).toBeGreaterThan(5);
+    expect([...katex, ...alerts].filter((name) => !kept(name))).toEqual([]);
+    const own = names(selectors(sheet("src/styles/asciidoc.css")).filter((selector) => selector.includes(".doc-body")).join());
+    // The app puts these on a document itself, after it is clean.
+    expect([...own].filter((name) => !kept(name)).sort()).toEqual([
+      "atrule", "attr-value", "boolean", "cdata", "char", "class-name", "comment", "constant", "dark", "doc-body",
+      "doc-tables-wrap", "doctype", "entity", "function", "keyword", "mermaid-error", "number", "operator", "prolog",
+      "punctuation", "regex", "string", "symbol", "table-wrapper", "token", "url",
+    ]);
+  });
+
+  it("are none of the sheet of the app, but where it speaks of a document", () => {
+    const ofApp = ["index.css", "ai-elements.css", "ai-elements-forms.css"]
+      .flatMap((name) => selectors(sheet(`src/styles/${name}`)))
+      .filter((selector) => !selector.includes(".doc-body"));
+    const found = names(ofApp.join());
+    expect(found.size).toBeGreaterThan(500);
+    // The app writes this one in the place of a document that does not convert.
+    expect([...found].filter(kept)).toEqual(["error"]);
+  });
+
+  // AsciiDoc: `[.uppercase]#text#`. The sheet has them because the app uses the same ones.
+  it.each([
+    "italic", "uppercase", "lowercase", "capitalize", "tabular-nums", "underline", "underline-offset-2", "underline-offset-4",
+    "font-mono", "font-normal", "font-medium", "font-semibold", "text-xs", "text-sm", "text-lg",
+    "text-left", "text-center", "text-start", "text-balance", "text-wrap", "break-normal", "wrap-break-word",
+    "whitespace-nowrap", "whitespace-pre-line", "whitespace-pre-wrap", "leading-4", "leading-none", "leading-snug", "leading-relaxed",
+    "text-foreground", "text-muted-foreground", "text-accent-foreground", "text-card-foreground", "text-popover-foreground",
+    "text-primary", "text-primary-foreground", "text-secondary-foreground", "text-destructive", "text-destructive-foreground", "text-transparent",
+  ])("keep the role of a text %s", (name) => {
+    expect(shown(`<p class="${name}">a <span class="paragraph ${name}">b</span></p>`).innerHTML).toBe(`<p class="${name}">a <span class="paragraph ${name}">b</span></p>`);
+  });
+
+  it.each(["truncate", "flex", "grid", "block", "inline", "relative", "absolute", "sticky", "container", "float-right", "w-full", "mx-auto", "p-4", "mt-4", "opacity-50", "border"])("have no role that changes a box: %s", (name) => {
+    expect(shown(`<p class="${name}">a</p>`).innerHTML).toBe("<p>a</p>");
+  });
+
+  it.each(["fixed", "hidden", "inset-0", "z-50", "held-address", "toc-active", "print-text", "search-highlight", "doc-body", "app"])("have no %s", (name) => {
+    expect(shown(`<p class="note ${name} title">a</p><p class="${name}">b</p>`).innerHTML).toBe('<p class="note title">a</p><p>b</p>');
+  });
+
+  it.each(["language-js", "lang-c++", "katex-html", "size11", "reset-size6", "text-center"])("keep %s", (name) => {
+    expect(kept(name)).toBe(true);
   });
 });
 
@@ -236,6 +317,15 @@ describe("the notes of an update and the answers of the assistant", () => {
       expect(Array.from(page.querySelectorAll("[class]"), (el) => el.className).filter((name) => name !== "language-js")).toEqual([]);
     }
     cleanup();
+  });
+});
+
+describe("the style that an answer of the assistant writes", () => {
+  it("is text, so nothing of it is drawn", () => {
+    const chat = document.createElement("div");
+    chat.innerHTML = renderChatMarkdown('<div class="a" style="position: fixed">one</div>\n\n[two](https://example.com "three"){style="position: fixed"}\n\n```js style="position: fixed"\nfour\n```\n\n<svg style="overflow: visible"></svg><dialog open>five</dialog>');
+    expect(chat.querySelectorAll("[style], svg, dialog, [open], div")).toHaveLength(0);
+    expect(chat.textContent).toContain('<div class="a" style="position: fixed">one</div>');
   });
 });
 
@@ -284,7 +374,7 @@ describe("other parts of converter output", () => {
   it("does not take the rules that others give to the library", () => {
     DOMPurify.addHook("uponSanitizeAttribute", (_el, data) => { data.keepAttr = false; });
     try {
-      expect(shown('<p class="a">b</p>').innerHTML).toBe('<p class="a">b</p>');
+      expect(shown('<p class="title">b</p>').innerHTML).toBe('<p class="title">b</p>');
     } finally {
       DOMPurify.removeAllHooks();
     }

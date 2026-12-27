@@ -64,6 +64,8 @@ const externalContentSwap = Annotation.define<true>();
 /** Marks an edit the host made for the person (`replaceDocument`): it is an edit,
  *  but nobody typed in this pane. */
 const hostEdit = Annotation.define<true>();
+/** Marks a step of the search: it selects the result, and the person did not. */
+const searchStep = Annotation.define<true>();
 
 /** The state fields `EditorState.toJSON`/`fromJSON` carry across a document
  *  save/restore (MRK-126): the undo history travels with the document it was
@@ -405,6 +407,7 @@ export function Editor(props: EditorProps) {
     const target = matches[index];
     if (!target) return;
     view.dispatch({
+      annotations: searchStep.of(true),
       selection: { anchor: target.from, head: target.to },
       effects: EditorView.scrollIntoView(target.from, { y: "center" }),
     });
@@ -516,11 +519,16 @@ export function Editor(props: EditorProps) {
           const sel = update.state.selection.main;
           const text = sel.empty ? "" : update.state.doc.sliceString(sel.from, sel.to);
           const coords = sel.empty ? null : update.view.coordsAtPos(sel.to);
-          const info = !sel.empty && text.trim() && coords
+          const isStep = update.transactions.some((t) => t.annotation(searchStep));
+          const info = !sel.empty && !isStep && text.trim() && coords
             ? { from: sel.from, to: sel.to, text, left: coords.left, bottom: coords.bottom }
             : null;
           popoverShown = info !== null;
           props.onSelectionPopover(info);
+        } else if (update.docChanged) {
+          // Changed from outside, on the disk or by the host: the button is about
+          // text that is not there, or not in the same lines.
+          leaveSelection();
         }
         if (update.docChanged) {
           // Skip onChange when the doc swap came from the parent
@@ -781,7 +789,7 @@ export function Editor(props: EditorProps) {
     });
   }
 
-  /** The document leaves the view, and its selected text with it. */
+  /** The selected text leaves the view, alone or with its document. */
   function leaveSelection(): void {
     if (popoverShown) props.onSelectionPopover?.(null);
     popoverShown = false;

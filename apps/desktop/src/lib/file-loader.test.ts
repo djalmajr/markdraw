@@ -1397,3 +1397,104 @@ describe("createFileLoader / loadTabContent — a tab on screen never stays unlo
     expect(readResolvers).toHaveLength(2);
   });
 });
+
+// MRK-206: a folder that is the root of a drive, or of the disk, ends in a slash.
+describe.each([
+  ["a folder", "/ws", "/ws/a.md", "/ws/part.adoc"],
+  ["a drive", "D:/", "D:/a.md", "D:/part.adoc"],
+  ["the root of the disk", "/", "/a.md", "/part.adoc"],
+  ["a share", "//server/notes", "//server/notes/a.md", "//server/notes/part.adoc"],
+])("createFileLoader / events of the open documents of %s", (_, folder, event, includeEvent) => {
+  // The path that the saves and the reads of the app have for the document.
+  const asked = `${folder}/a.md`;
+
+  beforeEach(() => {
+    readResolvers = [];
+    readRejecters = [];
+    readFilesRelativeMock = async () => new Map<string, string>();
+    localStorage.clear();
+  });
+
+  async function setup(saved: string, current: string) {
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: "a.md", path: "a.md" };
+    pane.tabs.openTab(entry as never, "root-0");
+    pane.setSelectedRootId("root-0");
+    pane.setSelectedFile(entry);
+    const tabId = pane.tabs.activeTabId()!;
+    pane.tabs.updateTabContent(tabId, { needsLoad: false, savedContent: saved, editorContent: current, includePaths: ["part.adoc"] });
+    pane.setSavedContent(saved);
+    pane.setEditorContent(current);
+    pane.setHtml("<p>before</p>");
+    const converted: string[] = [];
+    const looked: string[] = [];
+    const state = {
+      paneManager,
+      pushNavHistory: () => {},
+      autoRefresh: () => true,
+      convert: async (_path: string, content: string) => {
+        converted.push(content);
+        return { html: `<p>${content}</p>`, frontmatter: null, toc: null, meta: {} };
+      },
+      registerReader: () => {},
+      previewReflects: async () => true,
+      notePreviewed: () => {},
+      notePreviewFailed: () => {},
+    } as unknown as AppState;
+    const watcher = { setTarget: () => {}, start: () => {}, stop: () => {}, destroy: () => {} } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const { createOwnWrites } = await import("./external-reload.ts");
+    const { createFileLoader } = await import("./file-loader.ts");
+    const ownWrites = createOwnWrites();
+    const loader = createFileLoader({
+      rootPaths: () => new Map([["root-0", folder]]), state, watcher, ownWrites, lookAtDisk: (path) => { looked.push(path); },
+    });
+    /** The event arrives, and every read answers with the text of the disk. */
+    const change = async (path: string, disk: string) => {
+      let ended = false;
+      const done = loader.handleWatcherChange([path], "recursive").finally(() => { ended = true; });
+      let answered = 0;
+      for (let turn = 0; turn < 200 && !ended; turn += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        while (answered < readResolvers.length) readResolvers[answered++]!(disk);
+      }
+      expect(ended).toBe(true);
+      await done;
+      return answered;
+    };
+    return { pane, change, looked, converted, ownWrites };
+  }
+
+  it("a document with no unsaved text shows the new text", async () => {
+    const { pane, change } = await setup("old", "old");
+    await change(event, "new");
+    expect([pane.editorContent(), pane.html()]).toEqual(["new", "<p>new</p>"]);
+  });
+
+  it("a document with unsaved text is compared with the disk", async () => {
+    const { pane, change, looked } = await setup("old", "mine");
+    await change(event, "new");
+    // The save knows the document by this path.
+    expect(looked).toEqual([asked]);
+    expect(pane.editorContent()).toBe("mine");
+  });
+
+  it("a part that the document includes converts it again", async () => {
+    const { change, converted } = await setup("old", "old");
+    await change(includeEvent, "old");
+    expect(converted).toEqual(["old"]);
+  });
+
+  it("the event of the app's own save converts nothing", async () => {
+    const { pane, change, converted, ownWrites } = await setup("old", "old");
+    ownWrites.mark(asked, "old");
+    expect(await change(event, "old")).toBeGreaterThan(0);
+    expect([converted, pane.html()]).toEqual([[], "<p>before</p>"]);
+  });
+
+  it("an event of a file of another folder reads nothing", async () => {
+    const { change, looked } = await setup("old", "mine");
+    expect(await change("E:/a.md", "new")).toBe(0);
+    expect(looked).toEqual([]);
+  });
+});

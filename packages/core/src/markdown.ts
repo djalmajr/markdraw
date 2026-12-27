@@ -20,6 +20,7 @@ import multimdTable from "markdown-it-multimd-table";
 import container from "markdown-it-container";
 import { escapeHtml } from "./utils.ts";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
+import { dirOf, resolveIncludePath, resolveIncludePaths } from "./include-path.ts";
 
 export interface ConvertResult {
   html: string;
@@ -40,33 +41,6 @@ export function scanMarkdownIncludes(content: string): string[] {
     if (match[1]) targets.push(match[1].trim());
   }
   return targets;
-}
-
-/**
- * Resolve a relative path against a base directory path.
- */
-function resolvePath(baseDirPath: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1); // absolute from root
-
-  const parts = baseDirPath ? baseDirPath.split("/") : [];
-  const targetParts = target.split("/");
-
-  for (const part of targetParts) {
-    if (part === "..") {
-      parts.pop();
-    } else if (part !== ".") {
-      parts.push(part);
-    }
-  }
-
-  return parts.join("/");
-}
-
-/**
- * Get directory portion of a path.
- */
-function dirOf(path: string): string {
-  return path.includes("/") ? path.substring(0, path.lastIndexOf("/")) : "";
 }
 
 /**
@@ -93,9 +67,9 @@ async function processIncludes(
 
   let result = content;
   for (const { fullMatch, target } of matches) {
-    const resolved = resolvePath(baseDirPath, target);
+    const resolved = resolveIncludePath(baseDirPath, target);
 
-    if (visited.has(resolved)) {
+    if (resolved !== null && visited.has(resolved)) {
       // Circular include — leave a warning
       result = result.replace(
         fullMatch,
@@ -104,10 +78,10 @@ async function processIncludes(
       continue;
     }
 
-    visited.add(resolved);
-    const fileContent = await readFile(resolved);
+    if (resolved !== null) visited.add(resolved);
+    const fileContent = resolved === null ? null : await readFile(resolved);
 
-    if (fileContent !== null) {
+    if (resolved !== null && fileContent !== null) {
       // Recursively process nested includes
       const nestedDir = dirOf(resolved);
       const processed = await processIncludes(
@@ -120,7 +94,7 @@ async function processIncludes(
     } else {
       result = result.replace(
         fullMatch,
-        `<!-- WARNING: include file not found: ${target} (resolved: ${resolved}) -->`,
+        `<!-- WARNING: include file not found: ${target} (resolved: ${resolved ?? target}) -->`,
       );
     }
   }
@@ -424,11 +398,11 @@ export async function convertMarkdown(opts: ConvertOptions): Promise<ConvertResu
 
 /**
  * Get all include paths that a Markdown file depends on (for watch purposes).
+ * The ones that leave the open folder are left out.
  */
 export function getMarkdownIncludePaths(
   content: string,
   baseDirPath: string,
 ): string[] {
-  const targets = scanMarkdownIncludes(content);
-  return targets.map((t) => resolvePath(baseDirPath, t));
+  return resolveIncludePaths(baseDirPath, scanMarkdownIncludes(content));
 }

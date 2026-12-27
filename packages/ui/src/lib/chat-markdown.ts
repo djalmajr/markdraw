@@ -41,9 +41,10 @@ md.normalizeLink = (url) => normalizeLink(hideInAddress(url));
 md.normalizeLinkText = (url) => normalizeLinkText(hideInAddress(url));
 
 /** Whether an image comes with the text (`data:`) or from the app itself: a path
- *  with no host, or the protocol of the files of the open folders. */
+ *  with no host. The address of a file of the computer is only for the app to
+ *  write (local-file-address.ts), so it is not one of these. */
 function isLocalImage(src: string): boolean {
-  if (/^(?:data:image\/|asset:\/\/localhost\/)/i.test(src)) return true;
+  if (/^data:image\//i.test(src)) return true;
   // The page is http(s) in some systems and has its own scheme in others, and a
   // browser reads `/\\host` and `http:host` in ways that depend on it.
   return ["https://app.invalid/a/", "http://app.invalid/a/", "app://app.invalid/a/"].every((page) => {

@@ -24,23 +24,10 @@ import mark from "markdown-it-mark";
 import multimdTable from "markdown-it-multimd-table";
 import container from "markdown-it-container";
 import { includeName, preprocessXrefs, restoreXrefNames } from "./asciidoc-names.ts";
+import { dirOf, resolveIncludePath } from "./include-path.ts";
 import { escapeHtml } from "./utils.ts";
 
 // ─── AsciiDoc ───────────────────────────────────────────────────────────────
-
-function resolvePath(baseDirPath: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1);
-  const parts = baseDirPath ? baseDirPath.split("/") : [];
-  for (const part of target.split("/")) {
-    if (part === "..") parts.pop();
-    else if (part !== ".") parts.push(part);
-  }
-  return parts.join("/");
-}
-
-function dirOf(path: string): string {
-  return path.includes("/") ? path.substring(0, path.lastIndexOf("/")) : "";
-}
 
 async function convertAdocSync(
   fileContent: string,
@@ -86,7 +73,8 @@ async function convertAdocSync(
       let content: string | undefined;
 
       for (let i = dirStack.length - 1; i >= 0; i--) {
-        const candidate = resolvePath(dirStack[i]!, target);
+        const candidate = resolveIncludePath(dirStack[i]!, target);
+        if (candidate === null) continue;
         content = cache.get(candidate);
         if (content !== undefined) { resolved = candidate; break; }
       }
@@ -102,7 +90,7 @@ async function convertAdocSync(
       }
 
       const currentDir = dirStack[dirStack.length - 1] ?? "";
-      const attempted = resolvePath(currentDir, target);
+      const attempted = resolveIncludePath(currentDir, target) ?? target;
       return reader.pushInclude(
         [`[WARNING: include file not found: ${target} (resolved: ${attempted})]`],
         target, target, 1, attrs,

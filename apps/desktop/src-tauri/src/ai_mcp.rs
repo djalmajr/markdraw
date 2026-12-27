@@ -21,14 +21,15 @@ use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, Conte
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
+use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::ServiceExt;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use tokio::process::Command;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::ai_mcp_oauth;
+use crate::mcp_programs::{self, Place, Program, Programs};
 
 /// A live client handle. Both transports collapse to the same type after the
 /// connection is established (`RunningService` is parameterized by role +
@@ -39,11 +40,28 @@ type McpClient = RunningService<RoleClient, ()>;
 /// connect time (so listing tools later needs no network round-trip).
 struct Connected {
     client: McpClient,
+    /// The one that the app started; none for a remote server.
+    program: Option<Program>,
     tools: Vec<McpToolInfo>,
+}
+
+impl Connected {
+    /// Returns once the connection is closed and its program is gone.
+    async fn end(self) {
+        // The program first: until it is gone, a call that runs can still be answered.
+        if let Some(program) = self.program {
+            program.end().await;
+        }
+        let _ = self.client.cancel().await;
+    }
 }
 
 #[derive(Default)]
 pub struct McpManager {
+    programs: Programs,
+    /// The last connection of each id that was asked for. Taking it out, or putting a
+    /// new one, stops the one that is still being made.
+    wanted: Mutex<HashMap<String, watch::Sender<()>>>,
     servers: Mutex<HashMap<String, Connected>>,
     /// In-flight tool calls keyed by a caller-supplied call id, so the webview
     /// can cancel a long-running call (e.g. when the user stops the turn).
@@ -54,10 +72,34 @@ pub struct McpManager {
     needs_auth: Mutex<HashSet<String>>,
 }
 
+impl McpManager {
+    /// The person already answered about unsaved text, and nothing can keep the app.
+    pub fn on_run_event(&self, event: &tauri::RunEvent) {
+        if matches!(event, tauri::RunEvent::Exit) {
+            self.programs.end_all(mcp_programs::USUAL);
+        }
+    }
+
+    /// The system ends the app, and the page wrote what it could. The exit after this
+    /// finds no server.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn session_ends(&self) {
+        self.programs.end_all(mcp_programs::SESSION_END);
+    }
+
+    async fn end_connection(&self, id: &str) {
+        // Not in the `if let`: the lock would be held until the server is gone.
+        let connected = self.servers.lock().await.remove(id);
+        if let Some(connected) = connected {
+            connected.end().await;
+        }
+    }
+}
+
 /// Outcome of a connection attempt: a live client, or a signal that the server is
 /// OAuth-gated and needs the interactive [`ai_mcp_authorize`] flow first.
 enum ConnectOutcome {
-    Connected(McpClient),
+    Connected(McpClient, Option<Program>),
     RequiresAuth,
 }
 
@@ -175,10 +217,6 @@ fn build_command(config: &McpServerConfig) -> Result<Command, String> {
     #[cfg(windows)]
     let program = resolve_program(&program);
     let mut cmd = Command::from(crate::child_env::command(program));
-    // Stdio servers are background children — without this every spawn flashes
-    // a console window on Windows.
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     if let Some(args) = &config.args {
         cmd.args(args);
     }
@@ -192,15 +230,19 @@ fn build_command(config: &McpServerConfig) -> Result<Command, String> {
     Ok(cmd)
 }
 
-async fn connect_client(config: &McpServerConfig) -> Result<ConnectOutcome, String> {
-    match config.transport.as_str() {
-        "stdio" => {
+/// `place` is for the program, with the stdio transport.
+async fn connect_client(
+    place: Option<Place>,
+    config: &McpServerConfig,
+) -> Result<ConnectOutcome, String> {
+    match (config.transport.as_str(), place) {
+        ("stdio", Some(place)) => {
             let cmd = build_command(config)?;
-            let transport = TokioChildProcess::new(cmd).map_err(|e| e.to_string())?;
-            let client = ().serve(transport).await.map_err(|e| e.to_string())?;
-            Ok(ConnectOutcome::Connected(client))
+            let (program, output, input) = place.start(cmd).map_err(|e| e.to_string())?;
+            let client = ().serve((output, input)).await.map_err(|e| e.to_string())?;
+            Ok(ConnectOutcome::Connected(client, Some(program)))
         }
-        "http" => {
+        ("http", _) => {
             let url = config
                 .url
                 .clone()
@@ -221,11 +263,11 @@ async fn connect_client(config: &McpServerConfig) -> Result<ConnectOutcome, Stri
                     StreamableHttpClientTransportConfig::with_uri(url).custom_headers(map);
                 let transport = StreamableHttpClientTransport::from_config(http_config);
                 let client = ().serve(transport).await.map_err(|e| e.to_string())?;
-                return Ok(ConnectOutcome::Connected(client));
+                return Ok(ConnectOutcome::Connected(client, None));
             }
             connect_http_oauth(&config.id, &url).await
         }
-        other => Err(format!("unknown MCP transport: {other}")),
+        (other, _) => Err(format!("unknown MCP transport: {other}")),
     }
 }
 
@@ -259,7 +301,7 @@ async fn connect_http_oauth(server_id: &str, url: &str) -> Result<ConnectOutcome
     };
 
     match served {
-        Ok(client) => Ok(ConnectOutcome::Connected(client)),
+        Ok(client) => Ok(ConnectOutcome::Connected(client, None)),
         // A real authorization failure (401/403/token rejected → "Auth required",
         // "Insufficient scope", AuthorizationRequired) is fixable by (re)authorizing.
         // So is ANY failure when we hold no token yet but the server advertises
@@ -395,48 +437,73 @@ pub async fn ai_mcp_connect(
     config: McpServerConfig,
 ) -> Result<McpServerStatus, String> {
     let id = config.id.clone();
-    // Drop any prior connection for this id before reconnecting.
-    if let Some(prev) = state.servers.lock().await.remove(&id) {
-        let _ = prev.client.cancel().await;
+    let (last, mut wanted) = watch::channel(());
+    state.wanted.lock().await.insert(id.clone(), last);
+    let stopped = || format!("MCP connect stopped: {id}");
+    let made = tokio::select! {
+        made = make_connection(&state, &config) => made?,
+        // Nothing is ever sent: it was switched off, removed or connected again. What was
+        // made of the connection is dropped, and its program ends.
+        _ = wanted.changed() => return Err(stopped()),
+    };
+    let Some(connected) = made else {
+        state.needs_auth.lock().await.insert(id.clone());
+        return Ok(McpServerStatus {
+            id,
+            connected: false,
+            tool_count: 0,
+            requires_auth: true,
+        });
+    };
+    let tool_count = connected.tools.len();
+    state.needs_auth.lock().await.remove(&id);
+    let mut servers = state.servers.lock().await;
+    // Under the lock: a disconnect or a new connection after this finds the server.
+    if wanted.has_changed().is_err() {
+        return Err(stopped());
     }
+    servers.insert(id.clone(), connected);
+    Ok(McpServerStatus {
+        id,
+        connected: true,
+        tool_count,
+        requires_auth: false,
+    })
+}
+
+/// None when the server asks for an authorization first.
+async fn make_connection(
+    state: &McpManager,
+    config: &McpServerConfig,
+) -> Result<Option<Connected>, String> {
+    let id = &config.id;
+    // Drop any prior connection for this id before reconnecting.
+    state.end_connection(id).await;
+    // That program, or the one of a connection that was never made, may still be ending.
+    // The wait does not count in the time of the new one.
+    let place = match config.transport.as_str() {
+        "stdio" => Some(state.programs.place(id).await.map_err(|e| e.to_string())?),
+        _ => None,
+    };
     // Bound the whole connect — a misbehaving server (e.g. a discovered stdio
     // child that never completes the MCP handshake) must fail, not hang the app
     // forever. `serve` does the initialize handshake; `list_all_tools` the first
     // real round-trip, so both can stall.
-    let outcome = tokio::time::timeout(CONNECT_TIMEOUT, connect_client(&config))
+    let outcome = tokio::time::timeout(CONNECT_TIMEOUT, connect_client(place, config))
         .await
         .map_err(|_| format!("MCP connect timed out: {id}"))??;
-    match outcome {
-        ConnectOutcome::Connected(client) => {
-            let tools = tokio::time::timeout(CONNECT_TIMEOUT, client.list_all_tools())
-                .await
-                .map_err(|_| format!("MCP list-tools timed out: {id}"))?
-                .map_err(|e| e.to_string())?;
-            let tools = tool_infos(&id, tools);
-            let tool_count = tools.len();
-            state.needs_auth.lock().await.remove(&id);
-            state
-                .servers
-                .lock()
-                .await
-                .insert(id.clone(), Connected { client, tools });
-            Ok(McpServerStatus {
-                id,
-                connected: true,
-                tool_count,
-                requires_auth: false,
-            })
-        }
-        ConnectOutcome::RequiresAuth => {
-            state.needs_auth.lock().await.insert(id.clone());
-            Ok(McpServerStatus {
-                id,
-                connected: false,
-                tool_count: 0,
-                requires_auth: true,
-            })
-        }
-    }
+    let ConnectOutcome::Connected(client, program) = outcome else {
+        return Ok(None);
+    };
+    let tools = tokio::time::timeout(CONNECT_TIMEOUT, client.list_all_tools())
+        .await
+        .map_err(|_| format!("MCP list-tools timed out: {id}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(Some(Connected {
+        client,
+        program,
+        tools: tool_infos(id, tools),
+    }))
 }
 
 /// Run the interactive OAuth authorization flow for an OAuth-gated HTTP MCP
@@ -459,9 +526,8 @@ pub async fn ai_mcp_authorize<R: tauri::Runtime>(
 
 #[tauri::command]
 pub async fn ai_mcp_disconnect(state: State<'_, McpManager>, id: String) -> Result<(), String> {
-    if let Some(conn) = state.servers.lock().await.remove(&id) {
-        let _ = conn.client.cancel().await;
-    }
+    state.wanted.lock().await.remove(&id);
+    state.end_connection(&id).await;
     state.needs_auth.lock().await.remove(&id);
     Ok(())
 }
@@ -821,6 +887,42 @@ mod tests {
         assert!(matches!(outcome, CallOutcome::Done("ok")));
     }
 
+    /// It is ready, and not in the list yet: the switch finds nothing to end there.
+    #[test]
+    fn a_server_that_is_switched_off_just_before_it_is_listed_ends() {
+        use tauri::{async_runtime::block_on, Manager};
+        let app = crate::mcp_programs::tests::App::new();
+        let manager = app.handle.state::<McpManager>();
+        let handle = app.handle.clone();
+        let late = app.config("late", "late");
+        let connecting = std::thread::spawn(move || {
+            let config = serde_json::from_value(late).unwrap();
+            block_on(ai_mcp_connect(handle.state(), config)).map(|_| ())
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !app.has("late", "asked-for-tools") {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The connection stops here, between its last answer and the list.
+        let held = block_on(manager.needs_auth.lock());
+        std::thread::sleep(Duration::from_millis(1_500));
+        let handle = app.handle.clone();
+        let switching = std::thread::spawn(move || {
+            block_on(ai_mcp_disconnect(handle.state(), "late".into())).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        drop(held);
+        switching.join().unwrap();
+        assert_eq!(
+            connecting.join().unwrap().unwrap_err(),
+            "MCP connect stopped: late"
+        );
+        assert!(block_on(manager.servers.lock()).is_empty());
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!app.is_alive("late"));
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "runs as the app of the tests below"]
@@ -835,7 +937,8 @@ mod tests {
         }))
         .unwrap();
         // The program ends without an answer; what it got is what matters.
-        assert!(connect_client(&config).await.is_err());
+        let place = Programs::default().place("fake").await.unwrap();
+        assert!(connect_client(Some(place), &config).await.is_err());
     }
 
     #[cfg(target_os = "linux")]

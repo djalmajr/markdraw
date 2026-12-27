@@ -68,7 +68,8 @@ const WINDOWS_ERRORS: Record<number, NameRefusalReason> = {
   206: "too-long", // ERROR_FILENAME_EXCED_RANGE
 };
 
-const onWindows = () => fileManagerKind(navigator.userAgent) === "explorer";
+/** Is this page on Windows? */
+export const onWindows = () => fileManagerKind(navigator.userAgent) === "explorer";
 
 /**
  * The refusal behind an error of the disk. The backend answers with a sentence of

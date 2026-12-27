@@ -96,6 +96,7 @@ import {
   connectMcpServer,
   disconnectMcpServer,
   listMcpServers,
+  onMcpListChange,
   type McpServerStatus,
 } from "./lib/ai-mcp.ts";
 import {
@@ -152,7 +153,7 @@ import * as m from "@markdraw/i18n";
 import { switchLocale, useLocale, locales as i18nLocales } from "@markdraw/i18n/solid";
 import { getStoredTheme, applyTheme } from "./main.tsx";
 import { FileWatcher } from "./lib/watcher.ts";
-import { createFileLoader, pathMatcher } from "./lib/file-loader.ts";
+import { createFileLoader, isOnDisk, pathMatcher } from "./lib/file-loader.ts";
 import { createNavigation } from "./lib/navigation.ts";
 import { createFolder, runColdStart, groupUnsavedRootTabs, type UnsavedRootTab } from "./lib/folder.ts";
 import {
@@ -167,29 +168,25 @@ import { createOwnWrites } from "./lib/external-reload.ts";
 import { createTabActions } from "./lib/tab-actions.ts";
 import {
   ExcalidrawFrame,
-  type ExcalidrawFrameApi,
   type ExcalidrawWriteInput,
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
+import { createDrawingCanvases } from "./components/drawing-canvases.ts";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
-import { buildBacklinkIndex } from "@markdraw/core/backlinks.ts";
-import { buildAnchorIndex } from "@markdraw/core/asciidoc-anchors.ts";
 import { flattenWorkspace } from "@markdraw/core/file-index.ts";
-import { createAnchorNavigation, type AnchorIndexState } from "./lib/anchor-navigation.ts";
+import { createAnchorNavigation } from "./lib/anchor-navigation.ts";
+import { createWorkspaceIndices } from "./lib/workspace-indices.ts";
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
 import { imageAddress } from "./lib/image-address.ts";
 import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
-import {
-  buildWorkspaceSymbols,
-  type WorkspaceSymbol,
-} from "@markdraw/core/workspace-symbols.ts";
+import type { WorkspaceSymbol } from "@markdraw/core/workspace-symbols.ts";
 import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
@@ -204,7 +201,7 @@ import {
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
-import { listenToSystemQuit } from "./lib/system-quit.ts";
+import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
 import { draftQuestion, drawingSaveFailure, quitQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
 import { decideCloseAction } from "./lib/window-close.ts";
@@ -1140,10 +1137,10 @@ export function App() {
       },
       getActiveDoc: () => scrubAi(state.editorContent()),
       getActiveDocPath: () => state.selectedFile()?.path ?? null,
-      // Same frame-handle path ⌘I uses (activeExcalidrawFrame) — null when the
+      // Same frame-handle path ⌘I uses (drawingCanvases.active) — null when the
       // active view isn't a mounted `.excalidraw`, so the read tool falls back.
       getActiveExcalidrawOutline: async () => {
-        const api = activeExcalidrawFrame();
+        const api = drawingCanvases.active();
         const file = state.paneManager.activePane().selectedFile();
         if (!api || !file) return null;
         return excalidrawSceneToOutline(await api.getScene(), file.name);
@@ -1278,13 +1275,20 @@ export function App() {
     return Promise.resolve(state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)).message);
   }
 
+  // Two reads can answer in another order than they were asked: the last one is right.
+  const mcpListGuard = createGenerationGuard();
+  onMcpListChange(() => void refreshMcpStatuses());
   async function refreshMcpStatuses(): Promise<void> {
+    const isLatest = mcpListGuard.begin();
     try {
-      setMcpStatuses(await listMcpServers());
+      const statuses = await listMcpServers();
+      if (!isLatest()) return;
+      setMcpStatuses(statuses);
       const grouped: Record<string, string[]> = {};
       for (const tool of await mcpBridge.listTools()) {
         (grouped[tool.server] ??= []).push(tool.name);
       }
+      if (!isLatest()) return;
       setMcpTools(grouped);
     } catch {
       // best-effort UI state
@@ -1761,11 +1765,13 @@ export function App() {
   const navigation = createNavigation({
     loadFileContent: loader.loadFileContent,
     rootPaths,
-    state: folderOpenerState,
+    state,
     tabStore,
-    onActivateTab: (tabId) => handleActivateTab(tabId),
+    onActivateTab: (tabId) => { void handleActivateTab(tabId); },
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
+    onOpenFolder: (path) => folder.openFolderPath(path),
+    confirm,
   });
 
   const tabActions = createTabActions({
@@ -1850,6 +1856,15 @@ export function App() {
     saveAs: saveAsDeps,
   });
 
+  const [workspaceSymbols, setWorkspaceSymbols] = createSignal<readonly WorkspaceSymbol[]>([]);
+  const indices = createWorkspaceIndices({
+    readFile: readFileContent,
+    publish: ({ backlinks, symbols }) => {
+      state.setBacklinkIndex(backlinks);
+      setWorkspaceSymbols(symbols);
+    },
+  });
+
   const folder = createFolder({
     rootPaths,
     setRootPaths,
@@ -1868,6 +1883,7 @@ export function App() {
     // tabs; the pane it is handed is a hint only — without one the host falls
     // back to the pane active when the close publishes.
     onRootClosed: (rootId, pane) => tabActions.closeRootTabs(rootId, pane),
+    onWrote: indices.saved,
     onDocumentsBack: (paths) => { void refreshWatchedFiles(paths, "recursive"); },
     onFileRenamed: tabActions.renameOpenTab,
     onTrashed: tabActions.closeTrashedTabs,
@@ -1982,28 +1998,21 @@ export function App() {
   );
 
   onSettled(() => {
-    const pendingRoots = new Set<string>();
+    const pendingPaths = new Set<string>();
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const unlisten = listen<{ paths: string[] }>("fs-tree-change", (event) => {
       // The focused content watcher cannot see changes to parked documents.
       void refreshWatchedFiles(event.payload.paths, "recursive");
-      // Identify which roots were affected
-      const paths = rootPaths();
-      for (const changed of event.payload.paths) {
-        for (const [rootId, rootPath] of paths) {
-          if (changed.startsWith(rootPath)) {
-            pendingRoots.add(rootId);
-            break;
-          }
-        }
-      }
+      indices.changedOnDisk(event.payload.paths);
+      for (const changed of event.payload.paths) pendingPaths.add(changed);
       // Debounce — batch rapid events into a single refresh per root
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
-        for (const rootId of pendingRoots) {
-          void folder.refreshRoot(rootId);
-        }
-        pendingRoots.clear();
+        const changed = folder.changedIn([...pendingPaths]);
+        pendingPaths.clear();
+        for (const rootId of changed.rootIds) void folder.refreshRoot(rootId);
+        // The tree says nothing of a file that it does not list.
+        void navigation.lookAtHistory(changed.names);
       }, 300);
     });
     return () => {
@@ -2053,7 +2062,7 @@ export function App() {
     isInstalling: () => useDownloadProgress()?.phase === "installing",
     exit,
   });
-  onSettled(() => listenToSystemQuit(leaving.systemQuit));
+  onSettled(() => listenToSystemQuit(leaving));
 
   // No system tray in dev — keeps the dev instance from cluttering the menu
   // bar / colliding with a running prod build (which owns the real tray).
@@ -2461,12 +2470,14 @@ export function App() {
       invoke("html_preview_clear_overlay", { token, relPath }) as Promise<void>,
   };
 
-  const drawings = withOpenDrawings({ rootPaths, folder });
+  const drawings = withOpenDrawings({ folder });
 
-  // Live host handles for mounted Excalidraw frames, keyed by absolute file path
-  // (so ⌘I / the AI write tool act on the ACTIVE pane's diagram even with split
-  // panes). Registered/cleared by each <ExcalidrawFrame> via onFrameApi.
-  const excalidrawFrames = new Map<string, ExcalidrawFrameApi>();
+  // The mounted Excalidraw frames, so ⌘I / the AI write tool act on the ACTIVE
+  // pane's diagram even with split panes. Each <ExcalidrawFrame> adds itself.
+  const drawingCanvases = createDrawingCanvases({
+    activePane: state.paneManager.activePaneIndex,
+    activePath: activeExcalidrawAbsPath,
+  });
   const [suppressedExcalidrawSaves, setSuppressedExcalidrawSaves] = createSignal<Set<string>>(new Set());
   // Per-file reload nonces: bumping one forces its open <ExcalidrawFrame> to
   // re-read from disk (after the host rewrites the backing file).
@@ -2495,11 +2506,6 @@ export function App() {
       }
       return next;
     });
-  }
-
-  function registerExcalidrawFrame(filePath: string, api: ExcalidrawFrameApi | null): void {
-    if (api) excalidrawFrames.set(filePath, api);
-    else excalidrawFrames.delete(filePath);
   }
 
   // Surface a failed Excalidraw disk save. Persistence is fire-and-forget, so a
@@ -2558,37 +2564,11 @@ export function App() {
     return absoluteWorkspacePath(rootId, file.path);
   }
 
-  /** The host handle for the Excalidraw shown in the ACTIVE pane, or null when
-   *  the active view isn't a `.excalidraw` (used by ⌘I and the AI write tool). */
-  function activeExcalidrawFrame(): ExcalidrawFrameApi | null {
-    const abs = activeExcalidrawAbsPath();
-    return abs ? (excalidrawFrames.get(abs) ?? null) : null;
-  }
-
-  /** Poll the frame registry until the guest editor for `absPath` is mounted
-   *  AND answering (registration happens on mount, BEFORE the iframe handshake
-   *  — `getScene()` returning a scene is the actual "canvas ready" signal), or
-   *  `timeoutMs` elapses. Resolves null on timeout. */
-  async function waitForExcalidrawFrame(
-    absPath: string,
-    timeoutMs = 8000,
-  ): Promise<ExcalidrawFrameApi | null> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const api = excalidrawFrames.get(absPath);
-      // A file that could not be opened never gets a canvas: the caller hears
-      // the reason from the handle instead of waiting for the timeout.
-      if (api && (api.problem() !== null || (await api.getScene()) !== null)) return api;
-      if (Date.now() >= deadline) return null;
-      await new Promise((resolve) => window.setTimeout(resolve, 150));
-    }
-  }
-
   // ⌘I over an open `.excalidraw`: attach the current diagram selection to the
   // chat as a context chip. Returns false (→ caller falls back to the editor
   // text selection) when the active view isn't an Excalidraw with a selection.
   async function addExcalidrawSelectionToChat(): Promise<boolean> {
-    const api = activeExcalidrawFrame();
+    const api = drawingCanvases.active();
     if (!api) return false;
     const file = state.paneManager.activePane().selectedFile();
     if (!file) return false;
@@ -2638,7 +2618,7 @@ export function App() {
     });
     const target = input.target;
     if (!target) {
-      const api = activeExcalidrawFrame();
+      const api = drawingCanvases.active();
       if (!api) {
         return fail(
           "No Excalidraw diagram is open. Pass `path` to target a workspace file directly, " +
@@ -2684,7 +2664,7 @@ export function App() {
       await tabActions.openForAssistant(entry, rootId);
       opened = true;
     }
-    const api = await waitForExcalidrawFrame(target.absPath);
+    const api = await drawingCanvases.ready(target.absPath);
     if (!api) {
       const did = created ? "was created and opened" : opened ? "was opened" : "is already open";
       return fail(
@@ -2768,7 +2748,7 @@ export function App() {
     bumpExcalidrawReload(target.absPath);
 
     // Let the canvas settle, then re-enable persistence.
-    await waitForExcalidrawFrame(target.absPath);
+    await drawingCanvases.ready(target.absPath);
     setExcalidrawSavesSuppressed([target.absPath], false);
 
     return { ok: true, elements: written.elements, file: { created, opened, path: target.absPath } };
@@ -2789,8 +2769,13 @@ export function App() {
       return;
     }
 
-    const entry = state.findEntryByPath(recentFile.path, recentFile.rootPath);
-    if (!entry || entry.kind !== "file") {
+    const listed = state.findEntryByPath(recentFile.path, recentFile.rootPath);
+    const rootPath = rootPaths().get(recentFile.rootPath);
+    // Hidden or ignored is not deleted: the disk tells.
+    const entry = listed ?? (rootPath && await isOnDisk(rootPath, recentFile.path) !== false
+      ? { kind: "file" as const, name: recentFile.name, path: recentFile.path }
+      : null);
+    if (entry?.kind !== "file") {
       state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       return;
     }
@@ -2798,66 +2783,22 @@ export function App() {
     await handleLoadFileWithTab(entry, recentFile.rootPath);
   }
 
-  // ── Workspace indices (backlinks + symbols) ───────────────────────
-  // Rebuild together whenever the roots tree changes (folder open,
-  // refresh, watcher tick that re-reads dirs). Reads each indexed
-  // `.md`/`.adoc` from disk once and feeds the same content into
-  // both index builders — re-reading per index would double the
-  // I/O for every workspace event.
-  const [workspaceSymbols, setWorkspaceSymbols] = createSignal<readonly WorkspaceSymbol[]>([]);
-  let anchorIndexState: AnchorIndexState = { index: null, pending: null };
-  let workspaceBuildToken = 0;
+  // ── Workspace indices (backlinks + symbols + anchors) ─────────────
   createEffect(
     () => ({ roots: state.rootsList(), paths: rootPaths() }),
-    ({ roots, paths }) => {
-      if (roots.length === 0 || paths.size === 0) {
-        // Invalidate an in-flight build too: otherwise a read started before
-        // the last root closed can repopulate the index afterwards.
-        workspaceBuildToken++;
-        anchorIndexState = { index: new Map(), pending: null };
-        state.setBacklinkIndex(new Map());
-        setWorkspaceSymbols([]);
-        return;
-      }
-      const token = ++workspaceBuildToken;
-      let finishBuild!: () => void;
-      const pending = new Promise<void>((resolve) => { finishBuild = resolve; });
-      anchorIndexState = { index: null, pending };
-      void (async () => {
-        const indexed = flattenWorkspace(roots).filter((f) => isSupportedFile(f.path));
-        const filesForBacklinks: { path: string; content: string }[] = [];
-        const filesForSymbols: {
-          rootId: string;
-          rootName: string;
-          path: string;
-          content: string;
-        }[] = [];
-        for (const file of indexed) {
-          const root = paths.get(file.rootId);
-          if (!root) continue;
-          try {
-            const content = await readFileContent(`${root}/${file.path}`);
-            filesForBacklinks.push({ path: file.path, content });
-            filesForSymbols.push({
-              rootId: file.rootId,
-              rootName: file.rootName,
-              path: file.path,
-              content,
-            });
-          } catch {
-            // Permission / deleted between scan and read — skip silently.
-          }
-        }
-        if (token !== workspaceBuildToken) return; // newer build started
-        anchorIndexState = { index: buildAnchorIndex(filesForSymbols), pending: null };
-        state.setBacklinkIndex(buildBacklinkIndex(filesForBacklinks));
-        setWorkspaceSymbols(buildWorkspaceSymbols(filesForSymbols));
-      })().finally(() => finishBuild());
-    },
+    ({ roots, paths }) => indices.setTree(roots, paths),
+  );
+
+  // The trees tell what is in the folders: what they do not list is looked for on
+  // the disk when it is new, not when the buttons are drawn. A change on the disk
+  // looks again (`fs-tree-change`).
+  createEffect(
+    () => [state.roots(), state.navStack()],
+    () => { void navigation.lookAtHistory(); },
   );
 
   const handleUnresolvedFragment = createAnchorNavigation({
-    getState: () => anchorIndexState,
+    getState: indices.anchorState,
     getActivePane: state.paneManager.activePane,
     navigate: navigation.handleNavigate,
   });
@@ -3425,6 +3366,8 @@ export function App() {
         when: () => hasRoot,
         run: () => {
           void folder.refreshAllRoots();
+          // The tree says nothing about a text that changed in a file it already has.
+          indices.changedOnDisk([...rootPaths().values()]);
         },
       },
       {
@@ -3921,6 +3864,12 @@ export function App() {
       && drawingOf(tab) !== keptDrawings.get(tab.filePath);
   }
 
+  tellUnsaved(() => {
+    // The scene of a drawing that is a draft is no signal.
+    draftsVersion();
+    return leaving.isUnsaved();
+  });
+
   /** Snapshots `tabIds` (the ids the bulk action closes in `pane`) and runs
    *  the shared pane-close gesture (close-unsaved-tabs.ts
    *  runPaneTabsCloseGesture). MRK-131 round 2: the gesture is scoped to the
@@ -4360,6 +4309,7 @@ export function App() {
       onAddFileMention={addFileMention}
       onDoubleClickFile={handleOpenInNewTab}
       onNavigate={navigation.handleNavigate}
+      onOpenReplyLink={navigation.handleReplyLink}
       onUnresolvedFragment={(_id, source?: FragmentSource) => {
         if (source) void handleUnresolvedFragment(source);
       }}
@@ -4401,7 +4351,7 @@ export function App() {
               ephemeral
               initialScene={scratchScenes.get(file.path)}
               onScene={(scene) => setScratchScene(file.path, scene)}
-              onFrameApi={registerExcalidrawFrame}
+              onFrameApi={drawingCanvases.add}
             />
           );
         }
@@ -4416,7 +4366,7 @@ export function App() {
                 filePath={path()}
                 suppressSave={suppressedExcalidrawSaves().has(path())}
                 reloadToken={excalidrawReloadTokens().get(path()) ?? 0}
-                onFrameApi={registerExcalidrawFrame}
+                onFrameApi={drawingCanvases.add}
                 onSaveError={handleExcalidrawSaveError}
                 onEdit={events.onEdit}
                 onOpened={events.onOpened}

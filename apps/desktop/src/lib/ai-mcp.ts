@@ -18,9 +18,28 @@ export interface McpServerStatus {
   requiresAuth?: boolean;
 }
 
-/** Last-known config per server id — what auto-reconnect replays. Captured on
- *  every (re)connect, so secrets are the already-resolved values. */
-const knownConfigs = new Map<string, MCPServerConfig>();
+/** The last connection that was asked for, of one server. */
+interface Connection {
+  /** With the secrets already resolved; none until they are. */
+  config?: MCPServerConfig;
+  isPending: boolean;
+  made: Promise<McpServerStatus>;
+  /** Ends when another connection takes its place, or the server is switched off. */
+  replaced: Promise<false>;
+  replace: () => void;
+}
+
+/** By server id. A server that was switched off or removed has none, and so it is
+ *  never connected again by itself. */
+const connections = new Map<string, Connection>();
+
+let listChanged = (): void => {};
+
+/** `listener` runs after each connection that ends, well or not, whoever asked for it:
+ *  what {@link listMcpServers} said before is old by then. */
+export function onMcpListChange(listener: () => void): void {
+  listChanged = listener;
+}
 
 /** Reconnects are capped (5 per 30s sliding window, exponential backoff): a
  *  crash-looping stdio server must not become a spawn loop (the omp project's
@@ -29,22 +48,86 @@ const reconnectBreaker = createReconnectBreaker();
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** One reconnect-and-retry pass for a call that failed with "not connected".
- *  Returns null when the breaker is open or no config is known (caller
- *  rethrows the original error). */
-async function tryReconnect(server: string): Promise<boolean> {
-  const config = knownConfigs.get(server);
-  if (!config) return false;
-  const delay = reconnectBreaker.nextDelay(server);
-  if (delay === null) return false;
-  await sleep(delay);
-  try {
-    await invoke<McpServerStatus>("ai_mcp_connect", { config });
-    reconnectBreaker.reset(server);
-    return true;
-  } catch {
-    return false;
+/** Opens a connection, which replaces the one before: Rust stops that one when it is
+ *  still being made. */
+function connect(
+  id: string,
+  configured: MCPServerConfig | Promise<MCPServerConfig>,
+  command = "ai_mcp_connect",
+): Promise<McpServerStatus> {
+  const isLast = () => connections.get(id) === connection;
+  const make = async () => {
+    const config = await configured;
+    connection.config = config;
+    // Switched off, removed or connected again while the secrets were read.
+    if (!isLast()) throw new Error(`MCP connect stopped: ${id}`);
+    const status = await invoke<McpServerStatus>(command, { config });
+    if (isLast()) reconnectBreaker.reset(id);
+    return status;
+  };
+  const connection = { isPending: true } as Connection;
+  connection.replaced = new Promise((done) => { connection.replace = () => done(false); });
+  connections.get(id)?.replace();
+  connections.set(id, connection);
+  connection.made = make().finally(() => {
+    connection.isPending = false;
+    listChanged();
+  });
+  return connection.made;
+}
+
+/** Whether the server is connected, once nobody is connecting it any more. */
+async function isConnected(id: string): Promise<boolean> {
+  for (;;) {
+    const connection = connections.get(id);
+    if (!connection) return false;
+    // One that was replaced can still take minutes: an authorization waits for the person.
+    const connected = await Promise.race([
+      connection.made.then((status) => status.connected, () => false),
+      connection.replaced,
+    ]);
+    if (connections.get(id) === connection) return connected;
   }
+}
+
+/** By server id: calls that fail together wait for the same reconnection. */
+const reconnections = new Map<string, Promise<boolean>>();
+
+/** One reconnect-and-retry pass for a call that failed with "not connected". `used` is
+ *  the connection that the call had. The connection of a person is never replaced here,
+ *  only waited for. False when the server is not connected in the end (caller rethrows
+ *  the original error). */
+function tryReconnect(id: string, used: Connection | undefined): Promise<boolean> {
+  const reconnect = async () => {
+    if (used && connections.get(id) === used) {
+      const delay = reconnectBreaker.nextDelay(id);
+      if (delay === null) return false;
+      await sleep(delay);
+      // Read after the wait: the person can have changed or removed the server.
+      if (connections.get(id) === used) {
+        if (!used.config) return false;
+        // Its failure is read below.
+        connect(id, used.config).catch(() => {});
+      }
+    }
+    return isConnected(id);
+  };
+  let reconnection = reconnections.get(id);
+  if (!reconnection) {
+    reconnection = reconnect().finally(() => reconnections.delete(id));
+    reconnections.set(id, reconnection);
+  }
+  return reconnection;
+}
+
+/** `work`, or an error as soon as the run is stopped. */
+function unlessStopped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
 }
 
 function isNotConnectedError(e: unknown): boolean {
@@ -61,11 +144,14 @@ async function callMcpTool(
   args: unknown,
   opts?: { signal?: AbortSignal },
 ): Promise<unknown> {
+  // None while it is being made: a call that fails then waits for it.
+  const connection = connections.get(server);
+  const used = connection?.isPending ? undefined : connection;
   try {
     return await callMcpToolOnce(server, name, args, opts);
   } catch (e) {
     if (!isNotConnectedError(e) || opts?.signal?.aborted) throw e;
-    if (!(await tryReconnect(server))) throw e;
+    if (!(await unlessStopped(tryReconnect(server, used), opts?.signal))) throw e;
     return callMcpToolOnce(server, name, args, opts);
   }
 }
@@ -132,30 +218,32 @@ async function resolveServerSecrets(config: MCPServerConfig): Promise<MCPServerC
 /** Connect (or reconnect) one server. The Rust manager spawns the stdio child
  *  process or opens the Streamable-HTTP connection, then lists + caches tools.
  *  `env`/`headers` secret references are resolved first (see config-schema). */
-export async function connectMcpServer(config: MCPServerConfig): Promise<McpServerStatus> {
-  const resolved = await resolveServerSecrets(config);
-  // Remember the resolved config so a dropped server can be transparently
-  // reconnected by the tool-call retry path (breaker-guarded).
-  knownConfigs.set(config.id, resolved);
-  const status = await invoke<McpServerStatus>("ai_mcp_connect", { config: resolved });
-  reconnectBreaker.reset(config.id);
-  return status;
+export function connectMcpServer(config: MCPServerConfig): Promise<McpServerStatus> {
+  return connect(config.id, resolveServerSecrets(config));
 }
 
 /** Run the interactive OAuth flow for an OAuth-gated HTTP server: Rust opens the
  *  browser, captures the loopback redirect, stores the tokens, then reconnects.
  *  Resolves to the post-auth status (connected, with its tools). */
 export async function authorizeMcpServer(config: MCPServerConfig): Promise<McpServerStatus> {
-  const resolved = await resolveServerSecrets(config);
-  knownConfigs.set(config.id, resolved);
-  const status = await invoke<McpServerStatus>("ai_mcp_authorize", { config: resolved });
-  reconnectBreaker.reset(config.id);
-  return status;
+  const { id } = config;
+  const authorizing = connect(id, resolveServerSecrets(config), "ai_mcp_authorize");
+  const own = connections.get(id);
+  const result = await authorizing.then((status) => ({ status }), (error: unknown) => ({ error }));
+  // The browser can take minutes, and Rust connects at the end with this configuration,
+  // over what the person did meanwhile. That wins, also when this connection fails.
+  const last = connections.get(id);
+  if (!last) await disconnectMcpServer(id);
+  // With no configuration yet, it still reads its secrets, and connects after this.
+  else if (last !== own && last.config) return connect(id, last.config);
+  if ("error" in result) throw result.error;
+  return result.status;
 }
 
 export function disconnectMcpServer(id: string): Promise<void> {
   // Deliberate disconnects (toggle off / remove) must not auto-reconnect.
-  knownConfigs.delete(id);
+  connections.get(id)?.replace();
+  connections.delete(id);
   return invoke<void>("ai_mcp_disconnect", { id });
 }
 
