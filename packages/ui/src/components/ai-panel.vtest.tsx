@@ -960,6 +960,8 @@ describe("AiPanel", () => {
     ["guide.adoc:18#part", "guide.adoc", "part"],
     ["docs/NOTE.MD", "docs/NOTE.MD", null],
     ["PAGE.HTML#part", "PAGE.HTML", "part"],
+    ["guide.adoc#100%definido", "guide.adoc", "100%definido"],
+    ["guide.adoc#li%C3%A7%C3%A3o", "guide.adoc", "lição"],
   ])("opens %s from a chat reply by its own name", (href, path, fragment) => {
     const store = createAiChatStore({
       getProvider: () => null,
