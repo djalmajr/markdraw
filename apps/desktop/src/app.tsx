@@ -168,10 +168,10 @@ import { createOwnWrites } from "./lib/external-reload.ts";
 import { createTabActions } from "./lib/tab-actions.ts";
 import {
   ExcalidrawFrame,
-  type ExcalidrawFrameApi,
   type ExcalidrawWriteInput,
   type Scene as ExcalidrawSceneData,
 } from "./components/excalidraw-frame.tsx";
+import { createDrawingCanvases } from "./components/drawing-canvases.ts";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
 import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
@@ -1137,10 +1137,10 @@ export function App() {
       },
       getActiveDoc: () => scrubAi(state.editorContent()),
       getActiveDocPath: () => state.selectedFile()?.path ?? null,
-      // Same frame-handle path ⌘I uses (activeExcalidrawFrame) — null when the
+      // Same frame-handle path ⌘I uses (drawingCanvases.active) — null when the
       // active view isn't a mounted `.excalidraw`, so the read tool falls back.
       getActiveExcalidrawOutline: async () => {
-        const api = activeExcalidrawFrame();
+        const api = drawingCanvases.active();
         const file = state.paneManager.activePane().selectedFile();
         if (!api || !file) return null;
         return excalidrawSceneToOutline(await api.getScene(), file.name);
@@ -2472,10 +2472,12 @@ export function App() {
 
   const drawings = withOpenDrawings({ folder });
 
-  // Live host handles for mounted Excalidraw frames, keyed by absolute file path
-  // (so ⌘I / the AI write tool act on the ACTIVE pane's diagram even with split
-  // panes). Registered/cleared by each <ExcalidrawFrame> via onFrameApi.
-  const excalidrawFrames = new Map<string, ExcalidrawFrameApi>();
+  // The mounted Excalidraw frames, so ⌘I / the AI write tool act on the ACTIVE
+  // pane's diagram even with split panes. Each <ExcalidrawFrame> adds itself.
+  const drawingCanvases = createDrawingCanvases({
+    activePane: state.paneManager.activePaneIndex,
+    activePath: activeExcalidrawAbsPath,
+  });
   const [suppressedExcalidrawSaves, setSuppressedExcalidrawSaves] = createSignal<Set<string>>(new Set());
   // Per-file reload nonces: bumping one forces its open <ExcalidrawFrame> to
   // re-read from disk (after the host rewrites the backing file).
@@ -2504,11 +2506,6 @@ export function App() {
       }
       return next;
     });
-  }
-
-  function registerExcalidrawFrame(filePath: string, api: ExcalidrawFrameApi | null): void {
-    if (api) excalidrawFrames.set(filePath, api);
-    else excalidrawFrames.delete(filePath);
   }
 
   // Surface a failed Excalidraw disk save. Persistence is fire-and-forget, so a
@@ -2567,37 +2564,11 @@ export function App() {
     return absoluteWorkspacePath(rootId, file.path);
   }
 
-  /** The host handle for the Excalidraw shown in the ACTIVE pane, or null when
-   *  the active view isn't a `.excalidraw` (used by ⌘I and the AI write tool). */
-  function activeExcalidrawFrame(): ExcalidrawFrameApi | null {
-    const abs = activeExcalidrawAbsPath();
-    return abs ? (excalidrawFrames.get(abs) ?? null) : null;
-  }
-
-  /** Poll the frame registry until the guest editor for `absPath` is mounted
-   *  AND answering (registration happens on mount, BEFORE the iframe handshake
-   *  — `getScene()` returning a scene is the actual "canvas ready" signal), or
-   *  `timeoutMs` elapses. Resolves null on timeout. */
-  async function waitForExcalidrawFrame(
-    absPath: string,
-    timeoutMs = 8000,
-  ): Promise<ExcalidrawFrameApi | null> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const api = excalidrawFrames.get(absPath);
-      // A file that could not be opened never gets a canvas: the caller hears
-      // the reason from the handle instead of waiting for the timeout.
-      if (api && (api.problem() !== null || (await api.getScene()) !== null)) return api;
-      if (Date.now() >= deadline) return null;
-      await new Promise((resolve) => window.setTimeout(resolve, 150));
-    }
-  }
-
   // ⌘I over an open `.excalidraw`: attach the current diagram selection to the
   // chat as a context chip. Returns false (→ caller falls back to the editor
   // text selection) when the active view isn't an Excalidraw with a selection.
   async function addExcalidrawSelectionToChat(): Promise<boolean> {
-    const api = activeExcalidrawFrame();
+    const api = drawingCanvases.active();
     if (!api) return false;
     const file = state.paneManager.activePane().selectedFile();
     if (!file) return false;
@@ -2647,7 +2618,7 @@ export function App() {
     });
     const target = input.target;
     if (!target) {
-      const api = activeExcalidrawFrame();
+      const api = drawingCanvases.active();
       if (!api) {
         return fail(
           "No Excalidraw diagram is open. Pass `path` to target a workspace file directly, " +
@@ -2693,7 +2664,7 @@ export function App() {
       await tabActions.openForAssistant(entry, rootId);
       opened = true;
     }
-    const api = await waitForExcalidrawFrame(target.absPath);
+    const api = await drawingCanvases.ready(target.absPath);
     if (!api) {
       const did = created ? "was created and opened" : opened ? "was opened" : "is already open";
       return fail(
@@ -2777,7 +2748,7 @@ export function App() {
     bumpExcalidrawReload(target.absPath);
 
     // Let the canvas settle, then re-enable persistence.
-    await waitForExcalidrawFrame(target.absPath);
+    await drawingCanvases.ready(target.absPath);
     setExcalidrawSavesSuppressed([target.absPath], false);
 
     return { ok: true, elements: written.elements, file: { created, opened, path: target.absPath } };
@@ -4380,7 +4351,7 @@ export function App() {
               ephemeral
               initialScene={scratchScenes.get(file.path)}
               onScene={(scene) => setScratchScene(file.path, scene)}
-              onFrameApi={registerExcalidrawFrame}
+              onFrameApi={drawingCanvases.add}
             />
           );
         }
@@ -4395,7 +4366,7 @@ export function App() {
                 filePath={path()}
                 suppressSave={suppressedExcalidrawSaves().has(path())}
                 reloadToken={excalidrawReloadTokens().get(path()) ?? 0}
-                onFrameApi={registerExcalidrawFrame}
+                onFrameApi={drawingCanvases.add}
                 onSaveError={handleExcalidrawSaveError}
                 onEdit={events.onEdit}
                 onOpened={events.onOpened}
