@@ -5,11 +5,15 @@ description: "Everything you need to install, configure, and use Markdraw across
 
 ## AsciiDoc
 
-Uses Asciidoctor with support for admonitions, tables, source blocks, xrefs, and recursive includes. An include shows only files inside the open folder of the document.
+Uses Asciidoctor with support for admonitions, tables, source blocks, xrefs, and recursive includes. An include shows only files inside the open folder of the document. In the path you can use an attribute (<code>&#123;partials&#125;/intro.adoc</code>), and <code>lines=</code> or <code>tag=</code> show only a part of the file. When an include shows no text, a notice in its place says why.
 
 ## Markdown
 
 Uses markdown-it with plugins for task lists, footnotes, definition lists, emoji, alerts, advanced tables, and more.
+
+## What a document can load
+
+Images, audio, and video come from your open folders or from the web. A file in another place of your computer is not loaded. A document also cannot change the look of the app.
 
 <figure className="markdraw-figure">
   <a href="/screenshots/desktop-workspace-preview.png">

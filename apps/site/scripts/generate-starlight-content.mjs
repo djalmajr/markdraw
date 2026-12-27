@@ -227,6 +227,8 @@ const guideSections = [
       p("guide_processing_asciidoc_p"),
       h3("guide_processing_md_h3"),
       p("guide_processing_md_p"),
+      h3("guide_processing_loads_h3"),
+      p("guide_processing_loads_p"),
       image("/screenshots/desktop-workspace-preview.png", "guide_processing_caption", "guide_processing_caption"),
     ],
   },
