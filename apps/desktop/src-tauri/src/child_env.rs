@@ -14,11 +14,13 @@
 //! The rule goes by value, not by name: what points into the package leaves.
 //! [`REPLACED`](linux::REPLACED) lists the few values that say nothing about
 //! where they came from.
+//!
+//! On Linux a program also starts with no signal blocked, whichever thread starts it.
 
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
-/// A command that gets the person's environment. What the caller sets on it
+/// A command that gets the person's environment, and no blocked signal. What the caller sets on it
 /// afterwards wins.
 pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     #[allow(unused_mut)]
@@ -29,6 +31,22 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
         };
+    }
+    // The app blocks three signals in the thread that starts WebKit (`linux_quit.rs`),
+    // and a program gets the mask of the thread that starts it.
+    #[cfg(target_os = "linux")]
+    // SAFETY: only async-signal-safe calls between the fork and the exec, on a set
+    // that is plain data and lives through them.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            match libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
     }
     command
 }
@@ -849,6 +867,35 @@ mod tests {
     }
     const START: &str = "child_env::tests::start_the_fake_program";
 
+    /// From a thread as the one that starts WebKit (`linux_quit.rs`).
+    #[test]
+    fn a_program_starts_with_no_signal_blocked() {
+        let blocked_in = |mut command: Command| {
+            let out = command.args(["SigBlk", "/proc/self/status"]).output();
+            let out = String::from_utf8(out.unwrap().stdout).unwrap();
+            let mask = out.strip_prefix("SigBlk:").unwrap().trim();
+            u64::from_str_radix(mask, 16).unwrap()
+        };
+        let masks = std::thread::spawn(move || {
+            // SAFETY: plain data, made here; the mask is of this thread only.
+            unsafe {
+                let mut signals: libc::sigset_t = std::mem::zeroed();
+                for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                    libc::sigaddset(&mut signals, signal);
+                }
+                libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
+            }
+            (
+                blocked_in(Command::new("grep")),
+                blocked_in(command("grep")),
+            )
+        });
+        let (around, through) = masks.join().unwrap();
+        // Bit 0 is signal 1: SIGHUP 1, SIGINT 2, SIGTERM 15.
+        assert_eq!(around & 0x4003, 0x4003, "this proves nothing: {around:x}");
+        assert_eq!(through, 0, "{through:x}");
+    }
+
     #[test]
     fn a_program_of_the_appimage_gets_the_environment_of_the_person() {
         let app = FakeApp::packaged();
@@ -868,7 +915,7 @@ mod tests {
 
 /// On every system: no program starts around [`command`].
 #[cfg(test)]
-mod every_program {
+pub(crate) mod every_program {
     use std::path::{Path, PathBuf};
 
     /// Ways to start a program without going through this module, over the
@@ -918,20 +965,24 @@ mod every_program {
         (kept, files)
     }
 
-    /// Each way to start a program in the code, without spaces.
-    fn starts_in(code: &str) -> Vec<String> {
+    /// Each match of `patterns` in the code without its tests, without spaces.
+    pub(crate) fn matches_in(code: &str, patterns: &[&str]) -> Vec<String> {
         let (mut lines, _) = without_tests(code);
         lines.retain(|line| !line.trim_start().starts_with("//"));
         let code = lines.join("\n");
         let mut found = Vec::new();
-        for start in STARTS {
-            let start = regex::Regex::new(start).unwrap();
-            found.extend(start.find_iter(&code).map(|start| {
-                let words: Vec<_> = start.as_str().split_whitespace().collect();
+        for pattern in patterns {
+            let pattern = regex::Regex::new(pattern).unwrap();
+            found.extend(pattern.find_iter(&code).map(|text| {
+                let words: Vec<_> = text.as_str().split_whitespace().collect();
                 words.concat()
             }));
         }
         found
+    }
+
+    fn starts_in(code: &str) -> Vec<String> {
+        matches_in(code, STARTS)
     }
 
     fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
@@ -1005,8 +1056,9 @@ mod every_program {
         }
     }
 
-    #[test]
-    fn every_program_starts_from_child_env() {
+    /// The text that `search` finds in the code of the app, without its tests, each
+    /// after the name of its file.
+    pub(crate) fn found_in_the_app(search: impl Fn(&str) -> Vec<String>) -> Vec<String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         sources(&root, &mut files);
@@ -1025,11 +1077,17 @@ mod every_program {
         let mut found = Vec::new();
         for path in files.iter().filter(|path| !tests.contains(path)) {
             let name = path.strip_prefix(&root).unwrap().display().to_string();
-            for start in starts_in(&read(path)) {
-                found.push(format!("{}: {start}", name.replace('\\', "/")));
+            for text in search(&read(path)) {
+                found.push(format!("{}: {text}", name.replace('\\', "/")));
             }
         }
         found.sort();
+        found
+    }
+
+    #[test]
+    fn every_program_starts_from_child_env() {
+        let found = found_in_the_app(starts_in);
         assert_eq!(
             found,
             [

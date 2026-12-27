@@ -62,7 +62,7 @@ fn publish(
     match write_icon(runtime_dir).and_then(set_icon) {
         Ok(()) => true,
         Err(reason) => {
-            eprintln!("Markdraw keeps the regular tray icon: {reason}");
+            crate::warning::warn(format!("Markdraw keeps the regular tray icon: {reason}"));
             false
         }
     }

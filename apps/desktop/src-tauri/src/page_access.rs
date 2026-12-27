@@ -149,7 +149,7 @@ fn window_guard<R: Runtime>() -> TauriPlugin<R> {
         let watched =
             webview.with_webview(move |platform| linux::keep_in_app(&platform.inner(), server));
         if let Err(error) = watched {
-            eprintln!("The window is not kept in the app: {error}");
+            crate::warning::warn(format!("The window is not kept in the app: {error}"));
         }
     });
     plugin.build()

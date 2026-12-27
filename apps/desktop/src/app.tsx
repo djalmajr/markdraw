@@ -96,6 +96,7 @@ import {
   connectMcpServer,
   disconnectMcpServer,
   listMcpServers,
+  onMcpListChange,
   type McpServerStatus,
 } from "./lib/ai-mcp.ts";
 import {
@@ -200,6 +201,7 @@ import {
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
+import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
 import { draftQuestion, drawingSaveFailure, quitQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
 import { decideCloseAction } from "./lib/window-close.ts";
@@ -1273,13 +1275,20 @@ export function App() {
     return Promise.resolve(state.editForAssistant(() => api.proposeDiff(edit.find, edit.replace)).message);
   }
 
+  // Two reads can answer in another order than they were asked: the last one is right.
+  const mcpListGuard = createGenerationGuard();
+  onMcpListChange(() => void refreshMcpStatuses());
   async function refreshMcpStatuses(): Promise<void> {
+    const isLatest = mcpListGuard.begin();
     try {
-      setMcpStatuses(await listMcpServers());
+      const statuses = await listMcpServers();
+      if (!isLatest()) return;
+      setMcpStatuses(statuses);
       const grouped: Record<string, string[]> = {};
       for (const tool of await mcpBridge.listTools()) {
         (grouped[tool.server] ??= []).push(tool.name);
       }
+      if (!isLatest()) return;
       setMcpTools(grouped);
     } catch {
       // best-effort UI state
@@ -2061,6 +2070,7 @@ export function App() {
     isInstalling: () => useDownloadProgress()?.phase === "installing",
     exit,
   });
+  onSettled(() => listenToSystemQuit(leaving));
 
   // No system tray in dev — keeps the dev instance from cluttering the menu
   // bar / colliding with a running prod build (which owns the real tray).
@@ -3877,6 +3887,12 @@ export function App() {
       && (scratchScenes.get(tab.filePath)?.elements?.length ?? 0) > 0
       && drawingOf(tab) !== keptDrawings.get(tab.filePath);
   }
+
+  tellUnsaved(() => {
+    // The scene of a drawing that is a draft is no signal.
+    draftsVersion();
+    return leaving.isUnsaved();
+  });
 
   /** Snapshots `tabIds` (the ids the bulk action closes in `pane`) and runs
    *  the shared pane-close gesture (close-unsaved-tabs.ts
