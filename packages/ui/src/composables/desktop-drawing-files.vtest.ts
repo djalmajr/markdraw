@@ -3017,6 +3017,45 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       expect([onDisk(PATH), told()]).toEqual([["one", "b"], [[PATH, ["one", "a"]]]]);
     });
 
+    describe("the disk answers late, or never", () => {
+      const queue = (where: (path: string) => Promise<string | null>) => createDrawingFiles({
+        read: async (path) => disk.get(real(path)!)!,
+        write: async (path, content) => { await pause(5); disk.set(real(path)!, content); },
+        real: where,
+      });
+      const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      it("the assistant gave up on a slow read, which ends later: a stroke by the other name is saved", async () => {
+        const files = queue(async (path) => real(path)!);
+        const person = files.open(LINK, () => {});
+        await person.read();
+        const assistant = files.takeOver(PATH);
+        expect(await assistant.ready).toBe(true);
+        const slow = gate();
+        const look = assistant.look(async () => { await slow.promise; return disk.get(PATH)!; }, false);
+        await pass(2_100);
+        expect(await look).toBe("silent");
+        assistant.end({ wrote: false });
+        slow.open();
+        await pass(10);
+        person.change(text("one", "b"));
+        await pass(10_000);
+        expect(onDisk(PATH)).toEqual(["one", "b"]);
+      });
+
+      it("nobody tells where the names lead: two drawings with the same text, by two file names, are saved", async () => {
+        const files = queue(() => new Promise(() => {}));
+        disk.set("/a/two.excalidraw", text("one"));
+        const [first, second] = [files.open(PATH, () => {}), files.open("/a/two.excalidraw", () => {})];
+        await first.read();
+        await second.read();
+        first.change(text("one", "a"));
+        second.change(text("one", "b"));
+        await pass(10_000);
+        expect([onDisk(PATH), onDisk("/a/two.excalidraw")]).toEqual([["one", "a"], ["one", "b"]]);
+      });
+    });
+
     describe("the assistant writes it by one name while the person draws by the other", () => {
       /** The assistant adds a shape; its write reaches the disk when the gate opens. */
       async function generate(name: string, mode: "append" | "replace-all" = "append") {

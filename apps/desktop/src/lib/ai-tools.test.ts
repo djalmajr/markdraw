@@ -13,6 +13,7 @@ import {
   type PlanToolItem,
 } from "./ai-tools.ts";
 import type { AITool } from "@markdraw/ai/types.ts";
+import { excalidrawSceneToOutline } from "@markdraw/ui/composables/ai-context.ts";
 import type { ExcalidrawWriteResult } from "../components/excalidraw-frame.tsx";
 
 /** Per-test handler behind the chaos-invoke mock (app__list_files and
@@ -1294,7 +1295,10 @@ describe("the tools of a chat turn (MRK-240)", () => {
 describe("the tools that the app gives to a chat turn (MRK-240)", () => {
   /** The real `getAITools` of app.tsx, cut out of its source as
    *  ai-config.test.ts does, over a fake document and a fake MCP bridge. */
-  async function appTools(bridge: Partial<Parameters<typeof buildMcpTools>[0]>): Promise<AITool[]> {
+  async function appTools(
+    bridge: Partial<Parameters<typeof buildMcpTools>[0]>,
+    drawing?: { name: string; scene: unknown },
+  ): Promise<AITool[]> {
     const source = await Bun.file(new URL("../app.tsx", import.meta.url)).text();
     const at = source.indexOf("  async function getAITools(");
     const end = source.indexOf("\n  }\n", at);
@@ -1311,7 +1315,8 @@ describe("the tools that the app gives to a chat turn (MRK-240)", () => {
       restoreAi: (text: string) => text,
       aiSecrets: { wasSeen: () => false },
       state: { editorContent: () => "the open document", selectedFile: () => ({ path: "a.md" }) },
-      drawingCanvases: { active: () => null },
+      drawingCanvases: { active: () => (drawing ? { getScene: async () => drawing.scene } : null) },
+      excalidrawSceneToOutline,
       rootPaths: () => new Map([["r", "/ws"]]),
       createDir: unused,
       createFile: unused,
@@ -1322,7 +1327,7 @@ describe("the tools that the app gives to a chat turn (MRK-240)", () => {
     };
     // `state.paneManager` is read only by the outline of a drawing.
     (scope.state as Record<string, unknown>).paneManager = {
-      activePane: () => ({ selectedFile: () => null }),
+      activePane: () => ({ selectedFile: () => (drawing ? { name: drawing.name } : null) }),
     };
     const body = new Bun.Transpiler({ loader: "ts" }).transformSync(source.slice(at, end + 4));
     const getAITools = new Function(...Object.keys(scope), `${body}\nreturn getAITools;`)(
@@ -1345,6 +1350,17 @@ describe("the tools that the app gives to a chat turn (MRK-240)", () => {
     });
     expect(named("app__sync").map((tool) => tool.inApp)).toEqual([undefined]);
     expect(await named("app__sync")[0]!.execute({})).toBe("from the server");
+  });
+
+  it("the open document is a drawing: the assistant reads the canvas of the pane in use", async () => {
+    const tools = await appTools(
+      { listTools: async () => [] },
+      { name: "plan.excalidraw", scene: { elements: [{ id: "t", type: "text", text: "Pay the invoice", x: 0, y: 0, width: 90, height: 20 }] } },
+    );
+    const read = tools.find((tool) => tool.name === "app__read_active_doc")!;
+    const answer = await read.execute({}) as { content: string; kind: string };
+    expect(answer.kind).toBe("excalidraw");
+    expect(answer.content).toContain("Pay the invoice");
   });
 
   it("the tools of the app stay when the servers cannot be listed", async () => {
