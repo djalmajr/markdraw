@@ -43,9 +43,11 @@ export interface ExcalidrawWriteResult {
   error?: string;
 }
 
-/** The host-facing handle a mounted `<ExcalidrawFrame>` registers for its file:
- *  read the live scene (⌘I context) and write a diagram into it (AI tool). */
+/** The host-facing handle of one mounted `<ExcalidrawFrame>`: read the live scene
+ *  (⌘I context) and write a diagram into it (AI tool). */
 export interface ExcalidrawFrameApi {
+  /** The index of the pane that shows it (`data-pane-index`), or null out of a pane. */
+  pane: () => number | null;
   /** Why the file could not be opened; null while it loads and once it opened. */
   problem: () => string | null;
   /** Null until the file was read and the canvas answers. */
@@ -72,10 +74,10 @@ interface ExcalidrawFrameProps {
   ephemeral?: boolean;
   initialScene?: Scene;
   onScene?: (scene: Scene) => void;
-  /** Register/unregister the host handle for THIS file (read scene + write
-   *  diagram). Called with the API while mounted and `null` on cleanup; re-keyed
-   *  if `filePath` changes on a reused instance. */
-  onFrameApi?: (filePath: string, api: ExcalidrawFrameApi | null) => void;
+  /** Called with the host handle of this canvas and its file, again if `filePath`
+   *  changes on a reused instance. The function it returns is called when that
+   *  canvas ends: another pane can have one of the same file. */
+  onFrameApi?: (filePath: string, api: ExcalidrawFrameApi) => (() => void) | void;
   /** Notified when a disk write (`write_file`) for `filePath` fails. Persistence
    *  is fire-and-forget (debounced), so without this a rejected write — e.g. a
    *  Windows file lock (OneDrive/antivirus) or a permissions error — vanishes
@@ -368,7 +370,14 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
       })
     | undefined;
 
+  /** What is on the screen: the canvas, or why there is none. */
+  let shown: HTMLElement | undefined;
+
   const api: ExcalidrawFrameApi = {
+    pane: () => {
+      const index = shown?.closest<HTMLElement>("[data-pane-index]")?.dataset.paneIndex;
+      return index === undefined ? null : Number(index);
+    },
     problem: () => (typeof state === "object" ? state.problem : null),
     getScene: async () => {
       if (state !== "open" || typeof frameEl?.getScene !== "function") return null;
@@ -410,10 +419,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   };
   createEffect(
     () => host.onFrameApi,
-    (onFrameApi) => {
-      onFrameApi?.(path, api);
-      return () => onFrameApi?.(path, null);
-    },
+    (onFrameApi) => onFrameApi?.(path, api) ?? undefined,
   );
 
   // ── Host shortcut forwarding ──────────────────────────────────────────────
@@ -482,12 +488,12 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     <Show
       when={problem() === null}
       fallback={
-        <div class="media-stage">
+        <div class="media-stage" ref={(el: HTMLElement) => (shown = el)}>
           <div class="media-message">{(useLocale(), m.excalidraw_open_failed({ reason: problem() ?? "" }))}</div>
         </div>
       }
     >
-      <div style="display:flex;flex-direction:column;width:100%;height:100%">
+      <div style="display:flex;flex-direction:column;width:100%;height:100%" ref={(el: HTMLElement) => (shown = el)}>
       <Show when={kept()}>
         <PaneNotice announce notice={{ text: () => m.drawing_address_kept(), actions: [] }} />
       </Show>

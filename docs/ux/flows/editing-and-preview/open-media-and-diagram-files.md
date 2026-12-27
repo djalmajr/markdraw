@@ -17,6 +17,8 @@ coverage:
   - `apps/desktop/src/components/drawing-takeover.test.ts`
   - `tests/e2e/tauri/ai-secrets-stay-home.e2e.ts`
   - `packages/ui/src/composables/desktop-drawing-files.vtest.ts`
+  - `packages/ui/src/composables/desktop-drawing-panes.vtest.ts`
+  - `apps/desktop/src/components/drawing-canvases.test.ts`
   - `packages/ui/src/components/drawing-notice.vtest.tsx`
   - `tests/e2e/tauri/changed-on-disk.e2e.ts`
   - `tests/e2e/tauri/drawing-follows-disk.e2e.ts`
@@ -104,7 +106,9 @@ Conferir os recursos que moram ao lado das notas.
    - **Outro programa muda o arquivo, e há um traço não salvo em um dos painéis** → a faixa da variação 10 aparece nos dois, e os dois quadros mostram o desenho da pessoa, com os traços dos dois. "Keep mine" grava esse desenho; "Use the one on disk" mostra o arquivo nos dois. Se o disco recusa a gravação, os dois quadros também mostram os traços que esperam.
    - O que o assistente desenha em um painel aparece no outro.
    - Se o outro quadro está com um traço no meio ou um texto sendo digitado, ele espera e recebe a mudança depois.
-   - Conhecido: o mesmo rascunho, ainda sem arquivo, nos dois painéis não se junta: fica o que foi desenhado por último.
+   - Um rascunho, ainda sem arquivo, fica em um painel só: veja `navigation/split-panes.md`.
+   - **Fechar o desenho em um dos painéis, ou fechar a divisão** → o assistente e `Ctrl+I` continuam a usar o quadro que ficou. Com os dois abertos, usam o do painel ativo.
+   - **Abrir o mesmo desenho por dois nomes, um em cada painel (a pasta e um link para ela), e desenhar nos dois** → um traço aparece no outro painel depois de salvo, como acima. Se os dois traços são feitos antes disso, o primeiro fica no arquivo, e a faixa da variação 10 aparece no painel do outro: nada se perde sem a pessoa saber. O mesmo vale se o arquivo é renomeado ou apagado enquanto os dois traços esperam, e se o assistente grava por um nome enquanto a pessoa desenha pelo outro. Uma pasta e outra dentro dela não dão dois nomes: ali os traços se juntam sem pergunta.
 
 ## Resultado esperado
 Cada tipo abre no seu visualizador; as abas Edit e Preview ficam desativadas onde o formato não suporta edição.

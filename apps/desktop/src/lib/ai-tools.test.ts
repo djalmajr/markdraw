@@ -1311,7 +1311,7 @@ describe("the tools that the app gives to a chat turn (MRK-240)", () => {
       restoreAi: (text: string) => text,
       aiSecrets: { wasSeen: () => false },
       state: { editorContent: () => "the open document", selectedFile: () => ({ path: "a.md" }) },
-      activeExcalidrawFrame: () => null,
+      drawingCanvases: { active: () => null },
       rootPaths: () => new Map([["r", "/ws"]]),
       createDir: unused,
       createFile: unused,

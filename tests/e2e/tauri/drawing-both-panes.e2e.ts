@@ -3,7 +3,9 @@
 // both. The orders of the strokes, the deletes, the undo and the notice are in
 // packages/ui/src/composables/desktop-drawing-files.vtest.ts and in
 // packages/ui-races/tests/drawing-both-panes.tear.ts, with no real clock.
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+// MRK-363 — the same drawing by two names, and the canvas that Ctrl+I acts on. A drawing
+// with no file is never in both panes: desktop-drawing-panes.vtest.ts, in that folder.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -124,6 +126,75 @@ describe("open-media-and-diagram-files: the same drawing in both panes (MRK-351)
       const ids = await expectOne(tauri, sketch, 2);
       expect(ids[0]).toBe("original");
       await expect(screen.getByRole("button", "Keep mine")).toHaveCount(0);
+    },
+  );
+
+  test(
+    "open-media-and-diagram-files: one of the two panes closes the drawing: Ctrl+I still takes the selection of the other one",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, sketch }) => {
+      // The canvas that opened last is the one of pane 2. The new shape is selected.
+      await draw(tauri, 0);
+      await expectOne(tauri, sketch, 2);
+      await screen.getByRole("button", /split editor/i).tap();
+      await expect(fileTabs(screen, "sketch.excalidraw")).toHaveCount(1);
+      await expect.poll(async () => (await board(tauri, 0)).ids.length, { timeout: 15_000 }).toBe(2);
+      await draw(tauri, 0);
+      await expect.poll(() => elementIds(sketch).length, { timeout: 15_000 }).toBe(3);
+      await tauri.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', ctrlKey: true, bubbles: true, cancelable: true })); 'sent'`);
+      await expect.poll(
+        () => tauri.evalJs(`(() => document.querySelector('.ai-composer-input')?.value ?? '')()`),
+        { timeout: 15_000 },
+      ).toContain("@sketch.excalidraw:sel");
+    },
+  );
+});
+
+/** The same drawing in each pane, by the folder and by a link to it. */
+const linked = base.extend<{ sketch: string }>({
+  sketch: async ({ app, screen, tauri }, use) => {
+    mkdirSync(TMP_BASE, { recursive: true });
+    const top = realpathSync(mkdtempSync(join(TMP_BASE, "ws-")));
+    try {
+      const [folder, link] = [join(top, "folder"), join(top, "link")];
+      mkdirSync(folder);
+      const path = join(folder, "sketch.excalidraw");
+      writeFileSync(path, drawing("original"));
+      symlinkSync(folder, link, "dir");
+      await app.clearState();
+      const rows = screen.getByRole("navigation").getByText("sketch.excalidraw");
+      for (const [pane, root] of [folder, link].entries()) {
+        if (pane === 1) await screen.getByRole("button", /split editor/i).tap();
+        await tauri.evalJs(`(async () => { await window.__DEV__.openFolder(${JSON.stringify(root)}); return 'opened'; })()`);
+        await expect(rows).toHaveCount(pane + 1);
+        await rows.nth(pane).doubleTap();
+        await expect.poll(async () => (await board(tauri, pane as Pane)).ids, { timeout: 30_000 }).toEqual(["original"]);
+      }
+      await use(path);
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  },
+});
+
+describe("open-media-and-diagram-files: the same drawing by two names (MRK-363)", () => {
+  linked(
+    "open-media-and-diagram-files: by a folder and by a link to it, a stroke of each pane is in the file, or the person is asked",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, sketch }) => {
+      const ids = async (pane: Pane) => (await board(tauri, pane)).ids;
+      const strokes: string[] = [];
+      for (const pane of [0, 1] as const) {
+        const before = await ids(pane);
+        await draw(tauri, pane);
+        // The other stroke can come to this board too, before its own one.
+        strokes.push((await ids(pane)).filter((id) => !before.includes(id) && !strokes.includes(id)).at(-1)!);
+      }
+      expect(new Set(strokes).size).toBe(2);
+      await settled(async () => elementIds(sketch).join(), { quietMs: 4_000 });
+      const isAsked = (await screen.getByRole("button", "Keep mine").count()) > 0;
+      const kept = [...elementIds(sketch), ...(isAsked ? [...await ids(0), ...await ids(1)] : [])];
+      expect(kept).toEqual(expect.arrayContaining(["original", ...strokes]));
     },
   );
 });
