@@ -220,6 +220,8 @@ export interface FileToCopy {
 
 /** How long an export waits for what the document still needs. */
 const EXPORT_WAIT_MS = 5000;
+/** For the answer of a page that has nothing to wait for, also when no time is left. */
+const MIN_ANSWER_MS = 100;
 
 interface AppStateConfig {
   applyTheme: (mode: ThemeMode) => void;
@@ -2370,13 +2372,13 @@ export function createAppState(config: AppStateConfig) {
   }
 
   /** Waits until what is on the screen is the whole document: the text of now,
-   *  its images and its diagrams. Gives what is still missing when the time is
-   *  over. With nothing to wait for it takes no time. */
-  async function untilReady(panesNow: () => PaneStore[], stopped: () => boolean): Promise<Set<Pending>> {
+   *  its images and its diagrams. Gives what is still missing at `deadline`.
+   *  With nothing to wait for it takes no time. */
+  async function untilReady(panesNow: () => PaneStore[], stopped: () => boolean, deadline: number): Promise<Set<Pending>> {
     let late = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeUp = new Promise<void>((resolve) => {
-      timer = setTimeout(() => { late = true; resolve(); }, EXPORT_WAIT_MS);
+      timer = setTimeout(() => { late = true; resolve(); }, Math.max(0, deadline - performance.now()));
     });
     try {
       let html = panesNow().map((pane) => pane.html());
@@ -2426,22 +2428,60 @@ export function createAppState(config: AppStateConfig) {
     }
   }
 
+  /** The page of a `.html` file, which prints itself. */
+  interface PrintingPage {
+    /** Lets load the images that wait for the screen, and waits for all of them. */
+    images(deadline: number, stopped: () => boolean): Promise<"loaded" | "missing" | "left">;
+    /** False: the page is not there any more. */
+    print(): boolean;
+  }
+
   /** Asks the page of a `.html` file to print itself: only the frame can start
-   *  it, and what listens there is ours (`html_preview.rs`). False when nobody
-   *  answers, as in a page of the web that a link opened in the frame. */
-  function printFrame(frame: HTMLIFrameElement): Promise<boolean> {
+   *  it, and what listens there is ours (`html_preview.rs`). Null when nobody
+   *  answers, as in a page of the web that a link opened in the frame.
+   *
+   *  The page can change what our script does there, so nothing that it says is
+   *  believed: the time is counted here, and the worst that an answer can do is
+   *  to take the notice of the images away, or to put it there. */
+  function printFrame(frame: HTMLIFrameElement): Promise<PrintingPage | null> {
     return new Promise((resolve) => {
       const { port1, port2 } = new MessageChannel();
       const timer = setTimeout(() => {
+        port1.onmessage = null;
         port1.close();
-        resolve(false);
+        resolve(null);
       }, 500);
-      // It prints on the second message: with the answer in hand, the source is
+      // Another page came to the same frame: this port has nobody any more.
+      let reloaded = false;
+      const isGone = () => reloaded || !frame.isConnected;
+      let hear: ((answer: unknown) => void) | undefined;
+      const page: PrintingPage = {
+        images: (deadline, stopped) => new Promise((done) => {
+          const end = (result: "loaded" | "missing" | "left") => {
+            clearTimeout(limit);
+            clearInterval(look);
+            hear = undefined;
+            done(result);
+          };
+          const limit = setTimeout(() => end("missing"), Math.max(MIN_ANSWER_MS, deadline - performance.now()));
+          const look = setInterval(() => { if (isGone() || stopped()) end("left"); }, 50);
+          hear = (answer) => { if (answer === "loaded" || answer === "missing") end(answer); };
+          port1.postMessage("images");
+        }),
+        print: () => {
+          if (isGone()) return false;
+          port1.onmessage = null;
+          port1.postMessage("print");
+          return true;
+        },
+      };
+      // It prints only when it is told to: with the answer in hand, the source is
       // never printed too.
       port1.onmessage = () => {
         clearTimeout(timer);
-        port1.postMessage("print");
-        resolve(true);
+        frame.addEventListener("load", () => { reloaded = true; }, { once: true });
+        port1.onmessage = ({ data }) => hear?.(data);
+        resolve(page);
       };
       // Nothing in the message is a secret, and the frame can be anywhere.
       frame.contentWindow!.postMessage("markdraw-print", "*", [port2]);
@@ -2498,12 +2538,38 @@ export function createAppState(config: AppStateConfig) {
           closeWaitingToast = () => toast.dismiss(id);
         });
       }, 200);
-      const missing = await untilReady(onPaper, gone);
-      if (!gone()) for (const what of await failedOnPaper(onPaper())) missing.add(what);
+      const frameOf = () =>
+        showsPage(asked) && config.printsFrames ? paneElement(asked)?.querySelector<HTMLIFrameElement>("iframe.html-preview-frame") : null;
+      const tellLeft = () =>
+        showExportToast({ title: m.export_left_title(), description: m.export_left_description({ name }), variant: "warning", duration: 8000 });
+      const deadline = performance.now() + EXPORT_WAIT_MS;
+      let missing: Set<Pending>;
+      let page: PrintingPage | null;
+      // Again when the page is made again meanwhile: with a text typed during the
+      // wait, or with an address that is held back now, when there is no page.
+      for (;;) {
+        page = null;
+        missing = await untilReady(onPaper, gone, deadline);
+        if (gone()) break;
+        for (const what of await failedOnPaper(onPaper())) missing.add(what);
+        const frame = frameOf();
+        page = frame ? await printFrame(frame) : null;
+        const images = await page?.images(deadline, gone);
+        // A page that makes itself again without a pause does not hold the paper.
+        if (images === "left" && !gone() && performance.now() < deadline) continue;
+        if (images && images !== "loaded") missing.add("images");
+        if (!images || gone()) break;
+        // A text typed during that wait is not on the page yet.
+        flush();
+        const pending = pendingOnPaper(onPaper());
+        if (pending.size > 0 && performance.now() < deadline) continue;
+        for (const what of pending) missing.add(what);
+        break;
+      }
       waited();
       // Another document is there now, and nobody asked for it on paper.
       if (gone()) {
-        await showExportToast({ title: m.export_left_title(), description: m.export_left_description({ name }), variant: "warning", duration: 8000 });
+        await tellLeft();
         return;
       }
       if (missing.size > 0) {
@@ -2514,8 +2580,14 @@ export function createAppState(config: AppStateConfig) {
       }
       let source: string | null = null;
       if (showsPage(asked)) {
-        const frame = config.printsFrames ? paneElement(asked)?.querySelector<HTMLIFrameElement>("iframe.html-preview-frame") : null;
-        if (frame && await printFrame(frame)) return;
+        if (page?.print()) return;
+        // It was made again, or ended loading, while the notice was drawn.
+        const frame = page && frameOf();
+        if (frame && (await printFrame(frame))?.print()) return;
+        if (gone()) {
+          await tellLeft();
+          return;
+        }
         const held = heldText(asked.editorContent());
         source = held ?? asked.editorContent();
         await showExportToast(held

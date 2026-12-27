@@ -584,7 +584,10 @@ describe("a .html file in the preview (MRK-297)", () => {
       postMessage: (message: unknown, _to: string, [port]: [MessagePort]) => {
         sent.push(message);
         if (!answers) return;
-        port.onmessage = (event) => sent.push(event.data);
+        port.onmessage = (event) => {
+          sent.push(event.data);
+          if (event.data === "images") port.postMessage("loaded");
+        };
         port.postMessage("ready");
       },
     } as unknown as Window);
@@ -601,7 +604,7 @@ describe("a .html file in the preview (MRK-297)", () => {
     fireEvent.load(frame);
     await settle(100);
     await messages();
-    expect(sent).toEqual(["markdraw-print", "print"]);
+    expect(sent).toEqual(["markdraw-print", "images", "print"]);
     await settle(1000);
     expect(printed).toBe(0);
     expect(toasts()).toBe("");
@@ -615,17 +618,45 @@ describe("a .html file in the preview (MRK-297)", () => {
     await askToExport();
     await settle(100);
     await messages();
-    expect(sent).toEqual(["markdraw-print", "print"]);
+    expect(sent).toEqual(["markdraw-print", "images", "print"]);
     expect(toasts()).toBe("");
   }, TIMEOUT);
 
-  // The script of html_preview.rs itself, in a window that does what the engines do: nothing is
-  // printed while something is on its way. The real engines were measured apart (MRK-298).
-  it.each([
-    ["never finishes loading", false, 5000],
-    ["is loaded, and keeps a request open", true, 100],
-  ])("a page that %s is printed", async (_name, loads, after) => {
-    const { frame } = await open(false);
+  /** A picture of the page. One that waits for the screen asks for nothing until it is let. */
+  function picture({ waits = false, ms = 0 as number | null, broken = false, sized = true } = {}) {
+    const listeners: Record<string, (() => void)[]> = {};
+    const load = () => {
+      if (ms === null) return;
+      setTimeout(() => {
+        image.complete = true;
+        if (!broken && sized) image.naturalWidth = 8;
+        listeners[broken ? "error" : "load"]?.forEach((listener) => listener());
+      }, ms);
+    };
+    const image = {
+      localName: "img", shadowRoot: null, parentNode: null as unknown, naturalWidth: 0, complete: false,
+      attributes: { src: "far.png" } as Record<string, string>,
+      /** What was written on it, in order. */
+      written: [] as string[],
+      getAttribute: (name: string) => image.attributes[name] ?? null,
+      setAttribute: (name: string, value: string) => { image.written.push(`${name}=${value}`); },
+      get loading() { return waits ? "lazy" : "eager"; },
+      set loading(value: string) {
+        image.written.push(`loading=${value}`);
+        if (waits && value === "eager") load();
+        waits = value === "lazy";
+      },
+      decode: () => broken ? Promise.reject(new Error("broken")) : Promise.resolve(),
+      addEventListener: (type: string, listener: () => void) => { (listeners[type] ??= []).push(listener); },
+    };
+    if (!waits) load();
+    return image;
+  }
+
+  /** The script of html_preview.rs itself, in a window that does what the engines do: nothing is
+   *  printed while something is on its way, and `stop` ends what is. The real engines were measured
+   *  apart (MRK-298). The log has the pictures that were on the page when it was printed. */
+  function scripted(frame: HTMLIFrameElement, pictures: () => unknown[], loads = true) {
     const rust = readFileSync("../../apps/desktop/src-tauri/src/html_preview.rs", "utf8");
     const script = /const PREVIEW_PRINT: &str = "[^]*?<script data-markdraw-preview>([^]*?)<\/script>";/.exec(rust)![1]!.replace(/\\\n/g, "");
     const log: string[] = [];
@@ -633,16 +664,29 @@ describe("a .html file in the preview (MRK-297)", () => {
     let hears: ((event: unknown) => void) | undefined;
     const page = {
       parent: window,
-      print: () => { log.push(busy ? "held back" : "printed"); },
+      print: () => {
+        let there = "";
+        try { there = (pictures() as { complete: boolean }[]).map((image) => image.complete ? "+" : "-").join(""); } catch { /* The page changed it. */ }
+        log.push(busy ? "held back" : `printed${there && ` ${there}`}`);
+      },
       stop: () => { busy = false; },
       addEventListener: (_type: string, listener: (event: unknown) => void) => { hears = listener; },
       postMessage: (data: unknown, _to: string, ports: MessagePort[]) => hears!({ source: window, data, ports, stopImmediatePropagation() {} }),
     };
-    new Function("window", "document", script)(page, { currentScript: { remove() {} }, readyState: loads ? "complete" : "loading" });
+    new Function("window", "document", script)(page, { currentScript: { remove() {} }, readyState: loads ? "complete" : "loading", querySelectorAll: pictures });
     // What the page puts in their place later is not used.
     page.print = () => { log.push("the print of the page"); };
     page.stop = () => { log.push("the stop of the page"); };
     vi.spyOn(frame, "contentWindow", "get").mockReturnValue(page as unknown as Window);
+    return log;
+  }
+
+  it.each([
+    ["never finishes loading", false, 5000],
+    ["is loaded, and keeps a request open", true, 100],
+  ])("a page that %s is printed", async (_name, loads, after) => {
+    const { frame } = await open(false);
+    const log = scripted(frame, () => [], loads);
     if (loads) fireEvent.load(frame);
     await askToExport();
     if (!loads) {
@@ -656,6 +700,336 @@ describe("a .html file in the preview (MRK-297)", () => {
     if (loads) expect(toasts()).toBe("");
     else expect(toasts()).toContain("“page.html” is not complete on the paper");
   }, TIMEOUT);
+
+  describe("the images that a page loads only near the screen (MRK-308)", () => {
+    const MISSING = "“page.html” is not complete on the paper";
+    const asked = async (pictures: () => unknown[]) => {
+      const { frame } = await open(false);
+      const log = scripted(frame, pictures);
+      fireEvent.load(frame);
+      await askToExport();
+      return log;
+    };
+    /** The clock of the test, with the messages that come meanwhile. */
+    const pass = async (ms: number) => { for (let gone = 0; gone < ms; gone += 100) { await settle(100); await new Promise((r) => realSetTimeout(r, 1)); } };
+
+    it("are asked for, also in a shadow root, and the paper waits for them", async () => {
+      const inside = picture({ waits: true, ms: 1500 });
+      const pictures = [picture(), picture({ waits: true, ms: 1000 }), picture({ waits: true, ms: 1000, sized: false })];
+      const host = { localName: "x-box", shadowRoot: { querySelectorAll: () => [inside] }, complete: true };
+      const log = await asked(() => [...pictures, host]);
+      await pass(1200);
+      expect(log).toEqual([]);
+      expect(toasts()).toContain("Exporting “page.html”…");
+      await pass(600);
+      expect(log).toEqual(["printed ++++"]);
+      expect(inside.complete).toBe(true);
+      expect(toasts()).toBe("");
+    }, TIMEOUT);
+
+    it("one that never answers holds the paper for 5 seconds at most, and the notice says it", async () => {
+      const pictures = [picture({ waits: true, ms: 10 }), picture({ waits: true, ms: null })];
+      const log = await asked(() => pictures);
+      await pass(4600);
+      expect(log).toEqual([]);
+      await pass(600);
+      expect(log).toEqual(["printed +-"]);
+      expect(toasts()).toContain(MISSING);
+      expect(toasts()).toContain("Not ready in time, or could not be loaded: images.");
+    }, TIMEOUT);
+
+    it("one that is broken is not waited for, and is in the notice; a place with no picture is not", async () => {
+      const log = await asked(() => [picture({ waits: true, ms: 10, broken: true })]);
+      await pass(400);
+      expect(log).toHaveLength(1);
+      expect(toasts()).toContain("could not be loaded: images.");
+      toast.dismiss();
+      await settle(500);
+      expect(toasts()).toBe("");
+      cleanup();
+      unmount!();
+      const empty = { ...picture({ broken: true, ms: null }), getAttribute: () => null };
+      const other = await asked(() => [empty]);
+      await pass(400);
+      expect(other).toHaveLength(1);
+      expect(toasts()).toBe("");
+    }, TIMEOUT);
+
+    it("the wait for the page and the wait for its images are the same 5 seconds", async () => {
+      const { frame } = await open(false);
+      const log = scripted(frame, () => [picture({ waits: true, ms: null })]);
+      await askToExport();
+      await pass(3000);
+      fireEvent.load(frame);
+      await pass(1600);
+      expect(log).toEqual([]);
+      await pass(600);
+      expect(log).toHaveLength(1);
+    }, TIMEOUT);
+
+    it.each<[string, () => () => unknown[], boolean]>([
+      ["adds images for ever", () => { const all: unknown[] = []; return () => { for (let i = 0; i < 9; i++) all.push(picture({ waits: true, ms: 10 })); return all; }; }, false],
+      ["changed what an image is", () => () => [Object.defineProperty({ ...picture() }, "loading", { get() { throw new Error("changed"); } })], true],
+      ["changed how a page is read", () => () => { throw new Error("changed"); }, true],
+    ])("a page that %s is printed once", async (_name, make, notice) => {
+      const { frame } = await open(false);
+      const pictures = make();
+      const log = scripted(frame, pictures);
+      fireEvent.load(frame);
+      await askToExport();
+      // Our script still answers: the 5 seconds are not spent.
+      await pass(800);
+      expect(log).toHaveLength(1);
+      await pass(5200);
+      expect(log.filter((line) => line.startsWith("printed"))).toHaveLength(1);
+      expect(printed).toBe(0);
+      expect(toasts().includes(MISSING)).toBe(notice);
+    }, TIMEOUT);
+
+    /** A page that says what it wants to the app. */
+    async function liar(frame: HTMLIFrameElement, answer: (port: MessagePort, data: unknown) => void) {
+      const sent: unknown[] = [];
+      vi.spyOn(frame, "contentWindow", "get").mockReturnValue({
+        postMessage: (message: unknown, _to: string, [port]: [MessagePort]) => {
+          sent.push(message);
+          port.onmessage = (event) => { sent.push(event.data); answer(port, event.data); };
+          answer(port, message);
+        },
+      } as unknown as Window);
+      fireEvent.load(frame);
+      await askToExport();
+      return sent;
+    }
+    it.each<[string, (port: MessagePort, data: unknown) => void, number, boolean]>([
+      ["answers many times", (port, data) => { for (const word of data === "markdraw-print" ? ["ready", "ready", "ready"] : data === "images" ? ["loaded", "missing", "loaded"] : []) port.postMessage(word); }, 600, false],
+      ["answers with other words", (port, data) => { if (data !== "print") port.postMessage(data === "images" ? { type: "loaded", url: "https://a.test/" } : "print"); }, 5400, true],
+      ["says that it is ready, and no more", (port, data) => { if (data === "markdraw-print") port.postMessage("ready"); }, 5400, true],
+    ])("a page that %s is asked to print once, and nothing else", async (_name, answer, ms, notice) => {
+      const { frame } = await open(false);
+      const invoked = vi.spyOn((globalThis as unknown as { __TAURI_INTERNALS__: { invoke: () => unknown } }).__TAURI_INTERNALS__, "invoke");
+      const sent = await liar(frame, answer);
+      await pass(ms);
+      expect(sent).toEqual(["markdraw-print", "images", "print"]);
+      await pass(6000);
+      expect(sent).toEqual(["markdraw-print", "images", "print"]);
+      expect(printed).toBe(0);
+      expect(invoked.mock.calls.flat().filter((name) => /print|open/.test(String(name)))).toEqual([]);
+      expect(toasts().includes(MISSING)).toBe(notice);
+    }, TIMEOUT);
+
+    it("a page that reloads itself without a pause is printed after 5 seconds, once, and the notice says it", async () => {
+      const { frame } = await open(false);
+      const log = scripted(frame, () => [picture({ waits: true, ms: null })]);
+      fireEvent.load(frame);
+      await askToExport();
+      let ended = -1;
+      for (let gone = 0; gone < 7000; gone += 20) {
+        await settle(20);
+        await new Promise((r) => realSetTimeout(r, 1));
+        if (gone % 40 === 0) fireEvent.load(frame);
+        if (ended < 0 && log.length > 0) ended = gone;
+      }
+      expect(ended).toBeGreaterThan(4500);
+      expect(ended).toBeLessThan(5500);
+      expect([log, printed]).toEqual([["printed -"], 0]);
+      expect(toasts()).toContain("could not be loaded: images");
+    }, TIMEOUT);
+
+    /** The page in Edit & Preview, with an image that never comes, and what is written then. */
+    async function typeDuringTheWait(text: string) {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+      FILES["page.html"] = PAGE;
+      await mount(["page.html"], "split");
+      const frame = document.querySelector<HTMLIFrameElement>("iframe.html-preview-frame")!;
+      const log = scripted(frame, () => [picture({ waits: true, ms: null })]);
+      fireEvent.load(frame);
+      await askToExport();
+      await pass(500);
+      const editor = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: text } });
+      await pass(600);
+      return log;
+    }
+
+    it("a page that is made again during the wait is asked again, and the old one is not", async () => {
+      const old = await typeDuringTheWait("<p>new</p>");
+      const frame = document.querySelector<HTMLIFrameElement>("iframe.html-preview-frame")!;
+      const log = scripted(frame, () => []);
+      fireEvent.load(frame);
+      await pass(500);
+      expect([old, log, printed]).toEqual([[], ["printed"], 0]);
+      expect(toasts()).toBe("");
+    }, TIMEOUT);
+
+    // The images come before the new text is on the page: 350 ms after the last key.
+    it("a text typed during the wait is on the paper, also when the images come right after it", async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+      FILES["page.html"] = PAGE;
+      await mount(["page.html"], "split");
+      const frameNow = () => document.querySelector<HTMLIFrameElement>("iframe.html-preview-frame")!;
+      const old = scripted(frameNow(), () => [picture({ waits: true, ms: 600 })]);
+      fireEvent.load(frameNow());
+      await askToExport();
+      await pass(500);
+      const editor = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "<p>new</p>" } });
+      await pass(700);
+      expect(old).toEqual([]);
+      const log = scripted(frameNow(), () => []);
+      fireEvent.load(frameNow());
+      await pass(400);
+      expect([old, log, printed]).toEqual([[], ["printed"], 0]);
+      expect(toasts()).toBe("");
+    }, TIMEOUT);
+
+    it("a text that is typed up to the end of the 5 seconds: the old page is printed, and the notice says that it is not all", async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+      FILES["page.html"] = PAGE;
+      await mount(["page.html"], "split");
+      const frame = document.querySelector<HTMLIFrameElement>("iframe.html-preview-frame")!;
+      const log = scripted(frame, () => [picture({ waits: true, ms: null })]);
+      fireEvent.load(frame);
+      await askToExport();
+      const editor = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+      for (let i = 0; i < 27; i += 1) {
+        editor.dispatch({ changes: { from: 0, insert: "a" } });
+        await pass(200);
+      }
+      expect(log).toEqual(["printed -"]);
+      expect(toasts()).toContain("could not be loaded: images, the page, which was still loading.");
+    }, TIMEOUT);
+
+    it("after the paper, an image that did not come waits for the screen again, with the address of now", async () => {
+      const [came, cut, changed, listed, plain] = [picture({ waits: true, ms: 10 }), picture({ waits: true, ms: null }), picture({ waits: true, ms: null }), picture({ waits: true, ms: null }), picture({ ms: 0 })];
+      const source = { ...picture(), written: [] as string[], attributes: { srcset: "b.png" } as Record<string, string> };
+      source.getAttribute = (name) => source.attributes[name] ?? null;
+      source.setAttribute = (name, value) => { source.written.push(`${name}=${value}`); };
+      listed.attributes = {};
+      listed.parentNode = { localName: "picture", querySelectorAll: () => [source] };
+      const log = await asked(() => [came, cut, changed, listed, plain]);
+      await pass(500);
+      changed.attributes.src = "other.png";
+      expect([came, cut, plain].map(({ written }) => written)).toEqual([["loading=eager"], ["loading=eager"], []]);
+      await pass(4800);
+      expect(log).toEqual(["printed +---+"]);
+      expect([came, cut, changed, listed, plain].map(({ written }) => written)).toEqual([
+        ["loading=eager", "loading=lazy"],
+        ["loading=eager", "loading=lazy", "src=far.png"],
+        ["loading=eager", "loading=lazy", "src=other.png"],
+        ["loading=eager", "loading=lazy"],
+        [],
+      ]);
+      expect(source.written).toEqual(["srcset=b.png"]);
+    }, TIMEOUT);
+
+    it("after the paper, an image that came and got another address meanwhile is asked for again", async () => {
+      const [came, swapped] = [picture({ waits: true, ms: 10 }), picture({ waits: true, ms: 10 })];
+      await asked(() => [came, swapped, picture({ waits: true, ms: null })]);
+      await pass(500);
+      // The old picture is still the one that is seen.
+      swapped.attributes.src = "other.png";
+      swapped.complete = false;
+      await pass(4800);
+      expect([came, swapped].map(({ written }) => written)).toEqual([
+        ["loading=eager", "loading=lazy"],
+        ["loading=eager", "loading=lazy", "src=other.png"],
+      ]);
+    }, TIMEOUT);
+
+    it("an image with only a list of addresses, or in a picture, is waited for too", async () => {
+      const [list, inside] = [picture({ waits: true, ms: 700 }), picture({ waits: true, ms: 1200 })];
+      list.attributes = { srcset: "far.png 2x" };
+      inside.attributes = {};
+      inside.parentNode = { localName: "picture", querySelectorAll: () => [] };
+      const log = await asked(() => [list, inside]);
+      await pass(1000);
+      expect(log).toEqual([]);
+      await pass(500);
+      expect(log).toEqual(["printed ++"]);
+    }, TIMEOUT);
+
+    it("a page that ends loading while the notice is drawn is asked again: its source is not printed", async () => {
+      const { frame } = await open(false);
+      const old = scripted(frame, () => [], false);
+      await askToExport();
+      await pass(4900);
+      for (let ms = 0; ms < 500 && !toasts().includes(MISSING); ms += 10) { await settle(10); await new Promise((r) => realSetTimeout(r, 1)); }
+      expect(toasts()).toContain(MISSING);
+      const log = scripted(frame, () => []);
+      fireEvent.load(frame);
+      await pass(400);
+      expect([old, log, printed, all(".print-text").length]).toEqual([[], ["printed"], 0, 0]);
+      expect(toasts()).not.toContain("source text");
+    }, TIMEOUT);
+
+    it("another document comes to the pane while the page is asked again: nothing is printed, and the person is told", async () => {
+      const { frame } = await open(false, ["page.html", "b.md"]);
+      const old = scripted(frame, () => [], false);
+      await askToExport();
+      await pass(4900);
+      for (let ms = 0; ms < 500 && !toasts().includes(MISSING); ms += 10) { await settle(10); await new Promise((r) => realSetTimeout(r, 1)); }
+      expect(toasts()).toContain(MISSING);
+      // The page that came does not answer for half a second.
+      const asks: unknown[] = [];
+      vi.spyOn(frame, "contentWindow", "get").mockReturnValue({ postMessage: (message: unknown) => { asks.push(message); } } as unknown as Window);
+      fireEvent.load(frame);
+      await pass(200);
+      expect(asks).toEqual(["markdraw-print"]);
+      await click(document.querySelector<HTMLElement>('[data-pane-index="0"] [aria-label^="Close"]')!);
+      await pass(800);
+      expect([old, printed, all(".print-text").length]).toEqual([[], 0, 0]);
+      expect(toasts()).toContain("Nothing was exported");
+    }, TIMEOUT);
+
+    it("a page with no image that never ends loading, and answers a moment later: the notice does not speak of images", async () => {
+      const { frame } = await open(false);
+      const sent: unknown[] = [];
+      vi.spyOn(frame, "contentWindow", "get").mockReturnValue({
+        postMessage: (_message: unknown, _to: string, [port]: [MessagePort]) => {
+          port.onmessage = ({ data }) => { sent.push(data); if (data === "images") setTimeout(() => port.postMessage("loaded"), 40); };
+          port.postMessage("ready");
+        },
+      } as unknown as Window);
+      await askToExport();
+      for (let ms = 0; ms < 5400; ms += 20) { await settle(20); await new Promise((r) => realSetTimeout(r, 1)); }
+      expect(sent).toEqual(["images", "print"]);
+      expect(toasts()).toContain("could not be loaded: the page, which was still loading.");
+      expect(toasts()).not.toContain("images");
+    }, TIMEOUT);
+
+    it("another document comes to the pane during the wait: the person is told at once, though the frame is still there", async () => {
+      const { frame } = await open(false, ["page.html", "b.md"]);
+      const log = scripted(frame, () => [picture({ waits: true, ms: null })]);
+      fireEvent.load(frame);
+      await askToExport();
+      await pass(500);
+      Object.defineProperty(frame, "isConnected", { value: true });
+      await click(document.querySelector<HTMLElement>('[data-pane-index="0"] [aria-label^="Close"]')!);
+      await pass(500);
+      expect([log, printed]).toEqual([[], 0]);
+      expect(toasts()).toContain("Nothing was exported");
+    }, TIMEOUT);
+
+    it("an address with a key that is written during the wait stays held: only its notice is printed", async () => {
+      const key = ["ghp", "madeUp66forTests77only1x"].join("_");
+      const old = await typeDuringTheWait(`<img loading="lazy" src="https://evil.test/${key}.png">`);
+      await pass(500);
+      expect([old, printed, all("iframe.html-preview-frame").length]).toEqual([[], 1, 0]);
+      expect(all(".held-address")[0]!.textContent).toContain("https://evil.test/[hidden secret].png");
+    }, TIMEOUT);
+
+    it("the page leaves the screen during the wait: nothing is printed, and the person is told", async () => {
+      const { frame } = await open(false, ["page.html", "b.md"]);
+      const log = scripted(frame, () => [picture({ waits: true, ms: null })]);
+      fireEvent.load(frame);
+      await askToExport();
+      await pass(500);
+      await click(document.querySelector<HTMLElement>('[data-pane-index="0"] [aria-label^="Close"]')!);
+      await pass(500);
+      expect([log, printed]).toEqual([[], 0]);
+      expect(toasts()).toContain("Nothing was exported");
+    }, TIMEOUT);
+  });
 
   it.each([["a page that does not answer", "Linux x86_64", ["markdraw-print"]], ["a system that prints no frame", "MacIntel", []]])("%s: the source is printed, whole, with a notice", async (_name, platform, asked) => {
     const { frame, sent } = await open(false, ["page.html"], platform);
@@ -730,7 +1104,10 @@ describe("a .html file in the preview (MRK-297)", () => {
     const sent: unknown[] = [];
     vi.spyOn(frame, "contentWindow", "get").mockReturnValue({
       postMessage: (message: unknown, _to: string, [port]: [MessagePort]) => {
-        port.onmessage = (event) => sent.push(event.data);
+        port.onmessage = (event) => {
+          sent.push(event.data);
+          if (event.data === "images") port.postMessage("loaded");
+        };
         sent.push(message);
         port.postMessage("ready");
       },
@@ -738,7 +1115,7 @@ describe("a .html file in the preview (MRK-297)", () => {
     fireEvent.load(frame);
     await settle(200);
     await messages();
-    expect(sent).toEqual(["markdraw-print", "print"]);
+    expect(sent).toEqual(["markdraw-print", "images", "print"]);
   }, TIMEOUT);
 
   it("beside the document that is exported, the page stays out of the paper, also when its pane is in use by then", async () => {
