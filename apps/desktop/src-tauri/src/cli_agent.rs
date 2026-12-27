@@ -18,6 +18,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, Mutex};
 
+#[cfg(not(windows))]
+use crate::process_tree::{leader_ended_well, ProcessTree};
+
 #[derive(Default)]
 pub struct CliStreamManager {
     inflight: Mutex<HashMap<String, oneshot::Sender<()>>>,
@@ -148,7 +151,8 @@ fn run_path_query(
         .process_group(0) // own group so the timeout can kill the whole tree
         .spawn()
         .ok()?;
-    let pgid = child.id() as libc::pid_t;
+    let pid = child.id();
+    let mut tree = ProcessTree::of_leader(pid).ok()?;
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -161,20 +165,25 @@ fn run_path_query(
     // while it hangs — neither the read nor the wait may block past the deadline.
     let deadline = std::time::Instant::now() + timeout;
     let mut output: Option<String> = None;
-    let mut status: Option<std::process::ExitStatus> = None;
+    // The shell is only collected below: until then its group is surely its own.
+    let mut ended_well: Option<bool> = None;
     loop {
         if output.is_none() {
             if let Ok(buf) = rx.try_recv() {
                 output = Some(buf);
             }
         }
-        if status.is_none() {
-            match child.try_wait() {
-                Ok(s) => status = s,
-                Err(_) => break,
+        if ended_well.is_none() {
+            match leader_ended_well(pid) {
+                Ok(ended) => ended_well = ended,
+                Err(_) => {
+                    // Somebody else collected it: the number may be of another group.
+                    tree.leader_collected();
+                    break;
+                }
             }
         }
-        if output.is_some() && status.is_some() {
+        if output.is_some() && ended_well.is_some() {
             break;
         }
         if std::time::Instant::now() >= deadline {
@@ -182,8 +191,11 @@ fn run_path_query(
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    match (output, status) {
-        (Some(buf), Some(s)) if s.success() => {
+    match (output, ended_well) {
+        (Some(buf), Some(true)) => {
+            // What the profile left running stays.
+            tree.leader_collected();
+            let _ = child.wait();
             let path = buf.trim().to_string();
             (!path.is_empty()).then(|| OsString::from(path))
         }
@@ -191,9 +203,7 @@ fn run_path_query(
             // Timeout, spawn/wait error, or non-zero exit: SIGKILL the whole
             // process group (shell + foreground/backgrounded descendants), which
             // also closes stdout so the reader thread unblocks. Then reap.
-            unsafe {
-                libc::killpg(pgid, libc::SIGKILL);
-            }
+            tree.kill();
             let _ = child.wait();
             None
         }
@@ -902,6 +912,67 @@ mod tests {
         );
         assert_eq!(out, None);
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// What a profile starts and leaves (an agent of keys) stays when the shell ended
+    /// well, and is ended when it did not. Its output is not the one of the shell.
+    #[cfg(not(windows))]
+    #[test]
+    fn run_path_query_ends_what_a_failed_shell_left_and_nothing_else() {
+        let folder = tempfile::tempdir().unwrap();
+        for (code, stays) in [(0, true), (3, false)] {
+            let file = folder.path().join(code.to_string());
+            // The helper tells by itself that it went on.
+            let script = format!(
+                "(sleep 1; echo > '{}') >/dev/null 2>&1 & echo hi; exit {code}",
+                file.display()
+            );
+            let limit = std::time::Duration::from_secs(5);
+            let out = run_path_query(std::ffi::OsStr::new("/bin/sh"), &script, limit);
+            assert_eq!(out.is_some(), stays);
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            assert_eq!(file.exists(), stays, "exit {code}");
+        }
+    }
+
+    /// The number of a shell that somebody else collected can be of another group by
+    /// then. Here it still is of what the shell left, which shows any signal.
+    #[cfg(not(windows))]
+    #[test]
+    fn run_path_query_signals_nothing_when_somebody_else_collected_the_shell() {
+        use std::time::{Duration, Instant};
+        for _ in 0..20 {
+            let folder = tempfile::tempdir().unwrap();
+            let at = |name: &str| folder.path().join(name);
+            let script = format!(
+                "cd '{}'; (sleep 1; echo > alive) >/dev/null 2>&1 & \
+                 echo $$ > new; mv new pid; until [ -e go ]; do sleep 0.01; done; echo hi",
+                folder.path().display()
+            );
+            let limit = Duration::from_secs(10);
+            let query = std::thread::spawn(move || {
+                run_path_query(std::ffi::OsStr::new("/bin/sh"), &script, limit)
+            });
+            let deadline = Instant::now() + limit;
+            while !at("pid").exists() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let pid = std::fs::read_to_string(at("pid")).unwrap();
+            let pid: libc::pid_t = pid.trim().parse().unwrap();
+            std::fs::write(at("go"), "").unwrap();
+            // SAFETY: a child of this test, that `run_path_query` did not collect yet, or
+            // no child any more.
+            let collected = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+            // Its own look can come first, and then it did nothing special.
+            if query.join().unwrap().is_some() || collected != pid {
+                continue;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(at("alive").exists(), "what the shell left was signalled");
+            return;
+        }
+        panic!("the shell was never collected here first");
     }
 
     #[test]

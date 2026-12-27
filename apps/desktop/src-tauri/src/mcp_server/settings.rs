@@ -234,7 +234,7 @@ impl Policy {
         };
         // A dialog that panics is a "no": the reservation must not stay held.
         let granted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(confirm))
-            .inspect_err(|_| eprintln!("Markdraw MCP settings confirmation failed"))
+            .inspect_err(|_| crate::warning::warn("Markdraw MCP settings confirmation failed"))
             .unwrap_or(false);
         let mut gate = self.gate();
         if !granted {
@@ -297,7 +297,10 @@ pub async fn mcp_server_set_settings<R: tauri::Runtime>(
         Refused::Declined => DECLINED.to_owned(),
         Refused::Failed(error) => {
             // The page gets fixed text; the cause (its kind, never a path) is kept here.
-            eprintln!("Markdraw MCP settings not changed ({:?})", error.kind());
+            crate::warning::warn(format!(
+                "Markdraw MCP settings not changed ({:?})",
+                error.kind()
+            ));
             ERROR.to_owned()
         }
     })

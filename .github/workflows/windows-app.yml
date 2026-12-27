@@ -10,6 +10,14 @@ on:
         description: Test files, separated by spaces. Empty runs the six of a pull request.
         type: string
         default: ""
+      session_end:
+        description: Run only the check of the end of the session (MRK-335), not the tests.
+        type: boolean
+        default: false
+      session_end_code:
+        description: Branch, tag or commit whose apps/ and packages/ that check builds. Empty builds this branch.
+        type: string
+        default: ""
   # The heavy check: only for main, and not while the pull request is a draft.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -40,8 +48,9 @@ on:
       - "apps/desktop/src-tauri/src/html_preview.rs"
       - "apps/desktop/src-tauri/src/local_files.rs"
 
+# The check on another code is a run of its own: neither cancels the other.
 concurrency:
-  group: windows-app-${{ github.event.pull_request.number || github.ref }}
+  group: windows-app-${{ github.event.pull_request.number || github.ref }}-${{ inputs.session_end }}-${{ inputs.session_end_code }}
   cancel-in-progress: true
 
 permissions:
@@ -50,7 +59,7 @@ permissions:
 jobs:
   app:
     name: Real app (Windows)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: ${{ !inputs.session_end && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 90
 
@@ -134,3 +143,79 @@ jobs:
             .e2e/results
             .e2e/report.json
             .tmp/e2e-tauri/**/run.log
+
+  # Sends the real app the messages of the end of a session, with a draft, with text
+  # typed just before, hidden, hung. By hand, for it builds and opens the whole app:
+  #   gh workflow run windows-app.yml --ref <branch> -f session_end=true
+  session-end:
+    name: End of the session (Windows)
+    if: ${{ inputs.session_end }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      # The check itself always comes from this branch.
+      - name: Take the code of another branch
+        if: inputs.session_end_code != ''
+        shell: bash
+        env:
+          CODE: ${{ inputs.session_end_code }}
+        run: |
+          set -euo pipefail
+          git fetch --depth 1 origin -- "$CODE"
+          git checkout FETCH_HEAD -- apps packages
+          git rev-parse FETCH_HEAD
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2.9.1
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: bun install
+
+      # As the job `mac-quit` of native-checks.yml: the bridge is only in a debug
+      # build, and the address of the updates leads nowhere.
+      - name: Build the app
+        shell: bash
+        working-directory: apps/desktop
+        run: >-
+          bunx tauri build --debug --no-bundle
+          --config src-tauri/tauri.e2e.conf.json
+          --config '{"plugins":{"updater":{"endpoints":["https://127.0.0.1:9/latest.json"]}}}'
+          -- --locked
+
+      # For a real shut down by hand on a Windows machine, which no runner can do.
+      - name: Keep the built program
+        uses: actions/upload-artifact@v7
+        with:
+          name: session-end-program
+          retention-days: 1
+          if-no-files-found: error
+          path: apps/desktop/src-tauri/target/debug/markdraw.exe
+
+      - name: End the session of the app
+        shell: bash
+        run: bun tests/e2e/session-end/windows.ts apps/desktop/src-tauri/target/debug/markdraw.exe
+
+      - name: Keep the logs of a failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: session-end-logs
+          retention-days: 7
+          include-hidden-files: true
+          path: .tmp/session-end/**/*.log

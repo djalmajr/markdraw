@@ -102,6 +102,9 @@ mod page_ends;
 // Takes Refresh out of the menu of the right button.
 #[cfg(any(windows, test))]
 mod page_menu;
+// The MCP servers that run as programs, and how each one ends.
+mod mcp_programs;
+mod process_tree;
 // Where a link of a reply of the assistant leads, before it opens.
 mod reply_link;
 use reply_link::reply_link_destination;
@@ -111,10 +114,20 @@ mod file_queue;
 use file_queue::Place;
 mod files_to_open;
 use files_to_open::{FilesToOpen, SentFile};
+#[cfg(target_os = "linux")]
+mod linux_quit;
+#[cfg(target_os = "macos")]
+mod mac_quit;
+mod system_quit;
+#[cfg(windows)]
+mod win_quit;
+use system_quit::{session_unsaved, system_quit_answer, system_quit_over, SystemQuit};
 mod unsaved_text;
 use unsaved_text::{Kept, Unsaved, UnsavedText};
 #[cfg(target_os = "linux")]
 mod tray_symbolic;
+// What the app tells the terminal, which may be closed by then.
+pub mod warning;
 mod window_caps;
 
 // Pure-Rust helpers split out of this file so the Miri sub-crate
@@ -852,9 +865,7 @@ pub struct CheckedParent {
 /// `docs/C:new` it is a name like any other, but joining that part to a folder
 /// leaves the folder for the drive.
 fn is_plain_name(part: &std::ffi::OsStr) -> bool {
-    Path::new(part)
-        .components()
-        .eq([Component::Normal(part)])
+    Path::new(part).components().eq([Component::Normal(part)])
 }
 
 /// Reject traversal/absolute paths, and a parent folder that is not one or that
@@ -2129,6 +2140,9 @@ fn disable_main_window_native_drag_drop(config: &mut tauri::utils::config::Confi
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    let asked_first = win_quit::be_asked_first();
+
     // WebKitGTK's DMA-BUF renderer alternates between old and new frames on
     // NVIDIA drivers (tabs, tree and outline flickered between two states).
     // Must be set before the first WebView exists; a value the user set wins.
@@ -2146,6 +2160,10 @@ pub fn run() {
     if hyprland::prefers_wayland(|name| std::env::var(name).ok()) {
         std::env::set_var("GDK_BACKEND", "wayland,x11");
     }
+
+    // After the variables, for it makes threads.
+    #[cfg(target_os = "linux")]
+    linux_quit::prepare();
 
     #[allow(unused_mut)]
     let mut builder = page_access::guard(tauri::Builder::default());
@@ -2224,7 +2242,8 @@ pub fn run() {
         // MCP server asked of the old one: fail those requests now instead of
         // letting them wait out their deadline.
         .on_page_load(|webview, payload| {
-            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
             {
                 webview
                     .state::<std::sync::Arc<mcp_server::Registry>>()
@@ -2244,7 +2263,9 @@ pub fn run() {
                     registry.configure(&directory);
                     app.state::<HtmlPreviewState>().keep_key_in(&directory);
                 }
-                Err(_) => eprintln!("Markdraw MCP settings directory unavailable; masking stays on"),
+                Err(_) => {
+                    warning::warn("Markdraw MCP settings directory unavailable; masking stays on")
+                }
             }
             registry.attach_window(mcp_server::tauri_main(app.handle().clone()));
             registry.attach_confirm(mcp_server::tauri_confirm(app.handle().clone()));
@@ -2254,7 +2275,10 @@ pub fn run() {
                         .lock()
                         .unwrap() = Some(endpoint);
                 }
-                Err(error) => eprintln!("Markdraw MCP endpoint unavailable ({:?})", error.kind()),
+                Err(error) => warning::warn(format!(
+                    "Markdraw MCP endpoint unavailable ({:?})",
+                    error.kind()
+                )),
             }
             // Dev: mark the dock icon with a "DEV" badge (runs on the main thread).
             #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -2302,10 +2326,14 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_decorations(false);
             }
+            #[cfg(windows)]
+            win_quit::watch(app.handle(), asked_first);
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(error) = page_ends::watch(&window) {
-                    eprintln!("The page is not watched, and stays dead if it ends: {error}");
+                    warning::warn(format!(
+                        "The page is not watched, and stays dead if it ends: {error}"
+                    ));
                 }
             }
             // Tell the front-end when the desktop switches between light and
@@ -2334,6 +2362,7 @@ pub fn run() {
         .manage(WindowMemory::default())
         .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
         .manage(UnsavedText::default())
+        .manage(SystemQuit::default())
         .manage(WatcherHolder(WatchSlot::new()))
         .manage(DirWatcherHolder(WatchSlot::new()))
         .manage(McpManager::default())
@@ -2361,6 +2390,9 @@ pub fn run() {
             file_opened,
             unsaved_text_read,
             unsaved_text_replace,
+            system_quit_answer,
+            system_quit_over,
+            session_unsaved,
             set_dock_visible,
             toggle_maximize_instant,
             window_is_maximized,
@@ -2429,6 +2461,11 @@ pub fn run() {
         app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
     }
 
+    #[cfg(target_os = "macos")]
+    mac_quit::watch(app.handle());
+    #[cfg(target_os = "linux")]
+    linux_quit::watch(app.handle());
+
     app.run(|_app, _event| {
         #[cfg(target_os = "linux")]
         _app.state::<page_ends::PageEnds>().on_run_event(&_event);
@@ -2444,6 +2481,7 @@ pub fn run() {
                 endpoint.stop();
             }
         }
+        _app.state::<McpManager>().on_run_event(&_event);
         // macOS: when the OS asks the app to open a file (double-click on
         // an associated .md/.adoc), Tauri delivers it as RunEvent::Opened.
         // We forward the path to the frontend via an event.
@@ -2603,6 +2641,8 @@ mod tests {
             "command_tests.rs",
             "http_body_reads.rs",
             "save_file_copy_tests.rs",
+            // Of `mcp_programs` and of `mcp_server`.
+            "tests.rs",
             "tests.rs",
         ];
         assert_eq!(found, only_tests);
@@ -3016,7 +3056,12 @@ mod tests {
     #[test]
     fn a_drive_letter_in_any_part_creates_nothing() {
         let on = LinkedWorkspace::new();
-        for relative in ["C:new/x.md", "docs/C:new/x.md", "docs/C:x.md", "docs/C:/x.md"] {
+        for relative in [
+            "C:new/x.md",
+            "docs/C:new/x.md",
+            "docs/C:x.md",
+            "docs/C:/x.md",
+        ] {
             for error in on.refuses(relative) {
                 assert_eq!(error, "invalid path", "{relative}");
             }

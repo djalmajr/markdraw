@@ -91,7 +91,7 @@ Cobertura existente por jornada, conforme o relatório de descoberta aprovado. `
 | `ai-history-threads` | partial | `packages/ui/src/components/chat-history-menu.vtest.tsx`, `packages/core/src/ai-chat-sessions.test.ts` |
 | `ai-empty-states` | partial | `packages/ui/src/components/ai-panel.vtest.tsx:148` |
 | `ai-plan-mode` | yes | `packages/ui/src/components/ai-plan.vtest.tsx`, `apps/desktop/src/lib/ai-artifacts.test.ts` |
-| `mcp-add-stdio-server` | yes | `apps/desktop/e2e/specs/mcp.webview.test.ts:62-132`, `packages/ui/src/components/settings-dialog.vtest.tsx`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47` |
+| `mcp-add-stdio-server` | yes | `apps/desktop/e2e/specs/mcp.webview.test.ts:62-132`, `tests/e2e/tauri/mcp-server-ends.e2e.ts`, `apps/desktop/src-tauri/src/mcp_programs/tests.rs`, `packages/ui/src/components/settings-dialog.vtest.tsx`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47` |
 | `mcp-external-client-approval` | partial | `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:9`, `packages/ui/src/components/mcp-approval-dialog.vtest.tsx:47`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:24`, `packages/ui/src/components/ai-tool-approval.vtest.tsx:42` |
 | `settings-connect-provider` | no | `packages/ui/src/components/settings-dialog.vtest.tsx:64`, `packages/ui/src/components/settings-dialog.vtest.tsx:95`, `packages/ui/src/components/settings-dialog.vtest.tsx:140` |
 | `toolbar-menu-and-native-menu` | partial | `apps/desktop/src/lib/tray.test.ts` |
