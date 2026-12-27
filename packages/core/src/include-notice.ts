@@ -2,13 +2,14 @@
  * What is on the screen in the place of an include that shows no text.
  *
  * The address is text of a document of another person. So no converter reads it:
- * the converter gets one mark, a word of letters and digits, and the HTML that it
- * makes gets the notice in the place of the mark.
+ * the converter gets one mark, with a word of letters and digits, and the HTML that
+ * it makes gets the notice in the place of the mark.
  *
  * The notice is an empty element. The Preview writes the words, in the language
  * of the app (packages/ui/src/lib/include-notice.ts). So a change of language
  * needs no new conversion, and the words are not text of the document.
  */
+import type { MarkdownIt } from "markdown-it";
 import { escapeHtml } from "./utils.ts";
 
 /** `limit`: the document has too many includes, or too much text in them. */
@@ -16,7 +17,7 @@ export type IncludeProblem = "missing" | "outside" | "itself" | "limit";
 
 /** Of an include that shows no text. It goes to the worker. */
 export interface IncludeNotice {
-  /** As it is written in the document. */
+  /** As it is written in the document. Empty when that cannot be told. */
   address: string;
   problem: IncludeProblem;
   /** The file in which it is written. */
@@ -35,22 +36,73 @@ function noticeHtml({ address, problem }: IncludeNotice): string {
   return `<span class="held-address include-notice include-${problem}" title="${text}"></span>`;
 }
 
+/** The number of a mark always has the same length. */
+const DIGITS = 4;
+const BLOCK_MARK = /^(includenotice\d+x)::(\d+)\[(y?)x*\]$/;
+/** The attributes of a table that can put `:` between its cells. */
+const COLON_TABLE = /separator *=[^\]\n]{0,50}:|format *= *["']?dsv/;
+
 /** The marks of one document, and what each one stands for. */
 export class IncludeNotices {
   readonly list: IncludeNotice[] = [];
-  /** A word that no text of the document has. */
+  /** A word that no text of the document has. A text can also make a word from its
+   *  parts, as with an attribute, so nobody can know this one before. */
   readonly word: string;
+  /** Makes a mark too long or too short to be a title with the line after it. With a
+   *  `y` it is a word in all the tables. */
+  readonly #pad: string;
 
   constructor(texts: Iterable<string>) {
-    const all = [...texts];
-    let n = 0;
-    while (all.some((text) => text.includes(`includenotice${n}x`))) n++;
-    this.word = `includenotice${n}x`;
+    const taken = new Set<string>();
+    /** How long each line of `-----` is, which makes a title of the line before. */
+    const lines = new Set<number>();
+    let colon = "";
+    for (const text of texts) {
+      if (COLON_TABLE.test(text)) colon = "y";
+      for (const [, word] of text.matchAll(/(includenotice\d+x)/g)) taken.add(word!);
+      for (const { 0: line } of text.matchAll(/([=~^+-])\1+/g)) lines.add(line.length);
+    }
+    do this.word = `includenotice${Math.floor(Math.random() * 1e12)}x`;
+    while (taken.has(this.word));
+    const length = `${this.word}::[${colon}]`.length + DIGITS;
+    let pad = 0;
+    while ([-1, 0, 1].some((more) => lines.has(length + pad + more))) pad++;
+    this.#pad = colon + "x".repeat(pad);
   }
 
   /** The mark for one more notice. */
   add(notice: IncludeNotice): string {
-    return `${this.word}${this.list.push(notice) - 1}z`;
+    return `${this.word}${String(this.list.push(notice) - 1).padStart(DIGITS, "0")}z`;
+  }
+
+  /** The mark as a macro of AsciiDoc, which is a block when a block can start. */
+  asBlock(mark: string): string {
+    return `${this.word}::${mark.slice(this.word.length, -1)}[${this.#pad}]`;
+  }
+}
+
+/** A line of a table, with the word in the place of the macro when it needs it.
+ *  `colon`: the line that starts the table says that `:` is between its cells. */
+export function asWord(line: string, colon: boolean): string {
+  return line.replace(BLOCK_MARK, (macro, word, number, all) => (colon || all ? `${word}${number}z` : macro));
+}
+
+/** For the renderer of Markdown: a formula has no place for a notice, so it goes
+ *  before it. `env.includeWord` is the word of the document. */
+export function noticesOutOfMath(md: MarkdownIt): void {
+  for (const name of ["math_inline", "math_block"]) {
+    const render = md.renderer.rules[name]!;
+    md.renderer.rules[name] = (tokens, index, options, env, self) => {
+      const token = tokens[index]!;
+      const word = (env as { includeWord?: string } | undefined)?.includeWord;
+      if (!word || !token.content.includes(word)) return render(tokens, index, options, env, self);
+      const marks: string[] = [];
+      token.content = token.content.replace(new RegExp(`<!--${word}\\d+z-->`, "g"), (mark) => {
+        marks.push(mark);
+        return "";
+      });
+      return marks.join("") + render(tokens, index, options, env, self);
+    };
   }
 }
 
@@ -64,14 +116,15 @@ const DIAGRAM = /^<div class="(?:mermaid|kroki)"/;
  */
 export function placeNotices(html: string, word: string, notices: readonly IncludeNotice[], stopped: boolean): string {
   if (notices.length === 0) return html;
-  const mark = `${word}(\\d+)z`;
+  // In the text of a block of AsciiDoc the mark is still a macro.
+  const mark = `${word}(?:::)?(\\d+)(?:z|\\[y?x*\\])`;
   // Markdown has the mark in a comment, which is text in a block of code.
   const marked = `<!--${mark}-->|&lt;!(?:--|–)${mark}(?:--|–)&gt;|${mark}`;
   // As in reading-metrics.ts, what is not closed goes to the end.
-  const markup = `<!--[\\s\\S]*?(?:-->|$)|<[/a-z](?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^'">]+)*(?:>|$)`;
+  const markup = `<!--[\\s\\S]*?(?:-->|$)|<[/a-zA-Z](?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^'">]+)*(?:>|$)`;
   // The paragraph that has only the mark goes with it when nothing is shown.
   const alone = `<div class="paragraph">\\n<p>${mark}</p>\\n</div>\\n?`;
-  const all = new RegExp(`${alone}|${marked}|${markup}`, "gi");
+  const all = new RegExp(`${alone}|${marked}|${markup}`, "g");
   const inside = new RegExp(mark, "g");
 
   const told = new Set<string>();

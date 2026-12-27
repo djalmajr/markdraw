@@ -5,8 +5,9 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { convert as asciidoctor } from "@asciidoctor/core";
-import { convertAdoc } from "./asciidoc.ts";
+import { convertAdoc, scanIncludes } from "./asciidoc.ts";
 import { createConverter } from "./converter.ts";
+import { MAX_EXTRA_ROUNDS } from "./includes.ts";
 import { convertMarkdown } from "./markdown.ts";
 import { computeReadingMetricsFromHtml } from "./reading-metrics.ts";
 
@@ -117,6 +118,16 @@ describe("the notice of an include that shows no text", () => {
     expect(await html("m.adoc", `x\n\n${line}\n----\ncode\n----`)).toContain("<pre>code</pre>");
   });
 
+  it("is before a formula of Markdown that lost a part, and not in it", async () => {
+    const gone = notice("missing", "gone.tex");
+    const formula = await html("m.md", "$$\nx^2\n\n$$");
+    expect(await html("m.md", "$$\nx^2\n<!-- include: gone.tex -->\n$$")).toBe(gone + formula);
+    expect(await html("m.md", "a $x^2$ b")).toContain("katex");
+    expect(await html("m.md", "a $x^2<!-- include: gone.tex -->$ b")).toBe((await html("m.md", "a $x^2$ b")).replace("a ", `a ${gone}`));
+    // The text of a file that is there is a part of the formula.
+    expect(await html("m.md", "$$\n<!-- include: a.tex -->\n$$", { "a.tex": "x^2" })).toBe(await html("m.md", "$$\nx^2\n$$"));
+  });
+
   it("does not break the block that it is in, in Markdown", async () => {
     const gone = notice("missing", "gone.md");
     const line = "<!-- include: gone.md -->";
@@ -165,10 +176,178 @@ describe("the notice of an include that shows no text", () => {
     expect(out).not.toContain("/home/ana");
   });
 
+  it("has no value of an attribute, in each way to write the include", async () => {
+    const line = "include::{base}/x.adoc[]";
+    for (const text of [
+      line, `ifndef::nope[${line}]`, `ifndef::nope[ifndef::no[${line}]]`, `|===\na|${line}\n|===`, `|===\na|ifndef::nope[${line}]\n|===`,
+      `|===\na|include::cell.adoc[]\n|===`, `[separator=¦]\n|===\na¦${line}\n|===`, `[cols="1a"]\n,===\n"${line}"\n,===`,
+      `[cols="1,1a",format=tsv]\n|===\nx\t${line}\n|===`, `----\n${line}\n----`, `* a\n${line}`, "include::in.adoc[leveloffset=+1]", "include::cell.adoc[]",
+    ]) {
+      for (const [value, problem] of [["/home/ana/private", "missing"], ["../../home/ana", "outside"]] as const) {
+        const out = await html("m.adoc", `:base: ${value}\n\nx\n\n${text}`, { "cell.adoc": `ifndef::nope[${line}]`, "in.adoc": `in\n\n${line}` });
+        expect(out).toContain(notice(problem, "{base}/x.adoc"));
+        expect(out).not.toContain("home/ana");
+      }
+    }
+  });
+
+  it("is as it is written when it looks like a reference", async () => {
+    for (const [address, title] of [["a<<b.adoc#c,d>>.adoc", "a&lt;&lt;b.adoc#c,d&gt;&gt;.adoc"], ["xref:b.adoc", "xref:b.adoc"], ["<<<b.adoc>>", "&lt;&lt;&lt;b.adoc&gt;&gt;"]]) {
+      expect(await html("m.adoc", `x\n\ninclude::${address}[]\n\nsee <<b.adoc,B>>`))
+        .toBe([paragraph("x"), paragraph(notice("missing", title!)), paragraph('see <a href="b.html">B</a>')].join("\n"));
+    }
+    // This one is no include.
+    expect(await html("m.adoc", "see include::<<b.adoc,B>>[]")).toContain('<a href="b.html">B</a>');
+  });
+
   it("does not count as words of the document", async () => {
     expect(computeReadingMetricsFromHtml(await html("m.adoc", "one two\n\ninclude::a b c.adoc[]")).words).toBe(2);
     expect(computeReadingMetricsFromHtml(await html("m.md", "one two\n\n<!-- include: a b c.md -->")).words).toBe(2);
   });
+});
+
+describe("what comes after an include that shows no text", () => {
+  const gone = paragraph(notice("missing", "gone.adoc"));
+  const files = { "good.adoc": "== Good chapter" };
+
+  it.each([
+    ["a title", "== Next"], ["an attribute", ":v: 1\n\n{v} text"], ["a list", "* a\n* b"], ["a numbered list", ". a"], ["a description", "term:: text"],
+    ["a file that starts with a title", "include::good.adoc[]"], ["code", "----\ncode\n----"], ["a table", "|===\n|a\n|==="],
+    ["a macro", "image::a.png[]"], ["a rule", "\'\'\'"], ["a paragraph", "text"], ["a block with a style", "[source,js]\n----\ncode\n----"],
+  ])("is still %s", async (_, next) => {
+    const after = (await html("m.adoc", `x\n\n${next}`, files)).split(paragraph("x"));
+    const out = await html("m.adoc", `x\n\ninclude::gone.adoc[]\n${next}`, files);
+    expect(out.split(`${paragraph("x")}\n${gone}`)).toEqual(after);
+  });
+
+  it("is still another include that fails", async () => {
+    expect(await html("m.adoc", "x\n\ninclude::gone.adoc[]\ninclude::../y.adoc[]\n* a"))
+      .toStartWith([paragraph("x"), gone, paragraph(notice("outside", "../y.adoc")), '<div class="ulist">'].join("\n"));
+  });
+
+  it("is still a block of code, also when its line is as long as the mark", async () => {
+    for (const char of ["-", "."]) {
+      const blocks = Array.from({ length: 80 }, (_, i) => `include::gone.adoc[]\n${char.repeat(i + 4)}\ncode ${i}\n${char.repeat(i + 4)}`);
+      const out = await html("m.adoc", `x\n\n${blocks.join("\n\n")}`);
+      expect([count(out, gone), count(out, "<pre>code "), count(out, "<h")]).toEqual([80, 80, 0]);
+    }
+    // One length for each document: the mark cannot be longer than all of them.
+    for (let length = 10; length < 60; length++) {
+      const line = "-".repeat(length);
+      expect(await html("m.adoc", `x\n\ninclude::gone.adoc[]\n${line}\ncode\n${line}`)).toContain("<pre>code</pre>");
+    }
+  });
+
+  it("is still in the same block, in a list, an example and a cell", async () => {
+    expect(await html("m.adoc", "* a\n+\ninclude::gone.adoc[]\nmore\n* b"))
+      .toContain(`<p>a</p>\n${gone}\n${paragraph("more")}\n</li>\n<li>\n<p>b</p>`);
+    expect(await html("m.adoc", "====\ninclude::gone.adoc[]\n* a\n===="))
+      .toContain(`<div class="content">\n${gone}\n<div class="ulist">`);
+    expect(await html("m.adoc", "|===\na|include::gone.adoc[]\n* a\n|==="))
+      .toContain(`<div class="content">${gone}\n<div class="ulist">`);
+  });
+
+  it("is still the same table when its cells are apart by a colon", async () => {
+    for (const [cols, start, end] of [["1", ":===", ":==="], ["1,format=dsv", "|===", "|==="], ['1",format="dsv', "|===", "|==="]]) {
+      const out = await html("m.adoc", `[cols="${cols}"]\n${start}\na\ninclude::gone.adoc[]\nc\n${end}`.replace('"1,format=dsv"', '"1",format=dsv'));
+      expect(out).toContain(`<p class="tableblock">${notice("missing", "gone.adoc")}</p>`);
+      expect(count(out, "<td")).toBe(3);
+    }
+    const out = await html("m.adoc", '[cols="1,1",separator=:]\n|===\n:a :b\ninclude::gone.adoc[]\n:c :d\n|===');
+    expect([count(out, "<td"), count(out, `b\n${notice("missing", "gone.adoc")}</p>`)]).toEqual([4, 1]);
+  });
+});
+
+describe("a file that only Asciidoctor asks for", () => {
+  const BOM = "\ufeff";
+  it.each([
+    ["a byte order mark", `${BOM}include::x.adoc[]`, {}],
+    ["a byte order mark in an included file", "include::a.adoc[]", { "a.adoc": `${BOM}include::x.adoc[]` }],
+    ["a condition in one line", "ifndef::nope[include::x.adoc[]]", {}],
+    ["two conditions in one line", "ifndef::nope[ifndef::no[include::x.adoc[]]]", {}],
+    ["a cell with another separator", "[separator=¦]\n|===\na¦include::x.adoc[]\n|===", {}],
+    ["a cell of CSV", '[cols="1a"]\n,===\n"include::x.adoc[]"\n,===', {}],
+    ["a line that looks like a comment before it", "----\n////\n----\n\ninclude::x.adoc[]\n\n----\n////\n----", {}],
+    ["an attribute", ":p: x\n\ninclude::{p}.adoc[]", {}],
+    ["an attribute of the header", "= Title\n:p: x\n\ninclude::{P}.adoc[]", {}],
+    ["an attribute of an included file", "include::a.adoc[]\n\ninclude::{p}.adoc[]", { "a.adoc": ":p: x" }],
+    ["an attribute with a file that has another one", ":p: a\n\ninclude::{p}.adoc[]", { "a.adoc": ":q: x\n\ninclude::{q}.adoc[]" }],
+    ["a reference in its name", "include::a<<b.adoc,c>>.adoc[]", { "a<<b.adoc,c>>.adoc": "text of x" }],
+  ] as [string, string, Files][])("is read and shown: %s", async (_, text, files) => {
+    const asked: string[] = [];
+    const out = await html("m.adoc", text, { "x.adoc": "text of x", ...files }, asked);
+    expect(count(out, "text of x")).toBe(1);
+    expect(out).not.toContain(NOTICE);
+    expect(new Set(asked).size).toBe(asked.length);
+  });
+
+  it("with an attribute, is looked up from the folder of its file, and its parts are read", async () => {
+    const files = {
+      "docs/partes/intro.adoc": "intro\n\ninclude::{partials}/deep.adoc[]\n\ninclude::near.adoc[]",
+      "docs/partes/partes/deep.adoc": "deep", "docs/partes/near.adoc": "near",
+    };
+    expect(await html("docs/m.adoc", ":partials: partes\n\nx\n\ninclude::{partials}/intro.adoc[]", files))
+      .toBe(["x", "intro", "deep", "near"].map(paragraph).join("\n"));
+  });
+
+  it("is told only when it is not there", async () => {
+    const out = await html("m.adoc", ":p: gone\n\nx\n\ninclude::{p}.adoc[]\n\ninclude::{p}.adoc[opts=optional]\n\nend");
+    expect(out).toBe([paragraph("x"), paragraph(notice("missing", "{p}.adoc")), paragraph("end")].join("\n"));
+  });
+
+  /** How many times the page asks its worker for the HTML. */
+  const rounds = async (fileContent: string, files: Files | ((path: string) => string)) => {
+    let sent = 0;
+    const real = new Worker(new URL("./convert-worker.ts", import.meta.url).href);
+    const counted = {
+      postMessage: (message: unknown) => { sent++; real.postMessage(message); },
+      set onmessage(listener: Worker["onmessage"]) { real.onmessage = listener; },
+    } as unknown as Worker;
+    const asked: string[] = [];
+    const readFile = async (path: string) => { asked.push(path); return typeof files === "function" ? files(path) : files[path] ?? null; };
+    try {
+      const { html: out } = await createConverter(counted).convertAdoc({ filePath: "m.adoc", fileContent, readFile });
+      return { asked, out, sent };
+    } finally {
+      real.terminate();
+    }
+  };
+
+  it("takes one more round, and a document without one is converted one time", async () => {
+    const files = { "a.adoc": "a\n\ninclude::b.adoc[]", "b.adoc": "b" };
+    expect((await rounds("x\n\ninclude::a.adoc[]\n\ninclude::gone.adoc[]", files)).sent).toBe(1);
+    expect((await rounds(":p: a\n\nx\n\ninclude::{p}.adoc[]", files)).sent).toBe(2);
+  });
+
+  it("ends when each file names a new one by an attribute", async () => {
+    const next = (path: string) => `level ${path}\n\ninclude::{p}${Number(path.slice(1, -5)) + 1}.adoc[]\n\n`;
+    const { asked, out, sent } = await rounds(":p: f\n\nx\n\ninclude::{p}1.adoc[]\n\nafter", next);
+    expect([sent, asked.length]).toEqual([MAX_EXTRA_ROUNDS + 1, MAX_EXTRA_ROUNDS]);
+    expect(out).toContain(`level f${MAX_EXTRA_ROUNDS}.adoc`);
+    expect([count(out, NOTICE), count(out, notice("limit", `{p}${MAX_EXTRA_ROUNDS + 1}.adoc`))]).toEqual([1, 1]);
+    expect(out).toContain(paragraph("after"));
+  });
+
+  it("the limits are for all the rounds together", async () => {
+    // 5,000 files: each one names 40 others.
+    const many = await rounds(":p: f\n\nx\n\ninclude::{p}.adoc[]\n\nafter", (path) =>
+      `n\n\n${Array.from({ length: 40 }, (_, i) => `include::{p}${path.slice(1, -5)}-${i}.adoc[]`).join("\n\n")}`);
+    expect(many.asked).toHaveLength(5000);
+    expect(count(many.out, NOTICE)).toBeLessThan(5);
+    expect(many.out).toContain("after");
+    // 64 levels: the file of level 41 is found in another round.
+    const chain = await rounds(":p: f\n\nx\n\ninclude::f1.adoc[]", (path) => {
+      const next = Number(path.slice(1, -5)) + 1;
+      return `l\n\ninclude::${next === 41 ? "{p}" : "f"}${next}.adoc[]`;
+    });
+    expect(chain.asked).toHaveLength(64);
+    expect(chain.out).toContain(notice("limit", "f65.adoc"));
+    // 10 MB: a big document has fewer rounds.
+    const big = `${"word ".repeat(120_000)}\n\n`.repeat(15);
+    const slow = await rounds(`:p: f\n\nx\n\ninclude::big.adoc[]\n\ninclude::{p}1.adoc[]`, (path) =>
+      path === "big.adoc" ? big : `n\n\ninclude::{p}${Number(path.slice(1, -5)) + 1}.adoc[]`);
+    expect(slow.sent).toBe(3);
+  }, 60_000);
 });
 
 describe("the address of the notice is text of another person", () => {
@@ -194,6 +373,19 @@ describe("the address of the notice is text of another person", () => {
     const out = await html("m.adoc", "includenotice0x0z\n\ninclude::gone.adoc[]\n\n<<includenotice1x0z>>");
     expect(out).toContain(paragraph("includenotice0x0z"));
     expect(count(out, NOTICE)).toBe(1);
+  });
+
+  it.each([
+    ["whole", (i: number) => `includenotice${i}x0000z includenotice${i}x0z includenotice${i}x::0000[]`],
+    ["in other letters", (i: number) => `IncludeNotice${i}x0000z INCLUDENOTICE${i}X0Z`],
+    ["in parts", (i: number) => `{a}${i}x0000z {a}${i}x0z {a}${i}x::0000[]`],
+  ])("no text of the document is taken for a mark: %s", async (_, word) => {
+    const words = Array.from({ length: 30 }, (_, i) => word(i)).join("\n");
+    const shown = (text: string) => count(text.toLowerCase(), "includenotice");
+    const out = await html("m.adoc", `:a: includenotice\n\n${words}\n\ninclude::gone.adoc[]`);
+    expect([count(out, NOTICE), shown(out)]).toEqual([1, shown(words.replaceAll("{a}", "includenotice"))]);
+    const md = await html("m.md", `${words}\n\n<!-- include: gone.md -->`);
+    expect([count(md, NOTICE), shown(md)]).toEqual([1, shown(words)]);
   });
 });
 
@@ -222,6 +414,26 @@ describe("the folder of an include", () => {
     });
     expect(out).toContain(paragraph("right"));
     expect(out).not.toContain("wrong");
+  });
+});
+
+describe("the folder of an include in a cell", () => {
+  // Asciidoctor reads the lines of the block first, and then the table in it.
+  it.each([
+    ["an example", "====\ninclude::part/t.adoc[]\n===="], ["a list", "* a\n+\ninclude::part/t.adoc[]"], ["a cell", "|===\na|include::part/t2.adoc[]\n|==="],
+    ["CSV, escaped", '[cols="1a"]\n,===\ninclude::part/t3.adoc[]\n,==='],
+  ])("is the one of the file with the table, when it is in %s", async (_, text) => {
+    const table = "|===\na|include::cell.adoc[]\n|===";
+    const out = await html("m.adoc", `x\n\n${text}`, {
+      "part/t.adoc": table, "part/t2.adoc": table.replaceAll("|", "!"), "part/t3.adoc": "a\n\n\\include::cell.adoc[]", "part/cell.adoc": "right", "cell.adoc": "wrong",
+    });
+    expect([count(out, "right"), count(out, "wrong"), count(out, NOTICE), count(out, "includenotice")]).toEqual([1, 0, 0, 0]);
+  });
+
+  it("does not change a text that only looks like one", async () => {
+    const text = "a `|include::x.adoc[]` b\n\n----\n|include::x.adoc[]\n----\n\n== The |include::x\n\n== The |include::x";
+    const direct = await html("m.adoc", `x\n\n${text}`);
+    expect(await html("m.adoc", "x\n\ninclude::a.adoc[]", { "a.adoc": text })).toBe(direct);
   });
 });
 
@@ -292,6 +504,22 @@ describe("lines= and tag=", () => {
     expect(await html("m.adoc", "x\n\ninclude::deep.adoc[tag=t]\n\ninclude::part.adoc[tag=none]", files))
       .toBe([paragraph("x"), paragraph("text <strong>bold</strong>")].join("\n"));
   });
+
+  it("a link to a title that was not selected leads to the file", async () => {
+    const files = { "p.adoc": "== Shown\n\n[[hid]]\n== Hidden", "l.adoc": "see <<p.adoc#hid,it>>" };
+    const link = async (attributes: string) => /<a href="([^"]*)">it/.exec(await html("m.adoc", `x\n\ninclude::p.adoc[${attributes}]\n\ninclude::l.adoc[]`, files))?.[1];
+    expect([await link("lines=1"), await link("")]).toEqual(["p.html#hid", "#hid"]);
+  });
+
+  it("many parts of a big file are fast", async () => {
+    const lines = Array.from({ length: 2000 }, (_, i) => `// tag::t${i}[]\nin ${i}.\n// end::t${i}[]\n${"another line of the file\n".repeat(100)}`).join("");
+    for (const part of [(i: number) => `lines=${i * 103 + 2}`, (i: number) => `tag=t${i}`]) {
+      const start = performance.now();
+      const out = await html("m.adoc", `x\n\n${Array.from({ length: 2000 }, (_, i) => `include::big.txt[${part(i)}]`).join("\n")}`, { "big.txt": lines });
+      expect([count(out, "in "), out.includes("in 1999.")]).toEqual([2000, true]);
+      expect(performance.now() - start).toBeLessThan(4000);
+    }
+  }, 60_000);
 
   it("is fast with ranges and tags made to be slow", async () => {
     const start = performance.now();
@@ -391,6 +619,40 @@ describe("the limits of the includes", () => {
     expect([count(out, "first"), count(out, NOTICE)]).toEqual([20, 0]);
   }, 60_000);
 
+  it("text that is read and not shown does not stop the document", async () => {
+    const files = {
+      "log.txt": `first\n${"z".repeat(11 * 1024 * 1024)}`, "chapter.adoc": "chapter\n\ninclude::x2.adoc[]", "x2.adoc": "deep", "later.adoc": "later",
+    };
+    expect(await html("m.adoc", "x\n\ninclude::log.txt[lines=1]\n\ninclude::chapter.adoc[]\n\ninclude::later.adoc[]", files))
+      .toBe(["x", "first", "chapter", "deep", "later"].map(paragraph).join("\n"));
+  }, 60_000);
+
+  it("a file that is named only in a comment is not read, and does not count", async () => {
+    const asked: string[] = [];
+    const comments = `////\n${Array.from({ length: 6000 }, (_, i) => `include::g${i}.adoc[]`).join("\n")}\n////`;
+    expect(await html("m.adoc", `x\n\n${comments}\n\ninclude::a.adoc[]`, { "a.adoc": "shown" }, asked)).toBe(["x", "shown"].map(paragraph).join("\n"));
+    expect(asked).toEqual(["a.adoc"]);
+  });
+
+  it("one branch over 64 levels does not stop the others", async () => {
+    const files = { ...chain(70, "adoc", (name) => `include::${name}[]`), "good.adoc": "good", "p.adoc": "found" };
+    const out = await html("m.adoc", ":a: p\n\nx\n\ninclude::f1.adoc[]\n\ninclude::{a}.adoc[]\n\ninclude::{nope}.adoc[]\n\ninclude::good.adoc[]", files);
+    expect([count(out, NOTICE), count(out, "include-limit")]).toEqual([2, 1]);
+    expect(out).toEndWith([paragraph("found"), paragraph(notice("missing", "{nope}.adoc")), paragraph("good")].join("\n"));
+  });
+
+  it("reading stops too, and what was read is shown", async () => {
+    // Of 12 files with a little more than 10 MB one line is used: ten are over 100 MB.
+    const size = 10 * 1024 * 1024;
+    const files = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`l${i}.txt`, `first ${i}.\n${"z".repeat(size)}`]));
+    const asked: string[] = [];
+    const out = await html("m.adoc", `x\n\n${Array.from({ length: 12 }, (_, i) => `include::l${i}.txt[lines=1]\n\n`).join("")}include::later.adoc[]\n\ninclude::l0.txt[lines=1]`, files, asked);
+    expect(asked).toHaveLength(10);
+    // The first one is there two times.
+    expect([count(out, "first "), count(out, NOTICE)]).toEqual([11, 1]);
+    expect(out).toContain(notice("limit", "l10.txt"));
+  }, 60_000);
+
   it("an optional include does not hide that the document stopped", async () => {
     const out = await html("m.adoc", `x\n\n${"include::gone.adoc[opts=optional]\n".repeat(5001)}`);
     expect(count(out, NOTICE)).toBe(1);
@@ -399,6 +661,20 @@ describe("the limits of the includes", () => {
 });
 
 describe("texts made to be slow", () => {
+  it("in the words that a mark can have", async () => {
+    const start = performance.now();
+    await html("m.md", Array.from({ length: 120_000 }, (_, i) => `includenotice${i}x`).join(" "));
+    expect(performance.now() - start).toBeLessThan(5000);
+  }, 60_000);
+
+  it("in the scan of AsciiDoc, with blocks of comments that do not close", () => {
+    const start = performance.now();
+    const open = Array.from({ length: 4000 }, (_, i) => "/".repeat(i + 4)).join("\n");
+    expect(scanIncludes(`${open}\n${"include::a.adoc[]\n".repeat(200_000)}`)).toHaveLength(200_000);
+    expect(scanIncludes(`${"////\n".repeat(500_001)}include::a.adoc[]`)).toEqual(["a.adoc"]);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
   it("in Markdown, with starts and no end", async () => {
     const start = performance.now();
     for (const text of [

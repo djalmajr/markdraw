@@ -120,4 +120,30 @@ describe("preview-modes-and-find: an include stays in the open folder (MRK-355)"
       }
     },
   );
+
+  // MRK-376: only the conversion knows the file, and the app reads it and follows it.
+  test(
+    "preview-modes-and-find: an include with an attribute shows its file, and the saved text of it",
+    { platforms: ["tauri"] },
+    async ({ screen, outside }) => {
+      const root = join(outside, "..", "vault");
+      const part = join(root, "parts", "intro.adoc");
+      writeFileSync(part, "first text of the intro\n");
+      writeFileSync(
+        join(root, "attribute.adoc"),
+        ["= Attribute", ":partials: parts", ":up: ..", "", "include::{partials}/intro.adoc[]", "", "include::{up}/beside.txt[]", ""].join("\n"),
+      );
+      const tree = screen.getByRole("navigation");
+      await expect(tree.getByText("attribute.adoc")).toBeVisible();
+      await tree.getByText("attribute.adoc").tap();
+      await expect(screen.getByText("first text of the intro")).toBeVisible();
+      await expect(screen.getByText("Not included: this file is outside the open folder.")).toBeVisible();
+      await expect(screen.getByText("{up}/beside.txt")).toBeVisible();
+      await expect(screen.getByText(/text from beside/)).toBeHidden();
+
+      writeFileSync(part, "second text of the intro\n");
+      await expect(screen.getByText("second text of the intro")).toBeVisible();
+      await expect(screen.getByText("first text of the intro")).toBeHidden();
+    },
+  );
 });

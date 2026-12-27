@@ -151,16 +151,26 @@ describe("an include outside the open folder", () => {
     }
   });
 
-  it("an attribute in the address does not lead to a file", async () => {
+  // MRK-376: the rule is for the address with the value of the attribute.
+  it("an attribute in the address leads to a file of the folder, and not to one outside", async () => {
+    for (const convert of [app.convertAdoc, convertAdoc]) {
+      const { asked, readFile } = disk({ "part/x.adoc": "text of x" });
+      const { html } = await convert({
+        filePath: "docs/main.adoc", readFile,
+        fileContent: ":up: ../..\n:in: ../part\n:root: //x\n\n----\ninclude::{up}/x.adoc[]\ninclude::{root}/x.adoc[]\ninclude::{in}/x.adoc[]\n----",
+      });
+      expect(asked).toEqual(["part/x.adoc"]);
+      expect(html).toContain(`<pre>${notice("outside", "{up}/x.adoc")}\n${notice("outside", "{root}/x.adoc")}\ntext of x</pre>`);
+    }
+  });
+
+  it("an attribute that does not exist gives the notice, and nothing is asked for", async () => {
     for (const convert of [app.convertAdoc, convertAdoc]) {
       const { asked, readFile } = disk({});
-      const { html } = await convert({
-        filePath: "docs/main.adoc", fileContent: ":up: ../..\n\n----\ninclude::{up}/x.adoc[]\n----", readFile,
-      });
-      // Only the name as it is written is asked for, and it is one of the folder.
-      expect(asked).toEqual(["docs/{up}/x.adoc"]);
-      expect(html).toContain(notice("outside", "{up}/x.adoc"));
-      expect(html).not.toContain("text of another file");
+      const { html } = await convert({ filePath: "docs/main.adoc", fileContent: "x\n\ninclude::{nope}/x.adoc[]\n\ninclude::a{nope}.adoc[]", readFile });
+      expect(asked).toEqual([]);
+      expect(html).toContain(notice("missing", "{nope}/x.adoc"));
+      expect(html).toContain(notice("missing", "a{nope}.adoc"));
     }
   });
 

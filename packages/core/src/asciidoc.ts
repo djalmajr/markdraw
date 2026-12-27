@@ -5,11 +5,10 @@
 // `load`, `Extensions`, `Registry`, …) and `convert` is async. The extension
 // registry and its DSL (block/includeProcessor with `named`/`onContext`/
 // `process`) are unchanged.
-import { convert, Extensions } from "@asciidoctor/core";
-import { preprocessXrefs, restoreXrefNames } from "./asciidoc-names.ts";
+import { Extensions } from "@asciidoctor/core";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
 import { dirOf, resolveIncludePaths } from "./include-path.ts";
-import { readIncludes, registerIncludes, type ReadFiles } from "./includes.ts";
+import { convertInRounds, convertWithIncludes, IncludeFiles, type ReadFiles } from "./includes.ts";
 
 export type { ReadFiles };
 
@@ -22,22 +21,56 @@ export interface ConvertResult {
  * Scan raw AsciiDoc text for include:: targets, at the start of a line or of a
  * cell of a table: the first line of a cell with AsciiDoc can be an include.
  * Returns a list of relative paths referenced by include directives.
+ *
+ * It is a guess, for a fast first read: what it does not find, Asciidoctor asks for
+ * (includes.ts). So one with an attribute in its address is not here, as only
+ * Asciidoctor knows the value, and one in a block of comments is not either.
  */
 export function scanIncludes(content: string): string[] {
   const targets: string[] = [];
-  const directive = /(?:^|[|!][ \t]*)include::/gm;
+  const comments = commentBlocks(content);
+  let comment = 0;
+  const directive = /(?:^\ufeff?|[|!][ \t]*)include::/gm;
   for (let match = directive.exec(content); match; match = directive.exec(content)) {
     const start = directive.lastIndex;
+    while (comment < comments.length && comments[comment]!.end < start) comment++;
+    if (comment < comments.length && comments[comment]!.start < start) {
+      directive.lastIndex = comments[comment]!.end;
+      continue;
+    }
     // The address and its `[` are in one line. No later directive of a line
     // without one has it.
     const rest = /[[\r\n]/g;
     rest.lastIndex = start;
     const end = rest.exec(content);
     if (!end) break;
-    if (end[0] === "[" && end.index > start) targets.push(content.slice(start, end.index));
+    if (end[0] === "[" && end.index > start) {
+      const target = content.slice(start, end.index);
+      if (!target.includes("{")) targets.push(target);
+    }
     directive.lastIndex = end.index;
   }
   return targets;
+}
+
+/** The blocks between two equal lines of `////`, in their order. */
+function commentBlocks(content: string): { end: number; start: number }[] {
+  const lines = Array.from(content.matchAll(/^\/{4,}(?=[ \t]*$)/gm), ({ 0: line, index }) => ({ index, length: line.length }));
+  const closes = new Map<number, number>();
+  /** For each line, the next one that is equal. */
+  const next = new Array<number | undefined>(lines.length);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    next[i] = closes.get(lines[i]!.length);
+    closes.set(lines[i]!.length, i);
+  }
+  const blocks: { end: number; start: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const close = next[i];
+    if (close === undefined) continue;
+    blocks.push({ end: lines[close]!.index, start: lines[i]!.index });
+    i = close;
+  }
+  return blocks;
 }
 
 /**
@@ -61,8 +94,9 @@ export async function collectIncludes(
   visited = new Set<string>(),
   readFiles?: ReadFiles,
 ): Promise<Map<string, string>> {
-  const { files } = await readIncludes(scanIncludes, content, baseDirPath, readFile, visited, readFiles);
-  return new Map(files);
+  const includes = new IncludeFiles(scanIncludes, readFile, readFiles, visited);
+  await includes.readFrom(content, baseDirPath);
+  return includes.files;
 }
 
 export interface ConvertOptions {
@@ -76,8 +110,8 @@ export interface ConvertOptions {
 /**
  * Convert AsciiDoc to HTML with full include:: support.
  *
- * The files are read before the conversion: Asciidoctor has only their text, and
- * `registerIncludes` tells it what goes in the place of each include.
+ * The files are read before the conversion: Asciidoctor has only their text. When it
+ * asks for another one, that one is read and the document is converted again.
  */
 export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> {
   const { filePath, fileContent, readFile, readFiles } = opts;
@@ -88,7 +122,15 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
   // Determine the base directory of the current file
   const baseDirPath = dirOf(filePath);
 
-  const includes = await readIncludes(scanIncludes, body, baseDirPath, readFile, new Set(), readFiles);
+  const includes = new IncludeFiles(scanIncludes, readFile, readFiles);
+  await includes.readFrom(body, baseDirPath);
+  const { html } = await convertInRounds(includes, () => convertWithIncludes(createRegistry(), filePath, body, includes));
+
+  return { html, frontmatter };
+}
+
+/** The blocks of diagrams. Each conversion has its own registry. */
+function createRegistry(): any {
   const registry = Extensions.create();
 
   // Register mermaid block processor: [mermaid] blocks become <div class="mermaid">
@@ -133,33 +175,13 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
     });
   }
 
-  const placeNotices = registerIncludes(registry, filePath, body, includes);
-
-  // Pre-process inter-document xrefs into proper HTML links
-  const processedContent = preprocessXrefs(body);
-
-  const html = (await convert(processedContent, {
-    extension_registry: registry,
-    standalone: false,
-    safe: "unsafe",
-    attributes: {
-      showtitle: true,
-      icons: "font",
-      sectanchors: true,
-      sectlinks: true,
-      idprefix: "",
-      idseparator: "-",
-      toc: "left",
-      toclevels: 4,
-    },
-  })) as string;
-
-  return { html: placeNotices(restoreXrefNames(html)), frontmatter };
+  return registry;
 }
 
 /**
- * Get all include paths that a file depends on (for watch purposes). The ones
- * that leave the open folder are left out.
+ * Get the include paths that the text of a file names (for watch purposes). The
+ * ones that leave the open folder are left out. The files that only a conversion
+ * finds, as with an attribute in the address, are the ones that it asked for.
  */
 export function getIncludePaths(
   content: string,

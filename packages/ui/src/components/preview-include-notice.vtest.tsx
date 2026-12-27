@@ -64,6 +64,19 @@ describe("an include that shows no text", () => {
     }
   });
 
+  it("shows only the reason when there is no address", async () => {
+    const page = show('<p><span class="held-address include-notice include-missing" title=""></span></p>');
+    await waitFor(() => expect(page.notices()).toEqual(["Not included: the file was not found."]));
+    expect(page.article().querySelector("code")).toBeNull();
+  });
+
+  it("is beside a formula of Markdown, which does not have it", async () => {
+    const page = show(await convert("m.md", "$$\nx^2\n<!-- include: gone.tex -->\n$$"));
+    await waitFor(() => expect(page.notices()).toEqual(["Not included: the file was not found. gone.tex"]));
+    expect(page.article().querySelector(".katex .include-notice")).toBeNull();
+    expect(page.article().querySelector(".katex-html")!.textContent).toBe("x2");
+  });
+
   it("changes its words with the language, also in a block of code with colors", async () => {
     const page = show(await convert("m.adoc", "include::a.adoc[]\n\n[source,js]\n----\nlet a = 1;\ninclude::b.js[]\n----\n\n[source,js]\n----\nlet c = 1;\n----"));
     await waitFor(() => expect(page.article().querySelector(".token")).toBeTruthy());

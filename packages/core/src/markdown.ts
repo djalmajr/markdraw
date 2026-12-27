@@ -21,9 +21,9 @@ import container from "markdown-it-container";
 import { escapeHtml } from "./utils.ts";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
 import { uniqueSlug } from "./heading-ids.ts";
-import { placeNotices } from "./include-notice.ts";
+import { noticesOutOfMath, placeNotices } from "./include-notice.ts";
 import { dirOf, resolveIncludePaths } from "./include-path.ts";
-import { expandMarkdownIncludes, findMarkdownIncludes, readIncludes, type ReadFiles } from "./includes.ts";
+import { expandMarkdownIncludes, findMarkdownIncludes, IncludeFiles, type ReadFiles } from "./includes.ts";
 
 export interface ConvertResult {
   html: string;
@@ -172,6 +172,7 @@ function createMarkdownIt(): MarkdownItInstance {
   // the internal classes to `katex-base` / `katex-strut` / `katex-sizing`, so
   // 0.16 markup under the current CSS renders with collapsed struts.
   md.use(mk, { throwOnError: false, errorColor: "#cc0000", katex });
+  noticesOutOfMath(md);
 
   // --- GitHub-style alerts (NOTE, WARNING, TIP, CAUTION, IMPORTANT) ---
   // @mdit/plugin-alert 2.x echoes the label as written (`[!NOTE]` becomes
@@ -300,7 +301,8 @@ export async function convertMarkdown(opts: ConvertOptions): Promise<ConvertResu
   // Strip YAML frontmatter (if any) before any other processing
   const { frontmatter, body } = extractFrontmatter(fileContent);
 
-  const includes = await readIncludes(scanMarkdownIncludes, body, baseDirPath, readFile, new Set(), readFiles);
+  const includes = new IncludeFiles(scanMarkdownIncludes, readFile, readFiles);
+  await includes.readFrom(body, baseDirPath);
   const { content: processed, notices, stopped, word } = expandMarkdownIncludes(body, filePath, includes);
 
   const md = getMd();
@@ -309,7 +311,7 @@ export async function convertMarkdown(opts: ConvertOptions): Promise<ConvertResu
   // render. Calling md.render(processed) here would re-parse from scratch,
   // which roughly doubles total time on large docs (parse dominates ~96%
   // of the markdown-it pipeline).
-  const env: Record<string, unknown> = {};
+  const env: Record<string, unknown> = { includeWord: word };
   const tokens = md.parse(processed, env);
   const tocEntries: TocEntry[] = [];
 

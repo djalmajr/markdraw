@@ -19,10 +19,12 @@ export function labelIncludes(container: ParentNode): void {
     if (!problem) continue;
     const reason = document.createElement("span");
     reason.textContent = REASONS[problem]();
+    const written = notice.getAttribute("title");
     const address = document.createElement("code");
-    address.textContent = notice.getAttribute("title");
-    // The space is for a reader that takes only the text, as a copy does.
-    notice.replaceChildren(reason, " ", address);
+    address.textContent = written;
+    // The space is for a reader that takes only the text, as a copy does. The
+    // converter leaves the address empty when it cannot tell how it is written.
+    notice.replaceChildren(reason, ...(written ? [" ", address] : []));
     notice.setAttribute("role", "note");
   }
 }

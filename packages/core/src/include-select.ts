@@ -7,20 +7,27 @@
  * which the search for a tag starts over at each letter.
  */
 
-/** `null`: the include names no part, and all the file goes. */
-export function selectLines(content: string, attributes: Readonly<Record<string, unknown>>): string[] | null {
-  if ("lines" in attributes) {
-    const wanted = parseLines(String(attributes.lines ?? ""));
-    return wanted && byNumber(linesOf(content), wanted);
-  }
-  const tags = parseTags(attributes);
-  return tags && byTag(linesOf(content), tags);
+/** A file, for all the includes of a document that take a part of it. */
+export interface FileLines {
+  /** The lines that open or close a tag. */
+  directives?: { ends: boolean; index: number; tag: string }[];
+  lines: string[];
 }
 
-function linesOf(content: string): string[] {
+/** `null`: the include names no part, and all the file goes. */
+export function selectLines(file: () => FileLines, attributes: Readonly<Record<string, unknown>>): string[] | null {
+  if ("lines" in attributes) {
+    const wanted = parseLines(String(attributes.lines ?? ""));
+    return wanted && byNumber(file().lines, wanted);
+  }
+  const tags = parseTags(attributes);
+  return tags && byTag(file(), tags);
+}
+
+export function linesOf(content: string): FileLines {
   const lines = content.split("\n");
   if (lines.at(-1) === "") lines.pop();
-  return lines;
+  return { lines };
 }
 
 function split(value: string): string[] {
@@ -112,7 +119,7 @@ interface OpenTag {
   tag: string;
 }
 
-function byTag(lines: string[], wanted: Tags): string[] {
+function byTag(file: FileLines, wanted: Tags): string[] {
   const tags = new Map(wanted);
   const [first] = tags;
   let base: boolean;
@@ -137,13 +144,18 @@ function byTag(lines: string[], wanted: Tags): string[] {
   // Where each tag is open, so that no end looks through all of them.
   const byName = new Map<string, OpenTag[]>();
   let select = base;
-  for (const line of lines) {
+  let next = 0;
+  /** The lines up to the one at `end`, when they are wanted. */
+  const take = (end: number) => {
+    if (select) for (let index = next; index < end; index++) selected.push(file.lines[index]!);
+    next = end + 1;
+  };
+  file.directives ??= file.lines.flatMap((line, index) => {
     const directive = directiveOf(line);
-    if (!directive) {
-      if (select) selected.push(line);
-      continue;
-    }
-    const { ends, tag } = directive;
+    return directive ? [{ ...directive, index }] : [];
+  });
+  for (const { ends, index, tag } of file.directives) {
+    take(index);
     const active = open.at(-1);
     if (ends) {
       // An end out of its order takes only its own tag away.
@@ -164,5 +176,6 @@ function byTag(lines: string[], wanted: Tags): string[] {
     if (same) same.push(opened);
     else byName.set(tag, [opened]);
   }
+  take(file.lines.length);
   return selected;
 }
