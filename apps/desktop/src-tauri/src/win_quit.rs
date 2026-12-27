@@ -8,6 +8,12 @@
 //! one in both windows, before tao. The answer to the first one is immediate, so it
 //! comes from what the page told beforehand (`session_unsaved`).
 //!
+//! Windows ends the processes by level, the highest one first. A no holds only the
+//! levels below: in a real shut down, half of the processes of WebView2, which have the
+//! usual level or less, ended right after the app of the same level said no, and the
+//! page never answered. So the app takes a higher one (`be_asked_first`): the page that
+//! must answer is then still there.
+//!
 //! No call to the page is made inside a message: the system sent it, and some calls
 //! of COM are refused there. A thread makes them, through the event loop.
 use crate::system_quit::{Answer, SystemQuit, TAO_WINDOW};
@@ -21,7 +27,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     System::{
         Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
-        Threading::GetCurrentThreadId,
+        Threading::{GetCurrentThreadId, SetProcessShutdownParameters},
     },
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -40,14 +46,35 @@ const SUBCLASS: usize = 335;
 /// How often the wait looks at the answer when no message comes.
 const TURN: Duration = Duration::from_millis(20);
 
+/// The lowest level of the range that Windows gives to the applications that end
+/// first (0x300 to 0x3FF). A process starts at 0x280, whoever started it.
+const LEVEL: u32 = 0x300;
+
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 /// What a watched window is, told to the procedure.
 const MAIN: usize = 0;
 const TAO: usize = 1;
 
+/// `watch` asks for it, so an app that does not call `be_asked_first` does not compile.
+/// No test can see that call missing: only a real shut down ends the page.
+pub struct AskedFirst(());
+
+/// Windows asks this process about the end of the session before the ones of the page,
+/// and before the programs that the app starts. Call it before there is a window.
+pub fn be_asked_first() -> AskedFirst {
+    // SAFETY: two numbers, for this process only.
+    if unsafe { SetProcessShutdownParameters(LEVEL, 0) } == 0 {
+        eprintln!(
+            "The page can end before it is asked about the end of the session: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    AskedFirst(())
+}
+
 /// For the whole life of both windows. Call it on the main thread, which has them.
-pub fn watch(app: &AppHandle) {
+pub fn watch(app: &AppHandle, _: AskedFirst) {
     let _ = APP.set(app.clone());
     let is_watched = |window: Option<HWND>, which: usize| {
         window.is_some_and(|window| {
@@ -158,7 +185,9 @@ fn hold_session(app: &AppHandle, window: HWND, reason: &str) {
     let app = app.clone();
     in_background(move || {
         let _ = app.emit("system-quit", request);
-        // The shut down goes on once the app that held it is gone.
+        // The shut down goes on once the app that held it is gone. If not, the reason
+        // stays until the page says that the person answered: a page that is gone
+        // never does, and only the person can then end the app.
         if app.state::<SystemQuit>().wait(request) == Some(Answer::End) {
             app.exit(0);
         }
@@ -232,6 +261,40 @@ pub fn reason_may_go(app: &AppHandle) {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::ENDSESSION_LOGOFF;
+
+    /// The level and the flags of this process.
+    fn level() -> (u32, u32) {
+        let (mut level, mut flags) = (0, 0);
+        // SAFETY: two places to write to, alive through the call.
+        let is_read = unsafe {
+            windows_sys::Win32::System::Threading::GetProcessShutdownParameters(
+                &mut level, &mut flags,
+            )
+        };
+        assert_ne!(is_read, 0, "{}", std::io::Error::last_os_error());
+        (level, flags)
+    }
+
+    /// The processes of the page must not get the level of the app: the test starts
+    /// itself again, as the app starts them, and that one reads its own.
+    #[test]
+    fn the_app_is_asked_before_the_programs_that_it_starts() {
+        const CHILD: &str = "MARKDRAW_TEST_SHUTDOWN_LEVEL";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(level(), (0x280, 0));
+            return;
+        }
+        be_asked_first();
+        assert_eq!(level(), (0x300, 0));
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([std::thread::current().name().unwrap(), "--exact"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
 
     #[test]
     fn a_window_is_found_by_its_class_on_this_thread_only() {

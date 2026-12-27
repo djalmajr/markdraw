@@ -198,6 +198,15 @@ jobs:
           --config '{"plugins":{"updater":{"endpoints":["https://127.0.0.1:9/latest.json"]}}}'
           -- --locked
 
+      # For a real shut down by hand on a Windows machine, which no runner can do.
+      - name: Keep the built program
+        uses: actions/upload-artifact@v7
+        with:
+          name: session-end-program
+          retention-days: 1
+          if-no-files-found: error
+          path: apps/desktop/src-tauri/target/debug/markdraw.exe
+
       - name: End the session of the app
         shell: bash
         run: bun tests/e2e/session-end/windows.ts apps/desktop/src-tauri/target/debug/markdraw.exe

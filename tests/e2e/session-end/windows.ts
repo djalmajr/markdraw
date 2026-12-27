@@ -8,7 +8,10 @@
 //
 // What <program> is: app.ts. The messages are sent by a program, not by Windows:
 // this does not prove what the screen of Windows shows, that a shut down goes on once
-// the app is gone, nor the time that Windows gives. No session ends here.
+// the app is gone, nor the time that Windows gives. Nor the order in which Windows
+// asks the processes: that the app hears it while its page is still alive is proved
+// only by a real shut down. Here the page is ended first, by hand, for the case in
+// which it is gone all the same. No session ends here.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, DRAFT, EDITOR, until, type App } from "./app.ts";
@@ -165,6 +168,33 @@ const criticalWithPageThatHangs = (order: Order) => withWindows(async (app, wind
   return endsInTime(app, since);
 }, order);
 
+/** The page that told of a draft says nothing more: the app stays, with the reason, for
+ *  as long as the person does not choose. Then it ends in time. */
+async function staysUntilThePersonEndsIt(app: App, windows: Windows): Promise<string> {
+  expect("the session may end", await windows.mayEnd(), false);
+  expect("the reason", await windows.reason(), REASON);
+  await Bun.sleep(5_000);
+  expect("the app runs after 5 s", app.isRunning, true);
+  expect("the reason after 5 s", await windows.reason(), REASON);
+  // The person cancelled, and shuts down again later.
+  await windows.end(false);
+  expect("the session may end, later", await windows.mayEnd(), false);
+  expect("the reason, later", await windows.reason(), REASON);
+  const since = Date.now();
+  await windows.end(true);
+  return `stayed for 5 s, and ${await endsInTime(app, since)}`;
+}
+
+/** Ends the processes of the page: in a real shut down, Windows ended half of them after
+ *  the app of the same level had said no. */
+async function endPage(app: App, windows: Windows): Promise<void> {
+  // What the page told last is on its way for a moment.
+  await Bun.sleep(500);
+  const ended = Number(await windows.tell("end-page"));
+  if (!(ended > 0)) throw new Error("no process of the page: this proves nothing");
+  expect("the app runs without its page", app.isRunning, true);
+}
+
 const stillStarting = (order: Order) => async (app: App) => {
   const windows = await Windows.start(app.pid, order);
   try {
@@ -238,8 +268,20 @@ await check("win32", "session-end", {
     await app.openDraft();
     await app.read("setTimeout(() => { for (;;); }, 100); return true;");
     await Bun.sleep(500);
+    return staysUntilThePersonEndsIt(app, windows);
+  }),
+  "page-that-is-gone": withWindows(async (app, windows) => {
+    await app.openDraft();
+    await endPage(app, windows);
+    return staysUntilThePersonEndsIt(app, windows);
+  }),
+  // Nothing to lose holds nothing.
+  "page-that-is-gone-clean": withWindows(async (app, windows) => {
+    await endPage(app, windows);
+    expect("the session may end", await windows.mayEnd(), true);
+    expect("the reason", await windows.reason(), "");
     const since = Date.now();
-    expect("the session may end", await windows.mayEnd(), false);
+    await windows.end(true);
     return endsInTime(app, since);
   }),
   // The page says nothing, and the windows share one limit.

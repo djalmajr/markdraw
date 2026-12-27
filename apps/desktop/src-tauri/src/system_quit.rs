@@ -10,7 +10,8 @@
 //!   on Linux). The page writes what is safe and says `Ready`.
 //!
 //! Each one gets one answer, within `LIMIT`. Windows wants its own answer at once,
-//! so there the page also tells, beforehand, that it has something unsaved.
+//! so there the page also tells, beforehand, that it has something unsaved. A page
+//! that told it and then says nothing, hung or ended, keeps the app.
 use serde::Deserialize;
 use std::{
     sync::{Condvar, Mutex, MutexGuard},
@@ -43,7 +44,13 @@ pub enum Answer {
 }
 
 /// The answer for this state, or none while the system can still wait.
-fn decide(is_last: bool, said: Option<Said>, time_is_over: bool) -> Option<Answer> {
+/// `has_unsaved`: the page told, beforehand, that it would lose something.
+fn decide(
+    is_last: bool,
+    has_unsaved: bool,
+    said: Option<Said>,
+    time_is_over: bool,
+) -> Option<Answer> {
     match said {
         // Nothing can be asked any more.
         Some(Said::Keep) if is_last => Some(Answer::End),
@@ -52,7 +59,10 @@ fn decide(is_last: bool, said: Option<Said>, time_is_over: bool) -> Option<Answe
         Some(Said::Keep) => Some(Answer::Stay),
         // It is alive and has text that may not be on the disk.
         Some(Said::Working) if time_is_over => Some(Answer::Stay),
-        // Not loaded yet, hung or ended: nobody can save or ask.
+        // Hung or ended, with something to lose: the person decides, on the screen of
+        // the system.
+        None if time_is_over && has_unsaved && !is_last => Some(Answer::Stay),
+        // Nothing to lose is known, or nothing can wait any more.
         None if time_is_over => Some(Answer::End),
         Some(Said::Working) | None => None,
     }
@@ -190,8 +200,17 @@ impl SystemQuit {
         self.state().is_open(id)
     }
 
-    /// The page tells what it would lose if the app ended now, or none.
-    pub fn unsaved(&self, reason: Option<String>) {
+    /// The page tells what it would lose if the app ended now, or none. False where
+    /// nobody reads it: the page then stops telling, so what it said would grow old,
+    /// and is not kept.
+    pub fn page_tells(&self, reason: Option<String>) -> bool {
+        if cfg!(windows) {
+            self.unsaved(reason);
+        }
+        cfg!(windows)
+    }
+
+    fn unsaved(&self, reason: Option<String>) {
         self.state().unsaved = reason;
     }
 
@@ -228,11 +247,12 @@ impl SystemQuit {
 
     fn update(&self, id: u32, time_is_over: bool, said: Option<Said>) -> (bool, Option<Answer>) {
         let mut state = self.state();
+        let has_unsaved = state.unsaved.is_some();
         let Some(request) = state.open.as_mut().filter(|request| request.id == id) else {
             return (false, None);
         };
         request.said = said.or(request.said);
-        let answer = decide(request.is_last, request.said, time_is_over);
+        let answer = decide(request.is_last, has_unsaved, request.said, time_is_over);
         if let Some(answer) = answer {
             state.open = None;
             state.answered = Some((id, answer));
@@ -278,10 +298,10 @@ pub fn session_unsaved(
     requests: tauri::State<'_, SystemQuit>,
     reason: Option<String>,
 ) -> bool {
-    requests.unsaved(reason);
+    let is_read = requests.page_tells(reason);
     #[cfg(windows)]
     crate::win_quit::reason_may_go(&_app);
-    cfg!(windows)
+    is_read
 }
 
 #[cfg(test)]
@@ -314,6 +334,44 @@ mod tests {
         let quit = SystemQuit::default();
         let id = quit.begin().unwrap();
         assert_eq!(quit.time_is_over(id), Some(End));
+    }
+
+    #[test]
+    fn a_page_that_told_of_unsaved_text_and_then_says_nothing_keeps_the_app() {
+        let quit = SystemQuit::default();
+        quit.unsaved(Some("a draft".into()));
+        let id = quit.begin().unwrap();
+        assert_eq!(quit.time_is_over(id), Some(Stay));
+        // The reason stays on the screen, and holds the next shut down too.
+        assert!(quit.keeps_reason());
+        assert_eq!(quit.reason_to_wait(false).as_deref(), Some("a draft"));
+        let next = quit.begin().unwrap();
+        assert_eq!(quit.time_is_over(next), Some(Stay));
+
+        // All was saved before it went silent.
+        quit.unsaved(None);
+        let saved = quit.begin().unwrap();
+        assert_eq!(quit.time_is_over(saved), Some(End));
+    }
+
+    #[test]
+    fn a_last_request_ends_the_app_with_unsaved_text_and_a_silent_page() {
+        let quit = SystemQuit::default();
+        quit.unsaved(Some("a draft".into()));
+        let signal = quit.begin_last();
+        assert_eq!(quit.time_is_over(signal), Some(End));
+        let (session, _, _) = quit.session_ends();
+        assert_eq!(quit.time_is_over(session), Some(End));
+    }
+
+    /// Elsewhere the page tells it once and stops: an old word must not keep the app.
+    #[test]
+    fn what_the_page_tells_is_kept_on_windows_only() {
+        let quit = SystemQuit::default();
+        assert_eq!(quit.page_tells(Some("a draft".into())), cfg!(windows));
+        let id = quit.begin().unwrap();
+        let answer = if cfg!(windows) { Stay } else { End };
+        assert_eq!(quit.time_is_over(id), Some(answer));
     }
 
     #[test]
