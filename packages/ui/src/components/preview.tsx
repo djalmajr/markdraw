@@ -42,7 +42,7 @@ import { MERMAID_CSS_CLASS_PREFIX, MermaidStyleRegistry, parseSvgMarkup, prepare
 import { registerMermaidFlush } from "../lib/mermaid-flush.ts";
 import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
-import { clickedLink, documentId, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
+import { clickedLink, findInDocument, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import "katex/dist/katex.min.css";
@@ -1464,7 +1464,7 @@ export function Preview(props: PreviewProps) {
   }
 
   function scrollToFragment(fragmentId: string, track = false): boolean {
-    const target = articleRef?.querySelector<HTMLElement>(`[id="${CSS.escape(documentId(fragmentId))}"]`);
+    const target = articleRef && findInDocument(articleRef, fragmentId);
     if (!target) return false;
     scrollToTarget(target, track);
     return true;
@@ -1574,8 +1574,7 @@ export function Preview(props: PreviewProps) {
     // If there's a fragment, check if it exists in the current document
     // (handles both same-file xrefs and xrefs to included files)
     if (fragment && articleRef) {
-      const existingEl = articleRef.querySelector(`[id="${CSS.escape(documentId(fragment))}"]`);
-      if (existingEl) {
+      if (findInDocument(articleRef, fragment)) {
         scrollToFragment(fragment);
         return;
       }

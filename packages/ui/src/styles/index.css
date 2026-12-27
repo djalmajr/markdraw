@@ -179,7 +179,7 @@
 
   html,
   body,
-  #root {
+  body > #root {
     height: 100%;
     width: 100%;
     overflow: hidden;
@@ -449,27 +449,30 @@
   cursor: default;
 }
 
-/* Desktop-only: force arrow cursor (no hand/pointer) across interactive UI */
-body:has(.app.window-frame-toolbar) a,
-body:has(.app.window-frame-toolbar) button,
-body:has(.app.window-frame-toolbar) [role="button"],
-body:has(.app.window-frame-toolbar) [role="menuitem"],
-body:has(.app.window-frame-toolbar) [role="option"],
-body:has(.app.window-frame-toolbar) [role="tab"],
-body:has(.app.window-frame-toolbar) .drop-zone,
-body:has(.app.window-frame-toolbar) .file-tree-levels,
-body:has(.app.window-frame-toolbar) .file-tree-search-clear,
-body:has(.app.window-frame-toolbar) .recent-item-main,
-body:has(.app.window-frame-toolbar) .recent-item-remove,
-body:has(.app.window-frame-toolbar) .search-nav-btn,
-body:has(.app.window-frame-toolbar) .toc-panel-options,
-body:has(.app.window-frame-toolbar) .tree-item,
-body:has(.app.window-frame-toolbar) .workspace-root-header {
+/* Desktop-only: force arrow cursor (no hand/pointer) across interactive UI.
+   The classes of a diagram come from its document: a `:has()` that looks for an
+   element of the app, here and below, says each step to it, or leaves out what is
+   in `.doc-body`. */
+body:has(> * > .app.window-frame-toolbar) a,
+body:has(> * > .app.window-frame-toolbar) button,
+body:has(> * > .app.window-frame-toolbar) [role="button"],
+body:has(> * > .app.window-frame-toolbar) [role="menuitem"],
+body:has(> * > .app.window-frame-toolbar) [role="option"],
+body:has(> * > .app.window-frame-toolbar) [role="tab"],
+body:has(> * > .app.window-frame-toolbar) .drop-zone,
+body:has(> * > .app.window-frame-toolbar) .file-tree-levels,
+body:has(> * > .app.window-frame-toolbar) .file-tree-search-clear,
+body:has(> * > .app.window-frame-toolbar) .recent-item-main,
+body:has(> * > .app.window-frame-toolbar) .recent-item-remove,
+body:has(> * > .app.window-frame-toolbar) .search-nav-btn,
+body:has(> * > .app.window-frame-toolbar) .toc-panel-options,
+body:has(> * > .app.window-frame-toolbar) .tree-item,
+body:has(> * > .app.window-frame-toolbar) .workspace-root-header {
   cursor: default !important;
 }
 
-body:has(.app.window-frame-toolbar) .ai-markdown a,
-body:has(.app.window-frame-toolbar) .doc-body a {
+body:has(> * > .app.window-frame-toolbar) .ai-markdown a,
+body:has(> * > .app.window-frame-toolbar) .doc-body a {
   cursor: pointer !important;
 }
 
@@ -1536,7 +1539,7 @@ body:has(.app.window-frame-toolbar) .doc-body a {
 
 /* The iframe owns its own scrolling, so drop the host pane's reserved gutter
    (otherwise an empty stable-gutter strip frames the page on the right). */
-.content:not(:where(.doc-body .content)):has(.html-preview-frame) {
+.content:not(:where(.doc-body .content)):has(> .html-preview-frame) {
   overflow: hidden;
   scrollbar-gutter: auto;
 }
@@ -1744,7 +1747,10 @@ body:has(.app.window-frame-toolbar) .doc-body a {
 .toc-panel-tree {
   /* Direct child of .toc-panel-content; receives the moved #toc node
      from Preview. Defined as a separate wrapper so the empty-state
-     message (sibling) survives Preview's `textContent = ""` reset. */
+     message (sibling) survives Preview's `textContent = ""` reset.
+     #toc is of the document, with the style that is written in it: nothing of
+     it is drawn, or takes a click, outside this box. */
+  contain: paint;
 }
 
 .toc-panel-empty {
@@ -3512,7 +3518,7 @@ body:has(.app.window-frame-toolbar) .doc-body a {
   right: 12px;
 }
 
-.preview-panel:has(.content-toolbar) .search-overlay-preview {
+.preview-panel:has(> .content-toolbar) .search-overlay-preview {
   top: 40px;
 }
 
@@ -3642,12 +3648,12 @@ mark.search-highlight.search-active {
 }
 
 /* Has an active sibling? then this one is the inactive pane. */
-.panes-container:has(.pane-view-active) .pane-view:not(.pane-view-active) {
+.panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active) {
   opacity: 0.6;
 }
 
 /* Pane focus is signalled purely by the opacity dim on the inactive
-   sibling (see `.panes-container:has(.pane-view-active) …` above) —
+   sibling (see `.panes-container:has(> .pane-view-active) …` above) —
    no extra stripe. A coloured indicator competed visually with the
    active tab's top stripe and the user reading dropped a level. */
 
@@ -4361,6 +4367,25 @@ kbd.shortcuts-help-key {
   transition: opacity 100ms ease-in;
 }
 
+/* The area of a document. `contain: paint` cuts what is drawn outside the
+   article, and is the box and the layer of what is fixed, absolute or above the
+   rest: the style of a document stays as it is written, inside. The article has
+   the margin of the page too, for the sign of a heading and for outlines. */
+.preview > .doc-body {
+  contain: paint;
+  margin: -16px -48px;
+  padding: 16px 48px;
+}
+
+/* A margin does not go out of that box. Below the panel, the one of a first
+   heading still counts as before: the larger of the two, not both. */
+@media screen {
+  .frontmatter-panel + .doc-body > :is(h2, h3, h4, h5, h6):first-child,
+  .frontmatter-panel + .doc-body > div:not([class]):first-child > :is(h2, h3, h4, h5, h6):first-child {
+    margin-top: max(0px, 1.5em - 24px);
+  }
+}
+
 /* === Frontmatter (Properties) panel === */
 .frontmatter-panel {
   margin: 0 0 24px;
@@ -4856,7 +4881,7 @@ kbd.shortcuts-help-key {
 
   html,
   body,
-  #root {
+  body > #root {
     height: auto !important;
     overflow: visible !important;
   }
@@ -4943,6 +4968,13 @@ kbd.shortcuts-help-key {
     transform: none !important;
   }
 
+  /* A box that cuts would cut the pages after the first. */
+  .preview > .doc-body {
+    contain: none;
+    margin: 0;
+    padding: 0;
+  }
+
   /* Nothing scrolls on paper: what is wider than the page wraps or shrinks. What
      can do neither passes the edge of its box, and the engine makes the whole
      document a little smaller for it. Cut by its box, it would be lost. */
@@ -5008,11 +5040,11 @@ kbd.shortcuts-help-key {
 
   /* The document of the pane in use is exported, and a PDF beside it is not: only
      its pages near the view are drawn, and the others would be blank paper. */
-  .panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active):has(.media-viewer-pdf) {
+  .panes-container:has(> .pane-view-active) > .pane-view:not(.pane-view-active):has(.media-viewer-pdf:not(:where(.doc-body *))) {
     display: none !important;
   }
 
-  .panes-container:has(.pane-view:not(.pane-view-active) .media-viewer-pdf) > .pane-view-active {
+  .panes-container:has(.pane-view:not(.pane-view-active) .media-viewer-pdf:not(:where(.doc-body *))) > .pane-view-active {
     flex: 1 !important;
   }
 
