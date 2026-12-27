@@ -1,6 +1,6 @@
 {
   "name": "@markdraw/desktop",
-  "version": "0.30.0-2",
+  "version": "0.31.0-1",
   "type": "module",
   "private": true,
   "scripts": {
