@@ -44,6 +44,7 @@ import type { Frontmatter } from "@markdraw/core/frontmatter.ts";
 import type { TabState, PreviewScrollAnchor } from "@markdraw/core/tabs.ts";
 import { clickedLink, decoded, findInDocument, followLabel, linkAddress, sanitizeDrawing, sanitizeHtml, watchOutline } from "../lib/html-fragment.ts";
 import { allowHeld, keepHeldFocus, relabelHeld, showHtml } from "../lib/held-address.ts";
+import { INCLUDE_NOTICE, labelIncludes } from "../lib/include-notice.ts";
 import { isMediaOff, isMediaOffForGood, replaceMediaWithNotice, setMediaNoticeText } from "../lib/media-notice.ts";
 import "katex/dist/katex.min.css";
 import "@mdit/plugin-alert/style";
@@ -183,6 +184,10 @@ async function highlightCodeBlocks(
     if (preEl) {
       preEl.classList.add(`language-${language}`);
     }
+
+    // The colors would make plain text of a notice, which stays in the old
+    // language when the person takes another one.
+    if (codeEl.querySelector(INCLUDE_NOTICE)) continue;
 
     Prism.highlightElement(codeEl);
     highlightedBlocks.add(codeEl);
@@ -1782,6 +1787,7 @@ export function Preview(props: PreviewProps) {
     for (const article of articles) {
       setMediaNoticeText(article, text);
       relabelHeld(article);
+      labelIncludes(article);
       relabelWaitingDiagrams(article);
     }
   }, { defer: true });
@@ -2025,6 +2031,7 @@ export function Preview(props: PreviewProps) {
     const scrollContainer = articleRef.closest(".content");
     const prevScrollTop = scrollContainer?.scrollTop ?? 0;
     keepHeldFocus(container, () => showHtml(container, sanitizeHtml(_html)));
+    labelIncludes(container);
     if (isMediaOff()) replaceMediaWithNotice(container, mediaNoticeText(), MEDIA_NOTICE_CLASS);
     if (scrollContainer) scrollContainer.scrollTop = prevScrollTop;
     wrapTablesForScroll(container);

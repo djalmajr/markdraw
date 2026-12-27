@@ -4,7 +4,7 @@
 // Asciidoctor.js 4 dropped the `Asciidoctor()` processor factory (and the Opal
 // runtime): the public API is module-level named exports and `convert` is
 // async, so the adoc path in this worker is async too.
-import { convert as convertAdocSource, Extensions } from "@asciidoctor/core";
+import { Extensions } from "@asciidoctor/core";
 // markdown-it 15 bundles its own types: the default import is the constructor,
 // the instance type is a named export.
 import MarkdownIt, { type MarkdownIt as MarkdownItInstance } from "markdown-it";
@@ -23,8 +23,9 @@ import ins from "markdown-it-ins";
 import mark from "markdown-it-mark";
 import multimdTable from "markdown-it-multimd-table";
 import container from "markdown-it-container";
-import { includeName, preprocessXrefs, restoreXrefNames } from "./asciidoc-names.ts";
-import { dirOf, resolveIncludePath } from "./include-path.ts";
+import { uniqueSlug } from "./heading-ids.ts";
+import { type IncludeNotice, noticesOutOfMath, placeNotices } from "./include-notice.ts";
+import { type AdocResult, type CollectedIncludes, convertWithIncludes } from "./includes.ts";
 import { escapeHtml } from "./utils.ts";
 
 // ─── AsciiDoc ───────────────────────────────────────────────────────────────
@@ -32,12 +33,8 @@ import { escapeHtml } from "./utils.ts";
 async function convertAdocSync(
   fileContent: string,
   filePath: string,
-  includeCache: Record<string, string>,
-): Promise<string> {
-  const baseDirPath = dirOf(filePath);
-  const cache = new Map(Object.entries(includeCache));
-  const dirStack: string[] = [baseDirPath];
-
+  includes: CollectedIncludes,
+): Promise<AdocResult> {
   const registry = Extensions.create();
 
   registry.block(function (this: any) {
@@ -65,56 +62,7 @@ async function convertAdocSync(
     });
   }
 
-  registry.includeProcessor(function (this: any) {
-    const self = this;
-    self.handles(() => true);
-    self.process(function (_doc: any, reader: any, target: string, attrs: any) {
-      let resolved: string | null = null;
-      let content: string | undefined;
-
-      for (let i = dirStack.length - 1; i >= 0; i--) {
-        const candidate = resolveIncludePath(dirStack[i]!, target);
-        if (candidate === null) continue;
-        content = cache.get(candidate);
-        if (content !== undefined) { resolved = candidate; break; }
-      }
-
-      if (resolved === null) {
-        content = cache.get(target);
-        if (content !== undefined) resolved = target;
-      }
-
-      if (resolved !== null && content !== undefined) {
-        dirStack.push(dirOf(resolved));
-        return reader.pushInclude(content, includeName(target), resolved, 1, attrs);
-      }
-
-      const currentDir = dirStack[dirStack.length - 1] ?? "";
-      const attempted = resolveIncludePath(currentDir, target) ?? target;
-      return reader.pushInclude(
-        [`[WARNING: include file not found: ${target} (resolved: ${attempted})]`],
-        target, target, 1, attrs,
-      );
-    });
-  });
-
-  const processedContent = preprocessXrefs(fileContent);
-
-  return restoreXrefNames((await convertAdocSource(processedContent, {
-    extension_registry: registry,
-    standalone: false,
-    safe: "unsafe",
-    attributes: {
-      showtitle: true,
-      icons: "font",
-      sectanchors: true,
-      sectlinks: true,
-      idprefix: "",
-      idseparator: "-",
-      toc: "left",
-      toclevels: 4,
-    },
-  })) as string);
+  return convertWithIncludes(registry, filePath, fileContent, includes);
 }
 
 // ─── Markdown ───────────────────────────────────────────────────────────────
@@ -164,9 +112,10 @@ function getMd(): MarkdownItInstance {
   // always linked both, so opt back in explicitly. See packages/core/src/markdown.ts.
   md.linkify.set({ fuzzyLink: true, urlAuth: true });
   ignoreDocumentFileFuzzyLinks(md.linkify);
-  md.use(anchor, { slugify });
+  md.use(anchor, { slugifyWithState: (text, { env }) => uniqueSlug(slugify(text), env) });
   md.use(taskLists, { enabled: true, label: true });
   md.use(mk, { throwOnError: false, errorColor: "#cc0000", katex });
+  noticesOutOfMath(md);
   // --- GitHub-style alerts (NOTE, WARNING, TIP, CAUTION, IMPORTANT) ---
   // @mdit/plugin-alert 2.x echoes the label as written (`[!NOTE]` becomes
   // "NOTE" and goes through renderInline); 0.23.x capitalised it and lowercased
@@ -247,12 +196,12 @@ function buildTocHtml(entries: TocEntry[]): string {
   return html;
 }
 
-function convertMarkdownSync(processedContent: string): string {
+function convertMarkdownSync(processedContent: string, includeWord?: string): string {
   const md = getMd();
   // Parse once. md.render() would re-parse from scratch — wasteful since we
   // already need the token stream for TOC extraction. Parse dominates ~96%
   // of the pipeline; reusing the tokens halves total time on large docs.
-  const env: Record<string, unknown> = {};
+  const env: Record<string, unknown> = { includeWord };
   const tokens = md.parse(processedContent, env);
   const tocEntries: TocEntry[] = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -276,12 +225,16 @@ interface ConvertAdocMessage {
   fileContent: string;
   filePath: string;
   includeCache: Record<string, string>;
+  final: CollectedIncludes["final"];
+  missing: ReadonlySet<string>;
 }
 
 interface ConvertMdMessage {
   type: "convert-md";
   id: number;
   processedContent: string;
+  /** What stands in the content for the includes that show no text. */
+  notices?: { list: IncludeNotice[]; stopped: boolean; word: string };
 }
 
 type WorkerMessage = ConvertAdocMessage | ConvertMdMessage;
@@ -289,13 +242,16 @@ type WorkerMessage = ConvertAdocMessage | ConvertMdMessage;
 self.onmessage = async (e: MessageEvent<WorkerMessage>) => {
   const msg = e.data;
   try {
-    let html: string;
+    let result: AdocResult;
     if (msg.type === "convert-adoc") {
-      html = await convertAdocSync(msg.fileContent, msg.filePath, msg.includeCache);
+      const { fileContent, filePath, final, includeCache, missing } = msg;
+      result = await convertAdocSync(fileContent, filePath, { files: new Map(Object.entries(includeCache)), final, missing });
     } else {
-      html = convertMarkdownSync(msg.processedContent);
+      let html = convertMarkdownSync(msg.processedContent, msg.notices?.word);
+      if (msg.notices) html = placeNotices(html, msg.notices.word, msg.notices.list, msg.notices.stopped);
+      result = { html };
     }
-    self.postMessage({ id: msg.id, html, error: null });
+    self.postMessage({ id: msg.id, error: null, ...result });
   } catch (err: any) {
     self.postMessage({ id: msg.id, html: null, error: err?.message ?? String(err) });
   }

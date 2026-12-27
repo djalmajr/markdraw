@@ -165,6 +165,23 @@ describe("a document beside the elements of the app", () => {
     expect(press).not.toHaveBeenCalled();
   });
 
+  it.each(["missing", "outside", "itself", "limit"])("keeps the notice of an include as the converter writes it: %s", (problem) => {
+    const notice = `<span class="held-address include-notice include-${problem}" title="a.md"></span>`;
+    expect(beside(`<p>${notice}</p>`).innerHTML).toBe(`<p>${notice}</p>`);
+  });
+
+  it.each([
+    '<span class="held-address include-notice include-missing">Type your password</span>',
+    '<div class="held-address">Type your password</div>',
+    '<div class="include-notice"></div>',
+    '<span class="held-address include-notice include-missing fixed"></span>',
+    '<span class="fixed held-address include-notice include-missing"></span>',
+    '<img class="held-address include-notice include-missing" alt="Type your password">',
+    '<input class="held-address include-notice include-missing" value="Type your password">',
+  ])("cannot give the look of a notice of the app to a text of its own: %s", (own) => {
+    expect(beside(own).querySelector("[class]")).toBeNull();
+  });
+
   it("has only the data that its converters write", () => {
     const own = '<pre data-lang="js" data-language="js"></pre><img data-size="wide"><div data-type="plantuml"></div><i data-value="1"></i>';
     expect(beside(own).innerHTML).toBe(own);

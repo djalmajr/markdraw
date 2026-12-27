@@ -1498,3 +1498,83 @@ describe.each([
     expect(looked).toEqual([]);
   });
 });
+
+// MRK-357: a notice stands for a file that is not there, until it is.
+describe("createFileLoader / an included file that appears", () => {
+  /** The app with the document `main`, the converters, and `disk` for the includes. */
+  async function open(extension: string, main: string, disk: Record<string, string>) {
+    readResolvers = [];
+    readRejecters = [];
+    const { convertAdoc } = await import("@markdraw/core/asciidoc.ts");
+    const { convertMarkdown } = await import("@markdraw/core/markdown.ts");
+    readFilesRelativeMock = async (_root, paths) => new Map(paths.filter((path) => path in disk).map((path) => [path, disk[path]!]));
+    readFileByPathMock = async (_root, path) => disk[path] ?? null;
+
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: `m.${extension}`, path: `m.${extension}` };
+    pane.tabs.openTab(entry as never, "root-0");
+    pane.tabs.updateTabContent(pane.tabs.activeTabId()!, { needsLoad: true });
+    const state = {
+      paneManager, pushNavHistory: () => {}, autoRefresh: () => true, registerReader: () => {},
+      convert: (filePath: string, fileContent: string, readFile: never, readFiles: never) =>
+        (extension === "md" ? convertMarkdown : convertAdoc)({ filePath, fileContent, readFile, readFiles }),
+      previewReflects: async () => true, notePreviewed: () => {}, notePreviewFailed: () => {},
+    } as unknown as AppState;
+    let watched: string[] = [];
+    const watcher = { setTarget: (target: { includePaths: string[] }) => { watched = target.includePaths; }, start: () => {}, stop: () => {}, destroy: () => {} } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const { createFileLoader } = await import("./file-loader.ts");
+    const loader = createFileLoader({ rootPaths: () => new Map([["root-0", "/ws"]]), state, watcher });
+    const settle = async (work: Promise<unknown>) => {
+      let ended = false;
+      void work.finally(() => { ended = true; });
+      for (let turn = 0, answered = 0; turn < 200 && !ended; turn += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        while (answered < readResolvers.length) readResolvers[answered++]!(main);
+      }
+      await work;
+    };
+
+    await settle(loader.loadTabContent(pane, entry as never, { id: pane.tabs.activeTabId()!, rootId: "root-0" }));
+    /** The event of the disk for `path`, a file of the folder. */
+    const event = (path: string) => settle(loader.handleWatcherChange([`/ws/${path}`], "recursive"));
+    return { event, pane, watched: () => watched };
+  }
+
+  it.each([
+    ["AsciiDoc", "adoc", (name: string) => `include::${name}[]`],
+    ["Markdown", "md", (name: string) => `<!-- include: ${name} -->`],
+  ])("the preview shows it, also when another include names it (%s)", async (_, extension, line) => {
+    const disk: Record<string, string> = { [`part.${extension}`]: `part\n\n${line(`late.${extension}`)}` };
+    const { event, pane } = await open(extension, `doc\n\n${line(`part.${extension}`)}`, disk);
+    expect(pane.html()).toContain(`include-missing" title="late.${extension}"`);
+
+    disk[`late.${extension}`] = "text that came late";
+    await event(`late.${extension}`);
+    expect(pane.html()).toContain("text that came late");
+    expect(pane.html()).not.toContain("include-notice");
+  });
+
+  // MRK-376: only the conversion knows which file this is.
+  it("the preview follows a file with an attribute in its address, when it is created, saved and deleted", async () => {
+    const disk: Record<string, string> = {};
+    const { event, pane, watched } = await open("adoc", ":partials: partes\n\ndoc\n\ninclude::{partials}/intro.adoc[]", disk);
+    expect(pane.html()).toContain('include-missing" title="{partials}/intro.adoc"');
+    // The watcher of the folder tells of one that is not there yet, and the tab knows it.
+    const followed = () => pane.tabs.getActiveTab()?.includePaths;
+    expect(followed()).toEqual(["partes/intro.adoc"]);
+
+    for (const text of ["text one", "text two"]) {
+      disk["partes/intro.adoc"] = text;
+      await event("partes/intro.adoc");
+      expect(pane.html()).toContain(text);
+      expect(pane.html()).not.toContain("include-notice");
+      expect([followed(), watched()]).toEqual([["partes/intro.adoc"], ["partes/intro.adoc"]]);
+    }
+    delete disk["partes/intro.adoc"];
+    await event("partes/intro.adoc");
+    expect(pane.html()).not.toContain("text two");
+    expect(pane.html()).toContain('include-missing" title="{partials}/intro.adoc"');
+    expect(followed()).toEqual(["partes/intro.adoc"]);
+  });
+});

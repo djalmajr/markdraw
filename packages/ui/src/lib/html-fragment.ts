@@ -112,12 +112,16 @@ const DOCUMENT_CLASSES = new Set(`
 `.trim().split(/\s+/));
 /** The names with a number or a language in them, and all that KaTeX calls its own. */
 const DOCUMENT_CLASS = /^(?:lang(?:uage)?-.+|katex(?:-[a-z]+)*|(?:reset-)?size(?:[1-9]|1[01]))$/;
+/** The notice of an include that shows no text, as the converter writes it
+ *  (packages/core/src/include-notice.ts). It is empty, and the Preview writes the
+ *  words: a document cannot give the look of a notice to a text of its own. */
+const INCLUDE_NOTICE = /^held-address include-notice include-(?:missing|outside|itself|limit)$/;
 
 /** Takes out of a document the classes that are not of a document. */
 function keepOwnClasses(elements: Element[]): void {
   for (const el of elements) {
     const value = el.getAttribute("class");
-    if (value === null) continue;
+    if (value === null || (el.localName === "span" && INCLUDE_NOTICE.test(value) && !el.firstChild)) continue;
     const own = value.split(/\s+/).filter((name) => DOCUMENT_CLASSES.has(name) || DOCUMENT_CLASS.test(name)).join(" ");
     if (!own) el.removeAttribute("class");
     else if (own !== value) el.setAttribute("class", own);

@@ -92,28 +92,29 @@ describe("an include outside the open folder", () => {
   const app = createConverter(worker);
   afterAll(() => worker.terminate());
 
-  // In a block of code, where Asciidoctor shows the line of the warning.
+  const notice = (problem: string, address: string) =>
+    `<span class="held-address include-notice include-${problem}" title="${address}"></span>`;
   const inCode = (target: string) => `----\ninclude::${target}[]\n----\n\ninclude::../a.adoc[]\n\n----\ninclude::${target}[]\n----`;
   const count = (html: string, text: string) => html.split(text).length - 1;
 
-  it.each(OUTSIDE)("in AsciiDoc, %p is not asked for and gives the warning of a missing file", async (target) => {
+  it.each(OUTSIDE)("in AsciiDoc, %p is not asked for and gives the notice of one outside", async (target) => {
     const all = { filePath: "docs/main.adoc", fileContent: inCode(target) };
     for (const convert of [app.convertAdoc, convertAdoc]) {
       const { asked, readFile } = disk({ "a.adoc": "good text" });
       const { html } = await convert({ ...all, readFile });
       expect(asked).toEqual(["a.adoc"]);
-      expect(count(html, `[WARNING: include file not found: ${target} (resolved: ${target})]`)).toBe(2);
+      expect(count(html, notice("outside", target))).toBe(2);
       expect(count(html, "good text")).toBe(1);
     }
   });
 
-  it.each(OUTSIDE)("in Markdown, %p is not asked for and gives the warning of a missing file", async (target) => {
+  it.each(OUTSIDE)("in Markdown, %p is not asked for and gives the notice of one outside", async (target) => {
     const all = { filePath: "docs/main.md", fileContent: `<!-- include: ${target} -->\n\n<!-- include: a.md -->` };
     for (const convert of [app.convertMarkdown, convertMarkdown]) {
       const { asked, readFile } = disk({ "docs/a.md": "good text" });
       const { html } = await convert({ ...all, readFile });
       expect(asked).toEqual(["docs/a.md"]);
-      expect(count(html, `<!-- WARNING: include file not found: ${target} (resolved: ${target}) -->`)).toBe(1);
+      expect(count(html, notice("outside", target))).toBe(1);
       expect(count(html, "good text")).toBe(1);
     }
   });
@@ -125,7 +126,7 @@ describe("an include outside the open folder", () => {
       const { html } = await convert({ filePath: "docs/main.adoc", fileContent, readFile });
       expect(asked).toEqual(["x.adoc"]);
       expect(count(html, "text of x")).toBe(1);
-      expect(html).toContain("include file not found: ../../x.adoc");
+      expect(html).toContain(notice("outside", "../../x.adoc"));
     }
   });
 
@@ -150,16 +151,31 @@ describe("an include outside the open folder", () => {
     }
   });
 
-  it("an attribute in the address does not lead to a file", async () => {
+  // MRK-376: the rule is for the address with the value of the attribute.
+  it("an attribute in the address leads to a file of the folder, and not to one outside", async () => {
     for (const convert of [app.convertAdoc, convertAdoc]) {
-      const { asked, readFile } = disk({});
+      const { asked, readFile } = disk({ "part/x.adoc": "text of x" });
       const { html } = await convert({
-        filePath: "docs/main.adoc", fileContent: ":up: ../..\n\n----\ninclude::{up}/x.adoc[]\n----", readFile,
+        filePath: "docs/main.adoc", readFile,
+        fileContent: ":up: ../..\n:in: ../part\n:root: //x\n\n----\ninclude::{up}/x.adoc[]\ninclude::{root}/x.adoc[]\ninclude::{in}/x.adoc[]\n----",
       });
-      // Only the name as it is written is asked for, and it is one of the folder.
-      expect(asked).toEqual(["docs/{up}/x.adoc"]);
-      expect(html).toContain("include file not found: ../../x.adoc");
-      expect(html).not.toContain("text of another file");
+      expect(asked).toEqual(["part/x.adoc"]);
+      expect(html).toContain(`<pre>${notice("outside", "{up}/x.adoc")}\n${notice("outside", "{root}/x.adoc")}\ntext of x</pre>`);
+    }
+  });
+
+  it("a name with braces and no such attribute is asked for as it is written, after the rule", async () => {
+    for (const convert of [app.convertAdoc, convertAdoc]) {
+      const { asked, readFile } = disk({ "docs/users-{id}.adoc": "text of users" });
+      const { html } = await convert({
+        filePath: "docs/main.adoc", readFile: async (path) => (path.includes("{nope}") ? readFile(path).then(() => null) : readFile(path)),
+        fileContent: "x\n\ninclude::users-{id}.adoc[]\n\ninclude::{nope}/x.adoc[]\n\ninclude::../../{id}/x.adoc[]",
+      });
+      expect(asked).toEqual(["docs/users-{id}.adoc", "docs/{nope}/x.adoc"]);
+      expect(count(html, "text of users")).toBe(1);
+      expect(html).toContain(notice("missing", "{nope}/x.adoc"));
+      expect(html).toContain(notice("outside", "../../{id}/x.adoc"));
+      expect(count(html, "include-notice")).toBe(2);
     }
   });
 
@@ -170,7 +186,7 @@ describe("an include outside the open folder", () => {
     expect(getMarkdownIncludePaths(`${md}\n<!-- include: ../a.md -->`, "docs")).toEqual(["a.md"]);
   });
 
-  it("and one inside keeps its text, the order and the warning of a cycle", async () => {
+  it("and one inside keeps its text, the order and the notice of a cycle", async () => {
     const files = {
       "docs/a b ção.adoc": "one\ntwo\nthree",
       "tags.adoc": "// tag::x[]\ntagged\n// end::x[]\nrest",
@@ -178,16 +194,15 @@ describe("an include outside the open folder", () => {
     const fileContent = "----\ninclude::a b ção.adoc[lines=2..2]\ninclude::/tags.adoc[tag=x]\ninclude::../tags.adoc[]\n----";
     for (const convert of [app.convertAdoc, convertAdoc]) {
       const { html } = await convert({ filePath: "docs/main.adoc", fileContent, readFile: disk(files).readFile });
-      const tags = "// tag::x[]\ntagged\n// end::x[]\nrest";
-      // The whole files: `lines` and `tag` are accepted and select nothing.
-      expect(html.replace(/<[^>]*>/g, "").trim()).toBe(`one\ntwo\nthree\n${tags}\n${tags}`);
+      // Without `tags`, the lines of the tags are text of the file, as in Asciidoctor.
+      expect(html.replace(/<[^>]*>/g, "").trim()).toBe("two\ntagged\n// tag::x[]\ntagged\n// end::x[]\nrest");
     }
     for (const convert of [app.convertMarkdown, convertMarkdown]) {
       const { html } = await convert({
         filePath: "docs/main.md", fileContent: "<!-- include: a.md -->",
         readFile: disk({ "docs/a.md": "first <!-- include: .//a.md -->" }).readFile,
       });
-      expect(html).toContain("first <!-- WARNING: circular include: .//a.md -->");
+      expect(html).toContain(`first ${notice("itself", ".//a.md")}`);
     }
   });
 });
