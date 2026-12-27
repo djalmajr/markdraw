@@ -1,3 +1,5 @@
+import { namesLocalFile } from "./local-file-address.ts";
+
 const SCOPE_CLASS_PLACEHOLDER = "__mermaid_css_scope__";
 const CSS_FRAGMENT_URL = /\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?<![\w-])url\(\s*(?:(["'])#([^"'\\\r\n]+)\1|#([^\s()"'\\]+))\s*\)/gi;
 const GROUP_RULE_OPENING = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\.|[^{"'\\])*\{/s;
@@ -159,7 +161,9 @@ export function prepareMermaidSvg(svg: string): {
   if (!parts?.shared) return null;
 
   const className = `${MERMAID_CSS_CLASS_PREFIX}${hashCss(parts.shared)}`;
-  const css = parts.shared.replaceAll(scopeClass, `.${className}`);
+  // This part goes to the page without the sanitizer, which takes out of the
+  // drawing a style with the address of a local file.
+  const css = namesLocalFile(parts.shared) ? "" : parts.shared.replaceAll(scopeClass, `.${className}`);
   root.classList.add(className);
   if (parts.local) style.textContent = parts.local.replaceAll(scopeClass, `.${className}`);
   else style.remove();

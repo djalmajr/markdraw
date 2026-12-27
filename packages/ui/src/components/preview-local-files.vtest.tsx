@@ -133,15 +133,34 @@ describe("a document that has the address of a file of the computer", () => {
     expect(article.textContent).toContain("asset://localhost/a.png");
   });
 
-  it("does not load by a diagram: not by its source, nor by its drawing", async () => {
+  it("does not load by the drawing of a diagram", async () => {
     drawn.svg = `<svg><image href="${FILE}"/><text>drawn</text></svg>`;
-    const article = await show(await markdown(`\`\`\`mermaid\nflowchart LR\nA@{ img: "${FILE}" } --> B[asset: a car]\n\`\`\`\n\n\`\`\`plantuml\n!include ${FILE}\n\`\`\`\n\nthe end`));
-    await waitFor(() => expect([drawn.mermaid.length, drawn.kroki.length]).toEqual([1, 1]));
-    expect(drawn.mermaid[0]).toContain('img: "data:,"');
-    expect(drawn.mermaid[0]).toContain("[asset: a car]");
-    expect(drawn.kroki[0]).toContain("!include data:,");
+    const article = await show(await markdown("```plantuml\nA -> B\n```\n\nthe end"));
     await waitFor(() => expect(article.textContent).toContain("drawn"));
     expect(article.querySelector("image")!.getAttribute("href")).toBe("data:,");
+  });
+
+  it.each([
+    "flowchart LR\nA[asset:///fonts/a.ttf] --> B[Loader]",
+    "flowchart LR\nA{asset://localhost/a.png} -->|http://asset.page.localhost/a.png| B([asset:/b.png])",
+    'flowchart LR\nA["see asset://localhost/a.png"] --> B[asset: a car]',
+    "sequenceDiagram\nApp->>Store: GET myasset://localhost/a.png",
+  ])("the words of a diagram stay as they are written: %j", async (source) => {
+    await show(await markdown(`\`\`\`mermaid\n${source}\n\`\`\`\n\n\`\`\`plantuml\n${source}\n\`\`\`\n\nthe end`));
+    await waitFor(() => expect([drawn.mermaid.length, drawn.kroki.length]).toEqual([1, 1]));
+    expect([drawn.mermaid[0]!.trim(), drawn.kroki[0]!.trim()]).toEqual([source, source]);
+    cleanup();
+    await show(await adoc(`[mermaid]\n----\n${source}\n----\n\nthe end`));
+    // The same source has its drawing already, so it is not asked for again.
+    expect(new Set(drawn.mermaid.map((text) => text.trim()))).toEqual(new Set([source]));
+  });
+
+  it("does not read the drawing of a path as addresses", () => {
+    const parse = vi.spyOn(URL, "canParse");
+    const path = Array.from({ length: 2000 }, (_, i) => `L${i} ${i}`).join("\n");
+    const svg = sanitizeDrawing(`<svg><path d="${path}"/><polygon points="${path}" transform="scale(1)\n"/></svg>`);
+    expect(svg.querySelector("path")!.getAttribute("d")).toBe(path);
+    expect(parse).not.toHaveBeenCalled();
   });
 
   it("does not load by the style of a drawing, and another style stays", () => {

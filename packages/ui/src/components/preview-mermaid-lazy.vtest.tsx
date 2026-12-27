@@ -366,6 +366,27 @@ describe("Preview — Mermaid sob demanda", () => {
     }
   });
 
+  it.each([
+    ["red", 1], ["url(asset://localhost/a.png)", 0], ["url(\\61 sset://localhost/a.png)", 0], ["url(http://asset.page.localhost/a.png)", 0],
+  ])("a style with %s goes to the page in %i sheet (MRK-358)", async (fill, sheets) => {
+    const id = "mermaid-1";
+    ctl.svg = () => `<svg id="${id}" viewBox="0 0 10 20"><style>#${id} .n { fill: ${fill} }</style><text>drawn</text></svg>`;
+    const scroller = document.createElement("div");
+    scroller.className = "content";
+    document.body.appendChild(scroller);
+    try {
+      render(() => <Preview {...props({ html: doc("A") })} />, { container: scroller });
+      const block = scroller.querySelector<HTMLElement>(".mermaid")!;
+      place(scroller, 0, 200);
+      place(block, 10, 50);
+      await waitFor(() => expect(block.textContent).toContain("drawn"));
+      const styles = Array.from(scroller.querySelectorAll("style"), (style) => style.textContent ?? "");
+      expect(styles.filter((css) => css.includes(".n"))).toHaveLength(sheets);
+    } finally {
+      scroller.remove();
+    }
+  });
+
   it("trocar o html cancela um diagrama que ainda não começou a desenhar", async () => {
     ctl.mode = "pending";
     const [html, setHtml] = createSignal(doc("A", "B"));

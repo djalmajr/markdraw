@@ -9,7 +9,7 @@ const NOTHING = "data:,";
 
 /** These load what they name. Any other attribute can only name a file in a style. */
 const ADDRESS = /^(?:src|srcset|poster|background|data|(?:xlink:)?href)$/i;
-const TEXT = /^(?:alt|title|id|class|name|lang|dir|cite|label|value|placeholder|width|height|(?:aria|data)-.*)$/i;
+const TEXT = /^(?:alt|title|id|class|name|lang|dir|cite|label|value|placeholder|width|height|(?:aria|data)-.*|d|points|transform|viewbox)$/i;
 /** The marks of such an address, or of another way to write one. */
 const MARKS = /asset|[%\\\t\n\r\f]|[^\0-\x7f]/i;
 const ESCAPE = /\\(?:([\da-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\r\n|([^]))/gi;
@@ -40,18 +40,11 @@ export function namesLocalFile(text: string): boolean {
     [plain, plain.replace(/[\t\n\r\f]/g, "")].some((line) => line.split(/[\s"'(),]+/).some(isLocalFile)));
 }
 
-/** In the source of a diagram, where a label can have the word alone. What the
- *  source hides in another way is taken out of the drawing. */
-const IN_DIAGRAM = /(?:asset:|https?:\/\/asset\.page\.localhost)\/[^\s"'<>()]*/gi;
-
-/** Takes such addresses out of the clean nodes of a document. */
+/** Takes such addresses out of the clean nodes of a document. The source of a
+ *  diagram stays as it is written: a label can speak of such an address. Its
+ *  drawing comes here before it is on the page. */
 export function dropLocalFiles(nodes: ParentNode): void {
   for (const el of nodes.querySelectorAll("*")) {
-    if (el.matches("div.mermaid, div.kroki")) {
-      const source = el.textContent ?? "";
-      const without = source.replace(IN_DIAGRAM, NOTHING);
-      if (without !== source) el.textContent = without;
-    }
     if (/^style$/i.test(el.localName) && namesLocalFile(el.textContent ?? "")) el.textContent = "";
     // A link loads with a click, which the app answers.
     const isLink = /^(?:a|area)$/i.test(el.localName);
