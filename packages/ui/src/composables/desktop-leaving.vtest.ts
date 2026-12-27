@@ -699,7 +699,7 @@ describe("the mounted app, its drawings and its exit", () => {
         for (const pane of [0, 1]) Object.assign(guest(pane), { getScene: async () => ({ elements: [] }) });
         const first = await generated("append");
         expectAppended(first, drawing());
-        for (const pane of [0, 1]) expect(guest(pane).drawingData).toEqual({ elements: first.elements, appState: APP_STATE, files: FILES });
+        for (const pane of [0, 1]) expect(guest(pane).drawingData).toEqual({ elements: first.elements, appState: APP_STATE, files: expect.objectContaining(FILES) });
         expectAppended(await generated("append"), drawing({ elements: first.elements }));
       }, APP_TIMEOUT);
 

@@ -45,6 +45,15 @@ describe("extractLinks", () => {
       .toEqual(["other.adoc"]);
   });
 
+  it("leaves out an include that is outside the open folder, and keeps the one after it", () => {
+    expect(extractLinks("include::../../b.adoc[]\ninclude::/../b.adoc[]\ninclude::../c.adoc[]", "docs/doc.adoc"))
+      .toEqual(["c.adoc"]);
+  });
+
+  it("keeps a link with more steps back than folders: the rule is of the includes", () => {
+    expect(extractLinks("[b](../../b.md)\nxref:../../c.adoc[]", "docs/doc.adoc")).toEqual(["b.md", "c.adoc"]);
+  });
+
   it("extracts the target of an asciidoc include::", () => {
     // Mutation: ignoring `include::` would miss the canonical way
     // adoc docs compose modular content.

@@ -243,3 +243,22 @@ it("F5 descarta o clique se o foco mudar durante a espera, mesmo com a mesma aba
   expect(right.tabs.getActiveTab()?.filePath).toBe(f.from.path);
   expect(f.state.pendingFragment()).toBeNull();
 });
+
+// The host decides what is outside: it needs the path as the document has it.
+it.each([
+  ["README.md", "..", ".."], ["README.md", "../", ".."], ["README.md", "../x", "../x"], ["README.md", "../../x.md", "../../x.md"],
+  ["README.md", "./..", ".."], ["README.md", "a/../../x.md", "../x.md"], ["README.md", ".", ""], ["README.md", "./", ""],
+  ["README.md", "%2e%2e/x.md", "%2e%2e/x.md"],
+  ["docs/deep/a.md", "..", "docs"], ["docs/deep/a.md", "../../../x.md", "../x.md"], ["docs/deep/a.md", "../b.md", "docs/b.md"],
+  ["docs/a.adoc", "../../x.html", "../x.adoc"], ["docs/a.adoc", "../../x.adoc", "../x.adoc"],
+  ["../two/a.md", "../b.md", "../b.md"], ["../a.md", "../b.md", "../../b.md"],
+  ["docs/a.md", "/whole/x.md", "/whole/x.md"], ["docs/a.md", "file:///whole/x.md", "file:///whole/x.md"],
+])("in %s, a link to %s leads to %s", async (currentFilePath, href, expected) => {
+  const onNavigate = vi.fn();
+  const { container } = render(() => (
+    <Preview {...defaults} html={`<p><a id="xref" href="${href}#part">Link</a></p>`} currentFilePath={currentFilePath} onNavigate={onNavigate} />
+  ));
+  await waitFor(() => expect(container.querySelector("a#xref")).not.toBeNull());
+  container.querySelector<HTMLElement>("a#xref")!.click();
+  expect(onNavigate.mock.calls).toEqual([[expected, "part"]]);
+});

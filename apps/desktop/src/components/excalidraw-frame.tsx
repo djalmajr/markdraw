@@ -11,7 +11,7 @@ import { useLocale } from "@markdraw/i18n/solid";
 import type { ExcalidrawScene } from "@markdraw/ui/composables/ai-context.ts";
 import { heldInDiagram } from "@markdraw/ui/lib/held-address.ts";
 import { PaneNotice } from "@markdraw/ui/components/pane-notice.tsx";
-import { createDrawingGuard, drawingFiles, parseDrawing, type DrawingContent } from "./drawing-files.ts";
+import { createDrawingGuard, createSceneMarks, drawingFiles, hasSameShapes, hasToldAll, isRecord, parseDrawing, type DrawingBoard, type DrawingContent } from "./drawing-files.ts";
 
 export interface Scene {
   appState?: Record<string, unknown>;
@@ -90,21 +90,30 @@ interface ExcalidrawFrameProps {
   onOpenFailed?: () => void;
 }
 
-/** What the canvas fills in or counts by itself when it opens a drawing. */
-const BOOKKEEPING = new Set(["index", "updated", "version", "versionNonce"]);
+type Settings = Record<string, unknown>;
 
-const isShape = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+/** The settings that are of the drawing, with what a new canvas of Excalidraw has.
+ *  The others that a file can have (scroll, zoom, theme, selection) are the view of
+ *  the person. */
+const NEW_CANVAS: Settings = { viewBackgroundColor: "#ffffff", gridSize: 20, gridStep: 5, gridModeEnabled: false };
 
-/** Do the two lists hold the same shapes? `before` can come from a file, which may
- *  leave out what the canvas then completes. */
-function hasSameShapes(before: readonly unknown[], after: readonly unknown[]): boolean {
-  const plain = (value: unknown) => JSON.stringify(Array.isArray(value) && value.length === 0 ? null : value ?? null);
-  const kept = before.filter((shape) => !(isShape(shape) && shape.isDeleted));
-  return kept.length === after.length && kept.every((shape, at) => {
-    const now = after[at];
-    return isShape(shape) && isShape(now) && Object.keys(shape).every((key) =>
-      BOOKKEEPING.has(key) || !(key in now) || plain(shape[key]) === plain(now[key]));
-  });
+const settingsOf = ({ appState = {} }: Scene): Settings =>
+  Object.fromEntries(Object.entries(appState).filter(([key]) => Object.hasOwn(NEW_CANVAS, key)));
+
+/** A scene that somebody else wrote, for a canvas that shows an older one. The page
+ *  keeps every setting that is not in `settings`. */
+function forOpenCanvas(scene: Scene, settings: Settings): Scene {
+  return {
+    ...scene,
+    appState: settings,
+    // The page takes shapes of version 1 with no index for a new diagram of the
+    // assistant, and an undo would then bring the older drawing back.
+    elements: scene.elements?.map((shape) => {
+      if (!isRecord(shape) || shape.index != null) return shape;
+      const { version: _version, ...rest } = shape;
+      return rest;
+    }),
+  };
 }
 
 const RESERVED = new Set([
@@ -205,14 +214,16 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   const [scene, setScene] = createSignal<Scene | undefined>(undefined);
   const [problem, setProblem] = createSignal<string | null>(null);
   const guard = createDrawingGuard();
+  const marks = createSceneMarks<DrawingBoard>();
   /** Part of the drawing is only in the file, not on the canvas. */
   const [kept, setKept] = createSignal(false);
   /** Gives the canvas what it may have of a scene. */
   function show(whole: Scene) {
     const taken = guard.take(whole);
     shapes = taken.scene.elements ?? [];
+    saved = { ...saved, ...settingsOf(whole) };
     setKept(taken.kept);
-    setScene(taken.scene);
+    setScene(marks.give(taken.scene, file?.board()));
   }
   // Not a signal: `save` and the host handle need the value of this moment.
   let state: "loading" | "open" | { problem: string } = "loading";
@@ -220,6 +231,31 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   // the canvas reports every change the same way, whoever made it.
   let shapes: readonly unknown[] = [];
   let assistantWrites = false;
+  // The settings that the canvas got or told last. The page tells the background only
+  // with the next stroke, and the grid never: another value on the canvas is a choice
+  // of the person that is not in the file.
+  let saved = NEW_CANVAS;
+  let onCanvas: Settings = {};
+
+  async function ask(): Promise<"settled" | "busy" | "none"> {
+    const hasTold = await hasToldAll(async () => {
+      const now = await api.getScene();
+      onCanvas = settingsOf(now ?? {});
+      return now;
+    });
+    return typeof state === "object" ? "none" : hasTold ? "settled" : "busy";
+  }
+
+  /** Shows what somebody else, or the other pane, wrote. A choice that is not in the
+   *  file stays on the canvas, and the next stroke saves what the page tells of it. */
+  function follow(next: Scene) {
+    // The next stroke writes the background of the canvas: with none in the file, it
+    // must not be the one of the older file.
+    const theirs: Settings = { viewBackgroundColor: NEW_CANVAS.viewBackgroundColor, ...settingsOf(next) };
+    const isChosen = (key: string) => key in onCanvas && onCanvas[key] !== saved[key];
+    show(forOpenCanvas(next, Object.fromEntries(Object.entries(theirs).filter(([key]) => !isChosen(key)))));
+    saved = { ...saved, ...theirs };
+  }
 
   // The host's own reason to read the file again: the person chose what it has.
   const [reloads, setReloads] = createSignal(0);
@@ -232,6 +268,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
       path,
       (failedPath, message) => host.onSaveError?.(failedPath, message),
       () => setReloads((count) => count + 1),
+      { ask, follow },
     );
   onCleanup(() => {
     file?.close();
@@ -283,7 +320,8 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   );
 
   // Called by the guest (RPC) on every coalesced change.
-  const save = async (reported: Scene) => {
+  const save = async (report: Scene) => {
+    const { scene: reported, of, board } = marks.read(report);
     // A stroke made while the host writes stays in the queue: the host can fail.
     if (state !== "open" || (host.suppressSave && !file?.isTaken())) return { ok: true };
     // The theme on the canvas can be the one of the app: it is not for the file.
@@ -295,8 +333,12 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
       host.onScene?.(guard.giveBack(s));
       return { ok: true };
     }
-    // The queue adds what the file has and the page does not tell.
-    file.change(sceneToFile(guard.giveBack(s)));
+    // What the last scene replaced, or the person gave up.
+    if (of === "repeat") return { ok: true };
+    if (of === "last") saved = { ...saved, ...settingsOf(s) };
+    // The queue adds what the file has and the page does not tell. A stroke over the
+    // older board waits there: the page tells it again, on top of the new scene.
+    file.change(sceneToFile(guard.giveBack(s)), board);
     const edited = !assistantWrites && !hasSameShapes(shapes, s.elements ?? []);
     shapes = s.elements ?? [];
     if (edited) host.onEdit?.();

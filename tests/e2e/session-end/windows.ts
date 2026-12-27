@@ -198,7 +198,13 @@ await check("win32", "session-end", {
   "stubborn-server": withWindows(async (app, windows) => {
     const file = join(app.file, "..", "server");
     const config = { id: "stubborn", transport: "stdio", command: process.execPath, args: [join(import.meta.dir, "stubborn-server.mjs"), file] };
-    await app.bridge.invoke("ai_mcp_connect", { config });
+    // The bridge waits five seconds for a command. The first program of a cold runner
+    // can take more, and the answer of the app tells a slow start from an error.
+    const start = Date.now();
+    await app.read(`window.__connected = ""; window.__TAURI_INTERNALS__.invoke("ai_mcp_connect", ${JSON.stringify({ config })}).then((status) => { window.__connected = JSON.stringify(status); }, (error) => { window.__connected = "refused: " + error; }); return true;`);
+    const answer = String(await until("the answer about the server", 60_000, () => app.read("return window.__connected;")));
+    if (!answer.includes('"connected":true')) throw new Error(`the server after ${Date.now() - start} ms: ${answer}`);
+    console.log(`the server is connected after ${Date.now() - start} ms`);
     await until("the program of the server", 20_000, () => existsSync(file));
     const pids = readFileSync(file, "utf8").split(" ").map(Number);
     const isRunning = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };

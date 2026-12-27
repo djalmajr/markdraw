@@ -131,7 +131,7 @@ describe("collectIncludes — layered batch reads", () => {
     expect(batches).toEqual([["x.adoc", "y.adoc", "z.adoc"], ["nested.adoc"]]);
   });
 
-  it("resolves `..` and absolute targets per including file and never leaves the root", async () => {
+  it("resolves `..` and absolute targets per including file, and does not ask for one that leaves the root", async () => {
     const tree: Record<string, string> = {
       "docs/guide/a.adoc": "include::../shared/b.adoc[]\ninclude::/top.adoc[]\ninclude::../../../../escape.adoc[]",
       "docs/shared/b.adoc": "include::./c.adoc[]",
@@ -154,7 +154,6 @@ describe("collectIncludes — layered batch reads", () => {
       "docs/guide/a.adoc",
       "docs/shared/b.adoc",
       "top.adoc",
-      "escape.adoc", // pop() past the root clamps at the root, same as before
       "docs/shared/c.adoc",
     ]);
   });

@@ -1,13 +1,13 @@
 import { type Accessor } from "solid-js";
 import type { FSEntry, QualifiedPath } from "@markdraw/core/types.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
-import { documentRootId } from "@markdraw/ui/composables/create-pane-store.ts";
+import { documentRootId, type PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabStore } from "@markdraw/ui/composables/create-tab-store.ts";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import * as m from "@markdraw/i18n";
 import { invoke } from "./chaos-invoke.ts";
-import { readFileContent, readTree } from "./fs.ts";
-import { resolveNavigationTarget } from "./navigation-target.ts";
+import { readFileContent } from "./fs.ts";
+import { resolveNavigationTarget, resolveWrittenTarget } from "./navigation-target.ts";
 
 interface NavigationDeps {
   loadFileContent: (entry: FSEntry, pushHistory?: boolean, force?: boolean, rootId?: string) => Promise<void>;
@@ -28,17 +28,21 @@ interface NavigationDeps {
   onOpenFile: (entry: FSEntry, rootId: string, pinned: boolean, pushHistory: boolean) => void | Promise<void>;
   /** Adds a folder to the open ones, or selects it when it is open. Tells if it is open now. */
   onOpenFolder?: (path: string) => Promise<boolean>;
-  /** Asks the person (`confirm` of confirm-dialog.tsx). Without it, a link of a
-   *  reply never leaves the open folders. */
+  /** Asks the person (`confirm` of confirm-dialog.tsx). Without it, no link of a
+   *  reply, and none to a folder, leaves the open folders. */
   confirm?: (question: { title: string; description: string; confirmLabel: string }) => Promise<boolean>;
 }
 
-/** Where a link of a reply of the assistant leads (`reply_link.rs`). */
+/** Where a link leads: one of a reply of the assistant, or one of a document that
+ *  the tree does not list (`reply_link.rs`). */
 interface ReplyLinkDestination {
   /** The whole real path. */
   path: string;
   folder: boolean;
   exists: boolean;
+  /** False when it is on a drive or a server that waits for the answer of the
+   *  person: `exists` says nothing then. */
+  looked: boolean;
   /** In one of the open folders. */
   inside: boolean;
   /** From the folder at `root` in the list; null when none of them can name it. */
@@ -71,17 +75,26 @@ export function visiblePath(path: string): string {
   return RIGHT_TO_LEFT.test(shown) ? shown.replace(/[\\/]/g, "\u200E$&\u200E") : shown;
 }
 
-function questionAbout({ folder, path, place }: ReplyLinkDestination) {
-  const shown = { path: visiblePath(path) };
-  // The app shows a file from an open folder. One that no open folder can reach
-  // takes its own folder with it, and the person must know.
-  const file = place ? m.reply_link_file(shown) : m.reply_link_file_and_folder(shown);
-  return {
-    title: folder ? m.reply_link_folder_title() : m.reply_link_file_title(),
-    description: folder ? m.reply_link_folder(shown) : file,
-    confirmLabel: m.reply_link_open(),
+type Question = (found: ReplyLinkDestination) => { title: string; description: string; confirmLabel: string };
+
+function questionWith(texts: Record<"file" | "fileAndFolder" | "folder", (shown: { path: string }) => string>): Question {
+  return ({ folder, path, place }) => {
+    // The app shows a file from an open folder. One that no open folder can reach
+    // takes its own folder with it, and the person must know.
+    const file = place ? texts.file : texts.fileAndFolder;
+    return {
+      title: folder ? m.reply_link_folder_title() : m.reply_link_file_title(),
+      description: (folder ? texts.folder : file)({ path: visiblePath(path) }),
+      confirmLabel: m.reply_link_open(),
+    };
   };
 }
+const askAboutReplyLink = questionWith({
+  file: m.reply_link_file, fileAndFolder: m.reply_link_file_and_folder, folder: m.reply_link_folder,
+});
+const askAboutDocumentLink = questionWith({
+  file: m.document_link_file, fileAndFolder: m.document_link_file_and_folder, folder: m.document_link_folder,
+});
 
 /** Preview maps AsciiDoc's generated `.html` xref links back to `.adoc`.
  *  If that document is absent, try the literal `.html` file before failing. */
@@ -112,97 +125,107 @@ export function createNavigation(deps: NavigationDeps) {
     await onOpenFile(entry, rootId, false, true);
   }
 
-  /** Try a single candidate path in the tree, then on the filesystem.
-   *  Returns true when the navigation was handled (including a directory
-   *  opened as a new root). */
-  async function tryOpenTarget(targetPath: string, fragment: string | null, resolvedRootId?: string): Promise<boolean> {
-    // A link is relative to the document it is in, whatever folder the tree shows.
-    const currentRootId = documentRootId(state.paneManager.activePane());
-    const preferredRootId = resolvedRootId ?? currentRootId;
-
-    // Try finding in the current root first
-    if (preferredRootId) {
-      const entry = state.findEntryByPath(targetPath, preferredRootId);
-      if (entry && entry.kind === "file") {
-        await openTarget(entry, preferredRootId, fragment);
-        return true;
-      }
+  /** Try a single candidate path in the tree. */
+  async function openListed(targetPath: string, fragment: string | null, preferredRootId: string | null, onlyThere: boolean): Promise<boolean> {
+    // Try finding in the preferred root first, then in all roots
+    const others = onlyThere ? [] : state.rootsList().map((root) => root.id);
+    for (const rootId of [preferredRootId, ...others]) {
+      const entry = rootId ? state.findEntryByPath(targetPath, rootId) : null;
+      if (entry?.kind !== "file") continue;
+      await openTarget(entry, rootId!, fragment);
+      return true;
     }
-
-    // Try finding in all roots
-    for (const root of state.rootsList()) {
-      const entry = state.findEntryByPath(targetPath, root.id);
-      if (entry && entry.kind === "file") {
-        await openTarget(entry, root.id, fragment);
-        return true;
-      }
-    }
-
-    // Not in any tree -- try filesystem fallback using the current root
-    const fallbackRootId = preferredRootId ?? currentRootId;
-    const currentRootPath = fallbackRootId ? rootPaths().get(fallbackRootId) : null;
-    if (currentRootPath) {
-      // Try as directory first
-      try {
-        const absolutePath = `${currentRootPath}/${targetPath}`;
-        const entries = await readTree(absolutePath, state.showHiddenEntries());
-        // A successful readTree means a directory even when it is empty —
-        // read_dir rejects files before returning any entries.
-        state.addRoot({
-          collapsed: false,
-          entries,
-          id: absolutePath,
-          name: targetPath.includes("/")
-            ? targetPath.substring(targetPath.lastIndexOf("/") + 1)
-            : targetPath,
-        });
-        state.setSelectedRootId(absolutePath);
-        state.setSidebarVisible(true);
-        state.setSelectedFile(null);
-        state.setHtml("");
-        return true;
-      } catch {
-        // Not a directory
-      }
-
-      // Try as file
-      try {
-        const absolutePath = `${currentRootPath}/${targetPath}`;
-        await readFileContent(absolutePath);
-        const name = targetPath.includes("/")
-          ? targetPath.substring(targetPath.lastIndexOf("/") + 1)
-          : targetPath;
-        const syntheticEntry: FSEntry = { name, kind: "file", path: targetPath };
-        await openTarget(syntheticEntry, fallbackRootId!, fragment);
-        return true;
-      } catch {
-        // File doesn't exist at that path
-      }
-    }
-
     return false;
   }
 
-  async function handleNavigate(targetPath: string | QualifiedPath, fragment?: string | null) {
-    const ownerPaneId = state.paneManager.activePane().paneId;
+  /** The last link that was followed. A later click owns the screen. */
+  let lastLink = 0;
+
+  async function handleNavigate(targetPath: string | QualifiedPath, fragment: string | null = null) {
+    const turn = ++lastLink;
+    const pane = state.paneManager.activePane();
+    const ownerPaneId = pane.paneId;
     if (typeof targetPath !== "string") {
       const entry = state.findEntryByPath(targetPath.path, targetPath.rootId);
       if (entry?.kind === "file") {
-        state.setPendingFragment(fragment ?? null, ownerPaneId);
-        await openTarget(entry, targetPath.rootId, fragment ?? null);
+        state.setPendingFragment(fragment, ownerPaneId);
+        await openTarget(entry, targetPath.rootId, fragment);
       } else {
         showToast({ title: "File not found", description: targetPath.path, duration: 4000 });
       }
       return;
     }
 
-    state.setPendingFragment(fragment ?? null, ownerPaneId);
-    state.setPendingHtmlNavigation(ownerPaneId, null);
-    const resolved = resolveNavigationTarget(targetPath, rootPaths());
-    for (const candidate of linkedPaths(resolved.path)) {
-      if (await tryOpenTarget(candidate, fragment ?? null, resolved.rootId)) return;
+    // A link is relative to the document it is in, whatever folder the tree shows.
+    const documentRoot = documentRootId(pane);
+    let target = resolveWrittenTarget(targetPath, rootPaths(), documentRoot);
+    if (!target.stays) {
+      const { text, whole } = target;
+      if (whole === null) return notFound(visiblePath(text));
+      const look: Look = (approved) => linkDestination(linkedPaths(whole), documentRoot, approved);
+      const first = await look([]);
+      if (turn !== lastLink) return;
+      // `/docs/a.md` can be meant from the folder of the document too. It is so only
+      // when nothing has that whole path.
+      const beside = first.found?.looked && !first.found.exists ? besideDocument(text, pane, documentRoot) : null;
+      if (!beside) return followLink(turn, look, () => notFound(visiblePath(text)), fragment, askAboutDocumentLink, first);
+      target = { stays: true, exact: true, text: beside, path: beside, rootId: documentRoot! };
     }
-    notFound(resolved.path);
+
+    state.setPendingFragment(fragment, ownerPaneId);
+    state.setPendingHtmlNavigation(ownerPaneId, null);
+    const { exact, path, text } = target;
+    const rootId = target.rootId ?? documentRoot;
+    const asWritten = linkedPaths(text);
+    /** What a link in the disk leads to, on a drive that waits for the answer. */
+    let waiting: { look: Look; first: Seen } | null = null;
+    for (const [i, candidate] of linkedPaths(path).entries()) {
+      if (await openListed(candidate, fragment, rootId, exact)) return;
+
+      // Not in any tree: the disk tells if it is a folder.
+      const look: Look = (approved) => {
+        // As the document writes it first: the name of its own folder can be the
+        // name of an open one too.
+        const links = exact ? [] : [asWritten[i]!];
+        const named = target.rootId && rootPaths().get(target.rootId);
+        if (named) links.push(`${named}/${candidate}`);
+        return linkDestination(links, documentRoot, approved);
+      };
+      const first = await look([]);
+      if (turn !== lastLink) return;
+      if (first.found?.folder && first.found.exists) {
+        // The document stays on the screen: the part is not one of its own.
+        state.setPendingFragment(null, ownerPaneId);
+        return followLink(turn, look, () => notFound(path), null, askAboutDocumentLink, first);
+      }
+      if (first.found?.looked === false) waiting ??= { look, first };
+
+      // A file that the tree does not list. The text of the link stays in the open
+      // folder, so it opens also when a link in the disk leads out.
+      const rootPath = rootId && rootPaths().get(rootId);
+      if (!rootPath) continue;
+      try {
+        await readFileContent(`${rootPath}/${candidate}`);
+      } catch {
+        continue; // File doesn't exist at that path
+      }
+      if (turn !== lastLink) return;
+      const name = candidate.slice(candidate.lastIndexOf("/") + 1);
+      return openTarget({ name, kind: "file", path: candidate }, rootId, fragment);
+    }
+    if (turn !== lastLink) return;
+    if (!waiting) return notFound(path);
+    state.setPendingFragment(null, ownerPaneId);
+    return followLink(turn, waiting.look, () => notFound(path), fragment, askAboutDocumentLink, waiting.first);
+  }
+
+  /** A path that starts with `/`, from the folder of the document, when the tree
+   *  lists something there. */
+  function besideDocument(text: string, pane: PaneStore, documentRoot: string | null): string | null {
+    if (!text.startsWith("/") || documentRoot === null) return null;
+    const document = pane.tabs.getActiveTab()?.filePath ?? "";
+    const path = document.slice(0, document.lastIndexOf("/") + 1) + text.replace(/^\/+/, "");
+    return linkedPaths(path).some((one) => state.findEntryByPath(one, documentRoot)) ? path : null;
   }
 
   function notFound(description: string) {
@@ -225,8 +248,13 @@ export function createNavigation(deps: NavigationDeps) {
 
     const rootId = place && rootIds[place.root]!;
     if (found.folder) {
-      const inside = found.inside && place && rootPaths().get(rootId!);
-      return openFolder(!inside ? found.path : place.path ? `${inside}/${place.path}` : inside);
+      if (!found.inside || !place) return openFolder(found.path);
+      // It is open already: one more open folder would give the assistant and the
+      // index what they leave out of this one, as a hidden folder.
+      if (!state.showFolder({ rootId: rootId!, path: place.path })) {
+        showToast({ title: m.folder_link_hidden({ name: visiblePath(name(place.path)) }), duration: 4000 });
+      }
+      return Promise.resolve(true);
     }
     if (rootId) return openFile(place.path, rootId);
 
@@ -237,35 +265,34 @@ export function createNavigation(deps: NavigationDeps) {
     return openFolder(parent).then((open) => open && openFile(name(path), parent));
   }
 
-  let lastReplyLink = 0;
-  /** Opens what a reply of the assistant links to. Nobody wrote that link on
-   *  purpose, so what is outside the open folders is asked about first, by its
-   *  real path. The path is looked at again after the answer, and one that leads
-   *  elsewhere by then is a new question: what opens is what was asked. Between
-   *  that last look and the read of the file, only the disk can tell. */
-  async function handleReplyLink(targetPath: string, fragment: string | null = null) {
-    const turn = ++lastReplyLink;
+  /** What the disk says of a link, and the open folders that it was asked with. */
+  interface Seen { found: ReplyLinkDestination | null; rootIds: string[] }
+  /** Looks at the disk; `approved` are the paths that the person said to open. */
+  type Look = (approved: string[]) => Promise<Seen>;
+
+  async function linkDestination(links: string[], rootId: string | null, approved: string[]): Promise<Seen> {
+    const paths = rootPaths();
+    const rootIds = [...paths.keys()];
+    const base = rootIds.indexOf(rootId ?? "");
+    try {
+      const found = await replyLinkDestination({ roots: [...paths.values()], base: base < 0 ? null : base, links, approved });
+      return { found, rootIds };
+    } catch (error) {
+      console.error("Failed to follow a link:", error);
+      return { found: null, rootIds };
+    }
+  }
+
+  /** Opens what a link leads to. What is outside the open folders is asked about
+   *  first, by its real path. The path is looked at again after the answer, and one
+   *  that leads elsewhere by then is a new question: what opens is what was asked.
+   *  Between that last look and the read of the file, only the disk can tell. */
+  async function followLink(turn: number, look: Look, nothingThere: () => void, fragment: string | null, ask: Question, first?: Seen) {
     const approved: ReplyLinkDestination[] = [];
-    for (;;) {
-      const paths = rootPaths();
-      const rootIds = [...paths.keys()];
-      const resolved = resolveNavigationTarget(targetPath, paths);
-      const base = rootIds.indexOf(resolved.rootId ?? documentRootId(state.paneManager.activePane()) ?? "");
-      const nothingThere = () => notFound(visiblePath(resolved.path));
-      let found: ReplyLinkDestination | null;
-      try {
-        found = await replyLinkDestination({
-          roots: [...paths.values()],
-          base: base < 0 ? null : base,
-          links: linkedPaths(resolved.path),
-          approved: approved.map(({ path }) => path),
-        });
-      } catch (error) {
-        console.error("Failed to follow a link of a reply:", error);
-        found = null;
-      }
+    for (let seen = first; ; seen = undefined) {
+      const { found, rootIds } = seen ?? await look(approved.map(({ path }) => path));
       // A later click owns the screen.
-      if (turn !== lastReplyLink) return;
+      if (turn !== lastLink) return;
       if (!found) return nothingThere();
       const { folder, inside, path, place } = found;
       const asked = approved.some((one) => one.path === path && one.folder === folder && !one.place === !place);
@@ -273,9 +300,20 @@ export function createNavigation(deps: NavigationDeps) {
         if (!found.exists || !(await openPlace(found, rootIds, fragment))) nothingThere();
         return;
       }
-      if (!(await confirm?.(questionAbout(found)))) return;
+      if (!(await confirm?.(ask(found)))) return;
       approved.push(found);
     }
+  }
+
+  /** Opens what a reply of the assistant links to. Nobody wrote that link on
+   *  purpose, so its real path decides, also of a file. */
+  async function handleReplyLink(targetPath: string, fragment: string | null = null) {
+    const resolve = () => resolveNavigationTarget(targetPath, rootPaths());
+    const look: Look = (approved) => {
+      const { path, rootId } = resolve();
+      return linkDestination(linkedPaths(path), rootId ?? documentRootId(state.paneManager.activePane()), approved);
+    };
+    await followLink(++lastLink, look, () => notFound(visiblePath(resolve().path)), fragment, askAboutReplyLink);
   }
 
   function navigateToStackEntry(newIdx: number) {

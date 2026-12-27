@@ -2,6 +2,7 @@
 //! the page asks the person before it opens what is outside the open folders.
 //! Whether it is outside is decided here, on the real path: the text of a link
 //! says nothing about links in the disk, `..` or the case of the letters.
+//! A link of a document asks here too, when it is not a file that the tree lists.
 //!
 //! Nothing here reads a file or lists a folder. A drive or a server that no open
 //! folder is on, and that the person did not approve yet, is not even looked at.
@@ -31,6 +32,9 @@ pub struct Destination {
     /// A folder, or what looks like one when nothing is there.
     folder: bool,
     exists: bool,
+    /// False when it is on a drive or a server that waits for the approval of the
+    /// person: `exists` says nothing then.
+    looked: bool,
     /// In one of the open folders.
     inside: bool,
     /// None when no open folder can name it: another drive, or no folder open.
@@ -227,6 +231,7 @@ impl Folders<'_> {
                 None => real.extension().is_none(),
             },
             exists: found.is_some(),
+            looked,
             inside,
             place: place.or_else(outside),
             spelled,
@@ -407,6 +412,7 @@ mod tests {
                 "{link}"
             );
             assert_eq!(found.spelled, None, "{link}");
+            assert!(found.looked, "{link}");
         }
         let folder = disk.go(&["vault"], "../other");
         assert_eq!(
@@ -570,11 +576,11 @@ mod tests {
             [json("docs/note.md"), json("../other")],
             [
                 serde_json::json!({
-                    "path": disk.at("vault/docs/note.md"), "folder": false, "exists": true, "inside": true,
+                    "path": disk.at("vault/docs/note.md"), "folder": false, "exists": true, "looked": true, "inside": true,
                     "place": { "root": 0, "path": "docs/note.md" }, "spelled": "docs/note.md",
                 }),
                 serde_json::json!({
-                    "path": disk.at("other"), "folder": true, "exists": true, "inside": false,
+                    "path": disk.at("other"), "folder": true, "exists": true, "looked": true, "inside": false,
                     "place": { "root": 0, "path": "../other" }, "spelled": null,
                 }),
             ]
@@ -658,8 +664,8 @@ mod tests {
         ] {
             let found = disk.go(&["vault"], link);
             assert_eq!(
-                (found.inside, found.exists, found.place),
-                (false, false, None),
+                (found.inside, found.exists, found.looked, found.place),
+                (false, false, false, None),
                 "{link}"
             );
             assert_eq!(found.path, path);
