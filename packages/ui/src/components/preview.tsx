@@ -1012,18 +1012,25 @@ export function Preview(props: PreviewProps) {
       const onDown = (ev: MouseEvent) => {
         if (!closestInApp(ev.target as HTMLElement, ".img-size-menu")) close();
       };
+      // The keyboard went on somewhere else, as with Ctrl+1 and Ctrl+2.
+      const onLeave = (ev: Event) => {
+        if (!closestInApp(ev.target as HTMLElement, ".img-size-menu")) close();
+      };
       const onKey = (ev: KeyboardEvent) => {
         if (ev.key === "Escape") close();
+        else onLeave(ev);
       };
       const t = setTimeout(() => {
         document.addEventListener("mousedown", onDown, true);
         document.addEventListener("keydown", onKey);
+        document.addEventListener("focusin", onLeave);
         window.addEventListener("scroll", close, { capture: true, passive: true });
       }, 0);
       return () => {
         clearTimeout(t);
         document.removeEventListener("mousedown", onDown, true);
         document.removeEventListener("keydown", onKey);
+        document.removeEventListener("focusin", onLeave);
         window.removeEventListener("scroll", close, { capture: true } as EventListenerOptions);
       };
     },

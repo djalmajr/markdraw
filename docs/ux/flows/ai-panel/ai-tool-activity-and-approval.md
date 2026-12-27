@@ -23,6 +23,7 @@ coverage:
   - `packages/ui/src/composables/desktop-ai-secrets.vtest.ts`
   - `tests/e2e/tauri/generated-diagram-keeps-pictures.e2e.ts`
   - `tests/e2e/tauri/drawing-first-stroke-and-undo.e2e.ts`
+  - `tests/e2e/tauri/drawing-after-failed-diagram.e2e.ts`
 files:
   - packages/ui/src/components/ai-message.tsx
   - packages/ui/src/components/ai-tool-approval.tsx
@@ -63,6 +64,10 @@ Deixar o assistente ler o workspace mantendo o controle sobre as ações.
 10. No cartão, uma senha ou chave que o aplicativo reconhece aparece como será usada: numa ferramenta do aplicativo, o valor real, que é o que vai para o arquivo; na de um servidor MCP, o marcador `[secret-…]`, que é o que o servidor recebe.
 11. **Pedir um diagrama em um desenho que já existe** (com o mock: `#mock-tool app__excalidraw_generate {"path": "a.excalidraw", "mode": "append", "spec": {"nodes": [{"id": "a", "lane": "l", "title": "A"}], "edges": []}}`) → as formas novas ficam abaixo das que estavam lá, e o arquivo mantém as imagens, o fundo, a grade e o tema. Com `"mode": "replace-all"`, as formas e as imagens saem, e o fundo, a grade e o tema ficam.
     - Com o desenho aberto: **pressionar `Ctrl+Z` uma vez** → sai só o que o assistente desenhou, e volta o que ele tirou, com as imagens. `Ctrl+Shift+Z` traz o diagrama de novo. Um traço feito depois do diagrama é outro passo. O arquivo acompanha.
+    - **Desenhar enquanto o diagrama é gerado, e a geração falha** → o traço é salvo sozinho. Fechar a aba antes disso pergunta.
+    - **Outro programa muda o arquivo, e a pessoa tem um traço que ainda não foi salvo** → o diagrama não é gravado, e a faixa do desenho pergunta qual versão fica. Vale em qualquer ordem, também com o disco lento.
+    - **Outro programa muda o arquivo, e a pessoa não desenhou nada** → com `"mode": "append"`, o diagrama entra abaixo do que o arquivo tem agora. Com `"mode": "replace-all"`, nada é gravado: o desenho mostra a mudança, e pedir de novo a substitui.
+    - Se a última gravação do desenho não termina em alguns segundos, ou o disco não responde à leitura do arquivo em 2 segundos, a geração desiste sem gravar nada, e um aviso diz que o desenho não foi salvo porque o disco não respondeu.
 
 ## Resultado esperado
 A atividade de cada ferramenta fica visível e a aprovação decide exatamente uma vez, seja aceitando, seja negando.

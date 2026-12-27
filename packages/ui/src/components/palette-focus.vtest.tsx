@@ -6,7 +6,10 @@ import { AboutDialog } from "./about-dialog.tsx";
 import { CommandPalette } from "./command-palette.tsx";
 import { FindInFiles } from "./find-in-files.tsx";
 import { QuickOpen } from "./quick-open.tsx";
+import { focusPane } from "./pane-focus.ts";
+import type { PaneManager } from "../composables/create-pane-manager.ts";
 import { ShortcutsHelp } from "./shortcuts-help.tsx";
+import { UpdateAvailableDialog } from "./update-available-dialog.tsx";
 import { SettingsDialog } from "./settings-dialog.tsx";
 import {
   DropdownMenu,
@@ -280,6 +283,27 @@ describe("the focus after a dialog", () => {
     press("Enter");
     await closeDialog();
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("editor")));
+  });
+});
+
+describe("the focus after the notice of an update", () => {
+  it.each([true, false])("a pane was asked for: %s", async (asked) => {
+    const [open, setOpen] = createSignal(false);
+    app();
+    render(() => (
+      <UpdateAvailableDialog open={open()} version="2" currentVersion="1" onInstall={() => {}} onDismiss={() => setOpen(false)} />
+    ));
+    opener().focus();
+    setOpen(true);
+    flush();
+    const dialog = await screen.findByRole("alertdialog");
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    const other = screen.getByTestId("other-editor");
+    const panes = [{ focusTarget: () => other }];
+    if (asked) focusPane({ panes: () => panes, setActivePane: () => {} } as unknown as PaneManager, 0);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    press("Escape");
+    await waitFor(() => expect(document.activeElement).toBe(asked ? other : opener()));
   });
 });
 

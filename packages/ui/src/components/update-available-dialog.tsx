@@ -9,6 +9,7 @@ import {
   AlertDialogDescription,
   AlertDialogTitle,
 } from "./ui/alert-dialog.tsx";
+import { createDialogReturn } from "./palette-focus.tsx";
 import { Button } from "./ui/button.tsx";
 import { Progress } from "./ui/progress.tsx";
 
@@ -63,6 +64,7 @@ export interface UpdateAvailableDialogProps {
  * until ~60vh, then scrolls. Buttons are always visible.
  */
 export function UpdateAvailableDialog(props: UpdateAvailableDialogProps) {
+  const returnFocus = createDialogReturn(() => props.open);
   const renderedNotes = createMemo(() => {
     const notes = props.notes?.trim();
     return notes ? md.render(notes) : "";
@@ -87,7 +89,7 @@ export function UpdateAvailableDialog(props: UpdateAvailableDialogProps) {
         if (!open && !props.downloadProgress) props.onDismiss();
       }}
     >
-      <AlertDialogContent class="flex max-h-[80vh] w-full max-w-xl flex-col gap-0 overflow-hidden p-0">
+      <AlertDialogContent finalFocus={returnFocus} class="flex max-h-[80vh] w-full max-w-xl flex-col gap-0 overflow-hidden p-0">
         <header class="flex flex-col gap-1 border-b border-border px-6 py-4">
           <AlertDialogTitle class="text-lg font-semibold">
             {(useLocale(), m.update_available_title())}

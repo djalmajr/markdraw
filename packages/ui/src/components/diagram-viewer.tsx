@@ -1,6 +1,7 @@
 import { createSignal, Show, createEffect } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { createPanZoom } from "../composables/create-pan-zoom.ts";
+import { createPaletteFocus, keepTabInside } from "./palette-focus.tsx";
 import { ZoomControls } from "./zoom-controls.tsx";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
@@ -35,7 +36,10 @@ export function DiagramViewer(props: DiagramViewerProps) {
     return transformRef?.querySelector("svg") ?? null;
   }
 
+  createPaletteFocus(() => !!props.svg);
+
   function onKeyDown(e: KeyboardEvent) {
+    keepTabInside(e, canvasRef?.parentElement);
     if (e.key === "Escape") {
       e.preventDefault();
       props.onClose();

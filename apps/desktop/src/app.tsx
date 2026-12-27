@@ -173,7 +173,7 @@ import {
 } from "./components/excalidraw-frame.tsx";
 import { drawingFiles, withOpenDrawings } from "./components/drawing-files.ts";
 import { createDrawingNotices } from "./components/drawing-notice.ts";
-import { outsideChange, writeGeneratedDrawing } from "./components/generate-drawing.ts";
+import { writeGeneratedDrawing } from "./components/generate-drawing.ts";
 import { chatReadFailureToast, fileKind, isChatReadableFile, isSupportedFile } from "@markdraw/core/utils.ts";
 import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import { dedupeTokenLabel, excalidrawSceneToOutline, excalidrawSelectionToContext } from "@markdraw/ui/composables/ai-context.ts";
@@ -184,11 +184,13 @@ import { createAnchorNavigation, type AnchorIndexState } from "./lib/anchor-navi
 import { createAiChatFiles } from "@markdraw/ui/composables/create-ai-chat-files.ts";
 import { createDir, createFile, readFileByPath, readFileContent, writeFile } from "./lib/fs.ts";
 import { extractPdfText } from "./lib/pdf-text.ts";
+import { imageAddress } from "./lib/image-address.ts";
 import { fetchMediaBytes, fileAddress, routeMediaAsset } from "./lib/media-asset.ts";
 import {
   buildWorkspaceSymbols,
   type WorkspaceSymbol,
 } from "@markdraw/core/workspace-symbols.ts";
+import { focusPane } from "@markdraw/ui/components/pane-focus.ts";
 import { appShortcutAllowed, confirm, confirmThree, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { savedFileIndexTarget } from "./lib/index-target.ts";
 import { SCRATCH_ROOT_ID, isScratchPath, makeScratchEntry, type ScratchKind } from "./lib/scratch.ts";
@@ -202,6 +204,7 @@ import {
 import { setupTauriDnd } from "./lib/dnd.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
+import { listenToSystemQuit } from "./lib/system-quit.ts";
 import { draftQuestion, drawingSaveFailure, quitQuestion } from "./lib/unsaved-dialogs.ts";
 import { createTrayPreferenceSync, setupTray, showWindow } from "./lib/tray-native.ts";
 import { decideCloseAction } from "./lib/window-close.ts";
@@ -229,7 +232,7 @@ import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { setSecretFinder } from "@markdraw/ui/lib/held-address.ts";
 import { ChatAddressGuard } from "@markdraw/ui/components/ai-message.tsx";
 import { commandKeys } from "@markdraw/ui/components/palette-keys.tsx";
-import { selectedCreatePlace } from "@markdraw/ui/components/file-tree-selection.ts";
+import { selectedCreatePlace, setOpenedFolder } from "@markdraw/ui/components/file-tree-selection.ts";
 import { MCP_ID_TAKEN } from "@markdraw/ui/components/settings-dialog.tsx";
 import { createEntryHandler } from "./lib/create-entry.ts";
 import { CHANGED_ELSEWHERE } from "./lib/file-on-disk.ts";
@@ -1745,10 +1748,20 @@ export function App() {
     reading: (path) => folder.reading(path),
   });
 
+  /** For what opens a folder: it selects the folder, and the tree hears of it
+   *  also when that folder was the selected one already. */
+  const folderOpenerState: typeof state = {
+    ...state,
+    setSelectedRootId: ((rootId: string | null) => {
+      setOpenedFolder(rootId);
+      return state.setSelectedRootId(rootId);
+    }) as typeof state.setSelectedRootId,
+  };
+
   const navigation = createNavigation({
     loadFileContent: loader.loadFileContent,
     rootPaths,
-    state,
+    state: folderOpenerState,
     tabStore,
     onActivateTab: (tabId) => handleActivateTab(tabId),
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
@@ -1840,7 +1853,7 @@ export function App() {
   const folder = createFolder({
     rootPaths,
     setRootPaths,
-    state,
+    state: folderOpenerState,
     watcher,
     saveFailures,
     confirmDropText: (name) => confirm({
@@ -1857,6 +1870,7 @@ export function App() {
     onRootClosed: (rootId, pane) => tabActions.closeRootTabs(rootId, pane),
     onDocumentsBack: (paths) => { void refreshWatchedFiles(paths, "recursive"); },
     onFileRenamed: tabActions.renameOpenTab,
+    onTrashed: tabActions.closeTrashedTabs,
     confirmUnsavedRootClose,
     onRootCloseSaveFailed: (error, tab) => {
       // The root whose tab could not be saved stays open; name the file so
@@ -2032,6 +2046,7 @@ export function App() {
     isInstalling: () => useDownloadProgress()?.phase === "installing",
     exit,
   });
+  onSettled(() => listenToSystemQuit(leaving.systemQuit));
 
   // No system tray in dev — keeps the dev instance from cluttering the menu
   // bar / colliding with a running prod build (which owns the real tray).
@@ -2362,42 +2377,9 @@ export function App() {
     }
   }
 
-  /**
-   * Resolve a relative `<img>` src from the current document into a Tauri
-   * asset URL the webview can load. Returns `null` for already-absolute URLs
-   * (http(s)://, data:, file:) so they pass through untouched.
-   */
-  function resolveImageSrc(src: string): string | null {
-    // Already-absolute URL: leave it alone
-    if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return null;
-
-    const file = state.selectedFile();
-    const rootId = documentRootId(state.paneManager.activePane());
-    if (!file || !rootId) return null;
-    const rootPath = rootPaths().get(rootId);
-    if (!rootPath) return null;
-
-    // Resolve `src` against the current file's directory.
-    // Workspace-rooted absolute (`/foo/bar.png`) is treated as relative to
-    // the workspace root.
-    const fileDir = file.path.includes("/")
-      ? file.path.slice(0, file.path.lastIndexOf("/"))
-      : "";
-
-    let relativeFromRoot: string;
-    if (src.startsWith("/")) {
-      relativeFromRoot = src.slice(1);
-    } else {
-      const parts = fileDir ? fileDir.split("/") : [];
-      for (const part of src.split("/")) {
-        if (part === "..") parts.pop();
-        else if (part !== "" && part !== ".") parts.push(part);
-      }
-      relativeFromRoot = parts.join("/");
-    }
-
-    const absolutePath = `${rootPath}/${relativeFromRoot}`;
-    return fileAddress(absolutePath);
+  /** The address of an image that the document of `pane` shows. */
+  function resolveImageSrc(src: string, pane: PaneStore): string | null {
+    return imageAddress(src, pane, rootPaths());
   }
 
   /**
@@ -2725,30 +2707,23 @@ export function App() {
     }
 
     // A change still on its way to the file goes first, so `append` sees it and
-    // it cannot land after the new content. If the disk refuses it, `append`
-    // reads it from memory, and it stays there until the new content is written.
+    // it cannot land after the new content. If the disk refuses it or is slow,
+    // `append` takes it from memory, and it stays there until the new content is
+    // written.
     // Then saves of the (possibly open) target stay suppressed until the reload.
     await drawingFiles.saveFile(target.absPath);
-    const refusal = await outsideChange(target, mode);
-    if (refusal) return { ok: false, error: refusal };
     setExcalidrawSavesSuppressed([target.absPath], true);
     const written = await writeGeneratedDrawing(
       target,
       { appState: built.scene.appState, elements: built.elements },
       mode,
-      {
-        createFile,
-        readFileByPath: async (root, relative) =>
-          drawingFiles.unsaved(target.absPath) ?? readFileByPath(root, relative),
-        writeFile,
-      },
+      { createFile, readFileByPath, writeFile },
     );
     if (!written.ok) {
       setExcalidrawSavesSuppressed([target.absPath], false);
       drawingFiles.handBack(target.absPath);
       return written;
     }
-    drawingFiles.replaced(target.absPath);
     const { created } = written;
     let opened = false;
 
@@ -2788,6 +2763,7 @@ export function App() {
       rootPath: recentFile.rootPath,
     });
     const opened = await folder.openFolderPath(recentFile.rootPath);
+    setOpenedFolder(null); // the person opens the file, not its folder
     if (!opened) {
       state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);
       state.handleRemoveRecentFolder(recentFile.rootPath);
@@ -3467,7 +3443,7 @@ export function App() {
         shortcut: commandKeys("view.focusFirstPane"),
         when: () => state.paneManager.panes().length > 1,
         run: () => {
-          state.paneManager.setActivePane(0);
+          focusPane(state.paneManager, 0);
         },
       },
       {
@@ -3477,7 +3453,7 @@ export function App() {
         shortcut: commandKeys("view.focusSecondPane"),
         when: () => state.paneManager.panes().length > 1,
         run: () => {
-          state.paneManager.setActivePane(1);
+          focusPane(state.paneManager, 1);
         },
       },
       {
@@ -4120,12 +4096,12 @@ export function App() {
         "view.focusFirstPane": (ev) => {
           if (state.paneManager.panes().length < 2) return;
           ev.preventDefault();
-          state.paneManager.setActivePane(0);
+          focusPane(state.paneManager, 0);
         },
         "view.focusSecondPane": (ev) => {
           if (state.paneManager.panes().length < 2) return;
           ev.preventDefault();
-          state.paneManager.setActivePane(1);
+          focusPane(state.paneManager, 1);
         },
         "view.toggleReaderMode": (ev) => {
           ev.preventDefault();
@@ -4374,34 +4350,10 @@ export function App() {
           confirmLabel: m.tree_move_to_trash(),
         });
         if (confirmed) {
-          // Close ALL tabs for deleted files (including duplicates)
-          const pane = state.paneManager.activePane();
-          const tabsToClose = pane.tabs.tabs().filter((t) =>
-            t.rootId === rootId && (
-              t.filePath === entry.path ||
-              (entry.kind === "directory" && t.filePath.startsWith(entry.path + "/"))
-            ),
-          );
-          // A drawing shown in another pane closes too: its canvas would stay
-          // on screen with nowhere to save.
-          const drawingsElsewhere = state.paneManager.panes()
-            .filter((other) => other !== pane)
-            .map((other) => ({
-              pane: other,
-              tabs: other.tabs.tabs().filter((t) =>
-                t.rootId === rootId && fileKind(t.filePath) === "excalidraw" && (
-                  t.filePath === entry.path ||
-                  (entry.kind === "directory" && t.filePath.startsWith(entry.path + "/"))
-                ),
-              ),
-            }));
-          await drawings.delete(entry, rootId);
-          // Text that is not in the Trash stays, with its notice.
-          const unsaved = openCopiesWhere([pane], (tab) => tabsToClose.some(({ id }) => id === tab.id)).filter((copy) => copy.unsaved);
-          tabActions.closeTabs(pane, tabsToClose.map((tab) => tab.id).filter((id) => !unsaved.some((copy) => copy.tab.id === id)));
-          for (const other of drawingsElsewhere) {
-            if (other.tabs.length > 0) tabActions.closeTabs(other.pane, other.tabs.map((tab) => tab.id));
-          }
+          // When it did not happen, the tabs stay: `onTrashed` closes them.
+          await drawings.delete(entry, rootId).catch((error: unknown) => {
+            console.error("Failed to move to the Trash:", error);
+          });
         }
       }}
       resolveImageSrc={resolveImageSrc}

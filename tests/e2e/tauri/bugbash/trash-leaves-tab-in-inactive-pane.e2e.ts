@@ -1,14 +1,12 @@
-// Bugbash F5 (stage C2 triage): trashing a file left its editor tab
-// open, showing the raw OS error "Error converting file: No such
-// file or directory (os error 2)". Verdict: app defect, conditional
-// on a second pane. The finding's steps as written (single pane)
-// close the tab correctly (probe run 3, single-pane control); the
-// explore run had a split pane open — the desktop onDelete handler
-// (apps/desktop/src/app.tsx) only closes tabs in the ACTIVE pane
-// (`state.paneManager.activePane()`), so a tab in the inactive pane
-// survives. This repro therefore includes the split precondition
-// the explore run actually had. Expected failure until fixed;
-// tagged `bugbash`.
+// Bugbash F5 (MRK-47): a file moved to the Trash left its tab in the pane that
+// was not active, and that tab showed the raw error of the file system. Only the
+// tabs of the active pane closed. The explore run had the split open, so the
+// case needs it too.
+//
+// Every tab of what left closes now, in the two panes. The other cases (a folder,
+// a file still loading, text not saved, a Trash that fails) are in
+// packages/ui/src/composables/desktop-tab-actions.vtest.ts, and the text not
+// saved, with the real Trash, in ../typing-after-the-trash.e2e.ts.
 import { cpSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,7 +73,6 @@ describe("bugbash F5 trash with split editor", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F5 app defect: onDelete closes only the active pane's tabs; the inactive pane keeps a tab pointing at the trashed file",
     },
     async ({ screen, tauri, wsRoot }) => {
       // Create tab-b.md; it opens in pane 1.
@@ -117,8 +114,13 @@ describe("bugbash F5 trash with split editor", () => {
         .poll(() => existsSync(join(wsRoot, "tab-b.md")))
         .toBe(false);
 
-      // Correct behaviour: no tab anywhere points at the trashed file.
-      await expect.poll(readTabNames).not.toContain("tab-b.md");
+      // No tab anywhere points at the file that left, and no pane shows its error.
+      await expect.poll(readTabNames).toEqual([]);
+      expect(
+        await tauri.evalJs(
+          `(() => /os error|Error converting/.test(document.querySelector('[data-pane-index="0"]').textContent))()`,
+        ),
+      ).toBe(false);
     },
   );
 });

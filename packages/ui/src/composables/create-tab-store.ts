@@ -119,7 +119,9 @@ export interface TabStore {
   getTab(tabId: TabId): TabState | undefined;
   /** The tab showing a file: the one with the canonical id, else a tab of that
    *  root and path whose id carries a suffix (a tab moved onto the path while
-   *  another held the name, or a duplicate). The active one wins among several. */
+   *  another held the name, or a duplicate). The active one wins among several.
+   *  It sees the tabs opened earlier in the same event, so it is for a handler:
+   *  it tracks nothing. */
   findTabByFile(filePath: string, rootId: string): TabState | undefined;
   getActiveTab(): TabState | undefined;
   getDirtyTabs(): TabState[];
@@ -183,6 +185,25 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   const closedTabsStack: TabState[] = [];
   const MAX_CLOSED_TABS = 20;
 
+  // A write is only published at the flush, and one event can make several calls:
+  // what a call decides (is the file open, which tab takes its place, what stays
+  // selected) comes from the lists with the writes that still wait. Only the
+  // updater of a signal sees those; to give back the same value writes nothing.
+  // The pane is the exception: its text is of the tab that is published as active.
+  function latestTabs(): TabState[] {
+    let latest: TabState[] = [];
+    setTabList((tabs) => (latest = tabs));
+    return latest;
+  }
+
+  function latestActiveId(): TabId | null {
+    let latest: TabId | null = null;
+    setActiveId((id) => (latest = id));
+    return latest;
+  }
+
+  const latestTab = (tabId: TabId) => latestTabs().find((tab) => tab.id === tabId);
+
   function selectActiveTab(tabId: TabId | null): void {
     setActiveId(tabId);
     if (tabId !== null) setActivationVersion((version) => version + 1);
@@ -193,10 +214,10 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   }
 
   function findTabByFile(filePath: string, rootId: string): TabState | undefined {
-    const canonical = getTab(makeTabId(rootId, filePath));
-    if (canonical) return canonical;
-    const same = tabList().filter((t) => t.rootId === rootId && t.filePath === filePath);
-    return same.find((t) => t.id === activeId()) ?? same[0];
+    const same = latestTabs().filter((t) => t.rootId === rootId && t.filePath === filePath);
+    const canonicalId = makeTabId(rootId, filePath);
+    const active = latestActiveId();
+    return same.find((t) => t.id === canonicalId) ?? same.find((t) => t.id === active) ?? same[0];
   }
 
   function getActiveTab(): TabState | undefined {
@@ -317,7 +338,9 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     // while it's active never leaves it behind, whether the target is
     // brand-new (we recycle the slot below) or already open elsewhere
     // (we drop the placeholder when activating the existing tab).
-    const active = tabList().find((t) => t.id === activeId());
+    const tabs = latestTabs();
+    const activeNow = latestActiveId();
+    const active = tabs.find((t) => t.id === activeNow);
     const emptyActive = active && active.filePath === "" ? active : null;
 
     // If this file is already open in a tab, just activate it.
@@ -345,7 +368,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     }
 
     // If no tabs exist, create one
-    if (tabList().length === 0) {
+    if (tabs.length === 0) {
       const newTab = createTabState(entry, rootId);
       setTabList([newTab]);
       selectActiveTab(tabId);
@@ -359,7 +382,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     // active one, e.g. the user opened A as preview, middle-clicked
     // B (pinned, becomes active), then single-clicks C: C must
     // replace the dormant preview A, not stack as a second preview.
-    const previewTab = tabList().find((t) => !t.isPinned);
+    const previewTab = tabs.find((t) => !t.isPinned);
     if (previewTab && holdsUnsavedText(previewTab)) {
       // Taking its place would lose the text: it stays, as a fixed tab.
       pinTab(previewTab.id);
@@ -389,7 +412,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     const preview = opts?.preview ?? false;
     const baseId = makeTabId(rootId, entry.path);
     let tabId = baseId;
-    const currentId = activeId();
+    const currentId = latestActiveId();
 
     if (!background && currentId) {
       snapshotActiveTab();
@@ -455,12 +478,14 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     tabIds: readonly TabId[],
     keepHistory: boolean,
   ): TabState | null | undefined {
-    const currentId = activeId();
+    const shownId = activeId();
+    const currentId = latestActiveId();
+    const before = latestTabs();
     let nextId = currentId;
     // The active tab's text lives in the pane until a snapshot: read it here,
     // or the reopen history would keep the text of the last snapshot.
     // The place is only on the screen until now, too.
-    const remaining = tabList().map((tab) => tab.id === currentId && !tab.needsLoad
+    const remaining = before.map((tab) => tab.id === shownId && !tab.needsLoad
       ? {
           ...withLivePlace(tab),
           editorContent: pane.editorContent(),
@@ -481,7 +506,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       }
       if (nextId === id) nextId = (remaining[index] ?? remaining.at(-1))?.id ?? null;
     }
-    if (remaining.length === tabList().length) return;
+    if (remaining.length === before.length) return;
     const closedIds = new Set(tabIds);
     setTabList((prev) => prev.filter((tab) => !closedIds.has(tab.id)));
     persistSession();
@@ -503,7 +528,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   }
 
   function closeOtherTabs(tabId: TabId): void {
-    closeTabs(tabList().filter((tab) => tab.id !== tabId).map((tab) => tab.id));
+    closeTabs(latestTabs().filter((tab) => tab.id !== tabId).map((tab) => tab.id));
   }
 
   function closeAllTabs(): void {
@@ -525,14 +550,14 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   }
 
   function closeTabsToRight(tabId: TabId): void {
-    const tabs = tabList();
+    const tabs = latestTabs();
     const idx = tabs.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
     closeTabs(tabs.slice(idx + 1).map((tab) => tab.id));
   }
 
   function closeTabsByRoot(rootId: string): TabState | null | undefined {
-    return closeTabs(tabList().filter((tab) => tab.rootId === rootId).map((tab) => tab.id));
+    return closeTabs(latestTabs().filter((tab) => tab.rootId === rootId).map((tab) => tab.id));
   }
 
   let reopenResolver: ((closed: TabState) => TabState | null) | null = null;
@@ -549,15 +574,15 @@ export function createTabStore(config: TabStoreConfig): TabStore {
     if (activeId()) snapshotActiveTab();
 
     let tab = closed;
-    const live = getTab(closed.id);
+    const live = latestTab(closed.id);
     if (live) {
       // A tab id is the file identity: never two tabs with one id. Closing and
       // activation look tabs up by id, so a twin could not be told apart.
       const edits = closed.editorContent !== closed.savedContent
         && closed.editorContent !== live.editorContent;
       const draft = edits ? reopenResolver?.({ ...closed, needsLoad: false }) : null;
-      if (!draft || getTab(draft.id)) {
-        if (activeId() !== live.id) {
+      if (!draft || latestTab(draft.id)) {
+        if (latestActiveId() !== live.id) {
           selectActiveTab(live.id);
           restoreTab(live);
           persistSession();
@@ -581,10 +606,11 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   }
 
   function activateTab(tabId: TabId): void {
-    if (activeId() === tabId) return;
-    const tab = getTab(tabId);
-    if (!tab) return;
+    if (latestActiveId() === tabId) return;
     snapshotActiveTab();
+    // After the snapshot: it can be the tab whose text was on the screen.
+    const tab = latestTab(tabId);
+    if (!tab) return;
     selectActiveTab(tabId);
     restoreTab(tab);
     persistSession();
@@ -624,11 +650,11 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   }
 
   function updateTabFile(tabId: TabId, newFilePath: string, newFileName: string, newRootId?: string, content?: TabContent, resolveCollision?: (displaced: TabState) => TabState | null): TabState | undefined {
-    const tab = getTab(tabId);
+    const tab = latestTab(tabId);
     if (!tab) return;
     const rootId = newRootId ?? tab.rootId;
     const baseId = makeTabId(rootId, newFilePath);
-    const active = activeId() === tabId;
+    const active = latestActiveId() === tabId;
     const placed = withLivePlace(tab);
     let renamed: TabState | undefined;
     let stale: TabState | undefined;
@@ -677,7 +703,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
   }
 
   function pinTab(tabId: TabId): void {
-    const tab = getTab(tabId);
+    const tab = latestTab(tabId);
     if (!tab || tab.isPinned) return;
     setTabList((prev) =>
       prev.map((t) => (t.id === tabId ? { ...t, isPinned: true } : t)),

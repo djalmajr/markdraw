@@ -995,6 +995,40 @@ describe("the mounted app, its drawings and its exit", () => {
       await settleApp();
     }
 
+    // MRK-193: the event of `mac_quit.rs` reaches `systemQuit` in the mounted app.
+    describe("by the system", () => {
+      const systemAsks = async (request: number) => {
+        const listener = calls("plugin:event|listen").findLast((args) => args.event === "system-quit")!;
+        callbacks[(listener.handler as number) - 1]!({ event: "system-quit", id: 1, payload: request });
+        await settleApp();
+      };
+      const said = () => calls("system_quit_answer").map((args) => [args.request, args.said]);
+
+      it("a draft keeps the app and is asked about, and Sair ends it once", async () => {
+        await mount();
+        await openDraft(0, "only in memory");
+        await systemAsks(7);
+        await vi.advanceTimersByTimeAsync(300);
+        await settleApp();
+        expect(said()).toEqual([[7, "working"], [7, "keep"]]);
+        expect(dialogs(QUESTION)).toHaveLength(1);
+        expect(log).not.toContain("exit 0");
+        await press(QUESTION, "Quit");
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(log.filter((step) => /exit|destroy/.test(step))).toEqual(["exit 0"]);
+      }, APP_TIMEOUT);
+
+      it("writes the text typed just before, and then lets the system end the app", async () => {
+        await mount();
+        type(0, "typed ");
+        await systemAsks(8);
+        await vi.advanceTimersByTimeAsync(300);
+        await settleApp();
+        expect(disk.get(NOTES)).toBe("typed alpha");
+        expect(said()).toEqual([[8, "working"], [8, "ready"]]);
+      }, APP_TIMEOUT);
+    });
+
     describe.each(ways)("by the %s", (way) => {
       it("asks about a draft: Cancelar keeps the app, Sair ends it once", async () => {
         await mount();
@@ -1559,7 +1593,10 @@ describe("the mounted app, its drawings and its exit", () => {
 
       it("asks about a write that hangs after two seconds; Sair leaves at once", async () => {
         await mount("one.excalidraw");
-        held.set(`write ${DRAWING}`, new Promise(() => {}));
+        const write = Promise.withResolvers<void>();
+        // The queue is shared by the tests: this write must not stay on its way.
+        onTestFinished(write.resolve);
+        held.set(`write ${DRAWING}`, write.promise);
         await draw(1, ["one", "last"]);
         await leave("tray");
         await pass(1_900);
@@ -1595,7 +1632,12 @@ describe("the mounted app, its drawings and its exit", () => {
         await mount("one.excalidraw");
         for (const path of [NOTES, DRAWING]) {
           if (how === "refused") refuse(path);
-          else held.set(`write ${path}`, new Promise(() => {}));
+          else {
+            const write = Promise.withResolvers<void>();
+            // The queue is shared by the tests: this write must not stay on its way.
+            onTestFinished(write.resolve);
+            held.set(`write ${path}`, write.promise);
+          }
         }
         type(0, "typed ");
         await draw(1, ["one", "last"]);
@@ -1667,6 +1709,8 @@ describe("the mounted app, its drawings and its exit", () => {
         held.clear();
         for (const release of releases) release();
         releases = [];
+        // A rename that gave up leaves its field open, and the end of the field says a word.
+        document.querySelector(".tree-item [contenteditable]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         await pass(1_000);
         while (dialogs(FAILED).length > 0) await press(FAILED, "OK");
         toast.dismiss();
@@ -2759,7 +2803,7 @@ describe("the mounted app, its drawings and its exit", () => {
             "came back": { steps: [nothing, "renamed"], kept: ["new.excalidraw"], file: ["one"] },
           },
           delete: {
-            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [nothing, "not deleted"], ...old },
+            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [says(`“one.excalidraw” could not be saved.${SILENT}`), "not deleted"], ...old },
             held: { steps: [nothing, "deleted"], kept: [], file: null }, "came back": { steps: [nothing, "deleted"], kept: [], file: null },
           },
         };
@@ -2775,12 +2819,16 @@ describe("the mounted app, its drawings and its exit", () => {
           }, APP_TIMEOUT);
         }
 
-        it.each(["rename", "delete"] as const)("a %s that waited for a write that hung goes on when the disk answers", async (gesture) => {
+        it.each(["rename", "delete"] as const)("a %s that gave up on a write that hung does nothing later, and works once the disk answers", async (gesture) => {
           await states.hanging();
           await gestures[gesture]();
           held.clear();
           for (const release of releases) release();
           await pass(1_000);
+          expect([drawn(), disk.has(NEW), waiting()]).toEqual([["one", "last"], false, []]);
+          document.querySelector(".tree-item [contenteditable]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          await settleApp();
+          await gestures[gesture]();
           expect([disk.has(DRAWING), disk.has(NEW), waiting()]).toEqual([false, gesture === "rename", []]);
           if (gesture === "rename") expect(JSON.parse(disk.get(NEW)!).elements).toHaveLength(2);
         }, APP_TIMEOUT);

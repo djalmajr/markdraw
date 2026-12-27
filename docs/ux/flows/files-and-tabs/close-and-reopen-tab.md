@@ -16,6 +16,9 @@ coverage:
   - `tests/e2e/tauri/reopened-tab-keeps-its-place.e2e.ts`
   - `tests/e2e/tauri/save-draft-of-the-other-pane.e2e.ts`
   - `packages/ui/src/composables/create-tab-store.test.ts`
+  - `packages/ui/src/composables/create-tab-store.vtest.ts`
+  - `tests/e2e/tauri/bugbash/close-duplicate-tab-orphans-pane.e2e.ts`
+  - `tests/e2e/tauri/bugbash/duplicate-tab-bulk-close.e2e.ts`
   - `packages/ui/src/composables/desktop-tab-actions.vtest.ts`
   - `packages/ui/src/composables/desktop-draft-without-folder.vtest.ts`
 files:

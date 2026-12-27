@@ -108,6 +108,10 @@ mod file_queue;
 use file_queue::Place;
 mod files_to_open;
 use files_to_open::{FilesToOpen, SentFile};
+#[cfg(target_os = "macos")]
+mod mac_quit;
+mod system_quit;
+use system_quit::{system_quit_answer, SystemQuit};
 mod unsaved_text;
 use unsaved_text::{Kept, Unsaved, UnsavedText};
 #[cfg(target_os = "linux")]
@@ -2294,6 +2298,7 @@ pub fn run() {
         .manage(WindowMemory::default())
         .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
         .manage(UnsavedText::default())
+        .manage(SystemQuit::default())
         .manage(WatcherHolder(WatchSlot::new()))
         .manage(DirWatcherHolder(WatchSlot::new()))
         .manage(McpManager::default())
@@ -2320,6 +2325,7 @@ pub fn run() {
             file_opened,
             unsaved_text_read,
             unsaved_text_replace,
+            system_quit_answer,
             set_dock_visible,
             toggle_maximize_instant,
             window_is_maximized,
@@ -2387,6 +2393,9 @@ pub fn run() {
     if in_background() {
         app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
     }
+
+    #[cfg(target_os = "macos")]
+    mac_quit::watch(app.handle());
 
     app.run(|_app, _event| {
         #[cfg(target_os = "linux")]

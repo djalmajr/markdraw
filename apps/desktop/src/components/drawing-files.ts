@@ -15,10 +15,15 @@
 //
 // The page of the drawing tells only a part of the file (MRK-294). The rest comes
 // from the text the file has at the moment of the write.
+//
+// While the assistant writes a file, the changes of the person wait here: they are
+// saved if it fails, and dropped if it wrote (MRK-311). What acts on a file waits
+// for the writes that are going on, up to a limit, and does nothing after it.
 import { createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { sceneIntoFile } from "@markdraw/diagram/scene.ts";
+import * as m from "@markdraw/i18n";
 import type { Scene } from "./excalidraw-frame.tsx";
 import { readFileOnDisk, type FileOnDisk } from "../lib/file-on-disk.ts";
 import { joinRelative } from "../lib/fs-paths.ts";
@@ -33,9 +38,30 @@ const QUIT_LIMIT_MS = 2_000;
 const FAILED_RETRY_MS = 5_000;
 /** A write that takes longer is not an ordinary one. */
 const LATE_MS = 1_000;
+/** How long an action on a file waits for a write of it. */
+const ACTION_LIMIT_MS = 2_000;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Whether `work` ends in the time an action waits. */
+async function endsInTime(work: Promise<unknown>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ACTION_LIMIT_MS); });
+  try {
+    return await Promise.race([work.then(() => true), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The rename, move or delete did not happen: a write of the drawing at `path` did
+ *  not end, and could still land. */
+class DrawingBusyError extends Error {
+  constructor(readonly path: string) {
+    super(NO_ANSWER);
+  }
+}
 
 export type DrawingContent = { scene: Scene } | { problem: string };
 
@@ -199,8 +225,11 @@ export interface DrawingFile {
   /** Writes `scene`, the text of a drawing with only what the canvas told, after a
    *  short delay; a newer change replaces it. */
   change: (scene: string) => void;
+  /** Whether the host is writing the file: a change waits for the end of that. */
+  isTaken: () => boolean;
   /** Forgets a change that was not written yet. One that the disk refused stays
-   *  in memory, but is not written by itself. */
+   *  in memory, but is not written by itself. While the file is taken, every change
+   *  stays: `takeOver` says what becomes of it. */
   discard: () => void;
   /** The canvas is gone: writes what is pending at once. What the disk refuses
    *  waits here, and is tried again. */
@@ -275,6 +304,28 @@ interface Relocation {
   done: Promise<void>;
 }
 
+/** The host is writing a file, in place of the canvases. */
+interface Takeover {
+  path: string;
+  /** The names of the file: `path`, and the one it has until a move to `path` ends. */
+  names: string[];
+  /** What the canvases showed when the host asked for the file, and what they saved
+   *  since. A canvas can read another text while the host waits: the one who asked did
+   *  not know it. */
+  known: string[];
+  done: Promise<void>;
+}
+
+/** What the host does with a file that it took over. */
+export interface HostTakeover {
+  ready: Promise<boolean>;
+  /** `read` gives the text of the file, or null when there is none that can be read.
+   *  Resolves to the text to start from, with the change of the person, or to why the
+   *  host must not write; "silent" when the disk did not answer in time. */
+  look: (read: () => Promise<string | null>, replaces: boolean) => Promise<{ text: string | null; isMissing: boolean } | "silent" | "held" | "unseen">;
+  end: (result: { wrote: boolean; tried?: string }) => void;
+}
+
 const isWithin = (path: string, parent: string) => path === parent || path.startsWith(`${parent}/`);
 
 export function createDrawingFiles(disk: {
@@ -287,6 +338,15 @@ export function createDrawingFiles(disk: {
   const changes = new Map<string, Change>();
   const open = new Set<OpenDrawing>();
   const relocations = new Set<Relocation>();
+  const takeovers = new Set<Takeover>();
+  /** The writes that the disk did not answer yet, also of changes that were given up. */
+  const running = new Set<{ path: string; done: Promise<void> }>();
+  /** What the host tried to write in a file, without a good answer: the file may
+   *  have it, or only its start. */
+  const hostTried = new Map<string, string>();
+  /** What the host wrote last in a file: a canvas that does not show it yet is not
+   *  behind somebody else. */
+  const hostWrote = new Map<string, string>();
   let lastOrder = 0;
   /** Questions that are open, or about to be: see `silence`. */
   let quiet = 0;
@@ -304,6 +364,29 @@ export function createDrawingFiles(disk: {
   // still under the old name, or newer.
   const relocationOf = (path: string) =>
     [...relocations].find(({ from, to }) => isWithin(path, from) || (to !== null && isWithin(path, to)));
+
+  const takeoverOf = (path: string) => [...takeovers].find((takeover) => takeover.path === path);
+
+  /** Ends with the last write of the files that `matches` accepts. */
+  async function writesEnd(matches: (path: string) => boolean): Promise<void> {
+    for (;;) {
+      const write = [...running].find(({ path }) => matches(path));
+      if (!write) return;
+      await write.done;
+      running.delete(write);
+    }
+  }
+
+  async function handToDisk(path: string, content: string): Promise<void> {
+    const work = disk.write(path, content);
+    const write = { path, done: work.then(() => {}, () => {}) };
+    running.add(write);
+    try {
+      await work;
+    } finally {
+      running.delete(write);
+    }
+  }
 
   function forget(change: Change) {
     clearTimeout(change.timer);
@@ -348,7 +431,8 @@ export function createDrawingFiles(disk: {
     const { seen } = change.source;
     // Never undefined in the app: a canvas reports no change before its read.
     const ours = seen === undefined || isSameDrawing(found.raw, seen)
-      || change.tried.some((text) => text.startsWith(found.raw));
+      || change.tried.some((text) => text.startsWith(found.raw))
+      || hostTried.get(change.path)?.startsWith(found.raw);
     return ours ? "write" : "hold";
   }
 
@@ -358,12 +442,17 @@ export function createDrawingFiles(disk: {
   async function readDisk(change: Change): Promise<FileOnDisk> {
     const found = await readFileOnDisk(change.path, disk.read);
     if ("error" in found && !found.missing && !found.notText) throw found.error;
+    learn(change, "raw" in found ? found.raw : null);
+    return found;
+  }
+
+  /** The file of `change` has `raw`, or no text. */
+  function learn(change: Change, raw: string | null) {
     // Only what is there now can still be ours: the same text may come back later
     // from somebody else.
-    const raw = "raw" in found ? found.raw : null;
+    if (raw === null || !hostTried.get(change.path)?.startsWith(raw)) hostTried.delete(change.path);
     change.tried = raw !== null && change.tried.some((text) => text.startsWith(raw)) ? [raw] : [];
     if (raw !== null && raw !== change.base && raw.trim() !== "" && "scene" in parseDrawing(raw)) setBase(change, raw);
-    return found;
   }
 
   function setLate(change: Change) {
@@ -385,6 +474,9 @@ export function createDrawingFiles(disk: {
   function landed(change: Change, content: string) {
     landings += 1;
     drawnHere.add(change.path);
+    hostTried.delete(change.path);
+    hostWrote.delete(change.path);
+    for (const { known, names } of takeovers) if (names.includes(change.path)) known.push(content);
     const before = change.source.seen;
     for (const file of open) {
       if (file.path === change.path && (change.chosen || before === undefined || file.seen === before)) file.seen = content;
@@ -409,10 +501,13 @@ export function createDrawingFiles(disk: {
             change.chosen = false;
             return;
           }
+          // The host took the file during the read: as below.
+          if (takeoverOf(change.path)) return;
         } else {
           const found = await readDisk(change);
-          // Dropped by the host during the read, or accepted as lost.
-          if (!isCurrent(change) || !change.dirty || change.refused) return;
+          // Dropped by the host during the read, or accepted as lost. The end of a
+          // takeover (`handBack`) writes what waits.
+          if (!isCurrent(change) || !change.dirty || change.refused || takeoverOf(change.path)) return;
           if ("error" in found && found.missing && !change.makes) {
             // The strokes stay, and are tried again: the file may come back.
             change.dirty = false;
@@ -430,7 +525,7 @@ export function createDrawingFiles(disk: {
         ({ order } = change);
         change.dirty = false;
         change.tried.push(content);
-        await disk.write(change.path, content);
+        await handToDisk(change.path, content);
         landed(change, content);
         if (!change.dirty) forget(change);
         return;
@@ -482,13 +577,17 @@ export function createDrawingFiles(disk: {
     await change.writing;
   }
 
-  async function relocated(change: Change): Promise<void> {
-    for (let moving = relocationOf(change.path); moving; moving = relocationOf(change.path)) await moving.done;
+  /** Ends when nobody else acts on the file: no rename, move or delete, and no write
+   *  of the host. */
+  async function released(change: Change): Promise<void> {
+    const other = () => relocationOf(change.path) ?? takeoverOf(change.path);
+    for (let action = other(); action; action = other()) await action.done;
   }
 
-  /** Like `writeNow`, but a file on its way to another name is written there. */
+  /** Like `writeNow`, but a file on its way to another name is written there, and
+   *  one that the host writes is written after it. */
   async function save(change: Change): Promise<void> {
-    await relocated(change);
+    await released(change);
     await writeNow(change);
   }
 
@@ -516,7 +615,7 @@ export function createDrawingFiles(disk: {
    *  drawing. One that came back also learns that the file has it, or has again the
    *  text it was drawn over. */
   async function check(change: Change): Promise<void> {
-    await relocated(change);
+    await released(change);
     while (change.writing) await change.writing;
     if (!isCurrent(change)) return;
     change.writing = readDisk(change).then((found) => {
@@ -551,7 +650,7 @@ export function createDrawingFiles(disk: {
   async function keep(path: string): Promise<void> {
     const change = changes.get(path);
     if (!change?.held) return;
-    await relocated(change);
+    await released(change);
     while (change.writing) await change.writing;
     if (!isCurrent(change) || !change.held) return;
     change.chosen = true;
@@ -574,27 +673,45 @@ export function createDrawingFiles(disk: {
     const before = await problem();
     if (before !== null) return before;
     if (!(await ask())) return null;
-    await relocated(change);
+    // Nothing writes it by itself from now on, also when the assistant gives the file back.
+    change.refused = true;
+    await released(change);
     // The file can change while the question is open.
     const after = await problem();
     while (change.writing) await change.writing;
     if (!isCurrent(change) || !change.held) return null;
-    if (after !== null) return after;
+    if (after !== null) {
+      change.refused = false;
+      return after;
+    }
     forget(change);
     for (const file of open) if (file.path === change.path) file.reload();
     return null;
   }
 
-  /** Before the host replaces the whole file: is there a text of somebody else
-   *  that no canvas shows? The canvases read it then, so a second call says no. */
-  async function hasUnseenText(path: string): Promise<boolean> {
-    const found = await readFileOnDisk(path, disk.read);
-    if ("error" in found) return false;
-    const behind = [...open].filter((file) =>
-      file.path === path && file.seen !== undefined && !isSameDrawing(file.seen, found.raw));
-    // One with a change of its own keeps it: the next write holds it.
-    if (!changes.has(path)) for (const file of behind) file.reload();
-    return behind.length > 0;
+  /** The host has the file, which has `raw` now, and is about to write it: whether that
+   *  would replace the text of somebody else. By the rule of a save, when the person
+   *  has a change: "held" then, and they choose. Without a change, only a host that
+   *  `replaces` the drawing loses a text that a canvas does not show, or did not when
+   *  the host asked: "unseen", and the canvases read it, so a second call goes on. */
+  function compare({ known, path }: Takeover, raw: string, replaces: boolean): "ours" | "held" | "unseen" {
+    if (hostWrote.get(path) !== raw) hostWrote.delete(path);
+    const change = changes.get(path);
+    if (change) {
+      learn(change, raw);
+      if (!change.chosen && verdictOf(change, { raw, text: raw }) === "hold") {
+        hold(change);
+        return "held";
+      }
+      // The file has the old text again: if the host fails, the change is saved.
+      if (change.held) change.dirty = true;
+      return "ours";
+    }
+    if (!replaces || hostWrote.has(path) || hostTried.get(path)?.startsWith(raw)) return "ours";
+    const behind = [...open].filter((file) => file.path === path && file.seen !== undefined && !isSameDrawing(file.seen, raw));
+    for (const file of behind) file.reload();
+    const isNew = known.length > 0 && !known.some((text) => isSameDrawing(text, raw));
+    return isNew || behind.length > 0 ? "unseen" : "ours";
   }
 
   function openFile(path: string, onError: Change["onError"], reload: () => void = () => {}): DrawingFile {
@@ -639,9 +756,10 @@ export function createDrawingFiles(disk: {
         const pending = change;
         change.timer = setTimeout(() => void save(pending), WRITE_DELAY_MS);
       },
+      isTaken: () => takeoverOf(file.path) !== undefined,
       discard() {
         const change = changes.get(file.path);
-        if (!change) return;
+        if (!change || takeoverOf(file.path)) return;
         clearTimeout(change.timer);
         if (change.failed || change.held) change.dirty = false;
         else forget(change);
@@ -658,6 +776,8 @@ export function createDrawingFiles(disk: {
    * Runs `action`, which renames, moves (`to`) or deletes (`to` null) the file
    * or folder at `from`. What is pending is written before it, and a change
    * made while it runs goes to the new name. After a delete nothing is written.
+   * Rejects without running `action` when a write does not end in time: it could
+   * still land, under a name that the file has no more.
    */
   async function relocate<T>(from: string, to: string | null, action: () => Promise<T>): Promise<T> {
     const overlaps = (path: string | null) =>
@@ -672,8 +792,21 @@ export function createDrawingFiles(disk: {
     const relocation = { from, to, done };
     relocations.add(relocation);
     const affected = () => [...changes.values()].filter(({ path }) => isWithin(path, from));
-    try {
+    const isTouched = (path: string) => isWithin(path, from) || (to !== null && isWithin(path, to));
+    // Only the ones from before: a later one waits for this relocation.
+    const taken = [...takeovers].filter(({ path }) => isTouched(path));
+    const written = async () => {
+      await Promise.all(taken.map(({ done }) => done));
       await Promise.all(affected().map(writeNow));
+      await writesEnd(isTouched);
+    };
+    try {
+      if (!(await endsInTime(written()))) {
+        // One that only waits for the person is not the one that holds this up.
+        const saving = affected().filter(({ writing }) => writing);
+        const busy = [...running, ...taken.filter((takeover) => takeovers.has(takeover)), ...saving, ...affected()];
+        throw new DrawingBusyError(busy.find(({ path }) => isTouched(path))?.path ?? from);
+      }
       const result = await action();
       for (const change of affected()) {
         forget(change);
@@ -712,11 +845,54 @@ export function createDrawingFiles(disk: {
 
   // The exit of the app (quit.ts). It creates and ends each of these states.
 
-  /** The host took the file over (`discard`), and wrote nothing: a change that the
-   *  disk refused before is tried again. */
+  /** The host took the file over, and wrote nothing: what the person drew before and
+   *  meanwhile is saved. What the disk refused is tried again. */
   function handBack(path: string): void {
     const change = changes.get(path);
-    if (change?.failed && !change.waits) tryLater(change);
+    if (!change || change.waits) return;
+    if (change.dirty) void save(change);
+    else if (change.failed) tryLater(change);
+  }
+
+  /** The host is about to write the file. From now to `end`, no change is written
+   *  over it, and none is forgotten. `ready` tells whether the writes from before
+   *  ended in time: if not, one can still land, and the host must not write.
+   *  `look` comes next, right before the host writes: see `compare`.
+   *  `end` gets what became of it: `wrote` drops the changes, which the canvas does
+   *  not show any more. `tried` is the text that the host handed to the disk. */
+  function takeOver(path: string): HostTakeover {
+    // Only the ones from before: a later one waits for this one.
+    const move = relocationOf(path);
+    const earlier = [...[...takeovers].filter((other) => other.path === path), move];
+    const names = move?.to && isWithin(path, move.to) ? [path, move.from + path.slice(move.to.length)] : [path];
+    const known = [...open].flatMap(({ path: name, seen }) => names.includes(name) && seen !== undefined ? [seen] : []);
+    let finish = () => {};
+    const takeover: Takeover = { path, names, known, done: new Promise((resolve) => { finish = resolve; }) };
+    const before = async () => {
+      await Promise.all(earlier.map((other) => other?.done));
+      await writesEnd((other) => other === path);
+    };
+    takeovers.add(takeover);
+    return {
+      ready: endsInTime(before()),
+      async look(read, replaces) {
+        let raw: string | null = null;
+        if (!(await endsInTime(read().then((text) => { raw = text; })))) return "silent";
+        const found = raw === null ? "ours" : compare(takeover, raw, replaces);
+        return found === "ours" ? { text: unsaved(path) ?? raw, isMissing: raw === null } : found;
+      },
+      end({ wrote, tried }) {
+        if (!takeovers.delete(takeover)) return;
+        if (wrote) {
+          replaced(path);
+          if (tried !== undefined) hostWrote.set(path, tried);
+        } else {
+          if (tried !== undefined) hostTried.set(path, tried);
+          handBack(path);
+        }
+        finish();
+      },
+    };
   }
 
   /** Every change that is not on the disk: it waits, is being written, was refused
@@ -736,7 +912,7 @@ export function createDrawingFiles(disk: {
     let over = false;
     const save = async () => {
       // Again for a stroke made during the write.
-      do await (isAnswer ? saveFile(path) : saveOpen(path));
+      do await (isAnswer ? saveAsked(path) : saveOpen(path));
       while (!over && changes.get(path)?.dirty);
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -801,10 +977,15 @@ export function createDrawingFiles(disk: {
 
   /** Like `saveOpen`, for a person who asks for this file: it is made again if it
    *  is gone. */
-  async function saveFile(path: string): Promise<void> {
+  async function saveAsked(path: string): Promise<void> {
     const change = changes.get(path);
     if (change) change.makes = true;
     await saveOpen(path);
+  }
+
+  /** `saveAsked`, for a caller that goes on after the limit. The write goes on too. */
+  async function saveFile(path: string): Promise<void> {
+    await endsInTime(saveAsked(path));
   }
 
   /** Another question took the place of the message about the failure of a file. */
@@ -855,11 +1036,12 @@ export function createDrawingFiles(disk: {
     const change = changes.get(path);
     if (change) forget(change);
     drawnHere.delete(path);
+    hostTried.delete(path);
   }
 
   return {
-    open: openFile, changedOnDisk, giveBack, handBack, hasUnseenText, heldChanges, isDrawnHere, isHeld, isUnsaved, keep, refuse, relocate,
-    replaced, resume, saveAll, saveFile, silence, tellAgain, trySave, unsaved, unsavedChanges, useDisk, waiting,
+    open: openFile, changedOnDisk, giveBack, handBack, heldChanges, isDrawnHere, isHeld, isUnsaved, keep, refuse, relocate,
+    replaced, resume, saveAll, saveFile, silence, takeOver, tellAgain, trySave, unsaved, unsavedChanges, useDisk, waiting,
   };
 }
 
@@ -877,6 +1059,16 @@ export async function quitAfterSavingDrawings(exit: (code: number) => Promise<vo
   await exit(0);
 }
 
+/** Tells the person that a write of the drawing at `path` did not end, so what they or
+ *  the assistant asked for did not happen. */
+export async function tellNoAnswer(path: string): Promise<void> {
+  // Not at the top: Bun cannot load the components of the page, and its tests import
+  // this module.
+  const { showToast } = await import("@markdraw/ui/components/ui/toast.tsx");
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  showToast({ title: m.save_failed({ name }), description: m.save_failed_no_answer(), variant: "error", duration: 8000 });
+}
+
 /** The rename, move and delete of the file tree, with the open drawings
  *  following the file (or folder) they act on. */
 export function withOpenDrawings(deps: {
@@ -889,6 +1081,11 @@ export function withOpenDrawings(deps: {
 }) {
   const { folder } = deps;
   const absolute = (rootId: string, path: string) => `${deps.rootPaths().get(rootId)}/${path}`;
+  /** The tree says nothing when a move or a delete fails. The field of a rename does. */
+  const tellBusy = async (error: unknown): Promise<never> => {
+    if (error instanceof DrawingBusyError) await tellNoAnswer(error.path);
+    throw error;
+  };
   return {
     rename(entry: FSEntry, rootId: string, newName: string): Promise<void> {
       const folderPath = entry.path.slice(0, entry.path.lastIndexOf("/") + 1);
@@ -898,10 +1095,10 @@ export function withOpenDrawings(deps: {
     move(entry: FSEntry, targetDirRel: string, rootId: string, targetRootId: string = rootId): Promise<void> {
       const target = absolute(targetRootId, joinRelative(targetDirRel, entry.name));
       return drawingFiles.relocate(absolute(rootId, entry.path), target, () =>
-        folder.handleMove(entry, targetDirRel, rootId, targetRootId));
+        folder.handleMove(entry, targetDirRel, rootId, targetRootId)).catch(tellBusy);
     },
     delete(entry: FSEntry, rootId: string): Promise<void> {
-      return drawingFiles.relocate(absolute(rootId, entry.path), null, () => folder.handleDelete(entry, rootId));
+      return drawingFiles.relocate(absolute(rootId, entry.path), null, () => folder.handleDelete(entry, rootId)).catch(tellBusy);
     },
   };
 }

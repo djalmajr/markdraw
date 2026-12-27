@@ -4,7 +4,7 @@
 // file queue, close and exit, over a disk in memory. The only other double is the
 // drawing page: a test calls `save` on the <z-frame>, as the page does after each
 // change.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemo, createRoot, createSignal, flush, For, Show } from "solid-js";
 import { cleanup, render } from "@solidjs/testing-library";
 import type { FSEntry } from "@markdraw/core/types.ts";
@@ -12,7 +12,7 @@ import { switchLocale } from "@markdraw/i18n/solid";
 import { createDrawingFiles, drawingFiles, withOpenDrawings } from "../../../../apps/desktop/src/components/drawing-files.ts";
 import { createDrawingNotices } from "../../../../apps/desktop/src/components/drawing-notice.ts";
 import { ExcalidrawFrame, type Scene } from "../../../../apps/desktop/src/components/excalidraw-frame.tsx";
-import { outsideChange } from "../../../../apps/desktop/src/components/generate-drawing.ts";
+import { writeGeneratedDrawing } from "../../../../apps/desktop/src/components/generate-drawing.ts";
 import { runPaneTabsCloseGesture } from "../../../../apps/desktop/src/lib/close-unsaved-tabs.ts";
 import { createFileLoader, pathMatcher } from "../../../../apps/desktop/src/lib/file-loader.ts";
 import { createFolder } from "../../../../apps/desktop/src/lib/folder.ts";
@@ -825,7 +825,10 @@ describe("the exit with drawings that the disk refuses (MRK-199)", () => {
     it("a write that does not end is in the question after 2 seconds", async () => {
       const app = await mountApp();
       await open(app);
-      before = (command) => (command === "write_file" ? new Promise(() => {}) : undefined);
+      const write = Promise.withResolvers<void>();
+      // The queue is shared by the tests: this write must not stay on its way.
+      onTestFinished(write.resolve);
+      before = (command) => (command === "write_file" ? write.promise : undefined);
       await draw(0, "one", "mine");
       const pane = app.manager.activePane();
       void (gesture === "tab" ? app.closeTab(pane, pane.tabs.activeTabId()!) : app.folder.requestCloseRoot(ROOT));
@@ -1037,31 +1040,54 @@ describe("the exit with drawings that the disk refuses (MRK-199)", () => {
 });
 
 describe("the diagram of the assistant", () => {
-  const target = { absPath: ONE, rel: one.path };
+  const target = { absPath: ONE, rel: one.path, root: ROOT };
+  /** What the assistant hears when it generates: null when it wrote. */
+  async function refusal(mode: "append" | "replace-all", at = target): Promise<string | null> {
+    const result = await writeGeneratedDrawing(at, scene("generated"), mode, {
+      createFile: async () => { disk.set(at.absPath, ""); },
+      readFileByPath: async () => disk.get(at.absPath) ?? null,
+      writeFile: async (path, content) => { disk.set(path, content); },
+    });
+    return result.ok ? null : result.error;
+  }
 
   it("is refused while the person has not chosen", async () => {
     await held();
     for (const mode of ["append", "replace-all"] as const) {
-      expect(await outsideChange(target, mode)).toContain("has not chosen");
+      expect(await refusal(mode)).toContain("has not chosen");
+      expect([shapes(), noticeText()]).toEqual([["outside"], NOTICE]);
     }
   });
 
   it("does not replace a change that no canvas shows; the canvas shows it then, and the next call goes on", async () => {
     const app = await mountApp();
     await open(app);
-    expect(await outsideChange(target, "replace-all")).toBeNull();
     disk.set(ONE, text("outside"));
-    expect(await outsideChange(target, "append")).toBeNull();
-    expect(await outsideChange(target, "replace-all")).toContain("was changed outside the app");
+    expect(await refusal("replace-all")).toContain("was changed outside the app");
     await settle();
-    expect(onScreen()).toEqual(["outside"]);
-    expect(await outsideChange(target, "replace-all")).toBeNull();
+    expect([shapes(), onScreen()]).toEqual([["outside"], ["outside"]]);
+    expect(await refusal("replace-all")).toBeNull();
+    expect(shapes()).toEqual(["generated"]);
+  });
+
+  it("replaces what the canvas shows, and adds to a change that no canvas shows", async () => {
+    const app = await mountApp();
+    await open(app);
+    disk.set(ONE, text("outside"));
+    expect(await refusal("append")).toBeNull();
+    expect(shapes()).toEqual(["outside", "generated"]);
+    disk.set(ONE, text("one"));
+    expect(await refusal("replace-all")).toBeNull();
+    expect(shapes()).toEqual(["generated"]);
   });
 
   it("may make a file, and replace one that is not open", async () => {
     await mountApp();
-    expect(await outsideChange(target, "replace-all")).toBeNull();
-    expect(await outsideChange({ absPath: `${ROOT}/new.excalidraw`, rel: "new.excalidraw" }, "replace-all")).toBeNull();
+    expect(await refusal("replace-all")).toBeNull();
+    expect(shapes()).toEqual(["generated"]);
+    const added = `${ROOT}/new.excalidraw`;
+    expect(await refusal("replace-all", { absPath: added, rel: "new.excalidraw", root: ROOT })).toBeNull();
+    expect(shapes(added)).toEqual(["generated"]);
   });
 });
 

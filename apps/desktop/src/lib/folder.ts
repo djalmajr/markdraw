@@ -58,6 +58,9 @@ interface FolderDeps {
    *  (absolute paths): their files may have changed meanwhile. */
   onDocumentsBack?: (paths: string[]) => void;
   onFileRenamed?: (pane: PaneStore, rootId: string, oldPath: string, entry: FSEntry, newRootId?: string, tabId?: string) => void;
+  /** The Trash took a file or a folder. `left` tells whether the file of a tab
+   *  went with it, whatever open folder the tab is of. */
+  onTrashed?: (left: (tab: TabState) => boolean) => void;
   /** MRK-108: when the roots about to close hold tabs with unsaved changes,
    *  asks the user once for the whole gesture (the close-all count dialog is
    *  a separate, earlier gate). Resolves "confirm" (save every listed tab,
@@ -171,7 +174,7 @@ export async function runColdStart(deps: ColdStartDeps): Promise<void> {
 
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onFileRenamed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -1673,9 +1676,9 @@ export function createFolder(deps: FolderDeps) {
     // inside the deleted entry.
     const targetPane = state.paneManager.activePane();
     const from = `${rootPath}/${entry.path}`;
-    const pathOf = ({ tab }: OpenCopy) => absolutePath({ rootId: tab.rootId, path: tab.filePath });
-    const copies = () => openCopiesWhere(state.paneManager.panes(), () => true)
-      .filter((copy) => pathOf(copy) === from || pathOf(copy).startsWith(`${from}/`));
+    const pathOf = ({ tab }: Pick<OpenCopy, "tab">) => absolutePath({ rootId: tab.rootId, path: tab.filePath });
+    const isInside = (tab: TabState) => !!tab.filePath && (pathOf({ tab }) === from || pathOf({ tab }).startsWith(`${from}/`));
+    const copies = () => openCopiesWhere(state.paneManager.panes(), isInside);
     const paths = copies().map(pathOf);
     const trashing = trashPath(rootPath, entry.path);
     setTrashed(paths, "going");
@@ -1702,6 +1705,10 @@ export function createFolder(deps: FolderDeps) {
         targetPane.setSavedContent("");
       }
     }
+    // Before the tree is read again: until then nothing can put another file in
+    // the place of the one that left. After the pane is cleared: the tab that
+    // comes to the screen fills it.
+    onTrashed?.(isInside);
 
     await refreshRoot(rootId);
   }
