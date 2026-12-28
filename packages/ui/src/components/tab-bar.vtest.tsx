@@ -473,3 +473,22 @@ describe("TabBar — MRK-74: activation and New Tab name the bar's own pane", ()
     expect(activate).not.toHaveBeenCalled();
   });
 });
+
+// MRK-391 sweep: `TabBar` never disables a tab (`canDrag` is always
+// true), so there is no disabled file tab to render through it; the
+// disabled path is covered in dnd.vtest and by the single-tab strip
+// in right-panel-tabs. This pins that no tab is marked disabled.
+describe("TabBar drag-disabled aria", () => {
+  it("a rendered tab is not marked aria-disabled", async () => {
+    const pane = setupPaneWithTabs(["a.md"]);
+    flush();
+    const { getByRole } = render(() => (
+      <DragDropProvider>
+        <TabBar paneIndex={0} tabStore={pane.tabs} onActivateTab={() => {}} onCloseTab={() => {}} />
+      </DragDropProvider>
+    ));
+    const tab = getByRole("button", { name: "a.md" });
+    await vi.waitFor(() => expect(tab.getAttribute("aria-disabled")).toBe("false"), { timeout: 2000 });
+    expect(tab.closest('[aria-disabled="true"]')).toBeNull();
+  });
+});
