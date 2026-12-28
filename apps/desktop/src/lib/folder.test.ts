@@ -3489,3 +3489,351 @@ describe("createFolder.handleEditorSave — the notice after two saves, in every
     app.dispose();
   });
 });
+
+// MRK-109/129/128 — the last step of Close All must not take out a folder
+// that is open again by then, and a refused close must be told.
+describe("Close All keeps what is open again, and a refused close is told (MRK-109, MRK-129, MRK-128)", () => {
+  const OPEN_ROOTS_KEY = "markdraw-open-roots-v1";
+  const alpha: FSEntry = { kind: "file", name: "alpha.md", path: "alpha.md" };
+  let restoreInvoke: (() => void) | undefined;
+  let rejectNextMcp = false;
+  let rejectAtMcpCall = -1;
+  let mcpCalls = 0;
+
+  beforeEach(() => {
+    holdMcp = false;
+    rejectNextMcp = false;
+    rejectAtMcpCall = -1;
+    mcpCalls = 0;
+    failWrite = false;
+    const invokeSpy = spyOn(tauriIpc, "invoke").mockImplementation(async (command, args) => {
+      if (command === "mcp_set_roots") {
+        const call = mcpCalls++;
+        if (holdMcp) {
+          holdMcp = false;
+          await new Promise<void>((resolve) => { releaseMcp = resolve; });
+        }
+        if (rejectNextMcp) {
+          rejectNextMcp = false;
+          throw new Error("registry unavailable");
+        }
+        if (call === rejectAtMcpCall) throw new Error("registry refused");
+        mcpRootsCalls.push((args as { roots: Array<{ path: string; name: string }> }).roots);
+      }
+      return undefined as never;
+    });
+    restoreInvoke = () => invokeSpy.mockRestore();
+  });
+  // Set by the test to hold the next mcp_set_roots call; the mock assigns
+  // the resolver to releaseMcp, which the test then calls.
+  let holdMcp: boolean;
+  let releaseMcp: (() => void) | undefined;
+
+  afterEach(() => {
+    restoreInvoke?.();
+    restoreInvoke = undefined;
+    releaseMcp = undefined;
+  });
+
+  function setup(opts: {
+    confirm?: () => Promise<"confirm" | "deny" | "cancel">;
+    onRefused?: (error: unknown, rootId: string) => void;
+    onSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
+  } = {}) {
+    let roots = new Map<string, string>();
+    const paneManager = createPaneManager();
+    const state = makeState(paneManager);
+    const folder = createFolder({
+      rootPaths: () => roots,
+      setRootPaths: ((value: Map<string, string> | ((previous: Map<string, string>) => Map<string, string>)) => {
+        roots = typeof value === "function" ? value(roots) : value;
+        return roots;
+      }),
+      state,
+      watcher,
+      confirmUnsavedRootClose: opts.confirm,
+      onRootCloseSaveFailed: opts.onSaveFailed,
+      onRootClosed: (rootId, pane) => (pane ?? paneManager.activePane()).tabs.closeTabsByRoot(rootId),
+      ...(opts.onRefused ? { onRootCloseRefused: opts.onRefused } : {}),
+    });
+    return { folder, roots: () => roots, paneManager };
+  }
+
+  async function settle() {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+
+  async function openRoot(folder: ReturnType<typeof setup>["folder"], path: string) {
+    const opening = folder.openFolderPath(path);
+    resolveReadTree!([]);
+    await opening;
+  }
+
+  const persisted = () => JSON.parse(localStorage.getItem(OPEN_ROOTS_KEY) ?? "null") as { id: string; path: string }[];
+
+  it("keeps a folder that was still opening at the start and ended between the loop and the last step", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" }, { id: "/plans", path: "/plans" },
+    ]));
+    const { folder, roots } = setup();
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = (path) => (path === "/plans" ? held.promise : Promise.resolve([]));
+    const restoring = folder.restoreOpenRoots();
+    await settle();
+    expect(Array.from(roots().keys())).toEqual(["/notes"]);
+
+    // Hold the registry answer of the close of /notes, then let /plans finish
+    // reading: its publish queues behind the close in the serial queue, so it
+    // lands between the loop and the last step of Close All.
+    holdMcp = true;
+    const closing = folder.handleCloseAllRoots();
+    await settle();
+    held.resolve([]);
+    await settle();
+    releaseMcp?.();
+    await closing;
+    await restoring;
+
+    expect(Array.from(roots().keys())).toEqual(["/plans"]);
+    expect(persisted()).toEqual([{ id: "/plans", path: "/plans" }]);
+  });
+
+  it("keeps a saved folder that was closed and was opened while Close All ran", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" }, { id: "/saved", path: "/saved" },
+    ]));
+    const { folder, roots } = setup();
+    await openRoot(folder, "/notes");
+    // /saved is in the saved list but closed. Open it while the close of
+    // /notes waits for the registry.
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = (path) => (path === "/saved" ? held.promise : Promise.resolve([]));
+    const opening = folder.openFolderPath("/saved");
+    holdMcp = true;
+    const closing = folder.handleCloseAllRoots(["/notes"], false, new Set(["/notes", "/saved"]));
+    await settle();
+    held.resolve([]);
+    await settle();
+    releaseMcp?.();
+    await closing;
+    await opening;
+
+    expect(Array.from(roots().keys())).toEqual(["/saved"]);
+    expect(persisted()).toEqual([{ id: "/saved", path: "/saved" }]);
+  });
+
+  it("does not tell a folder that is open again as closed by the user", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" }, { id: "/saved", path: "/saved" },
+    ]));
+    const { folder, roots } = setup();
+    await openRoot(folder, "/notes");
+    const held = Promise.withResolvers<unknown[]>();
+    readTreeFor = (path) => (path === "/saved" ? held.promise : Promise.resolve([]));
+    const opening = folder.openFolderPath("/saved");
+    holdMcp = true;
+    const closing = folder.handleCloseAllRoots(["/notes"], false, new Set(["/notes", "/saved"]));
+    await settle();
+    held.resolve([]);
+    await settle();
+    releaseMcp?.();
+    await closing;
+    await opening;
+    expect(Array.from(roots().keys())).toEqual(["/saved"]);
+    // A restore after Close All still sees /saved as wanted: the final
+    // step did not mark it closed by the user.
+    expect(await folder.restoreOpenRoots()).toEqual(["/saved"]);
+  });
+
+  it("still takes out a saved folder that was not opened (control)", async () => {
+    localStorage.setItem(OPEN_ROOTS_KEY, JSON.stringify([
+      { id: "/notes", path: "/notes" }, { id: "/saved", path: "/saved" },
+    ]));
+    const { folder, roots } = setup();
+    await openRoot(folder, "/notes");
+    await folder.handleCloseAllRoots(["/notes"], false, new Set(["/notes", "/saved"]));
+    expect(Array.from(roots().keys())).toEqual([]);
+    expect(persisted()).toEqual([]);
+  });
+
+  it("tells once when a single close is refused", async () => {
+    const refused: Array<{ error: unknown; rootId: string }> = [];
+    const { folder, roots } = setup({ onRefused: (error, rootId) => { refused.push({ error, rootId }); } });
+    await openRoot(folder, "/notes");
+    rejectNextMcp = true;
+    expect(await folder.handleCloseRoot("/notes")).toBe(false);
+    expect(roots().size).toBe(1);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.rootId).toBe("/notes");
+  });
+
+  it("logs when a refused close has no callback wired", async () => {
+    const { folder } = setup();
+    await openRoot(folder, "/notes");
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    rejectNextMcp = true;
+    expect(await folder.handleCloseRoot("/notes")).toBe(false);
+    expect(errors.mock.calls.length).toBe(1);
+    expect(String(errors.mock.calls[0]![0])).toContain("Could not close workspace");
+    errors.mockRestore();
+  });
+
+  it("tells once for Close All, refused at the first folder", async () => {
+    const refused: string[] = [];
+    const { folder, roots } = setup({ onRefused: (_error, rootId) => { refused.push(rootId); } });
+    await openRoot(folder, "/a");
+    await openRoot(folder, "/b");
+    await openRoot(folder, "/c");
+    mcpCalls = 0;
+    rejectAtMcpCall = 0;
+    await folder.handleCloseAllRoots();
+    expect(refused).toEqual(["/a"]);
+    expect(Array.from(roots().keys())).toEqual(["/a", "/b", "/c"]);
+  });
+
+  it("tells once for Close All, refused in the middle, and stops there", async () => {
+    const refused: string[] = [];
+    const { folder, roots } = setup({ onRefused: (_error, rootId) => { refused.push(rootId); } });
+    await openRoot(folder, "/a");
+    await openRoot(folder, "/b");
+    await openRoot(folder, "/c");
+    mcpCalls = 0;
+    rejectAtMcpCall = 1;
+    await folder.handleCloseAllRoots();
+    expect(refused).toEqual(["/b"]);
+    expect(Array.from(roots().keys())).toEqual(["/b", "/c"]);
+    expect(persisted()).toEqual([{ id: "/b", path: "/b" }, { id: "/c", path: "/c" }]);
+  });
+
+  it("tells once for Close All, refused at the last folder", async () => {
+    const refused: string[] = [];
+    const { folder, roots } = setup({ onRefused: (_error, rootId) => { refused.push(rootId); } });
+    await openRoot(folder, "/a");
+    await openRoot(folder, "/b");
+    await openRoot(folder, "/c");
+    mcpCalls = 0;
+    rejectAtMcpCall = 2;
+    await folder.handleCloseAllRoots();
+    expect(refused).toEqual(["/c"]);
+    expect(Array.from(roots().keys())).toEqual(["/c"]);
+  });
+
+  it("says nothing when the person cancels", async () => {
+    const refused: string[] = [];
+    const { folder, paneManager } = setup({
+      confirm: async () => "cancel",
+      onRefused: (_error, rootId) => { refused.push(rootId); },
+    });
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    const id = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    expect(await folder.requestCloseRoot("/notes")).toBe(false);
+    expect(refused).toEqual([]);
+    expect(pane.tabs.getTab(id)).toBeDefined();
+  });
+
+  it("Ctrl+S writes the text of a tab typed while its folder closed (MRK-172)", async () => {
+    const { folder, roots, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    // The close waits for the registry; a tab opened and typed in at that
+    // moment is kept by closeCleanRootTabs, with its text.
+    holdMcp = true;
+    const closing = folder.requestCloseRoot("/notes");
+    for (let i = 0; i < 50 && releaseMcp === undefined; i++) await Promise.resolve();
+    expect(releaseMcp).toBeDefined();
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    releaseMcp?.();
+    await closing;
+    expect(roots().size).toBe(0);
+    expect(folder.rootPathOf("/notes")).toBe("/notes");
+    expect(pane.tabs.getTab(pane.tabs.activeTabId()!)).toBeDefined();
+    const saving = folder.handleEditorSave();
+    await writeStarts();
+    resolveWrite!();
+    await saving;
+    expect(writeFileCalls).toEqual([{ path: "/notes/alpha.md", content: "edited alpha.md" }]);
+    expect(pane.savedContent()).toBe("edited alpha.md");
+  });
+
+  it("the kept tab shows its text again after another tab, never an empty pane (MRK-268)", async () => {
+    const { folder, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    await openRoot(folder, "/other");
+    holdMcp = true;
+    const closing = folder.requestCloseRoot("/notes");
+    for (let i = 0; i < 50 && releaseMcp === undefined; i++) await Promise.resolve();
+    expect(releaseMcp).toBeDefined();
+    const pane = paneManager.activePane();
+    const keptId = pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    const otherId = pane.tabs.openTab({ name: "other.md", path: "other.md", kind: "file" }, "/other", { background: true });
+    pane.tabs.updateTabContent(otherId, { editorContent: "other", savedContent: "other" });
+    releaseMcp?.();
+    await closing;
+    // Away to the other tab, and back to the one whose folder closed.
+    pane.tabs.activateTab(otherId);
+    expect(pane.editorContent()).toBe("other");
+    pane.tabs.activateTab(keptId);
+    expect(pane.editorContent()).toBe("edited alpha.md");
+    expect(pane.savedContent()).toBe("on disk alpha.md");
+    expect(pane.tabs.getTab(keptId)).toBeDefined();
+  });
+
+  it("Ctrl+S on a tab whose folder closed tells why when somebody else wrote meanwhile (MRK-172)", async () => {
+    const { folder, paneManager } = setup();
+    await openRoot(folder, "/notes");
+    holdMcp = true;
+    const closing = folder.requestCloseRoot("/notes");
+    for (let i = 0; i < 50 && releaseMcp === undefined; i++) await Promise.resolve();
+    expect(releaseMcp).toBeDefined();
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    releaseMcp?.();
+    await closing;
+    // The disk now has somebody else's text over what the tab was typed over.
+    readFileFor = async () => "of somebody else";
+    const result = await folder.saveTab({ pane, tabId: pane.tabs.activeTabId()!, rootId: "/notes", path: "alpha.md" }, "command");
+    expect(result).not.toBeNull();
+    expect(result).not.toBe("saved");
+    expect(writeFileCalls).toEqual([]);
+    expect(pane.editorContent()).toBe("edited alpha.md");
+  });
+
+  it("says nothing when a Save and close write fails", async () => {
+    const refused: string[] = [];
+    const failures: Array<{ error: unknown; tab: UnsavedRootTab }> = [];
+    const { folder, paneManager } = setup({
+      confirm: async () => "confirm",
+      onRefused: (_error, rootId) => { refused.push(rootId); },
+      onSaveFailed: (error, tab) => { failures.push({ error, tab }); },
+    });
+    await openRoot(folder, "/notes");
+    const pane = paneManager.activePane();
+    pane.tabs.openTab(alpha, "/notes");
+    pane.setSelectedFile(alpha);
+    pane.setSelectedRootId("/notes");
+    pane.setEditorContent("edited alpha.md");
+    pane.setSavedContent("on disk alpha.md");
+    failWrite = true;
+    expect(await folder.requestCloseRoot("/notes")).toBe(false);
+    expect(refused).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.tab.fileName).toBe("alpha.md");
+  });
+});
