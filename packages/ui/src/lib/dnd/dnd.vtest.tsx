@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, type Accessor } from "solid-js";
-import { Feedback, DragDropManager, KeyboardSensor, PointerSensor } from "@dnd-kit/dom";
+import { Feedback, DragDropManager, KeyboardSensor, PointerActivationConstraints, PointerSensor } from "@dnd-kit/dom";
 import type { DragEndEvent, Draggable, Sensors } from "@dnd-kit/dom";
 import {
   DragDropProvider,
@@ -802,6 +802,94 @@ describe("drag disabled", () => {
       expect(status()).toBe("idle");
     } finally {
       if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  /** The listeners of the document that a press adds and nobody took away. */
+  function watchDocument() {
+    const open = new Map<unknown, number>();
+    const add = vi.spyOn(document, "addEventListener").mockImplementation(function (this: Document, type: string, listener: never, options: never) {
+      if (type.startsWith("pointer")) open.set(listener, (open.get(listener) ?? 0) + 1);
+      return EventTarget.prototype.addEventListener.call(document, type, listener, options);
+    } as never);
+    const remove = vi.spyOn(document, "removeEventListener").mockImplementation(function (this: Document, type: string, listener: never, options: never) {
+      if (type.startsWith("pointer")) open.delete(listener);
+      return EventTarget.prototype.removeEventListener.call(document, type, listener, options);
+    } as never);
+    return { count: () => open.size, stop: () => (add.mockRestore(), remove.mockRestore()) };
+  }
+
+  it("keeps the distance that a caller asks for before a press becomes a drag", async () => {
+    const sensors: Sensors = [
+      PointerSensor.configure({ activationConstraints: [new PointerActivationConstraints.Distance({ value: 50 })] }),
+    ];
+    const { manager, result, el, status } = mountGated(() => false, sensors);
+    const move = (clientX: number) =>
+      document.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, isPrimary: true, clientX, clientY: 0, bubbles: true }));
+    try {
+      await flush();
+      pressPointer(el());
+      move(20);
+      // With the default of the sensor, 5 px or 200 ms are enough.
+      await sleep(260);
+      expect(status()).toBe("idle");
+      move(60);
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      await stopDrag(manager);
+    } finally {
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it("a provider that leaves the page during a press ends it", async () => {
+    // A press on a child waits before it becomes a drag.
+    const result = render(() => (
+      <DragDropProvider>
+        <GatedProbe id="gated" disabled={() => false}>
+          {(<span data-testid="child" />) as never}
+        </GatedProbe>
+      </DragDropProvider>
+    ));
+    const listeners = watchDocument();
+    try {
+      await flush();
+      pressPointer(result.container.querySelector<HTMLElement>('[data-testid="child"]')!);
+      expect(listeners.count()).toBeGreaterThan(0);
+      result.unmount();
+      expect(listeners.count()).toBe(0);
+      // An error of the press that goes on would fail the run.
+      await sleep(260);
+    } finally {
+      listeners.stop();
+    }
+  });
+
+  it("a row that leaves the page during its drag does not stop it", async () => {
+    const [shown, setShown] = createSignal(true);
+    const manager = new DragDropManager();
+    const result = render(() => (
+      <DragDropProvider manager={manager}>
+        <OperationProbe />
+        {(() => (shown() ? <GatedProbe id="gated" disabled={() => false} /> : null)) as never}
+      </DragDropProvider>
+    ));
+    const listeners = watchDocument();
+    const status = () => result.container.querySelector('[data-testid="operation"]')?.getAttribute("data-status");
+    try {
+      await flush();
+      pressPointer(result.container.querySelector<HTMLElement>('[data-testid="gated"]')!);
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      setShown(false);
+      await flush();
+      expect(status()).toBe("dragging");
+      document.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, isPrimary: true, bubbles: true }));
+      await vi.waitFor(() => expect(status()).toBe("idle"), { timeout: 2000 });
+      expect(listeners.count()).toBe(0);
+    } finally {
+      listeners.stop();
       result.unmount();
       manager.destroy();
     }
