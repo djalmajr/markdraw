@@ -43,8 +43,10 @@ beforeEach(() => {
   root = join(base, "project");
   mkdirSync(root);
   git("init", "-q");
-  put(".gitignore", "node_modules\n.env\npackages/i18n/src/paraglide\nlogs\n");
+  put(".gitignore", "node_modules\n.env*\npackages/i18n/src/paraglide\nlogs\n");
   put("src/a.ts", "a");
+  put("packages/core/a.ts", "a");
+  put("apps/desktop/a.ts", "a");
   put("packages/i18n/src/paraglide/messages.js", "one");
   put("node_modules/.bun/left@1.0.0/index.js", "left");
   symlinkSync(".bun/left@1.0.0", join(root, "node_modules/left"));
@@ -91,6 +93,10 @@ describe("a check of the hooks runs once for the same code (MRK-388)", () => {
     ["an installed package was edited", "at the commit: packages.", () => put("node_modules/.bun/left@1.0.0/index.js", "LEFT")],
     ["a generated text changed", "at the commit: texts.", () => put("packages/i18n/src/paraglide/messages.js", "two")],
     ["the settings of this computer changed", "at the commit: settings", () => put(".env", "A=1")],
+    ...["packages/core", "apps/desktop"].flatMap((folder): [string, string, () => void][] => [
+      [`a package of ${folder} is another`, "at the commit: packages.", () => put(`${folder}/node_modules/right/index.js`, "right")],
+      [`the settings of ${folder} changed`, "at the commit: settings.", () => put(`${folder}/.env.local`, "A=1")],
+    ]),
     ["no commit ran it here", "no commit ran it here", () => unlinkSync(note())],
     ["a package is linked from outside", "linked from outside", () => symlinkSync(join(base, "elsewhere"), join(root, "node_modules/far"))],
     ["the generated texts are gone", "is not there", () => rmSync(join(root, "packages/i18n/src/paraglide"), { recursive: true })],
