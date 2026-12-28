@@ -501,9 +501,11 @@ function images(port){new Promise(function(done){done(Promise.all(find(document,
 /// A link to another window or a site opens in the browser of the person. The page
 /// cannot start a program, so it tells the page of the app, which asks
 /// the person (`askToOpenLink` in html-preview.tsx). On the document, so that it comes after the listeners of the link and before the one
-/// that the opener plugin puts on the window.
+/// that the opener plugin puts on the window. It also tells when the page is pressed,
+/// for its pane to be the active one: the app hears nothing of a press in a page.
 const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
 (function(){var top=window.top;document.currentScript.remove();if(top===window)return;\
+document.addEventListener('pointerdown',function(){top.postMessage({type:'markdraw-pressed'},'*')},true);\
 document.addEventListener('click',function(e){\
 if(e.defaultPrevented||e.button!==0||e.metaKey||e.altKey)return;\
 var link=e.composedPath().find(function(n){return n.nodeName==='A'&&n.href});if(!link)return;\

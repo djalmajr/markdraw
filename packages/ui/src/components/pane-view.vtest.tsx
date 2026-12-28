@@ -334,6 +334,80 @@ describe("PaneView resolved HTML navigation", () => {
   });
 });
 
+describe("PaneView — a press in the page of an .html (MRK-372)", () => {
+  const PRESSED = { type: "markdraw-pressed" };
+
+  /** Two panes with pages of the same folder, so of the same address. */
+  async function mountPages() {
+    const pressed: number[] = [];
+    const host = {
+      docOrigin: () => "markdraw-preview://r0",
+      register: async (_root: string, path: string) => ({ token: "r0", entryRel: path, ownRoot: false }),
+      setOverlay: () => {}, clearOverlay: () => {},
+    };
+    const state = makeState(() => {});
+    const { container } = render(() => <>
+      {[0, 1].map((index) => (
+        <PaneView
+          pane={makePane({ file: fileEntry(`${index}.html`), mode: "preview", rootId: "root", paneId: `p${index}` })}
+          state={state} paneIndex={index} isActive={index === 0} htmlPreviewHost={host}
+          onActivate={() => { pressed.push(index); }}
+        />
+      ))}
+    </>);
+    await vi.waitFor(() => expect(container.querySelectorAll("iframe")).toHaveLength(2));
+    const pages = [...container.querySelectorAll("iframe")];
+    let under: Element | undefined;
+    for (const page of pages) {
+      const matches = page.matches.bind(page);
+      page.matches = (selector: string) => (selector === ":hover" ? page === under : matches(selector));
+      Object.defineProperty(page, "contentWindow", { value: { parent: window } });
+    }
+    /** What the page of a frame, or one inside it, tells the app. */
+    const say = (source: unknown, data: unknown = PRESSED) => {
+      const event = new MessageEvent("message", { data, origin: "markdraw-preview://r0" });
+      Object.defineProperty(event, "source", { value: source });
+      window.dispatchEvent(event);
+      return pressed.splice(0);
+    };
+    return { pages, say, point: (page?: Element) => { under = page; } };
+  }
+
+  it("makes its own pane the active one, and not the one with another page of the same folder", async () => {
+    const { pages, say, point } = await mountPages();
+    point(pages[1]);
+    expect(say(pages[1]!.contentWindow)).toEqual([1]);
+    expect(say(pages[0]!.contentWindow)).toEqual([]);
+    point(pages[0]);
+    expect(say(pages[0]!.contentWindow)).toEqual([0]);
+  });
+
+  it("counts in a frame of the page too", async () => {
+    const { pages, say, point } = await mountPages();
+    point(pages[1]);
+    const inner = { parent: pages[1]!.contentWindow };
+    expect(say({ parent: inner })).toEqual([1]);
+  });
+
+  it("counts with the focus in the page, and not when the page only says so", async () => {
+    const { pages, say } = await mountPages();
+    expect(say(pages[1]!.contentWindow)).toEqual([]);
+    const focus = vi.spyOn(document, "activeElement", "get").mockReturnValue(pages[1]!);
+    try {
+      expect(say(pages[1]!.contentWindow)).toEqual([1]);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it("hears nothing else, nor from another window", async () => {
+    const { pages, say, point } = await mountPages();
+    point(pages[1]);
+    for (const data of [null, "markdraw-pressed", {}, { type: "other" }]) expect(say(pages[1]!.contentWindow, data)).toEqual([]);
+    for (const source of [null, window, { parent: null }]) expect(say(source)).toEqual([]);
+  });
+});
+
 describe("AppShell HTML navigation pane ownership", () => {
   const file: FSEntry = { name: "page.html", path: "page.html", kind: "file" };
   const source: FSEntry = { name: "source.adoc", path: "source.adoc", kind: "file" };

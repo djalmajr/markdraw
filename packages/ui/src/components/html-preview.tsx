@@ -2,6 +2,7 @@ import { For, Loading, Show, createEffect, createMemo, createSignal, onCleanup, 
 import type { JSX } from "@solidjs/web";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import { isFromFrame, pressFrame } from "../lib/frame-press.ts";
 import { allowHeld, heldInPage, keepHeldFocus, showNotice } from "../lib/held-address.ts";
 import { showToast } from "./ui/toast.tsx";
 
@@ -106,6 +107,13 @@ function askToOpenLink(event: MessageEvent, pageUrl: string): void {
       mayAskAt = performance.now() + (closed < 2 ? 1000 : 60_000);
     },
   });
+}
+
+/** The page tells when it is pressed (`PREVIEW_LINKS` in html_preview.rs). It could
+ *  say so by itself: it counts only with the pointer over the page or the focus in it. */
+function pressPage(event: MessageEvent, frame: HTMLIFrameElement): void {
+  if ((event.data as { type?: unknown } | null)?.type !== "markdraw-pressed" || !isFromFrame(event, frame)) return;
+  if (frame.matches(":hover") || document.activeElement === frame) pressFrame(frame);
 }
 
 /** Everybody who gets the mail. Other letters stay as the address has them (`%0A`):
@@ -369,12 +377,19 @@ export function HtmlPreview(props: HtmlPreviewProps): JSX.Element {
         <For each={src() ? [src()!] : []}>
           {(url) => {
             const [loaded, setLoaded] = createSignal(false);
-            const onMessage = (event: MessageEvent) => askToOpenLink(event, url);
+            let shown: HTMLIFrameElement | undefined;
+            const onMessage = (event: MessageEvent) => {
+              if (shown) pressPage(event, shown);
+              askToOpenLink(event, url);
+            };
             window.addEventListener("message", onMessage);
             onCleanup(() => window.removeEventListener("message", onMessage));
             return (
               <iframe
-                ref={frameRef}
+                ref={(frame: HTMLIFrameElement) => {
+                  shown = frame;
+                  frameRef(frame);
+                }}
                 class="html-preview-frame"
                 // The page is loaded, with the text of now: it can be exported.
                 data-ready={loaded() && pushed() === props.content ? "" : undefined}

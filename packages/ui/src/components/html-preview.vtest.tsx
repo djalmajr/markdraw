@@ -348,19 +348,26 @@ describe("HtmlPreview", () => {
       });
 
       // The script of html_preview.rs itself.
-      it("is told to the app only for a plain click that the page left alone", () => {
+      it("is told to the app only for a plain click that the page left alone, and a press always", () => {
         const rust = readFileSync("../../apps/desktop/src-tauri/src/html_preview.rs", "utf8");
         const script = /const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\\\n([^]*?)<\/script>";/.exec(rust)![1]!.replace(/\\\n/g, "");
         const sent: unknown[] = [];
         const page = document.implementation.createHTMLDocument();
         let hears!: (event: unknown) => void;
+        let press!: () => void;
         const doc = {
           currentScript: { remove() {} },
-          addEventListener: (_type: string, listener: (event: unknown) => void) => { hears = listener; },
+          addEventListener: (type: string, listener: (event: unknown) => void) => {
+            if (type === "click") hears = listener;
+            else if (type === "pointerdown") press = listener as () => void;
+          },
           querySelector: (selector: string) => page.querySelector(selector),
         };
         const app = { postMessage: (data: unknown) => sent.push(data) };
         new Function("window", "document", "location", script)({ top: app }, doc, { origin: PAGE });
+        // Any press is told (MRK-372), and says nothing of what was pressed.
+        press();
+        expect(sent).toEqual([{ type: "markdraw-pressed" }]);
         const click = (href: string, target: string | null, over: object = {}) => {
           const link = { nodeName: "A", href, origin: href.startsWith(PAGE) ? PAGE : "https://example.com", getAttribute: () => target };
           const event = { defaultPrevented: false, button: 0, composedPath: () => [{ nodeName: "B" }, link], preventDefault() { this.defaultPrevented = true; }, ...over };
