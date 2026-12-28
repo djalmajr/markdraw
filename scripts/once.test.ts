@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -84,12 +84,13 @@ describe("a check of the hooks runs once for the same code (MRK-388)", () => {
     ["a file changed and is not committed", "changes that are not committed", () => put("src/a.ts", "b")],
     ["a new file is not committed", "changes that are not committed", () => put("src/new.ts", "b")],
     ["a file is gone", "changes that are not committed", () => unlinkSync(join(root, "src/a.ts"))],
-    ["a commit was made without the hooks", "something changed", () => { put("src/a.ts", "b"); git("commit", "-qam", "y"); }],
-    ["another commit is checked out", "something changed", () => { git("checkout", "-q", "--orphan", "other"); put("src/b.ts", "b"); git("add", "-A"); git("commit", "-qm", "z"); }],
-    ["another package is installed", "something changed", () => put("node_modules/.bun/right@2.0.0/index.js", "right")],
-    ["a package leads to another place", "something changed", () => { unlinkSync(join(root, "node_modules/left")); symlinkSync(".bun/other@1.0.0", join(root, "node_modules/left")); }],
-    ["a generated text changed", "something changed", () => put("packages/i18n/src/paraglide/messages.js", "two")],
-    ["the settings of this computer changed", "something changed", () => put(".env", "A=1")],
+    ["a commit was made without the hooks", "at the commit: code.", () => { put("src/a.ts", "b"); git("commit", "-qam", "y"); }],
+    ["another commit is checked out", "at the commit: code.", () => { git("checkout", "-q", "--orphan", "other"); put("src/b.ts", "b"); git("add", "-A"); git("commit", "-qm", "z"); }],
+    ["another package is installed", "at the commit: packages.", () => put("node_modules/.bun/right@2.0.0/index.js", "right")],
+    ["a package leads to another place", "at the commit: packages.", () => { unlinkSync(join(root, "node_modules/left")); symlinkSync(".bun/other@1.0.0", join(root, "node_modules/left")); }],
+    ["an installed package was edited", "at the commit: packages.", () => put("node_modules/.bun/left@1.0.0/index.js", "LEFT")],
+    ["a generated text changed", "at the commit: texts.", () => put("packages/i18n/src/paraglide/messages.js", "two")],
+    ["the settings of this computer changed", "at the commit: settings", () => put(".env", "A=1")],
     ["no commit ran it here", "no commit ran it here", () => unlinkSync(note())],
     ["a package is linked from outside", "linked from outside", () => symlinkSync(join(base, "elsewhere"), join(root, "node_modules/far"))],
     ["the generated texts are gone", "is not there", () => rmSync(join(root, "packages/i18n/src/paraglide"), { recursive: true })],
@@ -105,6 +106,31 @@ describe("a check of the hooks runs once for the same code (MRK-388)", () => {
     });
   }
 
+  test("the push runs it in another environment, and not when only the terminal or the hook is another", () => {
+    commit();
+    once("push", { env: { HC_TERMINAL_ID: "t2", GIT_PREFIX: "x/", LEFTHOOK_BIN: "x", SHLVL: "9" } });
+    expect(times()).toBe(1);
+    expect(once("push", { env: { COVERAGE_DIR: "x" } }).text).toContain("at the commit: environment.");
+    expect(times()).toBe(2);
+  });
+
+  test("the push runs it with another Rust or another Bun", () => {
+    put("tools/rustc", "#!/bin/sh\necho rustc $HC_RUST\n");
+    chmodSync(join(root, "tools/rustc"), 0o755);
+    const PATH = `${join(root, "tools")}:${ENV.PATH}`;
+    git("add", "-A");
+    // The same environment both times: the stub reads its answer from a name that is left out.
+    once("commit", { env: { PATH, HC_RUST: "1" } });
+    git("commit", "-qm", "x");
+    const good = JSON.parse(readFileSync(note(), "utf8")) as { seen: Record<string, string> };
+    expect(good.seen.tools).toContain(`Bun ${Bun.version} ${process.platform} ${process.arch}`);
+    expect(good.seen.tools).toContain("rustc 1");
+    once("push", { env: { PATH, HC_RUST: "1" } });
+    expect(times()).toBe(1);
+    expect(once("push", { env: { PATH, HC_RUST: "2" } }).text).toContain("at the commit: tools.");
+    expect(times()).toBe(2);
+  });
+
   const wrong: [string, (good: Record<string, unknown>) => string][] = [
     ["is empty", () => ""],
     ["is cut", (good) => JSON.stringify(good).slice(0, 40)],
@@ -112,7 +138,8 @@ describe("a check of the hooks runs once for the same code (MRK-388)", () => {
     ["has no time", ({ at: _at, ...rest }) => JSON.stringify(rest)],
     ["is of thirteen hours ago", (good) => JSON.stringify({ ...good, at: Date.now() - 13 * 3_600_000 })],
     ["is of tomorrow", (good) => JSON.stringify({ ...good, at: Date.now() + 86_400_000 })],
-    ["is of another code", (good) => JSON.stringify({ ...good, seen: "0".repeat(64) })],
+    ["is of another code", (good) => JSON.stringify({ ...good, seen: { ...(good.seen as object), code: "0".repeat(40) } })],
+    ["does not say on what", ({ seen: _seen, ...rest }) => JSON.stringify(rest)],
   ];
   for (const [what, make] of wrong) {
     test(`a note that ${what} is no proof`, () => {
