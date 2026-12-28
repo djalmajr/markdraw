@@ -104,6 +104,8 @@ export interface RestoredTabs {
   /** Every tab this batch opened, in order: the candidates to activate once
    *  the ones before them have been closed again. */
   tabIds: string[];
+  /** The files of those that no tree lists. */
+  unlisted: { filePath: string; rootId: string }[];
 }
 
 /**
@@ -116,6 +118,9 @@ export interface RestoredTabs {
  * recorded in `restoredRootIds`, and a root already there contributes nothing.
  * That is what lets a webview reload restore the roots it reopened at startup
  * and, later, a folder opened from the menu restore only its own tabs.
+ *
+ * With `keepUnlisted`, a tab whose file is not in the tree comes back too: hidden or
+ * ignored is not deleted.
  */
 export function restoreTabsForRoots(
   pane: PaneStore,
@@ -123,17 +128,21 @@ export function restoreTabsForRoots(
   openRootIds: Iterable<string>,
   restoredRootIds: Set<string>,
   findEntry: (filePath: string, rootId: string) => FSEntry | null,
+  keepUnlisted = false,
 ): RestoredTabs {
   const plan = planTabRestore(session, openRootIds, restoredRootIds);
-  if (plan.rootIds.length === 0) return { activeTabId: null, firstTabId: null, tabIds: [] };
+  if (plan.rootIds.length === 0) return { activeTabId: null, firstTabId: null, tabIds: [], unlisted: [] };
   for (const rootId of plan.rootIds) restoredRootIds.add(rootId);
 
   // The IDs returned by openTab also cover tabs still pending publication.
   let firstTabId: string | undefined;
   let activeTabId: string | undefined;
   const tabIds: string[] = [];
+  const unlisted: RestoredTabs["unlisted"] = [];
   for (const persisted of plan.tabs) {
-    const entry = findEntry(persisted.filePath, persisted.rootId);
+    const { filePath, rootId } = persisted;
+    const listed = findEntry(filePath, rootId);
+    const entry = listed ?? (keepUnlisted && filePath ? { kind: "file" as const, name: persisted.fileName, path: filePath } : null);
     if (!entry || entry.kind !== "file") continue;
     // An unsaved text of this very tab came back before its folder opened.
     if (pane.tabs.getTab(persisted.id)) continue;
@@ -142,9 +151,10 @@ export function restoreTabsForRoots(
     pane.tabs.markTabNeedsLoad(id);
     firstTabId ??= id;
     tabIds.push(id);
+    if (!listed) unlisted.push({ filePath, rootId });
     if (persisted.id === plan.activeTabId) activeTabId = id;
   }
-  return { activeTabId: activeTabId ?? null, firstTabId: firstTabId ?? null, tabIds };
+  return { activeTabId: activeTabId ?? null, firstTabId: firstTabId ?? null, tabIds, unlisted };
 }
 
 export interface SessionRestore {
@@ -169,10 +179,17 @@ export interface SessionRestore {
  * initial batch is known, so a persisted active tab whose root opens last still
  * wins. After `settle`, a root opened later activates (once) when nothing else
  * has taken the focus.
+ *
+ * `isGone` asks the disk about a file that no tree lists. Its tab comes back at once,
+ * and leaves again when the disk says that the file is gone: the start never waits for
+ * a disk. Without it, only the tabs of listed files come back. `panes` are the ones on
+ * the screen by then: a tab can be in another one when the disk answers.
  */
 export function createSessionRestore(
   pane: PaneStore,
   findEntry: (filePath: string, rootId: string) => FSEntry | null,
+  isGone?: (filePath: string, rootId: string) => Promise<boolean>,
+  panes: () => readonly PaneStore[] = () => [pane],
 ): SessionRestore {
   const snapshot = pane.tabs.getPersistedSession();
   const restoredRoots = new Set<string>();
@@ -220,16 +237,28 @@ export function createSessionRestore(
     return pane.tabs.activeTabId() === null ? id : null;
   }
 
+  async function leaveWhenGone({ filePath, rootId }: RestoredTabs["unlisted"][number]): Promise<void> {
+    if (!await isGone!(filePath, rootId)) return;
+    flush();
+    if (findEntry(filePath, rootId)) return;
+    for (const { tabs } of panes()) {
+      // One that was read, renamed or moved meanwhile is not the tab that was asked about.
+      const gone = tabs.tabs().filter((tab) => tab.needsLoad && tab.filePath === filePath && tab.rootId === rootId);
+      if (gone.length > 0) tabs.closeTabsWithoutReopen(gone.map(({ id }) => id));
+    }
+  }
+
   hold();
 
   return {
     rootsChanged(openRootIds) {
       // The pane was collapsed while its folders reopened: nothing to restore.
       if (pane.tabs.isSessionDiscarded()) return null;
-      const restored = restoreTabsForRoots(pane, snapshot, openRootIds, restoredRoots, findEntry);
+      const restored = restoreTabsForRoots(pane, snapshot, openRootIds, restoredRoots, findEntry, isGone !== undefined);
       activeTabId ??= restored.activeTabId;
       restoredTabIds.push(...restored.tabIds);
       hold();
+      for (const tab of restored.unlisted) void leaveWhenGone(tab);
       return activation(restored.tabIds);
     },
     rootIds() {

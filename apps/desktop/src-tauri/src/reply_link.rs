@@ -11,6 +11,7 @@ use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf, Prefix, MAIN_SEPARATOR_STR};
 
 /// More than any system follows. The rest of a longer chain leads nowhere.
@@ -35,6 +36,9 @@ pub struct Destination {
     /// False when it is on a drive or a server that waits for the approval of the
     /// person: `exists` says nothing then.
     looked: bool,
+    /// The disk did not say if something is there (no permission, an error, a server
+    /// that does not answer): `exists` is false, and nobody knows.
+    failed: bool,
     /// In one of the open folders.
     inside: bool,
     /// None when no open folder can name it: another drive, or no folder open.
@@ -134,6 +138,15 @@ fn follow(path: &Path, known: &HashSet<String>) -> PathBuf {
     real.unwrap_or_else(|| plain(&at))
 }
 
+/// Does this answer of the disk say that nothing is there? Another one says that it
+/// could not look.
+fn is_nothing(error: &io::Error) -> bool {
+    // For Rust, a drive (15) or a server (53, 67) that Windows does not reach is
+    // "not found", too.
+    let unreached = cfg!(windows) && matches!(error.raw_os_error(), Some(15 | 53 | 67));
+    !unreached && matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
 /// Do both real paths name one folder? A system that ignores the case of the
 /// letters can keep the one that was asked for.
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -209,9 +222,10 @@ impl Folders<'_> {
         let real = follow(&joined, &self.known);
         let looked = volume(&real).is_none_or(|volume| self.known.contains(&volume));
         // A name that is not text cannot be asked about, nor opened by the page.
-        let found = (looked && real.to_str().is_some())
-            .then(|| fs::metadata(&real).ok())
-            .flatten()
+        let asked = (looked && real.to_str().is_some()).then(|| fs::metadata(&real));
+        let failed = matches!(&asked, Some(Err(error)) if !is_nothing(error));
+        let found = asked
+            .and_then(Result::ok)
             .filter(|found| found.is_file() || found.is_dir());
         let place = place_inside(&real, &self.real, base);
         let inside = place.is_some();
@@ -232,6 +246,7 @@ impl Folders<'_> {
             },
             exists: found.is_some(),
             looked,
+            failed,
             inside,
             place: place.or_else(outside),
             spelled,
@@ -576,11 +591,11 @@ mod tests {
             [json("docs/note.md"), json("../other")],
             [
                 serde_json::json!({
-                    "path": disk.at("vault/docs/note.md"), "folder": false, "exists": true, "looked": true, "inside": true,
+                    "path": disk.at("vault/docs/note.md"), "folder": false, "exists": true, "looked": true, "failed": false, "inside": true,
                     "place": { "root": 0, "path": "docs/note.md" }, "spelled": "docs/note.md",
                 }),
                 serde_json::json!({
-                    "path": disk.at("other"), "folder": true, "exists": true, "looked": true, "inside": false,
+                    "path": disk.at("other"), "folder": true, "exists": true, "looked": true, "failed": false, "inside": false,
                     "place": { "root": 0, "path": "../other" }, "spelled": null,
                 }),
             ]
@@ -629,6 +644,48 @@ mod tests {
             );
         } else {
             assert_eq!((found.inside, found.exists), (false, false));
+        }
+    }
+
+    /// The tab of a file that is only out of reach stays open.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_does_not_say_that_the_file_is_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let disk = disk();
+        let allow = |mode| {
+            fs::set_permissions(disk.at("vault/docs"), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let told = |link: &str| {
+            let found = disk.go(&["vault"], link);
+            (found.exists, found.failed)
+        };
+        allow(0o000);
+        let closed = told("docs/note.md");
+        allow(0o755);
+        assert_eq!(closed, (false, true));
+        assert_eq!(told("docs/note.md"), (true, false));
+        assert_eq!(told("docs/gone.md"), (false, false));
+        assert_eq!(told("docs/note.md/in-a-file.md"), (false, false));
+    }
+
+    #[test]
+    fn only_nothing_there_counts_as_gone() {
+        let is = |kind: ErrorKind| is_nothing(&io::Error::from(kind));
+        assert!(is(ErrorKind::NotFound) && is(ErrorKind::NotADirectory));
+        for kind in [
+            ErrorKind::PermissionDenied,
+            ErrorKind::TimedOut,
+            ErrorKind::NotConnected,
+            ErrorKind::HostUnreachable,
+            ErrorKind::StaleNetworkFileHandle,
+            ErrorKind::Other,
+        ] {
+            assert!(!is(kind), "{kind:?}");
+        }
+        #[cfg(windows)]
+        for (code, nothing) in [(2, true), (3, true), (15, false), (53, false), (67, false)] {
+            assert_eq!(is_nothing(&io::Error::from_raw_os_error(code)), nothing, "{code}");
         }
     }
 
