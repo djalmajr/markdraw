@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createSignal } from "solid-js";
 import { cleanup, render } from "@solidjs/testing-library";
 import { toast } from "@ui-sdk/solid/toast";
-import { HtmlPreview, type HtmlPreviewFolderRoot } from "./html-preview.tsx";
+import { HtmlPreview, injectionPoint, withBase, type HtmlPreviewFolderRoot } from "./html-preview.tsx";
 import { Toaster } from "./ui/toast.tsx";
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
@@ -26,16 +26,85 @@ describe("HtmlPreview", () => {
     expect(iframe.getAttribute("srcdoc")).toContain("<p>hi</p>");
   });
 
-  it("injects a <base href> after an existing <head> so relative paths resolve", () => {
+  it("injects a <base href> at the start when there is no doctype so relative paths resolve", () => {
     const html = "<html><head><title>x</title></head><body><img src='a.png'></body></html>";
     const { container } = render(() => (
       <HtmlPreview content={html} baseHref="asset://localhost/dir/" />
     ));
     const doc = frame(container).getAttribute("srcdoc") ?? "";
-    // Base lands immediately after <head>, before the title — so relative
+    // No doctype: the base goes at the start, before the title — so relative
     // resources resolve against the file's directory.
-    expect(doc).toContain('<head><base href="asset://localhost/dir/">');
+    expect(doc.startsWith('<base href="asset://localhost/dir/">')).toBe(true);
     expect(doc.indexOf("<base")).toBeLessThan(doc.indexOf("<title>"));
+  });
+
+  // The same cases, with the same prefixes, as the Rust tests in
+  // html_preview.rs.
+  const INJECTION_CASES: [string, string, string][] = [
+    ["usual page", "<!doctype html><html><head><title>x</title></head><body>y</body></html>", "<!doctype html>"],
+    ["no doctype", "<html><head><title>x</title></head><body>y</body></html>", ""],
+    ["no head", "<!doctype html><p>fragment</p>", "<!doctype html>"],
+    ["doctype in capitals", "<!DOCTYPE HTML><p>x</p>", "<!DOCTYPE HTML>"],
+    ["doctype with no space before its name", "<!doctypehtml><p>x</p>", "<!doctypehtml>"],
+    ["doctype with no name", "<!doctype><p>x</p>", "<!doctype>"],
+    ["doctype with a public id", '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><p>x</p>', '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">'],
+    ["doctype with a > in quotes", '<!DOCTYPE html PUBLIC "x>y" "z"><p>x</p>', '<!DOCTYPE html PUBLIC "x>'],
+    ["doctype without an end", "<!doctype html", ""],
+    ["BOM before the doctype", "\uFEFF<!doctype html><p>x</p>", "\uFEFF<!doctype html>"],
+    ["white space before the doctype", " \t\n<!doctype html><p>x</p>", " \t\n<!doctype html>"],
+    ["comment before the doctype", "<!-- note --><!doctype html><p>x</p>", "<!-- note --><!doctype html>"],
+    ["abrupt comment ending in >", "<!--><!doctype html><p>x</p>", "<!--><!doctype html>"],
+    ["abrupt comment ending in ->", "<!---><!doctype html><p>x</p>", "<!---><!doctype html>"],
+    ["comment ending in --!>", "<!-- note --!><!doctype html><p>x</p>", "<!-- note --!><!doctype html>"],
+    ["comment with a doctype in it", "<!-- <!doctype html> --><!doctype html><p>x</p>", "<!-- <!doctype html> --><!doctype html>"],
+    ["comment with only a doctype in it", "<!-- <!doctype html> --><p>x</p>", ""],
+    ["comment without an end", "<!-- note<!doctype html><p>x</p>", ""],
+    ["processing instruction before the doctype", '<?xml version="1.0"?><!doctype html><p>x</p>', '<?xml version="1.0"?><!doctype html>'],
+    ["head in a comment", "<!-- <head> --><!doctype html><p>x</p>", "<!-- <head> --><!doctype html>"],
+    ["head in a double-quoted attribute", "<!doctype html><div title=\"<head>\">x</div>", "<!doctype html>"],
+    ["head in a single-quoted attribute", "<!doctype html><div title='<head>'>x</div>", "<!doctype html>"],
+    ["head in a script", '<!doctype html><script>var s = "<head>";</script><p>x</p>', "<!doctype html>"],
+    ["head in a title", "<!doctype html><title><head></title><p>x</p>", "<!doctype html>"],
+    ["head in a textarea", "<!doctype html><textarea><head></textarea><p>x</p>", "<!doctype html>"],
+    ["header with no head", "<!doctype html><header>hi</header><p>x</p>", "<!doctype html>"],
+    ["header with no doctype", "<header>hi</header><p>x</p>", ""],
+    ["letters of several bytes after the doctype", "<!doctype html><p>café ☃</p>", "<!doctype html>"],
+    ["letters of several bytes before the doctype", "café<p>☃</p>", ""],
+    ["empty page", "", ""],
+    ["only a BOM", "\uFEFF", "\uFEFF"],
+    ["bogus comment before the doctype", "<!foo><!doctype html><p>x</p>", "<!foo><!doctype html>"],
+    ["bogus end tag before the doctype", "</ x><!doctype html><p>x</p>", "</ x><!doctype html>"],
+    ["html and head attributes, no doctype", '<html lang="en"><head data-x="1"><title>x</title></head><body>y</body></html>', ""],
+    ["html and head attributes", '<!doctype html><html lang="en"><head data-x="1"><title>x</title></head><body>y</body></html>', "<!doctype html>"],
+  ];
+
+  it.each(INJECTION_CASES)("withBase goes after the doctype, and takes back the input: %s", (_name, html, prefix) => {
+    const baseHref = "asset://localhost/dir/";
+    const tag = `<base href="${baseHref}">`;
+    const out = withBase(html, baseHref);
+    expect(injectionPoint(html)).toBe(prefix.length);
+    expect(out).toBe(`${prefix}${tag}${html.slice(prefix.length)}`);
+    expect(out.replace(tag, "")).toBe(html);
+  });
+
+  it.each(INJECTION_CASES)("withBase parses as the page alone, except for the base: %s", (_name, html, prefix) => {
+    const baseHref = "asset://localhost/dir/";
+    const snapshot = (source: string, injected: boolean) => {
+      const doc = new DOMParser().parseFromString(source, "text/html");
+      return Array.from(doc.querySelectorAll("*"))
+        .filter((el) => !(injected && el.localName === "base" && el.getAttribute("href") === baseHref))
+        .map((el) => [
+          el.localName,
+          // A later <head> is ignored with its attributes once the parser
+          // opened the head by itself; the <html> attributes stay.
+          el.localName === "head" ? [] : Array.from(el.attributes).map((attr) => [attr.name, attr.value]).sort(),
+        ])
+        // The set of elements, not their order in the tree: a parser that
+        // opens the head by itself may place the head's children differently.
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    };
+    expect(snapshot(withBase(html, baseHref), true)).toEqual(snapshot(html, false));
+    expect(injectionPoint(html)).toBe(prefix.length);
   });
 
   it("prepends <base> when the document has no <head>", () => {
