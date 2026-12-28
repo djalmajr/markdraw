@@ -63,7 +63,7 @@ straight to `main` runs all of them, once.
    "Release smoke" job, "Native Checks" and the whole suite on the real app.
 2. **What runs everything at the commit**, with the reason on the screen: the
    list `REACHES_ALL` of `scripts/affected.ts` (packages and lockfile, settings of
-   the tools, CI, what the tests start with, texts), and a module that was removed or
+   the tools, CI, what the tests start with, texts), and a file that was removed or
    renamed, because a test can still ask for it. A test that reads or starts
    a file that it does not import runs at every commit. **The expensive step** is
    the whole suite on the real app (about 25 minutes, Linux, local only): once,

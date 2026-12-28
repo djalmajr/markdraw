@@ -66,7 +66,7 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
     expect(affected(["bun"]).calls).toEqual([".$ bun test --pass-with-no-tests --changed", ".$ bun test ./packages/core/src/reads.test.ts"]);
   });
 
-  test("a module that is gone or has another name runs all of them, committed or not; a test that is gone does not", () => {
+  test("a file that is gone or has another name runs all of them, committed or not; a test that is gone does not", () => {
     git("mv", "packages/ui/src/old.ts", "packages/ui/src/new.ts");
     for (const suite of ["bun", "ui"] as const) {
       const { calls, text } = affected([suite, "--commit"]);
@@ -77,6 +77,15 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
     for (const suite of ["bun", "ui"] as const) {
       expect(affected([suite, "--since", "HEAD~1"]).calls).toEqual([ALL[suite]]);
       expect(affected([suite]).calls).not.toContain(ALL[suite]);
+    }
+    // Bun and Vitest import a file of any kind.
+    for (const file of ["packages/core/src/models.txt", "packages/ui/src/a.css", "docs/a.md"]) {
+      put(file, "x");
+      git("add", "-A");
+      git("commit", "-q", "-m", "z");
+      rmSync(join(root, file));
+      for (const suite of ["bun", "ui"] as const) expect([file, affected([suite]).calls]).toEqual([file, [ALL[suite]]]);
+      git("commit", "-q", "-am", "z");
     }
     rmSync(join(root, "packages/ui/src/a.vtest.ts"));
     rmSync(join(root, "packages/core/src/b.test.ts"));
