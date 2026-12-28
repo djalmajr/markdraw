@@ -15,15 +15,16 @@ pre-commit:
   commands:
     typecheck:
       glob: "*.{ts,tsx}"
-      run: bun run typecheck
+      run: bun scripts/once.ts commit typecheck -- bun run typecheck
       stage_fixed: false
     test-bun:
-      glob: "{packages,apps}/**/*.{ts,tsx}"
-      run: bun test
+      ## `**/` asks for a folder at least: a file right in `scripts` needs its own.
+      glob: ["{packages,apps}/**/*.{ts,tsx}", "scripts/*.ts"]
+      run: bun scripts/once.ts commit test-bun -- bun test
     test-rust:
       glob: "apps/desktop/src-tauri/**/*.rs"
       root: "apps/desktop/src-tauri"
-      run: cargo test --lib
+      run: bun ../../../scripts/once.ts commit test-rust -- cargo test --lib
     clippy:
       glob: "apps/desktop/src-tauri/**/*.rs"
       root: "apps/desktop/src-tauri"
@@ -31,29 +32,32 @@ pre-commit:
     test-ui:
       glob: "packages/ui/**/*.{ts,tsx}"
       root: "packages/ui"
-      run: bunx vitest run --config vitest.config.ts
+      run: bun ../../scripts/once.ts commit test-ui -- bunx vitest run --config vitest.config.ts
     contract-ipc:
       glob: "{apps/desktop/src-tauri/src/**/*.rs,apps/desktop/src/**/*.{ts,tsx}}"
       run: bash scripts/check-ipc-contract.sh
     i18n-parity:
       glob: "packages/i18n/messages/*.json"
-      run: bun scripts/i18n-check.ts
+      run: bun scripts/once.ts commit i18n-parity -- bun scripts/i18n-check.ts
 
 pre-push:
   parallel: false
+  ## `scripts/once.ts` skips a check that a commit just passed on this same code
+  ## (MRK-388). In any doubt it runs. To run all of them again, remove the notes:
+  ## `rm -r "$(git rev-parse --git-path checks-passed)"`.
   commands:
     typecheck:
-      run: bun run typecheck
+      run: bun scripts/once.ts push typecheck -- bun run typecheck
     test-bun:
-      run: bun test
+      run: bun scripts/once.ts push test-bun -- bun test
     test-rust:
       root: "apps/desktop/src-tauri"
-      run: cargo test --lib
+      run: bun ../../../scripts/once.ts push test-rust -- cargo test --lib
     test-ui:
       root: "packages/ui"
-      run: bunx vitest run --config vitest.config.ts
+      run: bun ../../scripts/once.ts push test-ui -- bunx vitest run --config vitest.config.ts
     i18n-parity:
-      run: bun scripts/i18n-check.ts
+      run: bun scripts/once.ts push i18n-parity -- bun scripts/i18n-check.ts
 
 ## `bun run release:check` invokes the heavy gate (mutation testing,
 ## benchmarks, full UI render tests, end-to-end). Run manually before
