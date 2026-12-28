@@ -2884,6 +2884,10 @@ export function App() {
       restore: createSessionRestore(
         pane,
         (filePath, rootId) => state.findEntryByPath(filePath, rootId),
+        async (filePath, rootId) => {
+          const rootPath = rootPaths().get(rootId);
+          return rootPath !== undefined && await isOnDisk(rootPath, filePath) === false;
+        },
       ),
     };
   });
