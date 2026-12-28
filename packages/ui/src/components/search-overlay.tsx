@@ -1,17 +1,29 @@
-import { createSignal, onSettled, createEffect, Show } from "solid-js";
+import { createSignal, onSettled, createEffect, Show, untrack } from "solid-js";
 import { Portal } from "@solidjs/web";
 import IconCaseSensitive from "~icons/lucide/case-sensitive";
 import IconLanguages from "~icons/lucide/languages";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
+import {
+  createSearchState,
+  nearestResult,
+  offsetAfterEdit,
+  type SearchOptions,
+  type SearchState,
+} from "../composables/create-search-state.ts";
+import { findInApp } from "../lib/app-elements.ts";
 
-export interface SearchOptions {
-  ignoreCase: boolean;
-  ignoreDiacritics: boolean;
-}
+export type { SearchOptions } from "../composables/create-search-state.ts";
 
 interface SearchOverlayProps {
   visible: boolean;
+  /** The term, the options and the current result, kept by the host so that
+   *  they outlive this bar. Without it they last as long as the bar does. */
+  search?: SearchState;
+  /** The document in `container`: another one starts at its first result. */
+  documentKey?: string | null;
+  /** Grows when the text in `container` changes. */
+  contentVersion?: number;
   class?: string;
   placeholder?: string;
   container?: HTMLElement;
@@ -108,11 +120,10 @@ export function findTextMatches(input: string, query: string, options: SearchOpt
 }
 
 export function SearchOverlay(props: SearchOverlayProps) {
-  const [query, setQuery] = createSignal("");
-  const [options, setOptions] = createSignal<SearchOptions>({
-    ignoreCase: true,
-    ignoreDiacritics: true,
-  });
+  const ownSearch = createSearchState();
+  const search = () => props.search ?? ownSearch;
+  const query = () => search().query();
+  const options = () => search().options();
 
   const [internalMatchCount, setInternalMatchCount] = createSignal(0);
   const [internalCurrentIndex, setInternalCurrentIndex] = createSignal(0);
@@ -121,6 +132,9 @@ export function SearchOverlay(props: SearchOverlayProps) {
 
   let inputRef: HTMLInputElement | undefined;
   let marks: HTMLElement[] = [];
+  /** Where each mark starts in `searchedText`. */
+  let markOffsets: number[] = [];
+  let searchedText = "";
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
   const useExternalEngine = () => !!props.onSearchChange;
@@ -134,8 +148,20 @@ export function SearchOverlay(props: SearchOverlayProps) {
       }
     }
     marks = [];
+    markOffsets = [];
+    searchedText = "";
     setInternalMatchCount(0);
     setInternalCurrentIndex(0);
+  }
+
+  function documentKey(): string | null {
+    return untrack(() => props.documentKey) ?? null;
+  }
+
+  function goToMark(index: number, scroll = true) {
+    setInternalCurrentIndex(index);
+    untrack(search).place = { key: documentKey(), offset: markOffsets[index]! };
+    activateMark(index, scroll);
   }
 
   function activateMark(index: number, scroll = true) {
@@ -159,10 +185,8 @@ export function SearchOverlay(props: SearchOverlayProps) {
     }
   }
 
-  function highlightMatches(container: HTMLElement, currentQuery: string, currentOptions: SearchOptions, scroll: boolean) {
-    clearHighlights();
-    if (!currentQuery) return;
-
+  /** The text that a search looks in, in the order of the document. */
+  function searchableText(container: HTMLElement): Text[] {
     const walker = document.createTreeWalker(
       container,
       NodeFilter.SHOW_TEXT,
@@ -177,16 +201,43 @@ export function SearchOverlay(props: SearchOverlayProps) {
         },
       },
     );
-
     const textNodes: Text[] = [];
     let node: Node | null;
-    while ((node = walker.nextNode())) {
-      textNodes.push(node as Text);
-    }
+    while ((node = walker.nextNode())) textNodes.push(node as Text);
+    return textNodes;
+  }
 
+  /** Where the current result is now, when its own text is still there: only
+   *  other parts of the document changed, such as diagrams that were drawn. */
+  function currentOffset(container: HTMLElement): number | undefined {
+    const mark = marks[untrack(internalCurrentIndex)];
+    if (!mark || !container.contains(mark)) return undefined;
+    let offset = 0;
+    for (const node of searchableText(container)) {
+      if (mark.contains(node)) return offset;
+      offset += node.data.length;
+    }
+    return undefined;
+  }
+
+  /** `fromFirst`: the person asked for something else, so the first result is
+   *  the current one. Else the current one stays the nearest to where it was. */
+  function highlightMatches(
+    container: HTMLElement, currentQuery: string, currentOptions: SearchOptions, fromFirst: boolean,
+  ) {
+    const textBefore = searchedText;
+    const stillAt = currentOffset(container);
+    clearHighlights();
+    if (!currentQuery) return;
+
+    const textNodes = searchableText(container);
     const nextMarks: HTMLElement[] = [];
+    const nextOffsets: number[] = [];
+    let text = "";
     for (const textNode of textNodes) {
       const content = textNode.textContent || "";
+      const start = text.length;
+      text += content;
       const ranges = findTextMatches(content, currentQuery, currentOptions);
       if (ranges.length === 0) continue;
 
@@ -203,6 +254,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
         mark.textContent = content.slice(range.from, range.to);
         fragment.appendChild(mark);
         nextMarks.push(mark);
+        nextOffsets.push(start + range.from);
         cursor = range.to;
       }
 
@@ -214,11 +266,16 @@ export function SearchOverlay(props: SearchOverlayProps) {
     }
 
     marks = nextMarks;
+    markOffsets = nextOffsets;
+    searchedText = text;
     setInternalMatchCount(nextMarks.length);
-    if (nextMarks.length > 0) {
-      setInternalCurrentIndex(0);
-      activateMark(0, scroll);
-    }
+    const place = untrack(search).place;
+    const offset = !fromFirst && place && place.key === documentKey()
+      ? stillAt ?? offsetAfterEdit(textBefore || text, text, place.offset)
+      : 0;
+    if (nextMarks.length > 0) goToMark(nearestResult(nextOffsets, offset), fromFirst);
+    // No result now: the next text may have one again, near the same place.
+    else if (place) untrack(search).place = { key: documentKey(), offset };
   }
 
   function goNext() {
@@ -233,8 +290,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
     }
     if (internalMatchCount() === 0) return;
     const next = (internalCurrentIndex() + 1) % internalMatchCount();
-    setInternalCurrentIndex(next);
-    activateMark(next);
+    goToMark(next);
     queueMicrotask(() => inputRef?.focus());
   }
 
@@ -250,13 +306,16 @@ export function SearchOverlay(props: SearchOverlayProps) {
     }
     if (internalMatchCount() === 0) return;
     const prev = (internalCurrentIndex() - 1 + internalMatchCount()) % internalMatchCount();
-    setInternalCurrentIndex(prev);
-    activateMark(prev);
+    goToMark(prev);
     queueMicrotask(() => inputRef?.focus());
   }
 
   function handleKeyDown(e: KeyboardEvent) {
+    // The key belongs to the text being composed, or a layer on top took it.
+    if (e.isComposing || e.defaultPrevented) return;
     if (e.key === "Escape") {
+      // "Add to chat", an enlarged image or a diagram is over the bar: it is its key.
+      if (findInApp(document, '.selection-popover, [aria-modal="true"]')) return;
       e.preventDefault();
       e.stopPropagation();
       props.onClose();
@@ -272,15 +331,16 @@ export function SearchOverlay(props: SearchOverlayProps) {
   }
 
   function toggleIgnoreCase() {
-    setOptions((prev) => ({ ...prev, ignoreCase: !prev.ignoreCase }));
+    search().setOptions((prev) => ({ ...prev, ignoreCase: !prev.ignoreCase }));
   }
 
   function toggleIgnoreDiacritics() {
-    setOptions((prev) => ({ ...prev, ignoreDiacritics: !prev.ignoreDiacritics }));
+    search().setOptions((prev) => ({ ...prev, ignoreDiacritics: !prev.ignoreDiacritics }));
   }
 
   createEffect(() => props.visible, (visible) => {
-    if (visible) queueMicrotask(() => inputRef?.focus());
+    if (!visible) return;
+    queueMicrotask(() => inputRef?.focus());
   });
 
   let observedHost: HTMLElement | undefined;
@@ -321,17 +381,24 @@ export function SearchOverlay(props: SearchOverlayProps) {
     },
   );
 
+  /** The person asked for something else, and its results are not shown yet: the
+   *  document can still be on its way. */
+  let askedAnew = false;
   createEffect(
     () => ({
       visible: props.visible,
+      search: search(),
+      key: props.documentKey ?? null,
+      version: props.contentVersion,
       query: query(),
       options: options(),
       external: useExternalEngine(),
       container: props.container,
     }),
-    ({ visible, query: currentQuery, options: currentOptions, external, container }, previous) => {
+    ({ visible, search: currentSearch, key, query: currentQuery, options: currentOptions, external, container }, previous) => {
       clearTimeout(debounceTimer);
       if (!visible) {
+        askedAnew = false;
         clearHighlights();
         return;
       }
@@ -341,13 +408,21 @@ export function SearchOverlay(props: SearchOverlayProps) {
         return;
       }
 
-      if (container !== previous?.container || !container) clearHighlights();
+      // A bar that comes back with its pane, another document and a new text
+      // keep the scroll: the tab's restored position or the target of a link.
+      const sameSearch = previous !== undefined && previous.search === currentSearch;
+      if (sameSearch && key !== previous.key) askedAnew = false;
+      else if (sameSearch && (!previous.visible || currentQuery !== previous.query || currentOptions !== previous.options)) {
+        askedAnew = true;
+      }
+
+      if (container !== previous?.container || key !== previous?.key || !container) clearHighlights();
       if (!container) return;
 
-      // A preview refresh keeps the tab's restored scroll position or link target.
-      const scroll = !previous?.visible || currentQuery !== previous.query || currentOptions !== previous.options;
       debounceTimer = setTimeout(() => {
-        highlightMatches(container, currentQuery, currentOptions, scroll);
+        const fromFirst = askedAnew;
+        askedAnew = false;
+        highlightMatches(container, currentQuery, currentOptions, fromFirst);
       }, 120);
     },
   );
@@ -368,7 +443,7 @@ export function SearchOverlay(props: SearchOverlayProps) {
         ref={inputRef}
         type="text"
         value={query()}
-        onInput={(e) => setQuery(e.currentTarget.value)}
+        onInput={(e) => search().setQuery(e.currentTarget.value)}
         onKeyDown={handleKeyDown}
       />
       <button

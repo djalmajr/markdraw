@@ -27,6 +27,10 @@ coverage:
   - `packages/ui/src/components/file-tree-commands.vtest.tsx:321`
   - `tests/e2e/tauri/bugbash/expand-all.e2e.ts:55`
   - `tests/e2e/tauri/bugbash/tree-options-switches.e2e.ts:58`
+  - `packages/ui/src/components/desktop-folder-link.vtest.tsx`
+  - `tests/e2e/tauri/folder-link.e2e.ts`
+  - `packages/ui/src/components/desktop-folders-apart.vtest.tsx`
+  - `tests/e2e/tauri/go-back-over-a-gap.e2e.ts`
 files:
   - packages/ui/src/components/file-tree.tsx
   - packages/ui/src/components/file-tree-item.tsx
@@ -35,6 +39,9 @@ files:
   - packages/ui/src/composables/create-tab-store.ts
   - apps/desktop/src/lib/file-loader.ts
   - apps/desktop/src/lib/folder.ts
+  - apps/desktop/src/lib/navigation.ts
+  - apps/desktop/src/lib/tab-actions.ts
+  - apps/desktop/src-tauri/src/reply_link.rs
   - packages/core/src/markdown.ts
   - packages/core/src/asciidoc.ts
   - packages/core/src/converter.ts
@@ -60,6 +67,9 @@ Ler vários documentos num mesmo workspace.
 11. Variação: **escolher "Expand All" em "Workspace actions"** → todas as pastas desse workspace abrem, em todos os níveis, e só então o item vira "Collapse All"; as pastas dos outros workspaces não mudam. **Fechar uma pasta** → o item volta a "Expand All". **Escolher "Collapse All"** → todas fecham.
 12. Variação: em **"Tree options", clicar no switch de uma opção** ("Show Hidden", "Show All Folders", "Show All Files", "Respect .gitignore") → a opção muda uma vez, igual ao clique no texto e às teclas Espaço e Enter, e o menu continua aberto. O leitor de tela diz o nome da opção e se ela está ligada.
 13. Variação: **clicar no + ("New Tab") e abrir um arquivo da árvore, três vezes, e depois clicar em um quarto arquivo** → os três primeiros continuam nas próprias abas, que são fixas; o quarto abre na aba temporária (nome em itálico), e só ela é trocada pelo próximo clique. Uma aba com texto não salvo nunca é trocada.
+14. Variação: **clicar, num documento, em um link para uma pasta que está dentro das pastas abertas** → a pasta fica selecionada na árvore, aberta, e a lista rola até ela; a barra lateral aparece se estava fechada. As pastas abertas, as abas e o documento não mudam. Se a árvore não lista a pasta (uma pasta oculta, por exemplo), um aviso diz "The folder “.private” is hidden in the list.", e nada mais muda. Se a pasta não existe, aparece "File not found". Um link para uma pasta de fora pergunta antes, com o caminho real ("Open a folder outside your folders?"): "Cancel" não muda nada, e só "Open" põe a pasta nas pastas abertas.
+15. Variação: **clicar, num documento, em um link para um arquivo cujo caminho sai das pastas abertas** (`../`, `file:` ou um caminho absoluto) → uma pergunta mostra o caminho real ("Open a file outside your folders?") e diz que o arquivo pode ir ao provedor de IA; "Cancel" não muda nada, e só "Open" abre. Se não há nada no caminho, "File not found" aparece depois de "Open". Um `../` que termina em outra pasta aberta abre na hora, e também um arquivo cujo caminho escrito fica na pasta aberta, mesmo que seja um link do disco para fora dela.
+16. Variação: **com um arquivo que a árvore não lista** (oculto, ignorado ou de fora da pasta) aberto numa aba, **escrever nele, mudar outro arquivo da pasta ou clicar na aba dele** → ele continua na tela, com o texto da pessoa, e o salvamento automático grava nele. Se outro programa mudou o arquivo com a aba em segundo plano, ela mostra o texto novo; com texto não salvo, a faixa de sempre pergunta. Só quando o disco diz que o arquivo não existe mais ele sai da tela. A aba dele também vai para o outro painel, e a lista de arquivos recentes também o abre.
 
 ## Resultado esperado
 Cada arquivo renderiza na sua aba, mesmo quando vários são abertos em sequência rápida, e pertence sempre à própria pasta, qualquer que seja a pasta selecionada na árvore; o filtro estreita e restaura a árvore.

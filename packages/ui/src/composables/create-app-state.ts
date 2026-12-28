@@ -1,7 +1,9 @@
 import { createEffect, createMemo, createSignal, flush, onSettled, runWithOwner, untrack, type Setter } from "solid-js";
+import { isTreeVisibleFileType } from "@markdraw/core/file-type-visibility.ts";
 import type { FSEntry, QualifiedPath, WorkspaceRoot } from "@markdraw/core/types.ts";
 import { getIncludePaths } from "@markdraw/core/asciidoc.ts";
 import { getMarkdownIncludePaths } from "@markdraw/core/markdown.ts";
+import { makeTabId, parseTabId, type TabId } from "@markdraw/core/tabs.ts";
 import { createPaneManager, type PaneManager } from "./create-pane-manager.ts";
 import { documentRootId, type PaneStore } from "./create-pane-store.ts";
 import { findInApp } from "../lib/app-elements.ts";
@@ -48,6 +50,8 @@ import {
 import {
   computeReadingMetrics,
   computeReadingMetricsFromHtml,
+  computeReadingMetricsFromPage,
+  computeReadingMetricsFromSource,
   formatReadingTime,
   type ReadingMetrics,
 } from "@markdraw/core/reading-metrics.ts";
@@ -125,7 +129,7 @@ import {
   isFavorite,
   removeFavorite,
 } from "@markdraw/core/favorites.ts";
-import { fileKind, isMdFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
+import { fileKind, isHtmlFile, isMdFile, isSupportedFile, UNSUPPORTED_CONTENT } from "@markdraw/core/utils.ts";
 import { extractTocFromHtml } from "../lib/html-fragment.ts";
 import * as m from "@markdraw/i18n";
 import type { DocumentNotice } from "../components/pane-notice.tsx";
@@ -216,6 +220,8 @@ export interface FileToCopy {
 
 /** How long an export waits for what the document still needs. */
 const EXPORT_WAIT_MS = 5000;
+/** For the answer of a page that has nothing to wait for, also when no time is left. */
+const MIN_ANSWER_MS = 100;
 
 interface AppStateConfig {
   applyTheme: (mode: ThemeMode) => void;
@@ -288,6 +294,69 @@ export function findEntryInTree(entries: FSEntry[], path: string): FSEntry | nul
     }
   }
   return null;
+}
+
+/**
+ * Walk the tree and produce a Set of paths that should be visible given the
+ * current filter flags and search text.
+ *
+ * The search text matches each entry's NAME or its workspace-relative PATH
+ * (MRK-98), so a query containing "/" ("media/sample.png") finds the file;
+ * the ancestor folders of a match stay visible through the `childrenVisible`
+ * propagation below, exactly as they do for name matches.
+ *
+ * Returning a Set instead of transforming the entries keeps every FSEntry
+ * reference stable across toggles — Solid's `<For>` reuses the existing
+ * `FileTreeItem` instances, and we just flip a `Show` per item. Without
+ * this, toggling Show All Files unmounts/remounts every visible item plus
+ * its Kobalte ContextMenu/DropdownMenu, which is what made the screen
+ * freeze on large trees.
+ */
+export function computeVisiblePaths(
+  entries: FSEntry[],
+  showAllDirs: boolean,
+  showAllFiles: boolean,
+  search: string,
+): Set<string> {
+  const result = new Set<string>();
+  const lowerSearch = search ? search.toLowerCase() : "";
+
+  function walk(list: FSEntry[]): boolean {
+    let anyVisible = false;
+    for (const entry of list) {
+      if (entry.kind === "directory") {
+        const childrenVisible = entry.children ? walk(entry.children) : false;
+        const dirAllowed = showAllDirs || childrenVisible;
+        const lowerPath = entry.path.toLowerCase();
+        const dirMatchesSearch =
+          !lowerSearch ||
+          entry.name.toLowerCase().includes(lowerSearch) ||
+          lowerPath.includes(lowerSearch);
+        if (dirAllowed && (!lowerSearch || childrenVisible || dirMatchesSearch)) {
+          result.add(entry.path);
+          anyVisible = true;
+        }
+      } else {
+        // MRK-96: the visible-type rule lives in the shared predicate so
+        // Quick Open (app-shell.tsx `quickOpenFiles`) honours the same
+        // "Show All Files" preference instead of re-listing extensions.
+        const typeAllowed = showAllFiles || isTreeVisibleFileType(entry.name);
+        const lowerPath = entry.path.toLowerCase();
+        const matchesSearch =
+          !lowerSearch ||
+          entry.name.toLowerCase().includes(lowerSearch) ||
+          lowerPath.includes(lowerSearch);
+        if (typeAllowed && matchesSearch) {
+          result.add(entry.path);
+          anyVisible = true;
+        }
+      }
+    }
+    return anyVisible;
+  }
+
+  walk(entries);
+  return result;
 }
 
 /** One ordered right-panel strip tab (an open special pane or a chat session). */
@@ -620,8 +689,33 @@ export function createAppState(config: AppStateConfig) {
 
   // ── Derived signals ─────────────────────────────────────────────────────
 
-  const canGoBack = () => emptyTabActive() ? navStack().length > 0 : navIndex() > 0;
-  const canGoForward = () => navIndex() < navStack().length - 1;
+  /** The entries that the host looked for on the disk and did not find, and the
+   *  folders that were closed: nothing of them can open. */
+  const [navGone, setNavGone] = createSignal<ReadonlySet<string>>(new Set());
+  const [closedFolders, setClosedFolders] = createSignal<ReadonlySet<string>>(new Set());
+  const navKey = ({ path, rootId }: QualifiedPath) => `${rootId}\0${path}`;
+
+  /** The entries that "Go back" (-1) or "Go forward" (1) can lead to, by their
+   *  place in the history, the nearest one first. What the app does not know to be
+   *  gone is in the list. */
+  function navTargets(step: -1 | 1): number[] {
+    const stack = navStack();
+    const current = navIndex();
+    const here = stack[current];
+    const tab = paneManager.activePane().tabs.getActiveTab();
+    // With a gap between them, two entries of one file can follow each other: the
+    // one that is on the screen already leads nowhere.
+    const isShown = (entry: QualifiedPath) => !!here && navKey(entry) === navKey(here)
+      && tab?.filePath === entry.path && tab.rootId === entry.rootId;
+    const targets: number[] = [];
+    for (let at = step < 0 && emptyTabActive() ? current : current + step; stack[at]; at += step) {
+      const entry = stack[at]!;
+      if (!closedFolders().has(entry.rootId) && !navGone().has(navKey(entry)) && !isShown(entry)) targets.push(at);
+    }
+    return targets;
+  }
+  const canGoBack = () => navTargets(-1).length > 0;
+  const canGoForward = () => navTargets(1).length > 0;
   const hasFile = () => !!selectedFile();
   const [hasToc, setHasToc] = createSignal(false);
   // Preview owns the #toc DOM in Preview/split modes. Edit-only mode does
@@ -646,18 +740,6 @@ export function createAppState(config: AppStateConfig) {
           : tab.editorContent !== tab.savedContent;
       });
     });
-  /** Word count + reading-time pill for the status bar. Counts the
-   *  rendered HTML when available (asciidoc `include::` / markdown
-   *  transcludes are expanded by then — the user reads the result,
-   *  not the literal directive in the source). Falls back to raw
-   *  `editorContent` while a load is in flight or for non-preview
-   *  formats with no rendered output. */
-  const readingMetrics = (): ReadingMetrics => {
-    const renderedHtml = html();
-    if (renderedHtml) return computeReadingMetricsFromHtml(renderedHtml);
-    return computeReadingMetrics(editorContent());
-  };
-  const readingTimeLabel = (): string => formatReadingTime(readingMetrics().readingTimeMs);
   // Reader / Zen mode — collapses every chrome surface (toolbar,
   // sidebar, TOC, status bar) so only the rendered preview shows.
   // Restored from localStorage so a reload preserves the focus
@@ -682,10 +764,11 @@ export function createAppState(config: AppStateConfig) {
   // gutter can read incoming-references for the active doc without
   // bothering with rebuild scheduling. Empty Map = "not built yet".
   const [backlinkIndex, setBacklinkIndex] = createSignal<BacklinkIndex>(new Map());
-  const activeBacklinks = (): string[] => {
+  const activeBacklinks = (): QualifiedPath[] => {
     const f = selectedFile();
-    if (!f) return [];
-    return findBacklinks(f.path, backlinkIndex());
+    const rootId = documentRootId(paneManager.activePane());
+    if (!f || rootId === null) return [];
+    return findBacklinks({ path: f.path, rootId }, backlinkIndex());
   };
   /**
    * Whether the currently selected file can be previewed (markdown or
@@ -881,6 +964,7 @@ export function createAppState(config: AppStateConfig) {
   function noteFileMoved(from: string, to: string): void {
     if (from === to) return;
     addDocumentMove(from, to);
+    untrack(() => followClosedDocuments(from, to));
     const follow = createAiFollow((place) => placeAfter(place, { from, to }));
     const pending = pendingAiInlineReference;
     const item = pending && aiContextItems().find(({ id }) => id === pending.itemId);
@@ -1872,6 +1956,10 @@ export function createAppState(config: AppStateConfig) {
   }
 
   function pushNavHistory({ entry, rootId }: PushNavHistoryParams) {
+    // The entry of now, asked for again: "Go back" would lead to where the person
+    // is, and what is ahead would be lost (MRK-70).
+    const current = navStack()[navIndex()];
+    if (current && current.path === entry.path && current.rootId === rootId) return;
     const stack = navStack().slice(0, navIndex() + 1);
     stack.push({ path: entry.path, rootId });
     setNavStack(stack);
@@ -1883,6 +1971,29 @@ export function createAppState(config: AppStateConfig) {
     // already-open file (the app-shell onSelect wiring calls
     // reshowActiveFileContext). Re-clicking an open .excalidraw never gets
     // here anyway: the loader short-circuits on the same file.
+  }
+
+  /** What the host found on the disk about entries of the history. */
+  function noteNavEntries(found: readonly { entry: QualifiedPath; exists: boolean }[]) {
+    setNavGone((gone) => {
+      const next = new Set(gone);
+      for (const { entry, exists } of found) {
+        if (exists) next.delete(navKey(entry));
+        else next.add(navKey(entry));
+      }
+      const isSame = next.size === gone.size && [...next].every((key) => gone.has(key));
+      return isSame ? gone : next;
+    });
+  }
+
+  /** Files were renamed or moved in the app: their entries go with them.
+   *  `placeAfter` gives the new place, or undefined for a file that stayed. */
+  function moveNavHistory(placeAfter: (entry: QualifiedPath) => QualifiedPath | undefined) {
+    const moved = navStack().map(placeAfter);
+    if (moved.every((place) => !place)) return;
+    setNavStack((stack) => stack.map((entry, at) => moved[at] ?? entry));
+    // An older file of the new name was gone, and this one is there.
+    noteNavEntries(moved.flatMap((entry) => entry ? [{ entry, exists: true }] : []));
   }
 
   // The recent files follow one rule: a file is in the list when the person asked
@@ -1972,6 +2083,7 @@ export function createAppState(config: AppStateConfig) {
       next.set(root.id, root);
       return next;
     });
+    setClosedFolders((closed) => new Set([...closed].filter((id) => id !== root.id)));
     // Add to end of order if new
     setRootOrder((prev) => {
       if (prev.includes(root.id)) return prev;
@@ -1982,6 +2094,7 @@ export function createAppState(config: AppStateConfig) {
   function removeRoot(rootId: string) {
     const last = Array.from(roots().keys()).every((id) => id === rootId);
     aiApprovals.folderClosed(rootId);
+    setClosedFolders((closed) => new Set([...closed, rootId]));
     setRoots((prev) => {
       const next = new Map(prev);
       next.delete(rootId);
@@ -1991,6 +2104,7 @@ export function createAppState(config: AppStateConfig) {
     setRootOrder((prev) => prev.filter((id) => id !== rootId));
     // A name field asked for in this folder has nowhere to open any more.
     if (creatingAt()?.rootId === rootId) setCreatingAt(null);
+    forgetSearches(openDocuments(), rootId);
     for (const pane of paneManager.panes()) {
       const documentRoot = documentRootId(pane);
       if (documentRoot !== rootId) {
@@ -2010,12 +2124,77 @@ export function createAppState(config: AppStateConfig) {
       pane.setEditorContent("");
       pane.setSavedContent("");
       pane.setEditorMode("preview");
-      if (pane === paneManager.activePane()) {
-        setEditorSearchOpen(false);
-        setPreviewSearchOpen(false);
-      }
     }
     if (last) for (const pane of paneManager.panes()) leaveEmptyTab(pane);
+  }
+
+  /** The rule of the find bars: a search is of the document its term was typed
+   *  over, and stays while that document is open or in an open folder. A folder
+   *  that closes (`closed`) takes its own documents, also one whose tab stays. A
+   *  search without a term is of no document: it stays while anything is open.
+   *  The bars of the panes open and close together, so one closes when no pane
+   *  has a term and a term went, or no pane shows a document that stays. */
+  function forgetSearches({ folders, tabs }: OpenDocuments, closed?: string) {
+    const panes = paneManager.panes();
+    const stays = (document: TabId | null) => {
+      if (document === null) return folders.size > 0 || tabs.size > 0;
+      const { rootId } = parseTabId(document);
+      return rootId !== closed && (folders.has(rootId) || tabs.has(document));
+    };
+    for (const [bar, setOpen] of [["editorSearch", setEditorSearchOpen], ["previewSearch", setPreviewSearchOpen]] as const) {
+      const kept = panes.filter((pane) => !pane[bar].forget(stays));
+      if (kept.some((pane) => pane[bar].query())) continue;
+      const shows = (pane: PaneStore) => {
+        const tab = pane.tabs.getActiveTab();
+        return !!tab?.filePath && stays(tab.id);
+      };
+      if (kept.length < panes.length || (closed !== undefined && !panes.some(shows))) setOpen(false);
+    }
+  }
+  interface OpenDocuments { folders: ReadonlySet<string>; tabs: ReadonlySet<TabId> }
+  /** The open folders, and the tabs that hold a document. */
+  const openDocuments = (): OpenDocuments => ({
+    folders: new Set(roots().keys()),
+    tabs: new Set(paneManager.panes().flatMap((pane) => pane.tabs.tabs().filter((tab) => tab.filePath).map((tab) => tab.id))),
+  });
+  createEffect(openDocuments, (open) => untrack(() => forgetSearches(open)));
+
+  /** The document of the tab `from` becomes the one of the tab `to`, and its
+   *  searches follow it. Returns the way back, for when it did not: `shown` tells
+   *  that the document of `from` goes on the screen again, at the result it had. */
+  function followDocument(from: TabId, to: TabId): (shown?: boolean) => void {
+    const moved = paneManager.panes().flatMap((pane) =>
+      [pane.editorSearch, pane.previewSearch]
+        .map((search) => ({ pane, search, before: search.place }))
+        .filter(({ search }) => search.follow(from, to)));
+    return (shown = false) => {
+      for (const { pane, search, before } of moved) {
+        if (search.document() !== to) continue;
+        const { place } = search;
+        search.follow(to, from);
+        if (shown) search.place = before;
+        // The result on the screen is of the document that is there.
+        else if (pane.tabs.activeTabId() === to) search.place = place;
+      }
+    };
+  }
+
+  /** The searches of the documents without a tab follow a file or folder that
+   *  moved. The others follow their tab (create-tab-store.ts `updateTabFile`). */
+  function followClosedDocuments(from: string, to: string) {
+    const { tabs } = openDocuments();
+    for (const pane of paneManager.panes()) {
+      for (const search of [pane.editorSearch, pane.previewSearch]) {
+        for (const id of new Set([search.document(), search.place?.key])) {
+          if (!id || tabs.has(id)) continue;
+          const { rootId, filePath } = parseTabId(id);
+          // A second tab of a file has a number after its path.
+          const now = [filePath, filePath.replace(/#\d+$/, "")]
+            .map((path) => placeAfter({ rootId, path }, { from, to })).find(Boolean);
+          if (now) search.follow(id, makeTabId(now.rootId!, now.path!));
+        }
+      }
+    }
   }
 
   /** The last folder closed with an empty "New Tab" in use: a document left in
@@ -2042,6 +2221,25 @@ export function createAppState(config: AppStateConfig) {
       return;
     }
     setRootOrder(validIds);
+  }
+
+  const [folderToShow, setFolderToShow] = createSignal<QualifiedPath | null>(null);
+
+  /** Leads the person to a folder in the tree: `path` is "" for the open folder
+   *  itself. False, with nothing changed, when the tree does not list it. The tree
+   *  can be off the page, so it follows the request when it is there. */
+  function showFolder({ rootId, path }: QualifiedPath): boolean {
+    const root = roots().get(rootId);
+    if (!root) return false;
+    if (path) {
+      const listed = computeVisiblePaths(root.entries, showAllDirs(), showAllFiles(), "");
+      if (findEntryInTree(root.entries, path)?.kind !== "directory" || !listed.has(path)) return false;
+    }
+    // Reader mode hides the side bar too.
+    if (readerMode()) setReaderMode(false);
+    setSidebarVisible(true);
+    setFolderToShow({ rootId, path });
+    return true;
   }
 
   /**
@@ -2174,13 +2372,13 @@ export function createAppState(config: AppStateConfig) {
   }
 
   /** Waits until what is on the screen is the whole document: the text of now,
-   *  its images and its diagrams. Gives what is still missing when the time is
-   *  over. With nothing to wait for it takes no time. */
-  async function untilReady(panesNow: () => PaneStore[], stopped: () => boolean): Promise<Set<Pending>> {
+   *  its images and its diagrams. Gives what is still missing at `deadline`.
+   *  With nothing to wait for it takes no time. */
+  async function untilReady(panesNow: () => PaneStore[], stopped: () => boolean, deadline: number): Promise<Set<Pending>> {
     let late = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeUp = new Promise<void>((resolve) => {
-      timer = setTimeout(() => { late = true; resolve(); }, EXPORT_WAIT_MS);
+      timer = setTimeout(() => { late = true; resolve(); }, Math.max(0, deadline - performance.now()));
     });
     try {
       let html = panesNow().map((pane) => pane.html());
@@ -2230,22 +2428,60 @@ export function createAppState(config: AppStateConfig) {
     }
   }
 
+  /** The page of a `.html` file, which prints itself. */
+  interface PrintingPage {
+    /** Lets load the images that wait for the screen, and waits for all of them. */
+    images(deadline: number, stopped: () => boolean): Promise<"loaded" | "missing" | "left">;
+    /** False: the page is not there any more. */
+    print(): boolean;
+  }
+
   /** Asks the page of a `.html` file to print itself: only the frame can start
-   *  it, and what listens there is ours (`html_preview.rs`). False when nobody
-   *  answers, as in a page of the web that a link opened in the frame. */
-  function printFrame(frame: HTMLIFrameElement): Promise<boolean> {
+   *  it, and what listens there is ours (`html_preview.rs`). Null when nobody
+   *  answers, as in a page of the web that a link opened in the frame.
+   *
+   *  The page can change what our script does there, so nothing that it says is
+   *  believed: the time is counted here, and the worst that an answer can do is
+   *  to take the notice of the images away, or to put it there. */
+  function printFrame(frame: HTMLIFrameElement): Promise<PrintingPage | null> {
     return new Promise((resolve) => {
       const { port1, port2 } = new MessageChannel();
       const timer = setTimeout(() => {
+        port1.onmessage = null;
         port1.close();
-        resolve(false);
+        resolve(null);
       }, 500);
-      // It prints on the second message: with the answer in hand, the source is
+      // Another page came to the same frame: this port has nobody any more.
+      let reloaded = false;
+      const isGone = () => reloaded || !frame.isConnected;
+      let hear: ((answer: unknown) => void) | undefined;
+      const page: PrintingPage = {
+        images: (deadline, stopped) => new Promise((done) => {
+          const end = (result: "loaded" | "missing" | "left") => {
+            clearTimeout(limit);
+            clearInterval(look);
+            hear = undefined;
+            done(result);
+          };
+          const limit = setTimeout(() => end("missing"), Math.max(MIN_ANSWER_MS, deadline - performance.now()));
+          const look = setInterval(() => { if (isGone() || stopped()) end("left"); }, 50);
+          hear = (answer) => { if (answer === "loaded" || answer === "missing") end(answer); };
+          port1.postMessage("images");
+        }),
+        print: () => {
+          if (isGone()) return false;
+          port1.onmessage = null;
+          port1.postMessage("print");
+          return true;
+        },
+      };
+      // It prints only when it is told to: with the answer in hand, the source is
       // never printed too.
       port1.onmessage = () => {
         clearTimeout(timer);
-        port1.postMessage("print");
-        resolve(true);
+        frame.addEventListener("load", () => { reloaded = true; }, { once: true });
+        port1.onmessage = ({ data }) => hear?.(data);
+        resolve(page);
       };
       // Nothing in the message is a secret, and the frame can be anywhere.
       frame.contentWindow!.postMessage("markdraw-print", "*", [port2]);
@@ -2302,12 +2538,38 @@ export function createAppState(config: AppStateConfig) {
           closeWaitingToast = () => toast.dismiss(id);
         });
       }, 200);
-      const missing = await untilReady(onPaper, gone);
-      if (!gone()) for (const what of await failedOnPaper(onPaper())) missing.add(what);
+      const frameOf = () =>
+        showsPage(asked) && config.printsFrames ? paneElement(asked)?.querySelector<HTMLIFrameElement>("iframe.html-preview-frame") : null;
+      const tellLeft = () =>
+        showExportToast({ title: m.export_left_title(), description: m.export_left_description({ name }), variant: "warning", duration: 8000 });
+      const deadline = performance.now() + EXPORT_WAIT_MS;
+      let missing: Set<Pending>;
+      let page: PrintingPage | null;
+      // Again when the page is made again meanwhile: with a text typed during the
+      // wait, or with an address that is held back now, when there is no page.
+      for (;;) {
+        page = null;
+        missing = await untilReady(onPaper, gone, deadline);
+        if (gone()) break;
+        for (const what of await failedOnPaper(onPaper())) missing.add(what);
+        const frame = frameOf();
+        page = frame ? await printFrame(frame) : null;
+        const images = await page?.images(deadline, gone);
+        // A page that makes itself again without a pause does not hold the paper.
+        if (images === "left" && !gone() && performance.now() < deadline) continue;
+        if (images && images !== "loaded") missing.add("images");
+        if (!images || gone()) break;
+        // A text typed during that wait is not on the page yet.
+        flush();
+        const pending = pendingOnPaper(onPaper());
+        if (pending.size > 0 && performance.now() < deadline) continue;
+        for (const what of pending) missing.add(what);
+        break;
+      }
       waited();
       // Another document is there now, and nobody asked for it on paper.
       if (gone()) {
-        await showExportToast({ title: m.export_left_title(), description: m.export_left_description({ name }), variant: "warning", duration: 8000 });
+        await tellLeft();
         return;
       }
       if (missing.size > 0) {
@@ -2318,8 +2580,14 @@ export function createAppState(config: AppStateConfig) {
       }
       let source: string | null = null;
       if (showsPage(asked)) {
-        const frame = config.printsFrames ? paneElement(asked)?.querySelector<HTMLIFrameElement>("iframe.html-preview-frame") : null;
-        if (frame && await printFrame(frame)) return;
+        if (page?.print()) return;
+        // It was made again, or ended loading, while the notice was drawn.
+        const frame = page && frameOf();
+        if (frame && (await printFrame(frame))?.print()) return;
+        if (gone()) {
+          await tellLeft();
+          return;
+        }
         const held = heldText(asked.editorContent());
         source = held ?? asked.editorContent();
         await showExportToast(held
@@ -2532,7 +2800,12 @@ export function createAppState(config: AppStateConfig) {
     if (reader) registerReader(pane, rootId, filePath, reader);
   }
 
-  function convertWith(filePath: string, content: string, reader: DocReader): Promise<ConvertResult> {
+  const isBlank = (text: string) => !/\S/.test(text);
+
+  /** Only Markdown and AsciiDoc have a converter. Any other text, and a document
+   *  with nothing in it, has no converted HTML. */
+  async function convertWith(filePath: string, content: string, reader: DocReader): Promise<ConvertResult> {
+    if (isBlank(content) || !isSupportedFile(filePath)) return { html: "", frontmatter: null };
     const convertOpts = { filePath, fileContent: content, readFile: reader.readFile, readFiles: reader.readFiles };
     return isMdFile(filePath) ? config.convertMarkdown(convertOpts) : config.convertAdoc(convertOpts);
   }
@@ -2570,6 +2843,10 @@ export function createAppState(config: AppStateConfig) {
   // carries the record along. The echo of an autosave is skipped only when the
   // record says the saved text is on screen: any other state converts again.
   const published = new WeakMap<PaneStore, Map<string, string | null>>();
+  // Goes up when a record or a waiting conversion changes: the maps say nothing
+  // by themselves to what is computed from them.
+  const [previewRecords, setPreviewRecords] = createSignal(0);
+  const previewRecordChanged = () => { setPreviewRecords((count) => count + 1); };
   const editKey = (tabId: string | null, rootId: string | null, filePath: string) =>
     `${tabId ?? ""}\0${docKey(rootId, filePath)}`;
   const publishedMap = (pane: PaneStore) => {
@@ -2700,6 +2977,22 @@ export function createAppState(config: AppStateConfig) {
       : undefined;
   };
 
+  /** Puts the result of the newest edit where its document is: the pane, or the
+   *  snapshot of a tab in the background. */
+  function publishEdit(pane: PaneStore, key: string, job: EditJob, result: ConvertResult, reader: DocReader | undefined, consulted: ReadonlySet<string>) {
+    const tab = stillShown(pane, job) ? undefined : backgroundTab(pane, job);
+    if (tab) {
+      if (tab.editorContent !== job.content) return;
+      pane.tabs.updateTabContent(tab.id, { html: result.html, frontmatter: result.frontmatter });
+    } else {
+      if (!stillShown(pane, job) || pane.editorContent() !== job.content) return;
+      pane.setHtml(result.html);
+      pane.setFrontmatter(result.frontmatter);
+    }
+    publishedMap(pane).set(key, job.content);
+    reader?.converted?.(pane, job.content, { filePath: job.filePath, rootId: job.rootId, tabId: job.tabId }, consulted);
+  }
+
   async function runEditConverts(pane: PaneStore, key: string, doc: EditConvert, first: EditJob) {
     doc.running = true;
     let job: EditJob | null = first;
@@ -2728,31 +3021,17 @@ export function createAppState(config: AppStateConfig) {
             converted: shared.converted,
           };
           const result = await convertWith(current.filePath, current.content, reader);
-          if (current.gen === doc.gen) {
-            const converted: ConvertedDoc = { filePath: current.filePath, rootId: current.rootId, tabId: current.tabId };
-            if (stillShown(pane, current)) {
-              if (pane.editorContent() === current.content) {
-                pane.setHtml(result.html);
-                pane.setFrontmatter(result.frontmatter);
-                publishedMap(pane).set(key, current.content);
-                reader.converted?.(pane, current.content, converted, consulted);
-              }
-            } else {
-              const tab = backgroundTab(pane, current);
-              if (tab && tab.editorContent === current.content) {
-                pane.tabs.updateTabContent(tab.id, { html: result.html, frontmatter: result.frontmatter });
-                publishedMap(pane).set(key, current.content);
-                reader.converted?.(pane, current.content, converted, consulted);
-              }
-            }
-          }
+          if (current.gen === doc.gen) publishEdit(pane, key, current, result, reader, consulted);
         } catch (e) {
           // The screen keeps what it showed: the record keeps saying so, and the
           // text that failed is not in it.
           console.error("Failed to convert editor content:", e);
         }
       }
-      if (current.gen === doc.gen) doc.pending = null;
+      if (current.gen === doc.gen) {
+        doc.pending = null;
+        previewRecordChanged();
+      }
       job = doc.queued;
       doc.queued = null;
     }
@@ -2789,7 +3068,13 @@ export function createAppState(config: AppStateConfig) {
     const target = doc;
     target.timer = setTimeout(() => {
       target.timer = undefined;
-      if (target.running) target.queued = job; // replaces an older waiting job
+      if (target.running && isBlank(content)) {
+        // Nothing to convert: the old text does not stay on screen until the
+        // conversion that runs (of an older text, dropped when it ends) is done.
+        publishEdit(pane, key, job, { html: "", frontmatter: null }, readerFor(pane, rootId, filePath), new Set());
+        target.pending = null;
+        previewRecordChanged();
+      } else if (target.running) target.queued = job; // replaces an older waiting job
       else void runEditConverts(pane, key, target, job);
     }, 300);
   }
@@ -2878,6 +3163,7 @@ export function createAppState(config: AppStateConfig) {
    *  path (the loader's refresh). */
   function notePreviewed(pane: PaneStore, rootId: string | null, filePath: string, content: string) {
     publishedMap(pane).set(editKey(pane.tabs.activeTabId(), rootId, filePath), content);
+    previewRecordChanged();
   }
 
   /** The screen now holds an error, or nothing, instead of a preview (the
@@ -2886,7 +3172,46 @@ export function createAppState(config: AppStateConfig) {
    *  the loader names it. */
   function notePreviewFailed(pane: PaneStore, rootId: string | null, filePath: string, tabId: string | null = pane.tabs.activeTabId()) {
     publishedMap(pane).set(editKey(tabId, rootId, filePath), null);
+    previewRecordChanged();
   }
+
+  // ── Word count ─────────────────────────────────────────────────────────
+  // One source per kind of file, so the number of a text does not change when
+  // its conversion ends. A Markdown or AsciiDoc document counts its converted
+  // HTML (includes are expanded there): while an edit waits for its conversion
+  // the last number stays, and with no HTML yet there is no number. A `.html`
+  // file counts what its page shows, and any other text is counted as it is.
+  const NO_WORDS: ReadingMetrics = { words: 0, readingTimeMs: 0 };
+  // Apart from the text, so that a key typed does not count the HTML again.
+  const convertedMetrics = createMemo<ReadingMetrics>(() => {
+    const pane = paneManager.activePane();
+    const file = pane.selectedFile();
+    return file && isSupportedFile(file.path) ? computeReadingMetricsFromHtml(pane.html()) : NO_WORDS;
+  });
+  const readingMetrics = createMemo<ReadingMetrics>(() => {
+    previewRecords();
+    const pane = paneManager.activePane();
+    const path = pane.selectedFile()?.path;
+    const text = pane.editorContent();
+    // Until the file is read, also when that failed, the text is the one of the
+    // file before.
+    if (path === undefined || pane.tabs.getActiveTab()?.needsLoad || isBlank(text)) return NO_WORDS;
+    if (!isSupportedFile(path)) {
+      return isHtmlFile(path) ? computeReadingMetricsFromPage(text) : computeReadingMetrics(text);
+    }
+    const key = editKey(pane.tabs.activeTabId(), documentRootId(pane), path);
+    // The text of the HTML on screen; null for the notice of a failure.
+    const shown = published.get(pane)?.get(key);
+    const waiting = !!editConverts.get(pane)?.get(key)?.pending;
+    const failed = !!pane.html() && shown === null;
+    if (!failed) {
+      if (pane.html() && (waiting || shown === undefined || shown === text)) return convertedMetrics();
+      if (waiting || pane.loading() || shown === text) return NO_WORDS;
+    }
+    // The conversion failed: only the source tells how long the document is.
+    return computeReadingMetricsFromSource(text, isMdFile(path) ? "markdown" : "asciidoc");
+  });
+  const readingTimeLabel = (): string => formatReadingTime(readingMetrics().readingTimeMs);
 
   async function convert(
     filePath: string,
@@ -2912,6 +3237,10 @@ export function createAppState(config: AppStateConfig) {
     setFrontmatter(null);
     setEditorContent("");
     setSavedContent("");
+    for (const pane of paneManager.panes()) {
+      pane.editorSearch.clear();
+      pane.previewSearch.clear();
+    }
     setEditorSearchOpen(false);
     setPreviewSearchOpen(false);
     setEditorMode("preview");
@@ -3006,6 +3335,7 @@ export function createAppState(config: AppStateConfig) {
     loading,
     navIndex,
     navStack,
+    navTargets,
     emptyTabActive,
     pendingFragment,
     pendingFragmentOwner,
@@ -3171,7 +3501,12 @@ export function createAppState(config: AppStateConfig) {
     onTocResizeReset,
     onTocResizeStart,
     pushNavHistory,
+    moveNavHistory,
+    noteNavEntries,
+    folderToShow,
+    showFolder,
     rewriteTabPaths,
+    followDocument,
     pushRecentFile,
     pushRecentFolder,
     removeRoot,

@@ -2764,7 +2764,7 @@ checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
 name = "markdraw"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "async-trait",
  "criterion",
@@ -3898,20 +3898,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "process-wrap"
-version = "10.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f21b97672d2dc848e7b25701ab4535618b92f4861c13cc3f7f7bed52ad3c8da"
-dependencies = [
- "futures",
- "indexmap 2.14.0",
- "nix",
- "tokio",
- "tracing",
- "windows",
-]
-
-[[package]]
 name = "proptest"
 version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4334,7 +4320,6 @@ dependencies = [
  "pastey",
  "percent-encoding",
  "pin-project-lite",
- "process-wrap",
  "reqwest 0.13.3",
  "rmcp-macros",
  "schemars 1.2.1",

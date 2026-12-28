@@ -5,9 +5,12 @@
 // `load`, `Extensions`, `Registry`, …) and `convert` is async. The extension
 // registry and its DSL (block/includeProcessor with `named`/`onContext`/
 // `process`) are unchanged.
-import { convert, Extensions } from "@asciidoctor/core";
-import { escapeHtml } from "./utils.ts";
+import { Extensions } from "@asciidoctor/core";
 import { extractFrontmatter, type Frontmatter } from "./frontmatter.ts";
+import { dirOf, resolveIncludePaths } from "./include-path.ts";
+import { convertInRounds, convertWithIncludes, IncludeFiles, type ReadFiles } from "./includes.ts";
+
+export type { ReadFiles };
 
 export interface ConvertResult {
   html: string;
@@ -15,44 +18,60 @@ export interface ConvertResult {
 }
 
 /**
- * Scan raw AsciiDoc text for include:: targets.
+ * Scan raw AsciiDoc text for include:: targets, at the start of a line or of a
+ * cell of a table: the first line of a cell with AsciiDoc can be an include.
  * Returns a list of relative paths referenced by include directives.
+ *
+ * It is a guess, for a fast first read: what it does not find, Asciidoctor asks for
+ * (includes.ts). So one with an attribute in its address is not here, as only
+ * Asciidoctor knows the value, and one in a block of comments is not either.
  */
 export function scanIncludes(content: string): string[] {
-  const regex = /^include::([^\[]+)\[/gm;
   const targets: string[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(content)) !== null) {
-    if (match[1]) targets.push(match[1]);
+  const comments = commentBlocks(content);
+  let comment = 0;
+  const directive = /(?:^\ufeff?|[|!][ \t]*)include::/gm;
+  for (let match = directive.exec(content); match; match = directive.exec(content)) {
+    const start = directive.lastIndex;
+    while (comment < comments.length && comments[comment]!.end < start) comment++;
+    if (comment < comments.length && comments[comment]!.start < start) {
+      directive.lastIndex = comments[comment]!.end;
+      continue;
+    }
+    // The address and its `[` are in one line. No later directive of a line
+    // without one has it.
+    const rest = /[[\r\n]/g;
+    rest.lastIndex = start;
+    const end = rest.exec(content);
+    if (!end) break;
+    if (end[0] === "[" && end.index > start) {
+      const target = content.slice(start, end.index);
+      if (!target.includes("{")) targets.push(target);
+    }
+    directive.lastIndex = end.index;
   }
   return targets;
 }
 
-/**
- * Resolve a relative path against a base directory path.
- */
-function resolvePath(baseDirPath: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1); // absolute from root
-
-  const parts = baseDirPath ? baseDirPath.split("/") : [];
-  const targetParts = target.split("/");
-
-  for (const part of targetParts) {
-    if (part === "..") {
-      parts.pop();
-    } else if (part !== ".") {
-      parts.push(part);
-    }
+/** The blocks between two equal lines of `////`, in their order. */
+function commentBlocks(content: string): { end: number; start: number }[] {
+  const lines = Array.from(content.matchAll(/^\/{4,}(?=[ \t]*$)/gm), ({ 0: line, index }) => ({ index, length: line.length }));
+  const closes = new Map<number, number>();
+  /** For each line, the next one that is equal. */
+  const next = new Array<number | undefined>(lines.length);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    next[i] = closes.get(lines[i]!.length);
+    closes.set(lines[i]!.length, i);
   }
-
-  return parts.join("/");
+  const blocks: { end: number; start: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const close = next[i];
+    if (close === undefined) continue;
+    blocks.push({ end: lines[close]!.index, start: lines[i]!.index });
+    i = close;
+  }
+  return blocks;
 }
-
-/** Reads several workspace-relative files at once (one IPC on the desktop).
- *  A path that is missing or unreadable maps to null/undefined or is absent. */
-export type ReadFiles = (
-  paths: string[],
-) => Promise<ReadonlyMap<string, string | null | undefined>>;
 
 /**
  * Collect all includes (including nested) from content, layer by layer.
@@ -65,7 +84,8 @@ export type ReadFiles = (
  * Same rules as the former depth-first walk: `visited` is marked when a path
  * is first seen (cycles and repeats are read once), an unreadable file is not
  * expanded, and every target resolves against the directory of the file that
- * names it.
+ * names it. A target that leaves the open folder is not asked for. Over the limits
+ * of `includes.ts` it asks for nothing more.
  */
 export async function collectIncludes(
   content: string,
@@ -74,100 +94,9 @@ export async function collectIncludes(
   visited = new Set<string>(),
   readFiles?: ReadFiles,
 ): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
-  let layer: { content: string; dir: string }[] = [{ content, dir: baseDirPath }];
-
-  while (layer.length > 0) {
-    const wanted: string[] = [];
-    for (const { content: source, dir } of layer) {
-      for (const target of scanIncludes(source)) {
-        const resolved = resolvePath(dir, target);
-        if (visited.has(resolved)) continue;
-        visited.add(resolved);
-        wanted.push(resolved);
-      }
-    }
-    if (wanted.length === 0) break;
-
-    const loaded = new Map<string, string>();
-    if (readFiles) {
-      const batch = await readFiles(wanted);
-      for (const path of wanted) {
-        const fileContent = batch.get(path);
-        if (fileContent !== null && fileContent !== undefined) loaded.set(path, fileContent);
-      }
-    } else {
-      for (const path of wanted) {
-        const fileContent = await readFile(path);
-        if (fileContent !== null) loaded.set(path, fileContent);
-      }
-    }
-
-    layer = [];
-    for (const path of wanted) {
-      const fileContent = loaded.get(path);
-      if (fileContent === undefined) continue;
-      result.set(path, fileContent);
-      layer.push({ content: fileContent, dir: dirOf(path) });
-    }
-  }
-
-  return result;
-}
-
-/** AsciiDoc file extensions pattern for regex matching */
-const ADOC_EXT_PATTERN = /\.(adoc|asciidoc|asc|ad)$/;
-
-/**
- * Pre-process inter-document xref macros into pass-through HTML links.
- *
- * Asciidoctor.js with `standalone: false` can't resolve inter-document xrefs
- * (generates `href="#"`). We convert them into `pass:[]` inline macros that
- * output proper `<a>` tags which our Preview click handler can intercept.
- *
- * Handles:
- * - `xref:path/file.adoc[Text]`
- * - `xref:path/file.adoc#section[Text]`
- * - `<<path/file.adoc#section,Text>>`
- * - `<<path/file.adoc,Text>>`
- * - `<<path/file.adoc>>`
- */
-function preprocessXrefs(content: string): string {
-  // xref: macro syntax — xref:path.adoc[text] or xref:path.adoc#frag[text]
-  content = content.replace(
-    /xref:([^\[#\s]+(?:\.(?:adoc|asciidoc|asc|ad)))(#[^\[\s]*)?\[([^\]]*)\]/g,
-    (_match, path: string, fragment: string | undefined, text: string) => {
-      const displayText = text || path.split("/").pop()!.replace(ADOC_EXT_PATTERN, "");
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(displayText)}</a>]`;
-    },
-  );
-
-  // <<path.adoc#frag,text>> shorthand with explicit text
-  // NOTE: This must run before the no-text variant below, otherwise
-  // the simpler regex would partially match inputs with comma+text.
-  content = content.replace(
-    /<<([^\s,>#]+\.(?:adoc|asciidoc|asc|ad))(#[^,>]*)?,\s*([^>]+)>>/g,
-    (_match, path: string, fragment: string | undefined, text: string) => {
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(text)}</a>]`;
-    },
-  );
-
-  // <<path.adoc>> or <<path.adoc#frag>> shorthand without text
-  content = content.replace(
-    /<<([^\s,>#]+\.(?:adoc|asciidoc|asc|ad))(#[^,>]*)?>>/g,
-    (_match, path: string, fragment: string | undefined) => {
-      const displayText = path.split("/").pop()!.replace(ADOC_EXT_PATTERN, "");
-      const htmlPath = path.replace(ADOC_EXT_PATTERN, ".html");
-      const href = escapeHtml(`${htmlPath}${fragment || ""}`);
-      return `pass:[<a href="${href}">${escapeHtml(displayText)}</a>]`;
-    },
-  );
-
-  return content;
+  const includes = new IncludeFiles(scanIncludes, readFile, readFiles, visited);
+  await includes.readFrom(content, baseDirPath);
+  return includes.files;
 }
 
 export interface ConvertOptions {
@@ -179,18 +108,10 @@ export interface ConvertOptions {
 }
 
 /**
- * Get the directory portion of a path.
- */
-function dirOf(path: string): string {
-  return path.includes("/") ? path.substring(0, path.lastIndexOf("/")) : "";
-}
-
-/**
  * Convert AsciiDoc to HTML with full include:: support.
  *
- * Strategy: since asciidoctor.js include processor is synchronous,
- * we pre-load all referenced files before conversion, then use a
- * directory stack to track the current file context during processing.
+ * The files are read before the conversion: Asciidoctor has only their text. When it
+ * asks for another one, that one is read and the document is converted again.
  */
 export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> {
   const { filePath, fileContent, readFile, readFiles } = opts;
@@ -201,39 +122,15 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
   // Determine the base directory of the current file
   const baseDirPath = dirOf(filePath);
 
-  // Pre-load all includes recursively
-  const includeCache = await collectIncludes(
-    body,
-    baseDirPath,
-    readFile,
-    new Set(),
-    readFiles,
-  );
+  const includes = new IncludeFiles(scanIncludes, readFile, readFiles);
+  await includes.readFrom(body, baseDirPath);
+  const { html } = await convertInRounds(includes, () => convertWithIncludes(createRegistry(), filePath, body, includes));
 
-  // Directory stack: tracks the base dir of the file currently being processed.
-  // When we encounter an include, we resolve relative to the top of the stack,
-  // then push the included file's directory before its content is processed.
-  const dirStack: string[] = [baseDirPath];
+  return { html, frontmatter };
+}
 
-  // We also need to track when asciidoctor finishes processing an included file
-  // so we can pop the stack. We do this by wrapping the included content with
-  // sentinel lines that we detect in a preprocessor.
-  // Actually, a simpler approach: since pushInclude handles nesting internally
-  // in asciidoctor, we can use the reader's dir info. But the safest approach
-  // is to build a reverse map: for each resolved path, store its directory,
-  // and detect which file we're currently inside based on the target.
-  //
-  // Simplest correct approach: resolve the target against EVERY directory in the
-  // cache and find the match.
-
-  // Build a reverse lookup: for every cached file, map it to its dir
-  const fileDirMap = new Map<string, string>();
-  for (const resolvedPath of includeCache.keys()) {
-    fileDirMap.set(resolvedPath, dirOf(resolvedPath));
-  }
-
-  // Create a custom extension registry for this conversion (the include
-  // processor closes over this document's include cache and directory stack).
+/** The blocks of diagrams. Each conversion has its own registry. */
+function createRegistry(): any {
   const registry = Extensions.create();
 
   // Register mermaid block processor: [mermaid] blocks become <div class="mermaid">
@@ -278,93 +175,17 @@ export async function convertAdoc(opts: ConvertOptions): Promise<ConvertResult> 
     });
   }
 
-  registry.includeProcessor(function (this: any) {
-    const self = this;
-    self.handles(function (_target: string) {
-      return true; // Handle all includes
-    });
-    self.process(function (
-      _doc: any,
-      reader: any,
-      target: string,
-      attrs: any,
-    ) {
-      // Try resolving relative to each directory in the stack (most recent first)
-      // This handles nested includes correctly: the innermost file's directory
-      // takes priority.
-      let resolved: string | null = null;
-      let content: string | undefined;
-
-      for (let i = dirStack.length - 1; i >= 0; i--) {
-        const candidate = resolvePath(dirStack[i]!, target);
-        content = includeCache.get(candidate);
-        if (content !== undefined) {
-          resolved = candidate;
-          break;
-        }
-      }
-
-      // Also try the target as-is (absolute from root)
-      if (resolved === null) {
-        content = includeCache.get(target);
-        if (content !== undefined) {
-          resolved = target;
-        }
-      }
-
-      if (resolved !== null && content !== undefined) {
-        // Push this file's directory onto the stack so nested includes
-        // resolve relative to it
-        dirStack.push(dirOf(resolved));
-        const result = reader.pushInclude(content, target, resolved, 1, attrs);
-        // Note: we can't pop here because the content hasn't been processed yet.
-        // Instead, we leave the stack growing. This is acceptable because we
-        // search the stack from top to bottom, so the most recent dir wins.
-        return result;
-      }
-
-      // If file not found, show a warning inline
-      const currentDir = dirStack[dirStack.length - 1] ?? "";
-      const attempted = resolvePath(currentDir, target);
-      return reader.pushInclude(
-        [`[WARNING: include file not found: ${target} (resolved: ${attempted})]`],
-        target,
-        target,
-        1,
-        attrs,
-      );
-    });
-  });
-
-  // Pre-process inter-document xrefs into proper HTML links
-  const processedContent = preprocessXrefs(body);
-
-  const html = (await convert(processedContent, {
-    extension_registry: registry,
-    standalone: false,
-    safe: "unsafe",
-    attributes: {
-      showtitle: true,
-      icons: "font",
-      sectanchors: true,
-      sectlinks: true,
-      idprefix: "",
-      idseparator: "-",
-      toc: "left",
-      toclevels: 4,
-    },
-  })) as string;
-
-  return { html, frontmatter };
+  return registry;
 }
 
 /**
- * Get all include paths that a file depends on (for watch purposes).
+ * Get the include paths that the text of a file names (for watch purposes). The
+ * ones that leave the open folder are left out. The files that only a conversion
+ * finds, as with an attribute in the address, are the ones that it asked for.
  */
 export function getIncludePaths(
   content: string,
   baseDirPath: string,
 ): string[] {
-  const targets = scanIncludes(content);
-  return targets.map((t) => resolvePath(baseDirPath, t));
+  return resolveIncludePaths(baseDirPath, scanIncludes(content));
 }

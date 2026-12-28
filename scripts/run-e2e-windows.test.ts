@@ -244,6 +244,8 @@ function exportsOf(file: string): string[] {
   return lines
     // dev.sh signs the app on macOS.
     .filter((line) => !line.startsWith('"CARGO_TARGET_${triple}_RUNNER='))
+    // A GTK module, on Linux only.
+    .filter((line) => !line.startsWith("GTK_MODULES="))
     .map((line) => {
       const name = line.match(/^(\w+)=(?:"[^"]*"|\S*)$/)?.[1];
       if (!name) throw new Error(`${file}: the comparison cannot read "export ${line}"`);

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { createRoot, createSignal, flush } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { EditorView } from "@codemirror/view";
 import { createAppState } from "../composables/create-app-state.ts";
 
@@ -14,7 +14,7 @@ import { PaneView } from "./pane-view.tsx";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it("routes CodeMirror selection through a composed active-pane prop without creating primitives in the listener", async () => {
+it("routes CodeMirror selection from the pane in use, whatever isActive says, without creating primitives in the listener", async () => {
   const warn = vi.spyOn(console, "warn");
   const error = vi.spyOn(console, "error");
   let dispose!: () => void;
@@ -28,8 +28,8 @@ it("routes CodeMirror selection through a composed active-pane prop without crea
     state.setEditorMode("split");
     flush();
     const selection = vi.spyOn(state, "setSelectionPopover");
-    const [active, setActive] = createSignal(true);
-    const { container } = render(() => <PaneView pane={state.paneManager.activePane()} state={state} paneIndex={0} isActive={active() && state.paneManager.activePaneIndex() === 0} />);
+    const pane = state.paneManager.activePane();
+    const { container } = render(() => <PaneView pane={pane} state={state} paneIndex={0} isActive={false} />);
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     vi.spyOn(view, "coordsAtPos").mockReturnValue({ left: 1, right: 2, top: 1, bottom: 2 });
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "one one" } });
@@ -44,8 +44,10 @@ it("routes CodeMirror selection through a composed active-pane prop without crea
     flush();
     expect(selection).toHaveBeenCalled();
     selection.mockClear();
-    setActive(false);
+    state.paneManager.splitFromActive();
     flush();
+    expect(state.paneManager.activePane()).not.toBe(pane);
+    selection.mockClear();
     view.dispatch({ selection: { anchor: 4, head: 7 } });
     expect(selection).not.toHaveBeenCalled();
     expect(error.mock.calls.flat().join(" ")).not.toMatch(/update listener|PRIMITIVE_/);

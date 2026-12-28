@@ -7,7 +7,10 @@
 //!
 //! The way out of the app itself (`exit`, the restart of an update) stops the
 //! event loop and never comes here.
-use crate::system_quit::{Answer, SystemQuit, LIMIT};
+use crate::{
+    system_quit::{Answer, SystemQuit, LIMIT},
+    warning::warn,
+};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     ffi::class_addMethod,
@@ -27,9 +30,9 @@ type ShouldTerminate =
 pub fn watch(app: &AppHandle) {
     let _ = APP.set(app.clone());
     if let Err(reason) = add_to_delegate() {
-        eprintln!(
+        warn(format!(
             "Quit of the Dock and the end of the session do not ask about unsaved text: {reason}"
-        );
+        ));
     }
 }
 

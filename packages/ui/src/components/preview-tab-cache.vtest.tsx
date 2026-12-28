@@ -130,6 +130,7 @@ function mount() {
       setTabs((list) => list.map((tab) => tab.id === id ? { id } : tab));
       flush();
     },
+    edit: (nextHtml: string) => { setHtml(nextHtml); flush(); },
     switchTo: (id: string, nextHtml = docs[id]!, pending: string | null = null) => {
       setTabId(id);
       setHtml(nextHtml);
@@ -224,6 +225,23 @@ describe("Preview cache per tab", () => {
     expect(highlights(articleB)).toEqual([]);
     await waitFor(() => expect(highlights(articleA)).toEqual(["Needle"]));
     expect(view.scroller.scrollTop).toBe(137);
+  });
+
+  it("searches the new text after an edit of the same tab (MRK-203)", async () => {
+    diagrams.render.mockImplementation(svg);
+    const view = mount();
+    const article = view.article();
+    view.setSearch(true);
+    flush();
+    fireEvent.input(document.querySelector(".search-input")!, { target: { value: "Needle" } });
+    const count = () => document.querySelector(".search-count")!.textContent;
+    await waitFor(() => expect(count()).toBe("1/1"));
+    view.scroller.scrollTop = 77;
+    view.edit("<p>Needle in A, edited. Needle</p>");
+    await waitFor(() => expect(count()).toBe("1/2"));
+    expect(view.article()).toBe(article);
+    expect(article.querySelectorAll("mark.search-highlight")).toHaveLength(2);
+    expect(view.scroller.scrollTop).toBe(77);
   });
 
   it("restores the saved block offset after a parked article reflows", () => {

@@ -1957,6 +1957,8 @@ describe("FileTree inline rename while a document is open", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       fireEvent.keyDown(typeName("moved.md"), { key: "Enter" });
+      // The names of the file are taken before the disk is told.
+      await settle();
       release(new Error("Permission denied (os error 13)"));
       await settle();
       expect(app.editing()).toEqual(["/a/other.md"]);

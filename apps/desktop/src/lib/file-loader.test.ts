@@ -1397,3 +1397,184 @@ describe("createFileLoader / loadTabContent — a tab on screen never stays unlo
     expect(readResolvers).toHaveLength(2);
   });
 });
+
+// MRK-206: a folder that is the root of a drive, or of the disk, ends in a slash.
+describe.each([
+  ["a folder", "/ws", "/ws/a.md", "/ws/part.adoc"],
+  ["a drive", "D:/", "D:/a.md", "D:/part.adoc"],
+  ["the root of the disk", "/", "/a.md", "/part.adoc"],
+  ["a share", "//server/notes", "//server/notes/a.md", "//server/notes/part.adoc"],
+])("createFileLoader / events of the open documents of %s", (_, folder, event, includeEvent) => {
+  // The path that the saves and the reads of the app have for the document.
+  const asked = `${folder}/a.md`;
+
+  beforeEach(() => {
+    readResolvers = [];
+    readRejecters = [];
+    readFilesRelativeMock = async () => new Map<string, string>();
+    localStorage.clear();
+  });
+
+  async function setup(saved: string, current: string) {
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: "a.md", path: "a.md" };
+    pane.tabs.openTab(entry as never, "root-0");
+    pane.setSelectedRootId("root-0");
+    pane.setSelectedFile(entry);
+    const tabId = pane.tabs.activeTabId()!;
+    pane.tabs.updateTabContent(tabId, { needsLoad: false, savedContent: saved, editorContent: current, includePaths: ["part.adoc"] });
+    pane.setSavedContent(saved);
+    pane.setEditorContent(current);
+    pane.setHtml("<p>before</p>");
+    const converted: string[] = [];
+    const looked: string[] = [];
+    const state = {
+      paneManager,
+      pushNavHistory: () => {},
+      autoRefresh: () => true,
+      convert: async (_path: string, content: string) => {
+        converted.push(content);
+        return { html: `<p>${content}</p>`, frontmatter: null, toc: null, meta: {} };
+      },
+      registerReader: () => {},
+      previewReflects: async () => true,
+      notePreviewed: () => {},
+      notePreviewFailed: () => {},
+    } as unknown as AppState;
+    const watcher = { setTarget: () => {}, start: () => {}, stop: () => {}, destroy: () => {} } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const { createOwnWrites } = await import("./external-reload.ts");
+    const { createFileLoader } = await import("./file-loader.ts");
+    const ownWrites = createOwnWrites();
+    const loader = createFileLoader({
+      rootPaths: () => new Map([["root-0", folder]]), state, watcher, ownWrites, lookAtDisk: (path) => { looked.push(path); },
+    });
+    /** The event arrives, and every read answers with the text of the disk. */
+    const change = async (path: string, disk: string) => {
+      let ended = false;
+      const done = loader.handleWatcherChange([path], "recursive").finally(() => { ended = true; });
+      let answered = 0;
+      for (let turn = 0; turn < 200 && !ended; turn += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        while (answered < readResolvers.length) readResolvers[answered++]!(disk);
+      }
+      expect(ended).toBe(true);
+      await done;
+      return answered;
+    };
+    return { pane, change, looked, converted, ownWrites };
+  }
+
+  it("a document with no unsaved text shows the new text", async () => {
+    const { pane, change } = await setup("old", "old");
+    await change(event, "new");
+    expect([pane.editorContent(), pane.html()]).toEqual(["new", "<p>new</p>"]);
+  });
+
+  it("a document with unsaved text is compared with the disk", async () => {
+    const { pane, change, looked } = await setup("old", "mine");
+    await change(event, "new");
+    // The save knows the document by this path.
+    expect(looked).toEqual([asked]);
+    expect(pane.editorContent()).toBe("mine");
+  });
+
+  it("a part that the document includes converts it again", async () => {
+    const { change, converted } = await setup("old", "old");
+    await change(includeEvent, "old");
+    expect(converted).toEqual(["old"]);
+  });
+
+  it("the event of the app's own save converts nothing", async () => {
+    const { pane, change, converted, ownWrites } = await setup("old", "old");
+    ownWrites.mark(asked, "old");
+    expect(await change(event, "old")).toBeGreaterThan(0);
+    expect([converted, pane.html()]).toEqual([[], "<p>before</p>"]);
+  });
+
+  it("an event of a file of another folder reads nothing", async () => {
+    const { change, looked } = await setup("old", "mine");
+    expect(await change("E:/a.md", "new")).toBe(0);
+    expect(looked).toEqual([]);
+  });
+});
+
+// MRK-357: a notice stands for a file that is not there, until it is.
+describe("createFileLoader / an included file that appears", () => {
+  /** The app with the document `main`, the converters, and `disk` for the includes. */
+  async function open(extension: string, main: string, disk: Record<string, string>) {
+    readResolvers = [];
+    readRejecters = [];
+    const { convertAdoc } = await import("@markdraw/core/asciidoc.ts");
+    const { convertMarkdown } = await import("@markdraw/core/markdown.ts");
+    readFilesRelativeMock = async (_root, paths) => new Map(paths.filter((path) => path in disk).map((path) => [path, disk[path]!]));
+    readFileByPathMock = async (_root, path) => disk[path] ?? null;
+
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: `m.${extension}`, path: `m.${extension}` };
+    pane.tabs.openTab(entry as never, "root-0");
+    pane.tabs.updateTabContent(pane.tabs.activeTabId()!, { needsLoad: true });
+    const state = {
+      paneManager, pushNavHistory: () => {}, autoRefresh: () => true, registerReader: () => {},
+      convert: (filePath: string, fileContent: string, readFile: never, readFiles: never) =>
+        (extension === "md" ? convertMarkdown : convertAdoc)({ filePath, fileContent, readFile, readFiles }),
+      previewReflects: async () => true, notePreviewed: () => {}, notePreviewFailed: () => {},
+    } as unknown as AppState;
+    let watched: string[] = [];
+    const watcher = { setTarget: (target: { includePaths: string[] }) => { watched = target.includePaths; }, start: () => {}, stop: () => {}, destroy: () => {} } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const { createFileLoader } = await import("./file-loader.ts");
+    const loader = createFileLoader({ rootPaths: () => new Map([["root-0", "/ws"]]), state, watcher });
+    const settle = async (work: Promise<unknown>) => {
+      let ended = false;
+      void work.finally(() => { ended = true; });
+      for (let turn = 0, answered = 0; turn < 200 && !ended; turn += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        while (answered < readResolvers.length) readResolvers[answered++]!(main);
+      }
+      await work;
+    };
+
+    await settle(loader.loadTabContent(pane, entry as never, { id: pane.tabs.activeTabId()!, rootId: "root-0" }));
+    /** The event of the disk for `path`, a file of the folder. */
+    const event = (path: string) => settle(loader.handleWatcherChange([`/ws/${path}`], "recursive"));
+    return { event, pane, watched: () => watched };
+  }
+
+  it.each([
+    ["AsciiDoc", "adoc", (name: string) => `include::${name}[]`],
+    ["Markdown", "md", (name: string) => `<!-- include: ${name} -->`],
+  ])("the preview shows it, also when another include names it (%s)", async (_, extension, line) => {
+    const disk: Record<string, string> = { [`part.${extension}`]: `part\n\n${line(`late.${extension}`)}` };
+    const { event, pane } = await open(extension, `doc\n\n${line(`part.${extension}`)}`, disk);
+    expect(pane.html()).toContain(`include-missing" title="late.${extension}"`);
+
+    disk[`late.${extension}`] = "text that came late";
+    await event(`late.${extension}`);
+    expect(pane.html()).toContain("text that came late");
+    expect(pane.html()).not.toContain("include-notice");
+  });
+
+  // MRK-376: only the conversion knows which file this is.
+  it("the preview follows a file with an attribute in its address, when it is created, saved and deleted", async () => {
+    const disk: Record<string, string> = {};
+    const { event, pane, watched } = await open("adoc", ":partials: partes\n\ndoc\n\ninclude::{partials}/intro.adoc[]", disk);
+    expect(pane.html()).toContain('include-missing" title="{partials}/intro.adoc"');
+    // The watcher of the folder tells of one that is not there yet, and the tab knows it.
+    const followed = () => pane.tabs.getActiveTab()?.includePaths;
+    expect(followed()).toEqual(["partes/intro.adoc"]);
+
+    for (const text of ["text one", "text two"]) {
+      disk["partes/intro.adoc"] = text;
+      await event("partes/intro.adoc");
+      expect(pane.html()).toContain(text);
+      expect(pane.html()).not.toContain("include-notice");
+      expect([followed(), watched()]).toEqual([["partes/intro.adoc"], ["partes/intro.adoc"]]);
+    }
+    delete disk["partes/intro.adoc"];
+    await event("partes/intro.adoc");
+    expect(pane.html()).not.toContain("text two");
+    expect(pane.html()).toContain('include-missing" title="{partials}/intro.adoc"');
+    expect(followed()).toEqual(["partes/intro.adoc"]);
+  });
+});

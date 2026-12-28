@@ -155,6 +155,8 @@ interface TabStoreConfig {
    *  blob. Defaults to the legacy single-pane key. */
   storageKey?: string;
   onTabSelected?: (tab: TabState | null) => void;
+  /** The document of the tab `from` has another name or folder: its tab is `to`. */
+  onDocumentMoved?: (from: TabId, to: TabId) => void;
 }
 
 // A recovered draft keeps only the base name in `fileName` and its number in
@@ -175,7 +177,7 @@ export function tabDisplayName(tab: Pick<TabState, "fileName" | "filePath">): st
 }
 
 export function createTabStore(config: TabStoreConfig): TabStore {
-  const { pane, storageKey, onTabSelected } = config;
+  const { pane, storageKey, onTabSelected, onDocumentMoved } = config;
 
   const [tabList, setTabList] = createSignal<TabState[]>([]);
   const [activeId, setActiveId] = createSignal<TabId | null>(null);
@@ -691,6 +693,7 @@ export function createTabStore(config: TabStoreConfig): TabStore {
       // taken name gets a suffixed id.
       for (const [from, to] of renamedIds) if (to === tabId) renamedIds.set(from, renamed.id);
       renamedIds.set(tabId, renamed.id);
+      onDocumentMoved?.(tabId, renamed.id);
     }
     persistSession();
     return renamed;

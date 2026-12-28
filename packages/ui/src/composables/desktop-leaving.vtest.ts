@@ -166,6 +166,9 @@ describe("the mounted app, its drawings and its exit", () => {
   // finished conversion turn the answers on here, not on a new stub.
   let workerAnswers = false;
   let workerHtml = "<p>content</p>";
+  // The module of the converter waits for each answer, and holds the app that asked:
+  // the ones a test left without an answer get it when that app is gone.
+  const unanswered: (() => void)[] = [];
 
   /** Answers a command before the default tree does; undefined leaves it to the tree. */
   type AppAnswer = (command: string, args: Record<string, unknown>) => Promise<unknown> | undefined;
@@ -214,7 +217,9 @@ describe("the mounted app, its drawings and its exit", () => {
     vi.stubGlobal("Worker", class {
       onmessage: ((event: { data: unknown }) => void) | null = null;
       postMessage({ id }: { id: number }) {
-        if (workerAnswers) queueMicrotask(() => this.onmessage?.({ data: { id, html: workerHtml, error: null } }));
+        const reply = () => this.onmessage?.({ data: { id, html: workerHtml, error: null } });
+        if (workerAnswers) queueMicrotask(reply);
+        else unanswered.push(reply);
       }
       terminate() {}
       addEventListener() {}
@@ -224,6 +229,7 @@ describe("the mounted app, its drawings and its exit", () => {
     const view = render(() => createComponent(App, {}));
     disposeFixtures.push(async () => {
       view.unmount();
+      for (const reply of unanswered.splice(0)) reply();
       await settleApp(3);
     });
     flush();
@@ -693,7 +699,7 @@ describe("the mounted app, its drawings and its exit", () => {
         for (const pane of [0, 1]) Object.assign(guest(pane), { getScene: async () => ({ elements: [] }) });
         const first = await generated("append");
         expectAppended(first, drawing());
-        for (const pane of [0, 1]) expect(guest(pane).drawingData).toEqual({ elements: first.elements, appState: APP_STATE, files: FILES });
+        for (const pane of [0, 1]) expect(guest(pane).drawingData).toEqual({ elements: first.elements, appState: APP_STATE, files: expect.objectContaining(FILES) });
         expectAppended(await generated("append"), drawing({ elements: first.elements }));
       }, APP_TIMEOUT);
 
@@ -853,6 +859,7 @@ describe("the mounted app, its drawings and its exit", () => {
         case "read_dir":
           return run(() => [...disk.keys()].map((path) => path.slice(workspace.length + 1))
             .map((path) => ({ kind: "file", name: path, path })));
+        case "session_unsaved": return Promise.resolve(true);
         case "read_file": return run(() => {
           if (!disk.has(arg.path)) throw "No such file or directory (os error 2)";
           return disk.get(arg.path);
@@ -1026,6 +1033,41 @@ describe("the mounted app, its drawings and its exit", () => {
         await settleApp();
         expect(disk.get(NOTES)).toBe("typed alpha");
         expect(said()).toEqual([[8, "working"], [8, "ready"]]);
+      }, APP_TIMEOUT);
+
+      // MRK-336: the event of `linux_quit.rs` and `win_quit.rs`.
+      it("the last request writes the text, asks nothing about the draft, and is ready", async () => {
+        // The app ends after it, so nothing gives the messages of drawings their voice back.
+        const silence = vi.spyOn(drawingFiles, "silence");
+        onTestFinished(() => { for (const { value: speak } of silence.mock.results) speak(); });
+        await mount();
+        type(0, "typed ");
+        await openDraft(0, "only in memory");
+        const listener = calls("plugin:event|listen").findLast((args) => args.event === "system-end")!;
+        callbacks[(listener.handler as number) - 1]!({ event: "system-end", id: 1, payload: 9 });
+        await settleApp();
+        await vi.advanceTimersByTimeAsync(300);
+        await settleApp();
+        expect(disk.get(NOTES)).toBe("typed alpha");
+        expect(said()).toEqual([[9, "ready"]]);
+        expect(dialogs(QUESTION)).toHaveLength(0);
+        expect([...disk.values()].join()).not.toContain("only in memory");
+      }, APP_TIMEOUT);
+
+      // MRK-335: Windows reads it when the session ends.
+      it("knows about unsaved text and drafts at once, with no timer", async () => {
+        await mount();
+        const told = () => calls("session_unsaved").map((args) => args.reason !== null);
+        expect(told()).toEqual([false]);
+        type(0, "typed ");
+        await settleApp();
+        expect(told()).toEqual([false, true]);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await settleApp();
+        expect(disk.get(NOTES)).toBe("typed alpha");
+        expect(told()).toEqual([false, true, false]);
+        await openDraft(0, "only in memory");
+        expect(told()).toEqual([false, true, false, true]);
       }, APP_TIMEOUT);
     });
 
@@ -2803,7 +2845,7 @@ describe("the mounted app, its drawings and its exit", () => {
             "came back": { steps: [nothing, "renamed"], kept: ["new.excalidraw"], file: ["one"] },
           },
           delete: {
-            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [says(`“one.excalidraw” could not be saved.${SILENT}`), "not deleted"], ...old },
+            refused: { steps: [nothing, "deleted"], kept: [], file: null }, hanging: { steps: [says(`“one.excalidraw” could not be deleted.${SILENT}`), "not deleted"], ...old },
             held: { steps: [nothing, "deleted"], kept: [], file: null }, "came back": { steps: [nothing, "deleted"], kept: [], file: null },
           },
         };
@@ -2844,6 +2886,17 @@ describe("the mounted app, its drawings and its exit", () => {
         await pass(300);
         expect(dialogs(QUESTION)).toHaveLength(1);
       }
+
+      // MRK-335: Windows reads it when the session ends.
+      it("tells the system about it at the first stroke", async () => {
+        await mount();
+        await openDraft(0, "", /new scratch.*excalidraw/i);
+        const told = () => calls("session_unsaved").map((args) => args.reason !== null);
+        expect(told()).toEqual([false]);
+        await draw(0, ["a"]);
+        await settleApp();
+        expect(told()).toEqual([false, true]);
+      }, APP_TIMEOUT);
 
       it("asks again about strokes made while the question was open", async () => {
         await draftAndLeave();

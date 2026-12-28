@@ -170,7 +170,8 @@ fn connect(view: &WebView, address: Url, ends: PageEnds) {
     });
     view.connect_web_process_terminated(move |view, reason| {
         let load = ends.rule().ended(reason, Instant::now());
-        eprintln!("{}", log_line(reason, load.as_ref()));
+        // A panic here, in a signal of GTK, would be a crash.
+        crate::warning::warn(log_line(reason, load.as_ref()));
         let Some(Load { safe, wait }) = load else {
             return;
         };

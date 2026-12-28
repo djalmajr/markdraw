@@ -1395,3 +1395,27 @@ describe("another tab in use before the saved draft is read (MRK-275)", () => {
     expect(dialog()?.textContent).toContain("Save draft?");
   }, TIMEOUT);
 });
+
+describe("a draft without text has an empty preview and no word count (MRK-81, MRK-251)", () => {
+  it.each(["Markdown", "AsciiDoc"] as const)("%s", async (kind) => {
+    const words = () => document.querySelector(".status-words")?.textContent;
+    const preview = () => paneAt(0)?.querySelector("article.doc-body")?.textContent?.trim();
+    await mount();
+    await newDraft(0, "content", kind);
+    const mode = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).find((el) =>
+      (el.getAttribute("aria-label") ?? el.textContent)?.trim() === "Edit & Preview")!;
+    await click(mode);
+    // Longer than what the history joins in one step, so that undo brings the text back.
+    await wait(1_000);
+    expect([preview(), words()]).toEqual(["content", "1 word"]);
+
+    const view = editorOf(0)!;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length } });
+    await wait(400);
+    expect([preview(), words()]).toEqual(["", undefined]);
+
+    undo(view);
+    await wait(400);
+    expect([preview(), words()]).toEqual(["content", "1 word"]);
+  }, TIMEOUT);
+});

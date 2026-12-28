@@ -74,9 +74,9 @@ bun run --cwd packages/ui-races test:tear
 `test:tear` runs every gate in turn: `tests/gate.sh` (the two browser
 component tests below), then `gate-external-reload.sh`,
 `gate-chat-steering-queue.sh`, `gate-duplicate-tab-ids.sh`,
-`gate-conversion-generation.sh`, `gate-dropped-path-opener.sh` and
-`gate-open-files-in-a-row.sh` (the model tests, each described in its own
-section). It stops at the first gate that
+`gate-conversion-generation.sh`, `gate-dropped-path-opener.sh`,
+`gate-open-files-in-a-row.sh`, `gate-drawing-follows-disk.sh` and
+`gate-drawing-both-panes.sh` (the model tests, each described in its own section). It stops at the first gate that
 fails. A replay stage
 accepts a stale token only on tear's exact message (`stale token: the
 test's choices changed, so it can't replay;`), never on the bare word
@@ -892,7 +892,8 @@ bash packages/ui-races/tests/gate-dropped-path-opener.sh
 
 25 runs, no export conditions (the model touches no Solid signal — unlike the
 browser-build gates, there is no staged-write runtime to pick). Same policy as
-the other model gates; `test:tear` runs it last. Long search, when wanted:
+the other model gates; `test:tear` runs it after `gate-conversion-generation.sh`.
+Long search, when wanted:
 
 ```sh
 bunx tear test tests/dropped-path-opener.tear.ts --runs 200
@@ -1011,3 +1012,52 @@ closed one, and the model failed with `selection-follows-tab` on:
 The model also fails when the selection stays on the closed folder, when only the
 active pane is checked, and when a late answer is not checked against the active
 tab (`preview-of-own-file`: the text of one `a.md` in the tab of the other).
+
+## drawing-follows-disk (MRK-249): the board shows the file, and no stroke is lost
+
+Drives the real queue of the drawings and the real question to the page
+(`createDrawingFiles` and `hasToldAll`, `apps/desktop/src/components/drawing-files.ts`),
+and the real marks that tell which scene a report is of (`createSceneMarks`, there too),
+with a disk in memory and a page that tells a stroke 80 ms after it, and once more 1 s
+after a load. A scene of the app takes 0, 4, 40 or 600 ms to reach the board: what the
+page tells until then is of the board before it. Another program writes or cuts the file, the person draws a shape, moves,
+recolours or edits one that is there, holds the pointer down and answers the notice, in
+any order and with a virtual clock.
+
+It holds that the board takes a file only with nothing untold, unsaved or in the hand of
+the person; that no stroke is lost (one that the page drops before it tells it is out of
+the model: the app never knows of it); that no save by itself replaces a text the board did
+not show; that our own save gives the board nothing; that the notice only comes with
+something unsaved; and that at the end the board shows the disk, unless the notice is open.
+The settings of the board (background and grid) are not in the model: their rule is in the
+mounted component, tested in `packages/ui/src/composables/desktop-drawing-files.vtest.ts`.
+
+```sh
+bash tests/gate-drawing-follows-disk.sh
+```
+
+## drawing-both-panes (MRK-351): the same drawing in both panes stays one
+
+Drives the same real code as `drawing-follows-disk`, and through it the real join
+(`apps/desktop/src/components/drawing-join.ts`), with two pages over one file in memory.
+Each page puts a scene on its canvas as `mergeScene` of the guest does, and forgets its
+steps of undo then. A scene takes 0, 4, 40 or 600 ms to reach the boards. In each pane the
+person draws, moves the first shape, deletes the last one, holds the pointer down and
+undoes; another program writes the file, and the person answers the notice, in any order
+and with a virtual clock.
+
+It holds that at the end both boards show the same drawing, the one of the file or the one
+that waits for the choice; that no stroke is lost, no deleted or undone shape comes back,
+and a shape that one pane alone moved is where that pane left it; that no save by itself
+replaces a text that no board got; that with nobody drawing nothing is written and no board
+gets a scene; and that the notice only comes when another program wrote.
+
+Out of the model: what the person does in the 80 ms before a scene arrives to a shape that
+the scene does not have, or that the page told in the last 300 ms. The page drops it and
+tells nothing, so the app never knows. When both panes took the same shape away, or both
+moved it, either result is right. The pictures, the background, the versions of a conflict
+and the assistant are in `packages/ui/src/composables/desktop-drawing-files.vtest.ts`.
+
+```sh
+bash tests/gate-drawing-both-panes.sh
+```

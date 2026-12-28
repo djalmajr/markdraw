@@ -1,15 +1,5 @@
-// Bugbash F14 (edit-save-document explore triage, 2026-12-16, phase 1
-// static): after re-clicking the already-open file in the tree, the
-// first "Go back" click navigated nowhere (only Go forward flipped);
-// a second click was needed. Verdict: app defect.
-// pushNavHistory (packages/ui/src/composables/create-app-state.ts)
-// unconditionally pushes the opened entry — no dedupe against the
-// current stack top — and tree opens push history even when the file
-// is already open (apps/desktop/src/lib/file-loader.ts), so the
-// re-click plants a duplicate entry that Go back lands on.
-// Expected failure until duplicate consecutive entries are not pushed.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// MRK-70 (bugbash F14): a click in the tree on the file that is open already puts
+// nothing on the history, so one "Go back" leads to the file before it.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +50,6 @@ describe("bugbash F14 Go back after tree re-click", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F14 app defect: re-clicking the already-open file pushes a duplicate nav-history entry, so the first Go back is a no-op",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;

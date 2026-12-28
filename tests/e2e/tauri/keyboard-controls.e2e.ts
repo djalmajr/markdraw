@@ -124,27 +124,42 @@ describe("the controls of the window by the keyboard", () => {
   test(
     "a new MCP server with an id that exists is refused at the field",
     { platforms: ["tauri"] },
-    async ({ screen, wsRoot }) => {
+    async ({ screen, tauri, wsRoot }) => {
       void wsRoot;
-      await screen.getByRole("navigation").press("Control+,");
-      const dialog = screen.getByRole("alertdialog");
-      await dialog.getByRole("tab", "MCP servers").tap();
-      const add = async (command: string) => {
-        await dialog.getByRole("button", /New MCP Server/).tap();
-        await dialog.getByRole("textbox", "ID").fill("keys-e2e");
-        await dialog.getByRole("textbox", "Command").fill(command);
-      };
-      await add("true");
-      await dialog.getByRole("button", "Add server").tap();
-      await expect(dialog.getByRole("group", "keys-e2e")).toBeVisible();
+      // The list is kept on the disk: a test that fails halfway must not leave its
+      // server to the next run.
+      const removeServer = () => tauri.evalJs(`(async () => {
+        const { invoke } = window.__TAURI_INTERNALS__;
+        const config = JSON.parse((await invoke('ai_read_config')) || '{}');
+        if (!config.mcp?.some((server) => server.id === 'keys-e2e')) return 'nothing';
+        await invoke('ai_write_config', { contents: JSON.stringify({ ...config, mcp: config.mcp.filter((server) => server.id !== 'keys-e2e') }) });
+        return 'removed';
+      })()`);
+      // The card comes after four turns at the disk, which a busy computer makes slow.
+      const SAVED = { timeout: 20_000 };
+      try {
+        await screen.getByRole("navigation").press("Control+,");
+        const dialog = screen.getByRole("alertdialog");
+        await dialog.getByRole("tab", "MCP servers").tap();
+        const add = async (command: string) => {
+          await dialog.getByRole("button", /New MCP Server/).tap();
+          await dialog.getByRole("textbox", "ID").fill("keys-e2e");
+          await dialog.getByRole("textbox", "Command").fill(command);
+        };
+        await add("true");
+        await dialog.getByRole("button", "Add server").tap();
+        await expect(dialog.getByRole("group", "keys-e2e")).toBeVisible(SAVED);
 
-      await add("false");
-      await expect(dialog.getByText("A server with this ID already exists. Choose another ID.")).toBeVisible();
-      await expect(dialog.getByRole("button", "Add server")).toBeDisabled();
-      await dialog.getByRole("button", "Back").tap();
-      await expect(dialog.getByRole("group", "keys-e2e").getByText("true")).toBeVisible();
-      await dialog.getByRole("group", "keys-e2e").getByRole("button", "Remove").tap();
-      await expect(dialog.getByRole("group", "keys-e2e")).toBeHidden();
+        await add("false");
+        await expect(dialog.getByText("A server with this ID already exists. Choose another ID.")).toBeVisible();
+        await expect(dialog.getByRole("button", "Add server")).toBeDisabled();
+        await dialog.getByRole("button", "Back").tap();
+        await expect(dialog.getByRole("group", "keys-e2e").getByText("true")).toBeVisible();
+        await dialog.getByRole("group", "keys-e2e").getByRole("button", "Remove").tap();
+        await expect(dialog.getByRole("group", "keys-e2e")).toBeHidden(SAVED);
+      } finally {
+        await removeServer();
+      }
     },
   );
 

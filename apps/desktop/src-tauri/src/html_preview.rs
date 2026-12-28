@@ -446,8 +446,8 @@ const PREVIEW_SCROLLBAR_CSS: &str = "<style data-markdraw-preview>\
 /// How the app prints the page: only the frame can start it, and the app cannot
 /// reach into another origin. The page gains nothing, because it could always
 /// call `window.print()` (`allow-modals`), and its own listeners never see the
-/// message. The app gets one answer, on a port that it made, and prints on the
-/// second message (`printFrame` in create-app-state.ts). The script runs before
+/// message. The app gets its answers on a port that it made, and the page prints
+/// when it is told to (`printFrame` in create-app-state.ts). The script runs before
 /// any of the page and leaves no element behind. On paper, a page that scrolls
 /// inside its own `body` is let out of it, or only its visible part would print.
 ///
@@ -455,15 +455,47 @@ const PREVIEW_SCROLLBAR_CSS: &str = "<style data-markdraw-preview>\
 /// something is on its way, for ever when that never comes. `readyState` does
 /// not tell: in WebKit a request made after the page was complete (an open
 /// `fetch`, an `EventSource`, a new picture) holds it back too.
+///
+/// So the images that wait for the screen are asked for before that, on a message
+/// of their own (`images`): an engine prints without them and says nothing. The
+/// page answers when each one that is there now came or failed, and the app counts
+/// the time. What did not come by then is stopped with the rest. Videos, frames and
+/// fonts are not waited for.
+///
+/// An image that was stopped stays broken, so after the paper each one that was asked
+/// for waits for the screen again, with the address that it has by then. The one that
+/// counts is what was on its way right before the stop: an image that came can have got
+/// another address since.
 const PREVIEW_PRINT: &str = "<style data-markdraw-preview>\
 @media print{html,body{height:auto!important;max-height:none!important;overflow:visible!important}}\
 </style><script data-markdraw-preview>\
-(function(){var print=window.print.bind(window),stop=window.stop.bind(window),app=window.parent;\
+(function(){var print=window.print.bind(window),stop=window.stop.bind(window),app=window.parent,asked=[];\
 document.currentScript.remove();\
 window.addEventListener('message',function(e){\
 if(e.source!==app||app===window||e.data!=='markdraw-print'||!e.ports[0])return;\
 e.stopImmediatePropagation();var port=e.ports[0];\
-port.onmessage=function(){stop();print()};port.postMessage('ready')},true)})()\
+port.onmessage=function(e){if(e.data==='images')images(port);else{\
+var all=asked.splice(0).map(function(image){return{image:image,cut:busy(image)}});\
+stop();print();all.forEach(back)}};\
+port.postMessage('ready')},true);\
+function find(root,all){root.querySelectorAll('*').forEach(function(n){\
+if(n.localName==='img'&&(n.getAttribute('src')||n.getAttribute('srcset')||(n.parentNode&&n.parentNode.localName==='picture')))all.push(n);\
+if(n.shadowRoot)find(n.shadowRoot,all)});return all}\
+function again(n,name){var value=n.getAttribute(name);if(value!==null)n.setAttribute(name,value)}\
+function busy(image){try{return!image.complete}catch(e){return true}}\
+function back(one){try{var image=one.image,picture=image.parentNode;\
+if(image.loading==='eager')image.loading='lazy';\
+if(!one.cut)return;\
+if(picture&&picture.localName==='picture')picture.querySelectorAll('source').forEach(function(n){again(n,'srcset')});\
+again(image,'srcset');again(image,'src')}catch(e){}}\
+function come(image){return new Promise(function(done){\
+function end(){if(image.naturalWidth>0)done(true);\
+else image.decode().then(function(){done(true)},function(){done(false)})}\
+if(image.loading==='lazy'){asked.push(image);image.loading='eager'}\
+if(image.complete)end();else{image.addEventListener('load',end);image.addEventListener('error',end)}})}\
+function images(port){new Promise(function(done){done(Promise.all(find(document,[]).map(come)))})\
+.then(function(all){return all.every(Boolean)},function(){return false})\
+.then(function(all){port.postMessage(all?'loaded':'missing')})}})()\
 </script>";
 
 /// A link to another window or a site opens in the browser of the person. The page

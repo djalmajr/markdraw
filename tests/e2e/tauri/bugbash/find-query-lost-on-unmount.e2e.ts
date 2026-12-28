@@ -3,20 +3,14 @@
 // counter reset to empty/"0/0" after switching Edit & Preview →
 // Preview → Edit & Preview. PV-12 — both find bars lost their query
 // after opening and closing a New Tab (reproduced twice in the run).
-// Verdict: app defect (one cause) in the run. The query/options
-// signals live in SearchOverlay (packages/ui/src/components/
-// search-overlay.tsx, `query`/`options` createSignal) and, for the
-// editor, again in Editor (packages/ui/src/components/editor.tsx,
-// searchQuery) — while only the bar's visibility (`searchOpen`) is
-// lifted to app-state.
-// PV-5 is fixed: Preview now hides the editor instead of unmounting
-// it (packages/ui/src/components/pane-view.tsx, the "editor-panel"
-// div), so its test is a regression.
-// PV-12 is open: an empty New Tab still unmounts both panels
-// (selectedFile null gates both Shows), so on return the bars reopen
-// (visibility survived) with a fresh empty query. Expected failure
-// until the query/options live above the unmount boundary (or are
-// restored per pane).
+// Verdict: app defect (one cause) in the run: the query and the options
+// lived in the find bar, and only its visibility outlived the panels.
+// PV-5 was fixed by hiding the editor in Preview instead of unmounting
+// it (packages/ui/src/components/pane-view.tsx, the "editor-panel" div).
+// PV-12 (MRK-78) and the same loss in the preview bar on the way to Edit
+// and back (MRK-117) were fixed by keeping the search in the pane
+// (packages/ui/src/composables/create-search-state.ts). All three are
+// regressions now.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,11 +85,37 @@ describe("bugbash PV-5/PV-12 find query across unmounts", () => {
   );
 
   test(
+    "preview find query survives a Preview → Edit → Preview round-trip (MRK-117)",
+    {
+      platforms: ["tauri"],
+      tags: ["bugbash"],
+    },
+    async ({ screen, wsRoot }) => {
+      void wsRoot;
+      await screen.getByRole("navigation").getByText("README.md").tap();
+      // Mode tabs stay disabled while the file converts; poll until enabled.
+      await expect(screen.getByRole("tab", "Preview")).toBeEnabled();
+      await screen.getByRole("tab", "Preview").tap();
+
+      await screen.getByRole("button", /find in preview/i).tap();
+      const previewFind = screen.getByPlaceholder("Find in page...");
+      await previewFind.fill("Sample workspace");
+      await expect(screen.getByText("1/1")).toBeVisible();
+
+      await screen.getByRole("tab", "Edit").tap();
+      await expect(previewFind).toHaveCount(0);
+      await screen.getByRole("tab", "Preview").tap();
+
+      await expect(previewFind).toHaveValue("Sample workspace");
+      await expect(screen.getByText("1/1")).toBeVisible();
+    },
+  );
+
+  test(
     "both find queries survive opening and closing a New Tab (PV-12)",
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "PV-12 app defect: the empty New Tab unmounts both panels, so both find bars reopen empty/0/0 after it closes",
     },
     async ({ screen, tauri, wsRoot }) => {
       void wsRoot;

@@ -21,6 +21,7 @@ import { Toaster } from "./ui/toast.tsx";
 import { ConfirmDialog, confirm } from "./confirm-dialog.tsx";
 import { AboutDialog } from "./about-dialog.tsx";
 import { type DrawingEvents, PaneView, fromPaneDropDndId } from "./pane-view.tsx";
+import type { EditorApi } from "./editor.tsx";
 import { PaneSplitter } from "./pane-splitter.tsx";
 import { fromTabDndId, tabTitle } from "./tab-bar.tsx";
 import { TocPanel } from "./toc-panel.tsx";
@@ -210,6 +211,9 @@ interface AppShellProps {
   ) => void | Promise<void>;
   onDoubleClickFile?: (entry: FSEntry, rootId: string) => void;
   onNavigate: (path: string, fragment?: string | null) => void;
+  /** A document that a reply of the assistant links to. Not `onNavigate`: a reply
+   *  is not trusted, and the host asks before it leaves the open folders. */
+  onOpenReplyLink?: (path: string, fragment?: string | null) => void;
   onUnresolvedFragment?: (id: string) => void;
   onOpenExternal?: (url: string) => void;
   onOpenFolder?: () => void;
@@ -429,6 +433,24 @@ export function AppShell(props: AppShellProps) {
   let panesContainerRef: HTMLDivElement | undefined;
 
   const s = props.state;
+
+  /** Escape with "Add to chat" on the screen: the button goes, and the selection
+   *  it is about, in the preview or in the editor of the pane that has it. */
+  function dismissSelection() {
+    const info = s.selectionPopover();
+    if (!info) return;
+    if ("source" in info) window.getSelection()?.removeAllRanges();
+    else {
+      for (const pane of [s.paneManager.activePane(), ...s.paneManager.panes()]) {
+        const editor = (pane as PaneStore & { editorApi?: EditorApi }).editorApi;
+        const selected = editor?.getSelection();
+        if (selected?.from !== info.from || selected.to !== info.to || selected.text !== info.text) continue;
+        editor!.clearSelection();
+        break;
+      }
+    }
+    s.setSelectionPopover(null);
+  }
 
   // MRK-116: FileTree's expansion state, owned here (the host) so it
   // survives the sidebar `<Show>` unmounting the tree on hide/show. The
@@ -793,7 +815,7 @@ export function AppShell(props: AppShellProps) {
           skills={props.aiSkills}
           onMention={(f) => props.onAddFileMention?.(f)}
           onOpenExternal={props.onOpenExternal}
-          onNavigateDocument={props.onNavigate}
+          onNavigateDocument={props.onOpenReplyLink}
           onOpenSettings={props.onOpenSettings}
           onSlashMenuOpen={props.onAiSlashMenuOpen}
           onSkillsMenuOpen={props.onAiSkillsMenuOpen}
@@ -809,12 +831,12 @@ export function AppShell(props: AppShellProps) {
       }
       backlinksSlot={
         <BacklinksList
-          entries={s.activeBacklinks().map<BacklinkEntry>((path) => ({
+          entries={s.activeBacklinks().map<BacklinkEntry>(({ path, rootId }) => ({
             path,
             label: path.includes("/")
               ? path.slice(path.lastIndexOf("/") + 1)
               : path,
-            rootId: documentRootId(s.paneManager.activePane()) ?? undefined,
+            rootId,
           }))}
           onSelect={(entry) => {
             if (!entry.rootId) return;
@@ -848,6 +870,7 @@ export function AppShell(props: AppShellProps) {
       <SelectionPopover
         info={s.selectionPopover()}
         onAddToChat={s.addSelectionContextFromPopover}
+        onDismiss={dismissSelection}
       />
       <Show when={props.settingsOpen}>
         <SettingsDialog

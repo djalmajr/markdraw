@@ -63,11 +63,11 @@ mod engine {
                 let watched = webview.with_webview(|platform| {
                     // SAFETY: the webview is alive and this is its thread.
                     if let Err(error) = unsafe { watch(&platform.controller()) } {
-                        eprintln!("The menu of a page keeps Refresh: {error}");
+                        crate::warning::warn(format!("The menu of a page keeps Refresh: {error}"));
                     }
                 });
                 if let Err(error) = watched {
-                    eprintln!("The menu of a page keeps Refresh: {error}");
+                    crate::warning::warn(format!("The menu of a page keeps Refresh: {error}"));
                 }
             })
             .build()
@@ -78,7 +78,7 @@ mod engine {
         let handler = ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
             let Some(args) = args else { return Ok(()) };
             if let Err(error) = args.MenuItems().and_then(|items| clean(&items)) {
-                eprintln!("The menu of a page could not be read: {error}");
+                crate::warning::warn(format!("The menu of a page could not be read: {error}"));
                 // No menu: one that loads the app again loses text.
                 args.SetHandled(true)?;
             }

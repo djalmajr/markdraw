@@ -3,6 +3,7 @@
 // again. Nothing here writes a file. `unsaved-keeper.ts` sends the copy.
 
 import { createEffect, flush } from "solid-js";
+import { fileKind } from "@markdraw/core/utils.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabState } from "@markdraw/ui/composables/create-tab-store.ts";
@@ -219,7 +220,7 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
       const { key, place, content } = tab;
       const file = `${place.rootPath}/${place.path}`;
       const isDrawing = place.kind === "drawing";
-      const isDrawnDraft = place.kind === "draft" && place.name.endsWith(".excalidraw");
+      const isDrawnDraft = place.kind === "draft" && fileKind(place.name) === "excalidraw";
       if (isDrawing && !deps.isRootOpen(place.rootId)) {
         // Its canvas needs the folder. The text stays in the list.
         later.push(tab);

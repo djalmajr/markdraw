@@ -1,20 +1,6 @@
-// Bugbash F12 (edit-save-document explore triage, 2026-12-16, phase 1
-// static): scratch-note.md's counter read "31 words" for a ~15-word
-// one-line document, lagged typing, and jumped 21 → 31 on a mode
-// switch with no edit. Verdict: app defect, mechanism proven
-// statically. The counter counts the rendered HTML when present
-// (packages/ui/src/composables/create-app-state.ts, readingMetrics),
-// and markdown conversion prepends a TOC block that duplicates every
-// heading plus a "Table of Contents" title
-// (packages/core/src/markdown.ts, buildTocHtml + `tocHtml + bodyHtml`);
-// computeReadingMetricsFromHtml (packages/core/src/reading-metrics.ts)
-// never strips it. Measured on the fixture: notes.md counts 33 words
-// from its HTML but 24 from the body alone — the explore's initial
-// "33 words" exactly. The mode-switch jump is the raw→HTML source
-// switch when the conversion lands. Expected failure until the TOC
-// block is excluded from the count.
-// NOT YET RUN ON THE APP (phase 1 static triage; the app instance is
-// busy — phase 2 runs these drafts and adjusts locators).
+// MRK-81: the counter of notes.md read "33 words" for a text of 24. It counted
+// the rendered HTML, where the conversion puts a table of contents with the
+// headings again and its own title. The counter leaves that block out.
 import { cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,7 +51,6 @@ describe("bugbash F12 word counter vs TOC", () => {
     {
       platforms: ["tauri"],
       tags: ["bugbash"],
-      fail: "F12 app defect: word counter counts rendered HTML including the prepended TOC block (notes.md reads 33 words; body alone is 24)",
     },
     async ({ screen, wsRoot }) => {
       void wsRoot;
