@@ -4,7 +4,7 @@
 // Rust process, which outlives the pages (src-tauri/src/unsaved_text.rs has its own
 // tests). What this does not prove: that a real page process that ends leaves the
 // list as it was, and that WebKit loads the page again.
-import { createComponent, flush } from "solid-js";
+import { createComponent, createRoot, flush } from "solid-js";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { EditorView } from "@codemirror/view";
@@ -12,6 +12,7 @@ import { toast } from "@ui-sdk/solid/toast";
 import { setOpenRoots, setTabSession } from "@markdraw/core/tabs.ts";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { drawingFiles } from "../../../../apps/desktop/src/components/drawing-files.ts";
+import { createUnsavedBack } from "../../../../apps/desktop/src/lib/unsaved-back.ts";
 
 const ONE = "/one";
 const PLAN = `${ONE}/plan.excalidraw`;
@@ -1476,4 +1477,72 @@ describe("two texts of one file in a page with one pane", () => {
     expect(kept().sort()).toEqual(["alpha left", "alpha right"]);
     expect(writes).toEqual([]);
   }, TIMEOUT);
+});
+
+// MRK-314 part 2 (unsaved-back): the copy of a page that ends places a
+// drawing with no tab under the nearest folder that is still open, and
+// the pinning of a late drawing counts the name it is getting (`to`).
+describe("the copy of a page that ends (MRK-314)", () => {
+  const BOX = '{"type":"excalidraw","elements":[{"id":"box"}]}';
+
+  function fakePane(tabs: unknown[]) {
+    const pinned: string[] = [];
+    return {
+      pinned,
+      pane: {
+        tabs: {
+          tabs: () => tabs,
+          activeTabId: () => tabs[0]?.id ?? null,
+          pinTab: (id: string) => { pinned.push(id); },
+        },
+        editorContent: () => "",
+        savedContent: () => "",
+        editorMode: () => "preview" as const,
+      },
+    };
+  }
+
+  function startBack(opts: { waiting: unknown[]; tabs?: unknown[]; isRootOpen?: (id: string) => boolean }) {
+    const { pane, pinned } = fakePane(opts.tabs ?? []);
+    const dispose = createRoot((d) => {
+      createUnsavedBack({
+        state: { paneManager: { panes: () => [pane] } } as never,
+        rootPathOf: (id: string) => id,
+        isRootOpen: opts.isRootOpen ?? (() => true),
+        adoptClosedRoot: () => {},
+        lookAtReturned: async () => {},
+        activateTab: () => {},
+        drafts: { isOnDisk: () => false, sceneOf: () => undefined, setScene: () => {}, recoveredPath: (name: string) => `scratch://${name}` },
+        drawings: { waiting: () => opts.waiting, giveBack: async () => {}, isDrawnHere: () => false },
+        onDrawingError: () => {},
+      });
+      return d;
+    });
+    return { dispose, pinned };
+  }
+
+  it("places a drawing under the nearest open folder, ignoring one that is not open any more", async () => {
+    const { dispose } = startBack({
+      waiting: [{ path: `${ONE}/sub/drawing.excalidraw`, to: `${ONE}/closed/drawing.excalidraw`, scene: BOX, seen: EMPTY, late: false }],
+      isRootOpen: (id) => id === ONE,
+    });
+    await wait(600);
+    dispose();
+    expect(rust.tabs).toHaveLength(1);
+    expect(rust.tabs[0]!.place).toMatchObject({ kind: "drawing", rootId: ONE, rootPath: ONE, path: "closed/drawing.excalidraw" });
+  });
+
+  it("pins an unpinned tab by the name the file is getting, and leaves a fixed one alone", async () => {
+    const tabOf = (id: string, filePath: string, isPinned: boolean) => ({
+      id, rootId: ONE, filePath, fileName: filePath.split("/").pop(), editorContent: "", savedContent: "",
+      needsLoad: false, held: false, isPinned, editorMode: "preview" as const,
+    });
+    const { dispose, pinned } = startBack({
+      waiting: [{ path: PLAN, to: `${ONE}/renamed.excalidraw`, scene: BOX, seen: EMPTY, late: true }],
+      tabs: [tabOf("fixed", "renamed.excalidraw", true), tabOf("loose", "renamed.excalidraw", false)],
+    });
+    await settle();
+    dispose();
+    expect(pinned).toEqual(["loose"]);
+  });
 });

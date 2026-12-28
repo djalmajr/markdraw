@@ -149,11 +149,12 @@ function losesDrawing(gesture: UnsavedCloseScanDeps, tab: TabState): boolean {
 function drawingsWithNoTab(gesture: UnsavedCloseScanDeps): (FileInFolder & { path: string })[] {
   const open = new Set(gesture.panes().flatMap((pane) => pane.tabs.tabs()).map((tab) => pathOf(gesture, tab)));
   return drawingFiles.unsavedChanges().filter(({ path }) => !open.has(path)).flatMap(({ path }) => {
-    const file = fileInFolder(path, (rootId) => {
-      const folder = { id: "", rootId, filePath: "", fileName: "" };
-      return gesture.inSnapshot(folder) && gesture.rootPathOf(folder) === rootId;
-    });
-    return file ? [{ ...file, path }] : [];
+    // The nearest open folder first, and only then whether it closes
+    // (as `placeWithNoTab` in unsaved-back.ts): a nearer folder that
+    // stays open keeps the drawing, however far a closing folder is.
+    const folder = { id: "", filePath: "", fileName: "" };
+    const file = fileInFolder(path, (rootId) => gesture.rootPathOf({ ...folder, rootId }) === rootId);
+    return file && gesture.inSnapshot(file) ? [{ ...file, path }] : [];
   });
 }
 

@@ -164,6 +164,7 @@
   "tree_close_unsaved_save_and_close": "Guardar y cerrar",
   "tree_close_unsaved_discard": "Descartar",
   "tree_close_unsaved_save_failed": "No se pudo guardar {name}: el espacio de trabajo quedó abierto.",
+  "tree_close_refused": "«{name}» no se pudo cerrar. Inténtalo de nuevo.",
   "quit_drafts_title": "Borradores sin guardar",
   "quit_drafts_description": "Hay borradores sin guardar que se perderán al salir. ¿Salir de todos modos?",
   "quit_files_description": "Estos archivos tienen cambios que no se guardaron y se perderán al salir: {list}. ¿Salir de todos modos?",

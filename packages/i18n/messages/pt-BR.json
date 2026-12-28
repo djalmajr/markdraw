@@ -164,6 +164,7 @@
   "tree_close_unsaved_save_and_close": "Salvar e fechar",
   "tree_close_unsaved_discard": "Descartar",
   "tree_close_unsaved_save_failed": "Não foi possível salvar {name} — o workspace continuou aberto.",
+  "tree_close_refused": "“{name}” não pôde ser fechado. Tente novamente.",
   "quit_drafts_title": "Rascunhos não salvos",
   "quit_drafts_description": "Há rascunhos não salvos que serão perdidos ao sair. Sair mesmo assim?",
   "quit_files_description": "Estes arquivos têm alterações que não foram salvas e serão perdidas ao sair: {list}. Sair mesmo assim?",
