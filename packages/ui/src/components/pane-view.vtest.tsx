@@ -405,6 +405,10 @@ describe("PaneView — a press in the page of an .html (MRK-372)", () => {
     point(pages[1]);
     for (const data of [null, "markdraw-pressed", {}, { type: "other" }]) expect(say(pages[1]!.contentWindow, data)).toEqual([]);
     for (const source of [null, window, { parent: null }]) expect(say(source)).toEqual([]);
+    let reads = 0;
+    const endless: object = { get parent() { reads += 1; if (reads > 1000) throw new Error("the way up does not end"); return Object.create(endless); } };
+    expect(say(endless)).toEqual([]);
+    expect(reads).toBeLessThan(100);
   });
 });
 

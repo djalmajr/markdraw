@@ -8,6 +8,7 @@ export function pressFrame(frame: Element): void {
 export function isFromFrame(event: MessageEvent, frame: HTMLIFrameElement): boolean {
   const page = frame.contentWindow;
   let from = event.source as Window | null;
-  while (page && from && from !== page && from.parent && from.parent !== from) from = from.parent;
+  // The page decides how many frames it has: the way up always ends.
+  for (let depth = 0; depth < 16 && from && from !== page; depth += 1) from = from.parent;
   return !!page && from === page;
 }
