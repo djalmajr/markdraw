@@ -8,7 +8,7 @@
 // they cannot follow is here: a change that reaches every test runs them all, and a test
 // that reads or starts a file that it does not import always runs.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 /** What every test depends on and none imports. */
@@ -39,7 +39,8 @@ const SUITES = {
 const LONG = /\/desktop-[^/]+\.vtest\.tsx?$|\/(?:ai-panel-attachments|pane-notice|pane-view-find(?:-folder)?|selection-escape(?:-layers)?)\.vtest\.tsx$/;
 
 /** Once a file is gone, Bun does not see it in the change, and Vitest cannot always tell who
- *  asked for it: a test that still does would not run. Of any kind: a test imports a `.txt`. */
+ *  asked for it: a test that still does would not run. Of any kind: a test imports a `.txt`.
+ *  A file that became a link is the same: both follow it to the other file. */
 const A_TEST = /\.v?test\.tsx?$/;
 
 /** Why a change needs the whole suite, or null. */
@@ -88,8 +89,9 @@ function main(): number {
     console.log(`affected: all of ${name}: ${(error as Error).message}`);
     return run(suite.all);
   }
-  const gone = changed.find((file) => !A_TEST.test(file) && !existsSync(join(root, file)));
-  const reason = whyAll(changed) ?? (gone ? `${gone} is gone, and a test can still ask for it` : null);
+  const lost = (file: string) => !existsSync(join(root, file)) || lstatSync(join(root, file)).isSymbolicLink();
+  const gone = changed.find((file) => !A_TEST.test(file) && lost(file));
+  const reason = whyAll(changed) ?? (gone ? `${gone} is gone or is a link, and a test can still ask for it` : null);
   if (reason) {
     console.log(`affected: all of ${name}: ${reason}.`);
     return run(suite.all);

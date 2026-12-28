@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { whyAll } from "./affected.ts";
@@ -90,6 +90,14 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
     rmSync(join(root, "packages/ui/src/a.vtest.ts"));
     rmSync(join(root, "packages/core/src/b.test.ts"));
     for (const suite of ["bun", "ui"] as const) expect(affected([suite]).calls).not.toContain(ALL[suite]);
+  });
+
+  test("a file that became a link to another one runs all of them, committed or not", () => {
+    rmSync(join(root, "packages/ui/src/a.ts"));
+    symlinkSync("old.ts", join(root, "packages/ui/src/a.ts"));
+    for (const suite of ["bun", "ui"] as const) expect(affected([suite]).calls).toEqual([ALL[suite]]);
+    git("commit", "-q", "-am", "y");
+    for (const suite of ["bun", "ui"] as const) expect(affected([suite, "--since", "HEAD~1"]).calls).toEqual([ALL[suite]]);
   });
 
   test("a change in the tools runs the tests that start them", () => {
