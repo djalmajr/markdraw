@@ -2894,3 +2894,62 @@ describe("FileTree when a workspace closes (MRK-201)", () => {
     expect(onCopy.mock.calls.map((call) => call[3])).toEqual(["r1"]);
   });
 });
+
+// MRK-391: a drag-only refusal must not mark the row's descendants
+// `aria-disabled="true"`. The Accessibility plugin writes that from the
+// entity's `disabled` flag, so the adapter gates the sensors instead.
+describe("FileTree drag-disabled aria", () => {
+  // The plugin writes the attribute through a scheduled task, so a
+  // test waits for that task before it reads the attribute. On the old
+  // code the attribute becomes "true" and this times out.
+  async function expectAriaFalse(el: HTMLElement) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitFor(() => expect(el.getAttribute("aria-disabled")).toBe("false"), { timeout: 2000 });
+  }
+
+  it("one folder open: the Workspace actions button is not told disabled", async () => {
+    const { container } = render(() => (
+      <AppProvider state={makeAppStub()}>
+        <FileTree roots={SINGLE_ROOT} selectedPath={null} selectedRootId={null} onSelect={() => {}} />
+      </AppProvider>
+    ));
+    const header = container.querySelector<HTMLElement>(".workspace-root-header")!;
+    const button = container.querySelector<HTMLElement>('[aria-label="Workspace actions"]')!;
+    expect(button).toBeTruthy();
+    await expectAriaFalse(header);
+    expect(header.getAttribute("aria-disabled")).not.toBe("true");
+    expect(button.closest('[aria-disabled="true"]')).toBeNull();
+  });
+
+  it("while a row is renamed, the name field is not told disabled", async () => {
+    let disposeState: () => void = () => {};
+    const state = createRoot((dispose) => {
+      disposeState = dispose;
+      return createAppState({ getStoredTheme: () => "light", applyTheme: () => {} } as never);
+    });
+    try {
+      const { container } = render(() => (
+        <AppProvider state={state}>
+          <FileTree
+            roots={[makeRoot("r1", "vault", [file("README.md")])]}
+            selectedPath={null}
+            selectedRootId={null}
+            onSelect={() => {}}
+            onMove={() => {}}
+          />
+        </AppProvider>
+      ));
+      flush();
+      state.setEditingPath({ path: "README.md", rootId: "r1" });
+      flush();
+      const row = container.querySelector<HTMLElement>('.tree-item[data-root-id="r1"][data-path="README.md"]')!;
+      const nameField = row.querySelector<HTMLElement>('.tree-name[contenteditable]:not([contenteditable="false"])');
+      expect(nameField).toBeTruthy();
+      await expectAriaFalse(row);
+      expect(row.getAttribute("aria-disabled")).not.toBe("true");
+      expect(nameField!.closest('[aria-disabled="true"]')).toBeNull();
+    } finally {
+      disposeState();
+    }
+  });
+});

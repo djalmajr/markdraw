@@ -404,3 +404,19 @@ describe("RightPanelTabs — actions", () => {
     expect(screen.getByText("2")).not.toBeNull(); // backlinks count
   });
 });
+
+// MRK-391: a single-tab strip cannot drag, but the tab must not be
+// told `aria-disabled="true"` — only the drag is off.
+describe("RightPanelTabs drag-disabled aria", () => {
+  it("a single-tab strip does not mark the tab aria-disabled", async () => {
+    const { baseElement } = render(() => (
+      <DragDropProvider>
+        <RightPanelTabs {...baseProps({ tabs: [{ id: "s1", kind: "chat", title: "Only" }] })} />
+      </DragDropProvider>
+    ));
+    const tab = baseElement.querySelector<HTMLElement>('[data-rp-tab="chat:s1"]')!;
+    await vi.waitFor(() => expect(tab.getAttribute("aria-disabled")).toBe("false"), { timeout: 2000 });
+    expect(tab.getAttribute("aria-disabled")).not.toBe("true");
+    expect(tab.closest('[aria-disabled="true"]')).toBeNull();
+  });
+});

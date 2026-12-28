@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
-import { Feedback, DragDropManager } from "@dnd-kit/dom";
-import type { DragEndEvent } from "@dnd-kit/dom";
+import { createSignal, type Accessor } from "solid-js";
+import { Feedback, DragDropManager, KeyboardSensor, PointerSensor } from "@dnd-kit/dom";
+import type { DragEndEvent, Draggable, Sensors } from "@dnd-kit/dom";
 import {
   DragDropProvider,
   DragOverlay,
@@ -167,7 +167,11 @@ describe("registration", () => {
     await flush();
 
     expect(entity()?.data).toEqual({ label: "off" });
-    expect(entity()?.disabled).toBe(true);
+    // `disabled` no longer lands on the entity: the Accessibility
+    // plugin would tell every descendant `aria-disabled="true"`.
+    // The gate lives in each sensor's `preventActivation` instead
+    // (see the "drag disabled" describe below).
+    expect(entity()?.disabled).toBe(false);
 
     manager.destroy();
   });
@@ -605,6 +609,327 @@ describe("DragOverlay", () => {
       expect(result.container.querySelector("[data-dnd-overlay]")).toBeNull();
     } finally {
       finish();
+      if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+      result.unmount();
+      manager.destroy();
+    }
+  });
+});
+
+// MRK-391: a disabled draggable must not be told `aria-disabled="true"` —
+// the flag would mark every descendant (a row's menu button, a rename
+// field) as disabled, when only the drag is off. The adapter keeps the
+// entity enabled and gates each sensor's `preventActivation` instead.
+describe("drag disabled", () => {
+  function GatedProbe(props: {
+    id: string;
+    disabled: Accessor<boolean>;
+    sensors?: Sensors;
+    children?: unknown;
+  }) {
+    const draggable = useDraggable({
+      id: props.id,
+      get disabled() {
+        return props.disabled();
+      },
+      sensors: props.sensors,
+    });
+    return (
+      <div ref={(element: HTMLDivElement) => draggable.ref(element)} data-testid={props.id} data-dragging={String(draggable.isDragging())}>
+        {props.children as never}
+      </div>
+    );
+  }
+
+  function mountGated(disabled: Accessor<boolean>, sensors?: Sensors, children?: unknown) {
+    const manager = new DragDropManager();
+    const result = render(() => (
+      <DragDropProvider manager={manager}>
+        <OperationProbe />
+        <GatedProbe id="gated" disabled={disabled} sensors={sensors}>
+          {children as never}
+        </GatedProbe>
+      </DragDropProvider>
+    ));
+    const el = () => result.container.querySelector<HTMLElement>('[data-testid="gated"]')!;
+    const status = () =>
+      result.container.querySelector('[data-testid="operation"]')?.getAttribute("data-status");
+    return { manager, result, el, status };
+  }
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // The Accessibility plugin writes `aria-disabled` through a scheduled
+  // task, so a test waits for that task before it reads the attribute.
+  // On the old code the attribute becomes "true", so this times out.
+  async function expectAriaFalse(el: HTMLElement) {
+    await sleep(20);
+    await vi.waitFor(() => expect(el.getAttribute("aria-disabled")).toBe("false"), { timeout: 2000 });
+  }
+
+  function pressPointer(el: HTMLElement) {
+    return el.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+        button: 0,
+        clientX: 0,
+        clientY: 0,
+        bubbles: true,
+      }),
+    );
+  }
+
+  function pressKey(el: HTMLElement) {
+    return el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+  }
+
+  async function stopDrag(manager: DragDropManager) {
+    if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+    await flush();
+  }
+
+  const CONFIGS = [
+    { name: "manager defaults", sensors: undefined as Sensors | undefined, keyboard: true },
+    { name: "[PointerSensor] alone", sensors: [PointerSensor] as Sensors, keyboard: false },
+    {
+      name: "configured PointerSensor",
+      sensors: [PointerSensor.configure({ activationConstraints: [] })] as Sensors,
+      keyboard: false,
+    },
+  ] as const;
+
+  it.each(CONFIGS)("with $name, disabled starts no drag and marks nothing", async ({ sensors }) => {
+    const [disabled] = createSignal(true);
+    const { manager, result, el, status } = mountGated(disabled, sensors);
+    try {
+      await flush();
+      await expectAriaFalse(el());
+      expect(manager.registry.draggables.get("gated")?.disabled).toBe(false);
+
+      // The press is not swallowed: no preventDefault, as before.
+      expect(pressPointer(el())).toBe(true);
+      await sleep(260);
+      expect(status()).toBe("idle");
+
+      expect(pressKey(el())).toBe(true);
+      await flush();
+      expect(status()).toBe("idle");
+      expect(el().getAttribute("data-dragging")).toBe("false");
+    } finally {
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it.each(CONFIGS)("with $name, enabled starts a drag as before", async ({ sensors, keyboard }) => {
+    const [disabled] = createSignal(false);
+    const { manager, result, el, status } = mountGated(disabled, sensors);
+    try {
+      await flush();
+      await expectAriaFalse(el());
+
+      pressPointer(el());
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      await stopDrag(manager);
+      expect(status()).toBe("idle");
+
+      if (keyboard) {
+        pressKey(el());
+        await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+        await stopDrag(manager);
+        expect(status()).toBe("idle");
+      }
+    } finally {
+      if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it("gates on every change of disabled while mounted", async () => {
+    const [disabled, setDisabled] = createSignal(true);
+    const { manager, result, el, status } = mountGated(disabled);
+    try {
+      await flush();
+      await expectAriaFalse(el());
+      pressPointer(el());
+      await sleep(260);
+      expect(status()).toBe("idle");
+
+      setDisabled(false);
+      await flush();
+      pressPointer(el());
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      await stopDrag(manager);
+      pressKey(el());
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      await stopDrag(manager);
+
+      setDisabled(true);
+      await flush();
+      await expectAriaFalse(el());
+      expect(pressPointer(el())).toBe(true);
+      await sleep(260);
+      expect(status()).toBe("idle");
+      expect(pressKey(el())).toBe(true);
+      await flush();
+      expect(status()).toBe("idle");
+    } finally {
+      if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it("lets a drag that already started run when disabled turns on", async () => {
+    const [disabled, setDisabled] = createSignal(false);
+    const { manager, result, el, status } = mountGated(disabled);
+    try {
+      await flush();
+      pressPointer(el());
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+
+      // The gate is consulted at activation only; an activated sensor
+      // does not re-check `disabled` on move or end.
+      setDisabled(true);
+      await flush();
+      expect(status()).toBe("dragging");
+      expect(el().getAttribute("data-dragging")).toBe("true");
+
+      await stopDrag(manager);
+      expect(status()).toBe("idle");
+    } finally {
+      if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it("asks a caller's pointer preventActivation when enabled, and not when disabled", async () => {
+    const prevent = vi.fn<(event: PointerEvent, source: Draggable) => boolean>(() => false);
+    const sensors: Sensors = [
+      PointerSensor.configure({ activationConstraints: [], preventActivation: prevent }),
+    ];
+    const [disabled, setDisabled] = createSignal(true);
+    const { manager, result, el, status } = mountGated(disabled, sensors);
+    try {
+      await flush();
+      await expectAriaFalse(el());
+      pressPointer(el());
+      await sleep(260);
+      expect(prevent).not.toHaveBeenCalled();
+      expect(status()).toBe("idle");
+
+      setDisabled(false);
+      await flush();
+      pressPointer(el());
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      expect(prevent).toHaveBeenCalledOnce();
+      await stopDrag(manager);
+    } finally {
+      if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it("asks a caller's keyboard preventActivation when enabled, and not when disabled", async () => {
+    const prevent = vi.fn<(event: KeyboardEvent, source: Draggable) => boolean>(() => false);
+    const sensors: Sensors = [KeyboardSensor.configure({ preventActivation: prevent })];
+    const [disabled, setDisabled] = createSignal(true);
+    const { manager, result, el, status } = mountGated(disabled, sensors);
+    try {
+      await flush();
+      await expectAriaFalse(el());
+      pressKey(el());
+      await flush();
+      expect(prevent).not.toHaveBeenCalled();
+      expect(status()).toBe("idle");
+
+      setDisabled(false);
+      await flush();
+      pressKey(el());
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      expect(prevent).toHaveBeenCalledOnce();
+      await stopDrag(manager);
+    } finally {
+      if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it("keeps a caller's preventActivation that refuses", async () => {
+    const prevent = vi.fn<(event: PointerEvent, source: Draggable) => boolean>(() => true);
+    const sensors: Sensors = [
+      PointerSensor.configure({ activationConstraints: [], preventActivation: prevent }),
+    ];
+    const [disabled] = createSignal(false);
+    const { manager, result, el, status } = mountGated(disabled, sensors);
+    try {
+      await flush();
+      pressPointer(el());
+      await sleep(260);
+      expect(prevent).toHaveBeenCalledOnce();
+      expect(status()).toBe("idle");
+    } finally {
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it("falls back to the pointer sensor's default preventActivation", async () => {
+    const [disabled] = createSignal(false);
+    const { manager, result, el, status } = mountGated(disabled, [PointerSensor], (
+      <button data-testid="child" type="button" />
+    ) as never);
+    try {
+      await flush();
+      const child = result.container.querySelector<HTMLElement>('[data-testid="child"]')!;
+      // The default refuses a press on an interactive descendant.
+      child.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          button: 0,
+          clientX: 0,
+          clientY: 0,
+          bubbles: true,
+        }),
+      );
+      await sleep(260);
+      expect(status()).toBe("idle");
+
+      pressPointer(el());
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      await stopDrag(manager);
+    } finally {
+      if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
+      result.unmount();
+      manager.destroy();
+    }
+  });
+
+  it("falls back to the keyboard sensor's default preventActivation", async () => {
+    const [disabled] = createSignal(false);
+    const { manager, result, el, status } = mountGated(disabled, undefined, (
+      <span data-testid="child" />
+    ) as never);
+    try {
+      await flush();
+      const child = result.container.querySelector<HTMLElement>('[data-testid="child"]')!;
+      // The default refuses a key on anything but the element itself.
+      child.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+      await flush();
+      expect(status()).toBe("idle");
+
+      pressKey(el());
+      await vi.waitFor(() => expect(status()).toBe("dragging"), { timeout: 2000 });
+      await stopDrag(manager);
+    } finally {
       if (manager.dragOperation.status.current !== "idle") manager.actions.stop({});
       result.unmount();
       manager.destroy();
