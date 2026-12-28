@@ -18,10 +18,10 @@ pre-commit:
       run: bun scripts/once.ts commit typecheck -- bun run typecheck
       stage_fixed: false
     ## Only the tests that the change can break (MRK-392), for a change in any kind
-    ## of file: some tests read the styles, the texts or the Rust code. The whole
-    ## suites run on the pull request.
+    ## of file: some tests read the styles, the texts or the Rust code. The long
+    ## ones wait for the pull request, and the whole suites for the end of the release.
     test-bun:
-      run: bun scripts/affected.ts bun
+      run: bun scripts/affected.ts bun --commit
     test-rust:
       glob: "apps/desktop/src-tauri/**/*.rs"
       root: "apps/desktop/src-tauri"
@@ -31,7 +31,7 @@ pre-commit:
       root: "apps/desktop/src-tauri"
       run: cargo clippy --all-targets -- -D warnings
     test-ui:
-      run: bun scripts/affected.ts ui
+      run: bun scripts/affected.ts ui --commit
     contract-ipc:
       glob: "{apps/desktop/src-tauri/src/**/*.rs,apps/desktop/src/**/*.{ts,tsx}}"
       run: bash scripts/check-ipc-contract.sh
@@ -44,7 +44,7 @@ pre-push:
   ## `scripts/once.ts` skips a check that a commit just passed on this same code
   ## (MRK-388). In any doubt it runs. To run all of them again, remove the notes:
   ## `rm -r "$(git rev-parse --git-path checks-passed)"`.
-  ## No suite here: the pull request runs all of them, on the code joined with its base.
+  ## No suite here: the pull request runs what the change can break, on the code joined with its base.
   commands:
     typecheck:
       run: bun scripts/once.ts push typecheck -- bun run typecheck

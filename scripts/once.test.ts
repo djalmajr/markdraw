@@ -239,6 +239,6 @@ describe("a check of the hooks runs once for the same code (MRK-388)", () => {
       expect(join(REPOSITORY, atPush.root ?? "", script)).toBe(ONCE);
     }
     // Each kind of test, for a change in any file: `affected.ts` chooses.
-    for (const suite of ["bun", "ui"]) expect(hooks["pre-commit"].commands[`test-${suite}`]).toEqual({ run: `bun scripts/affected.ts ${suite}` });
+    for (const suite of ["bun", "ui"]) expect(hooks["pre-commit"].commands[`test-${suite}`]).toEqual({ run: `bun scripts/affected.ts ${suite} --commit` });
   });
 });

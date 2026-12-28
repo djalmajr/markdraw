@@ -80,12 +80,34 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
     expect(affected(["ui"]).calls).toEqual([`${RELATED} apps/desktop/src-tauri/src/lib.rs packages/ui/src/styles.vtest.ts`]);
   });
 
+  test("a style goes to the tests that read it, not to the ones that import it", () => {
+    put("packages/ui/src/styles/index.css", "x");
+    expect(affected(["ui"]).calls).toEqual([`${RELATED} packages/ui/src/styles.vtest.ts`]);
+  });
+
   test("with a commit to compare with, what was committed since counts too", () => {
     put("packages/ui/src/a.ts", "b");
     git("commit", "-q", "-am", "y");
     expect(affected(["ui"]).calls).toEqual([`${RELATED} packages/ui/src/styles.vtest.ts`]);
     expect(affected(["ui", "--since", "HEAD~1"]).calls).toEqual([`${RELATED} packages/ui/src/a.ts packages/ui/src/styles.vtest.ts`]);
     expect(affected(["bun", "--since", "HEAD~1"]).calls[0]).toBe(".$ bun test --pass-with-no-tests --changed=HEAD~1");
+  });
+
+  test("a commit leaves the long tests to the pull request, but not one that changed or that reads files", () => {
+    const long = ["packages/ui/src/desktop-x.vtest.ts", "packages/ui/src/desktop-y.vtest.tsx", "packages/ui/src/pane-notice.vtest.tsx"];
+    for (const file of long) put(file, 'import "./a.ts";');
+    put("packages/ui/src/desktop-reads.vtest.ts", 'readFileSync("a")');
+    git("add", "-A");
+    git("commit", "-q", "-m", "y");
+    put("packages/ui/src/a.ts", "b");
+    put(long[0]!, "changed");
+    const files = "packages/ui/src/a.ts packages/ui/src/desktop-x.vtest.ts packages/ui/src/desktop-reads.vtest.ts packages/ui/src/styles.vtest.ts";
+    const { calls, text } = affected(["ui", "--commit"]);
+    expect(calls).toEqual([`${RELATED} --exclude src/desktop-y.vtest.tsx --exclude src/pane-notice.vtest.tsx ${files}`]);
+    expect(text).toContain("2 files are left out here");
+    expect(affected(["ui"]).calls).toEqual([`${RELATED} ${files}`]);
+    put("bun.lock", "x");
+    expect(affected(["ui", "--commit"]).calls).toEqual([ALL.ui]);
   });
 
   test("a change that reaches every test runs them all, and says why", () => {
@@ -111,7 +133,7 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
   });
 
   test("another name or option is refused, and nothing runs", () => {
-    for (const args of [[], ["rust"], ["ui", "--since"], ["ui", "--sinc", "x"], ["ui", "--since", "x", "y"]]) expect(affected(args)).toMatchObject({ code: 2, calls: [] });
+    for (const args of [[], ["rust"], ["ui", "--since"], ["ui", "--sinc", "x"], ["ui", "--since", "x", "y"], ["ui", "--commit", "x"]]) expect(affected(args)).toMatchObject({ code: 2, calls: [] });
   });
 });
 

@@ -1,15 +1,15 @@
 // Runs the tests that a change can break, and not the others.
 //
-//   bun scripts/affected.ts bun|ui                  what is not committed yet (the commit hook)
-//   bun scripts/affected.ts bun|ui --since <commit> what changed since that commit too
+//   bun scripts/affected.ts bun|ui                  what is not committed yet
+//   bun scripts/affected.ts bun|ui --commit         the same without the long ones (the commit hook)
+//   bun scripts/affected.ts bun|ui --since <commit> what changed since that commit too (the pull request)
 //
-// It makes a commit faster and approves nothing: only the whole suites do, on the pull
-// request (VALIDATION.md, "When to run what"). Bun and Vitest follow the imports. What
+// Only the whole suites allow a release (VALIDATION.md, "When to run what"). Bun and Vitest follow the imports. What
 // they cannot follow is here: a change that reaches every test runs them all, and a test
 // that reads or starts a file that it does not import always runs.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 /** What every test depends on and none imports. */
 export const REACHES_ALL: [RegExp, string][] = [
@@ -33,6 +33,11 @@ const SUITES = {
   ui: { folder: "packages/ui", tests: /^packages\/ui\/src\/.+\.vtest\.tsx?$/, all: ["bunx", "vitest", "run", "--config", "vitest.config.ts"] },
 } as const;
 
+/** The long ones, two thirds of the time of the interface tests: they put the whole app
+ *  or a whole panel together, so almost any change reaches them. A commit leaves them to
+ *  the pull request, unless they changed or read files by themselves. */
+const LONG = /\/desktop-[^/]+\.vtest\.tsx?$|\/(?:ai-panel-attachments|pane-notice|pane-view-find(?:-folder)?|selection-escape(?:-layers)?)\.vtest\.tsx$/;
+
 /** Why a change needs the whole suite, or null. */
 export function whyAll(changed: readonly string[]): string | null {
   for (const [files, reason] of REACHES_ALL) {
@@ -53,8 +58,9 @@ function main(): number {
   };
 
   const [name, flag, since, ...rest] = process.argv.slice(2);
-  if ((name !== "bun" && name !== "ui") || (flag !== undefined && (flag !== "--since" || !since)) || rest.length > 0) {
-    console.error("usage: bun scripts/affected.ts bun|ui [--since <commit>]");
+  const isCommit = flag === "--commit";
+  if ((name !== "bun" && name !== "ui") || (flag !== undefined && (isCommit ? since !== undefined : flag !== "--since" || !since)) || rest.length > 0) {
+    console.error("usage: bun scripts/affected.ts bun|ui [--commit | --since <commit>]");
     return 2;
   }
   const suite = SUITES[name];
@@ -66,11 +72,14 @@ function main(): number {
 
   let changed: string[];
   let readers: string[];
+  let later: string[];
   try {
     changed = [...git("diff", "--name-only", "--no-renames", since ?? "HEAD"), ...git("ls-files", "--others", "--exclude-standard")];
     const tools = changed.some((file) => TOOLS.test(file));
-    readers = [...new Set(git("ls-files", "--cached", "--others", "--exclude-standard"))]
+    const files = [...new Set(git("ls-files", "--cached", "--others", "--exclude-standard"))];
+    readers = files
       .filter((file) => suite.tests.test(file) && (tools || !OF_THE_TOOLS.test(file)) && existsSync(join(root, file)) && NOT_IMPORTED.test(readFileSync(join(root, file), "utf8")));
+    later = isCommit && name === "ui" ? files.filter((file) => LONG.test(file) && !changed.includes(file) && !readers.includes(file)) : [];
   } catch (error) {
     console.log(`affected: all of ${name}: ${(error as Error).message}`);
     return run(suite.all);
@@ -81,9 +90,11 @@ function main(): number {
     return run(suite.all);
   }
   console.log(`affected: ${name}, for ${changed.length} changed files, and the ${readers.length} that read files by themselves.`);
+  if (later.length > 0) console.log(`affected: the pull request also runs the long ones that the change reaches (${later.length} files are left out here).`);
   if (name === "ui") {
-    const files = [...new Set([...changed, ...readers])].map((file) => join(root, file)).filter((file) => existsSync(file));
-    return files.length === 0 ? 0 : run(["bunx", "vitest", "related", "--run", "--passWithNoTests", "--config", "vitest.config.ts", ...files]);
+    // Vitest gives an empty sheet to who imports one: only a test that reads it can see the change.
+    const files = [...new Set([...changed.filter((file) => !file.endsWith(".css")), ...readers])].map((file) => join(root, file)).filter((file) => existsSync(file));
+    return files.length === 0 ? 0 : run(["bunx", "vitest", "related", "--run", "--passWithNoTests", "--config", "vitest.config.ts", ...later.flatMap((file) => ["--exclude", relative(suite.folder, file)]), ...files]);
   }
   const followed = run(["bun", "test", "--pass-with-no-tests", since ? `--changed=${since}` : "--changed"]);
   const read = readers.length === 0 ? 0 : run(["bun", "test", ...readers.map((file) => `./${file}`)]);

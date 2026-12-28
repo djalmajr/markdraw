@@ -51,10 +51,12 @@ slices enter, nobody publishes or installs from that branch. A pull request
 straight to `main` runs all of them, once.
 
 1. **The affected tests**: `bun scripts/affected.ts bun` and
-   `bun scripts/affected.ts ui`, which the commit hook runs, with the typecheck,
-   the IPC contract and, for Rust, `cargo test --lib` and clippy. Add
-   `--since <commit>` for what is already committed: the "Affected tests" job
-   does it on a pull request to a release, on the code joined with its base.
+   `bun scripts/affected.ts ui`, with the typecheck, the IPC contract and, for
+   Rust, `cargo test --lib` and clippy. The commit hook runs them with `--commit`,
+   which leaves out the long interface tests that put the whole app together
+   (`LONG` in the script). Add `--since <commit>` for what is already committed:
+   the "Affected tests" job does it on a pull request to a release, with the long
+   ones, on the code joined with its base.
    "Native Checks" runs there too when the crate changes: Linux does not see the
    code of the other systems. On the real app, a slice runs the files of the
    journeys it touches. Its report says what did not run. **The whole**: the
