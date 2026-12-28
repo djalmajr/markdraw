@@ -82,6 +82,11 @@ interface FolderDeps {
    *  be saved stays open. The host shows the error (app.tsx toasts it);
    *  without one, folder.ts logs it. */
   onRootCloseSaveFailed?: (error: unknown, tab: UnsavedRootTab) => void;
+  /** MRK-128: the registry refused the close of `rootId`, so the root stays
+   *  open. The host tells the person (app.tsx toasts it); without one,
+   *  folder.ts logs it. Called once per refused close, never on a cancel
+   *  or a failed save — those never reach `handleCloseRoot`. */
+  onRootCloseRefused?: (error: unknown, rootId: string) => void;
   /** Learns the outcome of each save, and the new place of a document. */
   saveFailures?: Pick<SaveFailures, "begin" | "moved" | "clear">;
   /** One choice of the notice is about to drop unsaved text that Undo cannot
@@ -197,7 +202,7 @@ const joined = (folder: string, path: string) => path ? `${folder}/${path}` : fo
 
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, saveFailures, confirmDropText } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, onRootCloseRefused, saveFailures, confirmDropText } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -796,7 +801,12 @@ export function createFolder(deps: FolderDeps) {
         }
       });
     } catch (e) {
-      if (e !== rootUpdateRejected) console.error("Could not close workspace: MCP authorization update failed");
+      if (e === rootUpdateRejected) {
+        if (onRootCloseRefused) onRootCloseRefused(e, rootId);
+        else console.error("Could not close workspace: MCP authorization update failed");
+      } else {
+        console.error("Could not close workspace: MCP authorization update failed");
+      }
       return false;
     }
   }
@@ -846,6 +856,12 @@ export function createFolder(deps: FolderDeps) {
     await serial(async () => {
       const wanted = new Map(desiredRoots());
       for (const rootId of savedSnapshot) {
+        // MRK-109/129: what is open now decides. A folder that ended
+        // opening, or was opened again, between the loop and this step
+        // stays in the list and is not told as closed by the user; a
+        // restore still in flight for one that never published is still
+        // kept out by `closedByUser` below.
+        if (rootPaths().has(rootId)) continue;
         wanted.delete(rootId);
         closedByUser.add(rootId);
       }

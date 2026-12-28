@@ -3778,3 +3778,64 @@ describe("what the page does not tell stays as in the file (MRK-294)", () => {
     });
   }, 60_000);
 });
+
+// MRK-314 part 2 (drawing-files): a stroke made while a refused write
+// still runs keeps the right to make the file again when it is gone.
+// The write is refused twice (the one retry); only a stroke during the
+// second attempt sets `makes`, so the retry after the file goes writes
+// instead of waiting for it to come back.
+describe("a stroke while a refused write runs (MRK-314)", () => {
+  function queueWithRefusedWrite() {
+    const files = new Map([["/d.excalidraw", text("one")]]);
+    const writeGate = gate();
+    let writes = 0;
+    const queue = createDrawingFiles({
+      read: async (path) => {
+        const found = files.get(path);
+        if (found === undefined) throw "No such file or directory (os error 2)";
+        return found;
+      },
+      write: async (path, content) => {
+        writes += 1;
+        if (writes === 2) await writeGate.promise;
+        if (writes <= 2) throw "Permission denied (os error 13)";
+        files.set(path, content);
+      },
+    });
+    return { files, queue, writeGate };
+  }
+
+  it("makes the file again when it is gone, with both strokes", async () => {
+    const { files, queue, writeGate } = queueWithRefusedWrite();
+    const person = queue.open("/d.excalidraw", () => {});
+    await person.read();
+    person.change(text("one", "a"));
+    // First write refused; the retry waits, then the second write runs.
+    await pass(500);
+    await pass(500);
+    person.change(text("one", "a", "b"));
+    writeGate.open();
+    // The second refusal leaves the change failed, with `makes` from the
+    // stroke above. The file goes before the stroke's own save timer can
+    // run a fresh refused write and clear `makes`; the retry makes it.
+    await pass(50);
+    files.delete("/d.excalidraw");
+    await pass(6_000);
+    expect(files.get("/d.excalidraw")).toBe(text("one", "a", "b"));
+  });
+
+  it("waits for the file to come back when no stroke was made during the refused write (control)", async () => {
+    const { files, queue, writeGate } = queueWithRefusedWrite();
+    const person = queue.open("/d.excalidraw", () => {});
+    await person.read();
+    person.change(text("one", "a"));
+    await pass(500);
+    await pass(500);
+    writeGate.open();
+    await pass(50);
+    files.delete("/d.excalidraw");
+    await pass(6_000);
+    expect(files.has("/d.excalidraw")).toBe(false);
+    expect(queue.isUnsaved("/d.excalidraw")).toBe(true);
+  });
+});
