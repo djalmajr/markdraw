@@ -511,11 +511,14 @@ export function createTabStore(config: TabStoreConfig): TabStore {
         // Discard drops the unsaved text of a file tab, so reopening it shows
         // the disk and never brings the discarded text back as a draft. A tab
         // with no file has no disk to read, and keeps its text as today.
+        // The page made from that text goes too: with its folder closed the tab
+        // reads nothing, and would show it.
         const hasFile = !!closed!.filePath && !closed!.filePath.startsWith("scratch://");
+        const isDiscarded = discardText && hasFile && closed!.editorContent !== closed!.savedContent;
         closedTabsStack.push({
           ...closed!,
           needsLoad: true, held: undefined, cameBack: undefined,
-          ...(discardText && hasFile ? { editorContent: closed!.savedContent } : {}),
+          ...(isDiscarded ? { editorContent: closed!.savedContent, html: "", frontmatter: null, includePaths: [] } : {}),
         });
         if (closedTabsStack.length > MAX_CLOSED_TABS) closedTabsStack.shift();
       }

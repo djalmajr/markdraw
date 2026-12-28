@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import { createRoot } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { EditorView } from "@codemirror/view";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
@@ -718,6 +718,27 @@ describe("a tab closed by Discard comes back from the disk (MRK-165)", () => {
       expect(reopened?.needsLoad).toBe(true);
       expect(reopened?.editorContent).toBe("on disk");
       expect(reopened?.savedContent).toBe("on disk");
+    });
+  });
+
+  it("the page of the discarded text goes with it, and the one of a tab with nothing to discard stays", () => {
+    withPane((store, pane) => {
+      const page = { html: "<p>of the text</p>", frontmatter: { title: "of the text" }, includePaths: ["part.md"] };
+      const clean = store.openTab(entry("clean.md"), "r", { background: true });
+      store.updateTabContent(clean, { editorContent: "same", savedContent: "same", ...page });
+      const edited = store.openTab(entry("a.md"), "r");
+      store.updateTabContent(edited, { includePaths: page.includePaths });
+      pane.setEditorContent("discarded");
+      pane.setSavedContent("on disk");
+      pane.setHtml(page.html);
+      pane.setFrontmatter(page.frontmatter);
+      flush();
+      store.closeTabs([clean, edited], { discard: true });
+      flush();
+      expect(store.reopenClosedTab()).toMatchObject({ id: edited, html: "", frontmatter: null, includePaths: [] });
+      flush();
+      expect([pane.html(), pane.frontmatter()]).toEqual(["", null]);
+      expect(store.reopenClosedTab()).toMatchObject({ id: clean, ...page });
     });
   });
 

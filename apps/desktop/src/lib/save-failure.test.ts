@@ -274,4 +274,30 @@ describe("two texts of one file, and a disk that refuses (MRK-269)", () => {
     expect(failures.noticeOf(olderPane!)).toBeNull();
     dispose();
   });
+
+  it("a failure of Save and close stays with the tab that it was about", () => {
+    const { manager, failures, dispose } = harness();
+    manager.splitFromActive();
+    const [olderPane, newerPane] = manager.panes();
+    openCopy(olderPane!, "older text");
+    openCopy(newerPane!, "newer text");
+    failures.reportClose(new Error(DENIED), { rootId: "root1", filePath: "a.md", content: "newer text" });
+    flush();
+    expect(failures.noticeOf(newerPane!)?.text()).toContain("read-only");
+    expect(failures.noticeOf(olderPane!)).toBeNull();
+    dispose();
+  });
+
+  it("a copy with the same text is no older text: it gets no notice of its own", () => {
+    const { manager, failures, dispose } = harness();
+    manager.splitFromActive();
+    const [first, second] = manager.panes();
+    openCopy(first!, "one text");
+    const id = openCopy(second!, "one text");
+    failures.begin({ pane: second!, tabId: id, rootId: "root1", path: "a.md" }, "one text").failed(new Error(DENIED));
+    flush();
+    expect(failures.noticeOf(second!)?.actions.map((action) => action.label())).toContain("Try again");
+    expect(failures.noticeOf(first!)).toBeNull();
+    dispose();
+  });
 });
