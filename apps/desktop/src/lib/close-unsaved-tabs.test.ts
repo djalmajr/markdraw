@@ -55,11 +55,14 @@ import {
   formatUnsavedTabList,
   runPaneTabsCloseGesture,
   runUnsavedCloseGesture,
+  scanUnsavedTabs,
   scratchHasContent,
   type PaneTabsCloseOptions,
   type UnsavedCloseGesture,
+  type UnsavedCloseScanDeps,
   type UnsavedTab,
 } from "./close-unsaved-tabs.ts";
+import { drawingFiles } from "../components/drawing-files.ts";
 import { SCRATCH_ROOT_ID } from "./scratch.ts";
 import { createTabActions } from "./tab-actions.ts";
 
@@ -1509,5 +1512,123 @@ describe("MRK-150 — quitting asks about a draft in any pane", () => {
     expect(quitAsks(paneManager)).toBe(false);
     openSaved(right!, beta); // the spaces are now in the record
     expect(quitAsks(paneManager)).toBe(false);
+  });
+});
+
+// MRK-172: a tab whose folder already closed keeps its text; "Save and
+// close" writes it through the closed root's place, and a failed write
+// keeps the tab open and reports the failure.
+describe("Save and close of a tab whose folder is closed (MRK-172)", () => {
+  function closedRootGesture(paneManager: ReturnType<typeof createPaneManager>, choices: Array<"confirm" | "deny" | "cancel">) {
+    const pane = paneManager.panes()[0]!;
+    const tabId = dirtyActiveTab(pane, alpha, "/closed");
+    const harness = tabGestureHarness(paneManager, [tabId], choices);
+    // The folder is closed, but its place is still known (folder.ts
+    // rootPathOf answers from closedRoots): the scan and the write use it.
+    harness.gesture.rootPathOf = (tab) => (tab.rootId === "/closed" ? "/closed" : undefined);
+    return { ...harness, pane, tabId };
+  }
+
+  it("Save and close writes the text and closes the tab", async () => {
+    const paneManager = setupPaneManager();
+    const { gesture, pane, tabId } = closedRootGesture(paneManager, ["confirm"]);
+    onDisk = () => "on disk alpha.md";
+    await runUnsavedCloseGesture(gesture);
+    expect(writeFileCalls).toEqual([{ path: "/closed/alpha.md", content: "edited alpha.md" }]);
+    expect(pane.tabs.getTab(tabId)).toBeUndefined();
+  });
+
+  it("a failed write keeps the tab open and reports the failure", async () => {
+    const paneManager = setupPaneManager();
+    const { gesture, pane, tabId, failures } = closedRootGesture(paneManager, ["confirm"]);
+    onDisk = () => "on disk alpha.md";
+    failWrite = true;
+    await runUnsavedCloseGesture(gesture);
+    expect(pane.tabs.getTab(tabId)).toBeDefined();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.tab.fileName).toBe("alpha.md");
+  });
+
+  it("when somebody else wrote meanwhile, nothing is written over their text and the failure is reported", async () => {
+    const paneManager = setupPaneManager();
+    const { gesture, pane, tabId, failures } = closedRootGesture(paneManager, ["confirm"]);
+    onDisk = () => "of somebody else";
+    await runUnsavedCloseGesture(gesture);
+    expect(writeFileCalls).toEqual([]);
+    expect(pane.tabs.getTab(tabId)).toBeDefined();
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.tab.fileName).toBe("alpha.md");
+  });
+});
+
+// MRK-314 part 1: a drawing with no tab belongs to the nearest open folder
+// of its file. Closing a folder above it does not ask when the nearer
+// folder stays open; closing the nearer one (or both) does.
+describe("a drawing with no tab in nested open folders (MRK-314)", () => {
+  const SCENE = '{"type":"excalidraw","elements":[{"id":"box"}]}';
+
+  function workspaceGesture(closing: readonly string[]) {
+    const open = new Map([["/workspace", "/workspace"], ["/workspace/sub", "/workspace/sub"]]);
+    const wanted = new Set(closing);
+    const gesture: UnsavedCloseScanDeps = {
+      panes: () => [],
+      scanPanes: () => [],
+      inSnapshot: (tab) => wanted.has(tab.rootId),
+      rootPathOf: (tab) => open.get(tab.rootId),
+      rootNameOf: (rootId) => rootId.split("/").filter(Boolean).pop() ?? rootId,
+      listDestinationless: false,
+      reportSaveFailure: () => {},
+      closeSnapshot: () => {},
+      disk,
+    };
+    return gesture;
+  }
+
+  function draw(path: string) {
+    const file = drawingFiles.open(path, () => {});
+    file.change(SCENE);
+    return () => drawingFiles.replaced(path);
+  }
+
+  it("does not ask when only the folder above the nearest open folder closes", () => {
+    const cleanup = draw("/workspace/sub/drawing.excalidraw");
+    try {
+      expect(scanUnsavedTabs(workspaceGesture(["/workspace"]))).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("asks under the nearest folder when that folder closes", () => {
+    const cleanup = draw("/workspace/sub/drawing.excalidraw");
+    try {
+      expect(scanUnsavedTabs(workspaceGesture(["/workspace/sub"]))).toEqual([{
+        rootId: "/workspace/sub", rootName: "sub", filePath: "drawing.excalidraw",
+        fileName: "drawing.excalidraw", path: "/workspace/sub/drawing.excalidraw", content: "",
+      }]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("asks under the nearest folder when both close", () => {
+    const cleanup = draw("/workspace/sub/drawing.excalidraw");
+    try {
+      expect(scanUnsavedTabs(workspaceGesture(["/workspace", "/workspace/sub"]))).toEqual([{
+        rootId: "/workspace/sub", rootName: "sub", filePath: "drawing.excalidraw",
+        fileName: "drawing.excalidraw", path: "/workspace/sub/drawing.excalidraw", content: "",
+      }]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("does not ask for a drawing of the outer folder when only the inner one closes (control)", () => {
+    const cleanup = draw("/workspace/drawing.excalidraw");
+    try {
+      expect(scanUnsavedTabs(workspaceGesture(["/workspace/sub"]))).toEqual([]);
+    } finally {
+      cleanup();
+    }
   });
 });

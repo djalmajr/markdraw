@@ -164,6 +164,7 @@
   "tree_close_unsaved_save_and_close": "Save and close",
   "tree_close_unsaved_discard": "Discard",
   "tree_close_unsaved_save_failed": "Could not save {name} — the workspace stayed open.",
+  "tree_close_refused": "“{name}” could not be closed. Try again.",
   "quit_drafts_title": "Unsaved drafts",
   "quit_drafts_description": "You have unsaved drafts that will be lost if you quit. Quit anyway?",
   "quit_files_description": "These files have changes that were not saved and will be lost if you quit: {list}. Quit anyway?",

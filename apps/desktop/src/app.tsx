@@ -1894,6 +1894,13 @@ export function App() {
       console.error("Failed to save before closing the workspace:", error);
       tellCloseFailure(m.tree_close_unsaved_save_failed({ name: tab.fileName }), error, tab);
     },
+    onRootCloseRefused: (error, rootId) => {
+      // The registry refused the close, so the folder stays open. One
+      // message for the gesture: the Close All loop stops at the first
+      // refusal (folder.ts handleCloseRoot).
+      console.error("Could not close workspace: MCP authorization update failed", error);
+      showToast({ title: m.tree_close_refused({ name: folder.getPathName(rootId) }), variant: "error", duration: 8000 });
+    },
   });
 
   function toggleShowHiddenEntries() {
