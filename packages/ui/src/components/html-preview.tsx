@@ -127,12 +127,74 @@ function openInBrowser(url: string): void {
   link.remove();
 }
 
+const isHtmlSpace = (char: string): boolean => char === " " || char === "\t" || char === "\n" || char === "\f" || char === "\r";
+
+/** Where the injected tag goes: right after the doctype, or at the start
+ *  (after a BOM) when there is no doctype. Only a BOM, white space, comments
+ *  and bogus comments can come before the doctype; anything else means there
+ *  is no doctype. A comment ends at `-->` or `--!>` (`<!-->` and `<!--->` are
+ *  whole comments); a doctype ends at its first `>`, also inside quotes. A
+ *  comment or a doctype that never ends means there is no doctype. The rule
+ *  is the same as `injection_point` in html_preview.rs. */
+export function injectionPoint(html: string): number {
+  const start = html.startsWith("\uFEFF") ? 1 : 0;
+  let i = start;
+  for (;;) {
+    while (i < html.length && isHtmlSpace(html[i]!)) i += 1;
+    if (i >= html.length) return start;
+    if (html.startsWith("<!--", i)) {
+      if (html[i + 4] === ">") {
+        i += 5;
+        continue;
+      }
+      if (html[i + 4] === "-" && html[i + 5] === ">") {
+        i += 6;
+        continue;
+      }
+      let end: number | undefined;
+      for (let k = i + 4; k + 2 < html.length; k += 1) {
+        if (html.startsWith("-->", k)) {
+          end = k + 3;
+          break;
+        }
+        if (html.startsWith("--!>", k)) {
+          end = k + 4;
+          break;
+        }
+      }
+      if (end === undefined) return start;
+      i = end;
+      continue;
+    }
+    if (html.slice(i, i + 9).toLowerCase() === "<!doctype") {
+      // Its name can come with no space before it, as in `<!doctypehtml>`.
+      const gt = html.indexOf(">", i);
+      return gt < 0 ? start : gt + 1;
+    }
+    if (html.startsWith("<!", i) || html.startsWith("<?", i)) {
+      const gt = html.indexOf(">", i);
+      if (gt < 0) return start;
+      i = gt + 1;
+      continue;
+    }
+    if (html.startsWith("</", i)) {
+      if (i + 2 < html.length && /[a-z]/i.test(html[i + 2]!)) return start;
+      const gt = html.indexOf(">", i);
+      if (gt < 0) return start;
+      i = gt + 1;
+      continue;
+    }
+    return start;
+  }
+}
+
 /** Inject a `<base href>` so relative resources resolve against the file's
- *  directory — after an existing `<head>` when present, else prepended. */
-function withBase(html: string, baseHref?: string): string {
+ *  directory — right after the doctype, or at the start when there's none. */
+export function withBase(html: string, baseHref?: string): string {
   if (!baseHref) return html;
   const tag = `<base href="${baseHref.replace(/"/g, "&quot;")}">`;
-  return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}${tag}`) : `${tag}${html}`;
+  const pos = injectionPoint(html);
+  return `${html.slice(0, pos)}${tag}${html.slice(pos)}`;
 }
 
 /**
