@@ -5,6 +5,8 @@
 // Unit proof, one case for each way a text can leave:
 // packages/ui/src/composables/desktop-ai-secrets.vtest.ts.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test as baseTest } from "e2e";
@@ -39,6 +41,8 @@ const test = base.extend<{ doc: string }>({
     writeFileSync(join(root, "picture.md"), `before\n\n![pic](http://127.0.0.1:9/${KEY}.png)\n\nafter\n`);
     writeFileSync(join(root, "page.html"), `<!doctype html><img src="http://127.0.0.1:9/${KEY}.png">`);
     writeFileSync(join(root, "script.html"), `<!doctype html><img src="http://127.0.0.1:9/${KEY}.png"><script>new Image().src = "http://127.0.0.2:9/${KEY}";</script>`);
+    const coded = Array.from(KEY, (char) => `%${char.charCodeAt(0).toString(16)}`).join("");
+    writeFileSync(join(root, "coded.html"), `<!doctype html><iframe src="javascript:fetch('http%3a%2f%2f127.0.0.2%3a9%2f${coded}')"></iframe>`);
     writeFileSync(join(root, "sketch.excalidraw"), SKETCH);
     try {
       await app.clearState();
@@ -178,6 +182,7 @@ describe("MRK-286 the keys of the person stay on the computer", () => {
   for (const { file, says, addresses, more } of [
     { file: "page.html", says: "with no script names the address", addresses: ["http://127.0.0.1:9/[hidden secret].png"], more: null },
     { file: "script.html", says: "with a script names no address", addresses: ["[hidden secret]"], more: "And 1 more. There may be others that this list does not show." },
+    { file: "coded.html", says: "with a script in an address names no address", addresses: ["[hidden secret]"], more: "There may be others that this list does not show." },
   ]) {
     test(
       `the notice of a page ${says}, and the page loads after one click (MRK-305)`,
@@ -202,6 +207,36 @@ describe("MRK-286 the keys of the person stay on the computer", () => {
       },
     );
   }
+
+  test(
+    "a page loads its pictures, and not an address that is only a text in it (MRK-385)",
+    { platforms: ["tauri"] },
+    async ({ screen, doc }) => {
+      const asked: string[] = [];
+      const server = createServer((request, response) => {
+        asked.push(request.url ?? "");
+        response.writeHead(204).end();
+      });
+      await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+      try {
+        const at = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        writeFileSync(
+          join(doc, "..", "words.html"),
+          `<!doctype html><html><p title='<head> <img src="${at}/in-the-title.png">'>Fine</p><img src="${at}/in-the-page.png"></html>`,
+        );
+        await screen.getByRole("navigation").getByText("words.html").doubleTap();
+        await expect(screen.getByRole("tab", "Preview")).toBeEnabled();
+        await screen.getByRole("tab", "Preview").tap();
+        // The picture of the page comes after the title, so its request says that all was read.
+        await expect.poll(() => asked.includes("/in-the-page.png"), { timeout: 15_000 }).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(asked.filter((path) => path !== "/in-the-page.png")).toEqual([]);
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    },
+  );
 
   test(
     "a drawing does not get a picture that is at an address, and its file stays the same",

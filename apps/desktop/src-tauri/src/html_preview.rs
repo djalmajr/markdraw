@@ -501,9 +501,11 @@ function images(port){new Promise(function(done){done(Promise.all(find(document,
 /// A link to another window or a site opens in the browser of the person. The page
 /// cannot start a program, so it tells the page of the app, which asks
 /// the person (`askToOpenLink` in html-preview.tsx). On the document, so that it comes after the listeners of the link and before the one
-/// that the opener plugin puts on the window.
+/// that the opener plugin puts on the window. It also tells when the page is pressed,
+/// for its pane to be the active one: the app hears nothing of a press in a page.
 const PREVIEW_LINKS: &str = "<script data-markdraw-preview>\
 (function(){var top=window.top;document.currentScript.remove();if(top===window)return;\
+document.addEventListener('pointerdown',function(){top.postMessage({type:'markdraw-pressed'},'*')},true);\
 document.addEventListener('click',function(e){\
 if(e.defaultPrevented||e.button!==0||e.metaKey||e.altKey)return;\
 var link=e.composedPath().find(function(n){return n.nodeName==='A'&&n.href});if(!link)return;\
@@ -514,21 +516,110 @@ if(!/^(https?|mailto):/.test(link.href)||link.origin===location.origin)return;\
 e.preventDefault();top.postMessage({type:'markdraw-open-link',url:link.href},'*')})})()\
 </script>";
 
-/// Insert `PREVIEW_SCROLLBAR_CSS`, `PREVIEW_PRINT` and `PREVIEW_LINKS` right after the opening `<head>` (so the page
-/// can still override it), or prepend it when there's no head.
-fn inject_preview_chrome(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    if let Some(h) = lower.find("<head") {
-        if let Some(gt) = lower[h..].find('>') {
-            let pos = h + gt + 1;
-            return format!(
-                "{}{PREVIEW_SCROLLBAR_CSS}{PREVIEW_PRINT}{PREVIEW_LINKS}{}",
-                &html[..pos],
-                &html[pos..]
-            );
+fn is_html_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0c | b'\r')
+}
+
+fn starts_with_ignore_case(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
+    bytes.len() - pos >= needle.len()
+        && bytes[pos..pos + needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(byte, expected)| byte.eq_ignore_ascii_case(expected))
+}
+
+/// Where the preview chrome goes: right after the doctype, or at the start
+/// (after a BOM) when there is no doctype. Only a BOM, white space, comments
+/// and bogus comments can come before the doctype; anything else means there
+/// is no doctype. A comment ends at `-->` or `--!>` (`<!-->` and `<!--->` are
+/// whole comments); a doctype ends at its first `>`, also inside quotes. A
+/// comment or a doctype that never ends means there is no doctype. The rule
+/// is the same as `injectionPoint` in html-preview.tsx.
+fn injection_point(html: &str) -> usize {
+    let bytes = html.as_bytes();
+    let start = if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        3
+    } else {
+        0
+    };
+    let mut i = start;
+    loop {
+        while i < bytes.len() && is_html_space(bytes[i]) {
+            i += 1;
         }
+        if i >= bytes.len() {
+            return start;
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            if i + 4 < bytes.len() && bytes[i + 4] == b'>' {
+                i += 5;
+                continue;
+            }
+            if i + 5 < bytes.len() && bytes[i + 4] == b'-' && bytes[i + 5] == b'>' {
+                i += 6;
+                continue;
+            }
+            let mut end: Option<usize> = None;
+            let mut k = i + 4;
+            while k + 2 < bytes.len() {
+                if &bytes[k..k + 3] == b"-->" {
+                    end = Some(k + 3);
+                    break;
+                }
+                if k + 3 < bytes.len() && &bytes[k..k + 4] == b"--!>" {
+                    end = Some(k + 4);
+                    break;
+                }
+                k += 1;
+            }
+            match end {
+                Some(pos) => i = pos,
+                None => return start,
+            }
+            continue;
+        }
+        if starts_with_ignore_case(bytes, i, b"<!doctype") {
+            // Its name can come with no space before it, as in `<!doctypehtml>`.
+            return match bytes[i..].iter().position(|&byte| byte == b'>') {
+                Some(pos) => i + pos + 1,
+                None => start,
+            };
+        }
+        if bytes[i..].starts_with(b"<!") || bytes[i..].starts_with(b"<?") {
+            return match bytes[i..].iter().position(|&byte| byte == b'>') {
+                Some(pos) => {
+                    i = i + pos + 1;
+                    continue;
+                }
+                None => start,
+            };
+        }
+        if bytes[i..].starts_with(b"</") {
+            if i + 2 < bytes.len() && bytes[i + 2].is_ascii_alphabetic() {
+                return start;
+            }
+            return match bytes[i..].iter().position(|&byte| byte == b'>') {
+                Some(pos) => {
+                    i = i + pos + 1;
+                    continue;
+                }
+                None => start,
+            };
+        }
+        return start;
     }
-    format!("{PREVIEW_SCROLLBAR_CSS}{PREVIEW_PRINT}{PREVIEW_LINKS}{html}")
+}
+
+/// Insert `PREVIEW_SCROLLBAR_CSS`, `PREVIEW_PRINT` and `PREVIEW_LINKS` right after the
+/// doctype, or at the start when there's no doctype. The parser opens the head
+/// by itself then, and a later `<head>` tag is ignored with its attributes.
+fn inject_preview_chrome(html: &str) -> String {
+    let pos = injection_point(html);
+    format!(
+        "{}{PREVIEW_SCROLLBAR_CSS}{PREVIEW_PRINT}{PREVIEW_LINKS}{}",
+        &html[..pos],
+        &html[pos..]
+    )
 }
 
 /// True for files the browser loads as ES modules (where CSS-module imports may
@@ -774,11 +865,102 @@ mod tests {
     #[test]
     fn injects_scrollbar_style_after_head() {
         let out = inject_preview_chrome("<html><head><title>x</title></head><body>y</body></html>");
-        // Lands right after <head>, before the page's own head content, so the
-        // page can still override it.
-        assert!(out.contains("<head><style data-markdraw-preview>"), "{out}");
+        // No doctype: the chrome goes at the start, before the page's own
+        // head content, so the page can still override it.
+        assert!(out.starts_with("<style data-markdraw-preview>"), "{out}");
         assert!(out.find("data-markdraw-preview").unwrap() < out.find("<title>").unwrap());
         assert!(out.contains("::-webkit-scrollbar-thumb"));
+    }
+
+    /// The same cases, with the same prefixes, as the TypeScript tests in
+    /// html-preview.vtest.tsx.
+    const INJECTION_CASES: &[(&str, &str)] = &[
+        (
+            "<!doctype html><html><head><title>x</title></head><body>y</body></html>",
+            "<!doctype html>",
+        ),
+        (
+            "<html><head><title>x</title></head><body>y</body></html>",
+            "",
+        ),
+        ("<!doctype html><p>fragment</p>", "<!doctype html>"),
+        ("<!DOCTYPE HTML><p>x</p>", "<!DOCTYPE HTML>"),
+        ("<!doctypehtml><p>x</p>", "<!doctypehtml>"),
+        ("<!doctype><p>x</p>", "<!doctype>"),
+        (
+            r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><p>x</p>"#,
+            r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">"#,
+        ),
+        (
+            r#"<!DOCTYPE html PUBLIC "x>y" "z"><p>x</p>"#,
+            r#"<!DOCTYPE html PUBLIC "x>"#,
+        ),
+        ("<!doctype html", ""),
+        ("\u{feff}<!doctype html><p>x</p>", "\u{feff}<!doctype html>"),
+        (" \t\n<!doctype html><p>x</p>", " \t\n<!doctype html>"),
+        (
+            "<!-- note --><!doctype html><p>x</p>",
+            "<!-- note --><!doctype html>",
+        ),
+        ("<!--><!doctype html><p>x</p>", "<!--><!doctype html>"),
+        ("<!---><!doctype html><p>x</p>", "<!---><!doctype html>"),
+        (
+            "<!-- note --!><!doctype html><p>x</p>",
+            "<!-- note --!><!doctype html>",
+        ),
+        (
+            "<!-- <!doctype html> --><!doctype html><p>x</p>",
+            "<!-- <!doctype html> --><!doctype html>",
+        ),
+        ("<!-- <!doctype html> --><p>x</p>", ""),
+        ("<!-- note<!doctype html><p>x</p>", ""),
+        (
+            r#"<?xml version="1.0"?><!doctype html><p>x</p>"#,
+            r#"<?xml version="1.0"?><!doctype html>"#,
+        ),
+        (
+            "<!-- <head> --><!doctype html><p>x</p>",
+            "<!-- <head> --><!doctype html>",
+        ),
+        ("<!doctype html><div title=\"<head>\">x</div>", "<!doctype html>"),
+        ("<!doctype html><div title='<head>'>x</div>", "<!doctype html>"),
+        (
+            r#"<!doctype html><script>var s = "<head>";</script><p>x</p>"#,
+            "<!doctype html>",
+        ),
+        ("<!doctype html><title><head></title><p>x</p>", "<!doctype html>"),
+        ("<!doctype html><textarea><head></textarea><p>x</p>", "<!doctype html>"),
+        ("<!doctype html><header>hi</header><p>x</p>", "<!doctype html>"),
+        ("<header>hi</header><p>x</p>", ""),
+        ("<!doctype html><p>café ☃</p>", "<!doctype html>"),
+        ("café<p>☃</p>", ""),
+        ("", ""),
+        ("\u{feff}", "\u{feff}"),
+        ("<!foo><!doctype html><p>x</p>", "<!foo><!doctype html>"),
+        ("</ x><!doctype html><p>x</p>", "</ x><!doctype html>"),
+        (
+            r#"<html lang="en"><head data-x="1"><title>x</title></head><body>y</body></html>"#,
+            "",
+        ),
+        (
+            r#"<!doctype html><html lang="en"><head data-x="1"><title>x</title></head><body>y</body></html>"#,
+            "<!doctype html>",
+        ),
+    ];
+
+    #[test]
+    fn injects_chrome_at_the_doctype_for_the_shared_cases() {
+        let chrome = format!("{PREVIEW_SCROLLBAR_CSS}{PREVIEW_PRINT}{PREVIEW_LINKS}");
+        for (input, prefix) in INJECTION_CASES {
+            assert_eq!(injection_point(input), prefix.len(), "point for {input:?}");
+            let out = inject_preview_chrome(input);
+            assert_eq!(
+                out,
+                format!("{prefix}{chrome}{}", &input[prefix.len()..]),
+                "insertion for {input:?}"
+            );
+            assert_eq!(out.replacen(&chrome, "", 1), *input, "round trip for {input:?}");
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@ import { sceneToFile } from "@markdraw/diagram/scene.ts";
 import * as m from "@markdraw/i18n";
 import { useLocale } from "@markdraw/i18n/solid";
 import type { ExcalidrawScene } from "@markdraw/ui/composables/ai-context.ts";
+import { pressFrame } from "@markdraw/ui/lib/frame-press.ts";
 import { heldInDiagram } from "@markdraw/ui/lib/held-address.ts";
 import { PaneNotice } from "@markdraw/ui/components/pane-notice.tsx";
 import { createDrawingGuard, createSceneMarks, drawingFiles, hasSameShapes, hasToldAll, isRecord, parseDrawing, type DrawingBoard, type DrawingContent } from "./drawing-files.ts";
@@ -435,8 +436,8 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   // only if a binding consumes it (defaultPrevented) do we swallow the
   // original. The clone lands on the host window, never back inside the
   // iframe, so forwarding cannot recurse.
-  const forwardedDocs = new WeakSet<Document>();
-  let detachKeyForwarding: (() => void) | undefined;
+  const guestDocs = new WeakSet<Document>();
+  let stopListening: (() => void) | undefined;
 
   const hostClaimsChord = (e: KeyboardEvent): boolean => {
     const platform = detectPlatform(typeof navigator === "undefined" ? "" : navigator.platform);
@@ -463,25 +464,32 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
     }
   };
 
+  // The page of the drawing keeps its presses too: its pane has to be the active one.
+  const forwardPress = () => {
+    if (frameEl) pressFrame(frameEl);
+  };
+
   // Runs on every z-frame "ready" — which re-fires on reconnect. The WeakSet
   // keeps the listener single per document while still re-attaching when the
   // iframe (and thus its document) is recreated; the stale document's listener
   // is detached before the new one is wired.
-  const attachKeyForwarding = () => {
+  const listenToGuest = () => {
     const doc = frameEl?.querySelector("iframe")?.contentDocument;
-    if (!doc || forwardedDocs.has(doc)) return;
-    detachKeyForwarding?.();
-    forwardedDocs.add(doc);
+    if (!doc || guestDocs.has(doc)) return;
+    stopListening?.();
+    guestDocs.add(doc);
     doc.addEventListener("keydown", forwardHostShortcuts, true);
-    detachKeyForwarding = () => {
-      forwardedDocs.delete(doc);
+    doc.addEventListener("pointerdown", forwardPress, true);
+    stopListening = () => {
+      guestDocs.delete(doc);
       doc.removeEventListener("keydown", forwardHostShortcuts, true);
+      doc.removeEventListener("pointerdown", forwardPress, true);
     };
   };
 
   onSettled(() => () => {
-    detachKeyForwarding?.();
-    detachKeyForwarding = undefined;
+    stopListening?.();
+    stopListening = undefined;
   });
 
   return (
@@ -504,7 +512,7 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
         style="width:100%;height:100%;min-height:0;border:0;display:block"
         drawingData={scene()}
         save={save}
-        onReady={attachKeyForwarding}
+        onReady={listenToGuest}
         ref={(el: HTMLElement) => (frameEl = el as typeof frameEl)}
       />
       </div>
