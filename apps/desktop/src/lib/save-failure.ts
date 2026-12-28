@@ -177,7 +177,9 @@ export type SaveResult = "saved" | { error: unknown };
 /** One write of a document, from its call to its answer. */
 export interface SaveAttempt {
   saved: () => void;
-  failed: (error: unknown) => void;
+  /** `propagate: false` keeps the failure to this tab alone ("Save and close"
+   *  writes one version; the other pane's text is not the one that failed). */
+  failed: (error: unknown, opts?: { propagate?: boolean }) => void;
   /** Nothing was written after all, and there is nothing to say about it. */
   dropped: () => void;
 }
@@ -209,10 +211,15 @@ interface CopyState {
   saved: boolean;
   /** The refusal the notice tells, with the text the disk does not have. `again`:
    *  that text was the last saved one, written once more because the disk was in
-   *  doubt, so the tab does not count as unsaved. */
-  failure: { id: number; error: unknown; text: string; again: boolean } | null;
+   *  doubt, so the tab does not count as unsaved. `propagate: false` keeps it
+   *  to this tab alone. */
+  failure: { id: number; error: unknown; text: string; again: boolean; propagate: boolean } | null;
   /** One object for the life of the state, so the buttons stay in place. */
   notice: DocumentNotice;
+  /** The notice of another copy's failure, when this tab holds an older text
+   *  of the same file. Built once, and read live: it goes when that copy's
+   *  failure goes. */
+  sharedNotice?: DocumentNotice;
 }
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -315,14 +322,14 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
       state.slow = true;
       publish();
     }, SLOW_MS));
-    const answer = (result: { error: unknown } | null | "refused") => {
+    const answer = (result: { error: unknown } | null | "refused", propagate = true) => {
       clearTimeout(state.pending.get(id));
       state.pending.delete(id);
       if (state.pending.size === 0) state.slow = false;
       if (result !== "refused" && id > state.answered) {
         state.answered = id;
         state.saved = result === null;
-        if (result) state.failure = { id, error: result.error, text, again };
+        if (result) state.failure = { id, error: result.error, text, again, propagate };
       }
       if (result === null) {
         // Another copy that still holds this very text: the disk has it now.
@@ -339,7 +346,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     };
     return {
       saved: () => answer(null),
-      failed: (error) => answer(isRefused(error) ? "refused" : { error }),
+      failed: (error, opts) => answer(isRefused(error) ? "refused" : { error }, opts?.propagate ?? true),
       dropped: () => answer("refused"),
     };
   }
@@ -361,6 +368,13 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     if (displaced) states.delete(displaced);
     moveRefs([...states].map(({ ref }) => ref), pane, tabId, to);
     moveRefs(asking, pane, tabId, to);
+    // A look running for the old name keeps holding the tab under its new one.
+    const look = looking.get(lookKey({ pane, tabId, rootId: to.rootId, path: to.path }));
+    if (look) {
+      looking.delete(look.key);
+      look.key = lookKey({ pane, tabId: to.tabId, rootId: to.rootId, path: to.path });
+      looking.set(look.key, look);
+    }
     if (states.size > 0 || displaced) publish();
   }
 
@@ -417,9 +431,26 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     },
   );
 
+  /** Another copy of the same file whose write failed, with a different text
+   *  from `copy`: the newer text of the two. Its failure is the older text's
+   *  too — writing the older text would erase the newer one. */
+  function newerFailureOf(state: CopyState | undefined, copy: OpenCopy): CopyState | undefined {
+    return [...states].find((other) => {
+      // "Changed" is the held decision of one tab, and a "Save and close"
+      // failure is about the version it wrote: neither spreads.
+      if (other === state || !other.failure || !other.failure.propagate
+        || saveFailureReason(other.failure.error, deps.saveAs.platform) === "changed"
+        || placeOf(other.ref) !== placeOf(refOf(copy))) return false;
+      const sourceCopy = copyOf(deps.panes(), other.ref);
+      return !!sourceCopy && sourceCopy.unsaved && sourceCopy.text !== copy.text;
+    });
+  }
+
   /** The notice about the tab `pane` shows. Another tab with the same document
    *  has its own: "could not be saved" would be false over a text that is on the
-   *  disk. */
+   *  disk. An older text of a file whose newer text failed gets that failure
+   *  too, but without "Try again": only "Save a copy…". It goes when the
+   *  newer text is saved or its tab closes, which `newerFailureOf` sees. */
   function noticeOf(pane: PaneStore): DocumentNotice | null {
     version();
     const tabId = pane.tabs.activeTabId();
@@ -431,7 +462,23 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
       const reason = state?.failure && saveFailureReason(state.failure.error, deps.saveAs.platform);
       if (!reason || reason === "changed" || reason === "missing") return trashNoticeOf(pane);
     }
-    return (state?.failure || state?.slow) && pane.selectedFile()?.path === state.ref.path ? state.notice : null;
+    if ((state?.failure || state?.slow) && pane.selectedFile()?.path === state.ref.path) return state.notice;
+    const tab = tabId === null ? undefined : pane.tabs.getTab(tabId);
+    if (!tab?.filePath || tab.needsLoad || pane.selectedFile()?.path !== tab.filePath) return null;
+    const copy = copyOf(deps.panes(), refOf({ pane, tab }));
+    if (!copy || !copy.unsaved || copy.held || !newerFailureOf(state, copy)) return null;
+    const own = state ?? stateOf(refOf({ pane, tab }));
+    own.sharedNotice ??= {
+      text: () => {
+        version();
+        const current = copyOf(deps.panes(), refOf({ pane, tab }));
+        const source = current && newerFailureOf(stateAt(pane, tabId!), current);
+        return source?.failure ? saveFailureText(baseName(tab.filePath), source.failure.error, deps.saveAs.platform) : "";
+      },
+      // Writing the older text would erase the newer one: no "Try again".
+      actions: [{ label: () => m.save_failed_copy(), run: () => { void saveCopy({ ...own.ref }); } }],
+    };
+    return own.sharedNotice;
   }
 
   const isShown = ({ pane, tabId }: TabRef) =>
@@ -445,7 +492,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     const written = unsaved.filter((copy) => copy.text === tab.content);
     // None has that text when the person typed during the write.
     const failed = written.length > 0 ? written : unsaved;
-    for (const copy of failed) begin(refOf(copy), copy.text).failed(error);
+    for (const copy of failed) begin(refOf(copy), copy.text).failed(error, { propagate: false });
     return failed.some((copy) => isShown(refOf(copy)));
   }
 
@@ -490,6 +537,28 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
       return copy && !copy.inTransition && (!copy.unsaved || !stateAt(pane, tab.id)?.failure) ? [{ ref, text: copy.text }] : [];
     }));
 
+  // At most one look runs for each tab. Keyed by the tab's identity, never
+  // by its text: two files can hold the same text, and a tab that takes
+  // another name keeps its look (moved remaps the key). A look that never
+  // ends holds only its own tab.
+  const looking = new Map<string, { key: string; text: string }>();
+  const lookKey = ({ pane, tabId }: TabRef) => `${pane.paneId}\u0000${tabId}`;
+  function startLook(entry: { ref: TabRef; text: string }): void {
+    const key = lookKey(entry.ref);
+    if (looking.has(key)) return;
+    const look = { key, text: entry.text };
+    looking.set(key, look);
+    const finish = () => {
+      if (looking.get(look.key) !== look) return;
+      looking.delete(look.key);
+      // The state is the one of the last text typed: look again only when
+      // the text changed while this look ran.
+      const current = unsettled().find(({ ref }) => lookKey(ref) === look.key);
+      if (current && current.text !== look.text) startLook(current);
+    };
+    void Promise.resolve(deps.saveTab(entry.ref, "look")).then(finish, finish);
+  }
+
   let looked = "";
   createEffect(
     () => (version(), JSON.stringify(unsettled().map(({ ref, text }) => [ref.pane.paneId, ref.tabId, text]))),
@@ -498,7 +567,7 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
       // because of the answer: with reads that fail it would never end.
       if (tabs === looked) return;
       looked = tabs;
-      queueMicrotask(() => { for (const { ref } of unsettled()) void deps.saveTab(ref, "look"); });
+      queueMicrotask(() => { for (const entry of unsettled()) startLook(entry); });
     },
   );
 

@@ -525,7 +525,9 @@ export function createTabActions({
     // source keeps none, and the close's prune finds nothing to drop.
     state.flushEditorHistory(source, tabId);
     state.transferEditorHistory(source, target, tabId, targetId);
-    source.tabs.closeTab(tabId);
+    // A move is not a close: the tab goes into the other pane, not into
+    // the reopen history of this one (MRK-165).
+    source.tabs.closeTabsWithoutReopen([tabId]);
     void selectTab(target, { ...tab, id: targetId }, true);
   }
 

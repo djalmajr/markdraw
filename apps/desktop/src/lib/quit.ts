@@ -330,9 +330,11 @@ export function createQuit(deps: QuitDeps) {
     }
   }
 
-  /** The app goes on: what the person accepted to lose is saved after all. */
-  function stay(): void {
-    refused = new Set();
+  /** The app goes on: what the person accepted to lose is saved after all.
+   *  `keepRefused` is for an update given up: the person accepted to lose
+   *  those texts for the install, and they stay out until they change. */
+  function stay(keepRefused = false): void {
+    if (!keepRefused) refused = new Set();
     publish();
     // A write that the install cuts would leave half a file.
     if (!deps.isInstalling()) drawingFiles.resume();
@@ -451,11 +453,18 @@ export function createQuit(deps: QuitDeps) {
       end();
     }
     // Text or a draft made during the download was in no question.
+    let givenUp = false;
     try {
-      await install(() => saveBeforeInstall(accepted));
+      await install(async () => {
+        const ok = await saveBeforeInstall(accepted);
+        if (!ok) givenUp = true;
+        return ok;
+      });
     } finally {
-      // Not when the app restarts now.
-      if (!deps.isInstalling()) stay();
+      // Not when the app restarts now. Only a given-up install keeps the
+      // texts accepted to lose out: an update that fails saves them after
+      // all, as a Quit that stays does.
+      if (!deps.isInstalling()) stay(givenUp);
     }
   }
 

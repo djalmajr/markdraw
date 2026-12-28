@@ -587,6 +587,48 @@ describe("createFileLoader / loadFileContent — binary non-text marks the pane 
     expect(pane0.loading()).toBe(false);
     expect(convertCalled).toBe(false);
   });
+
+  it("a plain-text file read once keeps its text when a later read fails, and is told as a document (MRK-195)", async () => {
+    const paneManager = createPaneManager();
+    const pane = paneManager.activePane();
+    const entry = { kind: "file" as const, name: "notes.txt", path: "notes.txt" };
+    const tabId = pane.tabs.openTab(entry, "root-0");
+    pane.tabs.updateTabContent(tabId, { editorContent: "once read", savedContent: "once read", needsLoad: false });
+    pane.setSelectedFile(entry);
+    pane.setSelectedRootId("root-0");
+    pane.setEditorContent("once read");
+    pane.setSavedContent("once read");
+
+    const failed: string[] = [];
+    const state = {
+      paneManager,
+      pushNavHistory: () => {},
+      autoRefresh: () => false,
+      convert: async () => ({ html: "", frontmatter: null, toc: null, meta: {} }),
+      registerReader: () => {},
+      previewReflects: async () => true,
+      notePreviewed: () => {},
+      notePreviewFailed: (_pane: unknown, _rootId: unknown, path: string) => { failed.push(path); },
+    } as unknown as AppState;
+    const watcher = {
+      setTarget: () => {}, start: () => {}, stop: () => {}, destroy: () => {},
+    } as unknown as Parameters<typeof import("./file-loader.ts").createFileLoader>[0]["watcher"];
+    const rootPaths = () => new Map<string, string>([["root-0", "/tmp/ws"]]);
+    const { createFileLoader } = await import("./file-loader.ts");
+    const loader = createFileLoader({ rootPaths, state, watcher });
+
+    const refresh = loader.refreshFromDisk(entry, "root-0", ["/tmp/ws/notes.txt"]);
+    await new Promise((r) => setTimeout(r, 0));
+    rejectRead!(new Error("Permission denied (os error 13)"));
+    await refresh;
+
+    expect(pane.editorContent()).toBe("once read");
+    expect(pane.savedContent()).toBe("once read");
+    expect(pane.html()).toContain("Permission denied (os error 13)");
+    expect(pane.html()).not.toBe((await import("@markdraw/core/utils.ts")).UNSUPPORTED_CONTENT);
+    expect(failed).toEqual(["notes.txt"]);
+    expect(pane.tabs.getTab(tabId)?.diskChange).toBeDefined();
+  });
 });
 
 describe("createFileLoader / refreshFromDisk — autosave vs. watcher race", () => {

@@ -586,7 +586,7 @@ export async function runPaneTabsCloseGesture(opts: PaneTabsCloseOptions): Promi
         .filter((tab): tab is TabState => tab !== undefined && opts.isDestinationless(tab));
       // F3: Close All never enters the reopen history; the other actions
       // keep what the store did at baseline.
-      if (opts.reopenHistory) opts.originPane.tabs.closeTabs(closeable);
+      if (opts.reopenHistory) opts.originPane.tabs.closeTabs(closeable, { discard });
       else opts.originPane.tabs.closeTabsWithoutReopen(closeable);
       for (const tab of scratches) opts.onScratchClosed?.(tab);
     },

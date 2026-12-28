@@ -879,11 +879,11 @@ export function createFolder(deps: FolderDeps) {
    *  reads its list and active tab as of the last flush, so a second close in
    *  the same turn would still see the tabs the first one removed and could
    *  leave one of them on screen. */
-  function closeSnapshotRootTabs(rootIds: readonly string[]): void {
+  function closeSnapshotRootTabs(rootIds: readonly string[], discard = false): void {
     for (const pane of state.paneManager.panes()) {
       const tabs = pane.tabs.tabs();
       pane.tabs.closeTabs(rootIds.flatMap((rootId) =>
-        tabs.filter((tab) => tab.rootId === rootId).map((tab) => tab.id)));
+        tabs.filter((tab) => tab.rootId === rootId).map((tab) => tab.id)), { discard });
     }
   }
 
@@ -943,7 +943,7 @@ export function createFolder(deps: FolderDeps) {
       listDestinationless: false,
       reportSaveFailure,
       disk: documentDisk,
-      closeSnapshot: () => closeSnapshotRootTabs(rootIds),
+      closeSnapshot: ({ discard }) => closeSnapshotRootTabs(rootIds, discard),
     };
     if (!confirmUnsavedRootClose) {
       // Without a wired prompt the only safe answer is "abort": closing

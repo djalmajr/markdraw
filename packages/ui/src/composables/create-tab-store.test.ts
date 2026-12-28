@@ -3,7 +3,7 @@ import { createRoot } from "solid-js";
 import { EditorView } from "@codemirror/view";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { installLocalStorageMock } from "@markdraw/core/test-utils.ts";
-import { createTabStore, type TabScrollPositions } from "./create-tab-store.ts";
+import { createTabStore, type TabScrollPositions, type TabState } from "./create-tab-store.ts";
 import { createPaneStore } from "./create-pane-store.ts";
 
 installLocalStorageMock();
@@ -705,3 +705,77 @@ describe("a tab keeps its place (MRK-261, MRK-267)", () => {
     });
   });
 });
+
+describe("a tab closed by Discard comes back from the disk (MRK-165)", () => {
+  it("reopening a discarded file tab shows the saved text, not the discarded one", () => {
+    withPane((store, pane) => {
+      const a = store.openTab(entry("a.md"), "r");
+      pane.setEditorContent("discarded");
+      pane.setSavedContent("on disk");
+      store.closeTabs([a], { discard: true });
+      const reopened = store.reopenClosedTab();
+      expect(reopened?.id).toBe(a);
+      expect(reopened?.needsLoad).toBe(true);
+      expect(reopened?.editorContent).toBe("on disk");
+      expect(reopened?.savedContent).toBe("on disk");
+    });
+  });
+
+  it("a discarded file whose id is taken again activates the live tab, never a draft of the discarded text", () => {
+    withPane((store, pane) => {
+      const a = store.openTab(entry("a.md"), "r");
+      pane.setEditorContent("discarded");
+      pane.setSavedContent("on disk");
+      store.closeTabs([a], { discard: true });
+      const live = store.openTab(entry("a.md"), "r", { background: true });
+      store.updateTabContent(live, { editorContent: "on disk", savedContent: "on disk" });
+      const asked: string[] = [];
+      store.setReopenResolver((closed) => { asked.push(closed.editorContent); return { ...closed, id: "__scratch__::scratch://recovered.md", rootId: "__scratch__", filePath: "scratch://recovered.md", savedContent: "", needsLoad: false }; });
+      const reopened = store.reopenClosedTab();
+      expect(asked).toEqual([]);
+      expect(reopened?.id).toBe(live);
+      expect(store.tabs().filter((tab) => tab.id === live)).toHaveLength(1);
+    });
+  });
+
+  it("control: a file tab closed without Discard keeps its unsaved text for a draft when its id is taken", () => {
+    withPane((store, pane) => {
+      const a = store.openTab(entry("a.md"), "r");
+      pane.setEditorContent("kept");
+      pane.setSavedContent("on disk");
+      store.closeTabs([a]);
+      const live = store.openTab(entry("a.md"), "r", { background: true });
+      const asked: string[] = [];
+      store.setReopenResolver((closed) => { asked.push(closed.editorContent); return null; });
+      expect(store.reopenClosedTab()?.id).toBe(live);
+      expect(asked).toEqual(["kept"]);
+    });
+  });
+
+  it("a draft with no file keeps all its text when closed by Discard, as today", () => {
+    withPane((store, pane) => {
+      const draft = store.openTab({ name: "Untitled-1.md", path: "scratch://Untitled-1.md", kind: "file" }, "__scratch__");
+      pane.setEditorContent("draft text");
+      pane.setSavedContent("");
+      store.closeTabs([draft], { discard: true });
+      const reopened = store.reopenClosedTab();
+      expect(reopened?.id).toBe(draft);
+      expect(reopened?.editorContent).toBe("draft text");
+    });
+  });
+
+  it("the tab displaced by a rename keeps what it keeps today (MRK-165)", () => {
+    withStore((store) => {
+      const a = store.openTab(entry("a.md"), "r", { background: true });
+      store.updateTabContent(a, { editorContent: "displaced text", savedContent: "displaced saved" });
+      const b = store.openTab(entry("b.md"), "r");
+      const kept: TabState[] = [];
+      store.updateTabFile(b, "a.md", "a.md", "r", {}, (displaced) => { kept.push(displaced); return displaced; });
+      const reopened = store.reopenClosedTab();
+      expect(kept).toHaveLength(1);
+      expect(reopened?.editorContent).toBe("displaced text");
+      expect(reopened?.savedContent).toBe("displaced saved");
+    });
+  });
+});
+

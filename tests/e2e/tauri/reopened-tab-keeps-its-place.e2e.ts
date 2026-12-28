@@ -11,6 +11,7 @@ import { describe, expect, test as baseTest } from "e2e";
 import type { Screen, TestAPI, TestFixtures, WorkerFixtures } from "e2e";
 import type { TauriFixtures } from "e2e-tauri";
 import { fileTabs } from "./support/locators.ts";
+import { lockFile } from "./support/lock-file.ts";
 import { settled } from "./support/settled.ts";
 
 type TauriTestFixtures = TestFixtures & TauriFixtures;
@@ -175,6 +176,31 @@ describe("close-and-reopen-tab: the place of the text (MRK-261)", () => {
       await press(screen, "Control+Shift+t");
       await expect.poll(async () => (await readView(tauri, "Edit")).first ?? 0, { timeout: 15_000 }).toBeGreaterThan(50);
       expect((await settled(() => readView(tauri, "Edit"))).tab).toBe(LONG.name);
+    },
+  );
+
+  test(
+    "close-and-reopen-tab: a text that was discarded does not come back (MRK-165)",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, wsRoot }) => {
+      const names = () => tauri.evalJs(`[...document.querySelectorAll('.tab-bar-item')].map((el) => el.getAttribute('aria-label'))`);
+      // A file that refuses writes keeps the text unsaved, with no race with the autosave.
+      const unlock = lockFile(join(wsRoot, OTHER.name));
+      try {
+        await openIn(screen, tauri, OTHER, "Edit");
+        await screen.getByRole("textbox").filter({ hasText: OTHER.title }).pressSequentially("typed and given up ");
+        await expect.poll(() => tauri.evalJs(`document.querySelector('.tab-bar-item-dirty') !== null`)).toBe(true);
+        await press(screen, "Control+w");
+        await screen.getByRole("button", "Discard").tap();
+        await expect.poll(names).toEqual([]);
+      } finally {
+        unlock();
+      }
+      // The file is open again when the closed tab is asked for.
+      await openIn(screen, tauri, OTHER, "Edit");
+      await press(screen, "Control+Shift+t");
+      expect(await settled(names)).toEqual([OTHER.name]);
+      expect(await tauri.evalJs(`document.querySelector('.cm-content').textContent.includes('typed and given up')`)).toBe(false);
     },
   );
 });
