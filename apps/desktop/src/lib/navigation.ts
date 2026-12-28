@@ -44,6 +44,8 @@ interface ReplyLinkDestination {
   /** False when it is on a drive or a server that waits for the answer of the
    *  person: `exists` says nothing then. */
   looked: boolean;
+  /** The disk did not say if something is there: `exists` is false, and nobody knows. */
+  failed: boolean;
   /** In one of the open folders. */
   inside: boolean;
   /** From the folder at `root` in the list; null when none of them can name it. */
