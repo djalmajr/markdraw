@@ -104,8 +104,8 @@ export interface RestoredTabs {
   /** Every tab this batch opened, in order: the candidates to activate once
    *  the ones before them have been closed again. */
   tabIds: string[];
-  /** Those of them whose file no tree lists. */
-  unlisted: { tabId: string; filePath: string; rootId: string }[];
+  /** The files of those that no tree lists. */
+  unlisted: { filePath: string; rootId: string }[];
 }
 
 /**
@@ -151,7 +151,7 @@ export function restoreTabsForRoots(
     pane.tabs.markTabNeedsLoad(id);
     firstTabId ??= id;
     tabIds.push(id);
-    if (!listed) unlisted.push({ tabId: id, filePath, rootId });
+    if (!listed) unlisted.push({ filePath, rootId });
     if (persisted.id === plan.activeTabId) activeTabId = id;
   }
   return { activeTabId: activeTabId ?? null, firstTabId: firstTabId ?? null, tabIds, unlisted };
@@ -182,12 +182,14 @@ export interface SessionRestore {
  *
  * `isGone` asks the disk about a file that no tree lists. Its tab comes back at once,
  * and leaves again when the disk says that the file is gone: the start never waits for
- * a disk. Without it, only the tabs of listed files come back.
+ * a disk. Without it, only the tabs of listed files come back. `panes` are the ones on
+ * the screen by then: a tab can be in another one when the disk answers.
  */
 export function createSessionRestore(
   pane: PaneStore,
   findEntry: (filePath: string, rootId: string) => FSEntry | null,
   isGone?: (filePath: string, rootId: string) => Promise<boolean>,
+  panes: () => readonly PaneStore[] = () => [pane],
 ): SessionRestore {
   const snapshot = pane.tabs.getPersistedSession();
   const restoredRoots = new Set<string>();
@@ -235,13 +237,15 @@ export function createSessionRestore(
     return pane.tabs.activeTabId() === null ? id : null;
   }
 
-  async function leaveWhenGone({ tabId, filePath, rootId }: RestoredTabs["unlisted"][number]): Promise<void> {
+  async function leaveWhenGone({ filePath, rootId }: RestoredTabs["unlisted"][number]): Promise<void> {
     if (!await isGone!(filePath, rootId)) return;
     flush();
-    // Read, renamed, moved or listed meanwhile: it is not the tab that was asked about.
-    const tab = pane.tabs.getTab(tabId);
-    if (!tab?.needsLoad || findEntry(filePath, rootId)) return;
-    pane.tabs.closeTabsWithoutReopen([tabId]);
+    if (findEntry(filePath, rootId)) return;
+    for (const { tabs } of panes()) {
+      // One that was read, renamed or moved meanwhile is not the tab that was asked about.
+      const gone = tabs.tabs().filter((tab) => tab.needsLoad && tab.filePath === filePath && tab.rootId === rootId);
+      if (gone.length > 0) tabs.closeTabsWithoutReopen(gone.map(({ id }) => id));
+    }
   }
 
   hold();

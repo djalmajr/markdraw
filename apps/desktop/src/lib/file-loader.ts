@@ -84,14 +84,15 @@ export function pathMatcher(paths: readonly string[]) {
 }
 
 /** Is the file at `path`, from the open folder at `rootPath`, on the disk? Null when
- *  nobody can tell: a drive that is not looked at, or no answer. */
+ *  nobody can tell: a drive that is not looked at, a disk that fails, a folder that
+ *  cannot be read, or no answer. */
 export async function isOnDisk(rootPath: string, path: string): Promise<boolean | null> {
   try {
     // Only this folder: another one can be on a disk that does not answer.
-    const found = await invoke<{ exists: boolean; folder: boolean; looked: boolean } | null>("reply_link_destination", {
+    const found = await invoke<{ exists: boolean; folder: boolean; looked: boolean; failed: boolean } | null>("reply_link_destination", {
       roots: [rootPath], base: 0, links: [`${rootPath}/${path}`], approved: [],
     });
-    return found?.looked ? found.exists && !found.folder : null;
+    return found?.looked && !found.failed ? found.exists && !found.folder : null;
   } catch (error) {
     console.error("Could not look for a file:", error);
     return null;

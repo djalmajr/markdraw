@@ -74,7 +74,7 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
   const settled = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); flush(); };
 
   /** `a.md` and `z.md` are in the tree; the disk answers about the others when it is told to. */
-  function start(files: string[], active = files[0]!, listed = new Set(["a.md", "z.md"])) {
+  function start(files: string[], active = files[0]!, listed = new Set(["a.md", "z.md"]), panes?: () => ReturnType<typeof createPaneStore>[]) {
     localStorage.clear();
     localStorage.setItem("markdraw-tab-session-p", JSON.stringify({ tabs: files.map(saved), activeTabId: `/ws::${active}` }));
     const selected: (string | undefined)[] = [];
@@ -84,6 +84,7 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
       pane,
       (path) => (listed.has(path) ? { kind: "file", name: path, path } : null),
       (path) => new Promise((resolve) => { asked.set(path, resolve); }),
+      panes,
     );
     restore.rootsChanged(["/ws"]);
     const toActivate = restore.settle(["/ws"]);
@@ -131,6 +132,18 @@ describe("the saved tab of a file that no tree lists (MRK-366)", () => {
     shown.listed.add(".shown.md");
     await shown.say(".shown.md", true);
     expect(shown.tabs()).toEqual([".shown.md", "a.md"]);
+  });
+
+  it("leaves the pane where it is by then, and no other tab", async () => {
+    const { pane, say, tabs } = start([".gone.md", "a.md"], ".gone.md", undefined, () => [other]);
+    const other = createPaneStore("q");
+    other.tabs.openTab({ kind: "file", name: ".gone.md", path: ".gone.md" }, "/ws");
+    other.tabs.openTab({ kind: "file", name: ".gone.md", path: ".gone.md" }, "/another", { background: true });
+    for (const tab of other.tabs.tabs()) other.tabs.markTabNeedsLoad(tab.id);
+    flush();
+    await say(".gone.md", true);
+    expect(other.tabs.tabs().map((tab) => tab.rootId)).toEqual(["/another"]);
+    expect([pane.tabs.tabs().length, tabs().length]).toEqual([2, 2]);
   });
 
   it("an empty tab does not come back", () => {
