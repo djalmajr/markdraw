@@ -273,9 +273,13 @@ function heldAttributes(el: Element, base: string): { name: string; value: strin
     if (value.length < 8 || NEVER_LOADS.test(kind) || allowed.has(value)) return false;
     // A link loads with a click.
     if (/^(?:xlink:)?href$/.test(kind) && /^(?:a|area)$/i.test(el.localName)) return false;
-    return /^on/.test(kind) || (ONE_ADDRESS.test(kind) && isScript(value))
+    return /^on/.test(kind)
       ? heldProgram(value, "script")
-      : around(ONE_ADDRESS.test(kind) ? sentPart(value, media, base) : value);
+      : ONE_ADDRESS.test(kind) && isScript(value)
+        // A browser takes one turn of the percent codes of a script address
+        // before it runs it, so the value after that turn is searched too.
+        ? heldProgram(value, "script") ?? heldProgram(withoutCodes(value), "script")
+        : around(ONE_ADDRESS.test(kind) ? sentPart(value, media, base) : value);
   });
 }
 
