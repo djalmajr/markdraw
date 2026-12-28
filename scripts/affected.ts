@@ -38,6 +38,11 @@ const SUITES = {
  *  the pull request, unless they changed or read files by themselves. */
 const LONG = /\/desktop-[^/]+\.vtest\.tsx?$|\/(?:ai-panel-attachments|pane-notice|pane-view-find(?:-folder)?|selection-escape(?:-layers)?)\.vtest\.tsx$/;
 
+/** A file that others import, and that is not a test. Once it is gone, Bun does not see it
+ *  in the change, and Vitest cannot always tell who asked for it: a test that still does would not run. */
+const IMPORTED = /\.(?:[cm]?[jt]sx?|css|json|svg|html)$/;
+const A_TEST = /\.v?test\.tsx?$/;
+
 /** Why a change needs the whole suite, or null. */
 export function whyAll(changed: readonly string[]): string | null {
   for (const [files, reason] of REACHES_ALL) {
@@ -84,7 +89,8 @@ function main(): number {
     console.log(`affected: all of ${name}: ${(error as Error).message}`);
     return run(suite.all);
   }
-  const reason = whyAll(changed);
+  const gone = changed.find((file) => IMPORTED.test(file) && !A_TEST.test(file) && !existsSync(join(root, file)));
+  const reason = whyAll(changed) ?? (gone ? `${gone} is gone, and a test can still ask for it` : null);
   if (reason) {
     console.log(`affected: all of ${name}: ${reason}.`);
     return run(suite.all);

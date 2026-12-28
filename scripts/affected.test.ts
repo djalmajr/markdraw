@@ -62,9 +62,25 @@ describe("a commit runs the tests that the change can break (MRK-392)", () => {
     put("packages/ui/src/a.ts", "b");
     git("add", "-A");
     put("packages/core/src/ação nova.ts", "not in Git yet");
-    git("rm", "-q", "packages/ui/src/old.ts");
     expect(affected(["ui"]).calls).toEqual([`${RELATED} packages/ui/src/a.ts packages/core/src/ação nova.ts packages/ui/src/styles.vtest.ts`]);
     expect(affected(["bun"]).calls).toEqual([".$ bun test --pass-with-no-tests --changed", ".$ bun test ./packages/core/src/reads.test.ts"]);
+  });
+
+  test("a module that is gone or has another name runs all of them, committed or not; a test that is gone does not", () => {
+    git("mv", "packages/ui/src/old.ts", "packages/ui/src/new.ts");
+    for (const suite of ["bun", "ui"] as const) {
+      const { calls, text } = affected([suite, "--commit"]);
+      expect(calls).toEqual([ALL[suite]]);
+      expect(text).toContain("packages/ui/src/old.ts is gone");
+    }
+    git("commit", "-q", "-m", "y");
+    for (const suite of ["bun", "ui"] as const) {
+      expect(affected([suite, "--since", "HEAD~1"]).calls).toEqual([ALL[suite]]);
+      expect(affected([suite]).calls).not.toContain(ALL[suite]);
+    }
+    rmSync(join(root, "packages/ui/src/a.vtest.ts"));
+    rmSync(join(root, "packages/core/src/b.test.ts"));
+    for (const suite of ["bun", "ui"] as const) expect(affected([suite]).calls).not.toContain(ALL[suite]);
   });
 
   test("a change in the tools runs the tests that start them", () => {
