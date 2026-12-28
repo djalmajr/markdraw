@@ -10,7 +10,7 @@
 // Notes stay in the `.git` of this checkout, so none comes from another computer.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** What a machine has outside of the project changes without a trace here. */
@@ -41,7 +41,13 @@ function files(): string {
   try {
     // With what Git knows of each file, only the changed ones are read.
     const own = resolve(root, output("git", ["rev-parse", "--git-path", "index"]));
-    if (existsSync(own)) copyFileSync(own, index);
+    if (existsSync(own)) {
+      copyFileSync(own, index);
+      // Git reads again a file that changed in the second in which its index was written,
+      // by the time of the index: the copy keeps it.
+      const { atime, mtime } = statSync(own);
+      utimesSync(index, atime, mtime);
+    }
     const env = { ...plainEnv, GIT_INDEX_FILE: index };
     output("git", ["add", "--all", "--", "."], env);
     return output("git", ["write-tree"], env);

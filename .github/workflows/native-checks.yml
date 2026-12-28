@@ -5,6 +5,7 @@ name: Native Checks
 # named pipe, macOS paths) otherwise first compiles at release time.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, "release/**"]
     paths:
       - "apps/desktop/src-tauri/**"
@@ -30,7 +31,8 @@ permissions:
 
 jobs:
   native:
-    if: ${{ !inputs.mac_quit }}
+    # A draft waits (VALIDATION.md, "When to run what").
+    if: ${{ !inputs.mac_quit && !github.event.pull_request.draft }}
     name: Native Rust (${{ matrix.platform }})
     strategy:
       fail-fast: false

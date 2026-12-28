@@ -41,6 +41,51 @@ A missing precondition makes the affected item BLOCKED, never PASS.
 - release-smoke: manual: CI-only — the "Release smoke" job in `.github/workflows/pr-checks.yml` runs `bun run release:smoke` (typecheck, bun test, `cargo test --lib`, clippy, UI vitest, site build, IPC contract); the same command reproduces it locally.
 - release-installers: manual: CI-only — after `.github/workflows/build-desktop.yml` publishes a version, it calls `.github/workflows/verify-release.yml`: clean Ubuntu, Windows and macOS (arm64 and Intel) machines install, open and uninstall each published installer (`scripts/verify-installer.mjs`). A failure turns the run red and leaves the version published. By hand, for a tag: `gh workflow run verify-release.yml -f tag=v0.26.1-13` (add `-f skip=macos-x64` for a system published without). The header of the workflow lists what it does not prove. Never run the script on a computer in use: it installs and removes Markdraw. Its own tests: `bun test ./scripts/verify-installer.test.ts`.
 
+## When to run what
+
+A slice enters the branch of a release (`release/X.Y.Z`) with the tests that it
+can break green and its review closed. All the suites run **once**, at the end,
+on the pull request of the release to `main`, when it leaves the draft. Only
+they allow `main`, a tag and a published version, a test version too: while
+slices enter, nobody publishes or installs from that branch. A pull request
+straight to `main` runs all of them, once.
+
+1. **The affected tests**: `bun scripts/affected.ts bun` and
+   `bun scripts/affected.ts ui`, which the commit hook runs, with the typecheck,
+   the IPC contract and, for Rust, `cargo test --lib` and clippy. Add
+   `--since <commit>` for what is already committed: the "Affected tests" job
+   does it on a pull request to a release, on the code joined with its base.
+   "Native Checks" runs there too when the crate changes: Linux does not see the
+   code of the other systems. On the real app, a slice runs the files of the
+   journeys it touches. Its report says what did not run. **The whole**: the
+   "Release smoke" job, "Native Checks" and the whole suite on the real app.
+2. **What runs everything at the commit**, with the reason on the screen: the
+   list `REACHES_ALL` of `scripts/affected.ts` (packages and lockfile, settings of
+   the tools, CI, what the tests start with, texts). A test that reads or starts
+   a file that it does not import runs at every commit. **The expensive step** is
+   the whole suite on the real app (about 25 minutes, Linux, local only): once,
+   at the end of the release. Before that only with the reason written: a change
+   that all the others stand on (packages, settings, the support of the tests).
+3. **What no suite covers**, looked at before a release by who makes it, on the
+   installed app: real clicks and keys on Windows and macOS (the pointer and the
+   keys of the tests are events), the dialogs of the system, the paper of a
+   print, the end of the session, the passwords kept by the system, the update
+   from inside the app, and the prompts of Gatekeeper and SmartScreen.
+4. **Tests sensitive to a port or to others at the same time**, which run again
+   at the release: all of `tests/e2e/tauri` (one run at a time: ports 9323 and
+   2446), `scripts/run-e2e-windows.test.ts`, `tools/explore/start.test.ts`,
+   `tests/e2e/tauri/support/markdraw-app.test.ts`, and in the crate the tests
+   that open a server (`html_preview`, `mcp_server`, `mcp_programs`,
+   `ai_mcp_oauth`, `model_list`, `page_access`, `http_body_reads`, `mcp_stdio`).
+
+Before a merge, the base must be in the branch, or the green is of another code:
+`git fetch origin && git merge-base --is-ancestor origin/<base> HEAD`. When it is
+not, bring the base in and run the affected tests again.
+
+When the whole falls at the end, run only the test that failed, on the merges of
+the release, half of them each time, until the slice is found. Correct it, and
+run the whole again on the new code.
+
 ## Items
 
 1. Typecheck (required): `bun run typecheck` exits 0.
@@ -62,7 +107,9 @@ A missing precondition makes the affected item BLOCKED, never PASS.
    cannot be explored, so it is not in the queue.
 7. Tear (UI race/state changes): `cd packages/ui-races && bun run test:tear`
    exits 0.
-8. Release smoke (required before merge): the CI "Release smoke" job green.
+8. Release smoke (required before a merge to `main`): the CI "Release smoke" job
+   green, on the code joined with the base as it is now. For a merge to
+   `release/**`, the "Affected tests" job.
 
 ## Evidence
 
