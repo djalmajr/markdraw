@@ -101,6 +101,24 @@ pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Which file or folder `path` names now, or `None` when there is none. Two
+/// answers differ when it was deleted and made again.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn place_on_disk(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    let found = identity_of(&fs::metadata(path).ok()?);
+    #[cfg(windows)]
+    let found = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        // No access is asked for, only who it is. The flag is for folders.
+        let mut options = fs::OpenOptions::new();
+        options.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        identity(&options.open(path).ok()?).ok()?
+    };
+    Some((found.volume, found.file))
+}
+
 /// Is this the name of a file that only exists during a save (or was left by a
 /// crash in the middle of one)? The tree, the search and the watchers skip it.
 pub(crate) fn is_temporary(name: &OsStr) -> bool {

@@ -1183,17 +1183,21 @@ struct LiveWatcher {
     debouncer: FsDebouncer,
     watched: std::collections::HashSet<PathBuf>,
     asked: std::collections::HashSet<PathBuf>,
-    /// `(dev, ino)` per watched path, to tell a watch that died with
-    /// a deleted and remade path from one that is still alive.
-    #[cfg(target_os = "linux")]
+    /// What each watched path was on the disk, to tell a watch that died
+    /// with a deleted and remade path from one that is still alive.
+    /// macOS follows the name, and needs none.
+    #[cfg(not(target_os = "macos"))]
     meta: std::collections::HashMap<PathBuf, (u64, u64)>,
 }
 
-/// `(dev, ino)` of a path, or `None` when it is gone.
-#[cfg(target_os = "linux")]
+/// Which file or folder the system watches for `path`, or `None` when it
+/// is gone. For a file, Windows watches its folder: a save that replaces
+/// the file changes nothing there.
+#[cfg(not(target_os = "macos"))]
 fn path_fingerprint(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    #[cfg(windows)]
+    let path = if path.is_dir() { path } else { path.parent()? };
+    safe_write::place_on_disk(path)
 }
 
 /// Slot for the watcher. Each command takes a ticket as it arrives: the
@@ -1283,7 +1287,7 @@ impl WatcherSlot {
             let mut debouncer = create()?;
             let (watched, refused) =
                 watch_paths_into(debouncer.watcher(), &desired, recursive);
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             let meta = watched
                 .iter()
                 .filter_map(|p| path_fingerprint(p).map(|fp| (p.clone(), fp)))
@@ -1292,7 +1296,7 @@ impl WatcherSlot {
                 debouncer,
                 watched,
                 asked: desired_set.clone(),
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 meta,
             });
             return Ok(refused);
@@ -1314,7 +1318,7 @@ impl WatcherSlot {
         for path in &removals {
             live.asked.remove(path);
             live.watched.remove(path);
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             live.meta.remove(path);
         }
         // On Linux, ask for every path of the list, also the ones
@@ -1327,32 +1331,38 @@ impl WatcherSlot {
         // old descriptor could otherwise be drained after the
         // re-watch and remove the new one. An unchanged inode
         // means the watch is alive, so it is only merged, and
-        // pending events survive. On macOS and Windows a staying
-        // path is not touched.
+        // pending events survive. Windows is asked again only for a
+        // path that is another one now: a second watch there does not
+        // merge. On macOS a staying path is not touched.
         let rewatch_staying = cfg!(target_os = "linux");
         let mut added_ok: Vec<PathBuf> = Vec::new();
         let mut refused: Vec<PathBuf> = Vec::new();
         {
             let watcher = live.debouncer.watcher();
-            for path in desired
-                .iter()
-                .filter(|p| rewatch_staying || !live.watched.contains(*p))
-            {
-                #[cfg(target_os = "linux")]
+            for path in &desired {
+                let stays = live.watched.contains(path);
+                #[cfg(not(target_os = "macos"))]
                 let fp = path_fingerprint(path);
-                #[cfg(target_os = "linux")]
-                if live.watched.contains(path) && live.meta.get(path).copied() != fp {
+                #[cfg(not(target_os = "macos"))]
+                let is_another = stays && live.meta.get(path).copied() != fp;
+                #[cfg(target_os = "macos")]
+                let is_another = false;
+                if stays && !is_another && !rewatch_staying {
+                    continue;
+                }
+                if is_another {
                     let _ = watcher.unwatch(path);
                 }
                 match watcher.watch(path, mode) {
                     Ok(()) => added_ok.push(path.clone()),
                     Err(_) => {
+                        live.watched.remove(path);
                         if std::fs::metadata(path).is_ok() {
                             refused.push(path.clone());
                         }
                     }
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 if let Some(fp) = fp {
                     live.meta.insert(path.clone(), fp);
                 }
@@ -1423,6 +1433,10 @@ fn rewrite_asked(path: &Path, disk_roots: &[(PathBuf, PathBuf)]) -> Option<PathB
     }
     let (disk, asked) = best?;
     let rest = path.strip_prefix(disk).unwrap_or(Path::new(""));
+    // `join` of nothing would end the name with a separator.
+    if rest.as_os_str().is_empty() {
+        return Some(asked.clone());
+    }
     Some(asked.join(rest))
 }
 
@@ -4694,6 +4708,9 @@ mod tests {
         buf.lock().unwrap().iter().flatten().cloned().collect()
     }
 
+    // Not on macOS: there `watch` stops the stream and starts another, and what
+    // the system did not hand over yet at that moment does not come.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn watcher_slot_keeps_events_of_a_staying_folder_across_list_changes() {
         let dir = tempdir().unwrap();
@@ -4778,9 +4795,10 @@ mod tests {
             Some(PathBuf::from("/asked-root/a/b")),
         );
         let roots = vec![(PathBuf::from("/disk"), PathBuf::from("/asked"))];
+        // As text: two paths are equal also when one ends with a separator.
         assert_eq!(
-            rewrite_asked(Path::new("/disk"), &roots),
-            Some(PathBuf::from("/asked")),
+            rewrite_asked(Path::new("/disk"), &roots).unwrap().to_str(),
+            Some("/asked"),
         );
         // Two asked names lead to the same disk root: one name is enough.
         let roots = vec![
@@ -5285,8 +5303,9 @@ mod tests {
         );
     }
 
+    // macOS and Windows watch a folder whole, and refuse nothing for a closed one.
     #[test]
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn watch_dirs_keeps_partial_watch_when_a_subfolder_is_closed() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempdir().unwrap();
@@ -5426,7 +5445,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn watch_dirs_returns_refused_existing_folders_but_not_gone_ones() {
         use std::os::unix::fs::PermissionsExt;
         let app = build_test_app();
