@@ -1,4 +1,5 @@
 import { describe, expect, it, mock } from "bun:test";
+import { flush } from "solid-js";
 
 // Same Resource/Channel stubbing rationale as updater-drain.test.ts.
 mock.module("@tauri-apps/api/core", () => ({
@@ -46,6 +47,7 @@ describe("installUpdate failure recovery", () => {
     };
     await installUpdate(update);
     // Bar cleared → the dialog restores Install/Later so the user can retry.
+    flush();
     expect(useDownloadProgress()).toBeNull();
     // Close-to-tray override undone (no relaunch happened).
     expect(isUpdating()).toBe(false);
@@ -70,11 +72,15 @@ describe("installUpdate failure recovery", () => {
     const p = installUpdate(update); // intentionally not awaited
     // Synchronously after the call — before ANY DownloadEvent — progress is set,
     // so the dialog already blocks Later/Esc/outside-click.
+    flush();
     expect(useDownloadProgress()).not.toBeNull();
+    flush();
     expect(useDownloadProgress()?.phase).toBe("downloading");
+    flush();
     expect(useDownloadProgress()?.downloaded).toBe(0);
     release();
     await p;
+    flush();
     expect(useDownloadProgress()).toBeNull(); // failure path still recovers
   });
 
@@ -135,6 +141,7 @@ describe("installUpdate failure recovery", () => {
       },
     };
     const p = installUpdate(slow, { downloadTimeoutMs: 1 });
+    flush();
     expect(useDownloadProgress()).not.toBeNull();
     await wait(5);
     await installUpdate(fast, { downloadTimeoutMs: 1 });
@@ -192,6 +199,7 @@ describe("installUpdate failure recovery", () => {
     await wait(5);
     expect(steps).toEqual(["download", "before"]);
     // No "Finished" event came: the phase says so anyway.
+    flush();
     expect(useDownloadProgress()?.phase).toBe("installing");
     ready.resolve(true);
     await running;
@@ -206,6 +214,7 @@ describe("installUpdate failure recovery", () => {
     const update = { install, download: async () => {} };
     await installUpdate(update, { beforeInstall: async () => false });
     expect([installCalls.length, relaunchCalls.length, messageCalls.length]).toEqual([0, 0, 0]);
+    flush();
     expect(useDownloadProgress()).toBeNull();
     expect(isUpdating()).toBe(false);
     await installUpdate(update, { beforeInstall: async () => true });
@@ -217,6 +226,7 @@ describe("installUpdate failure recovery", () => {
     messageCalls.length = 0;
     await installUpdate({ download: async () => {}, install: async () => { throw new Error("no space"); } });
     expect(relaunchCalls).toHaveLength(0);
+    flush();
     expect(useDownloadProgress()).toBeNull();
     expect(messageCalls).toHaveLength(1);
     expect(messageCalls[0]).toContain("no space");
@@ -239,6 +249,7 @@ describe("installUpdate failure recovery", () => {
     } finally {
       relaunchError = undefined;
     }
+    flush();
     expect(useDownloadProgress()).toBeNull();
     expect(messageCalls.length).toBe(1);
     expect(messageCalls[0]).toContain("restart the app");

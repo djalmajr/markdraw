@@ -1,10 +1,11 @@
-//! Loom-driven concurrency permutation tests for the WatcherHolder pattern
+//! Loom-driven concurrency permutation tests for the WatcherSlot pattern
 //! used in `apps/desktop/src-tauri/src/lib.rs`. The real type is
 //!
-//!   struct WatcherHolder(Mutex<Option<Debouncer<RecommendedWatcher>>>);
+//!   struct WatcherSlot { next_ticket, state: Mutex<SlotState<LiveWatcher>> }
 //!
 //! Loom is exhaustive over thread interleavings; we model the smallest
-//! shape that mirrors the production hot path:
+//! shape that mirrors the production hot path (one lock, last arrival
+//! wins; the live watcher is changed in place, and `stop` clears it):
 //!
 //!   watch_paths    → lock; *guard = None; ... lock; *guard = Some(d);
 //!   stop_watching  → lock; *guard = None;

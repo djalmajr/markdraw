@@ -52,7 +52,7 @@ debug) is keyed by build, not by Tauri identifier, so the e2e instance
 and a hand-run dev app contend for it; the loser logs `AddrInUse` and
 continues without an endpoint (the specs do not depend on it).
 
-A bare `bun test e2e/specs` (no orchestration) defaults the bridge client
+A bare `bun test --conditions browser e2e/specs` (no orchestration) defaults the bridge client
 to the unbound port 9233, so every spec skips itself instead of driving
 whatever happens to be running.
 

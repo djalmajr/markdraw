@@ -207,6 +207,11 @@ pub fn build_gitignore_matcher(base: &Path) -> ignore::gitignore::Gitignore {
         .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty())
 }
 
+/// Whether the system refuses to list `dir` for lack of permission.
+fn is_closed_to_us(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 pub fn read_dir_recursive(
     dir: &Path,
     base: &Path,
@@ -257,7 +262,14 @@ pub fn read_dir_recursive(
                 }
             }
             let children =
-                read_dir_recursive(&entry_path, base, include_hidden_entries, ignore_matcher)?;
+                match read_dir_recursive(&entry_path, base, include_hidden_entries, ignore_matcher)
+                {
+                    Ok(children) => children,
+                    // One folder that the system does not let the person read
+                    // comes with nothing in it; it does not take the others along.
+                    Err(_) if is_closed_to_us(&entry_path) => Vec::new(),
+                    Err(error) => return Err(error),
+                };
             entries.push(DirEntry {
                 name,
                 kind: "directory".into(),
@@ -1156,24 +1168,52 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
 
 type FsDebouncer = notify_debouncer_mini::Debouncer<ContentWatcher>;
 
-/// One watcher slot shared by the overlapping `watch_*` / `stop_watching_*`
-/// commands. Every command takes a ticket on entry (arrival order) and applies
-/// its change under the slot lock only if no newer ticket was applied first:
-/// the last arrival wins, so a late `stop` can never shut down the watcher a
-/// newer `watch` just installed, and a slow older `watch` can never replace a
-/// newer one. The old watcher is dropped and the new one built while the lock
-/// is held, so two applications never interleave.
-struct WatchSlot<T> {
-    next_ticket: std::sync::atomic::AtomicU64,
-    state: Mutex<SlotState<T>>,
-}
-
 struct SlotState<T> {
     applied: u64,
     current: Option<T>,
 }
 
-impl<T> WatchSlot<T> {
+/// One live debouncing watcher plus the paths it was asked for.
+/// `watched` holds the paths whose `watch` returned `Ok`; a path is
+/// added only then, so a failed change leaves the set honest and the
+/// next `update` retries it. `asked` also holds refused paths: a
+/// partial watch may still watch part of them, so leaving the list
+/// must still `unwatch` them.
+struct LiveWatcher {
+    debouncer: FsDebouncer,
+    watched: std::collections::HashSet<PathBuf>,
+    asked: std::collections::HashSet<PathBuf>,
+    /// What each watched path was on the disk, to tell a watch that died
+    /// with a deleted and remade path from one that is still alive.
+    /// macOS follows the name, and needs none.
+    #[cfg(not(target_os = "macos"))]
+    meta: std::collections::HashMap<PathBuf, (u64, u64)>,
+}
+
+/// Which file or folder the system watches for `path`, or `None` when it
+/// is gone. For a file, Windows watches its folder: a save that replaces
+/// the file changes nothing there.
+#[cfg(not(target_os = "macos"))]
+fn path_fingerprint(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    let path = if path.is_dir() { path } else { path.parent()? };
+    safe_write::place_on_disk(path)
+}
+
+/// Slot for the watcher. Each command takes a ticket as it arrives: the
+/// last arrival wins, a stale ticket is a no-op, and `stop` drops the
+/// watcher. `update` changes the live watcher in place, so events the
+/// debouncer has seen but not yet told survive a list change. Locks: the slot `state` lock is held while
+/// `watch` / `unwatch` run; those take `Watched` briefly inside
+/// `ContentWatcher`. The debouncer callback thread takes only `Watched`
+/// (via `filter`) and never the slot lock, so the two never wait on
+/// each other.
+struct WatcherSlot {
+    next_ticket: std::sync::atomic::AtomicU64,
+    state: Mutex<SlotState<LiveWatcher>>,
+}
+
+impl WatcherSlot {
     fn new() -> Self {
         Self {
             next_ticket: std::sync::atomic::AtomicU64::new(0),
@@ -1191,23 +1231,6 @@ impl<T> WatchSlot<T> {
             + 1
     }
 
-    /// Apply `build` (the new content of the slot; `None` stops) unless a
-    /// newer ticket was already applied, in which case this call is stale and
-    /// a no-op (`Ok`). The previous content is dropped first.
-    fn apply<F>(&self, ticket: u64, build: F) -> Result<(), String>
-    where
-        F: FnOnce() -> Result<Option<T>, String>,
-    {
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
-        if ticket <= state.applied {
-            return Ok(());
-        }
-        state.applied = ticket;
-        state.current = None;
-        state.current = build()?;
-        Ok(())
-    }
-
     #[cfg(test)]
     fn is_active(&self) -> bool {
         self.state
@@ -1215,11 +1238,148 @@ impl<T> WatchSlot<T> {
             .map(|state| state.current.is_some())
             .unwrap_or(false)
     }
+
+    /// Drop the live watcher unless a newer ticket was already applied.
+    fn stop(&self, ticket: u64) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        if ticket <= state.applied {
+            return Ok(());
+        }
+        state.applied = ticket;
+        state.current = None;
+        Ok(())
+    }
+
+    /// Change the live watcher to watch `paths`, in place. Creates the
+    /// debouncer only when there is none. Returns the paths that exist
+    /// but the system refused to watch; a path that is gone is not
+    /// reported. A stale ticket is a no-op and reports nothing.
+    fn update<F>(
+        &self,
+        ticket: u64,
+        recursive: bool,
+        paths: &[String],
+        create: F,
+    ) -> Result<Vec<PathBuf>, String>
+    where
+        F: FnOnce() -> Result<FsDebouncer, String>,
+    {
+        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        if ticket <= state.applied {
+            return Ok(Vec::new());
+        }
+        state.applied = ticket;
+        let mut desired: Vec<PathBuf> = Vec::new();
+        for p in paths {
+            let p = PathBuf::from(p);
+            if !desired.contains(&p) {
+                desired.push(p);
+            }
+        }
+        let desired_set: std::collections::HashSet<PathBuf> =
+            desired.iter().cloned().collect();
+        let mode = if recursive {
+            notify::RecursiveMode::Recursive
+        } else {
+            notify::RecursiveMode::NonRecursive
+        };
+        if state.current.is_none() {
+            let mut debouncer = create()?;
+            let (watched, refused) =
+                watch_paths_into(debouncer.watcher(), &desired, recursive);
+            #[cfg(not(target_os = "macos"))]
+            let meta = watched
+                .iter()
+                .filter_map(|p| path_fingerprint(p).map(|fp| (p.clone(), fp)))
+                .collect();
+            state.current = Some(LiveWatcher {
+                debouncer,
+                watched,
+                asked: desired_set.clone(),
+                #[cfg(not(target_os = "macos"))]
+                meta,
+            });
+            return Ok(refused);
+        }
+        // Take the live watcher out while the slot lock is held; no
+        // other call can see the slot as empty in between.
+        let mut live = state.current.take().unwrap();
+        let removals: Vec<PathBuf> = live
+            .asked
+            .difference(&desired_set)
+            .cloned()
+            .collect();
+        {
+            let watcher = live.debouncer.watcher();
+            for path in &removals {
+                let _ = watcher.unwatch(path);
+            }
+        }
+        for path in &removals {
+            live.asked.remove(path);
+            live.watched.remove(path);
+            #[cfg(not(target_os = "macos"))]
+            live.meta.remove(path);
+        }
+        // On Linux, ask for every path of the list, also the ones
+        // that stay: a watch dies with a folder or file deleted and
+        // remade, and `notify` merges a watch that exists
+        // (MASK_ADD), losing no event. This also puts back the
+        // descendant watches a recursive removal took, and restores
+        // helper folders. A staying path whose inode changed is
+        // unwatched first: a deletion event still queued for the
+        // old descriptor could otherwise be drained after the
+        // re-watch and remove the new one. An unchanged inode
+        // means the watch is alive, so it is only merged, and
+        // pending events survive. Windows is asked again only for a
+        // path that is another one now: a second watch there does not
+        // merge. On macOS a staying path is not touched.
+        let rewatch_staying = cfg!(target_os = "linux");
+        let mut added_ok: Vec<PathBuf> = Vec::new();
+        let mut refused: Vec<PathBuf> = Vec::new();
+        {
+            let watcher = live.debouncer.watcher();
+            for path in &desired {
+                let stays = live.watched.contains(path);
+                #[cfg(not(target_os = "macos"))]
+                let fp = path_fingerprint(path);
+                #[cfg(not(target_os = "macos"))]
+                let is_another = stays && live.meta.get(path).copied() != fp;
+                #[cfg(target_os = "macos")]
+                let is_another = false;
+                if stays && !is_another && !rewatch_staying {
+                    continue;
+                }
+                if is_another {
+                    let _ = watcher.unwatch(path);
+                }
+                match watcher.watch(path, mode) {
+                    Ok(()) => added_ok.push(path.clone()),
+                    Err(_) => {
+                        live.watched.remove(path);
+                        if std::fs::metadata(path).is_ok() {
+                            refused.push(path.clone());
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                if let Some(fp) = fp {
+                    live.meta.insert(path.clone(), fp);
+                }
+                live.asked.insert(path.clone());
+            }
+        }
+        for path in added_ok {
+            live.watched.insert(path);
+        }
+        state.current = Some(live);
+        Ok(refused)
+    }
 }
 
-struct WatcherHolder(WatchSlot<FsDebouncer>);
+struct WatcherHolder(WatcherSlot);
 
-struct DirWatcherHolder(WatchSlot<FsDebouncer>);
+struct DirWatcherHolder(WatcherSlot);
 
 /// Event kinds that mean the file or tree changed: create, remove, modify,
 /// and close-after-write.
@@ -1244,6 +1404,40 @@ struct Watched {
     folders: std::collections::HashSet<PathBuf>,
     #[cfg(target_os = "linux")]
     files: std::collections::HashMap<PathBuf, PathBuf>,
+    /// `(disk form, asked form)` for each asked path whose
+    /// `canonicalize` succeeded. Populated only on macOS, where events
+    /// carry the disk form (accent form, capitals, symlink target);
+    /// empty on Linux and Windows, where events carry the asked name.
+    disk_roots: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Rewrite `path` from the form the disk uses (`disk` root) to the form
+/// the caller asked for (`asked` root), keeping the rest as the disk has
+/// it. `None` when `path` is under no disk root. The longest matching
+/// root wins; when several asked names lead to the same disk root, the
+/// first one wins, which is enough: the frontend finds the others.
+/// Matching is by path component, so a name that only begins the same
+/// does not match. Pure: no disk access, tested on every system.
+fn rewrite_asked(path: &Path, disk_roots: &[(PathBuf, PathBuf)]) -> Option<PathBuf> {
+    let mut best: Option<(&PathBuf, &PathBuf)> = None;
+    for (disk, asked) in disk_roots {
+        if path == disk || path.starts_with(disk) {
+            let better = match best {
+                Some((current, _)) => disk.components().count() > current.components().count(),
+                None => true,
+            };
+            if better {
+                best = Some((disk, asked));
+            }
+        }
+    }
+    let (disk, asked) = best?;
+    let rest = path.strip_prefix(disk).unwrap_or(Path::new(""));
+    // `join` of nothing would end the name with a separator.
+    if rest.as_os_str().is_empty() {
+        return Some(asked.clone());
+    }
+    Some(asked.join(rest))
 }
 
 impl Watched {
@@ -1254,16 +1448,31 @@ impl Watched {
             return None;
         }
         #[cfg(target_os = "linux")]
+        if let Some(asked) = self.files.get(&path) {
+            return Some(asked.clone());
+        }
+        #[cfg(target_os = "linux")]
         {
-            if let Some(asked) = self.files.get(&path) {
-                return Some(asked.clone());
-            }
             let helper = |p: &Path| self.folders.contains(p) && !self.asked.contains(p);
             if !self.asked.contains(&path) && (helper(&path) || path.parent().is_some_and(helper)) {
                 return None;
             }
         }
-        Some(path)
+        if !self.disk_roots.is_empty() {
+            return rewrite_asked(&path, &self.disk_roots);
+        }
+        // No alias to rewrite through: the event must be at or under an
+        // asked path. `unwatch` already removed a path that left, so a
+        // pending event for it is dropped here instead of being told.
+        if self
+            .asked
+            .iter()
+            .any(|root| path == *root || path.starts_with(root))
+        {
+            Some(path)
+        } else {
+            None
+        }
     }
 
     /// `None` when nothing in the event is left for the caller.
@@ -1324,13 +1533,19 @@ impl ContentWatcher {
             return Ok(());
         };
         let folder = folder.to_path_buf();
-        {
+        let folder_asked = {
             let mut watched = self.watched();
             watched.files.insert(real, path.to_path_buf());
-            if !watched.folders.insert(folder.clone()) || watched.asked.contains(&folder) {
-                return Ok(());
-            }
+            watched.folders.insert(folder.clone());
+            watched.asked.contains(&folder)
+        };
+        if folder_asked {
+            // A watch on the folder itself already covers it.
+            return Ok(());
         }
+        // Ask again even when the folder is already tracked: its
+        // watch may have died with a deleted folder, and adding a
+        // watch that exists merges (MASK_ADD) without losing events.
         notify::Watcher::watch(
             &mut self.inner,
             &folder,
@@ -1366,21 +1581,86 @@ impl notify::Watcher for ContentWatcher {
     }
 
     fn watch(&mut self, path: &Path, mode: notify::RecursiveMode) -> notify::Result<()> {
-        self.watched().asked.insert(path.to_path_buf());
+        // Record before asking the OS: a recursive watch that stops at
+        // the first refusal (Linux walks folder by folder) still
+        // watches the folders before it, and their events must pass.
+        // The slot still counts the path as watched only on `Ok`.
+        {
+            let mut watched = self.watched();
+            watched.asked.insert(path.to_path_buf());
+            #[cfg(target_os = "macos")]
+            if !watched
+                .disk_roots
+                .iter()
+                .any(|(_, asked)| asked == path)
+            {
+                // Once per asked path, when it starts to be watched:
+                // events come with the disk form, not this one.
+                if let Ok(disk) = std::fs::canonicalize(path) {
+                    watched.disk_roots.push((disk, path.to_path_buf()));
+                }
+            }
+        }
         self.inner.watch(path, mode)?;
         #[cfg(target_os = "linux")]
-        self.follow_replacements(path)?;
+        // The helper folder is best effort: the file watch itself is
+        // the one that counts, and a later re-watch retries it.
+        let _ = self.follow_replacements(path);
         Ok(())
     }
 
     fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        #[cfg(target_os = "linux")]
+        let (keep_helpers, dropped_helpers) = {
+            let mut watched = self.watched();
+            watched.asked.remove(path);
+            watched.disk_roots.retain(|(_, asked)| asked != path);
+            watched.files.retain(|_, asked| asked != path);
+            // Helper folders still needed by a remaining file stay;
+            // the rest lose their watch below.
+            let needed: std::collections::HashSet<PathBuf> = watched
+                .files
+                .keys()
+                .filter_map(|real| real.parent().map(Path::to_path_buf))
+                .collect();
+            let keep_helpers: Vec<PathBuf> = watched
+                .folders
+                .iter()
+                .filter(|f| needed.contains(*f) || watched.asked.contains(*f))
+                .cloned()
+                .collect();
+            let dropped_helpers: Vec<PathBuf> = watched
+                .folders
+                .iter()
+                .filter(|f| !keep_helpers.contains(*f))
+                .cloned()
+                .collect();
+            watched.folders.retain(|f| keep_helpers.contains(f));
+            (keep_helpers, dropped_helpers)
+        };
+        #[cfg(not(target_os = "linux"))]
         {
             let mut watched = self.watched();
             watched.asked.remove(path);
-            #[cfg(target_os = "linux")]
-            watched.files.retain(|_, asked| asked != path);
+            watched.disk_roots.retain(|(_, asked)| asked != path);
         }
-        self.inner.unwatch(path)
+        let result = self.inner.unwatch(path);
+        #[cfg(target_os = "linux")]
+        {
+            // A helper folder that stays and is `path` itself was just
+            // unwatched above: put its watch back.
+            for folder in &keep_helpers {
+                if folder == path {
+                    let _ = self.inner.watch(folder, notify::RecursiveMode::NonRecursive);
+                }
+            }
+            for folder in &dropped_helpers {
+                if folder != path {
+                    let _ = self.inner.unwatch(folder);
+                }
+            }
+        }
+        result
     }
 
     fn configure(&mut self, option: notify::Config) -> notify::Result<bool> {
@@ -1392,20 +1672,14 @@ impl notify::Watcher for ContentWatcher {
     }
 }
 
-/// Build a debouncing watcher over `paths`. `recursive` selects RecursiveMode
-/// (false → just the file/dir itself; true → all descendants). `on_change`
-/// receives the list of changed paths (forward-slash normalized) per debounced
-/// batch. Returns the debouncer so the caller keeps it alive.
-pub fn make_watcher<F>(
-    paths: &[String],
-    debounce: Duration,
-    recursive: bool,
-    on_change: F,
-) -> Result<FsDebouncer, String>
+/// A debouncing watcher over no paths yet; `watch_paths_into` adds them.
+/// Split out so `WatcherSlot` can keep one debouncer alive across list
+/// changes and only watch or unwatch the paths that differ.
+fn new_debouncer<F>(debounce: Duration, on_change: F) -> Result<FsDebouncer, String>
 where
     F: Fn(Vec<String>) + Send + 'static,
 {
-    let mut debouncer = new_debouncer_opt::<_, ContentWatcher>(
+    new_debouncer_opt::<_, ContentWatcher>(
         notify_debouncer_mini::Config::default().with_timeout(debounce),
         move |events: Result<Vec<DebouncedEvent>, notify::Error>| {
             if let Ok(events) = events {
@@ -1417,19 +1691,58 @@ where
             }
         },
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())
+}
 
+/// Watch each distinct path once. Returns the paths the OS accepted and
+/// the ones it refused that still exist; a path that is gone is neither,
+/// so callers can stay silent about it.
+fn watch_paths_into(
+    watcher: &mut dyn notify::Watcher,
+    paths: &[PathBuf],
+    recursive: bool,
+) -> (std::collections::HashSet<PathBuf>, Vec<PathBuf>) {
     let mode = if recursive {
         notify::RecursiveMode::Recursive
     } else {
         notify::RecursiveMode::NonRecursive
     };
-
-    let watcher = debouncer.watcher();
-    for p in paths {
-        let _ = watcher.watch(Path::new(p), mode);
+    let mut accepted: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut refused: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !accepted.contains(path) {
+            match watcher.watch(path, mode) {
+                Ok(()) => {
+                    accepted.insert(path.clone());
+                }
+                Err(_) => {
+                    if std::fs::metadata(path).is_ok() && !refused.contains(path) {
+                        refused.push(path.clone());
+                    }
+                }
+            }
+        }
     }
+    (accepted, refused)
+}
 
+/// Build a debouncing watcher over `paths`. `recursive` selects RecursiveMode
+/// (false → just the file/dir itself; true → all descendants). `on_change`
+/// receives the list of changed paths (forward-slash normalized) per debounced
+/// batch. Returns the debouncer so the caller keeps it alive. Paths the
+/// system refuses are skipped silently here; `watch_dirs` reports them.
+pub fn make_watcher<F>(
+    paths: &[String],
+    debounce: Duration,
+    recursive: bool,
+    on_change: F,
+) -> Result<FsDebouncer, String>
+where
+    F: Fn(Vec<String>) + Send + 'static,
+{
+    let mut debouncer = new_debouncer(debounce, on_change)?;
+    let path_bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let _ = watch_paths_into(debouncer.watcher(), &path_bufs, recursive);
     Ok(debouncer)
 }
 
@@ -1440,43 +1753,68 @@ async fn watch_paths<R: Runtime>(app: AppHandle<R>, paths: Vec<String>) -> Resul
     };
     let ticket = state.0.ticket();
     let app_clone = app.clone();
-    state.0.apply(ticket, || {
-        make_watcher(&paths, Duration::from_millis(500), false, move |changed| {
-            let _ = app_clone.emit("fs-change", WatchEvent { paths: changed });
-        })
-        .map(Some)
-    })
+    // Stays silent on refusals: the folder is watched too.
+    state
+        .0
+        .update(
+            ticket,
+            false,
+            &paths,
+            move || {
+                new_debouncer(Duration::from_millis(500), move |changed| {
+                    let _ = app_clone.emit("fs-change", WatchEvent { paths: changed });
+                })
+            },
+        )
+        .map(|_| ())
 }
 
 #[tauri::command]
 async fn stop_watching<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     if let Some(state) = app.try_state::<WatcherHolder>() {
         let ticket = state.0.ticket();
-        state.0.apply(ticket, || Ok(None))?;
+        state.0.stop(ticket)?;
     }
     Ok(())
 }
 
+/// Returns the folders that exist but the system refused to watch, so
+/// the frontend can tell the person once per folder.
 #[tauri::command]
-async fn watch_dirs<R: Runtime>(app: AppHandle<R>, paths: Vec<String>) -> Result<(), String> {
+async fn watch_dirs<R: Runtime>(
+    app: AppHandle<R>,
+    paths: Vec<String>,
+) -> Result<Vec<String>, String> {
     let Some(state) = app.try_state::<DirWatcherHolder>() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let ticket = state.0.ticket();
     let app_clone = app.clone();
-    state.0.apply(ticket, || {
-        make_watcher(&paths, Duration::from_millis(800), true, move |changed| {
-            let _ = app_clone.emit("fs-tree-change", WatchEvent { paths: changed });
+    state
+        .0
+        .update(
+            ticket,
+            true,
+            &paths,
+            move || {
+                new_debouncer(Duration::from_millis(800), move |changed| {
+                    let _ = app_clone.emit("fs-tree-change", WatchEvent { paths: changed });
+                })
+            },
+        )
+        .map(|refused| {
+            refused
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
         })
-        .map(Some)
-    })
 }
 
 #[tauri::command]
 async fn stop_watching_dirs<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     if let Some(state) = app.try_state::<DirWatcherHolder>() {
         let ticket = state.0.ticket();
-        state.0.apply(ticket, || Ok(None))?;
+        state.0.stop(ticket)?;
     }
     Ok(())
 }
@@ -2248,6 +2586,9 @@ pub fn run() {
                 webview
                     .state::<std::sync::Arc<mcp_server::Registry>>()
                     .page_reloading();
+                // The programs of the old page end with what they started;
+                // the new page's are not registered yet.
+                webview.state::<CliStreamManager>().page_reloading();
             }
         })
         .setup(|app| {
@@ -2363,8 +2704,8 @@ pub fn run() {
         .manage(FilesToOpen::new(std::env::args().skip(1).collect()))
         .manage(UnsavedText::default())
         .manage(SystemQuit::default())
-        .manage(WatcherHolder(WatchSlot::new()))
-        .manage(DirWatcherHolder(WatchSlot::new()))
+        .manage(WatcherHolder(WatcherSlot::new()))
+        .manage(DirWatcherHolder(WatcherSlot::new()))
         .manage(McpManager::default())
         .manage(HttpStreamManager::default())
         .manage(CliStreamManager::default())
@@ -2481,7 +2822,18 @@ pub fn run() {
                 endpoint.stop();
             }
         }
-        _app.state::<McpManager>().on_run_event(&_event);
+        if matches!(_event, tauri::RunEvent::Exit) {
+            // The two endings run at the same time: the exit takes no longer
+            // than the longer one.
+            let handle = _app.clone();
+            let cli = std::thread::spawn(move || {
+                handle.state::<CliStreamManager>().on_run_event(&tauri::RunEvent::Exit);
+            });
+            _app.state::<McpManager>().on_run_event(&_event);
+            let _ = cli.join();
+        } else {
+            _app.state::<McpManager>().on_run_event(&_event);
+        }
         // macOS: when the OS asks the app to open a file (double-click on
         // an associated .md/.adoc), Tauri delivers it as RunEvent::Opened.
         // We forward the path to the frontend via an event.
@@ -3442,6 +3794,32 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn read_dir_shows_a_closed_subfolder_empty_and_the_rest_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let closed = root.join("open/closed");
+        fs::create_dir_all(&closed).unwrap();
+        fs::write(closed.join("inside.md"), b"# inside\n").unwrap();
+        fs::write(root.join("open/beside.md"), b"# beside\n").unwrap();
+        fs::write(root.join("first.md"), b"# first\n").unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = read_dir_recursive(root, root, false, None);
+        let itself = read_dir_recursive(&closed, &closed, false, None);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let entries = listed.unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["open", "first.md"]);
+        let open = entries[0].children.as_ref().unwrap();
+        let names: Vec<&str> = open.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["closed", "beside.md"]);
+        assert_eq!(open[0].children.as_ref().unwrap().len(), 0);
+        assert!(itself.is_err(), "the folder that was asked for still says that it failed");
+    }
+
     /// Performance gate: a flat directory of 5,000 files MUST complete in
     /// under 1 second on any reasonable machine. The bench at
     /// `benches/read_dir.rs` gives finer-grained timings; this test only
@@ -3880,6 +4258,126 @@ mod tests {
         }
     }
 
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 24,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// A watcher changed in place through generated sequences of
+        /// list changes tells the same files as a fresh watcher over
+        /// the final list, and none of the files that left. Removed
+        /// files are written first, so when the final files' events
+        /// arrive the debounce cycle that could have carried a removed
+        /// event has passed: absence is proved by the later event,
+        /// not by waiting for quiet.
+        #[test]
+        fn prop_watcher_slot_matches_a_fresh_watcher_over_the_same_list(
+            steps in prop::collection::vec(prop::collection::vec(0usize..3, 0..4), 1..4),
+            final_set in prop::collection::vec(0usize..3, 1..4),
+        ) {
+            let dir = tempdir().unwrap();
+            let mut files: Vec<PathBuf> = Vec::new();
+            for name in ["a.md", "b.md", "c.md"] {
+                let folder = dir.path().join(name.split('.').next().unwrap());
+                fs::create_dir(&folder).unwrap();
+                let file = folder.join(name);
+                fs::write(&file, b"seed\n").unwrap();
+                files.push(file);
+            }
+            let to_strings = |idx: &[usize]| -> Vec<String> {
+                idx.iter()
+                    .map(|i| files[*i].to_string_lossy().into_owned())
+                    .collect()
+            };
+            let (buf1, cb1) = collect_changes();
+            let slot1 = WatcherSlot::new();
+            for step in &steps {
+                watch_slot_update(&slot1, &cb1, Duration::from_millis(100), false, &to_strings(step));
+            }
+            watch_slot_update(&slot1, &cb1, Duration::from_millis(100), false, &to_strings(&final_set));
+            let (buf2, cb2) = collect_changes();
+            let slot2 = WatcherSlot::new();
+            watch_slot_update(&slot2, &cb2, Duration::from_millis(100), false, &to_strings(&final_set));
+
+            let final_idx: std::collections::HashSet<usize> = final_set.iter().cloned().collect();
+            // Warm-up: prove both watchers are attached before probing,
+            // then drain so the probe measures only what follows.
+            for i in &final_idx {
+                fs::write(&files[*i], b"warm-up\n").unwrap();
+            }
+            let warm_names: Vec<&str> = final_idx
+                .iter()
+                .map(|i| files[*i].file_name().unwrap().to_str().unwrap())
+                .collect();
+            prop_assert!(
+                wait_for_all(&buf1, &warm_names, Duration::from_secs(10)),
+                "changed watcher not attached to final files {warm_names:?}: {:?}",
+                seen_paths(&buf1),
+            );
+            prop_assert!(
+                wait_for_all(&buf2, &warm_names, Duration::from_secs(10)),
+                "fresh watcher not attached to final files {warm_names:?}: {:?}",
+                seen_paths(&buf2),
+            );
+            buf1.lock().unwrap().clear();
+            buf2.lock().unwrap().clear();
+            let removed: Vec<usize> = (0..3).filter(|i| !final_idx.contains(i)).collect();
+            for i in &removed {
+                fs::write(&files[*i], b"removed probe\n").unwrap();
+            }
+            for i in &final_idx {
+                fs::write(&files[*i], b"final probe\n").unwrap();
+            }
+            let final_names: Vec<&str> = final_idx
+                .iter()
+                .map(|i| files[*i].file_name().unwrap().to_str().unwrap())
+                .collect();
+            prop_assert!(
+                wait_for_all(&buf1, &final_names, Duration::from_secs(10)),
+                "changed watcher missed final files {final_names:?}: {:?}",
+                seen_paths(&buf1),
+            );
+            prop_assert!(
+                wait_for_all(&buf2, &final_names, Duration::from_secs(10)),
+                "fresh watcher missed final files {final_names:?}: {:?}",
+                seen_paths(&buf2),
+            );
+            for i in &removed {
+                let name = files[*i].file_name().unwrap().to_str().unwrap();
+                prop_assert!(
+                    !seen_paths(&buf1).iter().any(|p| p.contains(name)),
+                    "changed watcher told removed file {name}: {:?}",
+                    seen_paths(&buf1),
+                );
+                prop_assert!(
+                    !seen_paths(&buf2).iter().any(|p| p.contains(name)),
+                    "fresh watcher told removed file {name}: {:?}",
+                    seen_paths(&buf2),
+                );
+            }
+            // A save that replaces a watched file by rename still told.
+            let first = *final_idx.iter().next().unwrap();
+            let tmp = files[first].with_extension("tmp");
+            fs::write(&tmp, b"replaced\n").unwrap();
+            fs::rename(&tmp, &files[first]).unwrap();
+            let name = files[first].file_name().unwrap().to_str().unwrap();
+            prop_assert!(
+                wait_for_path(&buf1, name, Duration::from_secs(10)),
+                "changed watcher missed rename replacement of {name}: {:?}",
+                seen_paths(&buf1),
+            );
+            prop_assert!(
+                wait_for_path(&buf2, name, Duration::from_secs(10)),
+                "fresh watcher missed rename replacement of {name}: {:?}",
+                seen_paths(&buf2),
+            );
+            slot1.stop(slot1.ticket()).unwrap();
+            slot2.stop(slot2.ticket()).unwrap();
+        }
+    }
+
     #[test]
     fn make_watcher_dropping_debouncer_stops_callbacks() {
         let dir = tempdir().unwrap();
@@ -3924,156 +4422,113 @@ mod tests {
 
     fn build_test_app() -> tauri::App<MockRuntime> {
         let app = mock_app();
-        app.manage(WatcherHolder(WatchSlot::new()));
-        app.manage(DirWatcherHolder(WatchSlot::new()));
+        app.manage(WatcherHolder(WatcherSlot::new()));
+        app.manage(DirWatcherHolder(WatcherSlot::new()));
         app
     }
 
-    // Records every value that is dropped, so a test can tell which watcher
-    // was shut down and in which order.
-    struct Probe(&'static str, Arc<StdMutex<Vec<&'static str>>>);
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            self.1.lock().unwrap().push(self.0);
-        }
-    }
-
-    fn current_name(slot: &WatchSlot<Probe>) -> Option<&'static str> {
-        slot.state.lock().unwrap().current.as_ref().map(|p| p.0)
+    /// `update` over no path; `made` tells whether it made a watcher.
+    fn update_empty(slot: &WatcherSlot, ticket: u64) -> (Result<Vec<PathBuf>, String>, bool) {
+        let mut made = false;
+        let result = slot.update(ticket, false, &[], || {
+            made = true;
+            new_debouncer(Duration::from_millis(100), |_| {})
+        });
+        (result, made)
     }
 
     #[test]
-    fn watch_slot_late_stop_cannot_shut_down_a_newer_watch() {
-        // Arrival order: stop (ticket 1), then watch (ticket 2). The watch is
-        // applied FIRST (the stop was delayed): the stale stop must be a no-op.
-        // Mutation (drop the `ticket <= applied` guard): the stop clears the
-        // newer watch and the final assertion fails.
-        let slot = WatchSlot::<Probe>::new();
-        let drops = Arc::new(StdMutex::new(Vec::new()));
+    fn watcher_slot_late_stop_cannot_shut_down_a_newer_watch() {
+        // Arrival order: stop, then watch. The watch is applied first (the
+        // stop was delayed): the stale stop must be a no-op.
+        let slot = WatcherSlot::new();
         let stop_ticket = slot.ticket();
         let watch_ticket = slot.ticket();
-        slot.apply(watch_ticket, || Ok(Some(Probe("new", drops.clone()))))
-            .unwrap();
-        slot.apply(stop_ticket, || Ok(None)).unwrap();
-        assert_eq!(
-            current_name(&slot),
-            Some("new"),
-            "late stop killed the newer watch"
-        );
-        assert!(drops.lock().unwrap().is_empty());
+        assert!(update_empty(&slot, watch_ticket).1);
+        slot.stop(stop_ticket).unwrap();
+        assert!(slot.is_active(), "late stop killed the newer watch");
     }
 
     #[test]
-    fn watch_slot_in_order_stop_after_watch_still_stops() {
-        // Control: a stop that really arrives after the watch must stop it.
-        let slot = WatchSlot::<Probe>::new();
-        let drops = Arc::new(StdMutex::new(Vec::new()));
+    fn watcher_slot_in_order_stop_after_watch_still_stops() {
+        let slot = WatcherSlot::new();
         let watch_ticket = slot.ticket();
         let stop_ticket = slot.ticket();
-        slot.apply(watch_ticket, || Ok(Some(Probe("w", drops.clone()))))
-            .unwrap();
-        slot.apply(stop_ticket, || Ok(None)).unwrap();
-        assert_eq!(current_name(&slot), None);
-        assert_eq!(*drops.lock().unwrap(), vec!["w"]);
+        assert!(update_empty(&slot, watch_ticket).1);
+        slot.stop(stop_ticket).unwrap();
+        assert!(!slot.is_active());
     }
 
     #[test]
-    fn watch_slot_stale_older_watch_is_skipped_and_never_built() {
-        let slot = WatchSlot::<Probe>::new();
-        let drops = Arc::new(StdMutex::new(Vec::new()));
-        let older = slot.ticket();
-        let newer = slot.ticket();
-        slot.apply(newer, || Ok(Some(Probe("newer", drops.clone()))))
-            .unwrap();
-        let mut built = false;
-        slot.apply(older, || {
-            built = true;
-            Ok(Some(Probe("older", drops.clone())))
-        })
-        .unwrap();
-        assert!(!built, "a superseded watch must not even be built");
-        assert_eq!(current_name(&slot), Some("newer"));
+    fn watcher_slot_late_watch_after_a_newer_stop_is_never_made() {
+        let slot = WatcherSlot::new();
+        let watch_ticket = slot.ticket();
+        let stop_ticket = slot.ticket();
+        slot.stop(stop_ticket).unwrap();
+        let (result, made) = update_empty(&slot, watch_ticket);
+        assert_eq!(result.unwrap(), Vec::<PathBuf>::new());
+        assert!(!made, "a superseded watch must not even be made");
+        assert!(!slot.is_active());
     }
 
     #[test]
-    fn watch_slot_overlapping_apply_calls_are_serialized_and_newest_wins() {
-        // Interleave INSIDE the window: the older watch is blocked in its
-        // build closure (holding the slot) while the newer watch and a stop
-        // are issued from other threads. They must wait for the older one,
-        // then apply in ticket order; the newest (watch) survives.
-        let slot = Arc::new(WatchSlot::<Probe>::new());
-        let drops = Arc::new(StdMutex::new(Vec::new()));
-        let log = Arc::new(StdMutex::new(Vec::<&'static str>::new()));
-        let t_old = slot.ticket();
-        let t_stop = slot.ticket();
-        let t_new = slot.ticket();
-
-        let (in_build_tx, in_build_rx) = std::sync::mpsc::channel::<()>();
+    fn watcher_slot_overlapping_calls_are_serialized_and_newest_wins() {
+        // The oldest watch is held while it makes its watcher (it has the
+        // slot); a stop and a newer watch arrive from other threads. Both
+        // wait for it, and in any order the newest, a watch, survives.
+        let slot = Arc::new(WatcherSlot::new());
+        let ended = Arc::new(StdMutex::new(Vec::<&'static str>::new()));
+        let (t_old, t_stop, t_new) = (slot.ticket(), slot.ticket(), slot.ticket());
+        let (making_tx, making_rx) = std::sync::mpsc::channel::<()>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-
         let old = {
-            let (slot, drops, log) = (slot.clone(), drops.clone(), log.clone());
+            let (slot, ended) = (slot.clone(), ended.clone());
             std::thread::spawn(move || {
-                slot.apply(t_old, || {
-                    in_build_tx.send(()).unwrap();
+                slot.update(t_old, false, &[], || {
+                    making_tx.send(()).unwrap();
                     release_rx.recv().unwrap();
-                    log.lock().unwrap().push("old-built");
-                    Ok(Some(Probe("old", drops)))
+                    ended.lock().unwrap().push("old");
+                    new_debouncer(Duration::from_millis(100), |_| {})
                 })
                 .unwrap();
             })
         };
-        in_build_rx.recv().unwrap();
-        let spawn_apply = |ticket: u64, name: &'static str, probe: Option<&'static str>| {
-            let (slot, drops, log) = (slot.clone(), drops.clone(), log.clone());
+        making_rx.recv().unwrap();
+        let new = {
+            let (slot, ended) = (slot.clone(), ended.clone());
             std::thread::spawn(move || {
-                slot.apply(ticket, || {
-                    log.lock().unwrap().push(name);
-                    Ok(probe.map(|p| Probe(p, drops)))
-                })
-                .unwrap();
+                update_empty(&slot, t_new).0.unwrap();
+                ended.lock().unwrap().push("new");
             })
         };
-        let new = spawn_apply(t_new, "new-built", Some("new"));
-        let stop = spawn_apply(t_stop, "stop-ran", None);
-        // Neither can run while the older apply holds the slot.
+        let stop = {
+            let (slot, ended) = (slot.clone(), ended.clone());
+            std::thread::spawn(move || {
+                slot.stop(t_stop).unwrap();
+                ended.lock().unwrap().push("stop");
+            })
+        };
+        // Neither can run while the oldest call has the slot.
         std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(*log.lock().unwrap(), Vec::<&str>::new());
+        assert_eq!(*ended.lock().unwrap(), Vec::<&str>::new());
         release_tx.send(()).unwrap();
         old.join().unwrap();
         new.join().unwrap();
         stop.join().unwrap();
-
-        assert_eq!(
-            current_name(&slot),
-            Some("new"),
-            "newest watch must survive"
-        );
-        let log = log.lock().unwrap().clone();
-        assert_eq!(log[0], "old-built");
-        // The stop (ticket 2) may run before the newer watch (ticket 3) or be
-        // skipped as stale when the watch got the lock first; never after it.
-        if let Some(stop_at) = log.iter().position(|e| *e == "stop-ran") {
-            let new_at = log.iter().position(|e| *e == "new-built").unwrap();
-            assert!(
-                stop_at < new_at,
-                "stale stop ran after the newer watch: {log:?}"
-            );
-        }
+        assert_eq!(ended.lock().unwrap()[0], "old");
+        assert!(slot.is_active(), "newest watch must survive");
     }
 
     #[test]
-    fn watch_slot_failed_build_leaves_slot_empty_and_reports_the_error() {
-        let slot = WatchSlot::<Probe>::new();
-        let drops = Arc::new(StdMutex::new(Vec::new()));
-        let t1 = slot.ticket();
-        slot.apply(t1, || Ok(Some(Probe("first", drops.clone()))))
-            .unwrap();
-        let t2 = slot.ticket();
-        let err = slot.apply(t2, || Err("boom".into())).unwrap_err();
-        assert_eq!(err, "boom");
-        assert_eq!(current_name(&slot), None);
-        assert_eq!(*drops.lock().unwrap(), vec!["first"]);
+    fn watcher_slot_failed_make_leaves_it_empty_and_the_next_call_makes_one() {
+        let slot = WatcherSlot::new();
+        let failed = slot.update(slot.ticket(), false, &[], || {
+            Err("boom".into())
+        });
+        assert_eq!(failed.unwrap_err(), "boom");
+        assert!(!slot.is_active());
+        assert!(update_empty(&slot, slot.ticket()).1);
+        assert!(slot.is_active());
     }
 
     #[test]
@@ -4199,6 +4654,881 @@ mod tests {
             stop_watching_dirs(handle.clone()).await.unwrap();
         });
         assert!(!dir_holder.0.is_active());
+    }
+
+    // ── In-place watcher updates (MRK-353, MRK-389) ────────────────────────
+
+    /// Apply one list change to a slot through the production path,
+    /// reusing the collector callback the debouncer was created with.
+    fn watch_slot_update(
+        slot: &WatcherSlot,
+        cb: &(impl Fn(Vec<String>) + Send + 'static + Clone),
+        debounce: Duration,
+        recursive: bool,
+        paths: &[String],
+    ) -> Vec<PathBuf> {
+        let cb = cb.clone();
+        slot.update(slot.ticket(), recursive, paths, move || {
+            new_debouncer(debounce, cb)
+        })
+        .unwrap()
+    }
+
+    fn wait_for_path(
+        buf: &Arc<StdMutex<Vec<Vec<String>>>>,
+        needle: &str,
+        timeout: Duration,
+    ) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            if buf
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .any(|p| p.contains(needle))
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        false
+    }
+
+    fn wait_for_all(
+        buf: &Arc<StdMutex<Vec<Vec<String>>>>,
+        needles: &[&str],
+        timeout: Duration,
+    ) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            // The lock ends before the sleep: the thread that tells the
+            // events needs it, and would wait for seconds to get in.
+            let told = {
+                let batches = buf.lock().unwrap();
+                needles
+                    .iter()
+                    .all(|n| batches.iter().flatten().any(|p| p.contains(n)))
+            };
+            if told {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        false
+    }
+
+    fn seen_paths(buf: &Arc<StdMutex<Vec<Vec<String>>>>) -> Vec<String> {
+        buf.lock().unwrap().iter().flatten().cloned().collect()
+    }
+
+    // Not on macOS: there `watch` stops the stream and starts another, and what
+    // the system did not hand over yet at that moment does not come.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn watcher_slot_keeps_events_of_a_staying_folder_across_list_changes() {
+        let dir = tempdir().unwrap();
+        let stay = dir.path().join("stay");
+        fs::create_dir(&stay).unwrap();
+        let stay_s = stay.to_string_lossy().into_owned();
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), true, std::slice::from_ref(&stay_s));
+        // 20 list changes around the staying folder. Each probe is
+        // written before the change, inside the debounce window: a
+        // watcher made again would drop the pending event.
+        for i in 0..20 {
+            let churn = dir.path().join(format!("churn-{i}"));
+            fs::create_dir(&churn).unwrap();
+            let churn_s = churn.to_string_lossy().into_owned();
+            let probe = format!("stay-{i}.md");
+            fs::write(stay.join(&probe), b"# probe\n").unwrap();
+            if i % 2 == 0 {
+                watch_slot_update(
+                    &slot,
+                    &cb,
+                    Duration::from_millis(100),
+                    true,
+                    &[stay_s.clone(), churn_s],
+                );
+            } else {
+                watch_slot_update(&slot, &cb, Duration::from_millis(100), true, std::slice::from_ref(&stay_s));
+            }
+            assert!(
+                wait_for_path(&buf, &probe, Duration::from_secs(10)),
+                "probe {probe} lost after list change {i}; batches: {:?}",
+                seen_paths(&buf),
+            );
+        }
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn rewrite_asked_rewrites_accent_case_and_symlink_forms() {
+        // Accent in the two Unicode forms: NFD asked, NFC on disk.
+        let roots = vec![(
+            PathBuf::from("/disk/caf\u{e9}"),
+            PathBuf::from("/ws/cafe\u{301}"),
+        )];
+        assert_eq!(
+            rewrite_asked(Path::new("/disk/caf\u{e9}/sub/a.md"), &roots),
+            Some(PathBuf::from("/ws/cafe\u{301}/sub/a.md")),
+        );
+        // Capitals on disk, lower case asked; the rest keeps the disk form.
+        let roots = vec![(PathBuf::from("/WS/Docs"), PathBuf::from("/ws/docs"))];
+        assert_eq!(
+            rewrite_asked(Path::new("/WS/Docs/FILE.md"), &roots),
+            Some(PathBuf::from("/ws/docs/FILE.md")),
+        );
+        // A link: asked through the link, events from the target.
+        let roots = vec![(PathBuf::from("/private/tmp"), PathBuf::from("/tmp"))];
+        assert_eq!(
+            rewrite_asked(Path::new("/private/tmp/x.md"), &roots),
+            Some(PathBuf::from("/tmp/x.md")),
+        );
+        // Nested: the longest disk root wins.
+        let roots = vec![
+            (PathBuf::from("/a"), PathBuf::from("/asked-a")),
+            (PathBuf::from("/a/b"), PathBuf::from("/asked-b")),
+        ];
+        assert_eq!(
+            rewrite_asked(Path::new("/a/b/c.md"), &roots),
+            Some(PathBuf::from("/asked-b/c.md")),
+        );
+        assert_eq!(
+            rewrite_asked(Path::new("/a/d.md"), &roots),
+            Some(PathBuf::from("/asked-a/d.md")),
+        );
+        // A name that only begins the same is not under the root.
+        let roots = vec![(PathBuf::from("/foo"), PathBuf::from("/asked"))];
+        assert_eq!(rewrite_asked(Path::new("/foobar/x.md"), &roots), None);
+        // The disk root itself, and the folder itself.
+        let roots = vec![(PathBuf::from("/"), PathBuf::from("/asked-root"))];
+        assert_eq!(
+            rewrite_asked(Path::new("/a/b"), &roots),
+            Some(PathBuf::from("/asked-root/a/b")),
+        );
+        let roots = vec![(PathBuf::from("/disk"), PathBuf::from("/asked"))];
+        // As text: two paths are equal also when one ends with a separator.
+        assert_eq!(
+            rewrite_asked(Path::new("/disk"), &roots).unwrap().to_str(),
+            Some("/asked"),
+        );
+        // Two asked names lead to the same disk root: one name is enough.
+        let roots = vec![
+            (PathBuf::from("/real"), PathBuf::from("/first")),
+            (PathBuf::from("/real"), PathBuf::from("/second")),
+        ];
+        assert_eq!(
+            rewrite_asked(Path::new("/real/x.md"), &roots),
+            Some(PathBuf::from("/first/x.md")),
+        );
+        assert_eq!(rewrite_asked(Path::new("/elsewhere/x.md"), &roots), None);
+    }
+
+    #[test]
+    fn seen_as_uses_asked_name_when_event_has_disk_form() {
+        let mut watched = Watched::default();
+        watched.asked.insert(PathBuf::from("/tmp"));
+        watched
+            .disk_roots
+            .push((PathBuf::from("/private/tmp"), PathBuf::from("/tmp")));
+        assert_eq!(
+            watched.seen_as(PathBuf::from("/private/tmp/a.md")),
+            Some(PathBuf::from("/tmp/a.md")),
+        );
+        assert_eq!(watched.seen_as(PathBuf::from("/private/other/a.md")), None);
+    }
+
+    #[test]
+    fn seen_as_drops_an_event_for_a_path_that_left() {
+        let mut watched = Watched::default();
+        watched.asked.insert(PathBuf::from("/ws"));
+        assert_eq!(
+            watched.seen_as(PathBuf::from("/ws/a.md")),
+            Some(PathBuf::from("/ws/a.md")),
+        );
+        watched.asked.remove(Path::new("/ws"));
+        assert_eq!(watched.seen_as(PathBuf::from("/ws/a.md")), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn make_watcher_reports_asked_form_on_macos() {
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("caf\u{e9}");
+        fs::create_dir(&real).unwrap();
+        // Asked in the other Unicode form than the one on disk.
+        let asked = dir.path().join("cafe\u{301}");
+        let (buf, cb) = collect_changes();
+        let _debouncer = make_watcher(
+            &[asked.to_string_lossy().into()],
+            Duration::from_millis(100),
+            true,
+            cb,
+        )
+        .unwrap();
+        fs::write(real.join("a.md"), b"# a\n").unwrap();
+        assert!(
+            wait_for_path(&buf, &asked.to_string_lossy(), Duration::from_secs(5)),
+            "event must use the asked form; batches: {:?}",
+            seen_paths(&buf),
+        );
+    }
+
+    #[test]
+    fn watcher_slot_stale_update_changes_nothing() {
+        let slot = WatcherSlot::new();
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        fs::write(&file, b"seed\n").unwrap();
+        let (_buf, cb) = collect_changes();
+        // Ticket 1 watches the file; ticket 2 (newer) empties the list.
+        watch_slot_update_with_ticket(&slot, &cb, 1, &[file.to_string_lossy().into_owned()]);
+        watch_slot_update_with_ticket(&slot, &cb, 2, &[]);
+        // The older ticket 1 arrives again and must change nothing.
+        let cb = cb.clone();
+        let refused = slot
+            .update(
+                1,
+                false,
+                &[file.to_string_lossy().into_owned()],
+                move || new_debouncer(Duration::from_millis(100), cb),
+            )
+            .unwrap();
+        assert!(refused.is_empty());
+        assert!(slot.is_active());
+        let guard = slot.state.lock().unwrap();
+        let current = guard.current.as_ref().unwrap();
+        assert!(
+            current.watched.is_empty(),
+            "stale ticket re-watched a path the newer ticket removed: {:?}",
+            current.watched,
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn watcher_slot_keeps_inner_folder_when_outer_leaves() {
+        let dir = tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        let inner = outer.join("sub");
+        fs::create_dir_all(&inner).unwrap();
+        let outer_s = outer.to_string_lossy().into_owned();
+        let inner_s = inner.to_string_lossy().into_owned();
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), true, &[outer_s.clone(), inner_s.clone()]);
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), true, std::slice::from_ref(&inner_s));
+        fs::write(inner.join("inner.md"), b"# inner\n").unwrap();
+        assert!(
+            wait_for_path(&buf, "inner.md", Duration::from_secs(10)),
+            "inner folder lost its watch when the outer one left: {:?}",
+            seen_paths(&buf),
+        );
+        // A change in the outer folder only is not told; the later
+        // inner event proves the debounce cycle that could have
+        // carried it has passed.
+        fs::write(outer.join("top.md"), b"# top\n").unwrap();
+        fs::write(inner.join("inner2.md"), b"# inner2\n").unwrap();
+        assert!(
+            wait_for_path(&buf, "inner2.md", Duration::from_secs(10)),
+            "inner folder went quiet: {:?}",
+            seen_paths(&buf),
+        );
+        assert!(
+            !seen_paths(&buf).iter().any(|p| p.contains("top.md")),
+            "outer folder still told after it left: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn unwatching_a_file_drops_its_helper_folder() {
+        use notify::Watcher as _;
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("doc.md");
+        fs::write(&file, b"# doc\n").unwrap();
+        let mut watcher = ContentWatcher::new(
+            |_: notify::Result<notify::Event>| {},
+            notify::Config::default(),
+        )
+        .unwrap();
+        watcher.watch(&file, notify::RecursiveMode::NonRecursive).unwrap();
+        {
+            let w = watcher.watched();
+            assert!(w.asked.contains(&file), "asked: {:?}", w.asked);
+            assert_eq!(w.files.len(), 1, "files: {:?}", w.files);
+            assert_eq!(w.folders.len(), 1, "folders: {:?}", w.folders);
+        }
+        watcher.unwatch(&file).unwrap();
+        {
+            let w = watcher.watched();
+            assert!(w.asked.is_empty(), "asked: {:?}", w.asked);
+            assert!(w.files.is_empty(), "files: {:?}", w.files);
+            assert!(w.folders.is_empty(), "folders: {:?}", w.folders);
+        }
+    }
+
+    fn watch_slot_update_with_ticket(
+        slot: &WatcherSlot,
+        cb: &(impl Fn(Vec<String>) + Send + 'static + Clone),
+        ticket: u64,
+        paths: &[String],
+    ) {
+        let cb = cb.clone();
+        slot.update(ticket, false, paths, move || {
+            new_debouncer(Duration::from_millis(100), cb)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn watcher_slot_rewatch_after_empty_keeps_all_files() {
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let to_strings = |idx: &[usize]| -> Vec<String> {
+            idx.iter()
+                .map(|i| files[*i].to_string_lossy().into_owned())
+                .collect()
+        };
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[1, 2]));
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &[]);
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[0, 1, 2]));
+        for file in &files {
+            fs::write(file, b"probe\n").unwrap();
+        }
+        assert!(
+            wait_for_all(&buf, &["a.md", "b.md", "c.md"], Duration::from_secs(10)),
+            "rewatched files missed: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn watcher_slot_adding_files_keeps_the_first() {
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let to_strings = |idx: &[usize]| -> Vec<String> {
+            idx.iter()
+                .map(|i| files[*i].to_string_lossy().into_owned())
+                .collect()
+        };
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[0]));
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[0, 1, 2]));
+        for file in &files {
+            fs::write(file, b"probe\n").unwrap();
+        }
+        assert!(
+            wait_for_all(&buf, &["a.md", "b.md", "c.md"], Duration::from_secs(10)),
+            "adding files lost events: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn content_watcher_watches_several_files_added_in_sequence() {
+        use notify::Watcher as _;
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
+        let mut watcher = ContentWatcher::new(
+            move |res: notify::Result<notify::Event>| {
+                if let Ok(event) = res {
+                    let _ = tx.send(event.paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());
+                }
+            },
+            notify::Config::default(),
+        )
+        .unwrap();
+        watcher.watch(&files[0], notify::RecursiveMode::NonRecursive).unwrap();
+        watcher.watch(&files[1], notify::RecursiveMode::NonRecursive).unwrap();
+        watcher.watch(&files[2], notify::RecursiveMode::NonRecursive).unwrap();
+        for file in &files {
+            fs::write(file, b"probe\n").unwrap();
+        }
+        let start = std::time::Instant::now();
+        let mut seen: Vec<String> = Vec::new();
+        while start.elapsed() < Duration::from_secs(10)
+            && !["a.md", "b.md", "c.md"].iter().all(|n| seen.iter().any(|p| p.ends_with(n)))
+        {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(paths) => seen.extend(paths),
+                Err(_) => break,
+            }
+        }
+        assert!(
+            ["a.md", "b.md", "c.md"].iter().all(|n| seen.iter().any(|p| p.ends_with(n))),
+            "content watcher lost files: {seen:?}",
+        );
+    }
+
+    #[test]
+    fn watcher_slot_watch_after_empty_steps_keeps_files() {
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let to_strings = |idx: &[usize]| -> Vec<String> {
+            idx.iter()
+                .map(|i| files[*i].to_string_lossy().into_owned())
+                .collect()
+        };
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &[]);
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[1, 0]));
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &[]);
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[2]));
+        fs::write(&files[2], b"probe\n").unwrap();
+        assert!(
+            wait_for_path(&buf, "c.md", Duration::from_secs(10)),
+            "c.md missed after empty steps: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn watcher_slot_shrink_to_one_file_keeps_it() {
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let to_strings = |idx: &[usize]| -> Vec<String> {
+            idx.iter()
+                .map(|i| files[*i].to_string_lossy().into_owned())
+                .collect()
+        };
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[0, 2, 1]));
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[2]));
+        fs::write(&files[2], b"warm-up\n").unwrap();
+        assert!(
+            wait_for_path(&buf, "c.md", Duration::from_secs(10)),
+            "c.md missed after shrinking to it: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn watcher_slot_readd_after_empty_keeps_all_files() {
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let to_strings = |idx: &[usize]| -> Vec<String> {
+            idx.iter()
+                .map(|i| files[*i].to_string_lossy().into_owned())
+                .collect()
+        };
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[1]));
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &[]);
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &to_strings(&[2, 0, 1]));
+        for file in &files {
+            fs::write(file, b"warm-up\n").unwrap();
+        }
+        let told = wait_for_all(&buf, &["a.md", "b.md", "c.md"], Duration::from_secs(10));
+        assert!(
+            told,
+            "re-added files missed: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn content_watcher_readd_after_unwatch_keeps_all_files() {
+        use notify::Watcher as _;
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
+        let mut watcher = ContentWatcher::new(
+            move |res: notify::Result<notify::Event>| {
+                if let Ok(event) = res {
+                    let _ = tx.send(event.paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());
+                }
+            },
+            notify::Config::default(),
+        )
+        .unwrap();
+        watcher.watch(&files[1], notify::RecursiveMode::NonRecursive).unwrap();
+        watcher.unwatch(&files[1]).unwrap();
+        watcher.watch(&files[2], notify::RecursiveMode::NonRecursive).unwrap();
+        watcher.watch(&files[0], notify::RecursiveMode::NonRecursive).unwrap();
+        watcher.watch(&files[1], notify::RecursiveMode::NonRecursive).unwrap();
+        for file in &files {
+            fs::write(file, b"probe\n").unwrap();
+        }
+        let start = std::time::Instant::now();
+        let mut seen: Vec<String> = Vec::new();
+        while start.elapsed() < Duration::from_secs(10)
+            && !["a.md", "b.md", "c.md"].iter().all(|n| seen.iter().any(|p| p.ends_with(n)))
+        {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(paths) => seen.extend(paths),
+                Err(_) => break,
+            }
+        }
+        assert!(
+            ["a.md", "b.md", "c.md"].iter().all(|n| seen.iter().any(|p| p.ends_with(n))),
+            "content watcher lost files after unwatch + re-add: {seen:?}",
+        );
+    }
+
+    #[test]
+    fn debouncer_readd_after_unwatch_keeps_all_files() {
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let (buf, cb) = collect_changes();
+        let mut debouncer =
+            new_debouncer(Duration::from_millis(100), cb).unwrap();
+        {
+            let watcher = debouncer.watcher();
+            watcher.watch(&files[1], notify::RecursiveMode::NonRecursive).unwrap();
+            watcher.watch(&files[0], notify::RecursiveMode::NonRecursive).unwrap();
+        }
+        {
+            let watcher = debouncer.watcher();
+            watcher.unwatch(&files[1]).unwrap();
+            watcher.unwatch(&files[0]).unwrap();
+        }
+        {
+            let watcher = debouncer.watcher();
+            watcher.watch(&files[1], notify::RecursiveMode::NonRecursive).unwrap();
+            watcher.watch(&files[0], notify::RecursiveMode::NonRecursive).unwrap();
+        }
+        for file in &files[..2] {
+            fs::write(file, b"probe\n").unwrap();
+        }
+        assert!(
+            wait_for_all(&buf, &["a.md", "b.md"], Duration::from_secs(10)),
+            "debouncer lost files after unwatch all + re-add: {:?}",
+            seen_paths(&buf),
+        );
+    }
+
+    #[test]
+    fn content_watcher_unwatch_all_readd_keeps_files() {
+        use notify::Watcher as _;
+        let dir = tempdir().unwrap();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for name in ["a.md", "b.md", "c.md"] {
+            let folder = dir.path().join(name.split('.').next().unwrap());
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(name);
+            fs::write(&file, b"seed\n").unwrap();
+            files.push(file);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
+        let mut watcher = ContentWatcher::new(
+            move |res: notify::Result<notify::Event>| {
+                if let Ok(event) = res {
+                    let _ = tx.send(event.paths.iter().map(|p| p.to_string_lossy().into_owned()).collect());
+                }
+            },
+            notify::Config::default(),
+        )
+        .unwrap();
+        watcher.watch(&files[1], notify::RecursiveMode::NonRecursive).unwrap();
+        watcher.watch(&files[0], notify::RecursiveMode::NonRecursive).unwrap();
+        watcher.unwatch(&files[1]).unwrap();
+        watcher.unwatch(&files[0]).unwrap();
+        watcher.watch(&files[1], notify::RecursiveMode::NonRecursive).unwrap();
+        watcher.watch(&files[0], notify::RecursiveMode::NonRecursive).unwrap();
+        for file in &files[..2] {
+            fs::write(file, b"probe\n").unwrap();
+        }
+        let start = std::time::Instant::now();
+        let mut seen: Vec<String> = Vec::new();
+        while start.elapsed() < Duration::from_secs(10)
+            && !["a.md", "b.md"].iter().all(|n| seen.iter().any(|p| p.ends_with(n)))
+        {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(paths) => seen.extend(paths),
+                Err(_) => break,
+            }
+        }
+        assert!(
+            ["a.md", "b.md"].iter().all(|n| seen.iter().any(|p| p.ends_with(n))),
+            "content watcher lost files after unwatch all + re-add: {seen:?}",
+        );
+    }
+
+    // macOS and Windows watch a folder whole, and refuse nothing for a closed one.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn watch_dirs_keeps_partial_watch_when_a_subfolder_is_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(root.join("root.md"), b"seed\n").unwrap();
+        fs::set_permissions(&a, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&b, fs::Permissions::from_mode(0o000)).unwrap();
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        let root_s = root.to_string_lossy().into_owned();
+        let refused = watch_slot_update(
+            &slot,
+            &cb,
+            Duration::from_millis(100),
+            true,
+            std::slice::from_ref(&root_s),
+        );
+        fs::write(root.join("root.md"), b"changed\n").unwrap();
+        let told = wait_for_path(&buf, "root.md", Duration::from_secs(10));
+        fs::set_permissions(&a, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&b, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            refused.contains(&root),
+            "a folder the system refused part of must be reported: {refused:?}",
+        );
+        assert!(
+            told,
+            "the part that stayed watched must still be told: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn watcher_slot_leaves_nothing_told_after_a_refused_path_leaves() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let closed = root.join("closed");
+        let ok = dir.path().join("ok");
+        fs::create_dir(&closed).unwrap();
+        fs::create_dir(&ok).unwrap();
+        fs::write(root.join("root.md"), b"seed\n").unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        let root_s = root.to_string_lossy().into_owned();
+        let ok_s = ok.to_string_lossy().into_owned();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), true, std::slice::from_ref(&root_s));
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), true, std::slice::from_ref(&ok_s));
+        fs::write(root.join("root.md"), b"changed\n").unwrap();
+        fs::write(ok.join("ok.md"), b"# ok\n").unwrap();
+        let told_ok = wait_for_path(&buf, "ok.md", Duration::from_secs(10));
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(told_ok, "the staying folder must be told: {:?}", seen_paths(&buf));
+        assert!(
+            !seen_paths(&buf).iter().any(|p| p.contains("root.md")),
+            "nothing of the refused path may be told after it left: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn watcher_slot_rewatches_a_folder_deleted_and_remade() {
+        let dir = tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let other = dir.path().join("other");
+        let extra = dir.path().join("extra");
+        fs::create_dir_all(&gone).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::create_dir(&extra).unwrap();
+        let (gone_s, other_s, extra_s) = (
+            gone.to_string_lossy().into_owned(),
+            other.to_string_lossy().into_owned(),
+            extra.to_string_lossy().into_owned(),
+        );
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), true, &[gone_s.clone(), other_s.clone()]);
+        fs::remove_dir(&gone).unwrap();
+        fs::create_dir(&gone).unwrap();
+        watch_slot_update(
+            &slot,
+            &cb,
+            Duration::from_millis(100),
+            true,
+            &[gone_s.clone(), other_s.clone(), extra_s.clone()],
+        );
+        fs::write(gone.join("new.md"), b"# new\n").unwrap();
+        assert!(
+            wait_for_path(&buf, "new.md", Duration::from_secs(10)),
+            "a folder deleted and remade must be watched again: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn watcher_slot_rewatches_a_folder_moved_away_and_back() {
+        // The same folder comes back, so who it is on the disk tells nothing:
+        // what counts is that its watch failed while it was away.
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        let away = dir.path().join("away");
+        let other = dir.path().join("other");
+        let extra = dir.path().join("extra");
+        for folder in [&docs, &other, &extra] {
+            fs::create_dir(folder).unwrap();
+        }
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let (docs_s, other_s, extra_s) = (text(&docs), text(&other), text(&extra));
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        let wait = Duration::from_millis(100);
+        watch_slot_update(&slot, &cb, wait, true, std::slice::from_ref(&docs_s));
+        fs::rename(&docs, &away).unwrap();
+        watch_slot_update(&slot, &cb, wait, true, &[docs_s.clone(), other_s.clone()]);
+        fs::rename(&away, &docs).unwrap();
+        watch_slot_update(&slot, &cb, wait, true, &[docs_s, other_s, extra_s]);
+        fs::write(docs.join("back.md"), b"# back\n").unwrap();
+        assert!(
+            wait_for_path(&buf, "back.md", Duration::from_secs(10)),
+            "a folder that came back must be watched again: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    fn watcher_slot_rewatches_a_file_deleted_and_remade() {
+        // The folder goes too: deleting only the file leaves the
+        // helper folder watch alive, and it would cover the file.
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        fs::create_dir(&docs).unwrap();
+        let doc = docs.join("doc.md");
+        let other = dir.path().join("other.md");
+        fs::write(&doc, b"seed\n").unwrap();
+        fs::write(&other, b"seed\n").unwrap();
+        let (doc_s, other_s) = (
+            doc.to_string_lossy().into_owned(),
+            other.to_string_lossy().into_owned(),
+        );
+        let (buf, cb) = collect_changes();
+        let slot = WatcherSlot::new();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, std::slice::from_ref(&doc_s));
+        fs::remove_dir_all(&docs).unwrap();
+        fs::create_dir(&docs).unwrap();
+        fs::write(&doc, b"remade\n").unwrap();
+        watch_slot_update(&slot, &cb, Duration::from_millis(100), false, &[doc_s.clone(), other_s.clone()]);
+        // Let any event from the remade write flush, then measure only
+        // the write that follows the list change.
+        std::thread::sleep(Duration::from_millis(250));
+        buf.lock().unwrap().clear();
+        fs::write(&doc, b"changed\n").unwrap();
+        assert!(
+            wait_for_path(&buf, "doc.md", Duration::from_secs(10)),
+            "a file deleted and remade must be watched again: {:?}",
+            seen_paths(&buf),
+        );
+        slot.stop(slot.ticket()).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn watch_dirs_returns_refused_existing_folders_but_not_gone_ones() {
+        use std::os::unix::fs::PermissionsExt;
+        let app = build_test_app();
+        let dir = tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        let ok = dir.path().join("ok");
+        fs::create_dir(&ok).unwrap();
+        let missing = dir.path().join("gone");
+        let (locked_s, ok_s, missing_s) = (
+            locked.to_string_lossy().into_owned(),
+            ok.to_string_lossy().into_owned(),
+            missing.to_string_lossy().into_owned(),
+        );
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let handle = app.handle().clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            watch_dirs(handle.clone(), vec![locked_s.clone(), missing_s.clone(), ok_s.clone()])
+                .await
+        });
+        // Still locked: a later list reports the refusal again.
+        let again = runtime
+            .block_on(async { watch_dirs(handle.clone(), vec![locked_s.clone()]).await })
+            .unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let refused = result.unwrap();
+        assert!(
+            refused.contains(&locked_s),
+            "existing folder the system refused must be reported: {refused:?}",
+        );
+        assert!(!refused.contains(&missing_s), "gone folder must stay silent: {refused:?}");
+        assert!(!refused.contains(&ok_s), "watched folder must not be reported: {refused:?}");
+        assert!(again.contains(&locked_s), "refusal must be retried: {again:?}");
+        runtime.block_on(async { stop_watching_dirs(handle.clone()).await.unwrap() });
     }
 
     #[test]

@@ -8,7 +8,7 @@ Cada jornada é um arquivo em `docs/ux/flows/<feature>/<id>.md`, com metadados n
 | Feature | Jornadas |
 |---|---|
 | workspace | `open-folder-first-run` (partial)<br>`reopen-recent-folder` (yes) |
-| files-and-tabs | `open-file-from-tree` (yes)<br>`create-rename-delete-in-tree` (yes)<br>`close-and-reopen-tab` (yes) |
+| files-and-tabs | `open-file-from-tree` (yes)<br>`create-rename-delete-in-tree` (yes)<br>`move-in-tree` (yes)<br>`close-and-reopen-tab` (yes) |
 | editing-and-preview | `edit-save-document` (yes)<br>`preview-modes-and-find` (yes)<br>`open-media-and-diagram-files` (yes) |
 | navigation | `quick-open-file` (yes)<br>`command-palette-run` (yes)<br>`go-to-symbol-and-workspace-symbol` (yes)<br>`find-in-files` (yes)<br>`outline-and-references-panel` (yes)<br>`split-panes` (yes) |
 | settings-and-help | `open-settings-and-switch-theme` (yes)<br>`settings-sections-tour` (yes) |
@@ -53,7 +53,7 @@ Um valor ou campo desconhecido é erro, nunca o padrão. Nenhuma jornada abre um
 ```bash
 node tools/explore/explore.mjs --check reopen-recent-folder export-pdf # só diz quais são recusadas
 node tools/explore/explore.mjs reopen-recent-folder                    # explora, com contadores
-bun test tools/explore                                                 # os testes destes scripts
+bun test --conditions browser tools/explore                                               # os testes destes scripts
 ```
 
 Conta como terminada a exploração em que o modelo disse que terminou. A que chegou ao limite de passos também conta, se todos os passos têm prova e aconteceram; só os que começam com "Variação" e os de `skip` podem ficar sem prova. Tempo, interrupção ou erro a deixam `partial`. Se o modelo disse que terminou e um passo de `steps` não rodou, a execução termina com o código 3: o `record` a grava como `partial`, e a lista do que faltou fica na saída e em `losses`, no `run.json` dela. O código 4 diz que o aplicativo usou um comando de provedor real; isso é visto depois da execução, não a impede. A trava da janela, a variável do Hyprland e a chave do modelo são de quem chama o script.
@@ -68,6 +68,7 @@ Cobertura existente por jornada, conforme o relatório de descoberta aprovado. `
 | `reopen-recent-folder` | yes | `packages/ui/src/components/empty-state.vtest.tsx:41`, `packages/ui/src/components/empty-state.vtest.tsx:62`, `packages/ui/src/components/empty-state.vtest.tsx:94`, `packages/ui/src/components/empty-state.vtest.tsx:122`, `packages/ui/src/components/empty-state.vtest.tsx:145`, `packages/ui/src/components/empty-state.vtest.tsx:164` |
 | `open-file-from-tree` | yes | `packages/ui/src/components/file-tree.vtest.tsx:87`, `packages/ui/src/components/file-tree.vtest.tsx:102`, `packages/ui/src/components/file-tree.vtest.tsx:122`, `packages/ui/src/components/file-tree.vtest.tsx:182`, `tests/e2e/tauri/open-files-in-a-row.e2e.ts:52`, `tests/e2e/tauri/open-files-in-a-row.e2e.ts:69`, `tests/e2e/tauri/open-files-in-a-row.e2e.ts:91`, `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:103`, `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:147`, `tests/e2e/tauri/document-keeps-its-folder.e2e.ts:190`, `tests/e2e/tauri/close-workspace-unsaved-tabs.e2e.ts:445`, `packages/ui/src/composables/document-root.vtest.ts` |
 | `create-rename-delete-in-tree` | yes | `packages/ui/src/components/file-tree.vtest.tsx:230`, `packages/ui/src/components/file-tree.vtest.tsx:258`, `tests/e2e/tauri/golden-path.e2e.ts:103` |
+| `move-in-tree` | yes | `tests/e2e/tauri/move-in-tree.e2e.ts`, `packages/ui/src/components/file-tree.vtest.tsx:1010`, `packages/ui/src/components/file-tree.vtest.tsx:1032`, `packages/ui/src/components/file-tree.vtest.tsx:2526`, `apps/desktop/src/lib/folder.test.ts:404`, `apps/desktop/src/lib/folder.test.ts:502` |
 | `close-and-reopen-tab` | yes | `packages/ui/src/components/tab-bar.vtest.tsx:33`, `packages/ui/src/components/tab-bar.vtest.tsx:128`, `packages/ui/src/components/tab-bar.vtest.tsx:244`, `packages/core/src/tabs.test.ts` |
 | `edit-save-document` | yes | `packages/ui/src/components/editor.vtest.tsx:59`, `packages/ui/src/components/editor.vtest.tsx:66`, `packages/ui/src/components/editor.vtest.tsx:101` |
 | `preview-modes-and-find` | yes | `packages/ui/src/components/editor.vtest.tsx:90`, `packages/ui/src/components/editor.vtest.tsx:128`, `packages/ui/src/components/editor.vtest.tsx:299`, `packages/ui/src/components/preview.vtest.tsx:142`, `packages/ui/src/components/preview.vtest.tsx:154`, `tests/e2e/tauri/document-stays-in-the-preview.e2e.ts` |

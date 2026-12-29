@@ -13,12 +13,21 @@ step "1/10 typecheck (all workspaces)"
 bun run typecheck
 
 step "2/10 bun test"
-bun test
+bun test --conditions browser
 
 step "3/10 cargo test (incl. perf stress)"
-(cd apps/desktop/src-tauri \
-  && cargo test --lib \
-  && cargo test --lib -- --ignored)
+(cd apps/desktop/src-tauri && cargo test --lib)
+# The ignored tests that hit the person's password service (Linux Secret
+# Service, macOS Keychain) stay out unless asked for: only
+# `ai_keychain::tests::set_get_delete_round_trip` (apps/desktop/src-tauri/src/ai_keychain.rs)
+# calls the system store directly, and `child_scenario` is its child-process
+# harness. The other ignored tests run either way.
+if [ "${1:-}" = "--include-keychain" ] || [ "${RELEASE_CHECK_KEYCHAIN:-0}" = "1" ]; then
+  (cd apps/desktop/src-tauri && cargo test --lib -- --ignored)
+else
+  echo "Skipping the keychain ignored tests (they hit the person's password service); rerun with --include-keychain or RELEASE_CHECK_KEYCHAIN=1 to run them."
+  (cd apps/desktop/src-tauri && cargo test --lib -- --ignored --skip set_get_delete_round_trip --skip child_scenario)
+fi
 
 step "4/10 vitest (UI components)"
 (cd packages/ui && bun run test:vitest)

@@ -9,21 +9,128 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::State;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::watch;
 
+use crate::process_tree::ProcessTree;
 #[cfg(not(windows))]
-use crate::process_tree::{leader_ended_well, ProcessTree};
+use crate::process_tree::leader_ended_well;
+
+/// How long a program has after SIGTERM (Unix) before the group is killed.
+const ASKED: Duration = Duration::from_millis(500);
+/// How long the kill itself is waited for, on a slow computer.
+const MARGIN: Duration = Duration::from_millis(500);
+/// How long a program that ended its output has to end by itself, before it
+/// is asked: its leftovers may still be writing.
+const ALONE: Duration = Duration::from_millis(500);
+/// How long the output is still read once the program itself ended, when what
+/// it started goes on writing there without a pause.
+const LAST_LINES: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
+struct ManagerState {
+    /// The app has begun to leave: every program ends, and no other one starts.
+    leaving: bool,
+    /// The chats whose program did not end yet, or is about to start. The
+    /// value says the program must end; the stream task ends it.
+    calls: HashMap<String, watch::Sender<bool>>,
+}
+
+/// All the CLI chats of the app. A chat registers before its program starts,
+/// so a "Stop", a reload or the exit that comes while it starts is not lost:
+/// the stream task sees it after `spawn`, and ends what it started.
+#[derive(Clone, Default)]
 pub struct CliStreamManager {
-    inflight: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    calls: Arc<watch::Sender<ManagerState>>,
+}
+
+impl CliStreamManager {
+    /// Registers a chat, and returns what says it must end. None when the
+    /// app has begun to leave: no other program starts.
+    fn begin(&self, call_id: &str) -> Option<watch::Receiver<bool>> {
+        let (sender, receiver) = watch::channel(false);
+        let mut inserted = false;
+        self.calls.send_modify(|state| {
+            if !state.leaving && !state.calls.contains_key(call_id) {
+                state.calls.insert(call_id.to_string(), sender.clone());
+                inserted = true;
+            }
+        });
+        inserted.then_some(receiver)
+    }
+
+    fn finish(&self, call_id: &str) {
+        self.calls
+            .send_modify(|state| {
+                state.calls.remove(call_id);
+            });
+    }
+
+    /// The chat stays registered until its program is gone: an exit that comes
+    /// right after the "Stop" waits for it too.
+    fn cancel(&self, call_id: &str) {
+        let sender = self.calls.borrow().calls.get(call_id).cloned();
+        if let Some(sender) = sender {
+            let _ = sender.send(true);
+        }
+    }
+
+    /// The page loads again: every program the old page asked for ends, with
+    /// what it started. The new page's programs are not registered yet, and
+    /// are not touched. Does not wait: the stream tasks end theirs.
+    pub fn page_reloading(&self) {
+        let senders: Vec<_> = self
+            .calls
+            .borrow()
+            .calls
+            .values()
+            .cloned()
+            .collect();
+        for sender in senders {
+            let _ = sender.send(true);
+        }
+    }
+
+    /// Ends every program, and returns once they are gone. No other one
+    /// starts. Never call it in the async runtime, nor before the text of the
+    /// person is safe.
+    pub fn end_all(&self) {
+        self.calls.send_modify(|state| {
+            state.leaving = true;
+            for sender in state.calls.values() {
+                let _ = sender.send(true);
+            }
+        });
+        if self.calls.borrow().calls.is_empty() {
+            return;
+        }
+        tauri::async_runtime::block_on(async {
+            let _ = tokio::time::timeout(
+                ASKED + MARGIN + Duration::from_secs(1),
+                self.calls.subscribe().wait_for(|state| state.calls.is_empty()),
+            )
+            .await;
+        });
+    }
+
+    pub fn on_run_event(&self, event: &tauri::RunEvent) {
+        if matches!(event, tauri::RunEvent::Exit) {
+            self.end_all();
+        }
+    }
+
+    /// The system ends the app, and the page wrote what it could. The exit
+    /// after this finds no program.
+    pub fn session_ends(&self) {
+        self.end_all();
+    }
 }
 
 #[derive(Deserialize)]
@@ -73,7 +180,7 @@ pub struct CliChatRequest {
     pub path_override: Option<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CliStreamEvent {
     /// One complete JSONL line from the CLI stdout (without trailing `\n`).
@@ -538,38 +645,293 @@ fn build_chat_command(request: &CliChatRequest, binary: &str) -> Result<Command,
     Ok(cmd)
 }
 
-async fn read_stdout_lines(
-    mut child: Child,
-    on_event: &Channel<CliStreamEvent>,
-    mut cancel_rx: oneshot::Receiver<()>,
-) -> Result<(), String> {
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "CLI stdout not captured".to_string())?;
-    let mut reader = BufReader::new(stdout).lines();
-
-    loop {
-        tokio::select! {
-            line = reader.next_line() => match line {
-                Ok(Some(line)) => {
-                    let _ = on_event.send(CliStreamEvent::Line { line });
-                }
-                Ok(None) => break,
-                Err(e) => return Err(e.to_string()),
-            },
-            _ = &mut cancel_rx => {
-                let _ = child.kill().await;
-                return Err("cancelled".to_string());
+/// Ends a program and what it started. Unix: SIGTERM to the group, `asked`
+/// for it to end, then the group is killed. Windows: the job ends them all.
+/// The leader is signalled only while it is uncollected (`ProcessTree`): when
+/// its exit cannot be observed, nothing is signalled, and the kill waits a
+/// `margin` for the child to be collected. The exit status is of the leader.
+async fn end_tree(
+    tree: &mut ProcessTree,
+    child: &mut Child,
+    asked: Duration,
+    margin: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    {
+        // Ask only while the leader is uncollected: if somebody else took
+        // it, the group id may already be another program's.
+        let collected = match child.id() {
+            Some(pid) => leader_ended_well(pid).is_err(),
+            None => true,
+        };
+        if collected {
+            tree.leader_collected();
+        } else {
+            tree.ask_to_end();
+            let known = match child.id() {
+                Some(pid) => tokio::select! {
+                    known = crate::process_tree::all_ended(tree, pid as libc::pid_t) => Some(known),
+                    _ = tokio::time::sleep(asked) => None,
+                },
+                None => None,
+            };
+            if matches!(known, Some(false)) {
+                tree.leader_collected();
             }
+            tree.kill();
         }
     }
+    #[cfg(windows)]
+    tree.kill();
+    tokio::time::timeout(margin, child.wait())
+        .await
+        .map_err(|_| std::io::Error::other("the program did not end"))?
+}
 
-    let status = child.wait().await.map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("CLI exited with {status}"));
+/// Ends when the program itself ended, whatever it left behind. Unix: it stays
+/// uncollected, so its group can still be signalled.
+async fn leader_over(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        crate::process_tree::leader_exited(pid as libc::pid_t).await;
     }
+    #[cfg(not(unix))]
+    let _ = child.wait().await;
+}
+
+/// A program that ended its output: what it left behind still ends, and the
+/// answer still ends as it did (`Done`, or `Error` with the code). Unix: the
+/// leader gets `ALONE` to end by itself, with its group over; then it is
+/// asked, and killed. Windows: the job ends the leftovers either way.
+async fn end_natural(
+    tree: &mut ProcessTree,
+    child: &mut Child,
+) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    {
+        let alone = match child.id() {
+            Some(pid) => tokio::select! {
+                alone = crate::process_tree::all_ended(tree, pid as libc::pid_t) => Some(alone),
+                _ = tokio::time::sleep(ALONE) => None,
+            },
+            None => None,
+        };
+        if alone == Some(true) {
+            // All ended. Once the leader is collected, its number can be of
+            // another program.
+            tree.leader_collected();
+            return tokio::time::timeout(MARGIN, child.wait())
+                .await
+                .map_err(|_| std::io::Error::other("the program did not end"))?;
+        }
+        if alone == Some(false) {
+            // Collected by somebody else: the group id proves nothing.
+            tree.leader_collected();
+            return tokio::time::timeout(MARGIN, child.wait())
+                .await
+                .map_err(|_| std::io::Error::other("the program did not end"))?;
+        }
+        return end_tree(tree, child, ASKED, MARGIN).await;
+    }
+    #[cfg(windows)]
+    {
+        let mut waited = tokio::time::timeout(ALONE, child.wait()).await;
+        if waited.is_err() {
+            tree.kill();
+            waited = tokio::time::timeout(MARGIN, child.wait()).await;
+        }
+        return waited.map_err(|_| std::io::Error::other("the program did not end"))?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (tree, child);
+        child.wait().await
+    }
+}
+
+fn send_line(line: &[u8], on_event: &Channel<CliStreamEvent>) -> Result<(), String> {
+    let line = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line))
+        .map_err(|_| "stream did not contain valid UTF-8".to_string())?;
+    let _ = on_event.send(CliStreamEvent::Line { line: line.to_string() });
     Ok(())
+}
+
+/// Sends each line that ends in `bytes`; what is left waits in `line`.
+fn send_lines(
+    line: &mut Vec<u8>,
+    mut bytes: &[u8],
+    on_event: &Channel<CliStreamEvent>,
+) -> Result<(), String> {
+    while let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+        line.extend_from_slice(&bytes[..end]);
+        send_line(line, on_event)?;
+        line.clear();
+        bytes = &bytes[end + 1..];
+    }
+    line.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Runs one chat program to its end, and answers on the channel. The program
+/// is a leader of its own process group (Unix) or in a job (Windows), so the
+/// end takes what it started too. Its error output is read and thrown away
+/// from the start: unread, a full pipe (64 KiB on Linux) stops the program
+/// for ever. A "Stop", a reload or the exit that came while it started ends
+/// it after `spawn`, in a task of its own, so the chat is answered at once.
+async fn stream_program(
+    manager: &CliStreamManager,
+    call_id: &str,
+    cmd: &mut Command,
+    mut stop: watch::Receiver<bool>,
+    on_event: &Channel<CliStreamEvent>,
+) {
+    let error = |on_event: &Channel<CliStreamEvent>, message: String| {
+        let _ = on_event.send(CliStreamEvent::Error { message });
+    };
+    let mut tree = match ProcessTree::new() {
+        Ok(tree) => tree,
+        Err(e) => {
+            manager.finish(call_id);
+            error(on_event, e.to_string());
+            return;
+        }
+    };
+    // The stop came first: nothing starts.
+    if *stop.borrow() {
+        manager.finish(call_id);
+        error(on_event, "cancelled".to_string());
+        return;
+    }
+    ProcessTree::configure(cmd);
+    cmd.kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            manager.finish(call_id);
+            error(on_event, e.to_string());
+            return;
+        }
+    };
+    if let Err(e) = tree.attach(&child) {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        manager.finish(call_id);
+        error(on_event, e.to_string());
+        return;
+    }
+    let drain = child.stderr.take().map(|mut stderr| {
+        tokio::spawn(async move {
+            let mut buf = [0u8; 8192];
+            loop {
+                match stderr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+    });
+    let mut stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            manager.finish(call_id);
+            error(on_event, "CLI stdout not captured".to_string());
+            return;
+        }
+    };
+    let mut chunk = vec![0u8; 16 * 1024];
+    // The line that did not end yet.
+    let mut line: Vec<u8> = Vec::new();
+    enum Outcome {
+        Natural,
+        Cancelled,
+        Failed(String),
+    }
+    // What the program started can keep the output open after it: the end of
+    // the program ends the answer, once what it wrote was read.
+    let outcome = {
+        let leader = leader_over(&mut child);
+        tokio::pin!(leader);
+        let mut is_over = false;
+        let quiet = tokio::time::sleep(ALONE);
+        tokio::pin!(quiet);
+        let last = tokio::time::sleep(LAST_LINES);
+        tokio::pin!(last);
+        loop {
+            tokio::select! {
+                read = stdout.read(&mut chunk) => match read {
+                    Ok(0) => break Outcome::Natural,
+                    Ok(count) => {
+                        // Any byte counts: a long line can take a while to end.
+                        quiet.as_mut().reset(tokio::time::Instant::now() + ALONE);
+                        if let Err(e) = send_lines(&mut line, &chunk[..count], on_event) {
+                            break Outcome::Failed(e);
+                        }
+                    }
+                    Err(e) => break Outcome::Failed(e.to_string()),
+                },
+                _ = &mut leader, if !is_over => {
+                    is_over = true;
+                    quiet.as_mut().reset(tokio::time::Instant::now() + ALONE);
+                    last.as_mut().reset(tokio::time::Instant::now() + LAST_LINES);
+                }
+                _ = &mut quiet, if is_over => break Outcome::Natural,
+                _ = &mut last, if is_over => break Outcome::Natural,
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        break Outcome::Cancelled;
+                    }
+                }
+            }
+        }
+    };
+    // The last line can come without its end.
+    let outcome = match outcome {
+        Outcome::Natural if !line.is_empty() => match send_line(&line, on_event) {
+            Ok(()) => Outcome::Natural,
+            Err(e) => Outcome::Failed(e),
+        },
+        outcome => outcome,
+    };
+    match outcome {
+        Outcome::Cancelled => {
+            // The chat is answered at once, as before: the ending runs on.
+            error(on_event, "cancelled".to_string());
+            let manager = manager.clone();
+            let call_id = call_id.to_string();
+            tokio::spawn(async move {
+                let _ = end_tree(&mut tree, &mut child, ASKED, MARGIN).await;
+                if let Some(drain) = drain {
+                    drain.abort();
+                }
+                manager.finish(&call_id);
+            });
+        }
+        Outcome::Natural => {
+            let status = end_natural(&mut tree, &mut child).await;
+            // Thrown away anyway, and what left the group can keep it open.
+            if let Some(drain) = drain {
+                drain.abort();
+            }
+            manager.finish(call_id);
+            match status {
+                Ok(status) if status.success() => {
+                    let _ = on_event.send(CliStreamEvent::Done);
+                }
+                Ok(status) => error(on_event, format!("CLI exited with {status}")),
+                Err(e) => error(on_event, e.to_string()),
+            }
+        }
+        Outcome::Failed(message) => {
+            let _ = end_tree(&mut tree, &mut child, ASKED, MARGIN).await;
+            if let Some(drain) = drain {
+                drain.abort();
+            }
+            manager.finish(call_id);
+            error(on_event, message);
+        }
+    }
 }
 
 /// Locate a CLI binary (`claude` or `codex`) on PATH or at an optional override.
@@ -712,28 +1074,30 @@ pub async fn cli_chat_stream(
     call_id: String,
     on_event: Channel<CliStreamEvent>,
 ) -> Result<(), String> {
-    let path = resolve_cli_path(&request.provider, request.path_override.clone())?;
-    let mut cmd = build_chat_command(&request, &path)?;
-    let child = cmd.spawn().map_err(|e| e.to_string())?;
-
-    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-    state
-        .inflight
-        .lock()
-        .await
-        .insert(call_id.clone(), cancel_tx);
-
-    let result = read_stdout_lines(child, &on_event, cancel_rx).await;
-    state.inflight.lock().await.remove(&call_id);
-
-    match result {
-        Ok(()) => {
-            let _ = on_event.send(CliStreamEvent::Done);
+    let manager = state.inner().clone();
+    // Before the program starts: a cancel, a reload or the exit that comes
+    // while it starts is seen after `spawn`, and ends it too.
+    let Some(stop) = manager.begin(&call_id) else {
+        let _ = on_event.send(CliStreamEvent::Error {
+            message: "the app is leaving".to_string(),
+        });
+        return Ok(());
+    };
+    let path = match resolve_cli_path(&request.provider, request.path_override.clone()) {
+        Ok(path) => path,
+        Err(e) => {
+            manager.finish(&call_id);
+            return Err(e);
         }
-        Err(message) => {
-            let _ = on_event.send(CliStreamEvent::Error { message });
+    };
+    let mut cmd = match build_chat_command(&request, &path) {
+        Ok(cmd) => cmd,
+        Err(e) => {
+            manager.finish(&call_id);
+            return Err(e);
         }
-    }
+    };
+    stream_program(&manager, &call_id, &mut cmd, stop, &on_event).await;
     Ok(())
 }
 
@@ -743,9 +1107,7 @@ pub async fn cli_chat_cancel(
     state: State<'_, CliStreamManager>,
     call_id: String,
 ) -> Result<(), String> {
-    if let Some(tx) = state.inflight.lock().await.remove(&call_id) {
-        let _ = tx.send(());
-    }
+    state.inner().clone().cancel(&call_id);
     Ok(())
 }
 
@@ -1278,5 +1640,799 @@ mod tests {
         use crate::child_env::testkit::FakeApp;
         an_agent_started_by(FakeApp::packaged(), "chat");
         an_agent_started_by(FakeApp::installed(), "chat");
+    }
+
+    // The hang (MRK-361, MRK-301): a fake assistant in place of `claude`,
+    // which starts a second program that ignores SIGTERM. The tests drive
+    // the commands the page uses, and look at the two by their numbers.
+
+    /// On Windows the job object ends the program and what it started. What it
+    /// started adds a line to a file every second, for at most 60: a file that
+    /// stops growing is one that ended.
+    #[cfg(windows)]
+    mod job {
+        use super::*;
+        use std::sync::{Arc, Mutex};
+
+        type Events = Arc<Mutex<Vec<CliStreamEvent>>>;
+
+        fn batch(dir: &Path, name: &str, body: &str) -> PathBuf {
+            let path = dir.join(format!("{name}.cmd"));
+            std::fs::write(&path, format!("@echo off\n{body}\n").replace('\n', "\r\n")).unwrap();
+            path
+        }
+
+        /// An assistant that starts another program, answers one line, and does `tail`.
+        fn assistant(dir: &Path, tail: &str) -> (PathBuf, PathBuf) {
+            let beat = dir.join("beat");
+            let shown = beat.display();
+            let started = batch(
+                dir,
+                "started",
+                &format!("for /L %%i in (1,1,60) do (\necho x>>\"{shown}\"\nping -n 2 127.0.0.1 >nul\n)"),
+            );
+            let program = batch(
+                dir,
+                "assistant",
+                &format!(
+                    "start \"\" /b cmd /c \"{}\"\n:wait\nif not exist \"{shown}\" goto wait\necho first\n{tail}",
+                    started.display()
+                ),
+            );
+            (program, beat)
+        }
+
+        fn size(beat: &Path) -> u64 {
+            std::fs::metadata(beat).map_or(0, |file| file.len())
+        }
+
+        /// Starts a chat, and waits until what it started writes for the second time.
+        async fn start(manager: &CliStreamManager, program: PathBuf, beat: &Path) -> (tokio::task::JoinHandle<()>, Events) {
+            let events = Events::default();
+            let seen = events.clone();
+            let channel = Channel::new(move |message| {
+                if let tauri::ipc::InvokeResponseBody::Json(text) = message {
+                    seen.lock().unwrap().extend(serde_json::from_str::<CliStreamEvent>(&text));
+                }
+                Ok(())
+            });
+            let stop = manager.begin("chat").unwrap();
+            let manager = manager.clone();
+            let chat = tokio::spawn(async move {
+                let mut command = Command::new(program);
+                command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                stream_program(&manager, "chat", &mut command, stop, &channel).await;
+            });
+            for _ in 0..400 {
+                if size(beat) > 3 {
+                    return (chat, events);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("what the assistant started never ran: {:?}", events.lock().unwrap());
+        }
+
+        async fn assert_ended(beat: &Path) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let before = size(beat);
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(size(beat), before, "what the assistant started is still going");
+        }
+
+        const STAYS: &str = "ping -n 60 127.0.0.1 >nul";
+
+        #[tokio::test]
+        async fn stop_and_a_reload_end_the_program_and_what_it_started() {
+            for end in [CliStreamManager::page_reloading, |manager: &CliStreamManager| manager.cancel("chat")] {
+                let dir = tempfile::tempdir().unwrap();
+                let manager = CliStreamManager::default();
+                let (program, beat) = assistant(dir.path(), STAYS);
+                let (chat, events) = start(&manager, program, &beat).await;
+                end(&manager);
+                tokio::time::timeout(Duration::from_secs(10), chat).await.expect("no answer").unwrap();
+                assert!(
+                    matches!(events.lock().unwrap().last(), Some(CliStreamEvent::Error { message }) if message == "cancelled"),
+                    "events: {:?}",
+                    events.lock().unwrap()
+                );
+                assert_ended(&beat).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn the_exit_ends_the_program_and_what_it_started() {
+            let dir = tempfile::tempdir().unwrap();
+            let manager = CliStreamManager::default();
+            let (program, beat) = assistant(dir.path(), STAYS);
+            let (chat, _) = start(&manager, program, &beat).await;
+            let leaving = manager.clone();
+            let took = std::time::Instant::now();
+            std::thread::spawn(move || leaving.on_run_event(&tauri::RunEvent::Exit));
+            tokio::time::timeout(Duration::from_secs(10), chat).await.expect("no answer").unwrap();
+            assert!(took.elapsed() < Duration::from_secs(5), "{:?}", took.elapsed());
+            assert_ended(&beat).await;
+            assert!(manager.begin("later").is_none(), "a program can still start");
+        }
+
+        /// What it started keeps the output open.
+        #[tokio::test]
+        async fn a_program_that_ends_is_answered_and_leaves_nobody_behind() {
+            for (code, is_done) in [(0, true), (3, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let manager = CliStreamManager::default();
+                // It stays until the test saw what it started.
+                let (program, beat) = assistant(dir.path(), &format!("ping -n 4 127.0.0.1 >nul\nexit {code}"));
+                let (chat, events) = start(&manager, program, &beat).await;
+                tokio::time::timeout(Duration::from_secs(20), chat).await.expect("no answer").unwrap();
+                let events = events.lock().unwrap().clone();
+                assert!(matches!(&events[0], CliStreamEvent::Line { line } if line == "first"), "events: {events:?}");
+                assert_eq!(matches!(events.last(), Some(CliStreamEvent::Done)), is_done, "events: {events:?}");
+                assert_ended(&beat).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    mod hang {
+        use super::*;
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        use tauri::{async_runtime::block_on, test::mock_app, Manager};
+
+        /// The fake assistant: one line, then it stays (or ends), and what it
+        /// started stays too. `mode` is `stubborn`, `leaves`, `leaves-fail`,
+        /// `leaves-asked` (what it started ends by SIGTERM), `leaves-open`
+        /// (what it started keeps the outputs) or `flood`. The
+        /// numbers go to `pids` in `place`.
+        fn fake_assistant(mode: &str, place: &Path) -> PathBuf {
+            std::fs::create_dir_all(place).unwrap();
+            let script = place.join("assistant.sh");
+            // `leaves-asked` is the only one whose helper ends by SIGTERM.
+            let trap = if mode == "leaves-asked" {
+                ""
+            } else {
+                "trap '' TERM INT HUP; "
+            };
+            let outputs = if mode == "leaves-open" { "" } else { " >/dev/null 2>&1" };
+            let body = format!(
+                "#!/bin/sh\nplace='{place}'\nmkdir -p \"$place\"\n\
+                 ( {trap}echo $$ > \"$place/child.pid\"; \
+                   while :; do echo x >> \"$place/child-beat\"; sleep 0.02; done ){outputs} &\n\
+                 echo $$ > \"$place/leader.pid\"\n\
+                 printf '%s %s' \"$$\" \"$!\" > \"$place/pids\"\n\
+                 echo '{{\"type\":\"line\"}}'\n\
+                 case {mode} in\n\
+                   stubborn) trap '' TERM INT HUP; while :; do sleep 0.05; done ;;\n\
+                   leaves | leaves-asked | leaves-open) exit 0 ;;\n\
+                   leaves-fail) exit 3 ;;\n\
+                   flood) head -c 200000 /dev/zero | tr '\\0' 'x' >&2; \
+                     echo '{{\"type\":\"more\"}}'; exit 0 ;;\n\
+                 esac\n",
+                place = place.display(),
+                mode = mode,
+                outputs = outputs,
+                trap = trap,
+            );
+            let mut file = std::fs::File::create(&script).unwrap();
+            file.write_all(body.as_bytes()).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script
+        }
+
+        fn start_chat(
+            app: &tauri::AppHandle<tauri::test::MockRuntime>,
+            script: &Path,
+            call_id: &str,
+        ) -> (
+            std::sync::mpsc::Receiver<()>,
+            Arc<Mutex<Vec<CliStreamEvent>>>,
+        ) {
+            let events: Arc<Mutex<Vec<CliStreamEvent>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen = events.clone();
+            let channel = Channel::new(move |message| {
+                if let tauri::ipc::InvokeResponseBody::Json(text) = message {
+                    if let Ok(event) = serde_json::from_str::<CliStreamEvent>(&text) {
+                        seen.lock().unwrap().push(event);
+                    }
+                }
+                Ok(())
+            });
+            let request = CliChatRequest {
+                provider: "claude-cli".to_string(),
+                model: "fake".to_string(),
+                system: None,
+                messages: vec![CliMessage {
+                    role: "user".to_string(),
+                    content: "hi".to_string(),
+                }],
+                path_override: Some(script.to_str().unwrap().to_string()),
+            };
+            let handle = app.clone();
+            let call_id = call_id.to_string();
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                block_on(cli_chat_stream(handle.state(), request, call_id, channel)).unwrap();
+                let _ = done.send(());
+            });
+            (finished, events)
+        }
+
+        /// Waits for a chat to answer, or fails: a chat that never answers
+        /// is the defect these tests look for.
+        fn wait_stream(finished: &std::sync::mpsc::Receiver<()>) {
+            finished
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("the chat never answered");
+        }
+
+        fn until_pids(place: &Path) -> (u32, u32) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if let Ok(text) = std::fs::read_to_string(place.join("pids")) {
+                    let mut parts = text.split_whitespace();
+                    if let (Some(leader), Some(child)) = (parts.next(), parts.next()) {
+                        return (leader.parse().unwrap(), child.parse().unwrap());
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let entries: Vec<_> = std::fs::read_dir(place)
+                .map(|entries| entries.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            panic!("the fake assistant never ran in {} ({entries:?})", place.display());
+        }
+
+        fn alive(pid: u32) -> bool {
+            // SAFETY: signal 0 asks only; nothing is sent.
+            unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+        }
+
+        fn until_gone(pid: u32, what: &str) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while alive(pid) {
+                assert!(std::time::Instant::now() < deadline, "{what} is still alive");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+
+        /// Nothing of a chat is left: by its numbers when it wrote them, and
+        /// by its beat when it did not get that far. The end may have come
+        /// before the program wrote its numbers.
+        fn assert_nothing_left(place: &Path) {
+            std::thread::sleep(std::time::Duration::from_millis(1_500));
+            if let Ok(text) = std::fs::read_to_string(place.join("pids")) {
+                for pid in text.split_whitespace() {
+                    until_gone(pid.parse().unwrap(), "a program of the chat");
+                }
+            }
+            let beat = || {
+                std::fs::metadata(place.join("child-beat")).map_or(0, |file| file.len())
+            };
+            let before = beat();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(beat(), before, "what it started is still going");
+        }
+
+        fn app() -> tauri::AppHandle<tauri::test::MockRuntime> {
+            let app = mock_app();
+            app.manage(CliStreamManager::default());
+            app.handle().clone()
+        }
+
+        fn manager(app: &tauri::AppHandle<tauri::test::MockRuntime>) -> CliStreamManager {
+            app.state::<CliStreamManager>().inner().clone()
+        }
+
+        fn cancel(app: &tauri::AppHandle<tauri::test::MockRuntime>, call_id: &str) {
+            block_on(cli_chat_cancel(app.state(), call_id.to_string())).unwrap();
+        }
+
+        fn has_done(events: &Arc<Mutex<Vec<CliStreamEvent>>>) -> bool {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, CliStreamEvent::Done))
+        }
+
+        fn has_error(events: &Arc<Mutex<Vec<CliStreamEvent>>>, message: &str) -> bool {
+            events.lock().unwrap().iter().any(|e| matches!(
+                e,
+                CliStreamEvent::Error { message: got } if got == message
+            ))
+        }
+
+        /// [E3] Stop ends the program and what it started, and the chat is
+        /// answered at once: the ending runs on after the answer.
+        #[test]
+        fn stop_ends_the_program_and_what_it_started_at_once() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("stubborn", &place);
+            let (thread, events) = start_chat(&app, &script, "stop");
+            let (leader, child) = until_pids(&place);
+            assert!(alive(leader) && alive(child));
+            let answered = std::time::Instant::now();
+            cancel(&app, "stop");
+            wait_stream(&thread);
+            assert!(
+                answered.elapsed() < std::time::Duration::from_millis(500),
+                "the answer waited for the program to be gone: {:?}",
+                answered.elapsed()
+            );
+            assert!(has_error(&events, "cancelled"), "events: {:?}", events.lock().unwrap());
+            until_gone(leader, "the leader");
+            until_gone(child, "what it started");
+        }
+
+        /// [E1] The exit comes right after a "Stop": it still waits for the
+        /// program, which nobody else would end once the app is gone.
+        #[test]
+        fn the_exit_right_after_a_stop_leaves_nobody_behind() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("stubborn", &place);
+            let (thread, _) = start_chat(&app, &script, "stop-exit");
+            let (leader, child) = until_pids(&place);
+            cancel(&app, "stop-exit");
+            wait_stream(&thread);
+            assert!(alive(child), "it ended before the exit: this proves nothing");
+            manager(&app).on_run_event(&tauri::RunEvent::Exit);
+            // What was killed does nothing more, although its number can still
+            // be seen for a moment. Not waited for, it goes on for half a second.
+            let beat = || std::fs::metadata(place.join("child-beat")).unwrap().len();
+            let before = beat();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(beat(), before, "the exit did not wait");
+            until_gone(leader, "the leader");
+            until_gone(child, "what it started");
+        }
+
+        /// [E1] The person leaves the app during an answer: the program and
+        /// what it started are gone a few seconds later, and no other one
+        /// starts.
+        #[test]
+        fn the_exit_ends_the_program_and_what_it_started() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("stubborn", &place);
+            let (thread, events) = start_chat(&app, &script, "exit");
+            let (leader, child) = until_pids(&place);
+            assert!(alive(leader) && alive(child));
+            let start = std::time::Instant::now();
+            manager(&app).on_run_event(&tauri::RunEvent::Exit);
+            assert!(start.elapsed() < std::time::Duration::from_secs(4), "{:?}", start.elapsed());
+            wait_stream(&thread);
+            assert!(has_error(&events, "cancelled"));
+            until_gone(leader, "the leader");
+            until_gone(child, "what it started");
+            // Nothing starts any more.
+            let (thread, events) = start_chat(&app, &script, "after-exit");
+            wait_stream(&thread);
+            assert!(has_error(&events, "the app is leaving"));
+        }
+
+        /// [E2] The page loads again during an answer: the programs of the
+        /// old page end, with what they started; the new page's do not.
+        #[test]
+        fn the_reload_ends_the_old_page_and_not_the_new_one() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let first_place = folder.path().join("first");
+            let first = fake_assistant("stubborn", &first_place);
+            let (thread, events) = start_chat(&app, &first, "reload-first");
+            let (leader, child) = until_pids(&first_place);
+            assert!(alive(leader) && alive(child));
+            manager(&app).page_reloading();
+            wait_stream(&thread);
+            assert!(has_error(&events, "cancelled"));
+            until_gone(leader, "the leader");
+            until_gone(child, "what it started");
+            let second_place = folder.path().join("second");
+            let second = fake_assistant("stubborn", &second_place);
+            let (thread, _) = start_chat(&app, &second, "reload-second");
+            let (leader, child) = until_pids(&second_place);
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            assert!(alive(leader) && alive(child), "the new page's program ended");
+            cancel(&app, "reload-second");
+            wait_stream(&thread);
+            until_gone(leader, "the leader");
+            until_gone(child, "what it started");
+        }
+
+        /// [E4] A program that ends by itself leaves nobody behind, and the
+        /// answer still ends as before.
+        #[test]
+        fn a_program_that_ends_leaves_nobody_behind() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("leaves", &place);
+            let (thread, events) = start_chat(&app, &script, "leaves");
+            let (_, child) = until_pids(&place);
+            wait_stream(&thread);
+            assert!(has_done(&events), "events: {:?}", events.lock().unwrap());
+            until_gone(child, "what it started");
+        }
+
+        /// [E4] What the program started keeps its outputs open: the answer
+        /// ends with the program, and not with the last one that can write.
+        #[test]
+        fn a_program_that_ends_is_answered_although_its_output_stays_open() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("leaves-open", &place);
+            let (thread, events) = start_chat(&app, &script, "leaves-open");
+            let (_, child) = until_pids(&place);
+            wait_stream(&thread);
+            assert!(has_done(&events), "events: {:?}", events.lock().unwrap());
+            assert!(events.lock().unwrap().iter().any(|e| matches!(e, CliStreamEvent::Line { .. })));
+            until_gone(child, "what it started");
+        }
+
+        /// [E4] The same, by one that left the group and keeps the error
+        /// output: it is not ours to end, and the answer does not wait for it.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_program_that_ends_is_answered_although_another_group_has_its_error_output() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let script = folder.path().join("assistant.sh");
+            std::fs::write(&script, "#!/bin/sh\nsetsid sleep 20 >/dev/null &\necho '{}'\nsleep 0.2\nexit 0\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let start = std::time::Instant::now();
+            let (thread, events) = start_chat(&app, &script, "other-group");
+            wait_stream(&thread);
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+            assert!(has_done(&events), "events: {:?}", events.lock().unwrap());
+        }
+
+        fn assistant_of(folder: &Path, body: &str) -> PathBuf {
+            let script = folder.join("assistant.sh");
+            std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script
+        }
+
+        fn lines_of(events: &Arc<Mutex<Vec<CliStreamEvent>>>) -> Vec<String> {
+            let events = events.lock().unwrap();
+            let line = |event: &CliStreamEvent| match event {
+                CliStreamEvent::Line { line } => Some(line.clone()),
+                _ => None,
+            };
+            events.iter().filter_map(line).collect()
+        }
+
+        /// [E4] A line of 1 MB that comes in pieces, more than half a second
+        /// from its start to its end, after the program itself ended.
+        #[test]
+        fn a_long_line_that_comes_slowly_is_not_cut() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let script = assistant_of(
+                folder.path(),
+                "( i=0; while [ $i -lt 16 ]; do head -c 65536 /dev/zero | tr '\\0' 'x'; \
+                 sleep 0.08; i=$((i+1)); done; echo ) &\necho first",
+            );
+            let (thread, events) = start_chat(&app, &script, "long-line");
+            wait_stream(&thread);
+            let lengths: Vec<usize> = lines_of(&events).iter().map(String::len).collect();
+            assert!(lengths.iter().sum::<usize>() >= 16 * 65536, "lines of {lengths:?}");
+            assert!(has_done(&events));
+        }
+
+        /// [E4] What the program started writes for ever: the answer still ends.
+        #[test]
+        fn a_program_that_ends_is_answered_although_its_output_goes_on() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let script = assistant_of(
+                folder.path(),
+                "( while :; do echo more; sleep 0.05; done ) &\necho first",
+            );
+            let (thread, events) = start_chat(&app, &script, "goes-on");
+            wait_stream(&thread);
+            assert!(has_done(&events));
+        }
+
+        /// [E4] Lines as the reader of before gave them: with a letter of two
+        /// bytes cut in the middle, the end of Windows, and a last one without end.
+        #[test]
+        fn the_lines_come_whole() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let script = assistant_of(
+                folder.path(),
+                "printf 'a\\303'; sleep 0.1; printf '\\251\\n\\nb\\r\\nlast'",
+            );
+            let (thread, events) = start_chat(&app, &script, "whole");
+            wait_stream(&thread);
+            assert_eq!(lines_of(&events), ["aé", "", "b", "last"]);
+            assert!(has_done(&events));
+        }
+
+        /// [E7] Once the program was collected its number can be of another one.
+        #[test]
+        fn nothing_is_signalled_after_a_program_that_ended_was_collected() {
+            static KILLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            fn count(_group: libc::pid_t) {
+                KILLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            block_on(async {
+                let mut command = Command::new("true");
+                ProcessTree::configure(&mut command);
+                let mut tree = ProcessTree::with_killpg(count);
+                let mut child = command.spawn().unwrap();
+                tree.attach(&child).unwrap();
+                assert!(end_natural(&mut tree, &mut child).await.unwrap().success());
+            });
+            assert_eq!(KILLS.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
+
+        /// [E4] The same, with an error code.
+        #[test]
+        fn a_program_that_ends_with_an_error_leaves_nobody_behind() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("leaves-fail", &place);
+            let (thread, events) = start_chat(&app, &script, "leaves-fail");
+            let (_, child) = until_pids(&place);
+            wait_stream(&thread);
+            assert!(
+                events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e, CliStreamEvent::Error { message } if message.contains("exit status: 3"))),
+                "events: {:?}",
+                events.lock().unwrap()
+            );
+            until_gone(child, "what it started");
+        }
+
+        /// [E6] A program that writes a lot in its error output does not
+        /// stop: the output is read from the start.
+        #[test]
+        fn a_lot_of_error_output_does_not_stop_the_program() {
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("flood", &place);
+            let (thread, events) = start_chat(&app, &script, "flood");
+            wait_stream(&thread);
+            assert!(has_done(&events), "events: {:?}", events.lock().unwrap());
+        }
+
+        /// [E5] After a cancel nothing starts. There is no such program: an
+        /// attempt to start it would answer with that.
+        #[test]
+        fn a_cancel_before_the_start_starts_nothing() {
+            let app = app();
+            let manager = manager(&app);
+            let stop = manager.begin("nothing").unwrap();
+            manager.cancel("nothing");
+            let events: Arc<Mutex<Vec<CliStreamEvent>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen = events.clone();
+            let channel = Channel::new(move |message| {
+                if let tauri::ipc::InvokeResponseBody::Json(text) = message {
+                    seen.lock().unwrap().extend(serde_json::from_str::<CliStreamEvent>(&text));
+                }
+                Ok(())
+            });
+            let mut cmd = Command::new("/no/such/program");
+            block_on(stream_program(&manager, "nothing", &mut cmd, stop, &channel));
+            let events = events.lock().unwrap();
+            assert!(
+                matches!(&events[..], [CliStreamEvent::Error { message }] if message == "cancelled"),
+                "events: {events:?}"
+            );
+            assert!(manager.calls.borrow().calls.is_empty());
+        }
+
+        /// [E5] The cancel comes before the program starts (after the
+        /// registration): nothing of it is left.
+        #[test]
+        fn a_cancel_before_the_start_ends_the_program() {
+            let app = app();
+            let manager = manager(&app);
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("stubborn", &place);
+            let stop = manager.begin("before").unwrap();
+            manager.cancel("before");
+            let events: Arc<Mutex<Vec<CliStreamEvent>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen = events.clone();
+            let channel = Channel::new(move |message| {
+                if let tauri::ipc::InvokeResponseBody::Json(text) = message {
+                    if let Ok(event) = serde_json::from_str::<CliStreamEvent>(&text) {
+                        seen.lock().unwrap().push(event);
+                    }
+                }
+                Ok(())
+            });
+            let request = CliChatRequest {
+                provider: "claude-cli".to_string(),
+                model: "fake".to_string(),
+                system: None,
+                messages: vec![CliMessage {
+                    role: "user".to_string(),
+                    content: "hi".to_string(),
+                }],
+                path_override: Some(script.to_str().unwrap().to_string()),
+            };
+            let mut cmd = build_chat_command(&request, &script.to_string_lossy()).unwrap();
+            block_on(stream_program(&manager, "before", &mut cmd, stop, &channel));
+            assert!(has_error(&events, "cancelled"));
+            assert_nothing_left(&place);
+            assert!(manager.calls.borrow().calls.is_empty());
+        }
+
+        /// [E5] The cancel comes while the program starts: registered, but
+        /// the program is still starting. Whatever the order, the program
+        /// is gone and the chat is answered.
+        #[test]
+        fn a_cancel_while_it_starts_ends_the_program() {
+            for _ in 0..5 {
+                let app = app();
+                let folder = tempfile::tempdir().unwrap();
+                let place = folder.path().join("run");
+                let script = fake_assistant("stubborn", &place);
+                let (thread, events) = start_chat(&app, &script, "during");
+                // Cancel as soon as it is registered, before it reads.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !manager(&app).calls.borrow().calls.contains_key("during") {
+                    assert!(std::time::Instant::now() < deadline, "never registered");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                cancel(&app, "during");
+                wait_stream(&thread);
+                assert!(has_error(&events, "cancelled"));
+                assert_nothing_left(&place);
+            }
+        }
+
+        /// [E7] A program the app did not start is never signalled: a
+        /// stubborn program in its own group keeps going while a chat ends.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_program_the_app_did_not_start_is_not_signalled() {
+            use std::os::unix::process::CommandExt;
+            let app = app();
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("leaves", &place);
+            let outside = folder.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            let mut other = crate::child_env::command("/bin/sh")
+                .args([
+                    "-c",
+                    &format!(
+                        "trap '' TERM; while :; do echo x >> '{}'; sleep 0.02; done",
+                        outside.join("beat").display()
+                    ),
+                ])
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let beats = |place: &Path| {
+                std::fs::metadata(place.join("beat")).map_or(0, |file| file.len())
+            };
+            let before = beats(&outside);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(beats(&outside) > before, "the outside program never ran");
+            let (thread, events) = start_chat(&app, &script, "outside");
+            wait_stream(&thread);
+            assert!(has_done(&events));
+            let before = beats(&outside);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(beats(&outside) > before, "the outside program was signalled");
+            // Only this test's program: its own group.
+            unsafe {
+                libc::killpg(other.id() as libc::pid_t, libc::SIGKILL);
+            }
+            let _ = other.wait();
+        }
+
+        /// [E3] `end_tree` ends the program and what it started. The tree
+        /// is still held here, so the drop cannot do it for the test.
+        #[tokio::test]
+        async fn end_tree_ends_the_program_and_what_it_started() {
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("stubborn", &place);
+            let mut command = build_chat_command(
+                &CliChatRequest {
+                    provider: "claude-cli".to_string(),
+                    model: "fake".to_string(),
+                    system: None,
+                    messages: vec![],
+                    path_override: Some(script.to_str().unwrap().to_string()),
+                },
+                &script.to_string_lossy(),
+            )
+            .unwrap();
+            ProcessTree::configure(&mut command);
+            let mut tree = ProcessTree::new().unwrap();
+            let mut child = command.spawn().unwrap();
+            tree.attach(&child).unwrap();
+            let (leader, child_pid) = until_pids(&place);
+            assert!(end_tree(&mut tree, &mut child, ASKED, MARGIN).await.is_ok());
+            until_gone(leader, "the leader");
+            until_gone(child_pid, "what it started");
+        }
+
+        /// [E4] `end_natural` ends what a program that ended left behind,
+        /// and keeps its exit status. The tree is still held here.
+        #[tokio::test]
+        async fn end_natural_ends_what_a_program_left_behind() {
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("leaves", &place);
+            let mut command = build_chat_command(
+                &CliChatRequest {
+                    provider: "claude-cli".to_string(),
+                    model: "fake".to_string(),
+                    system: None,
+                    messages: vec![],
+                    path_override: Some(script.to_str().unwrap().to_string()),
+                },
+                &script.to_string_lossy(),
+            )
+            .unwrap();
+            ProcessTree::configure(&mut command);
+            let mut tree = ProcessTree::new().unwrap();
+            let mut child = command.spawn().unwrap();
+            tree.attach(&child).unwrap();
+            let (_, child_pid) = until_pids(&place);
+            let status = end_natural(&mut tree, &mut child).await.unwrap();
+            assert!(status.success());
+            until_gone(child_pid, "what it started");
+        }
+
+        /// [E7] Once the leader was collected, its group is never signalled:
+        /// the number may be another program's by then. What it left behind
+        /// ends by SIGTERM, so a stray ask would take it too.
+        #[tokio::test]
+        async fn end_tree_signals_nothing_after_the_leader_was_collected() {
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().join("run");
+            let script = fake_assistant("leaves-asked", &place);
+            let mut command = build_chat_command(
+                &CliChatRequest {
+                    provider: "claude-cli".to_string(),
+                    model: "fake".to_string(),
+                    system: None,
+                    messages: vec![],
+                    path_override: Some(script.to_str().unwrap().to_string()),
+                },
+                &script.to_string_lossy(),
+            )
+            .unwrap();
+            ProcessTree::configure(&mut command);
+            let mut tree = ProcessTree::new().unwrap();
+            let mut child = command.spawn().unwrap();
+            tree.attach(&child).unwrap();
+            let (leader, helper) = until_pids(&place);
+            assert!(crate::process_tree::leader_exited_blocking(leader as _));
+            // Somebody else collects it: the group id proves nothing any more.
+            assert!(child.wait().await.unwrap().success());
+            let _ = end_tree(&mut tree, &mut child, ASKED, MARGIN).await;
+            // A shell answers a signal only when its `sleep` ends.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let still_there = alive(helper);
+            // Clean up whatever the end left, even when it is the defect.
+            unsafe {
+                libc::kill(helper as libc::pid_t, libc::SIGKILL);
+            }
+            assert!(still_there, "what it started was signalled after the leader was collected");
+        }
     }
 }

@@ -18,6 +18,7 @@
 //! of COM are refused there. A thread makes them, through the event loop.
 use crate::{
     ai_mcp::McpManager,
+    cli_agent::CliStreamManager,
     system_quit::{Answer, SystemQuit, TAO_WINDOW},
     warning::warn,
 };
@@ -160,7 +161,11 @@ unsafe extern "system" fn on_message(
             write_the_last_text(app);
             // Windows gives five seconds, of which the text took two at most. The job
             // of each server ends it anyway when the process ends (`process_tree.rs`).
+            // The two endings run at the same time.
+            let handle = app.clone();
+            let cli = std::thread::spawn(move || handle.state::<CliStreamManager>().session_ends());
             app.state::<McpManager>().session_ends();
+            let _ = cli.join();
         }
         (WM_NCDESTROY, _) => {
             // SAFETY: the same window and procedure as in `watch`.

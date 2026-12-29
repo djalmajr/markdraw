@@ -16,7 +16,7 @@ mkdir -p packages/core/__coverage__
 
 # ─── Bun coverage (packages/core) ───────────────────────────────────────────
 
-BUN_OUT=$(cd packages/core && bun test --coverage --coverage-reporter=text 2>&1 || true)
+BUN_OUT=$(cd packages/core && bun test --conditions browser --coverage --coverage-reporter=text 2>&1 || true)
 BUN_LINE=$(echo "$BUN_OUT" | awk '/^All files/ { print $5; exit }')
 BUN_FUNC=$(echo "$BUN_OUT" | awk '/^All files/ { print $3; exit }')
 
