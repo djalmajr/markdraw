@@ -5,6 +5,8 @@ import * as m from "@markdraw/i18n";
 // the seams, so the module is replaced before crash-recovery loads it.
 mock.module("@markdraw/ui/components/confirm-dialog.tsx", () => ({
   confirm: async () => false,
+  isConfirmOpen: () => false,
+  onConfirmSettled: () => () => {},
 }));
 mock.module("@markdraw/ui/components/ui/toast.tsx", () => ({
   showToast: () => {},
@@ -109,6 +111,28 @@ describe("checkCrashRecoveries", () => {
     }
     await Promise.all([first, second]);
     expect(order).toEqual(["one asked", "one answered", "two asked"]);
+  });
+
+  it("an open question stays, and ours comes after its answer", async () => {
+    let open = true;
+    let settled: (() => void) | undefined;
+    const asked: string[] = [];
+    const check = checkCrashRecoveries("/ws", async () => {}, {
+      find: async () => [recovery("notes.md")],
+      ask: async (options) => { asked.push(options.description ?? ""); return false; },
+      isDialogOpen: () => open,
+      onDialogSettled: (listener) => { settled = listener; return () => { settled = undefined; }; },
+    });
+    // The question does not start while another dialog is open.
+    for (let waited = 0; settled === undefined && waited < 2_000; waited += 10) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(settled).toBeDefined();
+    expect(asked).toEqual([]);
+    open = false;
+    settled?.();
+    await check;
+    expect(asked).toEqual([m.crash_recovery_message({ name: "notes.md" })]);
   });
 
   it("a failed find asks about nothing", async () => {

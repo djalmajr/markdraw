@@ -1,5 +1,5 @@
 import * as m from "@markdraw/i18n";
-import { confirm } from "@markdraw/ui/components/confirm-dialog.tsx";
+import { confirm, isConfirmOpen, onConfirmSettled } from "@markdraw/ui/components/confirm-dialog.tsx";
 import { showToast } from "@markdraw/ui/components/ui/toast.tsx";
 import { invoke } from "./chaos-invoke.ts";
 
@@ -18,7 +18,11 @@ export async function findCrashRecoveries(root: string): Promise<CrashRecovery[]
 
 /** Recover one pair. Answers the document's path. */
 export async function recoverCrashedSave(recovery: CrashRecovery): Promise<string> {
-  return await invoke<string>("recover_crashed_save", { new: recovery.new, old: recovery.old });
+  return await invoke<string>("recover_crashed_save", {
+    new: recovery.new,
+    old: recovery.old,
+    document: recovery.document,
+  });
 }
 
 const fileName = (path: string) => path.replace(/\\/g, "/").split("/").pop() ?? path;
@@ -28,6 +32,26 @@ interface CheckSeams {
   ask?: typeof confirm;
   recover?: typeof recoverCrashedSave;
   tell?: (title: string) => void;
+  isDialogOpen?: typeof isConfirmOpen;
+  onDialogSettled?: typeof onConfirmSettled;
+}
+
+/** Wait while a confirmation is open, so this question never replaces
+ *  another one (a new dialog gives the safe answer to the one it
+ *  replaces). Asks when it ends. */
+async function waitForNoDialog(
+  isOpen: () => boolean,
+  onSettled: (listener: () => void) => () => void,
+): Promise<void> {
+  if (!isOpen()) return;
+  await new Promise<void>((resolve) => {
+    const unsubscribe = onSettled(() => {
+      if (!isOpen()) {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
 }
 
 /** One question at a time for the whole app: folders that open together
@@ -57,6 +81,8 @@ async function checkOne(
   const find = seams.find ?? findCrashRecoveries;
   const ask = seams.ask ?? confirm;
   const recover = seams.recover ?? recoverCrashedSave;
+  const isDialogOpen = seams.isDialogOpen ?? isConfirmOpen;
+  const onDialogSettled = seams.onDialogSettled ?? onConfirmSettled;
   const tell = seams.tell ?? ((title: string) => showToast({ title, variant: "error", duration: 8000 }));
   let recoveries: CrashRecovery[];
   try {
@@ -65,6 +91,7 @@ async function checkOne(
     return;
   }
   for (const recovery of recoveries) {
+    await waitForNoDialog(isDialogOpen, onDialogSettled);
     const accepted = await ask({
       title: m.crash_recovery_title(),
       description: m.crash_recovery_message({ name: fileName(recovery.document) }),

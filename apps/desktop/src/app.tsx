@@ -1772,7 +1772,7 @@ export function App() {
     onActivateTab: (tabId) => { void handleActivateTab(tabId); },
     onOpenHistoryTab: (entry, rootId) => { void tabActions.openFile(entry, rootId, true, false); },
     onOpenFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
-    onOpenFolder: (path) => openFolderPath(path),
+    onOpenFolder: (path) => folder.openFolderPath(path),
     confirm,
   });
 
@@ -1904,17 +1904,12 @@ export function App() {
       console.error("Could not close workspace: MCP authorization update failed", error);
       showToast({ title: m.tree_close_refused({ name: folder.getPathName(rootId) }), variant: "error", duration: 8000 });
     },
-  });
-
-  /** Open a folder, then ask about any save a crash left without its name. */
-  async function openFolderPath(path: string): Promise<boolean> {
-    const opened = await folder.openFolderPath(path);
-    if (opened) {
-      const root = path.replace(/\\/g, "/");
+    // Every way a folder opens publishes through here, so the check
+    // for a save a crash left without its name runs on each of them.
+    onRootOpened: (root) => {
       void checkCrashRecoveries(root, (id) => folder.refreshRoot(id));
-    }
-    return opened;
-  }
+    },
+  });
 
   function toggleShowHiddenEntries() {
     const includeHiddenEntries = !state.showHiddenEntries();
@@ -1923,7 +1918,7 @@ export function App() {
   }
 
   setupTauriDnd({
-    addRoot: openFolderPath,
+    addRoot: folder.openFolderPath,
     openFile: (entry, rootId, pinned, pushHistory) => tabActions.openFile(entry, rootId, pinned, pushHistory),
     state,
   });
@@ -1932,7 +1927,7 @@ export function App() {
   // from outside (avoids the native open-dialog when AI agents test the app).
   if (import.meta.env.DEV) {
     (window as unknown as { __DEV__?: Record<string, unknown> }).__DEV__ = {
-      openFolder: openFolderPath,
+      openFolder: folder.openFolderPath,
       startCreate: (parentPath: string, rootId: string, kind: "file" | "folder") =>
         state.setCreatingAt({ parentPath, rootId, kind }),
       toggleShowAllFiles: () => state.setShowAllFiles((v) => !v),
@@ -2314,7 +2309,7 @@ export function App() {
       // Hidden or ignored there: only a workspace of its own can show it.
       if (rootId === dirPath) return await notListed();
     }
-    if (!(await openFolderPath(dirPath))) return "unopened";
+    if (!(await folder.openFolderPath(dirPath))) return "unopened";
     const entryNow = () => state.findEntryByPath(path.slice(dirPath.length + 1), dirPath);
     let entry = entryNow();
     if (!entry) {
@@ -2330,13 +2325,7 @@ export function App() {
   // `runColdStart`; the tab restores it settles are `sessionRestores` below.
   onSettled(() => {
     void runColdStart({
-      restoreOpenRoots: async () => {
-        const reopened = await folder.restoreOpenRoots();
-        for (const root of reopened) {
-          void checkCrashRecoveries(root, (id) => folder.refreshRoot(id));
-        }
-        return reopened;
-      },
+      restoreOpenRoots: () => folder.restoreOpenRoots(),
       giveBackUnsaved: async () => {
         const kept = await unsavedBack.kept;
         if (safeOpening || !kept) return;
@@ -2434,7 +2423,7 @@ export function App() {
   }
 
   async function handleOpenRecentFolder(path: string) {
-    const opened = await openFolderPath(path);
+    const opened = await folder.openFolderPath(path);
     if (!opened) {
       state.handleRemoveRecentFolder(path);
     }
@@ -2796,7 +2785,7 @@ export function App() {
       rootName: recentFile.rootName,
       rootPath: recentFile.rootPath,
     });
-    const opened = await openFolderPath(recentFile.rootPath);
+    const opened = await folder.openFolderPath(recentFile.rootPath);
     setOpenedFolder(null); // the person opens the file, not its folder
     if (!opened) {
       state.handleRecentFileFailed(recentFile.rootPath, recentFile.path);

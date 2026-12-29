@@ -359,14 +359,19 @@ fn unchanged(real: &Path, old: Option<&File>) -> Result<(), Stop> {
 }
 
 fn create(folder: &Path, private: bool, document: Option<&OsStr>) -> Result<(Temporary, File), Stop> {
+    create_with(folder, private, document, |options, path| options.open(path))
+}
+
+fn create_with(
+    folder: &Path,
+    private: bool,
+    document: Option<&OsStr>,
+    mut open: impl FnMut(&mut OpenOptions, &Path) -> io::Result<File>,
+) -> Result<(Temporary, File), Stop> {
     let mut random = [0u8; ID_LENGTH / 2];
     getrandom::fill(&mut random).map_err(|e| Stop::Failed(io::Error::other(e.to_string())))?;
     let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let path = folder.join(temporary_name(
-        &id,
-        document.and_then(OsStr::to_str),
-        NEW,
-    ));
+    let named = document.and_then(OsStr::to_str);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     // Until it gets the permissions of the old file, nobody else reads it. A
@@ -377,8 +382,20 @@ fn create(folder: &Path, private: bool, document: Option<&OsStr>) -> Result<(Tem
     }
     #[cfg(not(unix))]
     let _ = private;
-    match options.open(&path) {
+    let path = folder.join(temporary_name(&id, named, NEW));
+    match open(&mut options, &path) {
         Ok(file) => Ok((Temporary(path), file)),
+        // Some folders take names shorter than the 255 `fits` knows
+        // (an encrypted folder on Linux takes 143 bytes): a save that
+        // worked before must not fail over the longer name. Try once
+        // with the short, anonymous name of before.
+        Err(error) if error.kind() == ErrorKind::InvalidFilename && named.is_some() => {
+            let short = folder.join(temporary_name(&id, None, NEW));
+            match open(&mut options, &short) {
+                Ok(file) => Ok((Temporary(short), file)),
+                Err(error) => Err(error.into()),
+            }
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -503,7 +520,7 @@ fn cannot_flush(error: &io::Error) -> bool {
 }
 
 /// Not permitted, or not supported there.
-fn not_allowed(error: &io::Error) -> bool {
+pub(crate) fn not_allowed(error: &io::Error) -> bool {
     // macOS has two codes for "not supported", and `ErrorKind` knows one.
     #[cfg(unix)]
     if error.raw_os_error() == Some(libc::ENOTSUP) {
@@ -1022,6 +1039,86 @@ mod tests {
     }
 
     #[test]
+    fn an_emoji_document_name_fits_by_units_on_windows_and_bytes_elsewhere() {
+        let id = "0123456789abcdef";
+        // 36 fixed units/bytes: prefix 15 + id 16 + dash 1 + suffix 4.
+        // Windows counts UTF-16 units (an emoji is two), other systems
+        // count bytes (an emoji is four): 109/54 fit, one more does not.
+        #[cfg(windows)]
+        let (fits, over) = (109, 110);
+        #[cfg(not(windows))]
+        let (fits, over) = (54, 55);
+        let emoji = "🦀".repeat(fits);
+        assert_eq!(
+            temporary_name(id, Some(&emoji), NEW),
+            format!(".markdraw-save-{id}-{emoji}.tmp")
+        );
+        let emoji = "🦀".repeat(over);
+        assert_eq!(
+            temporary_name(id, Some(&emoji), NEW),
+            ".markdraw-save-0123456789abcdef.tmp"
+        );
+    }
+
+    #[test]
+    fn a_name_the_disk_refuses_tries_once_with_the_short_name() {
+        let dir = tempdir().unwrap();
+        let mut attempts: Vec<String> = Vec::new();
+        let mut calls = 0;
+        let (temporary, file) = create_with(
+            dir.path(),
+            false,
+            Some(OsStr::new("notes.md")),
+            |options, path| {
+                calls += 1;
+                attempts.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                if calls == 1 {
+                    // The system call's answer for a name that is too
+                    // long for this folder.
+                    #[cfg(unix)]
+                    let errno = libc::ENAMETOOLONG;
+                    #[cfg(windows)]
+                    let errno = 206; // ERROR_FILENAME_EXCED_RANGE
+                    #[cfg(not(any(unix, windows)))]
+                    let errno = 36;
+                    return Err(io::Error::from_raw_os_error(errno));
+                }
+                options.open(path)
+            },
+        )
+        .unwrap_or_else(|_| panic!("the short name accepts a new file"));
+        assert_eq!(calls, 2);
+        assert!(attempts[0].ends_with("-notes.md.tmp"), "{attempts:?}");
+        // The short name is the same id, anonymous: no document name.
+        let id = attempts[0].trim_start_matches(".markdraw-save-").split_once('-').unwrap().0;
+        assert_eq!(attempts[1], format!(".markdraw-save-{id}.tmp"));
+        assert_eq!(attempts[1], temporary.0.file_name().unwrap().to_string_lossy());
+        drop(file);
+        drop(temporary);
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_short_name_refused_too_is_an_error() {
+        let dir = tempdir().unwrap();
+        let mut calls = 0;
+        let result = create_with(dir.path(), false, Some(OsStr::new("notes.md")), |_options, _path| {
+            calls += 1;
+            #[cfg(unix)]
+            let errno = libc::ENAMETOOLONG;
+            #[cfg(windows)]
+            let errno = 206;
+            #[cfg(not(any(unix, windows)))]
+            let errno = 36;
+            Err(io::Error::from_raw_os_error(errno))
+        });
+        assert!(result.is_err());
+        // One retry only: the named name, then the short one.
+        assert_eq!(calls, 2);
+        assert_eq!(names(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_save_makes_a_named_temporary() {
         let dir = tempdir().unwrap();
         let Ok((temporary, _file)) =
@@ -1037,6 +1134,20 @@ mod tests {
         assert_eq!(parsed.document, Some("notes.md"));
         drop(temporary);
         assert_eq!(names(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_read_only_copy_stays_read_only_and_is_flushed() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("note.md");
+        fs::write(&source, "hi").unwrap();
+        let mut readonly = fs::metadata(&source).unwrap().permissions();
+        readonly.set_readonly(true);
+        fs::set_permissions(&source, readonly).unwrap();
+        let dest = dir.path().join("copied.md");
+        copy_file_flushed(&source, &dest).unwrap();
+        assert_eq!(read(&dest), "hi");
+        assert!(fs::metadata(&dest).unwrap().permissions().readonly());
     }
 
     #[test]
@@ -1508,18 +1619,6 @@ mod tests {
         }
 
         #[test]
-        fn a_read_only_copy_stays_read_only_and_is_flushed() {
-            let dir = tempdir().unwrap();
-            let source = dir.path().join("note.md");
-            fs::write(&source, "hi").unwrap();
-            chmod(&source, 0o444);
-            let dest = dir.path().join("copied.md");
-            copy_file_flushed(&source, &dest).unwrap();
-            assert_eq!(read(&dest), "hi");
-            assert_eq!(mode(&dest), 0o444);
-        }
-
-        #[test]
         fn a_copy_whose_flush_fails_leaves_no_destination() {
             let (dir, source) = folder_with_doc();
             let dest = dir.path().join("copied.md");
@@ -1529,6 +1628,24 @@ mod tests {
             assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
             assert!(!dest.exists());
             assert_eq!(read(&source), "old");
+        }
+
+        /// Another program has both hidden files open (an antivirus): the document
+        /// comes back all the same, and the old text is beside it.
+        #[test]
+        fn a_recovery_whose_hidden_files_cannot_go_away_is_a_recovery() {
+            let dir = tempdir().unwrap();
+            let new = dir.path().join(".markdraw-save-0123456789abcdef-notes.md.tmp");
+            let old = dir.path().join(".markdraw-save-0123456789abcdef-notes.md.bak");
+            fs::write(&new, "the new content").unwrap();
+            fs::write(&old, "the old content").unwrap();
+            let result = failing(libc::SYS_unlink, libc::EACCES, || {
+                crate::crash_recovery::recover(&new, &old)
+            });
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(read(&dir.path().join("notes.md")), "the new content");
+            assert_eq!(read(&dir.path().join("notes (before the save).md")), "the old content");
+            assert!(new.exists() && old.exists(), "the refusal was not real");
         }
 
         #[test]
