@@ -811,6 +811,21 @@ describe("one document in two panes: each pane tells about its own text", () => 
     expect(buttons(0)).toEqual(["Try again", "Save a copy…"]);
   });
 
+  it("the file renamed: the older text goes on telling the failure, with the new name (MRK-269)", async () => {
+    const app = await mountApp();
+    await open(app, notes);
+    await bothPanes(app);
+    refuse = () => DENIED;
+    await type("!", 0);
+    await focusPane(app, 1);
+    await type("?", 1);
+    await autosave();
+    await app.folder.handleRename(notes, ROOT, "renamed.md");
+    await settle();
+    expect([noticeText(0), noticeText(1)]).toEqual([deniedText("renamed.md"), deniedText("renamed.md")]);
+    expect([buttons(0), buttons(1)]).toEqual([["Save a copy…"], ["Try again", "Save a copy…"]]);
+  });
+
   it("the other pane, whose text is on the disk, shows nothing", async () => {
     const app = await failed();
     await bothPanes(app);

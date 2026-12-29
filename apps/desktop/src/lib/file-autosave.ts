@@ -48,9 +48,9 @@ export function createFileAutosave(
   onMoved: (from: AutosaveTarget, to: AutosaveTarget) => void = () => {},
 ) {
   const waiting = new Set<Waiting>();
-  /** How many edits there were. A signal, so that who shows something by their order follows it. */
-  const [edits, setEdits] = createSignal(0);
-  let lastEdit = 0;
+  let edits = 0;
+  /** Changes with the order of a tab, or with the tab of an order: who shows something by it follows. */
+  const [orders, setOrders] = createSignal(0);
 
   /** The tabs with a text that is not saved. `save` leaves a draft alone. */
   const unsaved = () => openCopiesWhere(state.paneManager.panes(), () => true)
@@ -68,7 +68,7 @@ export function createFileAutosave(
   /** The place of the last keystroke of a tab with unsaved text, among all of them. */
   const orderAt = ({ pane, tabId }: AutosaveTarget) =>
     [...waiting].find((entry) => entry.pane === pane && entry.tabId === tabId)?.order ?? 0;
-  const editOrder = (target: AutosaveTarget) => (edits(), orderAt(target));
+  const editOrder = (target: AutosaveTarget) => (orders(), orderAt(target));
 
   /** Does another tab have other text of the file, edited later, that will be
    *  saved? One that is held, or that came back from a page that ended, waits for
@@ -111,6 +111,8 @@ export function createFileAutosave(
       return { copies, between: inTransition() };
     },
     ({ copies, between }) => {
+      const before = edits;
+      let movedOne = false;
       const isNew = copies.filter(({ copy }) => ![...waiting].some((entry) => isOf(entry)(copy)));
       for (const entry of waiting) {
         if (copies.some(({ copy }) => isOf(entry)(copy))) continue;
@@ -120,6 +122,7 @@ export function createFileAutosave(
           const [{ copy }] = isNew.splice(moved, 1) as [(typeof isNew)[number]];
           const from = { pane: entry.pane, tabId: entry.tabId };
           Object.assign(entry, { pane: copy.pane, tabId: copy.tab.id });
+          movedOne = true;
           if (from.pane !== copy.pane) onMoved(from, { pane: copy.pane, tabId: copy.tab.id });
           // A save asked under the old name was refused.
           if (!entry.timer) start(entry);
@@ -147,7 +150,7 @@ export function createFileAutosave(
         const again = !entry.timer && (entry.saved !== saved || returned);
         Object.assign(entry, { text, saved, edited });
         // One that came back was not typed in this page.
-        if (typed && !copy.asItCame) entry.order = lastEdit += 1;
+        if (typed && !copy.asItCame) entry.order = edits += 1;
         if (typed || again) start(entry);
       }
       for (const { copy, kept } of copies) {
@@ -156,7 +159,7 @@ export function createFileAutosave(
         if (entry.waits && !waits) start(entry);
         entry.waits = waits;
       }
-      setEdits(lastEdit);
+      if (edits !== before || movedOne) setOrders((value) => value + 1);
     },
   );
 

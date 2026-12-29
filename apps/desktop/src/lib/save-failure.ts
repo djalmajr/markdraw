@@ -473,9 +473,10 @@ export function createSaveFailures(deps: SaveFailuresDeps) {
     own.sharedNotice ??= {
       text: () => {
         version();
-        const current = copyOf(deps.panes(), refOf({ pane, tab }));
-        const source = current && newerFailureOf(stateAt(pane, tabId!), current);
-        return source?.failure ? saveFailureText(baseName(tab.filePath), source.failure.error, deps.saveAs.platform) : "";
+        // `ref` follows a rename.
+        const current = copyOf(deps.panes(), own.ref);
+        const source = current && newerFailureOf(own, current);
+        return source?.failure ? saveFailureText(baseName(own.ref.path), source.failure.error, deps.saveAs.platform) : "";
       },
       // Writing the older text would erase the newer one: no "Try again".
       actions: [{ label: () => m.save_failed_copy(), run: () => { void saveCopy({ ...own.ref }); } }],
