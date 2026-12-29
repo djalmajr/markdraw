@@ -77,47 +77,71 @@ async function untilLoadsWait(app: App): Promise<void> {
 }
 
 /** The page answers again, with its panes on the screen. */
-async function pageBack(app: App): Promise<void> {
-  await until("the page to come back", READY_MS, () => app.read("return document.querySelector('[data-pane-index]') !== null;"));
+async function pageBack(app: App, limit = READY_MS): Promise<void> {
+  await until("the page to come back", limit, () => app.read("return document.querySelector('[data-pane-index]') !== null;"));
 }
 
 /** The first request found no page, and none comes back for longer than the app waits for
  *  it (`COMING_BACK` in `page_rule.rs`): each new page is ended before it asks for its
  *  text. The next request then finds a question of the system. `run` gets a function that
- *  presses one of its buttons, and one that lets the page come back. */
-async function withNoPage(app: App, request: () => Promise<void>, run: (press: (label: string) => Promise<void>, stopEnding: () => Promise<void>) => Promise<string>): Promise<string> {
+ *  presses one of its buttons, and one that ends the page one last time: the next load of
+ *  the app by itself is then sixteen seconds away or more, so a page that is there before
+ *  that comes from the button. */
+async function withNoPage(app: App, request: () => Promise<void>, run: (press: (label: string) => Promise<void>, endOnceMore: () => Promise<void>) => Promise<string>): Promise<string> {
   let isEnding = true;
+  let ended = 0;
   let failure: unknown;
   const ending = (async () => {
     while (isEnding && app.isRunning) {
-      app.endNewWebContent();
+      ended += app.endNewWebContent();
       await Bun.sleep(30);
     }
   })().catch((error) => { failure = error; });
-  const stopEnding = async () => {
+  const endOnceMore = async () => {
+    const before = ended;
+    await until("one more end of the page", 40_000, () => failure !== undefined || ended > before);
     isEnding = false;
     await ending;
     if (failure) throw failure;
   };
   try {
-    await Bun.sleep(300);
+    if (await question("Keep waiting", false)) throw new Error("a question is there from before: this proves nothing");
     await request();
     await Bun.sleep(11_000);
     if (!app.isRunning) throw new Error("the process ended with a text that is only in memory");
     await request();
-    await until("the question of the system", 15_000, () => question(app.pid, "Keep waiting", false));
+    try {
+      await until("the question of the system", 15_000, () => question("Keep waiting", false));
+    } catch (error) {
+      const png = resolve(app.file, "..", "..", "question.png");
+      await Bun.spawn(["screencapture", "-x", png]).exited;
+      throw new Error(`${(error as Error).message}; the questions of the system have ${await buttonsOnScreen()}`);
+    }
     if (!app.isRunning) throw new Error("the process ended with the question open");
-    return await run(async (label) => { await question(app.pid, label, true); }, stopEnding);
+    return await run(async (label) => { await question(label, true); }, endOnceMore);
   } finally {
     isEnding = false;
     await ending;
   }
 }
 
-/** Whether a window of the app has the button `label`, which this presses when asked to. */
-async function question(pid: number, label: string, press: boolean): Promise<boolean> {
-  const script = `const windows = Application("System Events").processes.whose({ unixId: ${pid} })[0].windows();
-    const button = windows.flatMap((each) => each.buttons()).find((each) => each.title() === ${JSON.stringify(label)});
+/** With no window of the app to belong to, a program of the system draws the question
+ *  (`CFUserNotificationDisplayAlert`, in `user_alert.rs` of `rfd`). It is not there before
+ *  the first one. */
+const BUTTONS = `const windows = Application("System Events").processes.whose({ name: "UserNotificationCenter" })().flatMap((each) => each.windows());
+    const buttons = windows.flatMap((each) => each.buttons());`;
+
+/** The names of the buttons, for the log of a failure. */
+async function buttonsOnScreen(): Promise<string> {
+  const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", `${BUTTONS}
+    JSON.stringify([windows.length, buttons.map((each) => each.title())]);`], { stdout: "pipe", stderr: "inherit" });
+  return (await new Response(child.stdout).text()).trim();
+}
+
+/** Whether a question of the system has the button `label`, which this presses when asked to. */
+async function question(label: string, press: boolean): Promise<boolean> {
+  const script = `${BUTTONS}
+    const button = buttons.find((each) => each.title() === ${JSON.stringify(label)});
     if (button && ${press}) button.click();
     button !== undefined;`;
   const child = Bun.spawn(["osascript", "-l", "JavaScript", "-e", script], { stdout: "pipe", stderr: "pipe" });
@@ -242,10 +266,10 @@ await check("darwin", "mac-quit", {
     await app.open();
     await app.openDraft();
     await app.textIsKept();
-    return withNoPage(app, () => ask(app), async (press, stopEnding) => {
-      await stopEnding();
+    return withNoPage(app, () => ask(app), async (press, endOnceMore) => {
+      await endOnceMore();
       await press("Keep waiting");
-      await pageBack(app);
+      await pageBack(app, 12_000);
       await app.draftIsBack();
       return "the system asked, and the page came back with the draft";
     });

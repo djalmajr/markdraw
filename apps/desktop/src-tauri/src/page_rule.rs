@@ -408,6 +408,7 @@ pub fn ask_to_end<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let text = texts(&crate::mcp_server::system_locale());
     let buttons = MessageDialogButtons::OkCancelCustom(text.end.to_owned(), text.wait.to_owned());
+    crate::warning::warn("The page did not come back, and text waits; asking the person");
     let app = app.clone();
     app.dialog()
         .message(text.body)
