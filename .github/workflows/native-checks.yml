@@ -150,4 +150,6 @@ jobs:
           name: mac-quit-logs
           retention-days: 7
           include-hidden-files: true
-          path: .tmp/mac-quit/**/*.log
+          path: |
+            .tmp/mac-quit/**/*.log
+            .tmp/mac-quit/**/*.png
