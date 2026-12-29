@@ -93,6 +93,10 @@ interface FolderDeps {
    *  bring back, because no editor shows it. True when the person accepts.
    *  Without it nothing is dropped. */
   confirmDropText?: (fileName: string) => Promise<boolean>;
+  /** A root was just published by `openRootPath`, by hand or in a restore.
+   *  A folder that was already open publishes nothing, so it does not
+   *  hear again. */
+  onRootOpened?: (root: string) => void;
 }
 
 /** MRK-108's name for the shared unsaved-tab record: MRK-131 moved the
@@ -202,7 +206,7 @@ const joined = (folder: string, path: string) => path ? `${folder}/${path}` : fo
 
 export function createFolder(deps: FolderDeps) {
   const questions = createOpenQuestions();
-  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, onRootCloseRefused, saveFailures, confirmDropText } = deps;
+  const { rootPaths, setRootPaths, state, watcher, onRootClosed, onDocumentsBack, onWrote, onFileRenamed, onTrashed, confirmUnsavedRootClose, onRootCloseSaveFailed, onRootCloseRefused, saveFailures, confirmDropText, onRootOpened } = deps;
 
   // Serialize authorization changes together with their UI publication. In
   // particular a close is acknowledged by Rust before it disappears locally;
@@ -604,6 +608,7 @@ export function createFolder(deps: FolderDeps) {
       select();
       state.setSidebarVisible(true);
       state.pushRecentFolder(path);
+      onRootOpened?.(path);
       return "opened";
     } catch (e) {
       if (e === rootUpdateRejected) return "rejected";

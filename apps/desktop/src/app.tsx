@@ -200,6 +200,7 @@ import {
   requestPendingOpenFile,
 } from "./lib/pending-open-files.ts";
 import { setupTauriDnd } from "./lib/dnd.ts";
+import { checkCrashRecoveries } from "./lib/crash-recovery.ts";
 import { setupAppMenu } from "./lib/menu.ts";
 import { createQuit } from "./lib/quit.ts";
 import { listenToSystemQuit, tellUnsaved } from "./lib/system-quit.ts";
@@ -1903,6 +1904,11 @@ export function App() {
       console.error("Could not close workspace: MCP authorization update failed", error);
       showToast({ title: m.tree_close_refused({ name: folder.getPathName(rootId) }), variant: "error", duration: 8000 });
     },
+    // Every way a folder opens publishes through here, so the check
+    // for a save a crash left without its name runs on each of them.
+    onRootOpened: (root) => {
+      void checkCrashRecoveries(root, { isOpen: (id) => rootPaths().has(id), refresh: folder.refreshRoot });
+    },
   });
 
   function toggleShowHiddenEntries() {
@@ -2319,7 +2325,7 @@ export function App() {
   // `runColdStart`; the tab restores it settles are `sessionRestores` below.
   onSettled(() => {
     void runColdStart({
-      restoreOpenRoots: folder.restoreOpenRoots,
+      restoreOpenRoots: () => folder.restoreOpenRoots(),
       giveBackUnsaved: async () => {
         const kept = await unsavedBack.kept;
         if (safeOpening || !kept) return;
