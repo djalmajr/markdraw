@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, Show, For, flush, onCleanup, onSettled, createEffect, untrack } from "solid-js";
+import { createMemo, createSignal, createUniqueId, Show, For, onCleanup, onSettled, createEffect, flush, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { FSEntry } from "@markdraw/core/types.ts";
 import { fileKind, fileManagerKind, isChatReadableFile } from "@markdraw/core/utils.ts";
@@ -165,10 +165,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
   let nameRef: HTMLSpanElement | undefined;
   const refusalId = createUniqueId();
   let left = false;
-  /** A row far from the screen is light; once it comes near, or something
-   *  needs it, it stays full. Never downgrading keeps one element in place
-   *  under the press. */
-  const [stickyFull, setStickyFull] = createSignal(false);
+  const [isNear, setIsNear] = createSignal(false);
 
   const expanded = createMemo(() => props.isExpanded(props.entry.path));
   const setExpanded = (value: boolean) => props.onSetExpanded(props.entry.path, value);
@@ -249,13 +246,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
     return target && target.parentPath === props.entry.path && target.rootId === props.rootId ? target : null;
   };
 
-  /** A row far from the screen is light: the same element, class, data-*, name
-   *  and icon, without the drag, the name field's effects or the shared menu's
-   *  trigger state. It is full when it comes near the screen, or when the
-   *  focus, a selection, a rename or a new entry needs it. */
-  // The focus and a selection need no full row: the keyboard events the tree
-  // dispatches land on the wrapper below, which never leaves the page.
-  const full = createMemo(() => stickyFull() || isEditing() || !!createRequest());
+  /** A row far from the screen has no drag and no name field, which are most of its
+   *  cost. It gets them near the screen, or when something needs them, and keeps them.
+   *  Its element is always the same one: a press, a focus and a menu stay on it. */
+  const isFull = createMemo<boolean>((was) => was || isNear() || isEditing());
 
   // A row that leaves the page (its folder closes, a refresh, a delete) with the
   // focus on it hands the focus to the tree: it would fall to `body`, where the
@@ -276,9 +270,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
     if (props.menuOpenFor() === menuKey()) props.rowMenu.close();
   });
 
-  // Listen for custom expand/collapse/rename/copy-path events from the
-  // keyboard handler, on whichever row element is up: light and full alike.
-  function attachTreeEventListeners(el: HTMLDivElement) {
+  // Listen for custom expand/collapse/rename/copy-path events from the keyboard handler.
+  onSettled(() => {
+    const el = rowEl;
+    if (!el) return;
     const onExpand = () => setExpanded(true);
     const onCollapse = () => setExpanded(false);
     const onRenameEvt = () => {
@@ -319,15 +314,21 @@ export function FileTreeItem(props: FileTreeItemProps) {
       el.removeEventListener("tree-add-to-chat", onAddToChatEvt);
       el.removeEventListener("tree-reveal", onRevealEvt);
     };
-  }
+  });
 
-  // Near the screen: full, and it stays full. The wrapper never leaves the
-  // page, so it is what the observer watches.
   onSettled(() => {
-    if (typeof IntersectionObserver === "undefined" || !wrapperEl) return;
+    if (!wrapperEl || !rowEl) return;
+    const row = rowEl;
+    // Before the press reaches the row: the drag is there to hear it.
+    const onPress = () => {
+      if (untrack(isFull)) return;
+      setIsNear(true);
+      flush();
+    };
+    row.addEventListener("pointerdown", onPress, true);
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
-        setStickyFull(true);
+        setIsNear(true);
         observer.disconnect();
       }
     }, {
@@ -336,7 +337,10 @@ export function FileTreeItem(props: FileTreeItemProps) {
       threshold: 0,
     });
     observer.observe(wrapperEl);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      row.removeEventListener("pointerdown", onPress, true);
+    };
   });
 
   /** Takes the text of the row into its request, which outlives the row. */
@@ -577,8 +581,7 @@ export function FileTreeItem(props: FileTreeItemProps) {
     nav.focus();
   }
 
-  /** Open the tree's one shared menu for this row, from a right click or the
-   *  ⋮ button, whether the row is light or full. */
+  /** Open the tree's one shared menu for this row, from a right click or the ⋮ button. */
   function openRowMenu(anchor: HTMLElement | { x: number; y: number }) {
     if (!menuEnabled()) return;
     opensField = false;
@@ -673,7 +676,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
         aria-expanded={props.menuOpenFor() === menuKey() ? "true" : "false"}
         onClick={(e: MouseEvent) => {
           e.stopPropagation();
-          setStickyFull(true);
           openRowMenu(e.currentTarget as HTMLElement);
         }}
       >
@@ -709,9 +711,6 @@ export function FileTreeItem(props: FileTreeItemProps) {
     );
   }
 
-  // Drag source and drop target live with the full row; the light row's
-  // press makes it full and fires the press again, so a drag still starts
-  // on the first try.
   const dndId = toItemDndId(props.rootId, props.entry.path);
   const dndData = (): ItemDndData => ({
     rootId: props.rootId,
@@ -722,65 +721,9 @@ export function FileTreeItem(props: FileTreeItemProps) {
   function dragDisabled(): boolean {
     return !props.onMove || isEditing();
   }
-  const setDragRef = (el: HTMLDivElement) => {
-    rowEl = el;
-  };
 
-  // A row far from the screen. No drop target, no name field, no menu state:
-  // the pointer entering it makes it full first.
-  function LightRow() {
-    onSettled(() => rowEl ? attachTreeEventListeners(rowEl) : undefined);
-    return (
-      <div
-        class={rowClass()}
-        data-expanded={isDirectory() ? String(expanded()) : undefined}
-        data-kind={props.entry.kind}
-        data-path={props.entry.path}
-        data-root-id={props.rootId}
-        ref={setDragRef}
-        style={{ "padding-left": `${indent()}px` }}
-        onPointerOver={() => setStickyFull(true)}
-        onPointerDown={(e) => {
-          handleMouseDown(e);
-          if (e.button !== 0 || !e.isPrimary) return;
-          // The drag sensor binds only on a full row, so make it full and
-          // fire the press again on the new element: the sensor sees it.
-          setStickyFull(true);
-          flush();
-          if (typeof PointerEvent === "function" && rowEl) {
-            rowEl.dispatchEvent(new PointerEvent("pointerdown", {
-              bubbles: true, cancelable: true, pointerId: e.pointerId,
-              pointerType: e.pointerType, isPrimary: true, button: 0, buttons: 1,
-              clientX: e.clientX, clientY: e.clientY,
-            }));
-          }
-        }}
-        onClick={handleClick}
-        onDblClick={handleDoubleClick}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setStickyFull(true);
-          openRowMenu({ x: e.clientX, y: e.clientY });
-        }}
-      >
-        {rowIcon()}
-        <span class="tree-name" spellcheck={false}>
-          {props.entry.name}
-        </span>
-        <Show when={!isEditing() && hasUnsavedTab()}>
-          <span class="tree-dirty">*</span>
-        </Show>
-        <Show when={!isEditing() && menuEnabled()}>
-          <MoreButton />
-        </Show>
-      </div>
-    );
-  }
-
-  // A row near the screen, or one something needs. Drag, the name field and
-  // the keyboard events live here; the menu itself is the tree's one shared
-  // menu, opened by the same right click and ⋮ button as a light row.
-  function FullRow() {
+  /** The drag of the row, on its element. */
+  function RowDrag() {
     // ── Drag & drop (move) ────────────────────────────────────────────
     // Reuse the same @dnd-kit provider that powers workspace-root reordering —
     // native HTML5 drag never initiates reliably for these rows under WKWebView
@@ -811,13 +754,13 @@ export function FileTreeItem(props: FileTreeItemProps) {
         return !props.onMove;
       },
     });
-    const setItemRef = (el: HTMLDivElement) => {
-      rowEl = el;
-      draggable.ref(el);
-      droppable.ref(el);
-    };
-    onSettled(() => rowEl ? attachTreeEventListeners(rowEl) : undefined);
+    draggable.ref(rowEl);
+    droppable.ref(rowEl);
+    return null;
+  }
 
+  /** The focus and the end of the name field, on the name of the row. */
+  function RowNameField() {
     // When entering edit mode, focus the .tree-name span and select the basename.
     // A request that already has a text comes from a row the tree mounted anew:
     // the text goes on in this one. Leaving edit mode shows the entry's own name.
@@ -899,17 +842,25 @@ export function FileTreeItem(props: FileTreeItemProps) {
       },
     );
 
-    return (
+    return null;
+  }
+
+  return (
+    <div
+      class={["tree-item-wrapper", { "drop-into": siblingDropParent() !== null && isDirectory() && siblingDropParent()!.path === props.entry.path && siblingDropParent()!.rootId === props.rootId }]}
+      ref={(el) => (wrapperEl = el)}
+      style={isVisible() ? undefined : { display: "none" }}
+    >
       <div
         class={rowClass()}
         data-expanded={isDirectory() ? String(expanded()) : undefined}
         data-kind={props.entry.kind}
         data-path={props.entry.path}
         data-root-id={props.rootId}
-        ref={setItemRef}
+        ref={(el) => (rowEl = el)}
         style={{ "padding-left": `${indent()}px` }}
         title={props.entry.path}
-        onPointerDown={handleMouseDown}
+        onMouseDown={handleMouseDown}
         onClick={handleClick}
         onDblClick={handleDoubleClick}
         onContextMenu={(e) => {
@@ -970,17 +921,9 @@ export function FileTreeItem(props: FileTreeItemProps) {
           <MoreButton />
         </Show>
       </div>
-    );
-  }
-
-  return (
-    <div
-      class={["tree-item-wrapper", { "drop-into": siblingDropParent() !== null && isDirectory() && siblingDropParent()!.path === props.entry.path && siblingDropParent()!.rootId === props.rootId }]}
-      ref={(el) => (wrapperEl = el)}
-      style={isVisible() ? undefined : { display: "none" }}
-    >
-      <Show when={full()} fallback={<LightRow />}>
-        <FullRow />
+      <Show when={isFull()}>
+        <RowDrag />
+        <RowNameField />
       </Show>
       <Show when={editRequest()} keyed>
         {(request) => (

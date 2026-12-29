@@ -729,7 +729,16 @@ describe("FileTree", () => {
         const moved = this instanceof HTMLElement && this.style.getPropertyValue("--dnd-translate");
         return moved ? new DOMRect(0, parseFloat(moved.split(" ")[1] ?? "0"), 200, ROW) : new DOMRect(0, 0, 200, 600);
       });
+      // Every row is on the screen. The one of happy-dom never tells anything.
+      const Silent = globalThis.IntersectionObserver;
+      vi.stubGlobal("IntersectionObserver", class extends Silent {
+        constructor(private readonly tell: IntersectionObserverCallback, options?: IntersectionObserverInit) { super(tell, options); }
+        override observe(row: Element) {
+          if (row.matches(".tree-item-wrapper")) this.tell([{ isIntersecting: true, target: row } as IntersectionObserverEntry], this);
+        }
+      });
       restore = [
+        () => vi.unstubAllGlobals(),
         mockVisibleOffsetParent(),
         () => box.mockRestore(),
         () => {
@@ -831,10 +840,6 @@ describe("FileTree", () => {
         await screen.findByRole("menu");
       }
       const mouse = { button: 0, buttons: 1, isPrimary: true, pointerId: 1, pointerType: "mouse" };
-      // A real press enters the row first; that is what makes a light row full
-      // before the drag sensor binds.
-      fireEvent.pointerOver(find(), { ...mouse, clientX: 10, clientY: 10 });
-      flush();
       fireEvent.pointerDown(find(), { ...mouse, clientX: 10, clientY: 10 });
       for (const y of [30, 60]) {
         fireEvent.pointerMove(document, { ...mouse, clientX: 10, clientY: y });
@@ -1024,9 +1029,6 @@ describe("FileTree", () => {
       await waitFor(() => expect(tree.overlay()).toBe("README.md"));
       await waitFor(() => expect(tree.status()).toBe("README.md picked up."));
       fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: to });
-      // The pointer crosses the target row on the way: that makes it full.
-      fireEvent.pointerOver(tree.row("notes"), { ...pointer, buttons: 1, clientY: to });
-      flush();
       await settle();
       fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: to });
       await waitFor(() => expect(tree.onMove).toHaveBeenCalledTimes(1));
@@ -1058,8 +1060,6 @@ describe("FileTree", () => {
       fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: from + 8 });
       await waitFor(() => expect(tree.overlay()).toBe("notes"));
       fireEvent.pointerMove(document, { ...pointer, buttons: 1, clientY: to });
-      fireEvent.pointerOver(tree.row("archive"), { ...pointer, buttons: 1, clientY: to });
-      flush();
       await settle();
       fireEvent.pointerUp(document, { ...pointer, buttons: 0, clientY: to });
       await waitFor(() => expect(tree.onMove).toHaveBeenCalledTimes(1));
@@ -2964,9 +2964,8 @@ describe("FileTree drag-disabled aria", () => {
 });
 
 describe("FileTree light rows (MRK-272)", () => {
-  // happy-dom has no IntersectionObserver, so rows stay light until a
-  // pointer, the keyboard or a rename needs them: the mounted tests below
-  // exercise the light path, which is what Expand All pays for.
+  // Here no row is ever near the screen: the `IntersectionObserver` of happy-dom tells
+  // nothing. That is the row that "Expand All" makes.
   function manyFiles(n: number): WorkspaceRoot[] {
     const files: FSEntry[] = [];
     for (let i = 0; i < n; i++) files.push(file(`f${i}.md`, `big/f${i}.md`));
@@ -3004,8 +3003,7 @@ describe("FileTree light rows (MRK-272)", () => {
     for (const el of Array.from(tree.container.querySelectorAll<HTMLElement>(".tree-item"))) {
       expect(el.querySelector(".tree-icon svg")).not.toBeNull();
       expect(el.querySelector(".tree-name")?.textContent).toBeTruthy();
-      // A light row carries no tooltip; a full one does.
-      expect(el.getAttribute("title")).toBeNull();
+      expect(el.title).toBe(el.dataset.path);
     }
     expect(tree.row("big/f199.md")).not.toBeNull();
   });
@@ -3096,16 +3094,18 @@ describe("FileTree light rows (MRK-272)", () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
   });
 
-  // The time to open a folder is the one of its full rows, which have a tooltip. The
-  // time itself is measured in the app: `expand-all.e2e.ts`.
-  it("only the row that the pointer is on becomes full", () => {
+  // The time to open a folder is mostly the one of the drag of its rows. The time itself
+  // is measured in the app: `expand-all.e2e.ts`.
+  it("only the row that the person presses gets its drag, and stays the same element", async () => {
     const tree = mountMany(200);
     tree.expansion.expandPaths("r1", ["big"]);
     flush();
-    const full = () => Array.from(tree.container.querySelectorAll<HTMLElement>(".tree-item[title]"), (row) => row.dataset.path);
-    expect(full()).toEqual([]);
-    fireEvent.pointerOver(tree.row("big/f7.md")!);
-    flush();
-    expect(full()).toEqual(["big/f7.md"]);
+    const withDrag = () => Array.from(tree.container.querySelectorAll<HTMLElement>(".tree-item[aria-roledescription]"), (row) => row.dataset.path);
+    expect(withDrag()).toEqual([]);
+    const row = tree.row("big/f7.md")!;
+    fireEvent.pointerDown(row, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1 });
+    fireEvent.pointerUp(row, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0 });
+    await waitFor(() => expect(withDrag()).toEqual(["big/f7.md"]));
+    expect(tree.row("big/f7.md")).toBe(row);
   });
 });
