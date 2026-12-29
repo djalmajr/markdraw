@@ -93,6 +93,43 @@ describe("outline-and-references-panel: each open folder has its own references"
   );
 });
 
+describe("open-folder-first-run: two folders with names that look the same", () => {
+  test(
+    "open-folder-first-run: the two ways to write an accent are two folders on Linux, and each one has its own files (MRK-389)",
+    { platforms: ["tauri"] },
+    async ({ screen, tauri, top }) => {
+      // On macOS both names are of one folder: tests/e2e/mac/document.ts.
+      if (process.platform !== "linux") return;
+      const folders = [join(top, "caf\u00e9"), join(top, "cafe\u0301")] as const;
+      for (const [i, folder] of folders.entries()) {
+        mkdirSync(folder);
+        writeFileSync(join(folder, "notes.md"), `# Notes ${i}\n`);
+        await openFolder(tauri, folder);
+      }
+      const places = async () =>
+        JSON.parse(String(await tauri.evalJs(
+          `(() => JSON.stringify([...document.querySelectorAll('nav.file-tree .tree-item')].map((row) => [row.dataset.rootId, row.dataset.path])))()`,
+        ))) as string[][];
+      const both = [[folders[0], "notes.md"], [folders[1], "notes.md"]];
+      await expect.poll(async () => (await places()).toSorted(), { timeout: 10_000 }).toEqual(both.toSorted());
+
+      await clickRow(tauri, folders[0], "notes.md");
+      await expect(screen.getByRole("heading", "Notes 0")).toBeVisible();
+      writeFileSync(join(folders[1], "notes.md"), "# Changed 1\n");
+      writeFileSync(join(folders[1], "only.md"), "# Only here\n");
+      const added = [...both, [folders[1], "only.md"]].toSorted();
+      await expect.poll(async () => (await places()).toSorted(), { timeout: 15_000 }).toEqual(added);
+      expect((await settled(places)).toSorted()).toEqual(added);
+      await expect(screen.getByRole("heading", "Notes 0")).toBeVisible();
+
+      writeFileSync(join(folders[0], "notes.md"), "# Changed 0\n");
+      await expect(screen.getByRole("heading", "Changed 0")).toBeVisible();
+      await clickRow(tauri, folders[1], "notes.md");
+      await expect(screen.getByRole("heading", "Changed 1")).toBeVisible();
+    },
+  );
+});
+
 describe("create-rename-delete-in-tree: a file that two open folders have", () => {
   test(
     "create-rename-delete-in-tree: a file of another program is in each tree that has it, and a rename by one folder takes the tab of the other",

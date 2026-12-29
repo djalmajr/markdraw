@@ -1,5 +1,6 @@
 // MRK-358 and MRK-389, on a real Mac: the pictures of a folder with an accent in its
-// name, and a change that another program makes to the open file.
+// name, and what another program changes in it: the open file, the tree, the
+// references and the recent files.
 //
 //   bun tests/e2e/mac/document.ts <program>
 //
@@ -9,7 +10,7 @@
 //
 // It starts and ends only the app it is given. It empties the storage of
 // `app.markdraw-e2e`.
-import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { App, EDITOR, until } from "../session-end/app.ts";
@@ -68,6 +69,48 @@ async function outsideChange(app: App, root: string, opened: string): Promise<st
   return `the editor had the new text after ${Date.now() - start} ms`;
 }
 
+/** Another program changes the file while the person has text that is not saved. */
+async function saveOverChange(app: App, root: string, opened: string): Promise<string> {
+  await openAs(app, root, opened);
+  await app.type(" mine");
+  writeFileSync(app.file, "changed outside\n");
+  await until("the notice", 15_000, () => app.read(`return document.querySelector('[data-slot="pane-notice"] [role="alert"]')?.textContent.includes("changed somewhere else");`));
+  // Longer than the save by itself, which waits 1 s after the last key.
+  await Bun.sleep(3_000);
+  const onDisk = readFileSync(app.file, "utf8");
+  if (onDisk !== "changed outside\n") throw new Error(`the file has ${JSON.stringify(onDisk)}`);
+  if (await app.read(`return ${EDITOR}?.textContent.includes("mine");`) !== true) throw new Error("the text of the person is gone");
+  return "the notice came, the file has the text of the other program and the editor the one of the person";
+}
+
+/** The tree, the references and the recent files, with a file that another program makes. */
+async function treeAndReferences(app: App, root: string, opened: string): Promise<string> {
+  const onDisk = resolve(app.file, "..");
+  writeFileSync(join(onDisk, "before.md"), "# Before\n\n[n](notes.md)\n");
+  await openAs(app, root, opened);
+  const list = (what: string, body: string, wanted: string[]) => {
+    let last: unknown;
+    return until(what, 15_000, async () => (last = await app.read(`return JSON.stringify((${body}).sort());`)) === JSON.stringify(wanted))
+      .catch(() => { throw new Error(`${what}: ${String(last)}`); });
+  };
+  const rows = `[...document.querySelectorAll("nav.file-tree .tree-item")].map((row) => row.dataset.path)`;
+  await list("the tree", rows, ["before.md", "notes.md"]);
+  await press(app, ".rp-strip .rp-icon-btn", "More options");
+  await until("the references in the menu", 10_000, () => app.read(`${PRESS}
+    const item = [...document.querySelectorAll('[role="menuitem"]')].find((el) => /references/i.test(el.textContent)); if (item) press(item); return Boolean(item);`));
+  const links = `[...document.querySelectorAll('.toc-panel-pane[data-pane="backlinks"] .backlinks-link')].map((link) => link.title)`;
+  await list("the references", links, ["before.md"]);
+  writeFileSync(join(onDisk, "later.md"), "# Later\n\n[n](notes.md)\n");
+  await list("the tree with the new file", rows, ["before.md", "later.md", "notes.md"]);
+  await list("the references with the new file", links, ["before.md", "later.md"]);
+  await press(app, "nav *", "later.md");
+  await until("the new file in the editor", 10_000, () => app.read(`return document.body.innerText.includes("Later");`));
+  const folder = join(root, opened);
+  const recent = `JSON.parse(localStorage.getItem("markdraw-recent-files-v2") ?? "[]").filter((file) => file.path === "later.md").map((file) => file.rootPath)`;
+  await list("the recent files", recent, [folder]);
+  return "the tree, the references and the recent files have the new file, once";
+}
+
 const COMPOSED = "caf\u00e9 a\u00e7\u00e3o";
 const DECOMPOSED = COMPOSED.normalize("NFD");
 const cases: Record<string, [folder: string, run: (app: App, root: string) => Promise<string>]> = {
@@ -76,6 +119,11 @@ const cases: Record<string, [folder: string, run: (app: App, root: string) => Pr
   "outside-change-decomposed": [DECOMPOSED, (app, root) => outsideChange(app, root, DECOMPOSED)],
   "outside-change-composed-opened-the-other-way": [COMPOSED, (app, root) => outsideChange(app, root, DECOMPOSED)],
   "outside-change-decomposed-opened-the-other-way": [DECOMPOSED, (app, root) => outsideChange(app, root, COMPOSED)],
+  "save-over-a-change-composed-opened-the-other-way": [COMPOSED, (app, root) => saveOverChange(app, root, DECOMPOSED)],
+  "save-over-a-change-decomposed-opened-the-other-way": [DECOMPOSED, (app, root) => saveOverChange(app, root, COMPOSED)],
+  "tree-and-references-plain-name": ["plain", (app, root) => treeAndReferences(app, root, "plain")],
+  "tree-and-references-composed-opened-the-other-way": [COMPOSED, (app, root) => treeAndReferences(app, root, DECOMPOSED)],
+  "tree-and-references-decomposed-opened-the-other-way": [DECOMPOSED, (app, root) => treeAndReferences(app, root, COMPOSED)],
   "pictures-composed": [COMPOSED, (app, root) => pictures(app, root, COMPOSED)],
   "pictures-composed-opened-the-other-way": [COMPOSED, (app, root) => pictures(app, root, DECOMPOSED)],
   "pictures-decomposed-opened-the-other-way": [DECOMPOSED, (app, root) => pictures(app, root, COMPOSED)],
