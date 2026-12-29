@@ -381,6 +381,295 @@ describe("the assistant compares the file, once, when it has it", () => {
   });
 });
 
+describe("the assistant takes the file after the disk refused twice", () => {
+  const NEW = "/a/new.excalidraw";
+  const told: string[] = [];
+  /** The last change of the person: refused twice, kept, and told. */
+  async function failedChange(refuseForever = false) {
+    const canvas = drawingFiles.open(PATH, (_path, message) => { told.push(message); });
+    await canvas.read();
+    let left = 2;
+    before = () => {
+      if (refuseForever || left-- > 0) throw "No space left";
+    };
+    canvas.change(text("one", "mine"));
+    await wait(1_000);
+    expect([ids(), drawingFiles.isUnsaved(PATH), told.length > 0]).toEqual([["one"], true, true]);
+    return canvas;
+  }
+  afterEach(() => { told.length = 0; });
+
+  test("closing the tab (trySave) while it writes: the assistant is in the file, in one file", async () => {
+    const canvas = await failedChange();
+    const write = generate();
+    await write.asked;
+    const saving = drawingFiles.trySave(PATH, 2_000, true);
+    await wait(50);
+    expect(ids()).toEqual(["one"]);
+    write.land();
+    expect(await saving).toBeUndefined();
+    expect(await write.result).toMatchObject({ ok: true });
+    await wait(50);
+    expect([ids(), drawingFiles.isUnsaved(PATH), [...files.keys()]]).toEqual([["one", "mine", "generated"], false, [PATH]]);
+    canvas.close();
+  });
+
+  test("closing the tab (trySave) while it fails: the change is still kept, and told", async () => {
+    const canvas = await failedChange(true);
+    const write = generate();
+    await write.asked;
+    const saving = drawingFiles.trySave(PATH, 2_000, true);
+    write.refuse();
+    expect(await write.result).toMatchObject({ ok: false });
+    expect(await saving).toBe("No space left");
+    await wait(50);
+    expect([ids(), drawingFiles.isUnsaved(PATH), [...files.keys()]]).toEqual([["one"], true, [PATH]]);
+    canvas.close();
+  });
+
+  test("closing the tab does not spin reads while the assistant writes", async () => {
+    const canvas = await failedChange();
+    const write = generate();
+    await write.asked;
+    let reads = 0;
+    beforeRead = () => { reads += 1; };
+    const saving = drawingFiles.trySave(PATH, 2_000, true);
+    await wait(300);
+    expect(reads).toBeLessThanOrEqual(1);
+    write.land();
+    expect(await saving).toBeUndefined();
+    expect(await write.result).toMatchObject({ ok: true });
+    await wait(50);
+    expect(ids()).toEqual(["one", "mine", "generated"]);
+    canvas.close();
+  });
+
+  test("closing the app (saveAll) while it writes: the assistant is in the file, in one file", async () => {
+    const canvas = await failedChange();
+    const write = generate();
+    await write.asked;
+    void drawingFiles.saveAll(2_000);
+    await wait(50);
+    expect(ids()).toEqual(["one"]);
+    write.land();
+    expect(await write.result).toMatchObject({ ok: true });
+    await wait(100);
+    expect([ids(), drawingFiles.isUnsaved(PATH), [...files.keys()]]).toEqual([["one", "mine", "generated"], false, [PATH]]);
+    canvas.close();
+  });
+
+  test("closing the app (saveAll) while it fails: the change is still kept, and told", async () => {
+    const canvas = await failedChange(true);
+    const write = generate();
+    await write.asked;
+    const saving = drawingFiles.saveAll(2_000);
+    write.refuse();
+    expect(await write.result).toMatchObject({ ok: false });
+    await saving;
+    await wait(50);
+    expect([ids(), drawingFiles.isUnsaved(PATH), [...files.keys()]]).toEqual([["one"], true, [PATH]]);
+    canvas.close();
+  });
+
+  test("Ctrl+S (saveFile) while it writes: the assistant is in the file, in one file", async () => {
+    const canvas = await failedChange();
+    const write = generate();
+    await write.asked;
+    void drawingFiles.saveFile(PATH);
+    await wait(50);
+    expect(ids()).toEqual(["one"]);
+    write.land();
+    expect(await write.result).toMatchObject({ ok: true });
+    await wait(100);
+    expect([ids(), drawingFiles.isUnsaved(PATH), [...files.keys()]]).toEqual([["one", "mine", "generated"], false, [PATH]]);
+    canvas.close();
+  });
+
+  test("Ctrl+S (saveFile) while it fails: the change is still kept, and told", async () => {
+    const canvas = await failedChange(true);
+    const write = generate();
+    await write.asked;
+    void drawingFiles.saveFile(PATH);
+    write.refuse();
+    expect(await write.result).toMatchObject({ ok: false });
+    await wait(600);
+    expect([ids(), drawingFiles.isUnsaved(PATH), [...files.keys()]]).toEqual([["one"], true, [PATH]]);
+    canvas.close();
+  });
+
+  test("renaming (relocate) while it writes: the assistant is in the new name only", async () => {
+    const canvas = await failedChange();
+    const write = generate();
+    await write.asked;
+    const renaming = drawingFiles.relocate([{ from: PATH, to: NEW }], async () => {
+      files.set(NEW, files.get(PATH)!);
+      files.delete(PATH);
+    });
+    await wait(50);
+    expect([ids(PATH), ids(NEW), [...files.keys()]]).toEqual([["one"], null, [PATH]]);
+    write.land();
+    expect(await write.result).toMatchObject({ ok: true });
+    await renaming;
+    await wait(50);
+    expect([ids(PATH), ids(NEW), drawingFiles.isUnsaved(NEW), [...files.keys()]]).toEqual([null, ["one", "mine", "generated"], false, [NEW]]);
+    canvas.close();
+  });
+
+  test("renaming (relocate) while it fails: the change is kept under the new name only", async () => {
+    const canvas = await failedChange(true);
+    const write = generate();
+    await write.asked;
+    const renaming = drawingFiles.relocate([{ from: PATH, to: NEW }], async () => {
+      files.set(NEW, files.get(PATH)!);
+      files.delete(PATH);
+    });
+    write.refuse();
+    expect(await write.result).toMatchObject({ ok: false });
+    await renaming;
+    await wait(600);
+    expect([ids(PATH), ids(NEW), drawingFiles.isUnsaved(NEW), [...files.keys()]]).toEqual([null, ["one"], true, [NEW]]);
+    canvas.close();
+  });
+});
+
+describe("one drawing by two names, moved while two strokes wait", () => {
+  const LINK = "/l/one.excalidraw";
+  const NEW = "/a/new.excalidraw";
+  const real = (path: string) => (path === LINK ? PATH : path);
+
+  function twoNames() {
+    const disk = new Map([[PATH, text("one")]]);
+    const queue = createDrawingFiles({
+      read: async (path) => disk.get(real(path))!,
+      write: async (path, content) => { disk.set(real(path), content); },
+      real: async (path) => real(path),
+    });
+    return { disk, queue };
+  }
+  const idsOf = (disk: Map<string, string>, path: string) => {
+    const content = disk.get(path);
+    return content === undefined ? null : (JSON.parse(content) as { elements: { id: string }[] }).elements.map(({ id }) => id);
+  };
+
+  test("a saved stroke and a held stroke, drawn on during the move: Keep mine writes all", async () => {
+    const { disk, queue } = twoNames();
+    const left = queue.open(PATH, () => {});
+    const right = queue.open(LINK, () => {});
+    await Promise.all([left.read(), right.read()]);
+    left.change(text("one", "a"));
+    await wait(600);
+    expect(idsOf(disk, PATH)).toEqual(["one", "a"]);
+    right.change(text("one", "b"));
+    await wait(600);
+    expect(queue.isHeld(LINK)).toBe(true);
+    await queue.relocate([{ from: PATH, to: NEW }, { from: LINK, to: NEW }], async () => {
+      disk.set(NEW, disk.get(PATH)!);
+      disk.delete(PATH);
+      left.change(text("one", "a", "c"));
+      right.change(text("one", "b", "d"));
+    });
+    await wait(100);
+    const waiting = queue.unsavedChanges();
+    expect(waiting.map(({ path, scene }) => [path, [...JSON.parse(scene).elements.map(({ id }: { id: string }) => id)].sort()])).toEqual([[NEW, ["a", "b", "c", "d", "one"]]]);
+    await queue.keep(NEW);
+    await wait(100);
+    expect([[...idsOf(disk, NEW)!.sort()], queue.isUnsaved(NEW), [...disk.keys()]]).toEqual([["a", "b", "c", "d", "one"], false, [NEW]]);
+    left.close();
+    right.close();
+  });
+
+  test("a shape both bases had, erased in one pane during the move, stays erased", async () => {
+    const { disk, queue } = twoNames();
+    const left = queue.open(PATH, () => {});
+    const right = queue.open(LINK, () => {});
+    await Promise.all([left.read(), right.read()]);
+    left.change(text("one", "a"));
+    await wait(600);
+    right.change(text("one", "b"));
+    await wait(600);
+    expect(queue.isHeld(LINK)).toBe(true);
+    await queue.relocate([{ from: PATH, to: NEW }, { from: LINK, to: NEW }], async () => {
+      disk.set(NEW, disk.get(PATH)!);
+      disk.delete(PATH);
+      left.change(text("a", "c"));
+      right.change(text("one", "b", "d"));
+    });
+    await queue.keep(NEW);
+    await wait(100);
+    expect([...idsOf(disk, NEW)!.sort()]).toEqual(["a", "b", "c", "d"]);
+    left.close();
+    right.close();
+  });
+});
+
+describe("two files whose names differ only by capitals", () => {
+  const UPPER = "/a/Plan.excalidraw";
+  const LOWER = "/a/plan.excalidraw";
+  /** One file behind both names (`oneFile`) when the disk is case-insensitive. */
+  function twoFiles(real: (path: string) => Promise<string | null>, oneFile: boolean, caseInsensitive?: boolean) {
+    const keyOf = (path: string) => (oneFile ? path.toLowerCase() : path);
+    const disk = new Map([[keyOf(UPPER), text("one")], [keyOf(LOWER), text("one")]]);
+    const gate = Promise.withResolvers<void>();
+    let gated = false;
+    const queue = createDrawingFiles({
+      read: async (path) => disk.get(keyOf(path))!,
+      write: async (path, content) => {
+        if (path === UPPER && !gated) { gated = true; await gate.promise; }
+        disk.set(keyOf(path), content);
+      },
+      real,
+      caseInsensitive,
+    });
+    return { disk, queue, openGate: gate.resolve };
+  }
+  const idsOf = (disk: Map<string, string>, path: string, oneFile = false) =>
+    (JSON.parse(disk.get(oneFile ? path.toLowerCase() : path)!) as { elements: { id: string }[] }).elements.map(({ id }) => id);
+
+  async function drawnTogether(queue: ReturnType<typeof createDrawingFiles>) {
+    const upper = queue.open(UPPER, () => {});
+    const lower = queue.open(LOWER, () => {});
+    await Promise.all([upper.read(), lower.read()]);
+    upper.change(text("one", "upper"));
+    lower.change(text("one", "lower"));
+    await wait(600);
+    return { upper, lower };
+  }
+
+  test("on a case-sensitive disk (Linux) the second does not wait for the first", async () => {
+    const { disk, queue, openGate } = twoFiles(async (path) => path, false);
+    const { upper, lower } = await drawnTogether(queue);
+    expect([idsOf(disk, UPPER), idsOf(disk, LOWER), queue.isHeld(UPPER), queue.isHeld(LOWER)]).toEqual([["one"], ["one", "lower"], false, false]);
+    openGate();
+    await wait(100);
+    expect(idsOf(disk, UPPER)).toEqual(["one", "upper"]);
+    upper.close();
+    lower.close();
+  });
+
+  test("when the disk does not tell where a name leads, Linux still keeps them apart", async () => {
+    const { disk, queue, openGate } = twoFiles(async () => null, false);
+    const { upper, lower } = await drawnTogether(queue);
+    expect(idsOf(disk, LOWER)).toEqual(["one", "lower"]);
+    openGate();
+    await wait(100);
+    expect(idsOf(disk, UPPER)).toEqual(["one", "upper"]);
+    upper.close();
+    lower.close();
+  });
+
+  test("on a case-insensitive disk (Windows, macOS) the two names are one file", async () => {
+    const { disk, queue, openGate } = twoFiles(async (path) => path, true, true);
+    const { upper, lower } = await drawnTogether(queue);
+    // The second waits for the first, and then finds its text gone.
+    expect([idsOf(disk, LOWER, true), queue.isHeld(LOWER)]).toEqual([["one"], false]);
+    openGate();
+    await wait(600);
+    expect([idsOf(disk, UPPER, true), idsOf(disk, LOWER, true), queue.isHeld(UPPER), queue.isHeld(LOWER)]).toEqual([["one", "upper"], ["one", "upper"], false, true]);
+    upper.close();
+    lower.close();
+  });
+});
+
 describe("a save that does not end", () => {
   /** A drawing whose write waits for `land`. */
   async function hanging() {

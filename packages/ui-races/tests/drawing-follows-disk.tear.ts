@@ -24,9 +24,15 @@
 // 5. board-is-behind: once everything ended with no choice open, the board shows the disk.
 // 6. notice-without-a-stroke: the notice only comes when the person drew something.
 // 7. notice-with-nothing-unsaved: and only when the board has something that was not saved.
+// 8. assistant-done-lost: what the assistant answered as done is in the file,
+//    until somebody changes it after that.
+// 9. assistant-pending-wrote / close-read-during-takeover: nothing writes, and a
+//    close reads nothing, while the assistant has the file.
+// 10. old-name-back: after a rename, no change waits under the old name.
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import type { VirtualHostClock } from "@anomaly/tear/host";
 import { createDrawingFiles, createSceneMarks, hasToldAll, type DrawingBoard, type DrawingFile } from "../../../apps/desktop/src/components/drawing-files.ts";
+import { writeGeneratedDrawing } from "../../../apps/desktop/src/components/generate-drawing.ts";
 
 const PATH = "/ws/one.excalidraw";
 const MAX_STEPS = 95;
@@ -55,6 +61,15 @@ type Act =
   | { op: "slow"; ms: number }
   | { op: "keepMine" }
   | { op: "useDisk" }
+  /** The assistant writes, by the real `writeGeneratedDrawing`, over the model disk. */
+  | { op: "assist"; mode: "replace-all" | "append"; outcome: "land" | "fail" | "later" }
+  /** The pending assistant write lands. */
+  | { op: "assistLand" }
+  /** The disk refuses the next writes of the queue, or takes them again. */
+  | { op: "refuse" }
+  | { op: "accept" }
+  | { op: "rename" }
+  | { op: "close" }
   | { op: "settle" };
 
 interface App {
@@ -89,6 +104,35 @@ interface App {
   settled: boolean;
   chosen: boolean;
   problems: string[];
+  /** The name the file has now. */
+  path: string;
+  /** How many reads the queue made of the disk. */
+  reads: number;
+  /** The queue's writes are refused by the disk. */
+  refusing: boolean;
+  /** The assistant write that waits for `assistLand`. */
+  assistPending: { mode: "replace-all" | "append"; id: string; gate: ReturnType<typeof Promise.withResolvers<void>>; promise?: Promise<unknown> } | null;
+  /** The last assistant answer that said done, and whether the disk changed since. */
+  lastAssistant: { mode: "replace-all" | "append"; id: string } | null;
+  changedAfterAssistant: boolean;
+  /** The strokes that were there when the assistant began. */
+  beforeAssist: string[];
+  /** Texts the queue handed to the disk, and texts the assistant tried. */
+  tried: string[];
+  hostTried: string[];
+  /** Who wrote the text the disk has now. */
+  diskSource: "queue" | "outside" | "assistant";
+  /** The disk at the start of the pending assistant write. */
+  diskAtAssist: string | null;
+  closed: boolean;
+  closedDuringAssist: boolean;
+  readsAtClose: number;
+  /** Saves stay suppressed until the canvas settles after a generation. */
+  suppressing: boolean;
+  /** Shows `shapes` on the board, as the frame reload does after a generation. */
+  show: (shapes: Shape[]) => void;
+  /** The frame reload after a generation: the board becomes the file. */
+  reload: () => void;
 }
 interface Snap {
   disk: string;
@@ -102,10 +146,26 @@ interface Snap {
   settled: boolean;
   hasDrawn: boolean;
   problems: string[];
+  path: string;
+  paths: string[];
+  reads: number;
+  assistPending: boolean;
+  diskAtAssist: string | null;
+  closedDuringAssist: boolean;
+  readsAtClose: number;
+  lastAssistant: { mode: "replace-all" | "append"; id: string } | null;
+  changedAfterAssistant: boolean;
+  beforeAssist: string[];
+  closed: boolean;
+  refusing: boolean;
 }
 
 /** A report of the page, as `save` of the drawing takes it (excalidraw-frame.tsx). */
 function report(app: App) {
+  // While a generation reloads the canvas, the frame drops its reports
+  // (setExcalidrawSavesSuppressed, app.tsx); the first one is the reload's
+  // own echo, after which the canvas has settled.
+  if (app.suppressing) { app.suppressing = false; return; }
   const { scene, of, board } = app.marks.read({ elements: app.board, files: app.pictures });
   if (of !== "repeat") app.file.change(text(scene.elements as Shape[]), board);
 }
@@ -133,13 +193,28 @@ const appHost = host<App, Act, void, Snap>({
       clock: ctx.clock!, disk: text(start), board: start, told: start, isDown: false, loadedAt: 0, saved: text(start),
       delay: 0, marks: createSceneMarks<DrawingBoard>(), pictures: {}, sent: [],
       strokes: [], known: new Set([text(start)]), count: 0, hasDrawn: false, settled: false, chosen: false, problems: [],
+      path: PATH, reads: 0, refusing: false, assistPending: null, lastAssistant: null, changedAfterAssistant: false,
+      beforeAssist: [], tried: [], hostTried: [], diskSource: "outside",
+      diskAtAssist: null, closed: false, closedDuringAssist: false, readsAtClose: 0, suppressing: false, show: () => {}, reload: () => {},
     } as unknown as App;
     app.files = createDrawingFiles({
-      read: async () => app.disk,
+      read: async () => { app.reads += 1; return app.disk; },
       write: async (_path, content) => {
-        if (!app.chosen && !app.known.has(app.disk)) app.problems.push(`silent-overwrite: ${app.disk} by ${content}`);
+        // The queue records what it hands to the disk before the disk
+        // answers (change.tried, drawing-files.ts).
+        app.tried.push(content);
+        if (app.refusing) throw "No space left";
+        // A cut of a text the queue tried to write is still its text:
+        // verdictOf allows it only for a `tried` prefix. A cut is 12
+        // characters, a prefix of every text, so the source of the text
+        // that was cut tells whose it is.
+        const isOurs = app.disk === app.saved
+          || (app.disk !== "" && ((app.diskSource === "queue" && app.tried.some((one) => one.startsWith(app.disk)))
+            || app.hostTried.some((one) => one.startsWith(app.disk))));
+        if (!app.chosen && !isOurs) app.problems.push(`silent-overwrite: ${app.disk} by ${content}`);
         app.known.add(content);
         app.disk = content;
+        app.diskSource = "queue";
         app.saved = content;
       },
     });
@@ -173,17 +248,38 @@ const appHost = host<App, Act, void, Snap>({
       if (app.delay === 0) take(scene);
       else app.coming = { scene, timer: setTimeout(() => take(scene), app.delay) };
     };
+    app.show = show;
+    app.reload = () => {
+      void app.file.read().then((content) => {
+        const shapes = shapesIn(content);
+        clearTimeout(app.timer);
+        clearTimeout(app.repeat);
+        clearTimeout(app.coming?.timer);
+        app.coming = undefined;
+        app.board = shapes;
+        app.told = shapes;
+        // The scene has the mark of the board of this read, as `show` of the frame gives it.
+        app.pictures = { ...app.marks.give({ elements: shapes }, app.file.board()).files };
+        app.loadedAt = Date.now();
+        // The canvas has settled: saves are on again (drawingCanvases.ready).
+        app.suppressing = false;
+      });
+    };
     const sceneOf = async () => ({ elements: app.board, appState: { cursorButton: app.isDown ? "down" : "up" } });
     app.file = app.files.open(PATH, () => {}, () => {
       // "Use the one on disk" gives up the strokes that the page told.
       app.strokes = app.strokes.filter((one) => has(app.board, one) && !has(app.told, one));
-      void app.file.read().then((content) => show(shapesIn(content)));
+      // A cut file is not a drawing: the frame shows the failure, and the
+      // board keeps what it has.
+      void app.file.read().then((content) => {
+        try { show(shapesIn(content)); } catch { /* not a drawing */ }
+      });
     }, {
       ask: async () => ((await hasToldAll(sceneOf)) ? "settled" : "busy"),
       follow: (scene) => {
         const shapes = scene.elements as Shape[];
         const isTold = text(app.board) === text(app.told);
-        if (!isTold || app.isDown || app.files.isUnsaved(PATH)) app.problems.push(`board-taken-with-a-stroke: ${text(app.board)}`);
+        if (!isTold || app.isDown || app.files.isUnsaved(app.path)) app.problems.push(`board-taken-with-a-stroke: ${text(app.board)}`);
         const last = (app.coming?.scene.elements as Shape[] | undefined) ?? app.board;
         if (text(shapes) === text(last)) app.problems.push(`own-save-reloads: ${text(shapes)}`);
         // From here on, what was drawn before was on the disk, and another program took it away.
@@ -199,6 +295,7 @@ const appHost = host<App, Act, void, Snap>({
     app.settled = false;
     // What is only on the disk goes by the hand of the other program.
     if (a.op === "outside" || a.op === "cut") {
+      app.changedAfterAssistant = true;
       const saved = app.disk.endsWith("}") ? shapesIn(app.disk) : [];
       app.strokes = app.strokes.filter((one) => has(app.board, one) || !has(saved, one));
     }
@@ -240,12 +337,14 @@ const appHost = host<App, Act, void, Snap>({
         break;
       case "outside":
         app.disk = text([shape(`theirs-${++app.count}`)]);
+        app.diskSource = "outside";
         break;
       case "cut":
+        // A cut keeps the source of the text it truncates.
         app.disk = app.disk.slice(0, 12);
         break;
       case "event":
-        app.files.changedOnDisk((path) => path === PATH);
+        app.files.changedOnDisk((path) => path === app.path);
         break;
       case "wait":
         await app.clock.advanceMs(a.ms);
@@ -255,15 +354,120 @@ const appHost = host<App, Act, void, Snap>({
         break;
       case "keepMine":
         app.chosen = true;
-        await app.files.keep(PATH);
+        await app.files.keep(app.path);
         app.chosen = false;
         break;
       case "useDisk":
-        await app.files.useDisk(PATH, async () => true);
+        await app.files.useDisk(app.path, async () => true);
+        break;
+      case "assist": {
+        if (app.assistPending || app.closed) break;
+        const id = `gen-${++app.count}`;
+        const gate = Promise.withResolvers<void>();
+        // Only what waits in the queue: an untold stroke is not in the queue
+        // yet, and a saved one may already have been replaced by another
+        // program. `append` composes over the queue's unsaved change.
+        const waiting = app.files.unsavedChanges().flatMap(({ scene }) => shapesIn(scene));
+        app.beforeAssist = app.strokes.filter((one) => has(waiting, one));
+        app.changedAfterAssistant = true;
+        // As `generateExcalidrawDiagram` does: a change on its way goes first.
+        // While the disk refuses, that flush cannot land: the change stays
+        // unsaved for `look` to take (the real `saveFile` gives up after a
+        // limit and the write goes on in the background).
+        if (!app.refusing) await app.files.saveFile(app.path);
+        app.diskAtAssist = app.disk;
+        const result = writeGeneratedDrawing(
+          { absPath: app.path, rel: "one.excalidraw", root: "/ws" },
+          { elements: [{ id, x: 0, y: 0, width: 1, height: 1 }] },
+          a.mode,
+          {
+            createFile: async () => { throw "exists"; },
+            readFileByPath: async () => app.disk,
+            writeFile: async (_path, content) => {
+              app.hostTried.push(content);
+              // Only now is the write in flight: `later` waits for `assistLand`.
+              if (a.outcome === "later") app.assistPending = { mode: a.mode, id, gate };
+              if (a.outcome === "later") await gate.promise;
+              if (a.outcome === "fail") throw "No space left";
+              app.disk = content;
+              app.diskSource = "assistant";
+              app.saved = content;
+              app.known.add(content);
+            },
+          },
+          app.files,
+        );
+        if (a.outcome === "later") {
+          await endTask();
+          if (!app.assistPending) {
+            // `writeFile` was never reached: the write ended before the gate.
+            const done = await result;
+            if (done.ok) {
+              // `append` composes over the change of the person: the strokes
+              // that were there stay. Only ones drawn during the write may go.
+              app.strokes = a.mode === "append" ? app.strokes.filter((one) => app.beforeAssist.includes(one)) : [];
+              app.lastAssistant = { mode: a.mode, id };
+              app.changedAfterAssistant = false;
+              app.suppressing = true;
+          app.reload();
+            }
+            break;
+          }
+          app.assistPending.promise = result;
+          break;
+        }
+        const done = await result;
+        app.assistPending = null;
+        app.diskAtAssist = null;
+        if (done.ok) {
+          // `append` keeps the strokes that were there; only ones drawn
+          // during the write may go. `replace-all` may take them all.
+          app.strokes = a.mode === "append" ? app.strokes.filter((one) => app.beforeAssist.includes(one)) : [];
+          app.lastAssistant = { mode: a.mode, id };
+          app.changedAfterAssistant = false;
+          // The app reloads the canvas after a generation (app.tsx): the
+          // read sets the board, and the scene is shown from it.
+          app.suppressing = true;
+          app.reload();
+        }
+        break;
+      }
+      case "assistLand": {
+        const pending = app.assistPending;
+        if (!pending) break;
+        pending.gate.resolve();
+        const done = await pending.promise!;
+        app.assistPending = null;
+        app.diskAtAssist = null;
+        if (done.ok) {
+          app.strokes = pending.mode === "append" ? app.strokes.filter((one) => app.beforeAssist.includes(one)) : [];
+          app.lastAssistant = { mode: pending.mode, id: pending.id };
+          app.changedAfterAssistant = false;
+          app.suppressing = true;
+          app.reload();
+        }
+        break;
+      }
+      case "refuse":
+        app.refusing = true;
+        break;
+      case "accept":
+        app.refusing = false;
+        break;
+      case "rename":
+        await app.files.relocate([{ from: app.path, to: "/ws/two.excalidraw" }], async () => {});
+        app.path = "/ws/two.excalidraw";
+        break;
+      case "close":
+        app.file.close();
+        await endTask();
+        app.closed = true;
+        app.readsAtClose = app.reads;
+        app.closedDuringAssist = app.assistPending !== null;
         break;
       case "settle":
         app.isDown = false;
-        app.files.changedOnDisk((path) => path === PATH);
+        app.files.changedOnDisk((path) => path === app.path);
         // Longer than every delay of the queue and of the page.
         for (let i = 0; i < 60; i += 1) {
           await app.clock.advanceMs(50);
@@ -277,8 +481,13 @@ const appHost = host<App, Act, void, Snap>({
   observe: (app) => ({
     disk: app.disk, board: [...app.board], strokes: [...app.strokes], waiting: app.files.unsavedChanges().flatMap(({ scene }) => shapesIn(scene)),
     // A stroke that the board does not show any more was not saved either.
-    isUnsaved: text(app.board) !== app.saved || app.strokes.some((one) => !has(app.board, one)), isDown: app.isDown, isHeld: app.files.isHeld(PATH),
+    isUnsaved: text(app.board) !== app.saved || app.strokes.some((one) => !has(app.board, one)), isDown: app.isDown, isHeld: app.files.isHeld(app.path),
     settled: app.settled, hasDrawn: app.hasDrawn, problems: [...app.problems],
+    path: app.path, paths: app.files.unsavedChanges().map(({ path }) => path), reads: app.reads,
+    assistPending: app.assistPending !== null, diskAtAssist: app.diskAtAssist,
+    closedDuringAssist: app.closedDuringAssist, readsAtClose: app.readsAtClose,
+    lastAssistant: app.lastAssistant, changedAfterAssistant: app.changedAfterAssistant, closed: app.closed,
+    refusing: app.refusing, beforeAssist: [...app.beforeAssist],
   }),
   close: (app) => {
     clearTimeout(app.timer);
@@ -307,6 +516,13 @@ const FIRST: Act[] = [
   // A new stroke in that time, with a page that takes long.
   { op: "slow", ms: 600 }, { op: "outside" }, { op: "event" }, { op: "wait", ms: 130 }, { op: "stroke" }, { op: "settle" }, { op: "useDisk" }, { op: "settle" },
   { op: "slow", ms: 0 },
+  // The assistant writes: lands, fails, and lands later with a stroke during it.
+  { op: "stroke" }, { op: "assist", mode: "append", outcome: "land" }, { op: "settle" },
+  { op: "stroke" }, { op: "assist", mode: "replace-all", outcome: "fail" }, { op: "settle" },
+  { op: "stroke" }, { op: "assist", mode: "append", outcome: "later" }, { op: "wait", ms: 600 }, { op: "stroke" }, { op: "assistLand" }, { op: "settle" },
+  // The disk refuses, then takes again; the file is renamed.
+  { op: "refuse" }, { op: "stroke" }, { op: "wait", ms: 600 }, { op: "accept" }, { op: "settle" },
+  { op: "rename" }, { op: "settle" },
 ];
 
 export default test<Act, null, { app: typeof appHost }>({
@@ -316,19 +532,35 @@ export default test<Act, null, { app: typeof appHost }>({
   state: () => null,
   choices(w): Choice<Act>[] {
     if (w.step >= 1 && w.step <= FIRST.length) return [choice<Act>(FIRST[w.step - 1]!, 1)];
-    if (w.step >= MAX_STEPS) return [choice<Act>({ op: "settle" })];
+    if (w.step >= MAX_STEPS) return [choice<Act>(w.snapshots.app.assistPending ? { op: "assistLand" } : { op: "settle" })];
     const s = w.snapshots.app;
+    // A closed tab draws no more: only the pending assistant write and the end.
+    if (s.closed) return [choice<Act>({ op: "assistLand" }, 1), choice<Act>({ op: "wait", ms: 400 }, 1), choice<Act>({ op: "settle" }, 1)];
+    if (s.assistPending) {
+      return [
+        choice<Act>({ op: "assistLand" }, 5),
+        ...[10, 40, 80, 130, 400].map((ms) => choice<Act>({ op: "wait", ms }, 3)),
+        choice<Act>({ op: "settle" }, 1),
+        choice<Act>({ op: "close" }, 2),
+        ...(s.isDown ? [choice<Act>({ op: "pointerUp", draws: true }, 4), choice<Act>({ op: "pointerUp", draws: false }, 4)] : [choice<Act>({ op: "stroke" }, 3), choice<Act>({ op: "pointerDown" }, 2)]),
+      ];
+    }
     const out: Choice<Act>[] = [
       choice<Act>({ op: "outside" }, 4), choice<Act>({ op: "cut" }, 1), choice<Act>({ op: "event" }, 6), choice<Act>({ op: "settle" }, 2),
+      choice<Act>({ op: "refuse" }, 1), choice<Act>({ op: "accept" }, 1), ...(!s.refusing ? [choice<Act>({ op: "rename" }, 1)] : []), choice<Act>({ op: "close" }, 1),
       ...[10, 40, 80, 130, 400].map((ms) => choice<Act>({ op: "wait", ms }, 3)),
       ...[0, 4, 40, 600].map((ms) => choice<Act>({ op: "slow", ms }, 1)),
+      ...(["replace-all", "append"] as const).flatMap((mode) => ["land", "fail", "later"].map((outcome) => choice<Act>({ op: "assist", mode, outcome: outcome as "land" | "fail" | "later" }, 2))),
     ];
     if (s.isDown) out.push(choice<Act>({ op: "pointerUp", draws: true }, 4), choice<Act>({ op: "pointerUp", draws: false }, 4));
     else {
       out.push(choice<Act>({ op: "stroke" }, 2), choice<Act>({ op: "pointerDown" }, 3));
       for (const field of ["x", "strokeColor", "text"] as const) out.push(choice<Act>({ op: "edit", field }, 1));
     }
-    if (s.isHeld) out.push(choice<Act>({ op: "keepMine" }, 3), choice<Act>({ op: "useDisk" }, 3));
+    // `keepMine` while the disk refuses waits on a retry timer the virtual
+    // clock only moves on a `wait`/`settle`; `useDisk` still ends.
+    if (s.isHeld && !s.refusing) out.push(choice<Act>({ op: "keepMine" }, 3));
+    if (s.isHeld) out.push(choice<Act>({ op: "useDisk" }, 3));
     return out;
   },
   act(w, a) { w.hosts.app.send(a); },
@@ -340,6 +572,20 @@ export default test<Act, null, { app: typeof appHost }>({
     for (const one of s.strokes) assert(has(s.board, one) || (isText && has(shapesIn(s.disk), one)) || has(s.waiting, one), "stroke-lost", `${one}: ${shown}`);
     assert(!s.isHeld || s.hasDrawn, "notice-without-a-stroke", shown);
     assert(!s.isHeld || s.isUnsaved, "notice-with-nothing-unsaved", shown);
-    if (s.settled && !s.isHeld && isText) assert(text(s.board) === text(shapesIn(s.disk)), "board-is-behind", shown);
+    if (s.settled && !s.isHeld && !s.assistPending && !s.refusing && !s.closed && isText) assert(text(s.board) === text(shapesIn(s.disk)), "board-is-behind", shown);
+    // The assistant: nothing writes over its pending write, and a close reads
+    // nothing while it waits for the takeover.
+    if (s.assistPending) assert(s.disk === s.diskAtAssist, "assistant-pending-wrote", shown);
+    if (s.assistPending && s.closedDuringAssist) assert(s.reads <= s.readsAtClose, "close-read-during-takeover", shown);
+    // What the assistant answered as done is in the file, until somebody
+    // changes it after that. A `replace-all` may take the person's shapes.
+    if (s.lastAssistant && !s.changedAfterAssistant && isText) assert(shapesIn(s.disk).some(({ id }) => id === s.lastAssistant!.id), "assistant-done-lost", shown);
+    // `append` composes over the change of the person: a stroke that was
+    // there when the assistant began is in the file after it answered done.
+    if (s.lastAssistant?.mode === "append" && !s.changedAfterAssistant && isText) {
+      for (const one of s.beforeAssist) assert(has(shapesIn(s.disk), one), "append-dropped-stroke", shown);
+    }
+    // One file only: every change waits under the name the file has now.
+    assert(s.paths.every((path) => path === s.path), "old-name-back", shown);
   },
 });
