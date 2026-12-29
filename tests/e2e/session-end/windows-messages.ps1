@@ -119,6 +119,10 @@ function Find-Copy {
   if ($copy.Count -eq 1) { $copy[0].ProcessId } else { 0 }
 }
 
+function Find-Questions {
+  [Session]::All($AppId, $window, $true) | Where-Object { [Session]::Class($_) -eq "#32770" -and [Session]::IsWindowVisible($_) }
+}
+
 $window = [IntPtr]::Zero
 $clock = [Diagnostics.Stopwatch]::StartNew()
 while ($window -eq [IntPtr]::Zero -and $clock.Elapsed.TotalSeconds -lt 60) {
@@ -160,6 +164,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       }
       "classes" { ([Session]::All($AppId, $window, $true) | ForEach-Object { [Session]::Class($_) }) -join "|" }
       "reason" { "=" + [Session]::Reason($window) }
+      # The questions that the system draws for the app, and a press of a button of one, by
+      # its number (TDM_CLICK_BUTTON).
+      "questions" { "$(@(Find-Questions).Count)" }
+      "press" {
+        $questions = @(Find-Questions)
+        if ($questions.Count -ne 1) { throw "$($questions.Count) questions" }
+        [void][Session]::Send($questions[0], 0x466, [int]$rest, 0)
+        "pressed"
+      }
       "visible" { if ([Session]::IsWindowVisible($window)) { "1" } else { "0" } }
       "end-page" { "$(Stop-Page)" }
       "copy" { "$(Find-Copy)" }

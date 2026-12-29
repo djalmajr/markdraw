@@ -8,7 +8,7 @@
 //! The way out of the app itself (`exit`, the restart of an update) stops the
 //! event loop and never comes here.
 use crate::{
-    page_rule::{CloseDecision, PageEnds},
+    page_rule::{ask_to_end, load_for_close, CloseDecision, PageEnds},
     system_quit::{Answer, SystemQuit, LIMIT},
     unsaved_text::UnsavedText,
     warning::warn,
@@ -95,9 +95,11 @@ unsafe extern "C-unwind" fn should_terminate(
             CloseDecision::End => NSApplicationTerminateReply::TerminateNow,
             CloseDecision::Wait => NSApplicationTerminateReply::TerminateCancel,
             CloseDecision::BringBack => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.reload();
-                }
+                load_for_close(app);
+                NSApplicationTerminateReply::TerminateCancel
+            }
+            CloseDecision::Ask => {
+                ask_to_end(app);
                 NSApplicationTerminateReply::TerminateCancel
             }
         };

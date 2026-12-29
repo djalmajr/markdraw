@@ -126,12 +126,15 @@ pub enum CloseDecision {
     BringBack,
     /// The page that a close brought back is on its way: keep the app open.
     Wait,
-    /// Nothing kept, or the page did not come back in time: end the app.
+    /// The page did not come back in time, and kept text waits: ask the person,
+    /// with a question that needs no page.
+    Ask,
+    /// Nothing kept: end the app.
     End,
 }
 
 /// How long a close waits for the page that the close before it brought back. A
-/// double click must not lose the text, and a page that never comes must not
+/// double click must not ask at once, and a page that never comes must not
 /// keep the window.
 pub const COMING_BACK: Duration = Duration::from_secs(10);
 
@@ -142,7 +145,7 @@ pub fn close_decision(has_kept: bool, brought_back: Option<Duration>) -> CloseDe
         _ if !has_kept => CloseDecision::End,
         None => CloseDecision::BringBack,
         Some(since) if since < COMING_BACK => CloseDecision::Wait,
-        Some(_) => CloseDecision::End,
+        Some(_) => CloseDecision::Ask,
     }
 }
 
@@ -240,10 +243,20 @@ struct State {
     dead: bool,
     /// When a close brought the page back, with no page since.
     brought_back: Option<Instant>,
+    /// The question of `CloseDecision::Ask` is on the screen.
+    asking: bool,
     /// Changes with each load that is on its way: only the last one counts.
     turn: u64,
     /// The browser process ended while the session was ending.
     browser_waits: bool,
+}
+
+impl State {
+    /// The page that a close brings back takes the place of a load that waits.
+    fn bring_back(&mut self, now: Instant) {
+        self.brought_back = Some(now);
+        self.turn += 1;
+    }
 }
 
 /// The ends of the page of this app, shared with its run loop.
@@ -322,12 +335,93 @@ impl PageEnds {
             .brought_back
             .map(|then| now.saturating_duration_since(then));
         let decision = close_decision(has_kept, since);
-        if decision == CloseDecision::BringBack {
-            state.brought_back = Some(now);
-            state.turn += 1;
+        match decision {
+            CloseDecision::BringBack => state.bring_back(now),
+            // One question at a time.
+            CloseDecision::Ask if state.asking => return CloseDecision::Wait,
+            CloseDecision::Ask => state.asking = true,
+            CloseDecision::Wait | CloseDecision::End => {}
         }
         decision
     }
+
+    /// The person answered the question of `CloseDecision::Ask`. With the page back
+    /// meanwhile, nothing: its text is on the screen, and its own close asks.
+    pub fn answered(&self, end: bool, now: Instant) -> CloseDecision {
+        let mut state = self.state();
+        state.asking = false;
+        if !state.dead {
+            return CloseDecision::Wait;
+        }
+        if end {
+            return CloseDecision::End;
+        }
+        state.bring_back(now);
+        CloseDecision::BringBack
+    }
+}
+
+/// Loads the page that a close brings back, which asks about its text as usual.
+pub fn load_for_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.reload();
+    }
+}
+
+struct Texts {
+    title: &'static str,
+    body: &'static str,
+    end: &'static str,
+    wait: &'static str,
+}
+
+fn texts(locale: &str) -> Texts {
+    if locale.starts_with("pt") {
+        Texts {
+            title: "Texto não salvo",
+            body: "A janela ainda não voltou, e há texto ou desenho que não foi salvo. Se você sair agora, ele se perde.",
+            end: "Sair",
+            wait: "Continuar esperando",
+        }
+    } else if locale.starts_with("es") {
+        Texts {
+            title: "Texto sin guardar",
+            body: "La ventana todavía no volvió, y hay texto o un dibujo sin guardar. Si sales ahora, se pierde.",
+            end: "Salir",
+            wait: "Seguir esperando",
+        }
+    } else {
+        Texts {
+            title: "Text that is not saved",
+            body: "The window did not come back yet, and there is text or a drawing that is not saved. If you quit now, it is lost.",
+            end: "Quit",
+            wait: "Keep waiting",
+        }
+    }
+}
+
+/// The question of `CloseDecision::Ask`. The system draws it, for no page is there. It
+/// returns at once: the answer comes later, on another thread.
+pub fn ask_to_end<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let text = texts(&crate::mcp_server::system_locale());
+    let buttons = MessageDialogButtons::OkCancelCustom(text.end.to_owned(), text.wait.to_owned());
+    crate::warning::warn("The page did not come back, and text waits; asking the person");
+    let app = app.clone();
+    app.dialog()
+        .message(text.body)
+        .title(text.title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(buttons)
+        .show(
+            move |end| match app.state::<PageEnds>().answered(end, Instant::now()) {
+                CloseDecision::End => app.exit(0),
+                CloseDecision::BringBack => load_for_close(&app),
+                CloseDecision::Wait | CloseDecision::Ask => {}
+            },
+        );
 }
 
 /// A close of the main window, on every system. Tauri prevents the close
@@ -335,8 +429,8 @@ impl PageEnds {
 /// (`tauri-2.13.1/src/manager/window.rs`), and this handler runs after that,
 /// before the runtime decides (`tauri-runtime-wry` waits for all handlers
 /// before closing). So while no page is there, only this handler can end the
-/// app: with kept text it loads the page back, and waits for it; it ends the app in each
-/// other case.
+/// app: with kept text it loads the page back, waits for it, and asks when it does not
+/// come; with none it ends the app.
 pub fn on_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
     use tauri::WindowEvent;
     let WindowEvent::CloseRequested { api, .. } = event else {
@@ -359,11 +453,11 @@ pub fn on_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tau
             api.prevent_close();
             // Out of the event: the load is sent from a thread.
             let app = window.app_handle().clone();
-            std::thread::spawn(move || {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.reload();
-                }
-            });
+            std::thread::spawn(move || load_for_close(&app));
+        }
+        CloseDecision::Ask => {
+            api.prevent_close();
+            ask_to_end(window.app_handle());
         }
         CloseDecision::End => {
             window.app_handle().exit(0);
@@ -568,12 +662,77 @@ mod tests {
         // One more end does not start the time again: that would keep the window.
         assert!(ends.ended(false, at(9)).is_some());
         assert_eq!(ends.close_decision(true, at(9)), CloseDecision::Wait);
-        assert_eq!(ends.close_decision(true, at(10)), CloseDecision::End);
+        // It never came: the text is not lost without a question, and there is one.
+        assert_eq!(ends.close_decision(true, at(10)), CloseDecision::Ask);
+        assert_eq!(ends.close_decision(true, at(11)), CloseDecision::Wait);
         // The page came back, and ended again: one more chance.
         assert!(ends.page_back());
         assert!(!ends.is_dead());
         assert!(ends.ended(false, at(11)).is_some());
         assert_eq!(ends.close_decision(true, at(11)), CloseDecision::BringBack);
+    }
+
+    /// A window with kept text whose page did not come back, with the question open.
+    fn with_the_question(start: Instant) -> PageEnds {
+        let ends = PageEnds::default();
+        assert!(ends.ended(false, start).is_some());
+        assert_eq!(ends.close_decision(true, start), CloseDecision::BringBack);
+        assert_eq!(
+            ends.close_decision(true, start + COMING_BACK),
+            CloseDecision::Ask
+        );
+        ends
+    }
+
+    #[test]
+    fn the_answer_ends_the_app_or_brings_the_page_back_with_its_time_from_the_start() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(60);
+        assert_eq!(
+            with_the_question(start).answered(true, later),
+            CloseDecision::End
+        );
+
+        let ends = with_the_question(start);
+        let turn = ends.turn();
+        assert_eq!(ends.answered(false, later), CloseDecision::BringBack);
+        // A load that waits since before does not load a second time.
+        assert!(!ends.wants_load(turn));
+        assert_eq!(ends.close_decision(true, later), CloseDecision::Wait);
+        assert_eq!(
+            ends.close_decision(true, later + COMING_BACK),
+            CloseDecision::Ask
+        );
+    }
+
+    #[test]
+    fn an_answer_with_the_page_back_ends_nothing_and_loads_nothing() {
+        for end in [true, false] {
+            let start = Instant::now();
+            let ends = with_the_question(start);
+            assert!(ends.page_back());
+            let turn = ends.turn();
+            assert_eq!(ends.answered(end, start + COMING_BACK), CloseDecision::Wait);
+            assert_eq!(ends.turn(), turn);
+            // The next time it can ask again.
+            assert!(ends.ended(false, start + COMING_BACK).is_some());
+            assert_eq!(
+                ends.close_decision(true, start + COMING_BACK),
+                CloseDecision::BringBack
+            );
+            assert_eq!(
+                ends.close_decision(true, start + COMING_BACK * 2),
+                CloseDecision::Ask
+            );
+        }
+    }
+
+    #[test]
+    fn the_question_follows_the_system_language() {
+        assert_eq!(texts("pt_BR.UTF-8").end, "Sair");
+        assert_eq!(texts("es_ES.UTF-8").end, "Salir");
+        assert_eq!(texts("en_US.UTF-8").end, "Quit");
+        assert_eq!(texts("").end, "Quit");
     }
 
     #[test]
@@ -585,7 +744,7 @@ mod tests {
             (false, short, CloseDecision::End),
             (true, None, CloseDecision::BringBack),
             (true, short, CloseDecision::Wait),
-            (true, long, CloseDecision::End),
+            (true, long, CloseDecision::Ask),
         ] {
             assert_eq!(
                 close_decision(kept, brought_back),
