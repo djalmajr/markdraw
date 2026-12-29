@@ -250,10 +250,10 @@ function Drawing(props: { host: ExcalidrawFrameProps; path: string }) {
   }
 
   /** Shows what somebody else, or the other pane, wrote. A choice that is not in the
-   *  file stays on the canvas, and the next stroke saves what the page tells of it. */
+   *  file stays on the canvas, and the page tells a background again after the scene. */
   function follow(next: Scene) {
-    // The next stroke writes the background of the canvas: with none in the file, it
-    // must not be the one of the older file.
+    // The page tells the background of the canvas with every change: with none in the
+    // file, it must not be the one of the older file.
     const theirs: Settings = { viewBackgroundColor: NEW_CANVAS.viewBackgroundColor, ...settingsOf(next) };
     const isChosen = (key: string) => key in onCanvas && onCanvas[key] !== saved[key];
     show(forOpenCanvas(next, Object.fromEntries(Object.entries(theirs).filter(([key]) => !isChosen(key)))));

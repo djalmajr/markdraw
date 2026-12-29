@@ -1564,6 +1564,10 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
       page.appState.viewBackgroundColor = "#a5d8ff";
       await written();
       expect([page.ids(), page.appState.viewBackgroundColor]).toEqual([["theirs"], "#a5d8ff"]);
+      // The scene had no background, so the page tells its own: that is news for the file.
+      page.tell();
+      await written();
+      expect([onDisk(PATH), settingsOnDisk(), isHeld()]).toEqual([["theirs"], { viewBackgroundColor: "#a5d8ff" }, false]);
     });
 
     it("the first background again, after the board followed a file with another", async () => {
