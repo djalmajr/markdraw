@@ -42,6 +42,7 @@ mod window;
 pub use approval::mcp_approval_respond;
 pub use settings::{mcp_server_get_settings, mcp_server_set_settings};
 pub use state::mcp_state_respond;
+pub(crate) use window::system_locale;
 pub use window::{tauri_confirm, tauri_main, Confirm, MainEmitter};
 
 /// Windows: open `parts` under the canonical `root` through a chain of
