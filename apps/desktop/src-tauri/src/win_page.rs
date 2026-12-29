@@ -24,16 +24,15 @@ use webview2_com::ProcessFailedEventHandler;
 /// Whether this start already came back from a dead browser process.
 const RESTARTED: &str = "MARKDRAW_BROWSER_RESTARTED";
 
-/// Watch the page of `window`, which has its first address by now.
+/// Watch the page of `window`.
 pub fn watch<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     let ends = window.state::<PageEnds>().inner().clone();
-    let address = window.url()?;
     let app = window.app_handle().clone();
     let webview = window.clone();
     window.with_webview(move |platform| {
         let controller = platform.controller();
         // SAFETY: the webview is alive and this is its thread.
-        let result = unsafe { watch_controller(&controller, ends, address, app, webview) };
+        let result = unsafe { watch_controller(&controller, ends, app, webview) };
         if let Err(error) = result {
             crate::warning::warn(format!(
                 "The page is not watched, and stays dead if it ends: {error}"
@@ -45,7 +44,6 @@ pub fn watch<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
 unsafe fn watch_controller<R: Runtime>(
     controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
     ends: PageEnds,
-    address: tauri::Url,
     app: AppHandle<R>,
     webview: WebviewWindow<R>,
 ) -> windows_core::Result<()> {
@@ -57,7 +55,7 @@ unsafe fn watch_controller<R: Runtime>(
         if unsafe { args.ProcessFailedKind(&mut kind) }.is_err() {
             return Ok(());
         }
-        on_failed(kind.0, &ends, &address, &app, &webview);
+        on_failed(kind.0, &ends, &app, &webview);
         Ok(())
     }));
     unsafe { view.add_ProcessFailed(&handler, &mut 0) }
@@ -67,7 +65,6 @@ unsafe fn watch_controller<R: Runtime>(
 fn on_failed<R: Runtime>(
     kind: i32,
     ends: &PageEnds,
-    address: &tauri::Url,
     app: &AppHandle<R>,
     webview: &WebviewWindow<R>,
 ) {
@@ -87,18 +84,16 @@ fn on_failed<R: Runtime>(
             let Some(Load { safe, wait }) = load else {
                 return;
             };
-            let (ends, address, webview) = (ends.clone(), address.clone(), webview.clone());
+            let turn = ends.turn();
+            let (ends, webview) = (ends.clone(), webview.clone());
             std::thread::spawn(move || {
                 if wait > std::time::Duration::ZERO {
                     std::thread::sleep(wait);
                 }
-                if !ends.wants_load() {
+                if !ends.wants_load(turn) {
                     return;
                 }
-                let url = crate::page_rule::safe_url(address.as_str(), safe);
-                if let Err(error) = webview.navigate(url.parse().unwrap_or(address)) {
-                    crate::warning::warn(format!("The page did not come back: {error}"));
-                }
+                crate::page_rule::load_again(webview.as_ref(), safe);
             });
         }
         PageAction::RestartApp => {
@@ -133,7 +128,9 @@ fn restart_or_end<R: Runtime>(app: &AppHandle<R>) {
         .map(|since| since.as_secs())
         .unwrap_or(0);
     match crate::page_rule::browser_restart(
-        std::env::var_os(RESTARTED).and_then(|mark| mark.into_string().ok()).as_deref(),
+        std::env::var_os(RESTARTED)
+            .and_then(|mark| mark.into_string().ok())
+            .as_deref(),
         now,
         crate::page_rule::WINDOW,
         app.state::<SystemQuit>().session_is_ending(),

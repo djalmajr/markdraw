@@ -85,11 +85,12 @@ fn connect(view: &WebView, address: Url, ends: PageEnds) {
         let Some(Load { safe, wait }) = load else {
             return;
         };
+        let turn = ends.turn();
         let mark = safe.then(|| mark.clone());
         let (view, ends, address) = (view.downgrade(), ends.clone(), address.clone());
         // Out of the signal, which WebKit sends while it still cleans up.
         glib::timeout_add_local_once(wait, move || {
-            if !ends.wants_load() {
+            if !ends.wants_load(turn) {
                 return;
             }
             if let Some(view) = view.upgrade() {

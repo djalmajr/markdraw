@@ -13,9 +13,6 @@ use tauri::{Manager, Webview};
 /// The web content process of the page ended. Load it again, as the rule says.
 pub fn on_terminate<R: tauri::Runtime>(webview: &Webview<R>) {
     let ends = webview.state::<PageEnds>().inner().clone();
-    let Ok(address) = webview.url() else {
-        return;
-    };
     let load = ends.ended(false, Instant::now());
     crate::warning::warn(format!(
         "The page process ended; {}",
@@ -24,19 +21,15 @@ pub fn on_terminate<R: tauri::Runtime>(webview: &Webview<R>) {
     let Some(Load { safe, wait }) = load else {
         return;
     };
+    let turn = ends.turn();
     let webview = webview.clone();
     std::thread::spawn(move || {
         if wait > std::time::Duration::ZERO {
             std::thread::sleep(wait);
         }
-        if !ends.wants_load() {
+        if !ends.wants_load(turn) {
             return;
         }
-        let url = crate::page_rule::safe_url(address.as_str(), safe);
-        if let Ok(parsed) = url.parse() {
-            if let Err(error) = webview.navigate(parsed) {
-                crate::warning::warn(format!("The page did not come back: {error}"));
-            }
-        }
+        crate::page_rule::load_again(&webview, safe);
     });
 }

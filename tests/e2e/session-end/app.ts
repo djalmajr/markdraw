@@ -12,7 +12,7 @@ import { installLocalStorageMock } from "../../../packages/core/src/test-utils.t
 import { setOpenRoots, setTabSession } from "../../../packages/core/src/tabs.ts";
 import { connectBridge, type Bridge } from "../../../apps/desktop/e2e/bridge.ts";
 
-const PORT = 9323;
+export const PORT = 9323;
 /** The app answers within two seconds; the rest is for a slow runner. */
 export const END_MS = 8_000;
 export const READY_MS = 60_000;
@@ -114,9 +114,10 @@ export class App {
   /** The value of `body`, the inside of a function without `await`. */
   read = (body: string) => this.bridge.evalJs(`(() => { ${body} })()`);
 
-  /** Talks to the page of the app that has the port. */
-  async connect(): Promise<void> {
-    this.bridge = await until("the bridge", READY_MS, () => connectBridge({ port: PORT, handshakeTimeoutMs: 5_000 }));
+  /** Talks to the page of the app. One that starts in the place of another takes the next
+   *  port: the first one is still taken. */
+  async connect(port = PORT): Promise<void> {
+    this.bridge = await until("the bridge", READY_MS, () => connectBridge({ port, handshakeTimeoutMs: 5_000 }));
   }
 
   /** Opens `notes.md` in the editor, through the session that the app restores. */
@@ -135,6 +136,10 @@ export class App {
     // A file comes back in Preview, whatever mode it was left in.
     await until("notes.md in the editor", READY_MS, () => this.read(`if (window.__before) return false; if (${EDITOR}?.textContent === "old") return true; [...document.querySelectorAll('[role="tab"]')].find((el) => el.textContent.trim() === "Edit" && !el.disabled && el.getAttribute("aria-disabled") !== "true" && el.getAttribute("aria-selected") !== "true")?.click(); return false;`));
   }
+
+  /** The app keeps an unsaved text for the next page half a second after it changes, and
+   *  shows nothing when it did: a page that ends before that loses it. */
+  textIsKept = () => Bun.sleep(2_000);
 
   /** Types at the end of the editor on the screen. */
   async type(text: string): Promise<void> {

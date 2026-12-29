@@ -129,12 +129,13 @@ await check("darwin", "mac-quit", {
   // The page process ends: the window comes back with the unsaved text.
   async "page-dies-comes-back-with-text"(app) {
     await app.open();
-    await app.type("typed just now");
-    if (readFileSync(app.file, "utf8") !== "old\n") throw new Error("the autosave came first: this proves nothing");
+    // The autosave never writes a draft: it is in the memory of the app alone.
+    await app.openDraft();
+    await app.textIsKept();
     app.endWebContent();
     await pageBack(app);
-    await until("the typed text to come back", 15_000, () => app.read(`return ${EDITOR}.textContent.includes("typed just now");`));
-    return "the page came back with the unsaved text";
+    await until("the draft to come back", 15_000, () => app.read(`return ${EDITOR}?.textContent === ${JSON.stringify(DRAFT)};`));
+    return "the page came back with the draft";
   },
   // After several ends the rule waits before loading again: close during
   // that wait, with nothing kept, and the app ends in time.

@@ -8,7 +8,7 @@
 //! The way out of the app itself (`exit`, the restart of an update) stops the
 //! event loop and never comes here.
 use crate::{
-    page_rule::PageEnds,
+    page_rule::{CloseDecision, PageEnds},
     system_quit::{Answer, SystemQuit, LIMIT},
     unsaved_text::UnsavedText,
     warning::warn,
@@ -20,7 +20,7 @@ use objc2::{
     sel, MainThreadMarker,
 };
 use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -87,18 +87,20 @@ unsafe extern "C-unwind" fn should_terminate(
         return NSApplicationTerminateReply::TerminateNow;
     };
     // The page is dead, and kept text waits: bring it back, and let the next
-    // Quit ask as usual. Nothing kept ends the app.
+    // Quit ask as usual. Nothing kept ends the app, as in `page_rule.rs`.
     let ends = app.state::<PageEnds>();
     if ends.is_dead() {
-        if ends.close_decision(app.state::<UnsavedText>().has_tabs())
-            == crate::page_rule::CloseDecision::BringBack
-        {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.reload();
+        let has_kept = app.state::<UnsavedText>().has_tabs();
+        return match ends.close_decision(has_kept, Instant::now()) {
+            CloseDecision::End => NSApplicationTerminateReply::TerminateNow,
+            CloseDecision::Wait => NSApplicationTerminateReply::TerminateCancel,
+            CloseDecision::BringBack => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.reload();
+                }
+                NSApplicationTerminateReply::TerminateCancel
             }
-            return NSApplicationTerminateReply::TerminateCancel;
-        }
-        return NSApplicationTerminateReply::TerminateNow;
+        };
     }
     let Some(request) = app.state::<SystemQuit>().begin() else {
         // The one before it gets the answer, which can end the app all the same.
