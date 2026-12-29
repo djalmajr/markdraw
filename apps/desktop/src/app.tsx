@@ -1907,7 +1907,7 @@ export function App() {
     // Every way a folder opens publishes through here, so the check
     // for a save a crash left without its name runs on each of them.
     onRootOpened: (root) => {
-      void checkCrashRecoveries(root, (id) => folder.refreshRoot(id));
+      void checkCrashRecoveries(root, { isOpen: (id) => rootPaths().has(id), refresh: folder.refreshRoot });
     },
   });
 

@@ -17,6 +17,8 @@ document.addEventListener("selectionchange", (event) => event.stopImmediatePropa
 let disk: Map<string, string>;
 let pickedFolder: string | null;
 let finds: string[];
+/** The search ends when this does: the backend looks twice, two seconds apart. */
+let searching: Promise<void>;
 let recoveries: Array<{ folder: string; document: string; new: string; old: string }>;
 let unmount: (() => void) | undefined;
 
@@ -44,6 +46,7 @@ beforeEach(() => {
   disk = new Map();
   pickedFolder = null;
   finds = [];
+  searching = Promise.resolve();
   recoveries = pair(WS);
   const callbacks: unknown[] = [];
   const invoke = async (command: string, args: Record<string, never>) => {
@@ -56,6 +59,7 @@ beforeEach(() => {
       case "open_directory_dialog": return pickedFolder;
       case "find_crash_recoveries":
         finds.push(args["path"]!);
+        await searching;
         return recoveries;
       case "recover_crashed_save": return args["document"]!;
       case "get_startup_args":
@@ -127,6 +131,21 @@ async function openFolderThroughTheButton() {
 
 const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]');
 
+async function click(el: HTMLElement) {
+  fireEvent.pointerDown(el, { button: 0, pointerType: "mouse" });
+  fireEvent.pointerUp(el, { button: 0, pointerType: "mouse" });
+  fireEvent.click(el);
+  await settle(50);
+}
+
+/** "Close Workspace" in the menu of the only folder. */
+async function closeWorkspace() {
+  await click(document.querySelector<HTMLElement>('[aria-label="Workspace actions"]')!);
+  const item = all('[role="menuitem"]').find((el) => el.textContent?.trim() === "Close Workspace");
+  expect(item, "the menu of the folder closes it").toBeDefined();
+  await click(item!);
+}
+
 describe("opening a folder asks about a crash pair", () => {
   it("asks when the folder is opened through handleOpenFolder, and not again when it is already open", { timeout: TIMEOUT }, async () => {
     await mount([]);
@@ -146,6 +165,20 @@ describe("opening a folder asks about a crash pair", () => {
     await dev.openFolder(WS);
     await settle(400);
     expect(finds).toEqual([WS]);
+  });
+
+  it("asks nothing when the person closes the folder before the search ends", { timeout: TIMEOUT }, async () => {
+    let end = () => {};
+    // An empty folder has no row, and so no menu.
+    disk.set(`${WS}/other.md`, "text");
+    searching = new Promise((resolve) => { end = resolve; });
+    await mount([WS]);
+    expect(finds).toEqual([WS]);
+    await closeWorkspace();
+    expect(document.querySelector('[aria-label="Workspace actions"]')).toBeNull();
+    end();
+    await settle(400);
+    expect(dialog()).toBeNull();
   });
 
   it("asks when the folder comes back at the start", { timeout: TIMEOUT }, async () => {

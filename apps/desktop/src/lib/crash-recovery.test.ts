@@ -21,6 +21,9 @@ const recovery = (name: string): CrashRecovery => ({
   old: `/ws/.markdraw-save-0123456789abcdef-${name}.bak`,
 });
 
+/** A folder that stays open. */
+const folders = { isOpen: () => true, refresh: async () => {} };
+
 describe("checkCrashRecoveries", () => {
   it("asks once per pair, in order, and refreshes after a recovery", async () => {
     const asked: string[] = [];
@@ -28,7 +31,7 @@ describe("checkCrashRecoveries", () => {
     const refreshed: string[] = [];
     await checkCrashRecoveries(
       "/ws",
-      async (root) => { refreshed.push(root); },
+      { isOpen: () => true, refresh: async (root) => { refreshed.push(root); } },
       {
         find: async () => [recovery("a.md"), recovery("b.md")],
         ask: async (options) => { asked.push(options.description ?? ""); return true; },
@@ -43,12 +46,22 @@ describe("checkCrashRecoveries", () => {
     expect(refreshed).toEqual(["/ws", "/ws"]);
   });
 
+  it("asks nothing more once the person closed the folder", async () => {
+    const asked: string[] = [];
+    let isOpen = true;
+    await checkCrashRecoveries("/ws", { ...folders, isOpen: () => isOpen }, {
+      find: async () => [recovery("a.md"), recovery("b.md")],
+      ask: async (options) => { asked.push(options.description ?? ""); isOpen = false; return false; },
+    });
+    expect(asked).toEqual([m.crash_recovery_message({ name: "a.md" })]);
+  });
+
   it("Not now changes nothing and moves to the next pair", async () => {
     const recovered: string[] = [];
     const refreshed: string[] = [];
     await checkCrashRecoveries(
       "/ws",
-      async (root) => { refreshed.push(root); },
+      { isOpen: () => true, refresh: async (root) => { refreshed.push(root); } },
       {
         find: async () => [recovery("a.md"), recovery("b.md")],
         ask: async (options) => (options.description ?? "").includes("a.md") ? false : true,
@@ -65,7 +78,7 @@ describe("checkCrashRecoveries", () => {
     const told: string[] = [];
     await checkCrashRecoveries(
       "/ws",
-      async (root) => { refreshed.push(root); },
+      { isOpen: () => true, refresh: async (root) => { refreshed.push(root); } },
       {
         find: async () => [recovery("a.md"), recovery("b.md")],
         ask: async (options) => { asked.push(options.description ?? ""); return true; },
@@ -87,7 +100,7 @@ describe("checkCrashRecoveries", () => {
     const firstAsk = new Promise<void>((resolve) => { releaseFirst = resolve; });
     const first = checkCrashRecoveries(
       "/one",
-      async () => {},
+      folders,
       {
         find: async () => [recovery("one.md")],
         ask: async () => { order.push("one asked"); await firstAsk; order.push("one answered"); return false; },
@@ -95,7 +108,7 @@ describe("checkCrashRecoveries", () => {
     );
     const second = checkCrashRecoveries(
       "/two",
-      async () => {},
+      folders,
       {
         find: async () => [recovery("two.md")],
         ask: async () => { order.push("two asked"); return false; },
@@ -117,7 +130,7 @@ describe("checkCrashRecoveries", () => {
     let open = true;
     let settled: (() => void) | undefined;
     const asked: string[] = [];
-    const check = checkCrashRecoveries("/ws", async () => {}, {
+    const check = checkCrashRecoveries("/ws", folders, {
       find: async () => [recovery("notes.md")],
       ask: async (options) => { asked.push(options.description ?? ""); return false; },
       isDialogOpen: () => open,
@@ -137,7 +150,7 @@ describe("checkCrashRecoveries", () => {
 
   it("a failed find asks about nothing", async () => {
     const asked: string[] = [];
-    await checkCrashRecoveries("/ws", async () => {}, {
+    await checkCrashRecoveries("/ws", folders, {
       find: async () => { throw new Error("folder gone"); },
       ask: async (options) => { asked.push(options.description ?? ""); return true; },
     });
@@ -146,7 +159,7 @@ describe("checkCrashRecoveries", () => {
 
   it("uses the Recover and Not now labels", async () => {
     const labels: Array<{ confirm?: string; cancel?: string }> = [];
-    await checkCrashRecoveries("/ws", async () => {}, {
+    await checkCrashRecoveries("/ws", folders, {
       find: async () => [recovery("notes.md")],
       ask: async (options) => { labels.push({ confirm: options.confirmLabel, cancel: options.cancelLabel }); return false; },
     });

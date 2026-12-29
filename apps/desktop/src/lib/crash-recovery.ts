@@ -58,12 +58,18 @@ async function waitForNoDialog(
  *  wait their turn, and a question never starts while another is open. */
 let queue: Promise<unknown> = Promise.resolve();
 
+/** What the check needs of the folders of the app. */
+interface Folders {
+  isOpen: (root: string) => boolean;
+  refresh: (root: string) => Promise<unknown>;
+}
+
 export function checkCrashRecoveries(
   root: string,
-  refresh: (root: string) => Promise<unknown>,
+  folders: Folders,
   seams: CheckSeams = {},
 ): Promise<void> {
-  const run = queue.then(() => checkOne(root, refresh, seams));
+  const run = queue.then(() => checkOne(root, folders, seams));
   queue = run.catch(() => {});
   return run;
 }
@@ -72,10 +78,11 @@ export function checkCrashRecoveries(
  *  other. "Not now" changes nothing and the pair is asked again next open.
  *  A recovery refreshes the folder, so the document shows in the tree at
  *  once. A failed find leaves the folder as it is; a failed recovery is
- *  told, and the next pair is asked about. */
+ *  told, and the next pair is asked about. A folder that the person closed
+ *  meanwhile asks nothing. */
 async function checkOne(
   root: string,
-  refresh: (root: string) => Promise<unknown>,
+  folders: Folders,
   seams: CheckSeams,
 ): Promise<void> {
   const find = seams.find ?? findCrashRecoveries;
@@ -92,6 +99,7 @@ async function checkOne(
   }
   for (const recovery of recoveries) {
     await waitForNoDialog(isDialogOpen, onDialogSettled);
+    if (!folders.isOpen(root)) return;
     const accepted = await ask({
       title: m.crash_recovery_title(),
       description: m.crash_recovery_message({ name: fileName(recovery.document) }),
@@ -108,6 +116,6 @@ async function checkOne(
       }));
       continue;
     }
-    await refresh(root);
+    await folders.refresh(root);
   }
 }

@@ -792,6 +792,24 @@ mod tests {
         let _ = &new;
     }
 
+    /// The command itself, with its real wait: a save of another copy of the app on a
+    /// slow disk holds the pair for more than an instant.
+    #[test]
+    fn the_command_looks_again_after_two_seconds() {
+        let dir = tempdir().unwrap();
+        plant_pair(dir.path(), "notes.md", "0123456789abcdef");
+        let _ = listed(dir.path());
+        let root = dir.path().to_string_lossy().into_owned();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let found = runtime.block_on(find_crash_recoveries(root)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(started.elapsed() >= Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
     fn find_with_delay_on_a_runtime(root: &str, delay: Duration) -> Vec<CrashRecovery> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
