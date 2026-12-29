@@ -33,10 +33,12 @@ export async function writeGeneratedDrawing(
     readFileByPath: (root: string, relative: string) => Promise<string | null>;
     writeFile: (path: string, content: string) => Promise<void>;
   },
+  /** The queue that holds the changes of the file. The app passes none. */
+  queue: Pick<typeof drawingFiles, "takeOver"> = drawingFiles,
 ): Promise<{ ok: true; created: boolean; elements: number } | { ok: false; error: string }> {
   const fail = (reason: string) => ({ ok: false as const, error: `Could not write ${target.rel}: ${reason}` });
   // Before any wait: the canvas asks the queue what to do with its change.
-  const takeover = drawingFiles.takeOver(target.absPath);
+  const takeover = queue.takeOver(target.absPath);
   let wrote = false;
   let tried: string | undefined;
   try {
