@@ -42,14 +42,15 @@ const portIsOpen = () => new Promise<boolean>((done) => {
   socket.once("error", () => done(false));
 });
 
-/** The WebContent processes of macOS: children of launchd, not of the app. */
+/** The WebContent processes of macOS: children of launchd, not of the app. `ps` tells
+ *  the whole path of the program there. */
 function webContentPids(): number[] {
   const child = Bun.spawnSync(["ps", "-ax", "-o", "pid=,comm="]);
   return new TextDecoder().decode(child.stdout)
     .split("\n")
-    .map((line) => line.trim().split(/\s+/, 2))
-    .filter(([pid, comm]) => pid && comm === "com.apple.WebKit.WebContent")
-    .map(([pid]) => Number(pid));
+    .map((line) => /^\s*(\d+)\s+(?:.*\/)?com\.apple\.WebKit\.WebContent\s*$/.exec(line)?.[1])
+    .filter((pid) => pid !== undefined)
+    .map(Number);
 }
 
 export class App {
@@ -88,19 +89,16 @@ export class App {
     return app;
   }
 
-  /** Ends only the WebContent process this app started, and no other one.
-   *  Only on the GitHub runner: elsewhere this refuses, so no process of
+  /** Ends the WebContent processes that are there since this app started: its page, and
+   *  the one that WebKit may keep ready for the next page. Only on the GitHub runner: elsewhere this refuses, so no process of
    *  another program is ever ended by mistake. */
-  endWebContent(): number {
+  endWebContent(): void {
     if (process.platform !== "darwin" || process.env.CI !== "true" || !this.webContentBefore) {
       throw new Error("Ending the page process is only on the GitHub runner (CI=true).");
     }
     const fresh = webContentPids().filter((pid) => !this.webContentBefore!.includes(pid));
-    if (fresh.length !== 1) {
-      throw new Error(`expected exactly one new WebContent process, found ${fresh.length}: ${fresh.join(", ")}`);
-    }
-    process.kill(fresh[0]!, "SIGKILL");
-    return fresh[0]!;
+    if (fresh.length === 0) throw new Error("no WebContent process of the page: this proves nothing");
+    for (const pid of fresh) process.kill(pid, "SIGKILL");
   }
 
   get pid(): number {
