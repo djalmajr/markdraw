@@ -42,10 +42,11 @@ const portIsOpen = () => new Promise<boolean>((done) => {
   socket.once("error", () => done(false));
 });
 
-/** The WebContent processes of macOS: children of launchd, not of the app. `ps` tells
- *  the whole path of the program there. */
+/** The WebContent processes of this user on macOS: children of launchd, not of the app.
+ *  `ps` tells the whole path of the program there. With no `-a`: the ones of another user
+ *  are not of this app, and the system lets nobody else end them. */
 function webContentPids(): number[] {
-  const child = Bun.spawnSync(["ps", "-ax", "-o", "pid=,comm="]);
+  const child = Bun.spawnSync(["ps", "-x", "-o", "pid=,comm="]);
   return new TextDecoder().decode(child.stdout)
     .split("\n")
     .map((line) => /^\s*(\d+)\s+(?:.*\/)?com\.apple\.WebKit\.WebContent\s*$/.exec(line)?.[1])
@@ -99,7 +100,14 @@ export class App {
     }
     const fresh = webContentPids().filter((pid) => !this.webContentBefore!.includes(pid));
     if (fresh.length === 0) throw new Error("no WebContent process of the page: this proves nothing");
-    for (const pid of fresh) process.kill(pid, "SIGKILL");
+    for (const pid of fresh) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (error) {
+        const line = Bun.spawnSync(["ps", "-o", "user=,pid=,ppid=,stat=,comm=", "-p", String(pid)]).stdout.toString().trim();
+        throw new Error(`could not end a process of the page (${line || `${pid} is gone`}): ${error}`);
+      }
+    }
   }
 
   get pid(): number {
