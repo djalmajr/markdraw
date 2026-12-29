@@ -4,8 +4,9 @@
 // later, the last file stayed empty until its tab was activated again. This
 // model drives the REAL pane manager, tab store, app state, tab actions
 // (apps/desktop/src/lib/tab-actions.ts) and file loader (file-loader.ts). Only
-// the IPC and the converter are doubles, and their answers are actions, so they
-// arrive in any order.
+// the IPC and the worker behind the converter are doubles; the converter
+// itself is the real `packages/core/src/converter.ts`, and its answers are
+// actions for the reads, so they arrive in any order.
 //
 // Run with `--conditions browser` (see duplicate-tab-ids.tear.ts): the app runs
 // Solid's browser build, where writes are staged until a flush.
@@ -39,7 +40,27 @@ import { createPaneManager, type PaneManager } from "@markdraw/ui/composables/cr
 import { createFileLoader } from "../../../apps/desktop/src/lib/file-loader.ts";
 import { createTabActions } from "../../../apps/desktop/src/lib/tab-actions.ts";
 import { FileWatcher } from "../../../apps/desktop/src/lib/watcher.ts";
+import { createConverter } from "../../core/src/converter.ts";
 import type { FSEntry } from "../../core/src/types.ts";
+
+/** A Worker stand-in for the real converter: answers with the file's own
+ *  text, or, when the next worker is armed to fail, dies on its first
+ *  post. The converter, the loader and the app state are the real ones. */
+class FakeWorker {
+  onmessage: ((e: MessageEvent) => void) | null = null;
+  onerror: ((e: ErrorEvent) => void) | null = null;
+  onmessageerror: ((e: MessageEvent) => void) | null = null;
+  constructor(private readonly fails: boolean) {}
+  postMessage(msg: Record<string, unknown>) {
+    if (this.fails) {
+      queueMicrotask(() => this.onerror?.({} as ErrorEvent));
+      return;
+    }
+    const source = (msg.processedContent ?? msg.fileContent ?? "") as string;
+    queueMicrotask(() => this.onmessage?.({ data: { id: msg.id, html: source === "" ? "" : `<p>${source}</p>`, error: null } } as MessageEvent));
+  }
+  terminate() {}
+}
 
 const ROOT = "root";
 const ROOT_PATH = "/ws";
@@ -83,6 +104,7 @@ type Act =
   | { op: "history"; back: boolean }
   | { op: "openFolder" }
   | { op: "closeFolder" }
+  | { op: "workerFails" }
   | { op: "settle" };
 
 interface Pending { path: string; answer: () => void }
@@ -100,6 +122,8 @@ interface App {
   settled: boolean;
   expectedRoots: Map<string, string | null>;
   clock: VirtualHostClock;
+  /** Arms the next worker the converter creates to die on its first post. */
+  failNextWorker: () => void;
   dispose: () => void;
 }
 interface PaneSnap {
@@ -155,19 +179,18 @@ const appHost = host<App, Act, void, Snap>({
     const w = globalThis as unknown as { window: Record<string, unknown> };
     w.window["__TAURI_INTERNALS__"] = { invoke, transformCallback: () => 1 };
     w.window["__TAURI_EVENT_PLUGIN_INTERNALS__"] = { unregisterListener: () => {} };
-    const convert = (opts: { filePath: string; fileContent: string }) =>
-      new Promise((resolve) => {
-        const html = opts.fileContent === "" ? "" : `<p>${opts.fileContent}</p>`;
-        conversions.push({ path: opts.filePath, answer: () => resolve({ html, frontmatter: null }) });
-      });
+    let failNext = false;
+    const { convertAdoc, convertMarkdown } = createConverter(
+      () => new FakeWorker(failNext && (failNext = false)) as unknown as Worker,
+    );
     app = createRoot((dispose) => {
       const manager: PaneManager = createPaneManager({
         onTabSelected: (pane, tab) => { void actions.selectTab(pane, tab); },
       });
       const state = createAppState({
         applyTheme: () => {},
-        convertAdoc: convert as never,
-        convertMarkdown: convert as never,
+        convertAdoc: convertAdoc as never,
+        convertMarkdown: convertMarkdown as never,
         getStoredTheme: () => "system" as never,
         paneManager: manager,
       });
@@ -183,6 +206,7 @@ const appHost = host<App, Act, void, Snap>({
       return {
         loader, state, manager, actions, setRootPaths, reads, conversions, readCount: 0, requests: 0,
         settled: false, expectedRoots: new Map(), clock: ctx.clock!, dispose,
+        failNextWorker: () => { failNext = true; },
       };
     });
     app.state.addRoot({ collapsed: false, entries: FILES.flatMap((f, i) => f.root === ROOT ? [entryOf(i)] : []), id: ROOT, name: "ws" });
@@ -316,6 +340,9 @@ const appHost = host<App, Act, void, Snap>({
           return app.actions.openFile(entry, target.rootId, false, false);
         });
         break;
+      case "workerFails":
+        app.failNextWorker();
+        break;
       case "settle":
         for (let quiet = 0; quiet < 3;) {
           await app.clock.advanceMs(1);
@@ -391,6 +418,7 @@ export default test<Act, State, { app: typeof appHost }>({
       out.push(choice<Act>({ op: "diskEvent", file, source: "recursive" }, 1));
     });
     out.push(choice<Act>({ op: "history", back: true }, 1), choice<Act>({ op: "history", back: false }, 1));
+    out.push(choice<Act>({ op: "workerFails" }, 2));
     out.push(choice<Act>({ op: "settle" }, 2));
     return out;
   },
@@ -408,13 +436,20 @@ export default test<Act, State, { app: typeof appHost }>({
       const file = fileOf(pane.activeRoot!, pane.active);
       assert(pane.selected === pane.active, "selection-follows-tab", shown);
       if (pane.expectedRoot) assert(pane.root === pane.expectedRoot, "root-of-last-gesture", shown);
-      // An old answer never lands in another tab, at any moment.
-      assert(pane.html === "" || pane.html === file.html, "preview-of-own-file", shown);
+      // An old answer never lands in another tab, at any moment. A failed
+      // conversion shows its error message instead of the preview.
+      assert(pane.html === "" || pane.html === file.html || pane.html.startsWith('<div class="error">Error converting file:'), "preview-of-own-file", shown);
       if (!pane.needsLoad) assert(pane.editor === file.text, "editor-of-own-file", shown);
       if (!s.settled) return;
+      // When nothing is loading, the tab in front has no `needsLoad` left:
+      // a load that gave up starts again, and a failed conversion opens
+      // the text in Edit with the buttons on instead of waiting forever.
+      assert(!pane.loading && !pane.needsLoad, "front-tab-loaded-when-nothing-loading", shown);
       assert(!pane.needsLoad, "active-tab-loaded", shown);
       assert(!pane.loading, "loading-ends", shown);
-      assert(pane.html === file.html, "preview-shown", shown);
+      // A worker that failed leaves the error message, with the text kept;
+      // the next open converts on a new worker.
+      assert(pane.html === file.html || pane.html.startsWith('<div class="error">Error converting file:'), "preview-shown", shown);
     });
     assert(s.readCount <= s.requests, "one-read-per-open", `${s.readCount} reads for ${s.requests} requests`);
   },

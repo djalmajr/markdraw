@@ -451,6 +451,8 @@ export function createDrawingFiles(disk: {
   into?: (base: string, scene: string) => string;
   /** Where the file really is, also when it is gone; null when nobody can tell. */
   real?: (path: string) => Promise<string | null>;
+  /** Names that differ only by capitals are one file: Windows and macOS. */
+  caseInsensitive?: boolean;
 }) {
   const changes = new Map<string, Change>();
   const open = new Set<OpenDrawing>();
@@ -511,6 +513,18 @@ export function createDrawingFiles(disk: {
     }
   }
 
+  /** A text holding only the shapes both texts have, taken from `b`. A shape that
+   *  only one text has is new there, not erased by the other one. The rest of the file
+   *  is the one of `a`, the older text: what is not the same in `b` changed since then. */
+  function commonBase(a: string, b: string): string | undefined {
+    const one = parseDrawing(a);
+    const two = parseDrawing(b);
+    if (!("scene" in one) || !("scene" in two)) return undefined;
+    const ids = new Set((one.scene.elements ?? []).map((shape) => (isRecord(shape) ? shape.id : undefined)));
+    const elements = (two.scene.elements ?? []).filter((shape) => isRecord(shape) && ids.has(shape.id));
+    return JSON.stringify({ type: "excalidraw", elements, appState: one.scene.appState, files: one.scene.files });
+  }
+
   /** Whether two names are of two files. When the disk does not tell, a link most often
    *  goes to a folder, and the file has the same name in both. */
   async function areTwoFiles(a: string, b: string): Promise<boolean> {
@@ -519,7 +533,9 @@ export function createDrawingFiles(disk: {
     await endsInTime(Promise.all([ask(a), ask(b)]).then((found) => { real = found; }));
     const isTold = real.length === 2 && !real.includes(null);
     const [one, two] = isTold ? real : [a, b].map((path) => path.slice(path.lastIndexOf("/") + 1));
-    return one!.toLowerCase() !== two!.toLowerCase();
+    // On a case-sensitive disk (Linux) names that differ only by capitals are
+    // two files; on Windows and macOS they are one.
+    return disk.caseInsensitive ? one!.toLowerCase() !== two!.toLowerCase() : one !== two;
   }
 
   /** `read` gives the text of `path`, and `writer` is about to write over it. While
@@ -1165,7 +1181,13 @@ export function createDrawingFiles(disk: {
         const [older, newer] = other && other.order > change.order ? [change, other] : [other, change];
         // Each one can be over another text of the file, when it had two names.
         if (older?.over.seen !== undefined) {
-          newer.scene = joinDrawings(older.over.seen, newer.scene, older.scene).scene;
+          // The bases differ when one name saved a stroke after the other was
+          // drawn: from the older base that stroke looks erased. Start only from
+          // the shapes both bases have, so it counts as new.
+          const base = newer.over.seen !== undefined && !isSameDrawing(older.over.seen, newer.over.seen)
+            ? commonBase(older.over.seen, newer.over.seen) ?? older.over.seen
+            : older.over.seen;
+          newer.scene = joinDrawings(base, newer.scene, older.scene).scene;
           newer.content = undefined;
           newer.before = new Map([...newer.before, ...older.before]);
         }
@@ -1413,6 +1435,7 @@ export const drawingFiles = createDrawingFiles({
     const found = await invoke<{ path: string; looked: boolean } | null | undefined>("reply_link_destination", { roots: [path], base: 0, links: [path], approved: [] });
     return found?.looked ? found.path : null;
   },
+  caseInsensitive: typeof navigator !== "undefined" && (navigator.platform.startsWith("Win") || navigator.platform.startsWith("Mac")),
 });
 
 /** Ends the process with the last change of every drawing on disk. A write

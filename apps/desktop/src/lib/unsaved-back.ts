@@ -4,6 +4,7 @@
 
 import { createEffect, flush } from "solid-js";
 import { fileKind } from "@markdraw/core/utils.ts";
+import { sceneIntoFile } from "@markdraw/diagram/scene.ts";
 import type { AppState } from "@markdraw/ui/composables/create-app-state.ts";
 import type { PaneStore } from "@markdraw/ui/composables/create-pane-store.ts";
 import type { TabState } from "@markdraw/ui/composables/create-tab-store.ts";
@@ -11,7 +12,7 @@ import { parseDrawing, type createDrawingFiles } from "../components/drawing-fil
 import { invoke } from "./chaos-invoke.ts";
 import { fileInFolder } from "./close-unsaved-tabs.ts";
 import type { AutosaveTarget } from "./file-autosave.ts";
-import { openCopiesWhere } from "./save-failure.ts";
+import { openCopiesWhere, type OpenCopy } from "./save-failure.ts";
 import { SCRATCH_ROOT_ID, reserveScratchName } from "./scratch.ts";
 import { createUnsavedKeeper, hasKeptMark, type KeptTab, type Place, type UnsavedItem } from "./unsaved-keeper.ts";
 
@@ -129,6 +130,22 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     for (const { pane, id } of temporary) pane.tabs.pinTab(id);
   });
 
+  // A text that came back is only for the person to write (`asItCame`), until it is on
+  // the disk once, from here or from another tab of the file. From then on it is a text
+  // like the others: an undo that brings it back over the same file is a change to save.
+  createEffect(() => {
+    const copies = openCopiesWhere(panes(), () => true).filter((copy) => !copy.inTransition);
+    const fileOf = ({ tab }: OpenCopy) => `${deps.rootPathOf(tab.rootId) ?? tab.rootId}/${tab.filePath}`;
+    return copies.filter((copy) => {
+      const { cameBack } = copy.tab as TabState;
+      // A held tab has the text of somebody else as the saved one: nobody saved this.
+      return cameBack && !copy.held && (copy.saved !== cameBack.base
+        || copies.some((other) => other !== copy && other.saved === cameBack.text && fileOf(other) === fileOf(copy)));
+    }).map(({ pane, tab }) => ({ pane, id: tab.id }));
+  }, (written) => {
+    for (const { pane, id } of written) pane.tabs.updateTabContent(id, { cameBack: undefined });
+  });
+
   createEffect(unsavedNow, ({ items, between }) => {
     keeper.update(items, (item) => between.some(({ pane, tab }) => pane === item.owner && tab.id === item.id));
   });
@@ -174,10 +191,13 @@ export function createUnsavedBack(deps: UnsavedBackDeps) {
     let path: string;
     do path = drafts.recoveredPath(place.name);
     while (waiting.some((other) => other.place.path === path));
+    // The page does not tell the grid, nor the fields of another program: they come from
+    // the file that it was drawn over, as in a save.
+    const text = "problem" in parseDrawing(content.base) ? JSON.stringify(drawing.scene) : sceneIntoFile(content.base, drawing.scene);
     return {
       ...kept,
       place: { ...place, kind: "draft", rootId: SCRATCH_ROOT_ID, rootPath: "", path },
-      content: { text: JSON.stringify(drawing.scene), base: "" },
+      content: { text, base: "" },
     };
   }
 

@@ -243,7 +243,7 @@ import { WindowControls } from "./components/window-controls.tsx";
 // import { FigmaCaptureButton } from "./components/figma-capture-button.tsx";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-const { convertAdoc, convertMarkdown } = createConverter(new ConvertWorker());
+const { convertAdoc, convertMarkdown } = createConverter(() => new ConvertWorker());
 
 // Providers that talk to a localhost server and need no API key — they count
 // as "connected" without a keychain or config credential.
@@ -3726,9 +3726,10 @@ export function App() {
   function scratchContent(tab: TabState, pane: PaneStore): string {
     if (fileKind(tab.fileName) === "excalidraw") {
       const scene = scratchScenes.get(tab.filePath);
-      return scene
-        ? sceneIntoFile(sceneToFile(newDrawing()), scene)
-        : EMPTY_EXCALIDRAW_SCENE;
+      if (!scene) return EMPTY_EXCALIDRAW_SCENE;
+      // With what else is in it: a drawing that came back has the fields of its file.
+      const blank = JSON.parse(sceneToFile(newDrawing()));
+      return sceneIntoFile(JSON.stringify({ ...blank, ...scene, appState: { ...blank.appState, ...scene.appState } }), scene);
     }
     return tab.id === pane.tabs.activeTabId() ? pane.editorContent() : tab.editorContent;
   }

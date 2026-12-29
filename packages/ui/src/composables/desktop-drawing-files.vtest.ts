@@ -3145,6 +3145,15 @@ describe("another program writes the file of an open drawing (MRK-249)", () => {
         });
         const inFile = onDisk("/a/new.excalidraw")!;
         expect([...new Set([...inFile, ...told().flatMap(([, ids]) => ids)])].sort()).toEqual(["a", "b", "c", ...(isRightLast ? ["d"] : []), "one"]);
+        const wanted = ["a", "b", "c", ...(isRightLast ? ["d"] : []), "one"];
+        expect([...left.ids()].sort()).toEqual(wanted);
+        expect([...right.ids()].sort()).toEqual(wanted);
+        // `keep` waits on timers: the time goes while its promise waits.
+        const kept = drawingFiles.keep("/a/new.excalidraw");
+        await pass(1_500);
+        await kept;
+        expect([...onDisk("/a/new.excalidraw")!].sort()).toEqual(wanted);
+        expect(told()).toEqual([]);
         });
     });
   });
