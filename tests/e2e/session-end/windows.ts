@@ -401,7 +401,7 @@ await check("win32", "session-end", {
     return await endsInTime(app, Date.now());
   }),
   // With kept text, the first close brings the page back with the text in its tab, also
-  // after several ends: only a text in a tab makes the next close ask.
+  // after several ends: only a text in a tab makes the app ask before it ends.
   "page-dies-then-close-keeps": withWindows(async (app, windows) => {
     await app.openDraft();
     await app.textIsKept();
@@ -416,9 +416,11 @@ await check("win32", "session-end", {
     await pageBack(app);
     expect("the app runs after the close", app.isRunning, true);
     await until("the draft to come back", 15_000, () => app.read(`return ${EDITOR}?.textContent === ${JSON.stringify(DRAFT)};`));
-    await windows.tell("close-window");
+    // The close button now hides the window, as on any page. The end of the session asks.
+    expect("the session may end", await windows.mayEnd(), false);
+    await windows.end(false);
     await app.staysWithOneQuestion("draft");
-    return "the close brought the page back with the unsaved text, and the next one asked";
+    return "the close brought the page back with the unsaved text, and the end of the session asked";
   }),
   // The page was stuck past the two seconds, the person canceled the shut
   // down, and the page comes back, writes, and answers the old request: the
